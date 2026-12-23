@@ -103,6 +103,7 @@ PINNED = {
     "0x0803": ("dv-seal-case-v1", "field-seal", "cenc1:"),
     "0x0804": ("dv-seal-erased-name-v1", "field-seal", "en1:"),
     "0x0805": ("dv-seal-upload-marker-v1", "field-seal", None),
+    "0x0806": ("dv-seal-chat-v1", "field-seal", "chenc1:"),
     "0x0811": ("dv-sealed-secret-fernet", "sealed-secret", None),
     "0x0812": ("dv-sealed-secret-aes256gcm-v1", "sealed-secret", "dvss1:"),
     "0x0821": ("dv-vault-key-seal-password-v1", "vault-key-seal", "password"),
@@ -284,6 +285,9 @@ IN_USE = {
                 "aad_label": "dvaudit-erase-name-v1\x00"}),
     "0x0805": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
                {"hkdf_salt": "dockvault-upload-marker-v1", "aad_prefix": "dockvault-upload-marker-aad:"}),
+    "0x0806": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"root_salt": "dockvault-chat-enc-key-v1", "root_info": "chat-text",
+                "object_salt": "dockvault-chat-obj-v1", "aad_prefix": "dockvault-chat-field:"}),
     "0x0811": (None, (("aead", "Fernet (AES-128-CBC with HMAC-SHA256)"),), {}),
     "0x0812": (None, (("aead", "AES-256-GCM"),),
                {"kdf": "HKDF-SHA256", "hkdf_salt": "dockvault-sealed-secret-v1",
@@ -562,6 +566,36 @@ def test_every_string_param_is_written_by_a_source_the_suite_names():
 # =================================================================================================
 # What has shipped never changes
 # =================================================================================================
+
+# What a value the vault keeps or hands out opens with, to name how it was made: letters, a version and a colon.
+_MARKER = re.compile(r"[a-z]+[0-9]+:")
+# Such markers that name no suite: the value holds no protected text.
+_NO_SUITE = {
+    "dvstate1:": "the audit chain's state as the host keeps it: digests, a generation and counts",
+    "sha256:": "a digest of a sign-in provider's session id that is longer than its column",
+    "kc1:": "the id of the audit chain's key: part of a keyed hash of a fixed text",
+}
+
+
+def _markers_in_the_code() -> dict:
+    found = {}
+    for path in sorted((ROOT / "app").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and _MARKER.fullmatch(node.value):
+                found.setdefault(node.value, path.name)
+    return found
+
+
+def test_every_marker_a_sealed_value_opens_with_is_the_label_of_a_suite():
+    """The seals of chats and rooms had their marker in the code and no entry here. A new marker is a new suite, or
+    is named above with what it stands for."""
+    labels = {s.label for s in crypto_suites.REGISTRY.suites if s.label}
+    found = _markers_in_the_code()
+    assert {"nenc1:", "cenc1:", "chenc1:", "dvss1:"} <= set(found), "the reading finds the markers there are"
+    missing = {marker: where for marker, where in found.items() if marker not in labels | set(_NO_SUITE)}
+    assert not missing, f"add the suite these name to docs/crypto-suites.json: {missing}"
+    assert set(_NO_SUITE) <= set(found) and not set(_NO_SUITE) & labels, "an entry above is out of date"
+
 
 def test_no_pinned_entry_changed_or_went_away():
     now = {s.id: (s.name, s.kind, s.label) for s in crypto_suites.REGISTRY.suites}

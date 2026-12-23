@@ -153,7 +153,7 @@ secret.
 
 Out of scope: `encrypt_string` and `decrypt_string` in `app/core/security.py` (Fernet, called by nothing),
 the Standard vault key seals (`0x0821`, `0x0822`), the encrypted environment file (`0x0831`) and the sealed
-text fields (`0x0801` to `0x0805`). Each is its own suite.
+text fields (`0x0801` to `0x0806`). Each is its own suite.
 
 ## 3. The text layout
 

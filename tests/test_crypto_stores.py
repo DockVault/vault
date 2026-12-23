@@ -38,11 +38,16 @@ APP = ROOT / "app"
 
 # A column can hold wrapped material when it holds text, bytes or JSON (Text is a String; JSONB is a JSON).
 _HOLDS_A_VALUE = (String, LargeBinary, JSON)
-# The names the models give such columns: a value sealed or encrypted (``*_enc``, ``encrypted_*``), wrapped,
+# The names the models give such columns: a value sealed or encrypted (``*_enc``, ``enc_*``, ``encrypted_*``), wrapped,
 # an envelope, sealed, or a private key.
-_NAME_RULE = re.compile(r"_enc|encrypted_|wrap|envelope|seal|private_key")
+_NAME_RULE = re.compile(r"_enc|^enc_|encrypted_|wrap|envelope|seal|private_key")
 # JSON key blobs whose names say none of that: the per-epoch team wraps, and the unused placeholder beside them.
 _KEY_BLOBS = {("vaults", "team_key"), ("vaults", "member_keys")}
+# Columns that hold a sealed value under a name that does not say so.
+_SEALED_UNDER_A_PLAIN_NAME = {
+    ("notes", "title"), ("notes", "body"), ("note_public_links", "title_snapshot"),
+    ("note_public_links", "body_snapshot"), ("email_profiles", "smtp_password"),
+}
 
 # The kinds whose suites protect a key: every wrap kind, the envelope, and a Standard vault's sealed key.
 _KEY_KINDS = frozenset(k.name for k in REGISTRY.kinds if k.name.startswith("wrap-")) | {"envelope", "vault-key-seal"}
@@ -60,7 +65,8 @@ def _marked(tables):
     for table in tables:
         for column in table.columns:
             where = (table.name, column.name)
-            if where in _KEY_BLOBS or (isinstance(column.type, _HOLDS_A_VALUE) and _NAME_RULE.search(column.name)):
+            if where in _KEY_BLOBS | _SEALED_UNDER_A_PLAIN_NAME or (
+                    isinstance(column.type, _HOLDS_A_VALUE) and _NAME_RULE.search(column.name)):
                 out.add(where)
     return out
 
@@ -104,14 +110,16 @@ def test_the_rule_marks_a_new_column_named_like_wrapped_material():
     list already knows, is reported; a column that cannot hold a value, or is named otherwise, is not."""
     metadata = MetaData()
     tables = [
-        Table("example_rows", metadata, Column("foo_enc", Text), Column("wrapped_secret", Text),
+        Table("example_rows", metadata, Column("foo_enc", Text), Column("enc_foo", Text),
+              Column("wrapped_secret", Text),
               Column("sealed_blob", LargeBinary), Column("recovery_envelope", JSON),
               Column("note", Text), Column("encrypted_at", DateTime), Column("wrap_count", Integer)),
         Table("vault_member_keys", metadata, Column("encrypted_dek", Text), Column("wrapping_algorithm", String(50)),
               Column("foo_enc", Text)),
     ]
     assert _unaccounted(tables) == [
-        ("example_rows", "foo_enc"), ("example_rows", "recovery_envelope"), ("example_rows", "sealed_blob"),
+        ("example_rows", "enc_foo"), ("example_rows", "foo_enc"), ("example_rows", "recovery_envelope"),
+        ("example_rows", "sealed_blob"),
         ("example_rows", "wrapped_secret"), ("vault_member_keys", "foo_enc"),
     ]
 
@@ -130,6 +138,46 @@ def test_every_column_the_list_names_is_in_the_models_and_nothing_in_it_is_stale
         assert (n.table, n.column) in marked, f"{n.table}.{n.column} is in NOT_STORES and the rule does not mark it"
     entries = [(s.table, s.column) for s in STORES] + [(n.table, n.column) for n in NOT_STORES]
     assert len(entries) == len(set(entries)), "a column is named twice"
+
+
+def _callees(node):
+    return {ast.unparse(call.func).split(".")[-1] for call in ast.walk(node) if isinstance(call, ast.Call)}
+
+
+def _sealing_functions(sources):
+    """The names of the functions that seal text or a secret (app/core/security.py encrypt_*), and of those that
+    return what one of them gave."""
+    seals = {"encrypt_secret", "encrypt_object_field", "encrypt_note_field", "encrypt_case_field", "encrypt_chat_field"}
+    functions = [node for _path, tree in sources for node in ast.walk(tree)
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    assert len(seals & {f.name for f in functions}) >= 4
+    for _ in range(3):
+        for function in functions:
+            if any(isinstance(node, ast.Return) and isinstance(node.value, (ast.Call, ast.IfExp))
+                   and _callees(node.value) & seals for node in ast.walk(function)):
+                seals.add(function.name)
+    return seals
+
+
+def test_every_column_the_code_seals_a_value_into_is_one_the_rule_marks():
+    """The rule goes by names, and the columns of the chats had one it did not know. Read here from the code: the
+    column a sealing function's answer is put into, on a row or as the row is made."""
+    sources = [(path, ast.parse(source)) for path, source in _app_sources()]
+    seals = _sealing_functions(sources)
+    tables = _model_tables()
+    marked = {column for _table, column in _marked(tables)}
+    columns = {c.name for t in tables for c in t.columns}
+    sealed = set()
+    for _path, tree in sources:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and _callees(node.value) & seals:
+                sealed |= {target.attr for target in node.targets if isinstance(target, ast.Attribute)}
+            if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] in _model_classes():
+                sealed |= {k.arg for k in node.keywords if k.arg and _callees(k.value) & seals}
+    assert {"enc_title", "enc_body", "enc_meta", "enc_name", "client_secret_enc"} <= sealed, "the reading finds them"
+    assert not (sealed & columns) - marked, (
+        "a sealed value goes into a column the rule does not mark: add it to _SEALED_UNDER_A_PLAIN_NAME, and to "
+        f"NOT_STORES in app/core/crypto_stores.py: {sorted((sealed & columns) - marked)}")
 
 
 def test_the_rule_marks_every_store():

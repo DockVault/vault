@@ -85,8 +85,8 @@ size limit.
 | `single_writer` | `true` when a build writes at most one suite of this kind; a reader refuses two `preferred` suites of such a kind. |
 | `summary` | What a suite of this kind protects. |
 
-A kind with many writers (for example `field-seal`, where notes and compliance text are sealed by
-two different suites at once) sets `single_writer` to `false`.
+A kind with many writers (for example `field-seal`, where notes, chats and compliance text are each
+sealed by a suite of their own) sets `single_writer` to `false`.
 
 ### 3.2 Suites
 
