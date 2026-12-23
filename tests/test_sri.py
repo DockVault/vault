@@ -47,6 +47,18 @@ def test_every_own_script_and_stylesheet_tag_of_the_shipped_pages_has_an_integri
                      r"</script>", index)
 
 
+def test_no_shipped_file_has_the_marker_of_an_unfinished_merge_and_no_page_loads_a_script_twice():
+    """A browser reads past such a line in a page, and runs what stood on both sides of it."""
+    marker = re.compile(rb"^(?:<{7}|\|{7}|>{7})(?: |\r?$)", re.M)
+    files = [p for d in ("app", "static", "scripts", "deploy") for p in (ROOT / d).rglob("*")
+             if p.is_file() and "__pycache__" not in p.parts]
+    assert len(files) > 200
+    assert [str(p.relative_to(ROOT)) for p in files if marker.search(p.read_bytes())] == []
+    for page in sri.pages():
+        loaded = re.findall(r"<script\b[^>]*\bsrc=\"([^\"?]+)", page.read_text(encoding="utf-8"))
+        assert sorted(loaded) == sorted(set(loaded)), page.name
+
+
 @pytest.fixture
 def tree(tmp_path):
     static = tmp_path / "static"
