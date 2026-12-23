@@ -9,9 +9,9 @@ under another name. A write that says nothing replaces whatever has the name, as
 The finish, its storage and its stand-ins are those of test_chunked_finish_cancelled_pg.py.
 """
 import contextlib
-import gc
 import json
 import secrets
+import time
 import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -30,7 +30,6 @@ from test_deleting_an_account_in_a_case_pg import _person, pg_url  # noqa: E402,
 from test_upload_link_finish_pg import _session, _staging, world  # noqa: E402,F401
 from app.api import api_server as api  # noqa: E402
 from app.core import models as m  # noqa: E402
-from app.core import removal_notes, retention  # noqa: E402
 from app.core.authorization import PermissionService  # noqa: E402
 from app.core.security import encrypt_object_field, name_blind_index  # noqa: E402
 from app.core.upload_chunk_crypto import seal_stream_to_file  # noqa: E402
@@ -98,6 +97,15 @@ def _rename(w, file_id, name):
     db = _session(w)
     try:
         vs.VaultService(db, PermissionService(db)).rename_file(uuid.UUID(file_id), name, db.get(m.User, w.owner))
+    finally:
+        db.close()
+
+
+def _move(w, file_id, folder_id):
+    db = _session(w)
+    try:
+        vs.VaultService(db, PermissionService(db)).move_file(
+            uuid.UUID(file_id), db.get(m.User, w.owner), w.vault, folder_id)
     finally:
         db.close()
 
@@ -175,14 +183,18 @@ def test_a_file_stored_while_the_new_one_was_written_is_seen(signed_in, monkeypa
     assert _files(w) == {there[0]: ("plan.txt", b"a colleague's")}
 
 
-def test_a_file_renamed_to_the_name_in_the_last_moment_is_seen(signed_in, monkeypatch):
-    """A rename does not wait for the vault's row: this one comes after the look under the lock and before the old files
+def test_a_file_moved_here_in_the_last_moment_is_seen(signed_in, monkeypatch):
+    """A move does not wait for the vault's row: this one comes after the look under the lock and before the old files
     are deleted. It is not deleted with them, and the database's rule for names refuses the new one. Mutation: whatever
     has the name deleted there: caught (the colleague's file gone)."""
     w = signed_in
-    aside = _stored(w, "aside.txt", b"a colleague's")
+    aside = _stored(w, data=b"a colleague's")
+    with w.engine.begin() as c:
+        folder = uuid.uuid4()
+        c.execute(m.Folder.__table__.insert().values(id=folder, vault_id=w.vault, name="f"))
+    _move(w, aside, folder)
     sid = _open(w)
-    _once(monkeypatch, "_stage_same_name_replacement", lambda: _rename(w, aside, "plan.txt"))
+    _once(monkeypatch, "_stage_same_name_replacement", lambda: _move(w, aside, None))
     _nothing_lost(w, sid, _finish(w, sid, replaces="none"), aside)
     assert _files(w) == {aside: ("plan.txt", b"a colleague's")}
 
@@ -377,7 +389,7 @@ def _answer_lost(w, monkeypatch):
 
 def test_a_replacement_whose_commit_was_not_answered_leaves_the_new_file_whole(signed_in, monkeypatch):
     """The file was stored in place of the old one and the server was not told so: the old one is gone, so the new one
-    must stay, and the person hears that it is stored. The old one's bytes go too, on the next look at the notes."""
+    must stay, and the person hears that it is stored. The old one's bytes go too, at once."""
     w = signed_in
     old = _stored(w)
     sid = _open(w)
@@ -387,19 +399,15 @@ def test_a_replacement_whose_commit_was_not_answered_leaves_the_new_file_whole(s
     files = _files(w)
     assert [content for _, content in files.values()] == [b"the new one"] and old not in files, files
     assert isinstance(answer, dict) and answer["id"] in files, answer
-    assert _state(w).paths < _state(w).blobs, "the old bytes are gone already: this test says nothing"
-    with w.engine.begin() as c:                             # what the vault's own database does at every deletion
-        c.execute(text("INSERT INTO retired_object_ids (id, kind, vault_id) VALUES (:i, 1, :v)"),
-                  {"i": old, "v": w.vault})
-    gc.collect()                                            # the finish that wrote the note is over
-    passed = retention.Pass(lambda: _session(w), batch_rows=100, budget_seconds=60)
-    assert removal_notes.sweep(passed, root=w.storage) == 1
     assert _state(w).paths == _state(w).blobs and _files(w) == files
 
 
 def test_a_wait_that_ran_out_keeps_what_was_sent(signed_in, monkeypatch):
     """Another write holds the vault for longer than the finish waits: busy, and the same finish asked again stores it.
-    Mutation: ended as any other failure -> every byte has to be sent again."""
+    The whole file it had written goes at once, while the vault is still held. Mutations: ended as any other failure ->
+    every byte has to be sent again; the vault's row waited for before the file goes -> the wait twice, and the file
+    left on the disk."""
+    monkeypatch.setattr(vs, "STORAGE_TURN_WAIT_SECONDS", 2)
     w = signed_in
     old = _stored(w)
     sid = _open(w)
@@ -408,7 +416,9 @@ def test_a_wait_that_ran_out_keeps_what_was_sent(signed_in, monkeypatch):
     _once(monkeypatch, "finalize_streaming_upload", lambda: (other.begin(), other.execute(
         text("SELECT 1 FROM vaults WHERE id = :i FOR UPDATE"), {"i": w.vault})))
     try:
+        began = time.monotonic()
         busy = _finish(w, sid, replaces=[old])
+        assert time.monotonic() - began < 3.8 and _state(w).paths == _state(w).blobs
     finally:
         other.close()
     assert busy.status_code == 503 and busy.headers["Retry-After"], busy

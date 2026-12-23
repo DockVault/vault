@@ -1754,6 +1754,7 @@ class VaultService:
             'folder_id': folder_id,
             'mime_type': mime_type,
             'storage_path': str(storage_path.relative_to(self.storage_path)),
+            'row_begun': False,       # finalize_streaming_upload says when: only then may a row name the file
             'is_encrypted': True,
             'password_hash': password_hash,
             'expires_at': expires_at,
@@ -1947,8 +1948,9 @@ class VaultService:
     def remove_unrecorded(self, file_info: dict) -> None:
         """Remove the stored file of an upload that failed, unless a row names it (_names_the_file). A file it cannot
         be asked about stays: bytes nobody needs can be found later, a person's file removed cannot be brought
-        back."""
-        if self._names_the_file(file_info) is False:
+        back. One whose row was never begun needs no question: a finish that waited too long for the vault's row would
+        wait as long again, and then leave the file."""
+        if file_info.get('row_begun') is False or self._names_the_file(file_info) is False:
             self._remove_blobs([file_info['storage_path']])
 
     def _destroy_blobs(self, rel_paths, *, fallback: bool = False, path: str = '') -> List[str]:
@@ -2389,8 +2391,8 @@ class VaultService:
                 file_info['name'] = sanitize_filename(chosen)
 
         # The write said which files it may replace: any other one with the name stops it. Under the vault's row, which
-        # every finish holds, and the files' own, for which a rename and a move wait; one that takes the name after
-        # this look, by a rename or a move, is refused by the unique index at the commit below.
+        # every finish and every rename holds, and the files' own, for which a move waits; one moved here after this
+        # look is refused by the unique index at the commit below.
         named = dict(filename=None if is_zk else file_info['original_name'], name_bi=zk_name_bi if is_zk else None,
                      name_bi_candidates=zk_name_bi_candidates if is_zk else None)
         if may_replace is not None:
@@ -2452,6 +2454,7 @@ class VaultService:
         # assembly off the event loop, or adding a worker, opens the window. One index probe.
         if getattr(file, "id", None) is not None and self._id_is_spent(file.id):
             raise ValueError("file id already in use")
+        file_info['row_begun'] = True
         self.db.add(file)
         if with_row is not None:
             with_row(file)
