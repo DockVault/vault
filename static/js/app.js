@@ -11603,7 +11603,7 @@ let appSocketTook = [];       // how long the last answers took, in ms (appSocke
 const APP_SOCKET_TOOK_KEPT = 5;
 let appSocketRanOut = 0;      // questions in a row without an answer in time
 const appSocketPings = new WeakMap();   // socket -> when each question it has not answered was sent, in order
-let appSocketWoken = false;   // the next open follows a wake: what was missed is fetched at once, not spread out
+let appSocketWithin = null;   // what the next open missed is fetched within so many ms (reopenAppSocket); null: 30 s
 
 // How long try number ``retries`` (0 for the first) waits, given a random number in [0, 1): half to all of the
 // first wait doubled ``retries`` times, never more than APP_SOCKET_RETRY_MAX_MS.
@@ -11615,11 +11615,13 @@ function appSocketRetryDelay(retries, random) {
 // Tell the page how the socket is doing: the "dockvault:socket" event with detail.state one of
 // connecting, open (the server took its token: appSocketSignedIn), closed or error, and the latest in
 // window.dockvaultSocketState for a page opened later. The Activity page shows "Delayed" and polls faster while it
-// is not open.
-function setAppSocketState(state) {
+// is not open. With "open" the event also says what whoever asks again for what may have been missed (the chats, the
+// rooms, calls and group calls, a second and a half later) must know: ``kept``, the line is the one there was and
+// missed nothing, so nobody asks; and ``spread``, how many ms later still this page asks, as many may do so together.
+function setAppSocketState(state, more) {
     window.dockvaultSocketState = state;
     try {
-        window.dispatchEvent(new CustomEvent('dockvault:socket', { detail: { state: state } }));
+        window.dispatchEvent(new CustomEvent('dockvault:socket', { detail: { state: state, ...more } }));
     } catch (_) { /* a listener's fault is not the socket's */ }
 }
 
@@ -11630,9 +11632,10 @@ function setAppSocketState(state) {
 // try after it): what was published meanwhile is fetched again; the first open of a sign-in has nothing to catch up.
 function appSocketSignedIn() {
     appSocketOpenedAt = Date.now();
-    setAppSocketState('open');
-    if (appSocketRetries > 0) appSocketCatchUpSoon(appSocketWoken);
-    appSocketWoken = false;
+    const within = appSocketRetries === 0 ? 0 : appSocketWithin ?? APP_SOCKET_CATCH_UP_SPREAD_MS;
+    appSocketWithin = null;
+    setAppSocketState('open', { spread: Math.round(Math.min(within, APP_SOCKET_SOON_MS) * Math.random()) });
+    if (appSocketRetries > 0) appSocketCatchUpSoon(within);
 }
 
 // Schedule at most ONE pending reconnect. Any newer schedule (or a direct connect) cancels the prior
@@ -11657,20 +11660,23 @@ function scheduleAppSocketReconnect(refused) {
 // closed in the same way. Either way the page fetches again what such frames would have refreshed
 // (appSocketCatchUp), once, at a random moment within APP_SOCKET_CATCH_UP_SPREAD_MS, so the tabs of one server do
 // not all ask at the same moment (the bell polls every minute anyway). Frames and opens that come while it waits
-// add nothing; a sign-out cancels it. ``now``: the page woke (wakeAppSocket), which happens to one page and not to
-// every tab of the server, and somebody may be looking at it: fetched at once, one that waits already too.
+// add nothing; a sign-out cancels it. A page that woke (wakeAppSocket) asks sooner, one that waits already too: at
+// once when its person came back to it or its own network did, which happens to one page and not to every tab of the
+// server; within APP_SOCKET_SOON_MS when it found out by itself that its line is dead, as a server that stood still
+// for some seconds is found out by every page that asked it meanwhile.
 const APP_SOCKET_CATCH_UP_SPREAD_MS = 30000;
+const APP_SOCKET_SOON_MS = 5000;
 let appSocketCatchUpTimer = null;
 
-function appSocketCatchUpSoon(now) {
+function appSocketCatchUpSoon(within = APP_SOCKET_CATCH_UP_SPREAD_MS) {
     if (appSocketCatchUpTimer !== null) {
-        if (!now) return;
+        if (within >= APP_SOCKET_CATCH_UP_SPREAD_MS) return;
         clearTimeout(appSocketCatchUpTimer);
     }
     appSocketCatchUpTimer = setTimeout(() => {
         appSocketCatchUpTimer = null;
         if (authToken) appSocketCatchUp();
-    }, now ? 0 : Math.round(APP_SOCKET_CATCH_UP_SPREAD_MS * Math.random()));
+    }, Math.round(within * Math.random()));
 }
 
 // The question whether the line lives (askAppSocket) is answered, or its socket is gone.
@@ -11681,7 +11687,8 @@ function appSocketAnswered() {
 
 // The line said something, whatever it is: it lives. One that had been doubted is the page's line again, and a try
 // begun beside it is dropped, unless its handshake is through: that one has told the server whose place it takes, and
-// takes it in a moment.
+// takes it in a moment. A line that was only late said everything in its order, so nothing was missed on it and
+// nobody asks again (``kept``): a server that stood still for some seconds has enough to do as it goes on.
 function appSocketHeard() {
     appSocketAnswered();
     if (!appSocketOpenedAt || window.dockvaultSocketState === 'open') return;
@@ -11691,8 +11698,8 @@ function appSocketHeard() {
     appSocketReconnectTimer = null;
     appSocketRefused = false;
     appSocketRetries = 0;
-    appSocketWoken = false;
-    setAppSocketState('open');
+    appSocketWithin = null;
+    setAppSocketState('open', { kept: true });
 }
 
 function dropAppSocketNext() {
@@ -11948,7 +11955,7 @@ function closeAppSocket() {
     clearTimeout(appSocketCatchUpTimer);
     appSocketCatchUpTimer = null;
     appSocketAnswered();
-    appSocketWoken = false;
+    appSocketWithin = null;
     dropAppSocketNext();
     appSocketsLeft = [];
     if (appSocket) {
@@ -11961,11 +11968,12 @@ function closeAppSocket() {
 
 // The network under a call changed or came back (static/js/calls.js, group_calls.js): a socket is opened anew at
 // once, whatever the line looks like, as one on a network that is gone can look open for minutes, and a call's setup
-// messages come through it. The line counts as open again once either of them speaks. What was missed meanwhile is
-// fetched again, as after any unplanned close. A refused socket still waits its minute.
+// messages come through it. The line counts as open again once either of them speaks. What a new one missed is then
+// fetched at once, as for any page whose network came back. A refused socket still waits its minute.
 function renewAppSocket() {
     if (!authToken || appSocketRefused) return;
     appSocketRetries = Math.max(appSocketRetries, 1);
+    appSocketWithin = 0;
     tryAppSocket();
 }
 
@@ -11988,26 +11996,29 @@ function ensureAppSocket() {
 // that can hang on a network that is gone, so another is begun when it is older than APP_SOCKET_TRY_MS (counted anew
 // once its handshake is through, and from then on it is kept beside the new one). A line that looks open is asked
 // whether it is: any frame in time says so (every server answers a ping; appSocketAnswerWait), and without one another
-// is made beside it (besideAppSocket). What was missed is then fetched at once. A page that is shown asks every
-// APP_SOCKET_ASK_MS by itself, as nothing wakes it: a line cut without a word would leave the person in front of a
-// page that hears nothing, while their phone stays silent for them. A try has long enough for a slow network, where
-// an answer takes seconds and a new line four times as long.
+// is made beside it (besideAppSocket). What was missed is then fetched at once (``within`` 0). A page that is shown
+// asks every APP_SOCKET_ASK_MS by itself, as nothing wakes it: a line cut without a word would leave the person in
+// front of a page that hears nothing, while their phone stays silent for them. A try has long enough for a slow
+// network, where an answer takes seconds and a new line four times as long.
 //
-// The waits after a server that restarted stay random (appSocketRetryDelay): nothing here follows from what the server
-// does, so a thousand pages waiting for it wake one by one, as their people come back to them. Wakes one after the
-// other (a tab shown, hidden and shown) open a line at most every APP_SOCKET_WAKE_MS, and a server that turned the page
-// away for its number of tabs is not asked before its minute is over.
+// The waits after a server that restarted stay random (appSocketRetryDelay): a page waiting for its next try does not
+// ask by itself, so a thousand of them wake one by one, as their people come back to them. A server that stands still
+// for some seconds is another matter: the pages that ask it by themselves meanwhile all doubt it, and hear it again
+// at the same moment. Those whose line speaks ask for nothing (appSocketHeard), and those a new line reached first
+// ask within APP_SOCKET_SOON_MS of each other. Wakes one after the other (a tab shown, hidden and shown) open a line
+// at most every APP_SOCKET_WAKE_MS, and a server that turned the page away for its number of tabs is not asked before
+// its minute is over.
 const APP_SOCKET_WAKE_MS = 2000;
 const APP_SOCKET_TRY_MS = 20000;
 const APP_SOCKET_ASK_MS = 30000;
 const APP_SOCKET_ANSWER_LEAST_MS = 5000;
 const APP_SOCKET_ANSWER_MOST_MS = 15000;
 
-function wakeAppSocket() {
+function wakeAppSocket(within = 0) {
     if (!authToken || appSocketRefused) return;
     const ws = appSocket;
     if (ws && appSocketOpenedAt && ws.readyState === WebSocket.OPEN && window.dockvaultSocketState === 'open') {
-        askAppSocket(ws);
+        askAppSocket(ws, within);
         return;
     }
     const newest = appSocketNext || ws;
@@ -12015,7 +12026,7 @@ function wakeAppSocket() {
         && (newest.readyState === WebSocket.CONNECTING || newest.readyState === WebSocket.OPEN);
     const since = Date.now() - appSocketTriedAt;
     if (since >= 0 && since < (trying ? APP_SOCKET_TRY_MS : APP_SOCKET_WAKE_MS)) return;
-    reopenAppSocket();
+    reopenAppSocket(within);
 }
 
 // How long an answer is waited for: three times the slowest of the last few, so that a dead line is found out soon on a
@@ -12027,21 +12038,21 @@ function appSocketAnswerWait() {
     return Math.min(wait, APP_SOCKET_ANSWER_MOST_MS);
 }
 
-function askAppSocket(ws) {
+function askAppSocket(ws, within) {
     if (appSocketAsked !== null) return;
     pingAppSocket(ws);
     appSocketAsked = setTimeout(() => {
         appSocketAsked = null;
         appSocketRanOut += 1;
-        if (appSocket === ws && authToken) reopenAppSocket();
+        if (appSocket === ws && authToken) reopenAppSocket(within);
     }, appSocketAnswerWait());
 }
 
 // Opened now. Should it fail (the network of a computer that just woke takes a moment), the tries start again from the
-// shortest wait. The count is not 0, so the open catches up on what was missed.
-function reopenAppSocket() {
+// shortest wait. The count is not 0, so the open catches up on what was missed, ``within`` so many ms.
+function reopenAppSocket(within) {
     appSocketRetries = 1;
-    appSocketWoken = true;
+    appSocketWithin = within;
     tryAppSocket();
 }
 
@@ -12072,7 +12083,7 @@ setInterval(() => {
 // A page that is shown asks now and then. One that waits for its next try leaves it to its time: that is what keeps
 // the pages of a server that restarted from coming back together.
 setInterval(() => {
-    if (document.visibilityState === 'visible' && appSocketReconnectTimer === null) wakeAppSocket();
+    if (document.visibilityState === 'visible' && appSocketReconnectTimer === null) wakeAppSocket(APP_SOCKET_SOON_MS);
 }, APP_SOCKET_ASK_MS);
 
 // What a catch-up frame fetches again (appSocketCatchUpSoon): what a lost notification frame would have

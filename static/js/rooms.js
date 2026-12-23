@@ -979,6 +979,7 @@
         if (kind === 'message' || kind === 'update' || kind === 'members' || (kind === 'read' && mine)) countSoon();
     });
     // What came while the live connection was gone was told to no one. Once it opens it needs a moment to subscribe.
+    // One that was only late missed nothing.
     // Before the first count there is nothing to tell of, but a room may be on the page already: it is read again.
     function countAfterAGap() {
         if (R.counts) R.away = true; else R.missed = true;
@@ -986,7 +987,8 @@
     }
     window.addEventListener('dockvault:catch-up', countAfterAGap);
     window.addEventListener('dockvault:socket', (e) => {
-        if (e.detail && e.detail.state === 'open') setTimeout(countAfterAGap, 1500);
+        if (!e.detail || e.detail.state !== 'open' || e.detail.kept) return;
+        setTimeout(countAfterAGap, 1500 + (e.detail.spread || 0));
     });
 
     // ------------------------------------------------------------------ the list of rooms

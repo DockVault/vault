@@ -10,7 +10,9 @@ is three times what the slowest of the last answers took, from five seconds to f
 server has taken the new one, and whichever speaks first is the page's: on a slow network an answer takes seconds and a
 new line several times as long. A page that is shown asks every thirty seconds by itself. The waits after a server that
 restarted stay random and a page nobody looks at waits a random moment more, so many pages never come back at the same
-moment; a page the server turned away for its number of tabs keeps its minute.
+moment; a page the server turned away for its number of tabs keeps its minute. The pages that doubt a server standing
+still for some seconds do hear it again together: those whose line speaks ask for nothing, the others within five
+seconds of each other.
 
 A socket closed for its session (4401; a refused handshake, 1008) makes the page ask the server at once and sign out
 on the answer alone.
@@ -482,6 +484,123 @@ pong(ws);
 out({ first, then: question() });
 """)
     assert out == {"first": 9000, "then": 9000}
+
+
+def test_the_answer_a_new_line_gives_beside_the_old_one_counts():
+    """Mutation: only the page's own line measured (openAppSocket): caught."""
+    out = _node(MEASURED + """
+question();
+clock += 5000;
+fire(APP_SOCKET_ANSWER_LEAST_MS);
+const next = current();
+next.readyState = FakeSocket.OPEN;
+next.onopen();
+clock += 4500;
+next.onmessage({ data: JSON.stringify({ type: 'connected' }) });
+waiting().forEach((t) => { t.live = false; });
+out(question());
+""")
+    assert out == 13500
+
+
+def test_a_doubted_line_is_asked_again_and_that_answer_is_its_own():
+    """The second question is answered as well, long after the first: measured from when it was asked, and not taken
+    for the answer to a question put since. Mutations: not asked again, and asked without a note of it
+    (besideAppSocket): each caught."""
+    out = _node(MEASURED + """
+const ws = current();
+question();
+clock += 5000;
+fire(APP_SOCKET_ANSWER_LEAST_MS);
+const asks = pings(ws);
+clock += 1000;
+pong(ws);                                // six seconds after the first
+clock += 1000;
+question();
+clock += 4000;
+pong(ws);                                // six seconds after the second, and four after the third
+clock += 2000;
+pong(ws);
+for (let i = 0; i < 4; i++) { question(); clock += 50; pong(ws); }      // the slowest of the last five is the third
+out({ asks, then: question() });
+""")
+    assert out == {"asks": 2, "then": 15000}
+
+
+def test_a_clock_set_back_while_an_answer_is_waited_for_measures_nothing():
+    """Mutation: the time before the question counted as if it were after it: caught."""
+    out = _node(MEASURED + """
+question();
+clock -= 3600000;
+pong(current());
+out(question());
+""")
+    assert out == 5000
+
+
+# The page's line, as whoever asks again for what may have been missed is told of it (chat.js, rooms.js, calls.js,
+# group_calls.js); and how long the catch-up waits. ``randomIs`` 1: the longest wait there is.
+OPENED = """
+const lines = [];
+window.dispatchEvent = (e) => {
+    if (e.type === 'dockvault:socket' && e.detail.state === 'open') lines.push([!!e.detail.kept, e.detail.spread || 0]);
+    return true;
+};
+randomIs = 1;
+const tick = () => intervals.filter((i) => i.ms === APP_SOCKET_ASK_MS).forEach((i) => i.fn());
+"""
+
+
+def test_a_line_that_was_only_late_has_nobody_ask_for_anything():
+    """A server that stood still for some seconds: every page that asked it meanwhile doubted its line, and hears it
+    again at the same moment. Mutation: said as any other line that opens (appSocketHeard): caught."""
+    out = _node(OPENED + """
+steady();
+const old = current();
+lines.length = 0;
+tick();
+fire(APP_SOCKET_ANSWER_LEAST_MS);
+old.onmessage({ data: JSON.stringify({ type: 'pong' }) });
+out({ lines, waits: waits() });
+""")
+    assert out == {"lines": [[True, 0]], "waits": []}
+
+
+def test_a_page_that_found_out_by_itself_asks_within_some_seconds():
+    """The new line was quicker than the old one: something may have been missed, on many pages at the same moment.
+    Mutation: everything asked for at once (the tick of APP_SOCKET_ASK_MS, appSocketSignedIn): caught."""
+    out = _node(OPENED + """
+steady();
+lines.length = 0;
+tick();
+fire(APP_SOCKET_ANSWER_LEAST_MS);
+open(current());
+out({ lines, waits: waits() });
+""")
+    assert out == {"lines": [[False, 5000]], "waits": [5000]}
+
+
+def test_after_a_close_everybody_asks_within_some_seconds_and_a_person_who_comes_back_at_once():
+    """Mutation: a restart's pages told to ask at once, and a person's to wait (appSocketSignedIn): each caught."""
+    out = _node(OPENED + """
+steady();                                // a sign-in: this page alone, and nothing was missed
+const first = lines.splice(0);
+closed(current(), 1012);
+fire();
+open(current());
+const restarted = [lines.splice(0), waits()];
+waiting().forEach((t) => { t.live = false; });
+closed(current(), 1006);
+clock += 5000;
+hidden(); shown();
+open(current());
+const back = [lines.splice(0), waits()];
+renewAppSocket();                        // a call on another network
+open(current());
+out({ first, restarted, back, renewed: lines });
+""")
+    assert out == {"first": [[False, 0]], "restarted": [[[False, 5000]], [30000]], "back": [[[False, 0]], [0]],
+                   "renewed": [[False, 0]]}
 
 
 def test_a_call_on_another_network_has_a_new_line_at_once_beside_the_old_one():

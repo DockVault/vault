@@ -1923,7 +1923,8 @@
 
     window.addEventListener('dockvault:catch-up', catchUp);
     window.addEventListener('dockvault:socket', (e) => {
-        if (e.detail && e.detail.state === 'open') setTimeout(() => { if (me()) catchUp(); }, 1500);
+        if (!e.detail || e.detail.state !== 'open' || e.detail.kept) return;
+        setTimeout(() => { if (me()) catchUp(); }, 1500 + (e.detail.spread || 0));
     });
     window.addEventListener('dockvault:signed-in', () => { G.config = null; loadConfig().catch(() => {}); });
 

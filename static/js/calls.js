@@ -1706,9 +1706,10 @@
 
     window.addEventListener('dockvault:signed-in', () => { catchUp(); });
     // A ring sent between the sign-in and the socket's subscription would be lost: once the socket opens (and has
-    // had a moment to subscribe), the calls ringing now are asked again.
+    // had a moment to subscribe), the calls ringing now are asked again. Not on a line that was only late.
     window.addEventListener('dockvault:socket', (e) => {
-        if (e.detail && e.detail.state === 'open') setTimeout(() => { if (me()) catchUp(); }, 1500);
+        if (!e.detail || e.detail.state !== 'open' || e.detail.kept) return;
+        setTimeout(() => { if (me()) catchUp(); }, 1500 + (e.detail.spread || 0));
     });
     window.addEventListener('dockvault:catch-up', () => { catchUp(); });
 

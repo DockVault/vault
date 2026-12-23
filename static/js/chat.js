@@ -3864,9 +3864,11 @@
     }
     window.addEventListener('dockvault:catch-up', catchUpThreads);
     // A message posted between the conversation's first load and the socket's subscription is told to no one: once
-    // the socket opens (and has had a moment to subscribe), what is newer is asked again.
+    // the socket opens (and has had a moment to subscribe), what is newer is asked again. Not on a line that was only
+    // late: it missed nothing.
     window.addEventListener('dockvault:socket', (e) => {
-        if (e.detail && e.detail.state === 'open') setTimeout(catchUpThreads, 1500);
+        if (!e.detail || e.detail.state !== 'open' || e.detail.kept) return;
+        setTimeout(catchUpThreads, 1500 + (e.detail.spread || 0));
     });
     // Back in front of the person: what shows is read, a room's channel too.
     function cameBack() {

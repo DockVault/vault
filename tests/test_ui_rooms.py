@@ -346,6 +346,39 @@ def test_a_catch_up_asks_someone_with_only_rooms_for_no_chat_list(page: Page, pe
     assert errors == []
 
 
+def test_a_line_that_was_only_late_makes_the_page_ask_for_nothing(page: Page, people, errors):
+    """The live connection says how it opened: anew, and the chats, the rooms and the calls ask for what they may have
+    missed, after the moment it names, so that the pages of a server that stood still do not all ask at once; or as
+    the line there was, which missed nothing. Mutations: a line that was only late asked after like any other, and the
+    moment it names not waited for (the listeners of chat.js, rooms.js, calls.js and group_calls.js): each caught."""
+    ada, bob, bob_u, room = _pair(people, "Yarrow")
+    _signed_in_and_listening(page, bob_u)
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Yarrow").click()
+    expect(page.locator("#rooms-section .chat-input")).to_be_visible(timeout=10000)
+    page.wait_for_timeout(2500)
+    asked = []
+    page.on("request", lambda r: asked.append(urlparse(r.url).path) if r.method == "GET" else None)
+
+    def opened(wait, **more):
+        asked.clear()
+        # Group calls, with none going on, read their settings again only when those they have are a few minutes old.
+        page.evaluate("""(more) => {
+            GroupCalls._state.config = null;
+            window.dispatchEvent(new CustomEvent('dockvault:socket', { detail: { state: 'open', ...more } }));
+        }""", more)
+        page.wait_for_timeout(wait)
+        return sorted(path for path in asked if path.startswith(("/chat/", "/rooms/")))
+    after = opened(3000)
+    assert after.count("/chat/calls/config") == 2, after                    # calls, and group calls
+    assert {"/chat/conversations", "/rooms/unread"} <= set(after), after
+    assert opened(3500, kept=True) == []
+    assert opened(3200, spread=2500) == []
+    page.wait_for_timeout(2000)
+    assert asked.count("/chat/calls/config") == 2 and {"/chat/conversations", "/rooms/unread"} <= set(asked), asked
+    assert errors == []
+
+
 def test_an_invitation_link_opens_its_own_page(page: Page, people):
     ada, _ = people("ada")
     dom = _domain()
