@@ -5402,3 +5402,46 @@ def test_a_vault_whose_channel_cannot_be_read_counts_as_kept_from_people_from_ou
         assert R.copy_refusal(db, bob, staff, gone) == R.KEPT_FROM_GUESTS
         assert R.copy_refusal(db, bob, one, gone) is None
         assert R.copy_refusal(db, bob, staff, db.get(m.Vault, w.board_v)) is None
+
+
+# --------------------------------------------------------------------------- what the room's open pages go by
+
+def test_every_change_of_a_room_is_told_to_its_open_pages(deal, monkeypatch):
+    """Somebody let in, a vault, an invitation: the pages of the others who had the room open stood as they were until
+    something else happened in it, and offered what was no longer there. Each is told to the room, a channel's vault
+    to the channel's people alone, and a request that changes nothing to nobody. Mutations: any one of them not told,
+    or a private channel's vault told to the whole room: caught."""
+    from types import SimpleNamespace
+    from app.api import rooms_router as RR
+    w = deal
+    for name in ("_charge", "_audit"):
+        monkeypatch.setattr(RR, name, lambda *a, **k: None)
+    plans = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    sent = _frames(monkeypatch)
+    rid = str(w.rid)
+
+    def told(conv, route, *args):
+        """Who is told of ``route``, asked by ada, about ``conv`` (nothing is told of any other), and its answer."""
+        del sent[:]
+        with w.factory() as db:
+            out = route(rid, *args, SimpleNamespace(), _me(db, w.ada), db)
+        about = {f["event"]["conversation_id"] for f in sent if f["event"].get("chat_event") == "members"}
+        assert about <= {str(conv)}, about
+        return _members_told(sent, conv), out
+    everyone = {str(w.ada), str(w.bob), str(w.eve)}
+    new = RR.AllowEntry(kind="domain", value="new.example")
+    who, out = told(w.general, RR.add_allow, new)
+    assert who == everyone
+    entry = next(e["id"] for e in out["allow"] if e["value"] == "new.example")
+    assert told(w.general, RR.add_allow, new)[0] == set()                               # there already
+    assert told(w.general, RR.remove_allow, entry)[0] == everyone
+    who, out = told(w.general, RR.create_room_vault, RR.NewRoomVault(name="Papers"))
+    assert who == everyone
+    papers = out["vaults"][0]["id"]
+    assert told(w.general, RR.change_room_vault, papers, RR.RoomVaultChange(read_only=True))[0] == everyone
+    assert told(w.general, RR.delete_room_vault, papers)[0] == everyone
+    assert told(plans, RR.channel_vault, str(plans))[0] == {str(w.ada), str(w.bob)}
+    assert told(plans, RR.channel_vault, str(plans))[0] == set()                        # made already
+    who, out = told(w.general, RR.create_invitation, RR.NewInvitation(email="ines@acme.example"))
+    assert who == everyone
+    assert told(w.general, RR.revoke_invitation, out["id"])[0] == everyone

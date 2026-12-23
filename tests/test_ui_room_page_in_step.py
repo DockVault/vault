@@ -533,6 +533,41 @@ def test_add_files_goes_when_the_vault_is_made_read_only(page: Page, people, err
     expect(page.locator(".rooms-add-files")).to_be_hidden()
 
 
+@pytest.mark.parametrize("what", ["somebody let in", "a vault", "an invitation"])
+def test_what_another_admin_does_in_the_room_is_on_the_open_page(page: Page, people, errors, what):  # noqa: F811
+    """Two admins, one with the page open: what the other added was not on it, and what the other took away stood
+    there, until something else happened in the room. Mutation: any of them told to nobody (app/api/rooms_router.py):
+    caught."""
+    ada, bob_u, room = _admin_of(people, "Lark deal")
+    rid, dom = room["id"], _domain()
+    _signed_in_and_listening(page, bob_u)
+    _open(page, "Lark deal")
+    if what == "somebody let in":
+        _tab(page, "Settings")
+        shown = page.locator(".rooms-allow li", has_text=dom)
+        expect(page.locator(".rooms-allow")).to_contain_text("Nobody from outside yet.")
+        there = _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom}))["allow"]
+        gone = f"/rooms/{rid}/allow/{there[0]['id']}"
+    elif what == "a vault":
+        _tab(page, "Files")
+        shown = page.locator(".rooms-body", has_text="Papers of the deal")
+        (made,) = _ok(ada.post(f"/rooms/{rid}/vaults", json={"name": "Papers of the deal"}))["vaults"]
+        gone = f"/rooms/{rid}/vaults/{made['id']}"
+    else:
+        _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "domain", "value": dom}))
+        _tab(page, "Invitations")
+        shown = page.locator(".rooms-body", has_text=f"ines@{dom}")
+        gone = f"/rooms/{rid}/invitations/" + _ok(ada.post(f"/rooms/{rid}/invitations",
+                                                           json={"email": f"ines@{dom}"}))["id"]
+    expect(shown).to_have_count(1, timeout=8000)
+    _ok(ada.delete(gone))
+    if what == "an invitation":                              # it stays in the list, as one taken back
+        expect(page.locator(".rooms-body").get_by_role("button", name="Withdraw")).to_have_count(0, timeout=8000)
+    else:
+        expect(shown).to_have_count(0, timeout=8000)
+    assert _ours(errors) == []
+
+
 def test_the_page_stays_until_the_list_of_rooms_is_there(page: Page, people, errors):  # noqa: F811
     """The list's page came at once, empty. Mutation: drawn before the answer (showList): caught."""
     _ada, _bob, bob_u, _room = _pair(people, "Scaup deal")

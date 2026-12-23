@@ -527,6 +527,7 @@ def add_allow(room_id: str, body: AllowEntry, request: Request, current_user: Us
     if made:
         _audit(db, request, current_user, "room_allow_added", resource_id=entry.room_id,
                details=rooms.entry_detail(entry.kind, entry.value))
+        _nudge_room(db, entry.room_id, actor=current_user.id)
     return _view(db, current_user, room_id)
 
 
@@ -543,6 +544,7 @@ def remove_allow(room_id: str, entry_id: str, request: Request, current_user: Us
         _raise(exc)
     _audit(db, request, current_user, "room_allow_removed", resource_id=room_id,
            details=rooms.entry_detail(removed["kind"], removed["value"]))
+    _nudge_room(db, room_id, actor=current_user.id)
     out = _view(db, current_user, room_id)
     out["no_longer_allowed"] = [str(s) for s in stranded]
     return out
@@ -714,6 +716,7 @@ def create_room_vault(room_id: str, body: NewRoomVault, request: Request,
         _raise(exc)
     _audit(db, request, current_user, "room_vault_created", resource_id=room_id,
            details={"vault_id": str(vault.id)})
+    _nudge_room(db, room_id, actor=current_user.id)
     return {"vaults": rooms.vaults(db, current_user, room_id)}
 
 
@@ -729,6 +732,7 @@ def channel_vault(room_id: str, channel_id: str, request: Request, current_user:
         if made:
             _audit(db, request, current_user, "room_vault_created", resource_id=room_id,
                    details={"vault_id": str(vault_id), "conversation_id": str(channel_id)})
+            _nudge_channel(db, vault.channel_id, current_user)
         _room, _mine, vault = rooms.find_vault(db, current_user, room_id, vault_id)
         return rooms._vault_dict(db, vault, rooms.vault_powers(db, current_user, vault))
     except rooms.RoomError as exc:
@@ -753,6 +757,7 @@ def change_room_vault(room_id: str, vault_id: str, body: RoomVaultChange, reques
     _audit(db, request, current_user, "room_vault_changed", resource_id=room_id,
            details={"vault_id": str(vault.id), "renamed": body.name is not None,
                     "read_only": bool(vault.room_read_only)})
+    _nudge_room(db, room_id, actor=current_user.id)
     return {"vaults": rooms.vaults(db, current_user, room_id)}
 
 
@@ -767,6 +772,7 @@ def delete_room_vault(room_id: str, vault_id: str, request: Request, current_use
     except rooms.RoomError as exc:
         _raise(exc)
     _audit(db, request, current_user, "room_vault_deleted", resource_id=room_id, details={"vault_id": str(vault_id)})
+    _nudge_room(db, room_id, actor=current_user.id)
     return {"deleted": True}
 
 
@@ -844,6 +850,7 @@ def create_invitation(room_id: str, body: NewInvitation, request: Request,
             sent = False
     _audit(db, request, current_user, "room_invitation_created", resource_id=inv.room_id,
            details={"invitation_id": str(inv.id), "role": inv.room_role, "mailed": sent})
+    _nudge_room(db, inv.room_id, actor=current_user.id)
     out = rooms.invitation_dict(inv)
     out["sent"] = sent
     if not sent:
@@ -862,6 +869,7 @@ def revoke_invitation(room_id: str, invitation_id: str, request: Request,
         _raise(exc)
     _audit(db, request, current_user, "room_invitation_revoked", resource_id=inv.room_id,
            details={"invitation_id": str(inv.id)})
+    _nudge_room(db, inv.room_id, actor=current_user.id)
     return {"ok": True}
 
 
