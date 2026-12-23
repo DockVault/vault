@@ -150,6 +150,21 @@ def _last_patience(sent, cursor) -> None:
         wait((sent,))
 
 
+def _pause(route, running, sent, cursor) -> None:
+    """Let the loop go on while ``running`` works. Where nobody drives the request any more (the server stops), its
+    route ends here, and what that does next closes the connection: the statement ``sent`` is ended first, because a
+    connection closed under a thread that still uses it takes the whole process down on some databases."""
+    try:
+        route.parent.switch((running, None))
+    except BaseException:
+        try:
+            _cancel(cursor)
+        except Exception:  # noqa: BLE001 -- the connection is lost, and the statement ends with it
+            pass
+        wait((sent, running))
+        raise
+
+
 def _was_ended(error) -> bool:
     return getattr(error, "pgcode", None) == "57014"        # PostgreSQL's query_canceled
 
@@ -167,7 +182,7 @@ def _send(run, statement, parameters, pool) -> bool:
     elif request_end.has_kept_something() or _paused < paused_at_most() and not _short(pool):
         _paused += 1
         try:
-            route.parent.switch((sent, None))
+            _pause(route, sent, sent, run.__self__)
         finally:
             _paused -= 1
         sent.result()
@@ -175,7 +190,7 @@ def _send(run, statement, parameters, pool) -> bool:
         if _given_up < GIVEN_UP_AT_ONCE and not _short(pool):
             _given_up += 1
             try:
-                route.parent.switch((_threads().submit(_last_patience, sent, run.__self__), None))
+                _pause(route, _threads().submit(_last_patience, sent, run.__self__), sent, run.__self__)
             finally:
                 _given_up -= 1
         else:

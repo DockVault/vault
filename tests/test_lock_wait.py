@@ -2,6 +2,7 @@
 import ast
 import asyncio
 import contextvars
+import gc
 import pathlib
 import re
 import threading
@@ -296,9 +297,17 @@ def test_a_given_up_wait_is_a_lock_wait_that_ran_out():
     assert api._is_lock_wait_ran_out(OperationalError("UPDATE", {}, given_up))
 
 
-def test_a_route_that_nobody_drives_any_more_ends(engine, lock):
-    """The server stopped while the statement waited. Mutation: the end passed over: the route went on."""
-    went_on, ended = [], []
+@pytest.mark.parametrize("given_up", [False, True])
+def test_a_route_that_nobody_drives_any_more_ends(engine, lock, monkeypatch, caplog, given_up):
+    """The server stopped while the statement waited. Its connection is closed next, so the statement has ended by
+    then: closed under it, the whole process went down. Mutations: the end passed over (the route went on); the
+    statement not waited for; not told to end; its error left for asyncio to log."""
+    from sqlalchemy.pool import Pool
+    went_on, ended, still_used = [], [], []
+    monkeypatch.setattr(lock_wait, "_cancel", lock.end)
+    if given_up:
+        monkeypatch.setattr(lock_wait, "paused_at_most", lambda: 0)
+        monkeypatch.setattr(lock_wait, "LAST_PATIENCE_SECONDS", 1)
 
     async def route():
         try:
@@ -307,13 +316,25 @@ def test_a_route_that_nobody_drives_any_more_ends(engine, lock):
         finally:
             ended.append(True)
 
+    def closed(*_):
+        still_used.append(not lock.waited)
+
     async def go():
         asked = lock_wait.alone(route())
         asked.send(None)
-        threading.Timer(0.05, lock.free.set).start()
-        asked.close()
+        event.listen(Pool, "close", closed)
+        try:
+            asked.close()
+        finally:
+            event.remove(Pool, "close", closed)
+        await asyncio.sleep(0.05)       # the statement's error arrives, and nobody asks for it
+    began = time.monotonic()
     run_coroutine(go())
-    assert ended == [True] and went_on == [] and lock_wait._paused == 0
+    gc.collect()
+    assert "never retrieved" not in caplog.text, "the database's own words would stand in the log"
+    assert ended == [True] and went_on == [] and (lock_wait._paused, lock_wait._given_up) == (0, 0)
+    assert still_used == [False]
+    assert time.monotonic() - began < lock.wait / 2, "it was told to end"
 
 
 def test_a_statement_that_is_only_slow_is_not_refused(engine, lock, one_too_many, monkeypatch):

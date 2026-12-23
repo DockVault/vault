@@ -176,6 +176,9 @@ async def its_end(running, *, drop_if_not_begun: bool = False):
                 cancelled = exc
                 if drop_if_not_begun:
                     running.cancel()        # does nothing once a thread has it
+            except GeneratorExit:           # nobody drives this request any more, so nobody reads the work's error:
+                future.add_done_callback(lambda ended: ended.cancelled() or ended.exception())      # not logged either
+                raise
     if cancelled is not None:
         raise cancelled
     return future.result()

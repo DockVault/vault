@@ -182,3 +182,17 @@ def test_a_connection_lost_during_the_wait_ends_the_wait(engine, held):
     run_coroutine(go())
     held()
     assert run_coroutine(lock_wait.alone(_route(engine))) == "done" and lock_wait._paused == 0
+
+
+def test_a_route_that_nobody_drives_any_more_ends_its_statement_first(engine, held):
+    """The server stops while a request waits: its wait is ended at once, not at the lock timeout, and only then is
+    its connection closed. Mutation: the route ended with the statement still running."""
+    async def go():
+        asked = lock_wait.alone(_route(engine))
+        asked.send(None)
+        await _until_waiting(engine, 1)
+        began = time.monotonic()
+        asked.close()
+        await _until_waiting(engine, 0)
+        return time.monotonic() - began
+    assert run_coroutine(go()) < 1 and lock_wait._paused == 0
