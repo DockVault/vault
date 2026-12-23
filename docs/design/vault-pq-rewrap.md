@@ -162,11 +162,15 @@ fetch and the date the wait ends, with "sign it out".
 
   `off` and `admin-run` stop the move's tasks, first conversions and the early choice. A person whose
   envelope is version 2 already is converted: the envelope wait says so under every setting, and their
-  passphrase change or restore goes through. They never stop a version-3 write to a vault whose current
-  epoch is version-3 only: its uploads' key changes, shares, rotations, re-grants, the earlier-files grant,
-  and a member's replacement key and envelope. `status` counts such vaults. `off` holds in both directions:
-  a new wrap of a vault that is not version-3 only stays version 2 (no version-3 wrap is written there), and
-  a vault whose current epoch is version-3 only writes version 3 only.
+  passphrase change or restore goes through, as does that of a person who was given a hybrid key number
+  (envelope design, section 9). They never stop a version-3 write to a vault whose current epoch is
+  version-3 only: its uploads' key changes, shares, rotations, re-grants, the earlier-files grant, and a
+  member's replacement key and envelope. `status` counts such vaults. `off` holds in both directions: a new
+  wrap of a vault that is not version-3 only stays version 2 (no version-3 wrap is written there), and a
+  vault whose current epoch is version-3 only writes version 3 only. The envelope wait's `waiting` and `off`
+  are the one word for "this server makes no new keys now": the page writes no first version-2 envelope
+  unless the state is `ready`, and after a refusal for that cause it does not send the write again until the
+  person signs in again.
 - `CRYPTO_REQUIRE_PQ_WRAPS`: false (the default) or true. The administration page can turn it on, never
   off, behind a step-up, and `SETTINGS_LOCKED_KEYS` can lock it. Once on:
   - new zero-knowledge vaults are created version-3 only (`v3_only_epoch` set, the second data marker

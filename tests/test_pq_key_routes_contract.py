@@ -250,3 +250,30 @@ def test_the_own_keys_list_names_only_waiting_and_active_keys(contract):
               if example["route"] == route["id"] and example["response"]["status"] == route["success"]["status"]
               for component in example["response"]["body"]["components"]]
     assert listed and set(listed) <= set(status["values"])
+
+
+def test_a_withdrawn_code_is_gone_and_names_the_code_in_its_place(contract):
+    codes = _refusals(contract)
+    withdrawn = contract["conventions"]["withdrawn_codes"]["codes"]
+    assert withdrawn["zk-crypto-provider-unavailable"] == "crypto-unavailable"
+    for old, new in withdrawn.items():
+        assert old not in codes, old
+        assert new is None or new in codes, (old, new)
+    used = {code for route in contract["routes"] for code in route["refusals"]}
+    assert not used & set(withdrawn)
+
+
+def test_no_new_keys_now_is_said_by_the_envelope_wait_states(contract):
+    (state,) = [field for field in _routes(contract)["envelope-wait"]["success"]["fields"] if field["name"] == "state"]
+    words = contract["conventions"]["no_new_keys"]
+    for value in ("waiting", "off", "ready"):
+        assert value in state["values"] and value in words, value
+
+
+def test_the_removal_warning_is_an_optional_field_never_a_refusal(contract):
+    warning = contract["conventions"]["removal_warning"]
+    field = warning["field"]
+    assert field["name"] == "vaults_nobody_else_opens"
+    assert field["type"] == "array" and field["encoding"] == "uuid" and field["required"] is False
+    assert not [r["code"] for r in contract["refusals"] if field["name"] in json.dumps(r)]
+

@@ -47,7 +47,35 @@
       "notes": "The answers of the reference for a vault's retirement, in the order the design checks them (v3 design, section 16.1): open failure reports, then rows not verified, then team components missing or not confirmed, then the rows that must be present, each kind by name. A later version of this file gives the route and its refusals; until then a page offers no retirement."
     },
     "loss_counts": "files on a loss answer is an integer, or null when it was not counted in time: 3 seconds for one vault and 10 seconds for the whole answer. A count that ran out is null, never 0 in its place. The counts run off the server's event loop, one after another; an account has one loss answer at a time (a second request waits for it or gets its answer); each count runs in its own savepoint or connection, so a statement timeout ends only that count. The set of vaults is always complete: only files may be null.",
-    "status_page": "The administrators' status page, which is not a route of this file, shows for each vault files_nobody_can_open: the number of files whose key no holder can reach after a retirement or a lost key, counted as loss_counts says (an integer, or null when not counted in time)."
+    "status_page": "The administrators' status page, which is not a route of this file, shows for each vault files_nobody_can_open: the number of files whose key no holder can reach after a retirement or a lost key, counted as loss_counts says (an integer, or null when not counted in time).",
+    "first_envelope": "An account's first envelope of the new format is decided by the account's keys, not by the stored bytes alone: a write of the new format is the first only when the account was never given a hybrid key number (no key listed, removed or retired), its stored envelope is not of the new format, and the write retires nothing. Any other write of the new format goes through whatever the setting: a passphrase change, a rewrite, and a restore from a recovery kit, whose first envelope of the new format is taken.",
+    "withdrawn_codes": {
+      "codes": {
+        "zk-crypto-provider-unavailable": "crypto-unavailable",
+        "link-address-changed": null
+      },
+      "notes": "Codes of version 1.0.0 that no server built to this file gives, with the code that took each one's place, or null. crypto-unavailable stands for everything zk-crypto-provider-unavailable covered, with the action stop in place of a retry: there is one code for a missing post-quantum provider. A page's tests that expect a withdrawn code expect the code that took its place."
+    },
+    "no_new_keys": "The word for \"this server makes no new keys now\" is the state of envelope-wait: waiting and off both mean that the server takes no first post-quantum key and no first envelope of the new format for this person now (ready and converted mean it does, or did). A page reads it before it writes a first envelope of the new format, and writes none unless the state is ready. A refusal pq-key-waiting or pq-key-writes-off means the same: the page does not send that write again until the person signs in again. No page writes its one stored envelope again at every unlock.",
+    "tests_with_the_first_routes": "The server tests that land in the same commit as the first route of this file: a person with a retired key and a new one gets the new one only, and no list names a retired key (hybrid-keys-own); a write of envelope-replace without replaces over an envelope of the new format is refused (replaces-required); a write that leaves out a key in use is refused (components-not-kept). A page relies on them: it never writes over a stored post-quantum key without an answer it understands.",
+    "kept_rows": "A row sealed to a key that is given up or retired is always kept, whoever else holds a row of its epoch or generation, until its person has opened their row to their new key (v3 design, section 3.3). A kept row is served to nobody for use, counts toward nothing, and is never verified, reported, closed or written again; its person reads it on kept-rows-own. A write that replaces a generation's components takes that generation's kept rows with it, without naming them.",
+    "loss_other_holder": "In a loss answer and in the set the server compares with lost_vaults, another holder of an epoch or generation counts only if they may manage the vault and have opened their own row of it, sealed to their key in use, with an account statement (0x08); or if a version-2 wrap of it is left. Any other holder is not counted (envelope design, section 10).",
+    "removal_warning": {
+      "field": {
+        "name": "vaults_nobody_else_opens",
+        "type": "array",
+        "encoding": "uuid",
+        "required": false,
+        "notes": "The vaults nobody else is known to open once this is done, as conventions.loss_other_holder counts holders. Absent or empty when there are none."
+      },
+      "routes": [
+        "the removal of a member",
+        "leaving a vault",
+        "switching an account off",
+        "deleting an account"
+      ],
+      "notes": "These answer with a warning, never a refusal: the change is made, and the success answer carries vaults_nobody_else_opens. The routes are not in this file yet; each carries this optional field when it is, and none of them refuses for this cause."
+    }
   },
   "headers": [
     {
@@ -740,7 +768,8 @@
       ],
       "notes": [
         "No retired or removed key is ever listed: status is pending-pop or active only. A person with a retired key and a new one gets the new one only.",
-        "kit_acknowledged_at is the date the retirement and restore questions name."
+        "kit_acknowledged_at is the date the retirement and restore questions name.",
+        "Its server test lands with the first routes (conventions.tests_with_the_first_routes)."
       ]
     },
     {
@@ -1892,7 +1921,7 @@
         "Every row id is checked under the vault row lock: an id a stored row of any vault holds under another place is row-id-in-use; a row whose place is stored already must name that row's own id (row-id-not-the-stored-rows); one write names a row once, so two rows with one id, or with one place, are malformed.",
         "Once the vault keeps no version-2 form of the four kinds (it is protected), the current epoch and generation stay writable, version 3 only. A write of an earlier generation's components, or of a 0x0213 row of an earlier epoch, is no-version-2-form-left; the re-grant of rows of earlier epochs or generations to a member's new component and the earlier-files grant are the writes of earlier ages taken then.",
         "A 0x0223 row is stored only while its generation's hybrid wrap component is active, stored already or written by the same request (generation-components-not-active).",
-        "A kept row (the last form of its epoch or generation, kept when its key was retired) is never written again, verified or reported; a write that would replace it is refused as a row that counts is."
+        "A kept row is never written again, verified or reported; a write that names it is refused as a row that counts is. A write that replaces a generation's components takes that generation's kept rows with it, without naming them (conventions.kept_rows)."
       ],
       "body_limit": {
         "max_bytes": 4194304,
@@ -2661,7 +2690,7 @@
       "path": "/ecc/keys/kept-rows",
       "change": "new",
       "part": "server routes",
-      "purpose": "The caller's own kept rows: the last form of an epoch or generation, kept when the key it is sealed to was retired, so that a newer recovery kit found later still opens it.",
+      "purpose": "The caller's own kept rows: rows sealed to a key the caller gave up or retired, kept until they have opened their row to their new key, so that a newer recovery kit found later still opens them (conventions.kept_rows).",
       "callers": {
         "sessions": [
           "page (cookie)",
@@ -3124,11 +3153,12 @@
         "Order of checks: temporary credential; second factor (step-up-required), before any challenge is consumed; the rate budget; the shape (pop-required, retires-needs-retire-proof, retire-proof-without-retires, the signed body check and gives-up-not-retired); then the proof is consumed and checked; then, under the locks of conventions.lock_order: replaces (envelope-changed), the format (envelope-form-older), gives_up (gives-up-not-in-use), the other keys retired (key-in-use), the keys kept (components-not-kept) and the vaults lost (loss-confirmation-required, then loss-list-differs).",
         "A write with retires carries one proof, envelope_retire (0x0A), from account-statement-challenge, and no pop.",
         "A rewrite and a passphrase change retire nothing: the replace form, with pop, naming every key in keeps. A restore from a recovery kit that leaves out a waiting key retires it by name, with the 0x0A proof and gives_up null; nothing is lost. A restore whose kit lacks the seed of the key in use gives it up (gives_up) and names the vaults the restore's loss route lists (key-loss-restore).",
-        "Retiring a key deletes every wrap sealed to it in the same transaction, but the last form of an epoch or generation, which is kept (kept-rows-own).",
+        "Giving up or retiring a key keeps every row sealed to it, whoever else holds one, until its person has opened their row to the new key; the kept rows are read on kept-rows-own (conventions.kept_rows).",
         "The locks: the vault rows in which the key has a key row or a wrap, read first without a lock, then locked in id order; then the account row; then the caller's keys, those retired FOR UPDATE; then the set of vaults is read again, and the whole write runs again if it names a vault not locked. Only then is the loss computed (conventions.lock_order).",
-        "pq-key-writes-off refuses only the write that would make the account's first envelope of the new format. A converted account's passphrase change or restore goes through while the server writes nothing new.",
+        "pq-key-writes-off and pq-key-waiting refuse only the account's first envelope of the new format, as conventions.first_envelope decides it: by the account's keys, so a person with a listed key and an older-format envelope still changes the passphrase and restores while the server writes nothing new or waits, and a restore's first envelope of the new format is taken.",
         "The answer's envelope_sha256 is the SHA-256 of the bytes as stored, lowercase hex.",
-        "A server built to this version answers a missing post-quantum provider with crypto-unavailable, never busy."
+        "A server built to this version answers a missing post-quantum provider with crypto-unavailable, never busy.",
+        "Its server tests of replaces and of a key in use left out land with the first routes (conventions.tests_with_the_first_routes)."
       ],
       "signed_body": "0x0A"
     },
@@ -3444,7 +3474,8 @@
         "The answer's shape: {\"component_id\", \"vaults\": [{\"vault_id\", \"whole\", \"files\"}, ...], \"links_lost\"}.",
         "Retiring a waiting key loses nothing: vaults is empty and links_lost 0, since nothing is sealed to it.",
         "The counts run as conventions.loss_counts says: off the event loop, one after another, one loss answer per account at a time, each count in its own savepoint or connection.",
-        "The retirement question (\"after this, only your passphrase or the kit saved on <date> opens this vault\") takes its date from kit_acknowledged_at of the key on hybrid-keys-own."
+        "The retirement question (\"after this, only your passphrase or the kit saved on <date> opens this vault\") takes its date from kit_acknowledged_at of the key on hybrid-keys-own.",
+        "Another holder counts as conventions.loss_other_holder says."
       ]
     },
     {
@@ -3541,7 +3572,7 @@
         "route-absent"
       ],
       "notes": [
-        "The answer's shape: {\"component_id\", \"vaults\": [{\"vault_id\", \"whole\", \"files\"}, ...], \"links_lost\"}: the vaults in which any epoch or generation is held by no other active holder who may manage the vault, read from the rows, for the caller only.",
+        "The answer's shape: {\"component_id\", \"vaults\": [{\"vault_id\", \"whole\", \"files\"}, ...], \"links_lost\"}: the vaults in which any epoch or generation is held by no other holder who counts (conventions.loss_other_holder), read from the rows, for the caller only.",
         "It describes giving up the key in use; a waiting key adds nothing, since wraps are sealed to the active key only. The write names these vaults in lost_vaults, and the server compares the two as sets of vault ids under its locks, never as counts.",
         "A missing for, or another value, is request-invalid.",
         "The counts run as conventions.loss_counts says: off the event loop, one after another, one loss answer per account at a time, each count in its own savepoint or connection.",
@@ -3678,7 +3709,8 @@
       "notes": [
         "converted: the stored envelope is the new format, whatever the server's setting. off: the server offers no first conversion right now; it never hides a conversion that happened. ready: the first post-quantum key and new-format envelope may be made now, because the person made the web-only statement or 30 days have passed since the first recorded fetch. waiting: none of these. converted is judged first, then off.",
         "A new account with no recorded fetch is waiting, with first_fetch_at null, wait_ends_at null and web_only_offered true. Right after its web-only statement it is ready, with web_only_chosen_at set and web_only_offered false.",
-        "web_only_offered is true when no fetch is recorded or every recorded fetch listed 0x0503, unless the state is off, converted or ready."
+        "web_only_offered is true when no fetch is recorded or every recorded fetch listed 0x0503, unless the state is off, converted or ready.",
+        "waiting and off are the word for \"this server makes no new keys now\" (conventions.no_new_keys)."
       ]
     },
     {
@@ -5404,7 +5436,7 @@
         "kind": "stop",
         "show": "The detail. Nothing was saved and the page does not send the request again. The page goes on with the classical keys and offers the step again later, at a later unlock."
       },
-      "notes": "A crypto provider the route needs (the post-quantum key check, sealing a challenge, counting what a retirement loses) is not loaded or failed its self-test. Never a 500 and never busy. The answer carries no Retry-After. The body is {\"detail\", \"reason\": \"crypto-unavailable\", \"error_id\"}.",
+      "notes": "A crypto provider the route needs (the post-quantum key check, sealing a challenge, counting what a retirement loses) is not loaded or failed its self-test. Never a 500 and never busy. The answer carries no Retry-After. The body is {\"detail\", \"reason\": \"crypto-unavailable\", \"error_id\"}. It takes the place of version 1.0.0's zk-crypto-provider-unavailable, which no server gives (conventions.withdrawn_codes).",
       "extra_fields": [
         {
           "name": "error_id",
@@ -5593,7 +5625,7 @@
         "kind": "stop",
         "show": "The date the wait ends and the clients that hold it back, from the envelope wait route."
       },
-      "notes": "The person's first post-quantum key or first new-format envelope, before the 30-day wait has passed and without the early choice."
+      "notes": "The person's first post-quantum key, or the account's first envelope of the new format as conventions.first_envelope decides it, before the 30-day wait has passed and without the early choice."
     },
     {
       "code": "pq-key-writes-off",
@@ -5606,7 +5638,7 @@
         "kind": "stop",
         "show": "Nothing more: the vaults keep working with classical keys."
       },
-      "notes": "The server writes nothing new of this kind under its current setting. On envelope-replace it refuses only the write that would make the account's first envelope of the new format; once the account's envelope is the new format, a passphrase change or a restore, keeps and retires included, goes through whatever the setting."
+      "notes": "The server writes nothing new of this kind under its current setting. On envelope-replace it refuses only the account's first envelope of the new format, as conventions.first_envelope decides it."
     },
     {
       "code": "envelope-differs",
@@ -5813,7 +5845,7 @@
         "kind": "ask-person",
         "ask": "Show the vaults the loss route lists and ask the person to type the confirmation; then send the write with that list."
       },
-      "notes": "Giving up the key in use is the only way to some vault's keys and lost_vaults is empty. Only giving up the key in use loses vaults; retiring a waiting key loses none, and an empty lost_vaults against an empty set is accepted."
+      "notes": "Giving up the key in use is the only way to some vault's keys and lost_vaults is empty. Only giving up the key in use loses vaults; retiring a waiting key loses none, and an empty lost_vaults against an empty set is accepted. Holders are counted as conventions.loss_other_holder says."
     },
     {
       "code": "loss-list-differs",
@@ -5828,7 +5860,7 @@
         "kind": "ask-person",
         "ask": "Fetch the loss list again, show it, and ask the person to confirm it again by typing."
       },
-      "notes": "lost_vaults, read as a set of vault ids, is not the set the server computes under the locks; a vault named when the set is empty is such a difference. Saved link addresses lost are shown to the person, never confirmed by id."
+      "notes": "lost_vaults, read as a set of vault ids, is not the set the server computes under the locks; a vault named when the set is empty is such a difference. Saved link addresses lost are shown to the person, never confirmed by id. The server's set counts holders as conventions.loss_other_holder says."
     },
     {
       "code": "key-update-proof-failed",
@@ -5936,7 +5968,7 @@
         "kind": "stop",
         "show": "Nothing: the page stops checking this record."
       },
-      "notes": "The caller is checked before any row is looked up or compared: everybody who holds no key of the vault gets this answer, whatever the row ids, so a former member learns nothing about rows they once saw. A kept row (kept when its key was retired, as the last form of its epoch or generation) is never verified, reported, closed or written again: every statement that names it gets this answer."
+      "notes": "The caller is checked before any row is looked up or compared: everybody who holds no key of the vault gets this answer, whatever the row ids, so a former member learns nothing about rows they once saw. A kept row (conventions.kept_rows) is never verified, reported, closed or written again: every statement that names it gets this answer."
     },
     {
       "code": "classical-key-not-confirmed",

@@ -488,10 +488,14 @@ temporary credential. A write carries, beside the new text and its proof:
   deletes every wrap sealed to it in the same transaction, but the last form of an epoch or generation,
   which it keeps (v3 design, section 3.3, "The kept last row").
 
-  While the deployment writes nothing new (`docs/design/vault-pq-rewrap.md`, section 5), the replacement
-  route refuses only the write that would make the person's first version-2 envelope. A person whose
-  envelope is version 2 already changes their passphrase or restores from a kit, `keeps` and `retires`
-  included, whatever the setting.
+  While the deployment writes nothing new, or the person's wait has not passed
+  (`docs/design/vault-pq-rewrap.md`, sections 4 and 5), the replacement route refuses only the person's
+  first version-2 envelope. Which write is the first goes by the person's keys, not by the stored bytes
+  alone: a version-2 write is the first only when the person was never given a hybrid key number (no
+  component listed, removed or retired), the stored envelope is version 1, and the write retires nothing.
+  So a person with a listed component and a version-1 envelope, and a person whose envelope is version 2
+  already, change their passphrase or restore from a kit, `keeps` and `retires` included, whatever the
+  setting; a restore's first version-2 envelope is taken.
 
 **Registration and activation.** A hybrid key component is registered as `pending-pop` only with the
 SHA-256 of the stored envelope that holds its seed, which the server compares with the stored bytes in the

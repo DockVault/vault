@@ -20,7 +20,13 @@ design differ, the design is right and this file is changed.
   the order in which rows are locked (`lock_order`), how the loss answers count files (`loss_counts`), the
   field the administrators' status page shows (`status_page`), the reference's answers that are not refusals
   (`success_answers`), the answers of a vault's retirement, whose route
-  this version does not describe yet (`retirement_answers`), and how the examples are read (`examples`).
+  this version does not describe yet (`retirement_answers`), which envelope is an account's first of the new
+  format (`first_envelope`), the codes of 1.0.0 no server gives and what took their place
+  (`withdrawn_codes`), the word for "this server makes no new keys now" (`no_new_keys`), the server tests
+  that land with the first routes (`tests_with_the_first_routes`), which rows a given-up key keeps
+  (`kept_rows`), which other holders a loss answer counts (`loss_other_holder`), the warning the removal,
+  leaving, switching off and deletion routes give in place of a refusal (`removal_warning`), and how the
+  examples are read (`examples`).
 - `headers[]`: each header, its grammar (a `regex` where one applies) and its rules.
 - `signed_bodies[]`: for operations `0x07`, `0x08`, `0x09` and `0x0A`, the routes that carry the body, the
   challenge operation it is issued under, which values go into the transcript and which travel in the HTTP
@@ -92,13 +98,15 @@ design differ, the design is right and this file is changed.
   each example fits its route, the signed bodies of the examples are compact and in order, the body of
   `0x0A` has the keys of the reference's `envelope_retire_body` in their order, every answer of the
   reference for these routes stands for a code here and every code's `answers` are answers of the
-  reference, the two 503s are told apart by `wire_reason`, and the own-keys list has only `pending-pop` and
-  `active`.
+  reference, the two 503s are told apart by `wire_reason`, the own-keys list has only `pending-pop` and
+  `active`, no withdrawn code is defined or used, the envelope wait's states carry the word for "no new
+  keys now", and the removal warning is an optional field that no refusal carries.
 - The step that builds the routes adds the tests that need the server: each route's failure paths against
   its list, the examples replayed against a fixture, the field bounds, the two 503 answers of the shared
   handlers, the lock order on PostgreSQL, and the route tests the notes name (an envelope write without
   `replaces` over a new-format envelope, a write that leaves out the key in use, a list after a retirement,
-  the loss counts and their limits).
+  the loss counts and their limits). The tests of `conventions.tests_with_the_first_routes` land in the same
+  commit as the first route.
 
 ## When to change the version
 
