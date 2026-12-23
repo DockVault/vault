@@ -245,6 +245,37 @@ def _two_chats(page, people, ada=None):
     return ada, cy, bob, first, second
 
 
+def test_a_list_that_comes_late_leaves_the_cursor_where_it_is(page: Page, people, errors):  # noqa: F811
+    """A chat is opened from the list the page had already, and the search in it, while the list is still being read
+    anew: once that is in, the cursor is still in the search. Mutation: the chat opened again then (openPage):
+    caught."""
+    ada, _ada_u = people("ada")
+    _bob, bob_u = people("bob")
+    first = _ok(ada.post("/chat/conversations", json={"people": [bob_u["id"]]}))["conversation"]["id"]
+    _write(ada, first, "hello bob")
+    _login(page, bob_u["_username"], bob_u["_password"])
+    expect(page.locator("#nav-chats")).to_be_visible(timeout=10000)
+    _wait_for(page, lambda: page.evaluate("(id) => Chat._state.byId.has(id)", first))
+    held = _held(page, r"/chat/conversations$")
+    page.click("#nav-chats")
+    page.locator(f'.chat-item[data-conversation-id="{first}"]').click()
+    expect(page.locator(".chat-main .chat-text", has_text="hello bob")).to_be_visible(timeout=8000)
+    page.locator("#chats-section").get_by_role("button", name="Search in this conversation").click()
+    find = page.locator("#chats-section .chat-main .chat-find input")
+    expect(find).to_be_focused()
+    page.keyboard.type("hel")
+    _wait_for(page, lambda: held)
+    while held:
+        held.pop(0).continue_()
+    page.unroute_all(behavior="ignoreErrors")
+    page.wait_for_timeout(1500)
+    page.keyboard.type("lo")
+    expect(find).to_be_focused()
+    expect(find).to_have_value("hello")
+    expect(page.locator(CHATS_BOX)).to_have_value("")
+    assert errors == []
+
+
 def test_the_next_person_does_not_find_what_was_half_written(page: Page, people, errors):  # noqa: F811
     """Bob looks at another chat with a message to Ada half written, and signs out; Ada signs in in the same tab: her
     box is empty, and nothing on the page or in the browser's storage holds his words."""

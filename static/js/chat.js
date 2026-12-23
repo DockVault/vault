@@ -3270,7 +3270,10 @@
         });
     }
 
+    let opened = 0;                                   // how many times a conversation was opened on the page
+
     function openConversation(id) {
+        opened += 1;
         S.activeId = id ? String(id) : null;
         try { sessionStorage.setItem('dockvault.chat.active', S.activeId || ''); } catch (_) {}
         renderList();
@@ -3897,7 +3900,10 @@
         await start();
         if (!S.ready) return;
         buildPage();
+        const before = opened;
         await loadConversations();
+        // One was opened while the list was on its way: opening it again would take the cursor from where it is now.
+        if (opened !== before && !S.wanted) return;
         let wanted = S.activeId;
         if (S.wanted) {
             const asked = S.wanted;
