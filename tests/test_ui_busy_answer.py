@@ -352,7 +352,11 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     assert any(s[2] == "503" for s in seen)          # the scan reads what it is meant to
     keys = strip_comments((ROOT / "static" / "js" / "zk-hybrid-keys.js").read_text(encoding="utf-8"))
     assert [s for s in seen if s[0] == "zk-hybrid-keys.js"] == [("zk-hybrid-keys.js", "waits", n) for n in ("429", "503")]
-    assert keys.count("waits(") == 2 and keys.count("pause(") == 1, "one place asks, and one waits"
+    assert keys.count("pause(") == 1, "one place waits"
+    # The function, the one place that asks it before a wait, and the set-up of a key, which sends nothing again: after
+    # a busy answer to its last steps it says the key may have been added.
+    assert keys.count("waits(") == 3
+    assert "throw shown.size && (unknown(e) || waits(e)) ? Object.assign(e, { begun: true }) : e;" in keys
     assert "if (!waits(e) || attempt >= TRIES - 1 || e.retryAfterMs > LONGEST_WAIT_MS) return false;" in keys
     assert "const TRIES = 3;" in keys
     # The request code itself compares no status with 503: a busy answer, once nothing waits for it any more, leaves by
