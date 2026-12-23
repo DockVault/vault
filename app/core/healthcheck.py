@@ -51,4 +51,6 @@ def main(opener=urllib.request.urlopen) -> int:
 
 
 if __name__ == "__main__":
+    from app.core import host_process
+    host_process.goes_first()
     sys.exit(main())

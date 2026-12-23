@@ -36,6 +36,8 @@ from __future__ import annotations
 if __name__ == "__main__":
     # Run as the host command: hand over to the verifier, which imports this module under its own name (run as
     # __main__, this file would register its settings a second time when the app imports it).
+    from app.core import host_process
+    host_process.goes_first()
     from app.core.audit_chain_verify import main as _main
     raise SystemExit(_main())
 

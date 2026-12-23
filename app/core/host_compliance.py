@@ -371,5 +371,6 @@ if __name__ == "__main__":
     # ``python -m`` runs this file as __main__, a second copy of the module: the modules that own the case steps
     # register them into app.core.host_compliance, which the web app imports. Run that one, so its CASE_STEPS
     # are the ones looked up.
-    from app.core import host_compliance as _imported
+    from app.core import host_compliance as _imported, host_process
+    host_process.goes_first()
     sys.exit(_imported.run())

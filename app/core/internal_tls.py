@@ -571,4 +571,6 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    from app.core import host_process
+    host_process.goes_first()
     sys.exit(main())

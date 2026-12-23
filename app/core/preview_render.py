@@ -460,12 +460,15 @@ def render_preview_document_within_limit(
 def _render_in_a_process_of_its_own(request: str, limit: float, resolved: str, characters: int) -> Tuple[str, str]:
     """One render in a process of its own, killed at ``limit``; the process is ended and waited for before this
     returns or raises, so the caller's place is free only once its process is gone."""
+    from app.core import host_process     # not at the top: the process it starts begins from this file
     try:
         process = _start_render_process(_render_process_command(limit))
     except (OSError, ValueError) as exc:
         _log.warning("A preview render process could not start (%s): the %s preview was answered as not available",
                      type(exc).__name__, resolved)
         raise PreviewNotAvailable() from None
+    # Said for it, since it runs without the app: when memory runs out this render ends, and not the vault.
+    host_process.goes_first(f"/proc/{process.pid}/oom_score_adj")
     try:
         output, _ = process.communicate(request.encode("ascii"), timeout=limit)
     except subprocess.TimeoutExpired:

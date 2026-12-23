@@ -7443,6 +7443,34 @@ ACCOUNT_ACTIONS = (
 )
 
 
+# How a program in a container that the system ended comes back through `docker exec`: 128 and SIGKILL's number.
+ENDED_BY_THE_SYSTEM = 137
+
+
+def ended_by_the_system(tool, shows=None):
+    """What is said when ``tool``, a program beside the vault, was ended before it answered. It offers itself first when
+    the container's memory runs out (app/core/host_process.py), so the vault is not what ended. ``shows``: where to
+    see how things stand, for a program that changes something."""
+    said = ("%s was ended by the system before it could answer (exit status %d). Most often the vault's container had "
+            "no memory left for it; the vault itself goes on then. " % (tool, ENDED_BY_THE_SYSTEM))
+    if shows is not None:
+        said += "If it was to change something, that may or may not have been done. To see: %s. " % shows
+    return said + "Try again when less is going on, or give the container more memory."
+
+
+def shows_what_an_account_tool_did(service, tool_args):
+    """The command that says how things stand after ``tool_args`` of the account tool."""
+    action = tool_args[0] if tool_args else ""
+    if action.startswith("admin-") or action == "clear-admin-access":
+        return "python dockvault.py admin %s" % {"admin-account": "account list", "admin-surface": "status"}.get(
+            action, "access")
+    if action in ("approve", "list"):
+        return "python dockvault.py accounts --action list"
+    name = tool_args[tool_args.index("--username") + 1] if "--username" in tool_args[:-1] else "NAME"
+    return ("Activity in the web app (made by operator@host), or docker exec %s python -m app.core.host_operator "
+            "lookup --username %s" % (service, server_text(name)))
+
+
 def parse_operator_answer(stdout):
     """The JSON answer the account tool inside the container prints as its LAST line, or None.
 
@@ -13564,6 +13592,8 @@ class DockVault:
             answer = parse_operator_answer(getattr(r, "stdout", ""))
             if answer is not None:
                 return answer
+            if not quiet and getattr(r, "returncode", 0) == ENDED_BY_THE_SYSTEM:
+                self._fail(ended_by_the_system("The account tool", shows_what_an_account_tool_did(service, tool_args)))
         if quiet:
             return None
         self._fail("the account tool did not answer. Is the deployment running? "
@@ -13587,6 +13617,8 @@ class DockVault:
             answer = parse_operator_answer(getattr(r, "stdout", ""))
             if answer is not None:
                 break
+            if getattr(r, "returncode", 0) == ENDED_BY_THE_SYSTEM:
+                self._fail(ended_by_the_system("The crypto inventory"))
             stderr = getattr(r, "stderr", "") or ""
             if "invalid choice" in stderr or _NO_HOST_OPERATOR.search(stderr):
                 older = True
@@ -13697,6 +13729,8 @@ class DockVault:
             answer = parse_operator_answer(getattr(r, "stdout", ""))
             if answer is not None:
                 break
+            if getattr(r, "returncode", 0) == ENDED_BY_THE_SYSTEM:
+                self._fail(ended_by_the_system("The audit check"))
         if answer is None:
             self._fail("the audit check did not answer. Is the deployment running? (python dockvault.py status)")
         if not answer.get("ok"):
@@ -13742,6 +13776,8 @@ class DockVault:
             answer = parse_operator_answer(getattr(r, "stdout", ""))
             if answer is not None:
                 return answer
+            if getattr(r, "returncode", 0) == ENDED_BY_THE_SYSTEM:
+                self._fail(ended_by_the_system("The audit tool", "python dockvault.py audit verify"))
         self._fail("the audit tool did not answer. Is the deployment running? (python dockvault.py status)")
 
     def _audit_old_key(self, args):
@@ -14402,6 +14438,8 @@ class DockVault:
             answer = parse_operator_answer(getattr(r, "stdout", ""))
             if answer is not None:
                 return answer
+            if getattr(r, "returncode", 0) == ENDED_BY_THE_SYSTEM:
+                self._fail(ended_by_the_system("The compliance tool", "python dockvault.py cases --action list"))
         self._fail("the compliance tool did not answer. Is the deployment running, on a version with compliance "
                    "access? (python dockvault.py status)")
 
@@ -14540,6 +14578,8 @@ class DockVault:
                 stderr = getattr(r, "stderr", "")
                 self._tripwire_lines = tripwire_lines(stderr if isinstance(stderr, str) else "")
                 return answer
+            if getattr(r, "returncode", 0) == ENDED_BY_THE_SYSTEM:
+                self._fail(ended_by_the_system("The detection tool", "Activity in the web app"))
         self._fail("the detection tool did not answer. Is the deployment running, on 0.38.1 or later? "
                    "(python dockvault.py status)")
 
