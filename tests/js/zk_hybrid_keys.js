@@ -119,6 +119,7 @@ class Server {
         if (body !== JSON.stringify(Object.fromEntries(keys.map(k => [k, given[k]])))) {
             throw refusal(400, 'zk-key-proof-malformed');
         }
+        if (!proof) throw refusal(428, 'zk-key-proof-required');
         const [v, id, , ...others] = String(proof).split('.');
         if (v !== 'v1' || others.join('.') !== '-.-') throw refusal(400, 'zk-key-proof-malformed');
         const challenge = component ? this.spend(id, 'possession', 'pop-challenge-unavailable', 404)
@@ -173,12 +174,16 @@ class Server {
     }
 
     register(given) {
-        if (this.state === 'off') throw refusal(409, 'pq-key-writes-off');
+        if (['off', 'waiting'].includes(this.state) && !this.last) {
+            throw refusal(409, `pq-key-${this.state === 'off' ? 'writes-off' : 'waiting'}`);
+        }
         if (given.envelope_sha256 !== sha(this.text)) throw refusal(409, 'envelope-differs');
         const same = this.rows.find(r => r.key === given.public_key);
         if (same && !['pending-pop', 'active'].includes(same.status)) throw refusal(409, 'key-retired');
         if (!same) {
             if (this.live().some(r => r.status === 'active')) throw refusal(409, 'active-exists');
+            // A registration removes no key: a waiting one goes by name, with the write of an envelope.
+            if (this.live().length) throw refusal(409, 'waiting-exists');
             if (given.generation !== this.last + 1) throw refusal(409, 'generation-not-next');
             this.last += 1;
             this.rows.push({ id: randomUUID(), generation: this.last, key: given.public_key, status: 'pending-pop' });
@@ -693,6 +698,38 @@ const toy = {
         return out;
     },
 
+    /**
+     * Another device's key begins to wait between this page's write of the envelope and its registration, so many times
+     * in a row: with that device's envelope stored too, or without it.
+     */
+    async overtaken() {
+        const out = {};
+        for (const stored of [false, true]) {
+            for (const times of [1, 2, 3, 99]) {
+                const server = toyServer();
+                let left = times;
+                server.fault = (n, m, r) => {
+                    if (m !== 'POST' || r !== '/ecc/keys/hybrid' || !left) return null;
+                    left -= 1;
+                    server.last += 1;
+                    server.rows.push(toyRow(server.last, `other ${server.last}`, 'pending-pop'));
+                    if (stored) server.text = toyEnvelope([{ generation: server.last, seed: `other ${server.last}` }]);
+                    return null;
+                };
+                const p = page(server);
+                const got = await settle(() => p.setUp('old'));
+                const puts = server.log.filter(l => l.startsWith('PUT')).length;
+                const registrations = server.log.filter(l => l === 'POST /ecc/keys/hybrid').length;
+                const first = summary(server, p.lib);
+                server.fault = () => null;
+                const again = await settle(() => page(server).setUp('old'));
+                out[`${times}, ${stored ? 'its envelope stored' : 'its envelope lost'}`] = { got, puts, registrations,
+                    ...first, log: undefined, again, after: summary(server, p.lib).rows, sound: sound(server) };
+            }
+        }
+        return out;
+    },
+
     /** The stored envelope lacks the key in use, and the person goes on without it. */
     async without() {
         const out = {};
@@ -732,7 +769,8 @@ const toy = {
     async reasons() {
         const out = {};
         for (const reason of ['zk-key-proof-failed', 'envelope-differs', 'pop-challenge-unavailable', 'expired',
-            'key-check-failed', 'active-exists', 'envelope-changed', 'components-not-kept', 'key-retired',
+            'key-check-failed', 'active-exists', 'waiting-exists', 'envelope-changed', 'components-not-kept',
+            'key-retired',
             'generation-not-next', 'component-not-found', 'loss-list-differs', 'loss-confirmation-required',
             'key-in-use', 'gives-up-not-in-use', 'zk-key-proof-malformed', 'zk-key-proof-required',
             'zk-envelope-client-too-old', 'replaces-required', 'not-own-component']) {

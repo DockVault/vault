@@ -38,7 +38,7 @@ def _run(*names) -> dict:
 def toy() -> dict:
     return _run("setUp", "broken", "startingPoints", "cost", "passphrase", "restore", "kit", "early", "unlock",
                 "concerns", "status", "sentences", "answers", "late", "meanwhile", "between", "without", "reasons",
-                "seedsAtTheEnd", "almost")
+                "overtaken", "seedsAtTheEnd", "almost")
 
 
 @pytest.fixture(scope="module")
@@ -556,9 +556,29 @@ def test_a_passphrase_changed_elsewhere_while_a_question_waits_is_not_called_wro
 def test_a_refusal_that_says_the_picture_is_old_starts_a_fresh_look(toy):
     reload = {"zk-key-proof-malformed", "zk-key-proof-required", "zk-envelope-client-too-old", "replaces-required",
               "not-own-component"}
-    assert len(toy["reasons"]) == 20
+    assert len(toy["reasons"]) == 21
     for reason, got in toy["reasons"].items():
         assert got == ("Refused. Reload the page and try again." if reason in reload else "active"), reason
+
+
+def test_keys_that_begin_to_wait_before_the_registration_end_in_one_key_or_one_sentence(toy):
+    got = toy["overtaken"]
+    assert len(got) == 8
+    for name, one in got.items():
+        assert one["left"] == 0 and one["sound"], name
+        assert one["puts"] == one["registrations"] <= 3, f"{name}: tried without end"
+        assert one["again"]["state"] == "active", name
+        assert [row.split()[1] for row in one["after"]].count("active") == 1, name
+        assert not any("pending-pop" in row for row in one["after"]), name
+    # Its seed is stored nowhere: it goes by name with the next write, and the page's own key takes the next number.
+    assert got["1, its envelope lost"]["rows"] == ["1 retired", "2 active"]
+    assert got["2, its envelope lost"]["rows"] == ["1 retired", "2 retired", "3 active"]
+    for times in (3, 99):
+        assert got[f"{times}, its envelope lost"]["got"]["failed"] == "waiting-exists"
+    # Its seed is in the stored envelope: the page finishes that key.
+    for times in (1, 2, 3, 99):
+        one = got[f"{times}, its envelope stored"]
+        assert (one["rows"], one["seeds"], one["puts"]) == (["1 active"], ["other 1"], 1)
 
 
 def test_no_seed_and_no_key_is_left_wherever_a_lock_finds_a_flow(toy):

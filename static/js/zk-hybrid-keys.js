@@ -33,8 +33,8 @@ const ZkHybridKeys = (() => {
 
     // Refusals that say the page's picture is out of date: read it again and go on from there.
     const LOOK_AGAIN = new Set(['zk-key-proof-failed', 'envelope-differs', 'pop-challenge-unavailable', 'expired',
-        'key-check-failed', 'active-exists', 'envelope-changed', 'components-not-kept', 'key-retired',
-        'generation-not-next', 'component-not-found', 'loss-list-differs', 'loss-confirmation-required',
+        'key-check-failed', 'active-exists', 'waiting-exists', 'envelope-changed', 'components-not-kept',
+        'key-retired', 'generation-not-next', 'component-not-found', 'loss-list-differs', 'loss-confirmation-required',
         'key-in-use', 'gives-up-not-in-use']);
     // Refusals an older copy of the page gets.
     const RELOAD = new Set(['zk-key-proof-malformed', 'zk-key-proof-required', 'zk-envelope-client-too-old',
