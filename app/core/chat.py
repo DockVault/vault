@@ -34,10 +34,12 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta
 from typing import Iterable, NamedTuple, Optional
 
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.core import chat_settings as cs
@@ -68,7 +70,16 @@ MAX_COPY_BYTES_PER_MESSAGE = 10 * 1024 ** 3
 # Copies made at once in one process, whatever the number of messages sent (deliver_later).
 DELIVERY_WORKERS = 2
 
-# A delivery that has not finished an hour after its message was written was cut short (the server restarted).
+# How often one copy is tried, and the seconds before the second and the third try: most of what stops a copy is over
+# at once (a lock the database did not give, a main vault deleted while the copy was written).
+DELIVERY_TRIES = 3
+DELIVERY_PAUSES = (0.5, 3.0)
+# A copy that waits this long, and that this process does not have in hand, was left by one that stopped
+# (finish_deliveries).
+LEFT_BEHIND_AFTER = timedelta(minutes=1)
+LEFT_BEHIND_AT_ONCE = 500
+
+# A delivery that has not finished an hour after its message was written is given up as cut short.
 PENDING_GIVES_UP = timedelta(hours=1)
 
 NOT_FOUND = "No such conversation."
@@ -1831,6 +1842,7 @@ class _TakingTurns:
 
 _deliveries = None
 _deliveries_turn = threading.Lock()
+_in_hand: set = set()       # the copies this process has taken on and not finished; under _deliveries_turn
 
 
 def deliver_later(attachment_ids, on_changed, *, sender=None) -> None:
@@ -1838,14 +1850,16 @@ def deliver_later(attachment_ids, on_changed, *, sender=None) -> None:
     are made at a time, in threads of their own, so a burst of sends neither takes the threads that answer requests
     nor runs hundreds of copies at once; the copies go in batches of DELIVERY_BATCH, the senders' batches in turns
     (_TakingTurns). ``on_changed(conversation_id)`` is called (in a worker) for each conversation whose files changed,
-    once a batch. A copy the process did not reach before stopping shows as interrupted."""
+    once a batch. A copy the process did not reach before stopping is taken up again by the next one
+    (finish_deliveries); one it already has in hand is not taken on twice."""
     global _deliveries
     with _deliveries_turn:
+        ids = [aid for aid in dict.fromkeys(attachment_ids) if aid not in _in_hand]
+        _in_hand.update(ids)
         if _deliveries is None:
             _deliveries = _TakingTurns()
             for n in range(DELIVERY_WORKERS):
                 threading.Thread(target=_delivery_worker, name=f"chat-delivery-{n}", daemon=True).start()
-    ids = list(attachment_ids)
     for start in range(0, len(ids), DELIVERY_BATCH):
         _deliveries.put(str(sender), (ids[start:start + DELIVERY_BATCH], on_changed))
 
@@ -1861,34 +1875,88 @@ def _delivery_worker() -> None:
                     pass
         except Exception:  # noqa: BLE001 -- deliver_pending never raises; a worker never dies
             pass
+        finally:
+            with _deliveries_turn:
+                _in_hand.difference_update(ids)
 
 
 def deliver_pending(attachment_ids) -> list:
-    """Make each waiting recipient's copy, in a session of its own: the file read as its sender may read it,
-    written into the recipient's default vault's Shared folder as the recipient. Returns the ids of the
-    conversations that changed. Never raises."""
+    """Make each waiting recipient's copy: the file read as its sender may read it, written into the recipient's
+    default vault's Shared folder as the recipient. Returns the ids of the conversations whose files changed, those of
+    copies that could not be made among them: the sender and the recipient are told of these too. Never raises."""
+    return list({cid for cid in map(_deliver, attachment_ids) if cid})
+
+
+def _deliver(aid):
+    """One waiting copy, tried up to DELIVERY_TRIES times, each try in a session of its own. A try begins at the
+    copy's row, and a copy, its row and what the Shared folder says of it are written in one transaction, so nothing
+    arrives twice. A copy no try could make says so (``error``); when even that cannot be written, it stays waiting and
+    finish_deliveries takes it up again. The conversation whose files changed, or None. Never raises: one copy that
+    cannot be made must not stop the others."""
     from app.core.database import get_db_context
-    changed = set()
-    for aid in attachment_ids:
+    from app.core.safe_log import log_failure
+    stopped = None
+    for attempt in range(DELIVERY_TRIES):
+        if attempt:
+            time.sleep(DELIVERY_PAUSES[attempt - 1])
         try:
             with get_db_context() as db:
-                cid = _deliver_one(db, aid)
-                if cid:
-                    changed.add(cid)
-        except Exception as exc:  # noqa: BLE001 -- one failed copy must not stop the others
-            from app.core.safe_log import log_failure
-            log_failure("a chat attachment was not delivered", exc)
-            try:
-                with get_db_context() as db:
-                    _fail(db, aid, "error")
-            except Exception:  # noqa: BLE001
-                pass
-    return list(changed)
+                return _deliver_one(db, aid)
+        except Exception as exc:  # noqa: BLE001 -- tried again, then said
+            stopped = exc
+    log_failure("a chat attachment was not delivered", stopped)
+    try:
+        with get_db_context() as db:
+            return _fail(db, aid, "error")
+    except Exception:  # noqa: BLE001 -- the database cannot be written: it stays waiting
+        return None
+
+
+def finish_deliveries(p):
+    """The pruner's job over copies nobody is making: the process that had them stopped, or could not write what became
+    of them. Each is handed to this process's workers again; one whose message is older than PENDING_GIVES_UP is given
+    up (``interrupted``), and both sides' pages are told. Without it a copy a restart cut off looked for an hour as if
+    it were on its way, and its sender was never told that it did not arrive."""
+    from app.core.models import ChatAttachment, ChatMessage
+    from app.core.retention import JobResult
+    with p.transaction() as db:
+        waiting = (db.query(ChatAttachment.id, ChatMessage.created_at, ChatMessage.sender_id)
+                   .join(ChatMessage, ChatMessage.id == ChatAttachment.message_id)
+                   .filter(ChatAttachment.state == "pending", ChatMessage.created_at < p.now - LEFT_BEHIND_AFTER)
+                   .order_by(ChatMessage.created_at, ChatAttachment.position).limit(LEFT_BEHIND_AT_ONCE).all())
+    with _deliveries_turn:
+        left = [row for row in waiting if row.id not in _in_hand]
+    again: dict = {}
+    for row in left:
+        if not _given_up(row.created_at, p.now):
+            again.setdefault(row.sender_id, []).append(row.id)
+        elif p.time_left():
+            with p.transaction() as db:
+                cid = _fail(db, row.id, "interrupted")
+            if cid:
+                tell_files_changed(cid)
+    for sender, ids in again.items():
+        deliver_later(ids, tell_files_changed, sender=sender)
+    return JobResult()
+
+
+def _given_up(written, now) -> bool:
+    """Whether a copy still waiting for a message ``written`` then is given up by ``now``."""
+    return written is not None and now - written > PENDING_GIVES_UP
+
+
+def tell_files_changed(cid) -> None:
+    """Tell a conversation's members that its files changed, from a worker or a job: a session of its own."""
+    from app.core import database
+    with database.get_db_context() as db:
+        members = member_ids(db, cid)
+        guarded = asks_second_factor(db, cid)
+    nudge(members, cid, "update", second_factor=guarded)
 
 
 def _fail(db, aid, reason: str):
     from app.core.models import ChatAttachment, ChatMessage
-    row = db.query(ChatAttachment).filter(ChatAttachment.id == aid, ChatAttachment.state == "pending").first()
+    row = _waiting_row(db, aid)
     if row is None:
         return None
     row.state, row.reason, row.file_id, row.vault_id, row.source_file_id = "failed", reason, None, None, None
@@ -1897,24 +1965,48 @@ def _fail(db, aid, reason: str):
     return cid
 
 
+def _waiting_row(db, aid):
+    """The row of a copy still waiting, locked until the transaction ends (PostgreSQL) and read as it is then; None
+    once the copy was made or failed, or the row went."""
+    from app.core.models import ChatAttachment
+    q = db.query(ChatAttachment).filter(ChatAttachment.id == aid, ChatAttachment.state == "pending").populate_existing()
+    if db.get_bind().dialect.name == "postgresql":
+        q = q.with_for_update()
+    return q.first()
+
+
+class _Withdrawn(Exception):
+    """The copy written is no longer wanted: nothing of it stays."""
+
+
 def _deliver_one(db, aid):
+    """Make the copy of the waiting row ``aid``, or write why there is none; the conversation whose files changed.
+
+    The file is written first, holding no lock. Its row, the attachment's, what the Shared folder says of it (who sent
+    it, from where) and its record in the audit log are then one transaction (finalize_streaming_upload), so a copy is
+    there whole or not at all. That transaction takes its locks in the one order: the recipient's main vault, the rows
+    of the two people, the conversation, the attachment (_still_wanted). The deletion of the vault or of either account
+    begins with the first of them it needs, so it comes wholly before the copy or wholly after."""
     import hashlib
     from app.core import default_vault
     from app.core.authorization import PermissionService
     from app.core.models import ChatAttachment, ChatMessage, File, SharedItem, User
     from app.services.vault_service import StorageLimitExceeded, FileTooLargeError, VaultService
-    row = db.query(ChatAttachment).filter(ChatAttachment.id == aid, ChatAttachment.state == "pending").first()
+    row = db.query(ChatAttachment).filter(ChatAttachment.id == aid).first()
     if row is None:
         return None
     msg = db.query(ChatMessage).filter(ChatMessage.id == row.message_id).first()
+    if row.state != "pending":
+        # Settled by a try whose answer was lost: the pages may not know.
+        return msg.conversation_id if msg is not None else None
     if msg is None or msg.deleted_at is not None:
         return _fail(db, aid, "withdrawn")
     sender = db.query(User).filter(User.id == msg.sender_id).first() if msg.sender_id else None
     recipient = db.query(User).filter(User.id == row.holder_id).first()
     source = db.query(File).filter(File.id == row.source_file_id).first() if row.source_file_id else None
-    if sender is None or recipient is None or not recipient.is_active:
+    if recipient is None or not recipient.is_active:
         return _fail(db, aid, "recipient_gone")
-    if not _still_sending(db, msg, sender, recipient.id):
+    if sender is None or not _still_sending(db, msg, sender, recipient.id):
         return _fail(db, aid, "withdrawn")
     if source is None:
         return _fail(db, aid, "source_gone")
@@ -1932,6 +2024,8 @@ def _deliver_one(db, aid):
         reader = service.open_download_stream(source.id, sender, allow_share=False)
     except (StorageLimitExceeded, FileTooLargeError):
         return _fail(db, aid, "no_room")
+    except DBAPIError:                  # the database, not the file: tried again
+        raise
     except Exception:  # noqa: BLE001 -- the sender can no longer read it
         return _fail(db, aid, "source_gone")
     try:
@@ -1945,58 +2039,94 @@ def _deliver_one(db, aid):
         total = ctx.total_bytes
     finally:
         reader.close()
+    # Read before the copy's transaction, which reads everything again: a source file deleted meanwhile still has its
+    # row in what is recorded.
+    conversation_id, sender_id, recipient_id = msg.conversation_id, sender.id, recipient.id
+    facts = {"source_file_id": str(source.id), "source_vault_id": str(source.vault_id),
+             "dest_vault_id": str(target.vault_id), "recipient_user_id": str(recipient_id),
+             "resource_id": str(conversation_id)}
+    made = None
+
+    def under_lock():
+        nonlocal made
+        made = _still_wanted(db, aid, conversation_id, sender_id, recipient_id)
+        if made is None:
+            raise _Withdrawn()
+
+    def with_row(new_file):
+        made.state, made.reason, made.source_file_id = "delivered", None, None
+        made.vault_id, made.file, made.sent_file_id = target.vault_id, new_file, new_file.id
+        db.add(SharedItem(file=new_file, holder_id=recipient_id, sender_id=sender_id,
+                          conversation_id=conversation_id, via="chat"))
+        db.add(_record_of(db, sender, {**facts, "new_file_id": str(new_file.id)}))
     try:
         # A name the folder has already: the copy takes the first free "name (2).ext", chosen as its row is written, so
         # files of one name sent at once all arrive.
-        new_file = service.finalize_streaming_upload(file_info, total, hasher.hexdigest(), rename_on_clash=True)
+        service.finalize_streaming_upload(file_info, total, hasher.hexdigest(), rename_on_clash=True,
+                                          under_lock=under_lock, with_row=with_row)
     except (StorageLimitExceeded, FileTooLargeError):
         return _fail(db, aid, "no_room")
-    # The copy is written. Its row, locked, decides whether it stays: the message deleted for everyone meanwhile
-    # (which removes the rows), the recipient removed or the sender no longer able to send, and the copy goes again.
-    # The conversation's lock first (as post, add_members and remove_member take it), so a removal is either seen
-    # here or waits until this copy's row is written.
-    _lock(db, msg.conversation_id)
-    row = (db.query(ChatAttachment).filter(ChatAttachment.id == aid, ChatAttachment.state == "pending")
-           .with_for_update().first())
-    msg = db.query(ChatMessage).filter(ChatMessage.id == row.message_id).first() if row is not None else None
-    sender = db.query(User).filter(User.id == msg.sender_id).first() if msg is not None and msg.sender_id else None
-    if (row is None or msg is None or msg.deleted_at is not None or sender is None
-            or not _still_sending(db, msg, sender, recipient.id)):
-        _take_back(service, new_file.id, recipient)
-        return _fail(db, aid, "withdrawn") if row is not None else (msg.conversation_id if msg is not None else None)
-    row.state, row.reason, row.source_file_id = "delivered", None, None
-    row.vault_id, row.file_id, row.sent_file_id = target.vault_id, new_file.id, new_file.id
-    conversation_id = msg.conversation_id
-    db.add(SharedItem(file_id=new_file.id, holder_id=recipient.id, sender_id=sender.id,
-                      conversation_id=conversation_id, via="chat"))
-    # Read before the commit, which expires what was loaded: a source file deleted meanwhile still has its row.
-    facts = {"source_file_id": str(source.id), "source_vault_id": str(source.vault_id),
-             "dest_vault_id": str(target.vault_id), "new_file_id": str(new_file.id),
-             "recipient_user_id": str(recipient.id), "resource_id": str(conversation_id)}
-    db.commit()
-    _audit_delivered(db, sender, facts)
+    except _Withdrawn:
+        return _fail(db, aid, "withdrawn")
+    except Exception:
+        _put_away(db, service, file_info)
+        raise
     return conversation_id
 
 
-def _audit_delivered(db, sender, facts: dict) -> None:
+def _still_wanted(db, aid, conversation_id, sender_id, recipient_id):
+    """The attachment's row when the copy just written stays, asked in the transaction that writes its file's row, once
+    the vault's row is locked. None when the message was deleted for everyone meanwhile (which removes the rows), the
+    recipient removed, or the sender no longer able to send.
+
+    What decides is locked, then read again. The rows of the two people first, their keys alone (FOR KEY SHARE, as the
+    rows written below name them): the deletion of an account holds its row while it waits for the conversations of
+    the person's places. Then the conversation, as post, add_members and remove_member take it, so a removal is either
+    seen here or waits until the copy is there. Then the attachment's own row."""
+    from app.core import settings_store
+    from app.core.models import ChatMessage, User
+    db.expire_all()
+    settings_store.forget(db)
+    people = db.query(User).filter(User.id.in_([sender_id, recipient_id])).order_by(User.id).populate_existing()
+    if db.get_bind().dialect.name == "postgresql":
+        people = people.with_for_update(read=True, key_share=True)
+    sender = {user.id: user for user in people.all()}.get(sender_id)
+    if sender is None or _lock(db, conversation_id) is None:
+        return None
+    row = _waiting_row(db, aid)
+    msg = db.query(ChatMessage).filter(ChatMessage.id == row.message_id).first() if row is not None else None
+    wanted = msg is not None and msg.deleted_at is None and _still_sending(db, msg, sender, recipient_id)
+    return row if wanted else None
+
+
+def _put_away(db, service, file_info) -> None:
+    """After a try that failed while the copy's row was written: its bytes go with it, unless the row is there after all
+    (a commit whose answer was lost). Never raises: bytes left are only room on the disk."""
+    from app.core.models import File
+    try:
+        db.rollback()
+        if db.query(File.id).filter(File.id == file_info["id"]).first() is None:
+            service._remove_blobs([file_info["storage_path"]])
+    except Exception as exc:  # noqa: BLE001 -- said in the log
+        from app.core.safe_log import log_failure
+        log_failure("an unfinished chat copy was not removed", exc)
+
+
+def _record_of(db, sender, facts: dict):
     """The audit row of one delivered copy, as a file copy's: the file it came from, the vault it went to and the new
     file's id, so a file a chat carried can be followed from its source to every copy. The sender is the actor.
-    Written after the copy's own commit, from ids read before it; a failure to write it leaves the copy (as the
-    router's rows do)."""
-    try:
-        from app.services.audit_logger import AuditLogger
-        AuditLogger(db).log_action(
-            action="chat_file_delivered", status="success", user=sender, resource_type="file",
-            resource_id=facts["new_file_id"], details=dict(facts))
-    except Exception:  # noqa: BLE001 -- the copy stands without its row
-        pass
+    Written in the copy's own transaction, so there is one for each copy: after it, a sender whose account was deleted
+    at that moment made the row impossible to write, and the copy was taken for one that failed."""
+    from app.services.audit_logger import AuditLogger
+    return AuditLogger(db).build_row(action="chat_file_delivered", status="success", user=sender,
+                                     resource_type="file", resource_id=facts["new_file_id"], details=facts)
 
 
 def _still_sending(db, msg, sender, recipient_id) -> bool:
     """Whether a copy of ``msg``'s file still goes to ``recipient_id``, asked before the copy is written and again
-    after: files in messages and sharing still on for the vault, the sender's account active and still allowed to send
-    files (to download them, and a share type that admits them, as at Send), and the recipient's account active and
-    still in the conversation. So an administrator who turns sharing off stops the copies still waiting."""
+    as its row is: files in messages and sharing still on for the vault, the sender's account active and still allowed
+    to send files (to download them, and a share type that admits them, as at Send), and the recipient's account
+    active and still in the conversation. So an administrator who turns sharing off stops the copies still waiting."""
     from app.core.endpoint_permissions import endpoint_permission_denial
     from app.core.models import ChatMember, User
     if not cs.value(cs.ATTACHMENTS) or not _sharing_on(db):
@@ -2008,15 +2138,6 @@ def _still_sending(db, msg, sender, recipient_id) -> bool:
         return False
     return db.query(ChatMember.user_id).filter(ChatMember.conversation_id == msg.conversation_id,
                                                ChatMember.user_id == recipient_id).first() is not None
-
-
-def _take_back(service, file_id, recipient) -> None:
-    """Remove a copy made for a send that was withdrawn while it was written."""
-    try:
-        service.delete_file(file_id, recipient)
-    except Exception as exc:  # noqa: BLE001 -- said in the log; the file stays in the recipient's Shared folder
-        from app.core.safe_log import log_failure
-        log_failure("a withdrawn chat copy was not removed", exc)
 
 
 def _shown_to(me_id):
@@ -2163,7 +2284,7 @@ def attachment_dict(a, *, written=None, now=None, me_id=None) -> dict:
             meta = {}
     state = a.state
     reason = a.reason if state == "failed" else None
-    if state == "pending" and written is not None and (now or datetime.utcnow()) - written > PENDING_GIVES_UP:
+    if state == "pending" and _given_up(written, now or datetime.utcnow()):
         state, reason = "failed", "interrupted"
     # A row that points at a file: the file sent, a copy kept, a file referenced where it is.
     held = state in ("source", "delivered", "ref")

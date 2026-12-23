@@ -18,7 +18,7 @@ room's channel (a ``ref`` row of ``chat_attachments``, live or kept with its del
 (app/core/kept_chats.py). The file is the only copy there, so the hold keeps it where it lies. Before it asks, the
 trigger takes the rows of the conversations that point at the deleted files FOR KEY SHARE, as the chats' own
 triggers do: an approval that holds them (case_chats.lock) is waited for and then seen. The lock order is the
-approval's: the rows of those files' vaults first (FOR KEY SHARE; most deleting paths hold them already), then the
+approval's: the rows of those files' vaults first (FOR KEY SHARE; the deleting paths hold them already), then the
 conversations. So the functions read the chats' tables, which kept_chats.install builds in the same transaction; the
 start runs both installs and both checks before it serves.
 
@@ -108,9 +108,9 @@ _WAIT_FOR_POINTING = (
     "    ORDER BY c.id FOR KEY SHARE;\n")
 # Before the conversations, the files trigger takes the rows of the vaults that hold a deleted file a reference points
 # at, FOR KEY SHARE in id order: the order an approval takes them in (its vaults FOR UPDATE, then the conversations).
-# Most deleting paths have taken the vault's row already (a no-op then); deleting a whole vault deletes its files
-# before its row (VaultService.delete_vaults_rows_at_once), and would otherwise hold a conversation while it waits for
-# a vault an approval holds while it waits for that conversation.
+# The deleting paths have taken the vault's row already (a no-op then), the deletion of a whole vault too
+# (VaultService.delete_vaults_rows_at_once). One that had not would hold a conversation while it waits for a vault an
+# approval holds while it waits for that conversation.
 _WAIT_FOR_VAULTS = (
     "    PERFORM 1 FROM vaults v WHERE v.id IN (\n"
     "        SELECT d.vault_id FROM deleted d\n"

@@ -696,6 +696,13 @@ def prune_chat_group_calls(p: Pass) -> JobResult:
     return group_calls.prune_group_calls(p)
 
 
+def finish_chat_deliveries(p: Pass) -> JobResult:
+    """Copies of chat files a stopped process left unmade, taken up again, or given up and said so (app/core/chat.py).
+    Deletes nothing, so neither the chat's retention nor the hold switch stops it."""
+    from app.core import chat
+    return chat.finish_deliveries(p)
+
+
 def prune_chat_messages(p: Pass) -> JobResult:
     """Chat messages older than chat_retention_days; none while it is 0, the default (app/core/chat.py)."""
     from app.core import chat
@@ -778,6 +785,7 @@ JOBS: list[Job] = [
     Job("invitations", "Invitations that ended 30 days ago", prune_invitations),
     Job("one_time_proofs", "Reset links and one-time codes that ended 30 days ago", prune_one_time_proofs),
     Job("notifications", "Notifications older than their window", prune_notifications),
+    Job("chat_deliveries", "Copies of chat files a stopped server left unmade", finish_chat_deliveries),
     Job("chat_messages", "Chat messages older than their window", prune_chat_messages, held=True),
     Job("chat_calls", "The record of calls older than the chat's window", prune_chat_calls, held=True),
     Job("chat_group_calls_ended", "Group calls everyone left without a word, ended", end_chat_group_calls),

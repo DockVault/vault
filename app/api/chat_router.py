@@ -582,15 +582,6 @@ def list_messages(conversation_id: uuid.UUID, before: Optional[int] = Query(None
         _raise(exc)
 
 
-def _delivered(cid) -> None:
-    """Tell a conversation's members that its files changed (called by a delivery worker)."""
-    from app.core.database import get_db_context
-    with get_db_context() as db:
-        members = chat.member_ids(db, cid)
-        guarded = chat.asks_second_factor(db, cid)
-    chat.nudge(members, cid, "update", second_factor=guarded)
-
-
 @router.post("/chat/conversations/{conversation_id}/messages")
 def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
                  current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -652,7 +643,7 @@ def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
         # Whoever answers has read what is there (chat.post): its notices go from their other devices too.
         push_notices.after_read(conv.id, current_user.id, push_notices.session_of(db, current_user))
         if posted.pending:
-            chat.deliver_later(posted.pending, _delivered, sender=current_user.id)
+            chat.deliver_later(posted.pending, chat.tell_files_changed, sender=current_user.id)
     return {"message": chat.messages_out(db, current_user, [msg])[0], "made": posted.made}
 
 

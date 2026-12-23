@@ -2293,6 +2293,8 @@ class ChatAttachment(Base):
     # The file the row pointed at when it was written (the file sent, the copy made, the file referenced). No foreign
     # key and never emptied: a file deleted under a legal hold is kept under the same id, and a case opens it by this.
     sent_file_id = Column(UUID(as_uuid=True), nullable=True)
+    # A copy's row and its file are written in one transaction, the file first.
+    file = relationship('File', foreign_keys=[file_id])
 
     __table_args__ = (
         CheckConstraint("state IN ('source', 'pending', 'delivered', 'failed', 'ref')",
@@ -2529,6 +2531,7 @@ class SharedItem(Base):
                              nullable=True)
     via = Column(String(16), nullable=False, default='chat')
     shared_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    file = relationship('File', foreign_keys=[file_id])     # written with its file, the file first
 
     __table_args__ = (Index('idx_shared_item_holder', 'holder_id'),)
 

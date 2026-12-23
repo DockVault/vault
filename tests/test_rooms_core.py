@@ -2631,7 +2631,7 @@ def test_a_room_that_asks_for_a_second_factor_sends_its_chat_frames_only_to_sess
     of sender: a route with its request's database, a worker with a session of its own. The frames of a direct chat
     between the same two people still reach every session. Mutations: the flag not read, read as False, or read
     after the room asks: caught."""
-    from app.api import chat_router, rooms_router
+    from app.api import rooms_router
     w = deal
     sent = _frames(monkeypatch)
     cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
@@ -2645,7 +2645,7 @@ def test_a_room_that_asks_for_a_second_factor_sends_its_chat_frames_only_to_sess
             rooms_router._nudge_room(db, w.rid)                          # General
             rooms_router._nudge_channel(db, cid, _me(db, w.ada))
             chat.nudge([w.bob], cid, "typing", actor=w.ada, db=db)
-        chat_router._delivered(cid)                                       # a worker: a session of its own
+        chat.tell_files_changed(cid)                                      # a worker: a session of its own
         frames = [f for f in sent if f["event"]["owner_user_id"] == str(w.bob)]
         assert len(frames) == 4
         assert {f["event"]["conversation_id"] for f in frames} == {str(w.general), str(cid)}
