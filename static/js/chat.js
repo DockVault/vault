@@ -977,11 +977,12 @@
         const gone = () => closeMenu(false);
         document.addEventListener('pointerdown', away, true);
         window.addEventListener('resize', gone);
-        document.addEventListener('scroll', gone, true);
+        // The person's own scrolling, not that of the list as a message arrives: the menu went away under the pointer.
+        document.addEventListener('wheel', gone, { capture: true, passive: true });
         menu.cleanup = () => {
             document.removeEventListener('pointerdown', away, true);
             window.removeEventListener('resize', gone);
-            document.removeEventListener('scroll', gone, true);
+            document.removeEventListener('wheel', gone, { capture: true });
         };
         openMenuNode = menu;
         entries()[0].focus({ preventScroll: true });
@@ -1309,7 +1310,7 @@
         show(id) {
             const before = this.id;
             this.id = id ? String(id) : null;
-            if (before !== this.id) putAway(before);
+            if (before !== this.id) { closeMenu(false); putAway(before); }
             this.passwords = {};
             this.nodes.clear();
             this.list.replaceChildren();
@@ -1527,9 +1528,11 @@
 
         render() {
             if (!this.id) return;
+            const { id } = this;
+            if (Follow.hold(this.list, () => { if (this.id === id) this.render(); })) return;
             this.list.removeAttribute('aria-busy');
-            const t = thread(this.id);
-            const c = conv(this.id);
+            const t = thread(id);
+            const c = conv(id);
             this.older.hidden = !t.hasOlder;
             const wasAtEnd = this.stuckToBottom;
             // What had the focus in the list (a message's button), found again in the message's new node. By what it
@@ -1925,6 +1928,7 @@
 
         renderChips() {
             const box = this.chips;
+            if (Follow.hold(box, () => this.renderChips())) { this.updateSend(); return; }
             const files = this.editing ? [] : this.files;       // a change is to the text alone
             const at = Array.from(box.children).findIndex((n) => n.contains(document.activeElement));
             // A file's chip, and its Remove with it, stays the same element for as long as the file is in the message:
@@ -2971,7 +2975,7 @@
 
     function renderList() {
         const list = document.getElementById('chat-list');
-        if (!list) return;
+        if (!list || Follow.hold(list, renderList)) return;
         const convs = filteredConversations();
         const inviting = drawInvitations(list, !S.search.trim());
         // A conversation that had the focus keeps it through the redraw.
@@ -3439,7 +3443,7 @@
 
     function renderHead() {
         const head = document.getElementById('chat-main-head');
-        if (!head) return;
+        if (!head || Follow.hold(head, renderHead)) return;
         head.replaceChildren();
         const c = conv(S.activeId);
         if (!c) { head.hidden = true; return; }
@@ -3774,7 +3778,7 @@
     }
 
     function renderDetail() {
-        if (!detail) return;
+        if (!detail || Follow.hold(detail, renderDetail)) return;
         detail.replaceChildren();
         const c = conv(S.activeId);
         if (!c) return;
@@ -3950,6 +3954,7 @@
         if (!f || !S.float) return;
         const c = conv(S.float.id);
         const t = f.querySelector('.chat-float-title');
+        if (Follow.hold(t.parentElement, renderFloatTitle)) return;
         t.replaceChildren();
         if (c) {
             const others = (c.members || []).filter((p) => p.id !== String(S.me));

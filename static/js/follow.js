@@ -20,6 +20,7 @@
 //   Follow.redraw(view, same, draw)   draws a list again and puts back what stayed the same (see below)
 //   Follow.equal(id, was, now)   a `same` for a list whose rows say all there is to them: they look the same
 //   Follow.again(all, at)        remembers which of some controls has the keyboard, to find it among those drawn anew
+//   Follow.hold(box, draw)       true while someone is pressing something in the box: it is drawn as the press ends
 //   Follow.requests(kind, shown, mine)   the Users page drew its requests (what it drew them from, how many of them
 //                                wait for this administrator): the number on the menu's Users
 //   Follow.reset()               signed out: nothing read for the account that left stays
@@ -82,6 +83,58 @@
         };
     }
 
+    // ---- a press under way ------------------------------------------------------------------------------------
+    // A press is a click only where it ends on the element it began on. A list drawn anew in between swallowed it: a
+    // person pressed "Try again" and nothing happened. So a page that draws a list for a reason of its own (a message
+    // came) asks first: `if (Follow.hold(box, draw)) return;`. While something in the box is pressed, by a finger, a
+    // mouse or the space bar, the answer is true, and `draw` is called as soon as the press is over. What the press
+    // itself does is drawn at once. Enter presses a button as the key goes down, so it needs none of this.
+    const PRESS_AT_MOST_MS = 4000;       // one whose end never came (the window was left meanwhile) is given up
+    const TAP_CLICKS_WITHIN_MS = 400;    // the click of a tap comes a moment after the finger left
+    let pressed = null;
+    let pressEnds = 0;
+    const held = new Map();
+
+    function hold(box, draw) {
+        held.delete(box);                // drawn now, or waiting with this drawing
+        if (!pressed || !box.contains(pressed)) return false;
+        held.set(box, draw);
+        return true;
+    }
+
+    function pressBegins(e) {
+        if (!e.isTrusted || (e.type === 'keydown' ? e.key !== ' ' || e.repeat : e.button !== 0)) return;
+        pressed = e.target;
+        clearTimeout(pressEnds);
+        pressEnds = setTimeout(pressOver, PRESS_AT_MOST_MS);
+    }
+
+    // The key or the button is up: the click comes at once, where there is one.
+    function pressLifted(e) {
+        if (!pressed || (e.type === 'keyup' && e.key !== ' ')) return;
+        clearTimeout(pressEnds);
+        pressEnds = setTimeout(pressOver, e.type === 'keyup' || e.pointerType === 'mouse' ? 0 : TAP_CLICKS_WITHIN_MS);
+    }
+
+    function pressOver() {
+        if (!pressed) return;
+        pressed = null;
+        clearTimeout(pressEnds);
+        // After the click has done its work.
+        setTimeout(() => {
+            const all = Array.from(held);
+            held.clear();
+            all.forEach(([box, draw]) => { if (box.isConnected) draw(); });
+        }, 0);
+    }
+
+    ['pointerdown', 'keydown'].forEach((kind) => window.addEventListener(kind, pressBegins, true));
+    ['pointerup', 'keyup'].forEach((kind) => window.addEventListener(kind, pressLifted, true));
+    // A menu that opens, or a finger that scrolls, ends a press without a click.
+    ['click', 'contextmenu', 'pointercancel'].forEach((kind) => window.addEventListener(kind, (e) => {
+        if (e.isTrusted) pressOver();
+    }, true));
+
     // Whether something is being written in `box`: a field has the keyboard, or holds text nobody has sent yet.
     function writing(box) {
         const at = document.activeElement;
@@ -117,7 +170,7 @@
     // not change, what a table was narrowed to, the keyboard on the control that had it, and the list where it was
     // scrolled to.
     function redraw(view, same, draw) {
-        const held = boxesOf(view).map((box) => {
+        const kept = boxesOf(view).map((box) => {
             const rows = Array.from(box.querySelectorAll(view.row));
             const at = box.contains(document.activeElement) ? document.activeElement : null;
             const row = at && at.closest(view.row);
@@ -132,7 +185,7 @@
             };
         });
         draw();
-        held.forEach((h) => {
+        kept.forEach((h) => {
             // The names just drawn open their cards at once, as those that stood there: one of them may have the
             // keyboard.
             if (window.PersonCard) window.PersonCard.ready(h.box);
@@ -395,7 +448,8 @@
         renderCredentialRequests([]);
         renderSsoAdminRequests({});
         [drawn, waits].forEach((kept) => Object.keys(kept).forEach((k) => { delete kept[k]; }));
+        held.clear();
     }
 
-    window.Follow = { notice, signedIn, all, bell, redraw, equal, again, requests, reset, LATER };
+    window.Follow = { notice, signedIn, all, bell, redraw, equal, again, hold, requests, reset, LATER };
 })();

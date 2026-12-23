@@ -269,6 +269,7 @@
     }
 
     function renderBar(bar) {
+        if (window.Follow && Follow.hold(bar, () => renderBar(bar))) return;
         const cid = G.bars.get(bar);
         bar.replaceChildren();
         if (!cid || !offered(cid)) { bar.hidden = true; return; }
@@ -1876,6 +1877,13 @@
         return t;
     }
 
+    // Drawn anew only when it is another one: a press on the button began on it.
+    function drawIcon(button, name) {
+        if (button.dataset.icon === name) return;
+        button.dataset.icon = name;
+        button.replaceChildren(icon(name));
+    }
+
     function render(call) {
         if (!call || !call.grid) return;
         // One tile per person in the call, besides one's own. A tile taken away is no longer watched for its size.
@@ -1937,14 +1945,14 @@
             const none = !call.local || call.local.getAudioTracks().length === 0;
             call.micBtn.disabled = !call.local;
             call.micBtn.classList.toggle('is-off', call.muted || none);
-            call.micBtn.replaceChildren(icon(call.muted || none ? 'mic-off' : 'mic'));
+            drawIcon(call.micBtn, call.muted || none ? 'mic-off' : 'mic');
             call.micBtn.title = call.muted || none ? 'Unmute' : 'Mute';
             call.micBtn.setAttribute('aria-label', call.micBtn.title);
             call.micBtn.setAttribute('aria-pressed', String(call.muted || none));
         }
         if (call.camBtn) {
             call.camBtn.classList.toggle('is-off', !call.camOn);
-            call.camBtn.replaceChildren(icon(call.camOn ? 'video' : 'video-off'));
+            drawIcon(call.camBtn, call.camOn ? 'video' : 'video-off');
             call.camBtn.title = call.camOn ? 'Turn the camera off' : 'Turn the camera on';
             call.camBtn.setAttribute('aria-label', call.camBtn.title);
         }

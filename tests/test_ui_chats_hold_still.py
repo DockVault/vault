@@ -62,11 +62,12 @@ def test_a_message_in_another_chat_leaves_an_invitation_where_it_is(page: Page, 
     box = _button(page, "Launch", "Join").bounding_box()
     page.mouse.move(box["x"] + 9, box["y"] + 9)
     page.mouse.down()
-    _write(cy, chat, "and another")
-    expect(preview).to_have_text("and another", timeout=8000)
+    with page.expect_response(re.compile(r"/chat/conversations$")):         # the list is drawn as the press ends
+        _write(cy, chat, "and another")
     page.wait_for_timeout(600)
     page.mouse.up()
     expect(page.locator(INVITATION)).to_have_count(1, timeout=8000)
+    expect(preview).to_have_text("and another")
     assert [i["title"] for i in _ok(bob.get("/chat/conversations"))["invitations"]] == ["Harbour"]
     # One that changed is drawn as it is now, and the others stay.
     _button(page, "Harbour", "Decline").focus()

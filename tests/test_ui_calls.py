@@ -293,6 +293,37 @@ def test_a_video_call_shows_the_picture_both_ways_and_the_camera_turns_off(media
     assert errors == [], errors
 
 
+def test_a_press_on_the_microphone_counts_as_the_other_one_mutes(media_browser, pair):
+    """The window of the call is drawn anew at each change of the other person's: one that came while a button was
+    down swallowed the press, and the person went on speaking. Mutation: drawn without asking (render): caught."""
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors)
+    b = _page(media_browser, bob, errors)
+    _open_conversation(a, bob["_username"])
+    a.locator("#chat-main-head .chat-call-btn[data-call=audio]").click()
+    b.locator(".call-incoming").get_by_role("button", name="Accept", exact=True).click(timeout=10000)
+    _connected(a)
+    _connected(b)
+    mute = a.locator(".call-stage").get_by_role("button", name="Mute", exact=True)
+    a.wait_for_timeout(1500)                                # what else is drawn as the call connects
+    box = mute.bounding_box()
+    a.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    a.mouse.down()
+    b.locator(".call-stage").get_by_role("button", name="Mute", exact=True).click()
+    a.wait_for_timeout(1000)
+    expect(a.locator(".call-badge", has_text="Muted")).to_have_count(0)
+    a.mouse.up()
+    expect(a.locator(".call-stage").get_by_role("button", name="Unmute", exact=True)).to_be_visible()
+    expect(a.locator(".call-badge", has_text="Muted")).to_be_visible()
+    expect(b.locator(".call-badge", has_text="Muted")).to_be_visible(timeout=5000)
+    assert a.evaluate("() => window.Calls._state.call.local.getAudioTracks().every((t) => !t.enabled)")
+    a.locator(".call-stage").get_by_role("button", name="Leave").click()
+    expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
+    assert _of_the_page(errors) == [], errors
+
+
 def test_a_declined_call_tells_the_caller_and_both_read_the_line(media_browser, pair):
     ada, bob = pair
     _conversation(bob, ada)

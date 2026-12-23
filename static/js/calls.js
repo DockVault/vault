@@ -1541,6 +1541,7 @@
         tellLive();
         const r = root();
         if (!call) { dock(null); r.replaceChildren(); r.className = 'call-root'; returnFocus(); return; }
+        if (window.Follow && Follow.hold(r, render)) return;       // one of its buttons is being pressed
         // The control that had the focus keeps it through the redraw (each change of the call redraws it).
         // (The call itself, focused as it opened, has no key: it takes the focus again.)
         const focusedKey = r.contains(document.activeElement)
