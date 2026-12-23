@@ -192,12 +192,16 @@ PROFILE_KINDS = {**SETTINGS_KINDS, PORT: NUMBER, "name": TEXT, "description": TE
                  "is_default": SWITCH}
 
 
-def wrong_kind(given, kinds: Mapping) -> Optional[str]:
+def wrong_kind(given, kinds: Mapping, stored: Optional[Mapping] = None) -> Optional[str]:
     """What a request is told (400) whose mail settings hold a value of the wrong kind: the first such field and what
-    it must be. None when there is none. A field left out, or given as None (nothing), is of every kind."""
+    it must be. None when there is none. A field left out, or given as None (nothing), is of every kind. One sent back
+    as it is ``stored`` is no change, whatever an earlier release stored; the password is never sent back so."""
     for field, kind in kinds.items():
         value = given.get(field) if isinstance(given, Mapping) else None
-        if value is not None and not _IS[kind](value):
+        if value is None or _IS[kind](value):
+            continue
+        held = (stored or {}).get(field) if field != PASSWORD else None
+        if type(value) is not type(held) or value != held:
             return f"{field} must be {kind}"
     return None
 

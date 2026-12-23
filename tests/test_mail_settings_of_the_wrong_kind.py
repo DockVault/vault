@@ -8,7 +8,8 @@ settings page among them. A sending profile's save and test send took true as po
   confirmation; nothing is stored and nothing is sent. What is of its kind goes on to the confirmation.
 - Each earlier mail setting has the limits of a sending profile's: its length, no control character, a From address a
   message can be sent from, a port in digits. Only a changed one is judged.
-- What an earlier release stored is read as text and a port, so the vault says what it can.
+- What an earlier release stored is read as text and a port, so the vault says what it can, and is no change when it is
+  sent back. Settings no sending profile can be made of leave the messages to be made all the same.
 - The host's mail-server set: tests/test_host_mail.py.
 """
 import typing
@@ -26,6 +27,7 @@ from test_run_admin_refusals import _call, team  # noqa: E402,F401
 from test_run_admin_settings import STEP_UP, settings  # noqa: E402,F401
 from test_run_admins import running  # noqa: E402,F401
 
+from app.api import api_server as api  # noqa: E402
 from app.api import email_studio_router as studio  # noqa: E402
 from app.core import email_send, mail_relay, settings_store  # noqa: E402
 
@@ -115,6 +117,50 @@ def test_a_value_sent_back_as_it_is_stored_is_no_change(settings):
     for field, value in old.items():
         status, answer = _call(w, settings.root, "PUT", "/settings", {**old, field: value + "\n"})
         assert status == 400 and answer["detail"].startswith(f"{field} must "), answer
+
+
+def test_a_value_of_the_wrong_kind_sent_back_as_it_is_stored_is_no_change_either(settings):
+    """Mutations: refused all the same; true taken for the 1 that is stored; a password sent back so, which no page
+    does: caught."""
+    w = settings.w
+    old = {"smtp_server": 7, "from_name": ["a"], "smtp_username": 12345, "smtp_port": 70000,
+           "smtp_allow_insecure_tls": "yes", "smtp_password": 5}
+    with w.factory() as db:
+        settings_store.write(db, settings_store.GLOBAL, old)
+        db.commit()
+        kept = {field: value for field, value in old.items() if field != "smtp_password"}
+        api._validate_settings_payload({"app_name": "After", **kept}, db)
+    assert _call(w, settings.root, "PUT", "/settings", {"app_name": "After", **kept}) == STEP_UP
+    for field, value in (("smtp_server", 8), ("smtp_server", 7.0), ("from_name", ["b"]), ("smtp_port", 70001),
+                         ("smtp_allow_insecure_tls", "no"), ("smtp_password", 5)):
+        answer = _call(w, settings.root, "PUT", "/settings", {**kept, field: value})
+        assert answer == (400, {"detail": f"{field} must be {SETTINGS[field][0]}"}), value
+
+
+def test_settings_no_profile_can_be_made_of_leave_the_messages_to_be_made(settings, monkeypatch, capsys):
+    """A From name longer than a profile takes, from an earlier release, ended the whole step on every start, and the
+    vault had no messages to send. Mutations: one attempt for all three; the driver's words, which hold the values, in
+    the line: caught."""
+    from contextlib import contextmanager
+    w = settings.w
+
+    @contextmanager
+    def of_its_own():
+        with w.factory() as db:
+            yield db
+
+    def too_long(db):
+        raise ValueError("value too long: from_name='Somebody'")
+    with w.factory() as db:
+        for model in (studio.EmailAction, studio.EmailTemplate):
+            db.query(model).delete()
+        db.commit()
+    monkeypatch.setattr("app.core.database.get_db_context", of_its_own)
+    monkeypatch.setattr(email_send, "seed_default_profile", too_long)
+    api._seed_default_email_profile()
+    assert _rows(w, "email_actions") and _rows(w, "email_templates")
+    said = capsys.readouterr().out
+    assert "Seeding the default email sending profile(s) was skipped: ValueError" in said and "Somebody" not in said
 
 
 def _ways(t):

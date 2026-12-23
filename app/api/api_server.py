@@ -5953,7 +5953,8 @@ async def update_settings(
     An SMTP password is stored sealed, as a sending profile's is. A mail setting of the wrong kind is refused (400),
     naming it: stored, it would end every later look at the mail settings in an error. So is one changed to what a
     sending profile does not take, with which no message could be sent."""
-    wrong = _mail_relay.wrong_kind(payload, _mail_relay.SETTINGS_KINDS)
+    stored_settings = _global_settings_blob(db)
+    wrong = _mail_relay.wrong_kind(payload, _mail_relay.SETTINGS_KINDS, stored_settings)
     if wrong:
         raise HTTPException(status_code=400, detail=wrong)
     from app.core import run_admins
@@ -5971,7 +5972,6 @@ async def update_settings(
     #  * a save that changes the SMTP settings (the server, port, username, certificate check, or any
     #    password sent) requires admin.mail_relay.write instead, on the same terms. A whole-page save sends
     #    them back as they are stored, which changes nothing.
-    stored_settings = _global_settings_blob(db)
     past = _mail_relay.past_the_limits(stored_settings, payload)
     if past:
         raise HTTPException(status_code=400, detail=past)
@@ -34434,25 +34434,25 @@ def _seal_stored_mail_passwords():
 def _seed_default_email_profile():
     """Import the legacy global SMTP config into a default sending profile on first boot after this
     feature lands (idempotent — a no-op once any profile exists), so system mail and the Email Studio
-    start from the config the deployment already had."""
-    try:
-        from app.core.database import get_db_context
-        from app.core import email_send
-        from app.core.email_actions import seed_email_actions, seed_default_templates
-        with get_db_context() as db:
-            if email_send.seed_default_profile(db):
-                print("[OK] Seeded default email sending profile from legacy SMTP config")
-            n = seed_email_actions(db)
-            if n:
-                print(f"[OK] Seeded {n} automated-email action(s)")
-            # Materialize each action's built-in default template and pre-bind it (idempotent; never
-            # overwrites an admin's own template choice). Runs after the actions exist so it can bind,
-            # and self-heals an unbound SYSTEM action against an existing default (see seed_default_templates).
-            t = seed_default_templates(db)
-            if t:
-                print(f"[OK] Seeded {t} default email template(s)")
-    except Exception as e:
-        print(f"⚠ Default email profile seed skipped: {e}")
+    start from the config the deployment already had.
+
+    Then the automated emails' actions, and each action's built-in default template, pre-bound to it
+    (idempotent; never overwrites an admin's own template choice). In this order, so that the templates find
+    the actions to bind; that also self-heals an unbound SYSTEM action against an existing default (see
+    seed_default_templates). Each on its own: a From name longer than a profile takes, which an earlier release
+    stored, kept every later start from making the actions and the templates too."""
+    from app.core.database import get_db_context
+    from app.core import email_actions, email_send
+    for what, seed in (("default email sending profile(s)", email_send.seed_default_profile),
+                       ("automated-email action(s)", email_actions.seed_email_actions),
+                       ("default email template(s)", email_actions.seed_default_templates)):
+        try:
+            with get_db_context() as db:
+                made = int(seed(db))
+            if made:
+                print(f"[OK] Seeded {made} {what}")
+        except Exception as e:  # noqa: BLE001 -- by its type alone: a driver's message holds the values
+            print(f"⚠ Seeding the {what} was skipped: {type(e).__name__}")
 
 
 def _app_version():
