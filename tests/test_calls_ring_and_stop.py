@@ -9,6 +9,7 @@ handed to a tab as its own line would. So:
     when the page has asked again, and from the other tabs with it;
   * a call taken where the vault could not be reached is shown again in every tab, for as long as it rings there, also
     in a tab that reaches the vault for the calls and not for their settings, and in whatever order the tabs hear of it;
+  * a group call that could not be joined for the same reason keeps its card (static/js/group_calls.js);
   * a call that nobody answered says that nobody is at the page, one that was taken or declined does not;
   * the tab says that it rings for as long as a card is there and it has no call of its own, and that somebody is there
     only once it has a call.
@@ -28,7 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PRELUDE = r"""
 const fs = require('fs');
 const vm = require('vm');
-const SOURCE = fs.readFileSync('static/js/calls.js', 'utf8');
+const SOURCES = {};
+for (const file of ['calls.js', 'group_calls.js']) SOURCES[file] = fs.readFileSync('static/js/' + file, 'utf8');
 const CID = '11111111-2222-4333-8444-555555555555';
 const settle = async () => { for (let i = 0; i < 10; i += 1) await new Promise((r) => setImmediate(r)); };
 const channels = [];
@@ -62,7 +64,7 @@ function element(tag) {
     return e;
 }
 
-function tab(name, vault, { slow = null } = {}) {
+function tab(name, vault, { slow = null, file = 'calls.js' } = {}) {
     const heard = {};
     const t = { name, asked: [], rings: [], calls: [], closed: [], nobody: [], said: [], broken: null,
         rungOut: [] };
@@ -129,8 +131,9 @@ function tab(name, vault, { slow = null } = {}) {
     ctx.navigator.mediaDevices.getUserMedia = async () => new ctx.MediaStream();
     ctx.window = ctx;
     vm.createContext(ctx);
-    new vm.Script(SOURCE, { filename: 'calls.js' }).runInContext(ctx);
+    new vm.Script(SOURCES[file], { filename: file }).runInContext(ctx);
     t.Calls = ctx.Calls;
+    t.page = ctx;
     t.on = (type, detail) => (heard[type] || []).forEach((fn) => fn({ detail }));
     t.live = (event, id) => t.on('dockvault:call', Object.assign({ call_id: id, conversation_id: CID }, event));
     t.cards = () => Array.from(ctx.Calls._state.incoming.keys());
@@ -400,6 +403,38 @@ out({ shown, asks, between, cards: [a.cards(), b.cards()], ringing: [a.ringing()
     assert out["shown"] == [["c1"], ["c1"]] and out["asks"] == 1, "the other tab was not asking: not this order"
     assert out["between"] == between
     assert out["cards"] == [[], []] and out["ringing"] == [False, False]
+
+
+@pytest.mark.parametrize("says, stays", [("{}", True), ("{ status: 503 }", True), ("{ status: 404 }", False)])
+def test_a_group_call_that_could_not_be_joined_keeps_its_card_unless_the_vault_says_otherwise(says, stays):
+    """A Join lost with the network asks again who is in the call, which is lost too: the call goes on, and the way
+    into it stays, where the bar offered to start another."""
+    out = _node("""
+const call = { id: 'g1', kind: 'audio', state: 'active', max_people: 6, people: [{ user_id: 'ada', device: 'x' }] };
+const t = tab('t', { live: [] }, { file: 'group_calls.js' });
+const chat = { byId: new Map([[CID, { id: CID, kind: 'group', members: [{ id: 'ada', username: 'ada' }] }]]),
+    config: { settings: { calls: true, group_calls: true } } };
+t.page.Chat = { _state: chat };
+t.on('dockvault:signed-in');
+const answer = t.page.apiRequest;
+t.page.apiRequest = async (path, o) => (path.endsWith('/group-call') && !(t.broken && t.broken(path)) ? { call }
+    : answer(path, o));
+const bar = t.page.document.createElement('div');
+t.page.document.body.appendChild(bar);
+t.page.GroupCalls.attach(bar, CID);
+await settle();
+const words = (n) => [n.textContent].concat(...n.children.map(words)).filter(Boolean);
+const before = words(bar);
+t.broken = () => Object.assign(new Error('no'), %s);
+const find = (n, text) => (n.on.click && words(n).includes(text) ? n
+    : n.children.reduce((f, c) => f || find(c, text), null));
+find(bar, 'Join').on.click();
+await settle();
+out({ before, after: words(bar), said: t.said });
+""" % says)
+    assert "Join" in out["before"] and "A group call is going on" in out["before"]
+    assert out["said"] == ["no"] or out["said"] == ["Calls are not available."], out
+    assert ("Join" in out["after"]) is stays and ("Start a group call" in out["after"]) is not stays
 
 
 def test_a_network_that_stays_away_is_asked_again_and_the_card_comes_with_it():

@@ -248,8 +248,10 @@
             const out = await api(`/chat/conversations/${encodeURIComponent(conversationId)}/group-call`);
             if (out && out.call) G.cards.set(conversationId, out.call);
             else G.cards.delete(conversationId);
-        } catch (_) {
-            G.cards.delete(conversationId);
+        } catch (e) {
+            // Only by the vault's own word. Where it could not be reached (a Join lost on its way asks again here), the
+            // call goes on for all this page knows, and its card with Join stays.
+            if (e && e.status >= 400 && e.status < 500 && e.status !== 429) G.cards.delete(conversationId);
         }
         renderBars(conversationId);
     }
