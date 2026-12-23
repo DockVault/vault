@@ -1103,6 +1103,15 @@ def test_a_handshake_that_has_begun_goes_after_those_with_nothing_to_do_and_not_
     assert came.place and held[0].ended and not held[4].ended
 
 
+def test_a_handshake_older_than_ten_seconds_still_goes_after_those_with_nothing_to_do():
+    crowd = _Crowd(3)
+    held = [crowd.come("phone", "handshake", age=20), crowd.come("a", "answered", age=3), crowd.come("b", age=3)]
+    held[0].raw.begun = held[2].raw.begun = True       # the last is through with it, and says nothing
+    for left in ([held[0], held[1]], [held[0]], []):
+        assert crowd.come("new", "busy").place
+        assert [one for one in held if not one.ended] == left
+
+
 @pytest.mark.parametrize("stock", [False, True], ids=["uvloop", "asyncio"])
 def test_of_six_the_idle_go_before_a_handshake_that_has_begun(monkeypatch, stock):
     monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(6))
@@ -2025,6 +2034,16 @@ def test_a_step_of_the_stop_that_goes_wrong_costs_that_connection_alone(monkeypa
 
 def _wrong(*_, **__):
     raise TypeError("something nobody thought of")
+
+
+@pytest.mark.parametrize("how", HOW)
+def test_a_connection_whose_end_goes_wrong_gives_its_place_back(monkeypatch, how):
+    monkeypatch.setattr(rg.RequestGuard, "_stop_timers", _wrong)
+    with gs.Server(rg.server_options(), **how) as s:
+        with s.connect() as one:
+            one.sendall(GET)
+            assert gs.heard(one, until=b"/a 0")
+        assert gs.wait_for(lambda: not s.connections.places and not s.connections.of, 5)
 
 
 def _a_place_goes_wrong(crowd, held, _waits):
