@@ -115,15 +115,16 @@ def test_each_row_asks_for_its_version_with_its_words():
         assert rbm.KEYS.index(key) >= rbm.KEYS.index(rbm.GROUP_CHOICES), "a new row takes the next lock, never one"
     assert rbm.KEYS.index(rbm.PQ_KEY_WRAPS) == len(rbm.KEYS) - 1, "the newest row takes the next lock"
     assert rbm.texts(rbm.PQ_WRAPS)[1] == (
-        "Roll back only from a backup taken before the upgrade. Under ALLOW_START_ON_NEWER_DATA, do not restore "
-        "anyone from a recovery kit. A person it removes and adds back keeps the failure reports they made before.")
+        "This cannot be undone. Restore a backup taken before the first post-quantum key was made. Under "
+        "ALLOW_START_ON_NEWER_DATA, do not restore anyone from a recovery kit. A person it removes and adds back keeps "
+        "the failure reports they made before.")
     assert rbm.texts(rbm.PQ_ONLY_VAULTS)[1] == (
-        "Some zero-knowledge vaults hold only post-quantum key wraps. An older release cannot open them, and an "
-        "owner key reset in it would make them classical again. Roll back only from a backup.")
+        "This cannot be undone. Restore a backup taken before the first post-quantum key was made. An owner key reset "
+        "in an older release would leave these files and names behind.")
     assert rbm.texts(rbm.PQ_KEY_WRAPS)[1] == (
-        "Roll back only from a backup taken before the upgrade. Started anyway under ALLOW_START_ON_NEWER_DATA, it "
-        "opens the vaults through their classical wraps, and the release that wrote the post-quantum wraps sets them "
-        "in order again when it runs.")
+        "This cannot be undone. Restore a backup taken before the first post-quantum key wrap was made. Started anyway "
+        "under ALLOW_START_ON_NEWER_DATA, it opens the vaults through their classical wraps, and the release that "
+        "wrote the post-quantum wraps sets them in order again when it runs.")
     assert "release before 0.41.0 " in rbm.texts(rbm.PQ_WRAPS)[0]
     assert "release before 0.41.1 " in rbm.texts(rbm.PQ_ONLY_VAULTS)[0]
     assert "release before 0.41.1 " in rbm.texts(rbm.PQ_KEY_WRAPS)[0]
@@ -203,6 +204,24 @@ def test_a_later_build_writes_the_wraps_rows_so_that_this_release_is_refused(mak
     with pytest.raises(dr.NewerDataRefusal) as refused:
         dr.check(db.connection(), "0.41.0", allow=False)
     assert f"({rbm.PQ_KEY_WRAPS}): " in str(refused.value) and "release before 0.41.1 " in str(refused.value)
+
+
+def test_an_older_release_shows_what_to_do_first_and_the_reason_and_the_way_back_agree():
+    """The words as 0.40.0 composes them (its opening words, unchanged since 0.33.1: "To go back to this version, first
+    undo it with the newer version: "), on both rows: what follows them says first that there is no undo and which
+    backup to restore. The reason and the way back say the same of an owner key reset in an older release: it leaves the
+    files and names behind (they stay under epochs it cannot open), never that it makes them classical again."""
+    rows = [dr.Requirement(key=key, requires_at_least="0.41.0", reason=rbm.texts(key)[0], undo=rbm.texts(key)[1],
+                           since=None) for key in (rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS)]
+    shown = dr.refusal_message(rows, "0.40.0")
+    opening = "  To go back to this version, first undo it with the newer version: "
+    first = "This cannot be undone. Restore a backup taken before the first post-quantum key was made."
+    for key in (rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS):
+        assert f"({key}): {rbm.texts(key)[0]}\n{opening}{first}" in shown, (key, shown)
+    reason, undo = rbm.texts(rbm.PQ_ONLY_VAULTS)
+    assert "owner key reset there would leave them behind" in reason
+    assert "owner key reset in an older release would leave these files and names behind" in undo
+    assert "classical" not in reason + undo
 
 
 @pytest.mark.parametrize("value, newer", [

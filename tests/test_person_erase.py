@@ -637,6 +637,28 @@ def test_a_table_that_refers_to_an_account_is_declared_as_holding_its_id():
     assert declared == _ACCOUNT_ID_DECLARED_AS_NO_PERSON
 
 
+# The tables of the post-quantum key wraps (app/core/models.py), each entry told by the keys it has to the account.
+_PQ_TABLES = ("user_key_components", "user_key_generations", "zk_account_challenges", "zk_envelope_fetches",
+              "zk_web_only_choices", "key_wrap_reports", "key_wraps", "vault_team_key_components")
+
+
+def test_each_table_of_the_key_wraps_says_what_the_accounts_deletion_does_to_it():
+    """What the database does to each table when an account is deleted is in its keys to the account
+    (tests/test_pq_wraps_pg.py runs them on PostgreSQL): a key that deletes the row says "deleted with the account"
+    (a person's key, or a report with its reporter); keys that only empty a column say the table holds account ids
+    only (a wrap keeps who wrote and checked it as ids, emptied with that account; a team key who wrote it).
+    Mutations: key_wraps' entry made "deleted with the account", or key_wrap_reports' "ids only": caught."""
+    for name in _PQ_TABLES:
+        actions = {(fk.ondelete or "").upper() for fk in Base.metadata.tables[name].foreign_keys
+                   if fk.column.table.name == "users"}
+        assert actions, name
+        if "CASCADE" in actions:
+            assert pe.COVERAGE[name] == pe.DELETED, name
+        else:
+            assert actions == {"SET NULL"} and pe.COVERAGE[name] == pe.IDS_ONLY, name
+    assert pe.COVERAGE["key_wraps"] == pe.IDS_ONLY and pe.COVERAGE["key_wrap_reports"] == pe.DELETED
+
+
 def test_what_a_case_keeps_of_chats_is_described_as_it_is_kept():
     """A case's records of the chats it covers, and of the rooms someone it holds left, have no key to the account and
     are not cleared with it: they go with the case (the data inventory says nothing else deletes them). What a hold

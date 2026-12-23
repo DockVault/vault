@@ -44,8 +44,10 @@ TABLES = ("vaults", "vault_member_keys", "files", "folders")
 
 REASON = ("Some zero-knowledge vaults hold files or names that only post-quantum key wraps open. A release before "
           "{introduced} cannot open them, and an owner key reset there would leave them behind.")
-UNDO = ("Some zero-knowledge vaults hold only post-quantum key wraps. An older release cannot open them, and an "
-        "owner key reset in it would make them classical again. Roll back only from a backup.")
+# Shown by an older image after its own opening words, as pq_wrap_marker.UNDO is: what to do first, then what a reset
+# there does, in the words of REASON (it leaves them behind: they stay sealed under the epochs it cannot open).
+UNDO = ("This cannot be undone. Restore a backup taken before the first post-quantum key was made. An owner key reset "
+        "in an older release would leave these files and names behind.")
 # What opens such a vault in this tree, as "path:function": none yet. The browser can open a version-3 wrap
 # (static/js/ecc_crypto.js), but no route hands it one.
 READERS = ()

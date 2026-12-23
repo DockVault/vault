@@ -17990,19 +17990,30 @@ async def delete_user(
     main_service = None
     try:
         lost = _account_lost_standing(db, user, actor=current_user, because="deleted")
-        if main_id is not None:
-            main_service = VaultService(db, PermissionService(db))
-            db.add(AuditLogger(db).build_row(action="vault_deleted", status="success", user=current_user,
-                                             resource_type="vault", resource_id=str(main_id),
-                                             details={"main_vault": True, "with_account": str(user_id)}))
-            # Its statements run now: the vaults trigger refuses here a hold placed after the checks above.
-            main_service.delete_vaults_rows_at_once([main_id], current_user)
-        no_key_came_meanwhile(db, user.id)
-        from app.core import rollback_markers
-        # The database's cascade deletes the account's member rows, which may leave a vault with no version-2 wrap.
-        rollback_markers.mark(db, rollback_markers.PQ_ONLY_VAULTS)
-        db.delete(user)
-        db.commit()
+
+        # The deletion itself in a worker thread (_in_a_worker_thread), on the same session and connection, in the
+        # same order: the database's cascade and the ids it empties take time in proportion to the account's rows
+        # (keys, wraps, reports), and on the event loop that time held every other request. The locks above are
+        # already held; the turn order is unchanged, and a failure there rolls back the withdrawal with it.
+        def _delete_the_account():
+            service = None
+            if main_id is not None:
+                service = VaultService(db, PermissionService(db))
+                db.add(AuditLogger(db).build_row(action="vault_deleted", status="success", user=current_user,
+                                                 resource_type="vault", resource_id=str(main_id),
+                                                 details={"main_vault": True, "with_account": str(user_id)}))
+                # Its statements run now: the vaults trigger refuses here a hold placed after the checks above.
+                service.delete_vaults_rows_at_once([main_id], current_user)
+            no_key_came_meanwhile(db, user.id)
+            from app.core import rollback_markers
+            # The database's cascade deletes the account's member rows, which may leave a vault with no version-2
+            # wrap.
+            rollback_markers.mark(db, rollback_markers.PQ_ONLY_VAULTS)
+            db.delete(user)
+            db.commit()
+            return service
+
+        main_service = await _in_a_worker_thread(db, _delete_the_account)
     except (_OperationalError, _StaleDataError) as failed:
         if isinstance(failed, _OperationalError) and \
                 getattr(getattr(failed, "orig", None), "pgcode", None) != DEADLOCK_DETECTED:

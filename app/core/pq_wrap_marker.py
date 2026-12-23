@@ -30,8 +30,11 @@ TABLES = ("user_keypairs",)
 REASON = ("People here hold post-quantum keys or private-key envelopes in the newer format. A release before "
           "{introduced} reads neither: it cannot change such a person's passphrase or export their recovery kit, "
           "and its recovery kit restore overwrites the newer envelope, losing the post-quantum key it holds.")
-UNDO = ("Roll back only from a backup taken before the upgrade. Under ALLOW_START_ON_NEWER_DATA, do not restore "
-        "anyone from a recovery kit. A person it removes and adds back keeps the failure reports they made before.")
+# Shown by an older image after its own opening words ("To go back to this version, first undo it with the newer
+# version:"), so what to do comes first: nothing undoes it in place.
+UNDO = ("This cannot be undone. Restore a backup taken before the first post-quantum key was made. Under "
+        "ALLOW_START_ON_NEWER_DATA, do not restore anyone from a recovery kit. A person it removes and adds back keeps "
+        "the failure reports they made before.")
 
 # What reads keys and newer envelopes in this tree, as "path:function": the browser's reader of a version-2
 # envelope, the hybrid key's seed in it, and the change of passphrase that keeps it.

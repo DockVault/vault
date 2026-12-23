@@ -1431,8 +1431,9 @@ Added by the amendment of 2026-12-22:
 - **The first data marker.** The transaction that writes the first hybrid key or version-2 envelope also
   brings the marker `older-releases-refuse-pq-wraps` up to date (module `app/core/pq_wrap_marker.py`). It is
   a derived row in the shape of `app/core/rollback_markers.py`: it holds while any version-2 envelope or
-  hybrid component exists, and ends when none does. Its undo text: "Roll back only from a backup taken
-  before the upgrade. Under ALLOW_START_ON_NEWER_DATA, do not restore anyone from a recovery kit."
+  hybrid component exists, and ends when none does. Its undo text: "This cannot be undone. Restore a backup
+  taken before the first post-quantum key was made. Under ALLOW_START_ON_NEWER_DATA, do not restore anyone
+  from a recovery kit."
 - **The marker of the wraps** (amendment of 2026-12-23). The transaction that writes the first `key_wraps`
   row, of any kind, brings `older-releases-refuse-version-3-wraps` up to date (module
   `app/core/pq_key_wraps_marker.py`), a row of the same shape that ends by itself when no row is left. Each
@@ -1732,9 +1733,9 @@ that entry's generation holds a version-2 wrap. Only a vault that took part (a `
 holds: once nothing uses such an epoch and no current epoch is version-3 only, an older image can open
 everything that is left. The escape of section 13 skips every marker alike, so this row changes what an
 older image is told, not whether it starts. Like the marker of the wraps (13), it asks for 0.41.1 until a
-release opens such a vault. Its undo text: "Some zero-knowledge vaults hold only
-post-quantum key wraps. An older release cannot open them, and an owner key reset in it would make them
-classical again. Roll back only from a backup." `dockvault.py update` names it as a reason a rollback is
+release opens such a vault. Its undo text: "This cannot be undone. Restore a backup
+taken before the first post-quantum key was made. An owner key reset in an older release would leave these
+files and names behind." `dockvault.py update` names it as a reason a rollback is
 refused, unless forced.
 
 An older image started under the escape on such data opens none of the vault's files: it shows the vault

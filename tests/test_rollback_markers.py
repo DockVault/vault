@@ -1301,7 +1301,7 @@ def test_every_deletion_the_databases_cascade_carries_to_a_vaults_member_rows_br
         for function, nodes in _functions(ast.parse(text)):
             if _deletes(source, nodes, reached):
                 found.append((path.relative_to(ROOT).as_posix(), function.name, _marks_key(nodes, "PQ_ONLY_VAULTS")))
-    assert sorted(found) == [("app/api/api_server.py", "delete_user", True),
+    assert sorted(found) == [("app/api/api_server.py", "_delete_the_account", True),
                              ("app/core/host_accounts.py", "delete_person", True),
                              ("app/services/vault_service.py", "delete_vaults_rows_at_once", True)]
 

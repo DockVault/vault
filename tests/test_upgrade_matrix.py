@@ -2291,3 +2291,22 @@ def test_the_suites_that_read_the_matrix_check_out_history():
         text = (workflows / name).read_text(encoding="utf-8")
         checkout = text.split(marker, 1)[1].split("- name:", 1)[0]
         assert "fetch-depth: 0" in checkout, name
+
+
+def test_every_rollback_marker_is_a_condition_of_each_edge_into_the_release_that_brings_it():
+    """A rollback marker (app/core/rollback_markers.py, ROWS: its key and the release that introduced it) stops every
+    earlier release from starting while its state holds, so each edge into that release names it: a condition that
+    blocks the rollback and whose query reads the marker's row by its key. A release that has no edge yet (one
+    being prepared, before its release commit) is not asked; once its edge is written, a marker it leaves out fails
+    here. Mutation: one marker's key taken out of an edge's query: caught."""
+    from app.core import rollback_markers as rbm
+    data = json.loads(MATRIX_PATH.read_text(encoding="utf-8"))
+    asked, missing = 0, []
+    for row in rbm.ROWS:
+        for edge in (e for e in data["edges"] if e["to"] == row.introduced):
+            asked += 1
+            if not any(c.get("blocks_rollback") is True and f"'{row.key}'" in c.get("detect", "")
+                       for c in edge.get("conditions", [])):
+                missing.append(f"{edge['from']} -> {edge['to']}: {row.key}")
+    assert not missing, missing
+    assert asked >= 12, "not vacuous: the markers of 0.37.0, 0.39.0 and 0.40.0 are asked"
