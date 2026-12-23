@@ -196,7 +196,9 @@ def test_the_sign_ins_and_the_other_auth_requests_are_counted_as_before(monkeypa
     live = create_access_token(dict(CLAIMS), timedelta(minutes=5))
     auth = "rate_limit:api:auth"
     assert _counted(monkeypatch, "POST", "/auth/login") == (auth, f"ip:{ADDRESS}", 10, 60)
-    assert _counted(monkeypatch, "GET", "/auth/policy") == (auth, f"ip:{ADDRESS}", 10, 60)
+    # What the sign-in page reads as it opens is no sign-in, and takes none away from the people of an address.
+    assert _counted(monkeypatch, "GET", "/auth/policy") == ("rate_limit:api:default", f"ip:{ADDRESS}", 100, 60)
+    assert _counted(monkeypatch, "POST", "/auth/policy") == (auth, f"ip:{ADDRESS}", 10, 60)
     assert _counted(monkeypatch, "GET", "/auth/session", f"Bearer {live}") == (auth, "user:u1", 10, 60)
     # An expired token names no one anywhere else: by address, as before.
     assert _counted(monkeypatch, "GET", "/auth/session", f"Bearer {expired}") == (auth, f"ip:{ADDRESS}", 10, 60)

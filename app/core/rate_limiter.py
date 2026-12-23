@@ -93,11 +93,18 @@ CALL_POST_KINDS = frozenset({"calls", "group-calls"})
 RATE_LIMIT_EXCLUDE_PATHS = ("/docs", "/openapi.json", "/redoc", "/health")
 
 
+# What the sign-in page reads each time it is opened: how one signs in here. It takes no password and tries nothing, so
+# it is counted as any other read. Counted with the sign-ins, which go by address and ten a minute, it took half of them:
+# in an office behind one address the sixth person of a minute was refused.
+SIGN_IN_PAGE_PATH = "/auth/policy"
+
+
 def classify_api_rate_limit(method: str, path: str) -> str:
     """Return one general-API class with auth > upload(_chunk) > download > poll > call > default precedence.
 
     Auth covers every /auth route plus logout (the web app's sign-out at the auth budget in a bucket
-    of its own: SIGN_OUT_BUCKET, below). A resumable upload's per-CHUNK PUTs go to their own
+    of its own: SIGN_OUT_BUCKET, below), but for what the sign-in page reads as it loads (SIGN_IN_PAGE_PATH). A
+    resumable upload's per-CHUNK PUTs go to their own
     high-limit `upload_chunk` bucket (one upload is dozens–thousands of requests, so they must NOT
     share the small operation-level `upload` bucket used for init/complete — that throttled large
     files mid-transfer). Download covers the file-content GET. Poll covers the timer-polled read
@@ -108,6 +115,8 @@ def classify_api_rate_limit(method: str, path: str) -> str:
     """
     method = (method or "").upper()
     path = (path or "/").rstrip("/") or "/"
+    if method == "GET" and path == SIGN_IN_PAGE_PATH:
+        return "default"
     if path == "/auth" or path.startswith("/auth/") or path == "/api/logout":
         return "auth"
 
@@ -855,6 +864,17 @@ return {over, tostring(reset_at)}
         return remaining, reset_time
 
 
+def _refusal(category: str, identifier: str, seconds: int) -> str:
+    """What a request over its class's limit is told. For a sign-in, whose limit all people behind one address share, it
+    says so, and how long to wait: nobody there did anything wrong."""
+    if category != "auth":
+        return "Rate limit exceeded. Please try again later."
+    wait = "1 second" if seconds == 1 else f"{seconds} seconds"
+    if identifier.startswith("ip:"):
+        return f"Many sign-ins are coming from your network at the moment. Try again in {wait}."
+    return f"Many requests are coming from your account at the moment. Try again in {wait}."
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """
     FastAPI middleware for automatic rate limiting.
@@ -1038,7 +1058,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return JSONResponse(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 content={
-                    "detail": "Rate limit exceeded. Please try again later.",
+                    "detail": _refusal(category, identifier, retry_after),
                     "retry_after": retry_after,
                 },
                 headers=headers,

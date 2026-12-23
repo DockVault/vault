@@ -2392,6 +2392,29 @@ function _dropAHashThisPageDidNotWrite() {
 window.addEventListener('popstate', _dropAHashThisPageDidNotWrite);
 window.addEventListener('hashchange', _dropAHashThisPageDidNotWrite);
 
+// The answer to a sign-in, sent again by itself while the server takes no more of them from this address. All people
+// behind one address share that limit, so an office signing in in the morning meets it. Only the answer that says so is
+// waited out (429 with ``retry_after`` in it: the password was not looked at), never an account's own pause after wrong
+// passwords. ``wanted``: whether this is still the sign-in asked for; null when it is not. ``said`` gets the seconds.
+const SIGN_IN_TRIES = 4;
+const SIGN_IN_PAUSE_MOST_MS = 90000;
+let _passwordTries = 0;
+async function _whenSignInsAreTaken(send, wanted, said) {
+    for (let attempt = 1; ; attempt++) {
+        const resp = await send();
+        if (!wanted()) return null;
+        const asked = resp.status === 429 ? _retryAfterMs(resp.headers.get('Retry-After')) : null;
+        if (asked === null || asked > SIGN_IN_PAUSE_MOST_MS || attempt >= SIGN_IN_TRIES) return resp;
+        const body = await resp.clone().json().catch(() => null);
+        if (!body || typeof body.retry_after !== 'number') return resp;
+        // Up to twenty seconds more, so that those who wait do not all come back in the same second.
+        const wait = asked + Math.random() * 20000;
+        said(Math.ceil(wait / 1000));
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        if (!wanted()) return null;
+    }
+}
+
 // Login
 document.getElementById('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -2411,20 +2434,29 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
     // under the person signing in (_replacePageAfterSignOut).
     _signingIn = true;
     _passwordSending = true;
+    const mine = ++_passwordTries;
     try {
         // X-DV-Client: the session this sign-in opens goes into the browser's cookie (authHeaders).
         const headers = { 'Content-Type': 'application/json', 'X-DV-Client': 'page' };
         // A sign-in a passkey started, waiting for its password: the stage's token says which account.
         if (_passwordStage) Object.assign(headers, authHeaders(_passwordStage.token));
-        const response = await _signInFetch(`${API_BASE}/auth/login`, {
+        const response = await _whenSignInsAreTaken(() => _signInFetch(`${API_BASE}/auth/login`, {
             method: 'POST',
             headers,
             body: JSON.stringify({
                 username: username,
                 password: password
             })
+        }), () => mine === _passwordTries, (seconds) => {
+            errorDiv.textContent = 'Many people are signing in from your network at the moment. '
+                + `This page tries again by itself in about ${seconds} seconds.`;
+            errorDiv.className = 'alert alert-info mt-md';
+            errorDiv.style.display = 'block';
         });
-        
+        if (!response) return;                   // the form was sent again meanwhile: that one goes on
+        errorDiv.style.display = 'none';
+        errorDiv.className = 'alert alert-error mt-md';
+
         if (!response.ok) {
             const error = await response.json().catch(() => ({ detail: 'Invalid credentials' }));
             throw new Error(error.detail || 'Invalid credentials');
@@ -2528,7 +2560,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
         errorDiv.style.display = 'block';
         _signInEnded(error.message);
     } finally {
-        _passwordSending = false;
+        if (mine === _passwordTries) _passwordSending = false;
     }
 });
 
