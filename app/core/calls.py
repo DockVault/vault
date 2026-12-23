@@ -529,6 +529,9 @@ def signal(db, me, call_id, device: str, data) -> Signal:
     party = _party(call, me)
     if call.state != ACTIVE or _over(call):
         raise chat.ChatError(409, "This call is not going on.")
+    # The one who called makes the offers, the other answers them and asks for a new one (restart).
+    if cleaned["type"] in ("offer", "answer") and (cleaned["type"] == "offer") != (party == "caller"):
+        raise chat.ChatError(409, "This call setup message is for the other side to send.")
     if party == "caller":
         if device != call.caller_device:
             raise chat.ChatError(409, "This call is going on in another window.")
@@ -591,6 +594,17 @@ def ice_servers(user, *, relay: bool = False) -> list:
         digest = hmac.new(secret.encode("utf-8"), username.encode("utf-8"), hashlib.sha1).digest()
         out.append({"urls": turn, "username": username, "credential": base64.b64encode(digest).decode("ascii")})
     return out
+
+
+def relay_seconds() -> int:
+    """How long a relay credential given now is still valid (0: no relay). A page in a long call asks for another one
+    in time, for a connection it makes late in the call."""
+    from app.core.config import settings
+    if not has_relay():
+        return 0
+    ttl = int(getattr(settings, "call_turn_ttl_seconds", 7200) or 7200)
+    now = int(time.time())
+    return (now // ttl + 2) * ttl - now
 
 
 def has_relay() -> bool:

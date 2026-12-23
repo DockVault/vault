@@ -322,6 +322,12 @@ def test_setup_messages_pass_only_while_the_call_goes_on_between_its_two_tabs(ph
     assert (sent.to_user, sent.to_device, sent.data) == (w.bob, TAB_B, offer)
     sent, _, _ = _do(w, calls.signal, w.bob, call_id, TAB_B, {"type": "answer", "sdp": SDP})
     assert (sent.to_user, sent.to_device) == (w.ada, TAB_A)
+    # Each side sends its own part: offers are the caller's, answers and requests for a new offer the other's.
+    for who, tab, kind in ((w.bob, TAB_B, "offer"), (w.ada, TAB_A, "answer")):
+        assert _status(_do, w, calls.signal, who, call_id, tab, {"type": kind, "sdp": SDP}) == (
+            409, "This call setup message is for the other side to send.")
+    sent, _, _ = _do(w, calls.signal, w.bob, call_id, TAB_B, {"type": "restart"})
+    assert (sent.to_user, sent.data["type"]) == (w.ada, "restart")
     assert _status(_do, w, calls.signal, w.ada, call_id, TAB_A2, offer)[0] == 409     # another tab
     assert _status(_do, w, calls.signal, w.cy, call_id, TAB_A, offer)[0] == 404
     _do(w, calls.end, w.ada, call_id, TAB_A)
@@ -447,6 +453,7 @@ def test_no_relay_no_servers_and_hiding_addresses_needs_a_relay(phone, monkeypat
     with _db(w) as db:
         cfg = calls.config(_me(db, w.ada))
     assert cfg["available"] and cfg["ice_servers"] == [] and cfg["relay"] is False
+    assert calls.relay_seconds() == 0
     assert cfg["relay_only"] is False                                      # nothing to force through
 
 
@@ -478,6 +485,9 @@ def test_the_turn_credential_is_the_rest_scheme_and_expires(phone, monkeypatch):
     assert int(expiry) % 600 == 0
     assert before + 600 <= int(expiry) <= int(time.time()) + 1200
     assert who == uuid.UUID(str(w.ada)).hex
+    # The page is told how long that is, so it can ask for another one before a connection it makes late in a call.
+    assert 600 <= calls.relay_seconds() <= 1200
+    assert int(time.time()) + calls.relay_seconds() - int(expiry) in (-1, 0, 599, 600)     # 600: a new one began
     with _db(w) as db:
         again = calls.relay_for(db, _me(db, w.ada), call_id)[1]["username"]
     assert again == turn["username"] or int(again.split(":")[0]) == int(expiry) + 600

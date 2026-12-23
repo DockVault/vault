@@ -3,6 +3,8 @@
 - Nothing arriving for two seconds is a lost connection, one second while the device or the app's socket says so too;
   after one second of silence the other side is asked, once, for a sign of life.
 - A device going offline, coming back or changing networks is told at once; a new guess of the network's speed is not.
+- An answered sign of life counts for a person without a microphone; a connection that carries no sound is noticed.
+- A connection is made anew at once the first time, then ever later, and not without end.
 - The panel says the connection is lost, for how long, and is read out once, not every second.
 The two kinds of calls act on it in real browsers in tests/test_ui_calls_reconnect.py.
 """
@@ -109,10 +111,116 @@ b.note(path(5), 10000); b.note(path(5), 12000);
 const sees = [b.silent(12000), b.cameSince(8999), asked];
 out({ blind, sees, counted, fewer, more, sound: f.silent(4000) });
 """)
-    assert got["counted"] == [{"path": 7, "media": 3, "counted": True}, {"path": 7, "media": 3, "counted": True},
-                              {"path": 0, "media": 0, "counted": False}, {"path": 0, "media": 0, "counted": False}]
+    assert got["counted"] == [dict(path=7, media=3, sound=0, counted=True),
+                              dict(path=7, media=3, sound=0, counted=True),
+                              dict(path=0, media=0, sound=0, counted=False),
+                              dict(path=0, media=0, sound=0, counted=False)]
     assert got["blind"] == [0, True, 0] and got["sees"] == [2000, False, 1]
     assert (got["fewer"], got["more"], got["sound"]) == (1000, 0, 0)
+
+
+def test_a_sign_of_life_asked_for_is_answered_and_every_word_of_the_other_page_counts_as_one():
+    """Without a microphone nothing arrives but these words, and Firefox counts neither them nor their receipts."""
+    got = _node("""
+const said = [];
+const channel = { readyState: 'open', send: (t) => said.push(JSON.parse(t).t) };
+const words = ['{"t":"ping"}', '{"t":"pong"}', '{"t":"state","mic":true}', 'x', '7', 'null'];
+const read = words.map((t) => N.word(channel, t));
+const closed = N.word({ readyState: 'closing', send() { said.push('late'); } }, '{"t":"ping"}');
+let asked = 0;
+const f = N.flow(() => { asked += 1; });
+const seen = [];
+for (let now = 0; now <= 60000; now += 500) {
+    f.note(path(9), now);
+    if (now && now % 1500 === 0) f.came(now);
+    seen.push(f.silent(now));
+}
+f.note(path(9), 63000);
+out({ said, read: read.map((m) => m && m.t), closed: closed.t, longest: Math.max(...seen), asked,
+      then: f.silent(63000) });
+""")
+    assert got["said"] == ["pong"] and got["closed"] == "ping"
+    assert got["read"] == ["ping", "pong", "state", None, None, None]
+    assert got["longest"] == 1000 and got["asked"] == 41 and got["then"] == 3000
+
+
+def test_a_connection_that_is_up_and_carries_no_sound_is_told_from_one_whose_microphone_is_off():
+    got = _node("""
+const f = N.flow(() => {});
+let packets = 0;
+let bytes = 0;
+let now = 0;
+const run = (ms, sound, due) => {
+    let last = 0;
+    for (const end = now + ms; now < end;) {
+        now += 500; bytes += 50; packets += sound ? 25 : 0;
+        const pic = { type: 'inbound-rtp', kind: 'video', packetsReceived: bytes, bytesReceived: bytes };
+        f.note(report({ type: 'transport', bytesReceived: bytes }, pic,
+                      { type: 'inbound-rtp', kind: 'audio', packetsReceived: packets }), now);
+        last = f.unheard(now, due);
+    }
+    return last;
+};
+out({ speaks: run(9000, true, true), off: run(60000, false, false), on: run(4000, false, true),
+      goes: run(4000, false, true), back: run(500, true, true), silent: f.silent(now), limit: N.SOUND_MS,
+      uncounted: (() => { const g = N.flow(() => {}); let last = 0;
+          for (let t = 0; t < 9000; t += 500) { g.note(report({ type: 'codec' }), t); last = g.unheard(t, true); }
+          return last; })() });
+""")
+    assert (got["speaks"], got["off"], got["back"], got["silent"], got["uncounted"]) == (0, 0, 0, 0, 0)
+    assert got["on"] < got["limit"] <= got["goes"]
+
+
+def test_a_connection_is_made_anew_at_once_then_ever_later_and_not_without_end():
+    got = _node("""
+const made = (theirs) => {
+    const r = N.renewals(N.RENEW_MOST);
+    const at = [];
+    for (let now = 0; now <= 600000; now += 100) if (r.due(now, theirs) === 0) { r.made(now); at.push(now / 1000); }
+    return { at, after: r.due(700000, theirs), r };
+};
+const mine = made(false);
+const theirs = made(true);
+const two = N.renewals(Infinity);
+for (let k = 0; k < 50; k += 1) two.made(k * 8000);
+mine.r.again();
+const button = mine.r.due(700000);
+// One that stood is not counted on: a call of an hour is not stopped at its eleventh change of network.
+const long = N.renewals(N.RENEW_MOST);
+let refused = 0;
+for (let k = 0; k < 40; k += 1) {
+    if (long.due(k * 60000) > 0) refused += 1;
+    long.made(k * 60000);
+    long.stands(k * 60000 + 500, true); long.stands(k * 60000 + 3500, true);
+}
+const short = N.renewals(N.RENEW_MOST);
+short.made(0); short.stands(500, true); short.stands(2000, false); short.stands(2500, true);
+short.stands(5400, true);
+short.made(6000);
+out({ mine: mine.at, over: mine.after === Infinity, theirs: theirs.at, button, refused, short: short.due(6000),
+    two: two.due(400000) });
+""")
+    assert got["mine"] == [0, 1, 3, 7, 15, 23, 31, 39, 47, 55] and got["over"]
+    # The other side's are taken in half the time, so that one it made in time is never refused; and always at last.
+    assert got["theirs"][:6] == [0, 0.5, 1.5, 3.5, 7.5, 11.5] and 140 < len(got["theirs"]) < 160
+    assert got["button"] == 0 and got["refused"] == 0 and got["short"] == 2000
+    assert got["two"] == 0          # a call between two waits, and is given up as a whole
+
+
+def test_the_wait_for_a_connection_ends_as_soon_as_this_page_closes_it():
+    got = _node("""
+(async () => {
+    const pc = { closed: 0, close() { this.closed += 1; } };
+    const other = { close() {} };
+    const never = new Promise(() => {});
+    const how = (p) => p.then((v) => v, (e) => e.message);
+    const waits = [how(N.of(pc, never)), how(N.of(other, Promise.resolve('yes'))),
+                   how(N.of(other, Promise.reject(new Error('no'))))];
+    N.shut(pc);
+    out({ said: await Promise.all(waits), after: await how(N.of(pc, never)), closed: pc.closed });
+})();
+""")
+    assert got == {"said": ["closed", "yes", "no"], "after": "closed", "closed": 1}
 
 
 def test_the_device_and_the_socket_are_listened_to_until_the_call_is_over():

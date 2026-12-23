@@ -109,12 +109,15 @@ const run = (names, code) => vm.runInNewContext(`(function () {${code}\n})()`, n
 run(Object.assign({ window: win, navigator: nav, renewAppSocket }, clock), text('call_connection.js'));
 const N = win.CallConnection;
 let made = 0;
+let onMade = null;
 const makePc = () => {
     let bytes = 1;
     made += 1;
     const pc = {
+        lines: [], added: [], set: [], getConfiguration: () => ({ iceTransportPolicy: 'relay', iceServers: [] }),
+        setConfiguration: (c) => { pc.set.push(c); }, addTransceiver: (t, o) => { pc.added.push([t, o]); },
         dtls: 'connected', closed: false, close() { pc.closed = true; pc.signalingState = 'closed'; },
-        getTransceivers: () => [],
+        getTransceivers: () => pc.lines,
         getSenders: () => [{ transport: null }, { transport: { state: pc.dtls } }], createAnswer: async () => ({}),
         connectionState: 'connected', signalingState: 'stable', localDescription: { sdp: 'x' }, taken: [],
         getStats: async () => {
@@ -124,6 +127,7 @@ const makePc = () => {
         createOffer: async () => ({}), setLocalDescription: async () => { pc.signalingState = 'have-local-offer'; },
         setRemoteDescription: async (d) => { pc.taken.push(d.sdp); pc.signalingState = 'stable'; },
     };
+    if (onMade) onMade(pc);
     return pc;
 };
 // A call between two, connected: what static/js/calls.js does from its first connection on.
@@ -137,23 +141,27 @@ const pair = (role) => {
     };
     const names = Object.assign({ C, DEVICE: 'd', window: win, api, renewAppSocket, render() {}, tick() {},
         quality() {}, noteVault() {}, answeredMeanwhile() {}, flushRemote() {}, addLines() {},
+        pictureAllowed: () => true, shownTrack: () => null,
         makePeer(c) { c.pc = makePc(); c.dc = { close() {} }; },
         finish: over('finish'), hangUp: over('hangUp') }, clock);
-    const code = part(src, '    function sendSignal(call, data) {', '    function sendState(call) {')
+    const code = part(src, '    function sendSignal(call, data) {', '    // Whether the microphone gives')
         + part(src, '    function pcEnded(pc) {', '    function onConnection(call) {')
         + part(src, '    // From the first time the call connects', '    // ---- placing a call')
-        + part(src, '    async function onSignal(ev) {', '    function flushRemote(call) {')
+        + part(src, '    function onSignal(ev) {', '    function flushRemote(call) {')
         + part(src, '    async function sayHere(call) {', '    const LOST_FOR_GOOD');
-    const f = run(names, code + '\nreturn { watchLink, keepAlive, onSignal, lose };');
+    const f = run(names, code + '\nreturn { watchLink, keepAlive, onSignal, lose, sayAgain, relayGiven, offerAnew };');
     const call = { id: 'c', role, pc: makePc(), timers: [], state: 'connected', sendChain: Promise.resolve(), tries: 0,
         offeredAt: 0, asked: false, reconnecting: false, lostAt: 0, line: N.line(api),
+        renewals: N.renewals(), renewLater: null, turns: Promise.resolve(), relay: null, unheard: false,
+        peerState: { mic: true, cam: false, screen: false }, voice: null,
         madeWith: 0, heard: 0, theirs: '', toldAt: -Infinity, pendingLocal: [], remote: { getTracks: () => [] },
         local: { getAudioTracks: () => [] }, dc: { readyState: 'open', send() {}, close() {} } };
     C.call = call;
     net.answer = () => ({ call: { state: 'active' } });
     f.keepAlive(call);
     f.watchLink(call);
-    return { C, call, lose: () => f.lose(call), get: (signal) => f.onSignal({ call_id: 'c', to_device: 'd', signal }) };
+    return { C, call, sayAgain: f.sayAgain, relayGiven: f.relayGiven, offer: f.offerAnew, lose: () => f.lose(call),
+        get: (signal) => f.onSignal({ call_id: 'c', to_device: 'd', signal }) };
 };
 // A group call with these people (each {offerer}) connected: what static/js/group_calls.js does about lost connections.
 const group = (people, mine = 'me') => {
@@ -161,10 +169,11 @@ const group = (people, mine = 'me') => {
     const G = { call: null, config: { video: true } };
     const names = Object.assign({ G, crypto: globalThis.crypto, DEVICE: 'd', CONNECT_MS: 20000, MAX_RETRIES: 3,
         window: win, api, renewAppSocket,
-        RELEASE_MS: 1200, attachLocal: async () => {}, sendsPicture: () => true, pictureLimits: () => ({}),
+        RELEASE_MS: 1200, sendsPicture: () => true, pictureLimits: () => ({}),
         outgoingPicture: () => null, sendState() {}, watchAnswered() {}, linked: () => true, connections: 100,
         RTCPeerConnection: function () { return Object.assign(makePc(), {
-            connectionState: 'new', addTransceiver() {}, createDataChannel: () => ({ close() {} }) }); },
+            connectionState: 'new', createDataChannel: () => ({ close() {} }) }); },
+        navigator: nav, watchDevice() {},
         MediaStream: function () { return { getTracks: () => [] }; },
         render() {}, showLost() {}, dock() {}, watchConnect() {}, stopPictures() {}, pictureRefused() {},
         pictureAllowed: () => true, freshConfig: async () => G.config, me: () => mine, toast: (w) => say('toast ' + w),
@@ -175,19 +184,38 @@ const group = (people, mine = 'me') => {
         + part(src, '    function closePeer(peer) {', '    function send(call, peer, data) {')
         + part(src, '    async function offer(call, peer) {', '    // The side that offers sees the connection through')
         + part(src, '    function retry(call, peer) {', '    // The side that answers: a pair not connected')
-        + part(src, '    // The button on the tile of someone', '    async function onSignal(ev) {')
-        + part(src, '    async function onSignal(ev) {', '    function onEnded(ev) {')
+        + part(src, '    function renewalsOf(call, userId) {', '    function onEnded(ev) {')
         + part(src, '    function watchLink(call) {', '    function showLost(call) {')
-        + part(src, '    function nextWord(call) {', '    // Who shows a screen by the vault');
-    const f = run(names, code + '\nreturn { watchLink, onSignal, nextWord };');
+        + part(src, '    function nextWord(call) {', '    // Who shows a screen by the vault')
+        + part(src, '    // The browser\'s microphone, taken into the call',
+               '    // A picture is allowed while video calls')
+        + part(src, "    // The relay's credential ends after", '    // What the picture line of each connection')
+        + part(src, '    // The sound or the picture line of a connection',
+               '    // What this page sends on the picture line')
+        + part(src, '    // The answering side: its microphone',
+               '    function addPeer(call, userId, device, offerer) {');
+    const f = run(names, code + '\nreturn { watchLink, onSignal, nextWord, tryAgain, retry, offer, speak, anotherMic, '
+        + 'relayGiven, newRelay };');
     const call = { id: 'c', people: new Map(), timers: [], line: N.line(api), lost: false, early: new Map(),
-        released: new Map(), local: { getAudioTracks: () => [] } };
+        known: new Map(), renewals: new Map(), turns: new Map(), relay: null, released: new Map(),
+        local: { getAudioTracks: () => [] } };
     people.forEach((p, i) => call.people.set('u' + i, { userId: 'u' + i, device: 'e' + i, gen: 1, remoteGen: null,
         offerer: p.offerer, chain: Promise.resolve(), tries: 0, retries: 0, connected: true, pc: makePc(), pending: [],
-        dc: { readyState: 'open', send() {} } }));
+        state: { mic: true, cam: false, screen: false }, dc: { readyState: 'open', send() {} } }));
     G.call = call;
     f.watchLink(call);
-    return { G, call, nextWord: () => f.nextWord(call),
+    return { G, call, tryAgain: f.tryAgain, retry: f.retry, offer: f.offer, speak: f.speak, anotherMic: f.anotherMic,
+        relayGiven: f.relayGiven,
+        // The page's own word that it is there, every 10 to 15 s.
+        keepWord: () => {
+            const word = run(Object.assign({ G, DEVICE: 'd', noteVault() {}, wordBody: () => '{}', render() {},
+                newRelay: f.newRelay, nextWord() {}, sharerOf: () => null, renderBars() {}, releasePeer() {},
+                me: () => mine }, clock), part(src, '    async function alive(call, screen) {', '\n    }\n')
+                + '\n    }\nreturn alive;');
+            G.cards = new Map();
+            call.timers.push(clock.setInterval(() => { word(call); }, 15000));
+        },
+        nextWord: () => f.nextWord(call),
         // The other side's answer to this side's last offer to them, and the connection being up with it.
         up: (from, gen) => { const p = call.people.get('u' + from); p.pc.signalingState = 'stable';
             p.pc.connectionState = 'connected'; p.remoteGen = gen; p.connected = true; },
@@ -740,13 +768,14 @@ def test_an_answer_said_twice_takes_a_call_up_once(state, offers):
     got = _node("""
         const src = text('calls.js');
         const C = { call: { id: 'c', role: 'caller', state: STATE, ready: Promise.resolve(), timers: [],
-            pc: { localDescription: { sdp: 'x' } } } };
+            pc: { localDescription: { sdp: 'x' }, signalingState: 'have-local-offer' } } };
         const sent = [];
         const f = run(Object.assign({ C, DEVICE: 'd', window: win, noteVault() {}, render() {}, sendHeld() {},
             finish: (w) => say('finish ' + w), hangUp: (w) => say('hangUp ' + w),
             later: (c, fn, ms) => clock.setTimeout(fn, ms), sendSignal: async (c, d) => sent.push(d.type) }, clock),
             part(src, '    async function onAnswered(ev) {', "    // The socket's word that the call was answered")
             + part(src, '    function connectWithin(call) {', '    // ---- setup messages')
+            + part(src, '    function sayAgain(call, pc, n) {', "    // ---- the relay's credential")
             + 'return onAnswered;');
         await f({ call_id: 'c', device: 'e' });
         if (STATE === 'ringing') { C.call.state = 'connected'; await f({ call_id: 'c', device: 'e' }); }
@@ -829,6 +858,47 @@ out({ later: kinds(from2), offer, both, same: call.people.get('u0') === mine, ta
     assert got["later"] == [], got                       # once it is up, an old word of theirs starts nothing
 
 
+@pytest.mark.parametrize("after, asks", [(500, "restart"), (100, "restart"), (500, "offer")])
+def test_a_first_offer_lost_as_their_socket_opened_is_said_again_when_they_ask_for_the_old_connection(after, asks):
+    """Their word for the connection before shows that they never got it: said again within a second, not three."""
+    got = _node(SDP + f"""
+const {{ call, get }} = group([{{ offerer: true }}]);
+call.people.get('u0').remoteGen = 7;
+await pass(3000);
+call.people.get('u0').pc.dtls = 'failed';
+while (!sent.some((d) => d.type === 'offer' && d.gen > 1)) await pass(20);
+await pass({after});
+const from = sent.length;
+await get(0, {{ type: '{asks}', sdp: sdp('AA'), try: 4, gen: 7 }});
+await pass(700);
+out({{ said: sent.slice(from).map((d) => d.type), made }});
+""")
+    assert got == {"said": ["offer"], "made": 2}, got
+
+
+@pytest.mark.parametrize("theirs, says", [(7, ["offer"]), (8, ["answer"])])
+def test_an_offer_for_the_connection_just_closed_is_not_answered_with_another_one(theirs, says):
+    """It comes while this side is about to offer a new connection. Between two Firefox, the answer of the new one
+    paired with their old one for good: "connecting" on one side, "connected" and silent on the other. An offer of a
+    new connection of theirs is answered."""
+    got = _node(SDP + f"""
+const {{ call, get }} = group([{{ offerer: false }}]);
+call.people.get('u0').remoteGen = 7;
+await pass(3000);
+const first = call.people.get('u0').pc;
+first.mute = true;
+first.dtls = 'failed';
+await pass(600);
+const from = sent.length;
+const closed = first.closed;
+get(0, {{ type: 'offer', sdp: sdp('AA'), try: 2, gen: {theirs} }});
+await pass(1900);
+out({{ closed, said: sent.slice(from).map((d) => d.type), made, over: call.people.get('u0').over }});
+""")
+    assert got["closed"] and got["said"] == says and got["made"] == 2, got
+    assert theirs == 8 or got["over"] == 7, got
+
+
 @pytest.mark.parametrize("mine", ["smaller", "larger"])
 def test_a_pair_the_other_side_started_over_is_taken_also_while_this_side_offers_new_addresses(mine):
     """This side's offer is for the connection they closed: whoever has the larger id, theirs stands."""
@@ -863,8 +933,10 @@ out(sent.slice(from).map((d) => [d.type, d.gen]));
 
 
 @pytest.mark.parametrize("offers", [True, False])
-def test_one_person_nothing_comes_from_is_asked_again_until_an_answer_comes_and_then_left(offers):
-    """The others are heard, so the call is not lost: an answer that went astray is still asked for again."""
+def test_one_person_nothing_comes_from_is_asked_again_until_an_answer_comes_and_then_given_time(offers):
+    """The others are heard, so the call is not lost: an answer that went astray is still asked for again, over a
+    socket opened anew once, as the one there may only look open. Answered, the pair has a while to connect with the
+    new addresses, and is given others when it does not: those may have been of the network before."""
     got = _node(SDP + f"""
 const {{ call, get }} = group([{{ offerer: {str(offers).lower()} }}, {{ offerer: true }}]);
 await pass(3000);
@@ -877,11 +949,15 @@ await get(0, {{ type: {'"answer"' if offers else '"offer"'}, sdp: sdp('BB'), gen
 if (!{str(offers).lower()}) pc.signalingState = 'stable';
 await settle();
 const answered = sent.length;
-await pass(10000);
-out({{ waiting, after: sent.slice(answered).map((d) => d.type), lost: call.lost, sockets: said('socket').length }});
+await pass(4000);
+const soon = sent.length - answered;
+await pass(4500);
+out({{ waiting, soon, after: sent.slice(answered).map((d) => d.type), lost: call.lost,
+    sockets: said('socket').length }});
 """)
-    assert got == {"waiting": ["offer" if offers else "restart"] * 3, "after": [], "lost": False,
-                   "sockets": 0}
+    one = "offer" if offers else "restart"
+    assert got["after"] and set(got.pop("after")) == {one}
+    assert got == {"waiting": [one] * 3, "soon": 0, "lost": False, "sockets": 1}
 
 
 def test_with_the_only_other_person_silent_and_no_answer_the_socket_is_opened_anew_once_and_asked_through_again():
@@ -966,6 +1042,949 @@ await pass(1500);
 out({ during, seen, lost: call.lost, going: !!G.call });
 """)
     assert got == {"during": 1, "seen": [2, True, "offer"], "lost": False, "going": True}
+
+
+# ---- setup messages in order, and said again
+
+LINES = """
+// The lines of the other side's offers: a new one each, as an offer that takes the place of an unanswered one brings.
+const mic = { kind: 'audio', id: 'mic' };
+const lines = (pc) => pc.lines.map((t) => t.sender.track && t.sender.track.id);
+const bring = (pc) => {
+    const take = pc.setRemoteDescription;
+    pc.setRemoteDescription = async (d) => {
+        await new Promise((r) => { clock.setTimeout(r, 200); });
+        if (pc.closed) return new Promise(() => {});
+        const t = { receiver: { track: { kind: 'audio' } }, sender: { track: null }, direction: 'recvonly' };
+        t.sender.replaceTrack = async (x) => {
+            await new Promise((r) => { clock.setTimeout(r, 100); });
+            t.sender.track = x;
+        };
+        pc.lines.push(t);
+        return take(d);
+    };
+};
+"""
+
+
+def test_two_offers_in_a_row_are_taken_one_after_the_other_with_the_microphone_on_the_lines_of_both():
+    got = _node(SDP + LINES + """
+const { call, get } = pair('callee');
+call.local.getAudioTracks = () => [mic];
+bring(call.pc);
+await pass(1000);
+const from = sent.length;
+get({ type: 'offer', sdp: sdp('AA'), try: 1 });
+get({ type: 'offer', sdp: sdp('AA'), try: 2 });
+await pass(2000);
+out({ answers: sent.slice(from).map((d) => [d.type, d.try]), lines: lines(call.pc),
+      ways: call.pc.lines.map((t) => t.direction), made });
+""")
+    assert got == {"answers": [["answer", 1], ["answer", 2]], "lines": ["mic", "mic"],
+                   "ways": ["sendrecv", "sendrecv"], "made": 1}
+
+
+def test_an_offer_of_another_connection_does_not_wait_for_good_for_the_one_it_replaces():
+    """A connection closed while something waits for it may never answer: what comes after it is taken all the same."""
+    got = _node(SDP + LINES + """
+onMade = bring;
+const { call, get } = pair('callee');
+call.local.getAudioTracks = () => [mic];
+await pass(1000);
+get({ type: 'offer', sdp: sdp('AA'), try: 1 });
+await pass(100);
+N.shut(call.pc);
+const hung = new Promise(() => {});
+call.pc = makePc();
+call.pc.setRemoteDescription = () => hung;
+get({ type: 'offer', sdp: sdp('AA'), try: 2 });
+await pass(500);
+get({ type: 'offer', sdp: sdp('BB'), try: 3 });
+await pass(12000);
+out({ last: sent[sent.length - 1], lines: lines(call.pc) });
+""")
+    assert got["last"]["type"] == "answer" and got["last"]["try"] == 3 and got["lines"] == ["mic"]
+
+
+@pytest.mark.parametrize("number", [1, 2])
+def test_an_offer_of_a_call_not_connected_yet_is_said_again_until_it_is_answered(number):
+    """It went out once: with it, or its answer, lost on either side's way, the call ended without a word."""
+    got = _node(f"""
+const {{ call, C, sayAgain }} = pair('caller');
+C.call = null; call.timers.splice(0).forEach(clock.clearTimeout); C.call = call;
+call.state = 'connecting';
+call.tries = {number};
+call.pc.signalingState = 'have-local-offer';
+sayAgain(call, call.pc, call.tries);
+await pass(10000);
+const waiting = sent.slice();
+call.pc.signalingState = 'stable';
+await pass(10000);
+out({{ waiting, all: sent.length }});
+""")
+    one = {"type": "offer", "sdp": "x", "try": number}
+    assert got == {"waiting": [one] * 3, "all": 3}
+
+
+def test_an_answer_to_the_first_offer_of_a_pair_is_not_taken_for_that_of_the_second():
+    """It came after the second offer had gone: taken for the answer to that one, the two sides had addresses that do
+    not fit, and the pair of a group was not heard for many seconds more."""
+    got = _node("""
+const { call, get, offer, retry } = group([{ offerer: true }]);
+const peer = call.people.get('u0');
+peer.connected = false;
+await offer(call, peer);
+const first = sent.at(-1).try;
+await pass(3000);
+peer.offeredAt = 0;
+retry(call, peer);
+await settle();
+const second = sent.at(-1).try;
+await get(0, { type: 'answer', sdp: 'late', try: first, gen: 7 });
+const late = peer.pc.taken.slice();
+await get(0, { type: 'answer', sdp: 'fits', try: second, gen: 7 });
+out({ first, second, late, taken: peer.pc.taken });
+""")
+    assert got == {"first": 1, "second": 2, "late": [], "taken": ["fits"]}, got
+
+
+@pytest.mark.parametrize("answered", [False, True])
+@pytest.mark.parametrize("kind", ["pair", "group"])
+def test_a_request_just_after_an_offer_that_was_lost_is_not_forgotten(kind, answered):
+    """The other side's socket opened a moment after the offer went, so it never came, and they ask for one: as one had
+    only just gone, nothing was sent, and both waited the same three seconds, again and again."""
+    begin = "pair('caller')" if kind == "pair" else "group([{ offerer: true }])"
+    ask = "get({ type: 'restart' })" if kind == "pair" else "get(0, { type: 'restart', gen: 7 })"
+    peer = "call" if kind == "pair" else "call.people.get('u0')"
+    got = _node(f"""
+const {{ call, get }} = {begin};
+await pass(3000);
+const from = sent.length;
+await {ask};
+await settle();
+const one = sent.slice(from).filter((d) => d.type === 'offer').length;
+await pass(100);
+await {ask};
+await settle();
+const still = sent.slice(from).filter((d) => d.type === 'offer').length;
+if ({str(answered).lower()}) {peer}.pc.signalingState = 'stable';
+await pass(700);
+out({{ one, still, all: sent.slice(from).filter((d) => d.type === 'offer').length }});
+""")
+    assert got == {"one": 1, "still": 1, "all": 1 if answered else 2}, got
+
+
+def test_what_hangs_from_before_the_socket_opened_anew_is_given_up_as_it_opens():
+    """Else what is to be said next waits behind it, over the few connections a browser keeps."""
+    got = _node("""
+const cut = [];
+const line = N.line((path, o) => new Promise((yes, no) => {
+    o.signal.addEventListener('abort', () => { cut.push(path); no(new Error('cut')); }); }));
+line.ask('/before', {}).catch(() => {});
+await pass(500);
+line.closed();
+await pass(500);
+line.ask('/while closed', {}).catch(() => {});
+await pass(500);
+line.opened();
+const closed = cut.slice();
+line.back(clock.performance.now());
+const all = cut.slice();
+await pass(500);
+line.ask('/after', {}).catch(() => {});
+await pass(500);
+line.opened();
+out({ closed, all, end: cut });
+""")
+    assert got["closed"] == ["/before"] and got["all"] == got["end"] == ["/before", "/while closed"], got
+
+
+AGAIN = """
+const cut = [];
+const begun = [];
+const asked = [];
+const line = N.line((path, o) => new Promise((yes, no) => {
+    const at = clock.performance.now();
+    begun.push(path);
+    asked.push({ path, yes });
+    o.signal.addEventListener('abort', () => { cut.push([path, clock.performance.now() - at]); no(new Error('cut')); });
+}));
+const results = [];
+const ask = (path) => {
+    line.ask(path, {}).then((out) => results.push([path, out]), () => results.push([path, 'no']));
+};
+"""
+
+
+def test_after_a_change_of_network_a_request_that_hangs_is_sent_again_soon_and_answered_once():
+    """Firefox sends it over a connection it kept from the network before, where it hung for seconds, and so did the
+    next ones: an offer to a person of a group came after eight."""
+    got = _node(AGAIN + """
+ask('/before');
+await pass(9000);
+const calm = begun.length;
+line.back(clock.performance.now());
+win.dockvaultSocketState = 'open';
+await settle();
+cut.length = 0; begun.length = 0; asked.length = 0; results.length = 0;
+ask('/offer');
+await pass(3500);
+const tries = begun.length;
+asked.at(-1).yes('taken');
+await settle();
+ask('/after');
+await pass(20000);
+out({ calm, tries, cut, begun, results });
+""")
+    assert got["calm"] == 1 and got["tries"] == 3, got
+    assert got["cut"] == [["/offer", 1000], ["/offer", 2000]], got
+    assert got["begun"] == ["/offer"] * 3 + ["/after"] and got["results"] == [["/offer", "taken"]], got
+
+
+def test_a_hanging_request_waits_for_the_socket_and_is_not_sent_again_without_end():
+    got = _node(AGAIN + """
+net.sockets = false;
+line.back(clock.performance.now());
+ask('/offer');
+await pass(5000);
+const closed = begun.length;
+net.sockets = true;
+await pass(30000);
+const open = begun.length;
+line.back(clock.performance.now());
+await settle();
+out({ closed, open, results });
+""")
+    assert got == {"closed": 1, "open": 4, "results": [["/offer", "no"]]}, got
+
+
+# ---- a connection that ends again and again
+
+@pytest.mark.parametrize("offers", [True, False])
+def test_a_pair_of_a_group_call_whose_connections_end_at_once_is_not_made_anew_without_end(offers):
+    """By itself, or by a changed page on the other side: twice a second it was, with a new microphone line each."""
+    got = _node(f"""
+onMade = null;
+const {{ call, tryAgain }} = group([{{ offerer: {str(offers).lower()} }}, {{ offerer: true }}]);
+onMade = (pc) => {{ pc.dtls = 'failed'; }};
+await pass(3000);
+call.people.get('u0').pc.dtls = 'failed';
+await pass(20000);
+const early = made;
+await pass(580000);
+const late = made;
+await pass(100000);
+const tile = call.people.get('u0').unreachable;
+const whole = call.people.get('u1').pc.closed;
+tryAgain(call, 'u0');
+await pass(2000);
+const pressed = made;
+await pass(200000);
+out({{ early, late, pressed, end: made, tile, whole }});
+""")
+    assert 5 <= got["early"] <= 8 and got["late"] == 2 + 10 and got["tile"] and not got["whole"], got
+    assert got["pressed"] > got["late"] and got["end"] == got["late"] + 10, got      # the button begins anew
+
+
+def test_a_call_between_two_whose_connections_end_at_once_makes_them_ever_later_until_it_is_given_up():
+    got = _node("""
+const { C, call } = pair('caller');
+onMade = (pc) => { pc.dtls = 'failed'; pc.mute = true; };
+await pass(3000);
+Object.assign(call.pc, { dtls: 'failed', mute: true });
+await pass(20000);
+const early = made;
+await pass(16000);
+const [late, going] = [made, !!C.call];
+await pass(30000);
+out({ early, late, going, end: !!C.call });
+""")
+    assert 5 <= got["early"] <= 7 and 7 <= got["late"] <= 9 and got["going"] and not got["end"], got
+    assert "renewals: window.CallConnection.renewals(Infinity)" in (ROOT / "static/js/calls.js").read_text("utf-8")
+
+
+@pytest.mark.parametrize("kind", ["pair", "group"])
+def test_a_call_whose_network_changes_often_is_made_anew_at_once_each_time(kind):
+    """Each connection was heard for some seconds, so none of the waits of one that ends at once is due."""
+    begin = "pair('caller')" if kind == "pair" else "group([{ offerer: true }])"
+    now = "x.call.pc" if kind == "pair" else "x.call.people.get('u0').pc"
+    up = "" if kind == "pair" else "x.up(0, 7 + k);"
+    got = _node(f"""
+const x = {begin};
+await pass(3000);
+const at = [];
+for (let k = 0; k < 14; k += 1) {{
+    const was = made;
+    Object.assign({now}, {{ dtls: 'failed', mute: true }});
+    await pass(4000);
+    at.push(made - was);
+    {up}
+    await pass(3600);
+}}
+out({{ at, all: made }});
+""")
+    assert got == {"at": [1] * 14, "all": 15}, got
+
+
+@pytest.mark.parametrize("kind", ["pair", "group"])
+def test_back_on_a_network_a_connection_is_made_without_the_wait_of_those_before(kind):
+    begin = "pair('caller')" if kind == "pair" else "group([{ offerer: true }])"
+    now = "x.call.pc" if kind == "pair" else "x.call.people.get('u0').pc"
+    got = _node(f"""
+const x = {begin};
+onMade = (pc) => {{ pc.dtls = 'failed'; pc.mute = true; }};
+await pass(3000);
+Object.assign({now}, {{ dtls: 'failed', mute: true }});
+const from = made;
+while (made < from + 5) await pass(50);
+await pass(300);
+const was = made;
+gone('event');
+await pass(100);
+back('event');
+await pass(2000);
+out({{ was: was - from, more: made - was }});
+""")
+    assert got["was"] == 5 and got["more"] >= 1, got
+
+
+def test_a_connection_asked_for_too_soon_is_made_when_its_time_has_come_without_another_word():
+    """This side's own is well. A plain request that comes meanwhile does not take the place of it."""
+    got = _node("""
+const { call, get } = pair('caller');
+await pass(5000);
+await get({ type: 'restart', ended: call.madeWith });
+await pass(300);
+const one = made;
+await get({ type: 'restart', ended: call.madeWith });
+await pass(300);
+const two = made;
+await get({ type: 'restart' });
+await pass(1000);
+const three = made;
+await pass(9000);
+out({ one, two, three, end: made });
+""")
+    assert got == {"one": 2, "two": 2, "three": 3, "end": 3}, got
+
+
+def test_the_person_called_tells_of_an_ended_connection_at_once_whatever_was_made_before():
+    """The caller waits, not they."""
+    got = _node(SDP + """
+const { call, get } = pair('callee');
+await get({ type: 'offer', sdp: sdp('AA'), try: 1 });
+await pass(3000);
+let n = 1;
+for (const wait of [1200, 2200, 2500]) {
+    n += 1;
+    await get({ type: 'offer', sdp: sdp('B' + n), try: n });
+    await pass(wait);
+}
+await get({ type: 'offer', sdp: sdp('CC'), try: 9 });
+const from = sent.length;
+Object.assign(call.pc, { dtls: 'failed', mute: true });
+await pass(3200);
+out({ made, said: kinds(from) });
+""")
+    assert got["made"] == 5 and got["said"][:1] == ["restart ended9"], got
+
+
+@pytest.mark.parametrize("kind", ["pair", "group"])
+def test_setup_messages_that_hang_from_before_the_socket_closed_are_given_up_as_it_opens(kind):
+    begin = "pair('caller')" if kind == "pair" else "group([{ offerer: true }])"
+    ask = "x.get({ type: 'restart' })" if kind == "pair" else "x.get(0, { type: 'restart', gen: 7 })"
+    got = _node(f"""
+const x = {begin};
+await pass(3000);
+net.up = false;
+{ask};
+await pass(200);
+const hung = net.hanging;
+win.dockvaultSocketState = 'closed';
+tell('dockvault:socket', {{ detail: {{ state: 'closed' }} }});
+await pass(200);
+net.up = true;
+win.dockvaultSocketState = 'open';
+tell('dockvault:socket', {{ detail: {{ state: 'open' }} }});
+await settle();
+out({{ hung, left: net.hanging }});
+""")
+    assert got["hung"] >= 1 and got["left"] == 0, got
+
+
+SOUND = """
+let packets = 0;
+const speaks = (pc) => {
+    let bytes = 0;
+    pc.getStats = async () => { bytes += 100; if (pc.talks) packets += 5; return new Map([
+        [1, { type: 'transport', bytesReceived: bytes }],
+        [2, { type: 'inbound-rtp', kind: 'audio', bytesReceived: packets * 50, packetsReceived: packets }]]); };
+    pc.talks = true;
+};
+"""
+
+
+@pytest.mark.parametrize("kind", ["pair", "group"])
+def test_a_call_that_carries_no_sound_is_said_only_while_the_microphone_there_is_on(kind):
+    begin = "pair('caller')" if kind == "pair" else "group([{ offerer: true }])"
+    who = "x.call" if kind == "pair" else "x.call.people.get('u0')"
+    state = f"{who}.{'peerState' if kind == 'pair' else 'state'}"
+    got = _node(SOUND + f"""
+const x = {begin};
+speaks({who}.pc);
+const seen = [];
+const look = async (ms) => {{ await pass(ms); seen.push({who}.unheard); }};
+await look(8000);
+{who}.pc.talks = false;
+await look(3000);
+await look(4000);
+{state}.mic = false;
+await look(1000);
+await look(8000);
+{state}.mic = true;
+await look(3000);
+await look(4000);
+{who}.pc.talks = true;
+await look(1000);
+out(seen);
+""")
+    assert got == [False, False, True, False, False, False, True, False], got
+
+
+def test_what_comes_over_the_data_channel_of_a_pair_is_a_sign_of_life():
+    """Firefox shows a page nothing else of a pair whose sound has stopped."""
+    got = _node("""
+const { call, tryAgain, up } = group([{ offerer: true }]);
+await pass(3000);
+tryAgain(call, 'u0');
+await pass(2000);
+up(0, 8);
+const peer = call.people.get('u0');
+await pass(1000);
+peer.pc.mute = true;
+const quiet = [];
+for (const words of [true, false]) {
+    for (let k = 0; k < 10; k += 1) {
+        if (words) peer.dc.onmessage({ target: peer.dc, data: JSON.stringify({ t: 'pong' }) });
+        await pass(500);
+    }
+    quiet.push(peer.quiet);
+}
+out(quiet);
+""")
+    assert got == [False, True], got
+
+
+def test_a_second_offer_of_a_call_not_connected_yet_is_said_again_too():
+    got = _node("""
+const { call, offer } = pair('caller');
+call.state = 'connecting';
+await offer(call);
+await pass(6500);
+call.pc.signalingState = 'stable';
+await pass(9000);
+out(sent.map((d) => d.type + d.try));
+""")
+    assert got == ["offer1"] * 3, got
+
+
+def test_only_the_side_that_offers_gives_new_addresses():
+    got = _node("""
+const { call, retry } = group([{ offerer: false }]);
+await pass(1000);
+const from = sent.length;
+retry(call, call.people.get('u0'));
+await settle();
+out({ made, said: sent.slice(from).map((d) => d.type) });
+""")
+    assert got == {"made": 1, "said": []}, got
+
+
+def test_two_offers_of_one_person_are_answered_one_after_the_other():
+    got = _node(SDP + """
+const { call, get } = group([{ offerer: false }]);
+await pass(3000);
+const { pc } = call.people.get('u0');
+const steps = [];
+const slowly = (what) => { steps.push(what); return new Promise((go) => { clock.setTimeout(go, 100); }); };
+pc.setRemoteDescription = (d) => slowly('take ' + d.sdp.slice(-3));
+pc.createAnswer = async () => { await slowly('answer'); return {}; };
+pc.setLocalDescription = async () => {};
+get(0, { type: 'offer', sdp: 'one', gen: 7, try: 1 });
+get(0, { type: 'offer', sdp: 'two', gen: 7, try: 2 });
+await pass(1000);
+out(steps);
+""")
+    assert got == ["take one", "answer", "take two", "answer"], got
+
+
+def test_an_offer_that_has_just_gone_is_not_made_again_for_a_request_that_crossed_it():
+    got = _node("""
+const { call, get, retry } = group([{ offerer: true }]);
+await pass(3000);
+const from = sent.length;
+const offers = () => sent.slice(from).filter((d) => d.type === 'offer').length;
+retry(call, call.people.get('u0'));
+await pass(100);
+get(0, { type: 'restart', gen: 7 });
+await settle();
+const one = offers();
+await pass(700);
+out({ one, all: offers() });
+""")
+    assert got == {"one": 1, "all": 2}, got
+
+
+def test_in_a_group_the_other_sides_new_connections_are_not_taken_faster_than_they_may_be_made():
+    got = _node(SDP + """
+const { call, get, up } = group([{ offerer: false }]);
+up(0, 7);
+await pass(3000);
+for (let k = 0; k < 200; k += 1) {
+    get(0, { type: 'offer', sdp: sdp('B' + k), try: 1, gen: 10 + k });
+    await pass(100);
+}
+out({ made });
+""")
+    assert 5 <= got["made"] <= 10, got
+
+
+def test_the_other_sides_new_connections_are_not_taken_faster_than_they_may_be_made():
+    got = _node(SDP + """
+const { call, get } = pair('callee');
+call.theirs = 'sha-256 AA';
+await pass(3000);
+for (let k = 0; k < 200; k += 1) { get({ type: 'offer', sdp: sdp('B' + k), try: k + 1 }); await pass(100); }
+out({ made });
+""")
+    assert 5 <= got["made"] <= 14, got         # one heard for a few seconds is no longer counted
+
+
+# ---- Firefox: new addresses do not bring back a connection that has ended
+
+@pytest.mark.parametrize("says", ["offers", "is offered"])
+def test_a_pair_that_ended_before_it_ever_stood_is_started_over_not_given_new_addresses(says):
+    """Given new addresses, it says that it is connected, and nothing of this side goes out on it."""
+    got = _node(SDP + f"""
+const {{ call, get, retry }} = group([{{ offerer: {str(says == "offers").lower()} }}]);
+const peer = call.people.get('u0');
+Object.assign(peer, {{ connected: false, flow: null }});
+await pass(1000);
+peer.pc.connectionState = 'failed';
+peer.pc.dtls = 'failed';
+const from = sent.length;
+if ('{says}' === 'offers') retry(call, peer);
+else get(0, {{ type: 'offer', sdp: sdp('AA'), gen: 1, try: 2 }});
+await pass(3000);
+const last = call.people.get('u0');
+out({{ made, closed: peer.pc.closed, taken: peer.pc.taken, said: sent.slice(from).map((d) => [d.type, d.gen]),
+    gen: last.gen }});
+""")
+    assert got["made"] == 2 and got["closed"] and got["taken"] == []
+    assert got["said"] == [["offer", got["gen"]]] and got["gen"] > 1
+
+
+@pytest.mark.parametrize("told", [True, False])
+@pytest.mark.parametrize("offers", [True, False])
+def test_a_pair_that_ended_as_it_came_up_is_started_over_by_the_side_that_sees_it(offers, told):
+    """Before the page had looked at it once. The side that had answered left it to the other one, whose browser took
+    the connection for a good one: neither made another, and the two were not heard again. told: the browser says so."""
+    got = _node(SDP + f"""
+const {{ call, get, retry }} = group([{{ offerer: {str(offers).lower()} }}], 'a');
+const peer = call.people.get('u0');
+Object.assign(peer, {{ connected: false, flow: null, again: false, remoteGen: 7 }});
+await pass(1000);
+peer.pc.connectionState = 'failed';
+peer.pc.dtls = 'failed';
+const from = sent.length;
+if ({str(told).lower()}) {{ retry(call, peer); await settle(); }}
+const atOnce = !!peer.pc.closed;
+await pass(2000);
+const said = sent.slice(from).map((d) => d.type);
+// A late word for the connection that ended is known for one: the new one stays, and is offered again.
+get(0, {{ type: 'offer', sdp: sdp('AA'), gen: 7, try: 2 }});
+await settle();
+out({{ atOnce, made, closed: peer.pc.closed, said, last: sent.at(-1).type }});
+""")
+    assert got == {"atOnce": told, "made": 2, "closed": True, "said": ["offer"], "last": "offer"}, got
+
+
+# ---- a microphone that comes later, and one that is muted
+
+GROUP_LINES = """
+const track = (id) => ({ kind: 'audio', id, enabled: true, readyState: 'live', muted: false, addEventListener() {} });
+const line = (kind) => {
+    const t = { receiver: { track: { kind } }, sender: { track: null }, direction: 'recvonly' };
+    t.sender.replaceTrack = async (x) => { t.sender.track = x; };
+    return t;
+};
+"""
+
+
+@pytest.mark.parametrize("muted", [False, True])
+def test_a_microphone_that_comes_later_goes_onto_every_pairs_line_and_is_muted_as_the_call_is(muted):
+    got = _node(GROUP_LINES + f"""
+const {{ call, speak, anotherMic }} = group([{{ offerer: true }}, {{ offerer: false }}]);
+call.muted = {str(muted).lower()};
+const own = [];
+call.local = {{ getAudioTracks: () => own, addTrack: (t) => own.push(t) }};
+const all = Array.from(call.people.values());
+all.forEach((p) => p.pc.lines.push(line('video'), line('audio')));
+nav.mediaDevices = {{ getUserMedia: async () => ({{ getAudioTracks: () => [track('new')] }}) }};
+const both = await Promise.all([anotherMic(call), anotherMic(call)]);
+speak(call);
+await settle();
+out({{ taken: both.filter(Boolean).length, open: own.map((t) => t.enabled),
+    on: all.map((p) => p.pc.lines.map((t) => t.sender.track && t.sender.track.id)) }});
+""")
+    assert got == {"taken": 1, "open": [not muted], "on": [[None, "new"], [None, "new"]]}
+
+
+def test_a_microphone_that_opens_after_the_call_ended_is_let_go():
+    got = _node(GROUP_LINES + """
+const { G, call, anotherMic } = group([{ offerer: true }]);
+let stopped = 0;
+let give = null;
+nav.mediaDevices = { getUserMedia: () => new Promise((go) => { give = go; }) };
+const asked = anotherMic(call);
+await settle();
+G.call = null;
+give({ getAudioTracks: () => [Object.assign(track('late'), { stop() { stopped += 1; } })] });
+out({ got: await asked, stopped });
+""")
+    assert got == {"got": None, "stopped": 1}
+
+
+def test_a_picture_put_on_while_the_connection_is_replaced_goes_onto_the_one_in_its_place():
+    """A closed connection may never answer, and the button stayed dead for the rest of the call."""
+    got = _node("""
+const putOn = run({ window: win }, part(text('calls.js'), '    async function putOn(call, line, track) {',
+    '    // The picture this side shows, on its line') + '\\nreturn putOn;');
+const call = { pc: makePc() };
+const first = { track: null, replaceTrack: () => new Promise(() => {}) };
+const second = { track: null, replaceTrack: async (t) => { second.track = t; } };
+const old = call.pc;
+let done = false;
+putOn(call, (c) => (c.pc === old ? first : second), 'camera').then(() => { done = true; });
+await settle();
+call.pc = makePc();
+N.shut(old);
+await settle();
+out({ done, on: second.track });
+""")
+    assert got == {"done": True, "on": "camera"}
+
+
+@pytest.mark.parametrize("kind", ["pair", "group"])
+def test_the_end_of_one_call_is_repeated_once_not_twice_and_forgotten_when_it_is_answered(kind):
+    file, call, ends, start, stop = {
+        "pair": ("calls.js", "sayEnd('c')", "C", "    function sayEnd(id, failed) {", "    // Until every end is"),
+        "group": ("group_calls.js", "sayLeft('c', 'k')", "G", "    function sayLeft(id, conversationId) {",
+                  "    // Until each of these leaves is")}[kind]
+    got = _node(f"""
+const {ends} = {{ endings: new Map() }};
+const say2 = run({{ {ends}, api, DEVICE: 'd', window: win }}, part(text('{file}'), '{start}', '{stop}')
+    + '\\nreturn () => {call.replace("'", '"')};');
+net.up = false;
+const one = say2();
+const two = say2();
+await pass(500);
+const hung = net.hanging;
+net.up = true;
+tell('dockvault:socket', {{ detail: {{ state: 'open' }} }});
+await pass(500);
+out({{ same: one === two, hung, left: {ends}.endings.size }});
+""")
+    assert got == {"same": True, "hung": 1, "left": 0}, got
+
+
+def test_a_setup_message_waits_for_the_one_before_and_is_dropped_once_the_call_is_over():
+    got = _node("""
+const did = [];
+let done = null;
+const call = { id: 'a', pc: {}, turns: Promise.resolve() };
+const C = { call };
+const hear = (c, data) => { did.push(data.n); return new Promise((go) => { done = go; }); };
+const onSignal = run({ C, DEVICE: 'd', hear },
+    part(text('calls.js'), '    function onSignal(ev) {', '\\n    }\\n') + '\\n    }\\nreturn onSignal;');
+const comes = (n) => onSignal({ call_id: 'a', to_device: 'd', signal: { n } });
+(async () => {
+    comes(1); comes(2); await settle();
+    const first = did.slice();
+    done(); await settle();
+    const then = did.slice();
+    comes(3); C.call = null; done(); await settle();
+    out([first, then, did]);
+})();
+""")
+    assert got == [[1], [1, 2], [1, 2]], got
+
+
+@pytest.mark.parametrize("shares", [True, False])
+def test_a_person_who_was_called_and_shares_the_screen_goes_on_showing_it_on_a_new_connection(shares):
+    got = _node(f"""
+const line = (kind) => ({{ receiver: {{ track: {{ kind }} }}, direction: 'recvonly',
+    sender: {{ track: null, async replaceTrack(t) {{ this.track = t; }} }} }});
+const lines = [line('audio'), line('video')];
+const attach = run({{ window: {{ CallConnection: {{ of: (pc, p) => p }} }}, pictureAllowed: () => true }},
+    part(text('calls.js'), '    function shownTrack(call) {{', '\\n    }}\\n') + '\\n    }}\\n'
+    + part(text('calls.js'), '    async function attach(call, pc) {{', '\\n    }}\\n') + '\\n    }}\\nreturn attach;');
+const call = {{ sharing: {str(shares).lower()}, screen: {{ getVideoTracks: () => ['screen'] }}, cam: 'camera',
+    local: {{ getAudioTracks: () => ['voice'] }} }};
+attach(call, {{ getTransceivers: () => lines }}).then(() => out(lines.map((t) => [t.sender.track, t.direction])));
+""")
+    assert got == [["voice", "sendrecv"], ["screen" if shares else "camera", "sendrecv"]], got
+
+
+def test_the_vaults_own_word_that_the_call_is_over_leaves_the_end_on_its_way_alone():
+    """It comes a moment before the answer to that end; cut off then, the end would count as failed in the browser.
+    Nothing is said again. An end that no longer counts is cut off."""
+    got = _node("""
+const did = {};
+for (const how of ['enough', 'stop']) {
+    did[how] = [];
+    const end = N.insist((signal) => { did[how].push(signal); return new Promise(() => {}); });
+    end[how]();
+}
+(async () => {
+    await pass(60000);
+    out(Object.values(did).map((signals) => signals.map((s) => s.aborted)));
+})();
+""")
+    assert got == [[False], [True]], got
+
+
+@pytest.mark.parametrize("kind", ["pair", "group"])
+def test_a_tab_that_closes_tells_the_vault_of_the_call_it_is_in_and_of_those_it_left_unheard(kind):
+    file, ends, path = {"pair": ("calls.js", "C", "calls/%s/end"),
+                        "group": ("group_calls.js", "G", "group-calls/%s/leave")}[kind]
+    got = _node(f"""
+const {ends} = {{ endings: new Map([['before', {{}}]]), call: {{ id: 'now', people: new Map() }} }};
+const went = [];
+run({{ {ends}, window: win, DEVICE: 'd', API_BASE: '', authToken: 't', authHeaders: () => ({{}}), closePeer() {{}},
+    fetch: (url, o) => went.push([url, o.method, o.keepalive]), finish() {{}} }},
+    part(text('{file}'), "    window.addEventListener('pagehide', (e) => {{", '\\n    }});\\n') + '\\n    }});');
+tell('pagehide', {{}});
+out(went);
+""")
+    assert got == [["/chat/" + path % name, "POST", True] for name in ("before", "now")], got
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_call_is_placed_once_the_vault_has_heard_that_the_one_before_ended(answered):
+    """The other person counts as busy until then. After three seconds it is tried all the same."""
+    got = _node(f"""
+let heard = null;
+const C = {{ endings: new Map([['before', {{ answered: new Promise((go) => {{ heard = go; }}) }}]]) }};
+const went = [];
+const place = run({{ C, setTimeout: clock.setTimeout, conversationId: 'c', kind: 'audio', DEVICE: 'd',
+    post: async (path) => went.push(now - T0) }},
+    part(text('calls.js'), '    function ended(ms) {{', '\\n    }}\\n') + '\\n    }}\\nreturn async () => {{ let out;'
+    + part(text('calls.js'), '        // The call before, whose end the vault', '        }} catch (e) {{')
+    + '}} catch (e) {{}} }};');
+(async () => {{
+    place(); await pass(1000);
+    if ({str(answered).lower()}) heard();
+    await pass(5000);
+    out(went);
+}})();
+""")
+    assert got == [1050 if answered else 3000], got
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_group_call_is_joined_again_once_the_leave_before_was_heard_or_given_up(answered):
+    """A leave that arrives after the join would take the new place away."""
+    got = _node(f"""
+let heard = null;
+const did = [];
+const one = (id, conversationId, answered) => [id, {{ conversationId, answered, stop: () => did.push('stop ' + id) }}];
+const call = {{ conversationId: 'c', local: {{}} }};
+const G = {{ call, endings: new Map([one('here', 'c', new Promise((go) => {{ heard = go; }})),
+    one('elsewhere', 'x', new Promise(() => {{}}))]) }};
+const join = run({{ G, call, known: null, setTimeout: clock.setTimeout, stopStream() {{}},
+    request: async () => did.push(now - T0) }},
+    part(text('group_calls.js'), '    function soon(', '\\n    }}\\n') + '\\n    }}\\nreturn async () => {{ let out;'
+    + part(text('group_calls.js'), "        // A leave of this conversation's call that", '        }} catch (e) {{')
+    + '}} catch (e) {{}} }};');
+(async () => {{
+    join(); await pass(1000);
+    if ({str(answered).lower()}) heard();
+    await pass(5000);
+    out(did);
+}})();
+""")
+    assert got == ["stop here", 1050 if answered else 3000], got
+
+
+def test_an_end_is_said_no_more_once_the_other_side_has_ended_the_call_too():
+    got = _node("""
+const stopped = [];
+const C = { call: null, endings: new Map(['a', 'b'].map((id) => [id, { enough: () => stopped.push(id) }])) };
+const none = () => {};
+const onEnded = run(
+    { C, unanswered: none, dropIncoming: none, tellTabs: none, finish: none, toast: none, me: () => 'x' },
+    part(text('calls.js'), '    function onEnded(ev) {', '\\n    }\\n') + '\\n    }\\nreturn onEnded;');
+onEnded({ call_id: 'a', outcome: 'ended' });
+out(stopped);
+""")
+    assert got == ["a"], got
+
+
+def test_a_call_that_began_over_the_relay_alone_stays_so_on_every_connection():
+    """The setting is read again during a call; a person whose address was kept from the other keeps it so."""
+    got = _node("""
+const C = { config: { relay_only: true } };
+const asked = [];
+class RTCPeerConnection {
+    constructor(o) { asked.push(o.iceTransportPolicy); }
+    createDataChannel() { return {}; }
+}
+const makePeer = run({ C, RTCPeerConnection, window: win },
+    part(text('calls.js'), '    function makePeer(call) {', "\\n        // Both sides make the same channel")
+    + '\\n    }\\nreturn makePeer;');
+const call = {};
+makePeer(call);
+C.config = { relay_only: false };
+makePeer(call);
+makePeer({});
+out(asked);
+""")
+    assert got == ["relay", "relay", "all"], got
+
+
+@pytest.mark.parametrize("with_mic", [True, False])
+def test_the_sound_line_is_open_both_ways_also_without_a_microphone(with_mic):
+    """Closed one way, a microphone plugged in later was put on it, and nobody heard it."""
+    got = _node(SDP + GROUP_LINES + f"""
+const own = {"[track('m')]" if with_mic else "[]"};
+const {{ call, get, tryAgain }} = group([{{ offerer: true }}, {{ offerer: false }}]);
+call.local = {{ getAudioTracks: () => own }};
+onMade = (pc) => {{ pc.lines.push(line('audio')); }};
+tryAgain(call, 'u0');
+await pass(1500);
+const offered = call.people.get('u0').pc.added.map(([t, o]) => [t && (t.id || t), o.direction]);
+get(1, {{ type: 'offer', sdp: sdp('AA'), gen: 9 }});
+call.people.get('u1').remoteGen = 1;
+await pass(3000);
+const l = call.people.get('u1').pc.lines[0];
+out({{ offered: offered[0], answered: [l.sender.track && l.sender.track.id, l.direction] }});
+""")
+    assert got == {"offered": ["m" if with_mic else "audio", "sendrecv"],
+                   "answered": ["m" if with_mic else None, "sendrecv"]}
+
+
+def test_a_person_who_is_muted_stays_so_on_the_tile_when_their_connection_is_made_anew():
+    got = _node("""
+const { call, tryAgain } = group([{ offerer: true }]);
+const say = (o) => call.people.get('u0').dc.onmessage({
+    target: { readyState: 'open', send() {} }, data: JSON.stringify(o) });
+tryAgain(call, 'u0');
+await pass(1500);
+const first = call.people.get('u0').state.mic;
+say({ t: 'state', mic: false, cam: false, screen: false });
+tryAgain(call, 'u0');
+await pass(3000);
+out({ first, then: call.people.get('u0').state.mic, made });
+""")
+    assert got == {"first": True, "then": False, "made": 3}
+
+
+# ---- the relay's credential, and the end of a call
+
+@pytest.mark.parametrize("kind", ["pair", "group"])
+def test_the_relays_credential_is_asked_for_anew_before_it_ends(kind):
+    got = _node(f"""
+const {{ call, relayGiven, keepWord }} = {kind}({"'caller'" if kind == "pair" else "[{ offerer: true }]"});
+if (keepWord) keepWord();
+const {{ pc }} = {"call" if kind == "pair" else "call.people.get('u0')"};
+const answer = {{ call: {{ state: 'active', people: [{{ user_id: 'me', device: 'd' }}] }},
+    ice_servers: [{{ urls: 'turn:new' }}], ice_seconds: 600 }};
+net.answer = () => answer;
+relayGiven(call, {{ ice_servers: [{{ urls: 'turn:old' }}], ice_seconds: 600 }});
+await pass(280000);
+const before = said('ice').length;
+await pass(40000);
+out({{ before, after: said('ice').length, set: pc.set, ice: call.ice }});
+""")
+    assert got["before"] == 0 and got["after"] == 1
+    assert got["ice"] == [{"urls": "turn:new"}]
+    assert got["set"] == [{"iceTransportPolicy": "relay", "iceServers": got["ice"]}]
+
+
+def test_a_credential_that_ended_while_the_computer_slept_is_waited_for_but_not_for_long():
+    got = _node("""
+const { call, relayGiven, offer } = pair('caller');
+call.timers.splice(0).forEach(clock.clearTimeout);
+relayGiven(call, { ice_servers: [], ice_seconds: 600 });
+await offer(call);
+await pass(1500);
+const asked = said('ice').length;
+now += 700000;
+net.up = false;
+call.pc.dtls = 'failed';
+const from = (now - T0) / 1000;
+offer(call);
+await pass(2500);
+const early = made;
+await pass(1000);
+out({ asked, early, made });
+""")
+    assert got == {"asked": 0, "early": 1, "made": 2}
+
+
+END = """
+const end = (id) => N.insist((signal) => api('/chat/calls/' + id + '/end', { method: 'POST', body: '{}', signal }));
+let over = 0;
+"""
+
+
+@pytest.mark.parametrize("sign", ["'dockvault:socket', { detail: { state: 'open' } }", "'online'"])
+def test_the_end_of_a_call_is_said_until_the_vault_has_heard_it_and_at_once_as_the_way_is_open(sign):
+    got = _node(END + f"""
+gone('silent');
+end('c').answered.then(() => {{ over += 1; }});
+await pass(20000);
+const [hung, tries] = [net.hanging, said('hangs: end').length];
+net.up = true;
+tell({sign});
+await pass(200);
+const heard1 = [said('end').length, over, net.hanging];
+await pass(90000);
+out({{ hung, tries, heard1, later: said('end').length }});
+""")
+    assert got["hung"] == 1 and 4 <= got["tries"] <= 6
+    assert got["heard1"] == [1, 1, 0] and got["later"] == 1
+
+
+@pytest.mark.parametrize("status", [None, 409])
+def test_an_end_the_vault_has_answered_is_not_cut_off_and_one_it_has_not_is(status):
+    """The browser would call the answered one broken off."""
+    refuse = f"throw Object.assign(new Error('no'), {{ status: {status} }})" if status else "return {}"
+    got = _node(f"""
+const signals = [];
+const answered = N.insist(async (signal) => {{ signals.push(signal); {refuse}; }});
+await settle();
+const hangs = N.insist((signal) => {{ signals.push(signal); return new Promise(() => {{}}); }});
+await settle();
+hangs.stop();
+out(signals.map((s) => s.aborted));
+""")
+    assert got == [False, True], got
+
+
+@pytest.mark.parametrize("status, tries", [(409, 1), (404, 1), (429, 13), (503, 13)])
+def test_a_refusal_ends_it_and_a_vault_that_cannot_answer_does_not_for_a_while(status, tries):
+    from app.core import calls
+    got = _node(END + f"""
+net.status = {status};
+end('c').answered.then(() => {{ over += 1; }});
+await pass(200000);
+out({{ at: said('end'), over, left: timers.size }});
+""")
+    assert got["over"] == 1 and got["left"] == 0 and abs(len(got["at"]) - tries) <= 1, got
+    # Said on for as long as the vault may take to end the call by itself, and not much longer.
+    assert tries == 1 or calls.STALE_SECONDS - 10 <= got["at"][-1] <= calls.STALE_SECONDS + 15, got
 
 
 # ---- the tab of a call made small

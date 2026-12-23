@@ -1443,6 +1443,7 @@ PERSONAL_SKIPS = {
     "tests/test_ui_call_quality.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_call_quality_pages.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_calls_heard.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_keep_signed_in.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_phone_and_laptop.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_reconnect.py": CALLS_AND_ROOMS_PINNED,

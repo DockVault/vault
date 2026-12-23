@@ -34,8 +34,8 @@ from _chat_settings_live import put_chat_setting
 pytestmark = pytest.mark.ui
 
 # Notes each sound the page asks for, how many tones it plays, and each offer or request to connect anew it sends.
-# With __deaf set, the browser reports that nothing more arrives on any connection, as on a network that is gone
-# without a word.
+# With __deaf set, nothing more arrives on any connection, neither in the browser's counts nor over a data channel, as
+# on a network that is gone without a word.
 WATCHED = """(() => {
     window.__cues = [];
     let sounds;
@@ -67,6 +67,11 @@ WATCHED = """(() => {
         last.set(this, kept);
         return report;
     };
+    const channel = RTCDataChannel.prototype;
+    const on = Object.getOwnPropertyDescriptor(channel, 'onmessage');
+    Object.defineProperty(channel, 'onmessage', { configurable: true, get() { return on.get.call(this); }, set(fn) {
+        on.set.call(this, (e) => { if (!window.__deaf) fn.call(this, e); });
+    } });
 })();"""
 
 LOST = ".call-root .call-lost"
@@ -257,7 +262,7 @@ def test_a_connection_that_ended_is_replaced_and_everything_in_the_call_goes_on(
         page.wait_for_function("""() => { const c = window.Calls._state.call;
             return c && !c.reconnecting && c.pc !== window.__ended && c.pc.connectionState === 'connected'; }""",
                                timeout=15000)
-        page.wait_for_function("() => window.Calls._state.call.madeWith > 0 || window.Calls._state.call.heard > 0",
+        page.wait_for_function("() => window.Calls._state.call.madeWith > 1 || window.Calls._state.call.heard > 1",
                                timeout=5000)
         expect(page.locator(LOST)).to_be_hidden(timeout=5000)
         _wait_flowing(page, "audio")

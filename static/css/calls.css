@@ -319,6 +319,8 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
 .call-signal rect.is-on { opacity: 1; }
 .call-signal[data-level="fair"] { color: #fbbf24; }
 .call-signal[data-level="poor"] { color: #f87171; }
+/* The connection is up and no sound comes over it from someone whose microphone is on: in the place of the bars. */
+.call-unheard { font-size: .75rem; line-height: 1; color: #fbbf24; white-space: nowrap; }
 /* What this person is told about their own side: one line just above the controls, read out once when it changes. */
 .call-hint {
     position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); z-index: 1;

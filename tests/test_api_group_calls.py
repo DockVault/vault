@@ -78,7 +78,8 @@ def test_three_people_start_join_signal_and_the_last_to_leave_ends_it(people):
     out = _ok(_start_call(ca, cid))
     call = out["call"]
     assert call["state"] == "active" and call["you_in"] is True and call["max_people"] == 6
-    assert isinstance(out["ice_servers"], list)
+    assert isinstance(out["ice_servers"], list) and isinstance(out["ice_seconds"], int)
+    assert set(_ok(ca.get(f"/chat/group-calls/{call['id']}/ice"))) == {"ice_servers", "ice_seconds"}
 
     seen = _ok(cb.get(f"/chat/conversations/{cid}/group-call"))
     assert seen["call"]["id"] == call["id"] and seen["call"]["you_in"] is False

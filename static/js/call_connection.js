@@ -6,13 +6,16 @@
  * minute. A page in a call looks sooner:
  * - flow() counts what arrives on a connection. The other side's sound arrives all the time, muted or not, so nothing
  *   at all for STALL_MS means the connection is gone. After PROBE_MS of silence it asks for a sign of life first (a
- *   small message on the call's data channel, whose receipt is itself something that arrives), so a person whose
- *   microphone was unplugged is not taken for a lost connection.
+ *   small message on the call's data channel, which the other page answers), so a person whose microphone was
+ *   unplugged is not taken for a lost connection. The answer is needed: Firefox counts no receipt of a message.
+ *   It also says how long no sound came from somebody whose microphone is on: a connection can be up and carry none.
  * - watch() tells the page at once when the device goes offline or comes back, when it changes networks, and when
  *   the app's own socket closes (a hint: the connection is then given only DOUBT_MS of silence).
  * - line() is this device's way to the vault, which the call is set up anew through. On a network that swallows
  *   everything without a word (a lift, a tunnel), requests hang, and those begun meanwhile hang on long after it is
  *   back. So a lost call asks nothing of the vault until the app's socket, opened anew again and again, opens.
+ * - renewals() bounds how often one person's connection is made anew, of() ends the wait for a connection that was
+ *   closed, and insist() repeats the end of a call until the vault has heard it.
  * lostPanel() is what a call shows meanwhile, over its whole view: that the connection is lost, that it is being made
  * again, and for how long. It is read out once, as an alert.
  *
@@ -37,15 +40,29 @@
     // An offer to connect anew is made again when it was not answered, or did not connect, for this long.
     const UNANSWERED_MS = 3000;
     const UNCONNECTED_MS = 8000;
+    // No sound for this long from somebody whose microphone is on: said, though the connection is up.
+    const SOUND_MS = 5000;
+    // A connection made anew that was heard for this long starts the count of renewals() again.
+    const WHOLE_MS = 3000;
+    const RENEW_MOST = 10;
+    const RENEW_WAIT_MS = 8000;
+    // How long of() waits for a browser that says nothing.
+    const ANSWER_MS = 10000;
+    // The end of a call is repeated for this long: by then the vault has ended it itself (STALE_SECONDS).
+    const INSIST_MS = 80000;
+    const HUNG_MS = 4000;
+    // A request sent just after a change of network is given up, and sent again, after each of these (line).
+    const AGAIN_MS = [1000, 2000, 3000];
     // The device's two ways to say that it is back (online, another kind of network) count as one within this long.
     const TOGETHER_MS = 300;
 
     // What a connection has received so far, in bytes: of the transport, or (a browser that does not report one) of
-    // its candidate pairs, and of the sound and picture.
+    // its candidate pairs, and of the sound and picture. ``sound``: how many packets of sound.
     function received(report) {
         let transport = null;
         let pairs = 0;
         let media = 0;
+        let sound = 0;
         let counted = false;
         if (report && typeof report.forEach === 'function') {
             report.forEach((s) => {
@@ -54,29 +71,36 @@
                 if (typeof s.bytesReceived === 'number') counted = true;
                 if (s.type === 'transport') transport = (transport || 0) + n;
                 else if (s.type === 'candidate-pair') pairs += n;
-                else if (s.type === 'inbound-rtp') media += n;
+                else if (s.type === 'inbound-rtp') {
+                    media += n;
+                    if (s.kind === 'audio' && s.packetsReceived > 0) sound += s.packetsReceived;
+                }
             });
         }
-        return { path: transport === null ? pairs : transport, media, counted };
+        return { path: transport === null ? pairs : transport, media, sound, counted };
     }
 
     // Follows what arrives on one connection, from when it connected. note(report, now) takes a reading; silent(now)
     // says how long nothing came, counted from the first reading while nothing has: a connection can be lost before a
     // second one. cameSince(at) says whether something came after a moment. A browser that counts nothing of what
     // arrives is not judged by it: never silent, and only the connection's own state speaks. ``probe`` is called
-    // once per silence, to ask the other side for a sign of life. Times are of one steady clock (performance.now).
+    // once per silence, to ask the other side for a sign of life; came(now) says that one came, or any other word of
+    // the other page. unheard(now, due) says how long no sound came while some was due (``due`` at each reading: the
+    // connection is up, and the other side's microphone on). Times are of one steady clock (performance.now).
     function flow(probe) {
         let last = null;
         let from = null;      // the first reading
         let at = null;        // when something last arrived
         let probed = false;
         let blind = false;    // nothing has been counted so far
+        let soundAt = null;   // when sound last arrived, or was not due
         return {
             note(report, now) {
                 const seen = received(report);
                 blind = !seen.counted && (blind || last === null);
                 if (blind) return false;
                 const more = last !== null && (seen.path > last.path || seen.media > last.media);
+                if (last !== null && seen.sound > last.sound) soundAt = now;
                 // Fewer than before: the browser let a network path go and its count with it. Counted on from there.
                 last = seen;
                 if (from === null) from = now;
@@ -87,9 +111,132 @@
                 }
                 return more;
             },
+            came(now) { at = now; probed = false; },
+            unheard(now, due) {
+                if (blind || !due || soundAt === null) soundAt = now;
+                return now - soundAt;
+            },
             silent: (now) => (blind || from === null ? 0 : now - (at === null ? from : at)),
             cameSince: (moment) => blind || (at !== null && at > moment),
         };
+    }
+
+    // The other page's word on the call's data channel, or null: a sign of life is answered here.
+    function word(channel, text) {
+        let msg = null;
+        try { msg = JSON.parse(text); } catch (_) { return null; }
+        if (!msg || typeof msg !== 'object') return null;
+        if (msg.t === 'ping' && channel && channel.readyState === 'open') {
+            try { channel.send(JSON.stringify({ t: 'pong' })); } catch (_) { /* closed */ }
+        }
+        return msg;
+    }
+
+    // How often one person's connection may be made anew: at once the first time, then after 1, 2, 4 ... s, at most
+    // RENEW_WAIT_MS, and no more than ``most`` times until one was heard for WHOLE_MS. Else a connection that ends at
+    // once, by itself or by a changed page on the other side, keeps this browser making new ones for nothing. A call
+    // between two has no such end of its own: it is given up as a whole (GIVE_UP_MS).
+    // due(now): how long to wait still (Infinity: no more). ``theirs``: made because the other side did, which counted
+    // its own wait a moment earlier: half of it is enough here, and it is never the last (they may have pressed a
+    // button).
+    function renewals(most) {
+        let n = 0;
+        let at = -Infinity;
+        let since = null;
+        return {
+            due(now, theirs) {
+                if (n >= most && !theirs) return Infinity;
+                const wait = n ? Math.min(1000 * 2 ** (n - 1), RENEW_WAIT_MS) : 0;
+                return Math.max(0, at + (theirs ? wait / 2 : wait) - now);
+            },
+            made(now) { n += 1; at = now; since = null; },
+            // At each look: whether the connection is whole now.
+            stands(now, whole) {
+                if (!whole) since = null;
+                else if (since === null) since = now;
+                else if (now - since >= WHOLE_MS) n = 0;
+            },
+            again() { n = 0; at = -Infinity; },
+        };
+    }
+
+    // What a connection answers, or an error as soon as this page has closed it (shut), or after ANSWER_MS: for one
+    // that was closed meanwhile a browser may never answer, and whatever waits for it would wait for good.
+    const closing = new WeakMap();
+
+    function gone(pc) {
+        let one = closing.get(pc);
+        if (!one) {
+            one = {};
+            one.said = new Promise((_, no) => { one.say = () => no(new Error('closed')); });
+            one.said.catch(() => {});
+            closing.set(pc, one);
+        }
+        return one;
+    }
+
+    function of(pc, answer) {
+        let timer = null;
+        const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('no answer')), ANSWER_MS); });
+        const out = Promise.race([answer, gone(pc).said, late]);
+        const over = () => clearTimeout(timer);
+        out.then(over, over);
+        return out;
+    }
+
+    function shut(pc) {
+        gone(pc).say();
+        try { pc.close(); } catch (_) { /* closed */ }
+    }
+
+    // The end of a call, sent until the vault answers (a refusal is an answer: the call has ended already): again
+    // after 1, 2, 4 and then every 8 s, and at once when the app's socket opens. ``send(signal)`` sends it once.
+    // ``answered`` never fails; stop() when it no longer counts, the one on its way cut off too; enough() when the
+    // vault has said by itself that the call is over: the answer to the one on its way is a moment behind.
+    function insist(send) {
+        const from = performance.now();
+        let wait = 1000;
+        let timer = null;
+        let last = null;
+        let over = false;
+        let say = null;
+        const answered = new Promise((yes) => { say = yes; });
+        const back = () => { wait = 1000; go(); };
+        const opened = (e) => { if (e.detail && e.detail.state === 'open') back(); };
+        function enough() {
+            if (over) return;
+            over = true;
+            clearTimeout(timer);
+            window.removeEventListener('dockvault:socket', opened);
+            window.removeEventListener('online', back);
+            say();
+        }
+        function stop() {
+            if (last && !over) last.abort();
+            enough();
+        }
+        function go() {
+            if (over) return;
+            clearTimeout(timer);
+            if (last) last.abort();              // hung on a network that went: it holds a connection in vain
+            if (performance.now() - from >= INSIST_MS) { stop(); return; }
+            const one = new AbortController();
+            last = one;
+            timer = setTimeout(go, HUNG_MS);
+            // One that is answered is left to itself: cut off now, the browser would call it broken off.
+            const heard = () => { if (last === one) last = null; stop(); };
+            send(one.signal).then(heard, (e) => {
+                if (over || last !== one) return;
+                if (e && e.status && e.status < 500 && e.status !== 429) { heard(); return; }
+                clearTimeout(timer);
+                timer = setTimeout(go, wait);
+                wait = Math.min(wait * 2, 8000);
+            });
+        }
+        window.addEventListener('dockvault:socket', opened);
+        window.addEventListener('online', back);
+        go();
+        return { answered, stop, enough };
     }
 
     // Whether the device says it has a network at all. (A browser that does not say counts as having one.)
@@ -146,6 +293,7 @@
         let waiting = null;           // since when something is unanswered, nothing having been heard since
         let renewedAt = null;         // when the socket was last opened anew, in this loss
         let heardSince = true;        // whether the vault was heard after that
+        let closedAt = -Infinity;     // when the socket was last found closed
         const ready = () => window.dockvaultSocketState === 'open';
         const deaf = (now) => waiting !== null && now - waiting >= UNANSWERED_MS;
         function renew(now) {
@@ -162,16 +310,48 @@
         }
         function cut(now, age) { going.forEach((one) => { if (now - one.at >= age) one.stop.abort(); }); }
         return {
+            // Asked while nothing was heard since the socket was opened anew, it may go over a connection the browser
+            // still keeps from the network before (Firefox tries each of them, and one hangs for seconds): sent again
+            // soon, while the socket is open. Hearing a setup message twice does nothing on the other side.
             ask(path, options) {
-                const one = { at: performance.now(), stop: new AbortController() };
-                const over = () => { going.delete(one); };
+                const one = { at: performance.now(), stop: null };
+                const doubted = !heardSince;
                 going.add(one);
                 if (waiting === null) waiting = one.at;
-                return send(path, Object.assign({}, options, { signal: one.stop.signal })).then(
-                    (out) => { over(); heard(); return out; },
-                    (e) => { over(); if (e && e.status) heard(); throw e; });
+                return new Promise((yes, no) => {
+                    function go(n) {
+                        const stop = new AbortController();
+                        let timer = null;
+                        let left = false;
+                        one.stop = stop;
+                        function late() {
+                            if (!ready()) { timer = setTimeout(late, AGAIN_MS[0]); return; }
+                            left = true;
+                            stop.abort();
+                            go(n + 1);
+                        }
+                        const over = (then, what) => {
+                            if (left) return;
+                            clearTimeout(timer);
+                            going.delete(one);
+                            if (then === yes || (what && what.status)) heard();
+                            then(what);
+                        };
+                        if (doubted && n < AGAIN_MS.length) timer = setTimeout(late, AGAIN_MS[n]);
+                        send(path, Object.assign({}, options, { signal: stop.signal }))
+                            .then((out) => over(yes, out), (e) => over(no, e));
+                    }
+                    go(0);
+                });
             },
             deaf, ready,
+            closed() { closedAt = performance.now(); },
+            // The socket has opened: what was asked before it closed and is still unanswered hangs on the network that
+            // went, and what is to be said next would wait behind it.
+            opened() {
+                const before = Math.max(closedAt, renewedAt === null ? -Infinity : renewedAt);
+                going.forEach((one) => { if (one.at < before) one.stop.abort(); });
+            },
             lost() { renewedAt = null; heardSince = true; },
             back(now) { cut(now, 0); renew(now); },
             fresh(now) {
@@ -240,7 +420,8 @@
     }
 
     window.CallConnection = {
-        POLL_MS, PROBE_MS, STALL_MS, DOUBT_MS, DOUBT_FOR_MS, GIVE_UP_MS, UNANSWERED_MS, UNCONNECTED_MS,
-        received, flow, online, watch, line, lostPanel,
+        POLL_MS, PROBE_MS, STALL_MS, DOUBT_MS, DOUBT_FOR_MS, GIVE_UP_MS, UNANSWERED_MS, UNCONNECTED_MS, SOUND_MS,
+        RENEW_MOST,
+        received, flow, word, renewals, of, shut, insist, online, watch, line, lostPanel,
     };
 })();

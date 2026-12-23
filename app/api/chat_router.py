@@ -919,6 +919,7 @@ def start_call(conversation_id: uuid.UUID, body: CallStart, request: Request,
     if call.state != calls.ENDED:
         # The relay's credential, given with a call the person is in (it is the person's, valid until it expires).
         out["ice_servers"] = calls.ice_servers(current_user, relay=True)
+        out["ice_seconds"] = calls.relay_seconds()
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
 
@@ -932,7 +933,8 @@ def call_ice(call_id: uuid.UUID, current_user: User = Depends(get_current_user),
         servers = calls.relay_for(db, current_user, call_id)
     except chat.ChatError as exc:
         _raise(exc)
-    return JSONResponse({"ice_servers": servers}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"ice_servers": servers, "ice_seconds": calls.relay_seconds()},
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.post("/chat/calls/{call_id}/answer")
@@ -1173,7 +1175,8 @@ def _group_joined(user, view) -> JSONResponse:
     servers, only to someone that view has in the call, and whether every connection goes through the relay (the
     setting as it stands now: a page's own copy may be older)."""
     ice = calls.ice_servers(user, relay=True) if view and view.get("you_in") else []
-    return JSONResponse({"call": view, "ice_servers": ice, "relay_only": calls.relay_only()},
+    return JSONResponse({"call": view, "ice_servers": ice, "ice_seconds": calls.relay_seconds() if ice else 0,
+                         "relay_only": calls.relay_only()},
                         headers={"Cache-Control": "no-store"})
 
 
@@ -1373,7 +1376,8 @@ def group_call_ice(call_id: uuid.UUID, request: Request, current_user: User = De
         db.rollback()
         _group_refused(db, request, current_user, exc, call_id=call_id)
         _raise(exc)
-    return JSONResponse({"ice_servers": servers}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"ice_servers": servers, "ice_seconds": calls.relay_seconds()},
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.post("/chat/group-calls/{call_id}/signal")

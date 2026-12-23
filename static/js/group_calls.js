@@ -84,6 +84,7 @@
         dismissed: new Set(),       // call ids whose card was put away
         cards: new Map(),           // conversation id -> {call} as last read
         config: null,
+        endings: new Map(),         // calls this tab left, which the vault has not heard yet: id -> the repeated leave
         vaultAhead: null,           // how far the vault's clock is ahead of this page's (ms), as best known
         vaultReadings: [],          // the readings it is known from: { at: this page's steady clock, ahead }
         clockWindowMs: 120000,      // how long a reading counts
@@ -399,16 +400,14 @@
     // the picture stops. Each time the page says so. (A track this page stops itself fires nothing.)
     function watchDevice(call, track) {
         track.addEventListener('ended', () => deviceGone(call, track));
+        ['mute', 'unmute'].forEach((e) => track.addEventListener(e, () => { if (G.call === call) sendState(call); }));
     }
 
     async function deviceGone(call, track) {
         if (G.call !== call || !call.local.getTracks().includes(track)) return;
-        const swap = (fresh) => call.people.forEach((peer) => peer.pc.getSenders().forEach((sender) => {
-            if (sender.track === track) sender.replaceTrack(fresh).catch(() => {});
-        }));
         call.local.removeTrack(track);
         if (track.kind === 'video') {
-            swap(null);
+            swapPicture(call);
             call.camOn = false;
             if (call.camBtn) call.camBtn.hidden = true;
             sendState(call);
@@ -416,25 +415,47 @@
             toast('Your camera was disconnected: the call goes on with sound.', 'info');
             return;
         }
-        let fresh = null;
-        try {
-            const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-            fresh = s.getAudioTracks()[0] || null;
-        } catch (_) { fresh = null; }
-        if (G.call !== call) { if (fresh) fresh.stop(); return; }
+        sendState(call);
+        const fresh = await anotherMic(call);
+        if (G.call !== call) return;
         if (fresh) {
-            fresh.enabled = !call.muted;
-            call.local.addTrack(fresh);
-            watchDevice(call, fresh);
-            swap(fresh);
             toast('Your microphone was disconnected: the call goes on with another one.', 'info');
         } else {
-            swap(null);
             call.muted = true;
-            sendState(call);
-            toast('Your microphone was disconnected, and the browser has no other one. Leave and join again once one is back.', 'error');
+            toast('Your microphone was disconnected, and the browser has no other one. Once one is back, press Unmute.',
+                'error');
         }
+        speak(call);
+        sendState(call);
         render(call);
+    }
+
+    // The browser's microphone, taken into the call, or null. Muted as the call is: a new one is never open on its own.
+    async function anotherMic(call) {
+        if (call.micOpening) return null;
+        call.micOpening = true;
+        let fresh = null;
+        try {
+            const s = await navigator.mediaDevices.getUserMedia({
+                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+            fresh = s.getAudioTracks()[0] || null;
+        } catch (_) { fresh = null; } finally { call.micOpening = false; }
+        if (G.call !== call) { if (fresh) fresh.stop(); return null; }
+        if (!fresh) return null;
+        fresh.enabled = !call.muted;
+        call.local.addTrack(fresh);
+        watchDevice(call, fresh);
+        return fresh;
+    }
+
+    // The call's microphone (or none) on the sound line of every connection. The line is open both ways also while
+    // nothing is on it, so a microphone that comes later is heard at once, by those met meanwhile too.
+    function speak(call) {
+        const mic = call.local.getAudioTracks()[0] || null;
+        call.people.forEach((peer) => {
+            const t = lineOf(peer, 'audio');
+            if (t && t.sender.track !== mic) t.sender.replaceTrack(mic).catch(() => {});
+        });
     }
 
     // A picture is allowed while video calls or showing a screen are on (the server refuses one with both off).
@@ -557,6 +578,9 @@
             camOn: false, ice: cfg.ice_servers || [], timers: [], startedAt: Date.now(), view: 'full', root: null,
             tiles: new Map(), selfTile: null, gen: Math.random(), released: new Map(), early: new Map(),
             queue: [], queueFull: false, warned: false, moves: [], sharing: false, screen: null, screenBusy: false,
+            // By person: what their page last said of their microphone and picture, how often the connection to them
+            // was made anew (renewalsOf), and their setup messages, dealt with one after another (onSignal).
+            known: new Map(), renewals: new Map(), turns: new Map(),
             pendingScreen: null, wordTimer: null, wordEvery: 15000, line: window.CallConnection.line(api),
             // The last screen someone else stopped showing ({ userId, at }, from their page), and who shows one by the
             // vault's last answer to this tab ({ userId, at }): the vault lets a turn go with the sharer's next word.
@@ -591,6 +615,14 @@
         call.local.getTracks().forEach((t) => watchDevice(call, t));
         renderBars(call.conversationId);
         let out;
+        // A leave of this conversation's call that the vault has not heard yet would take this join's place away again:
+        // heard first, or given up (this tab's place is then the one it had).
+        const left = Array.from(G.endings.values()).filter((end) => end.conversationId === call.conversationId);
+        if (left.length) {
+            await soon(left, 3000);
+            left.forEach((end) => end.stop());
+            if (G.call !== call) { stopStream(call.local); return; }
+        }
         try {
             call.asked = known || null;
             out = await request();
@@ -607,7 +639,7 @@
             // in the same conversation meanwhile: the place is this tab's, that attempt holds it, and the leave would
             // end it.
             const again = G.call && G.call.conversationId === call.conversationId;
-            if (out && out.call && !again) post(`/chat/group-calls/${encodeURIComponent(out.call.id)}/leave`, { device: DEVICE }).catch(() => {});
+            if (out && out.call && !again) sayLeft(out.call.id, call.conversationId);
             stopStream(call.local);
             return;
         }
@@ -623,7 +655,7 @@
             return;
         }
         if (out.relay_only) call.relayOnly = true;
-        if (Array.isArray(out.ice_servers) && out.ice_servers.length) call.ice = out.ice_servers;
+        relayGiven(call, out);
         G.dismissed.delete(call.id);
         buildStage(call);
         // A tab told as gone while the answer was on its way (and not told as back since): its leave may be newer than
@@ -654,6 +686,25 @@
         call.queue.splice(0).forEach((ev) => { if (ev.call_id === call.id) dispatch(ev); });
     }
 
+    // This tab's leaving, said until the vault has heard it (CallConnection.insist): else the others keep its place,
+    // and whoever shows a screen from it, until it goes silent.
+    function sayLeft(id, conversationId) {
+        const key = String(id);
+        if (G.endings.has(key)) return G.endings.get(key);
+        const end = window.CallConnection.insist((signal) => api(`/chat/group-calls/${encodeURIComponent(key)}/leave`,
+            { method: 'POST', body: JSON.stringify({ device: DEVICE }), signal }));
+        end.conversationId = conversationId;
+        G.endings.set(key, end);
+        end.answered.then(() => { if (G.endings.get(key) === end) G.endings.delete(key); });
+        return end;
+    }
+
+    // Until each of these leaves is answered, or this long.
+    function soon(leaves, ms) {
+        return Promise.race([Promise.all(leaves.map((end) => end.answered)),
+            new Promise((go) => { setTimeout(go, ms); })]);
+    }
+
     async function leave(why) {
         const call = G.call;
         if (!call) return;
@@ -661,7 +712,8 @@
         // Left while the join is on its way: the place it takes is left too (a call just started has no id yet).
         const id = call.id || call.asked;
         if (id) {
-            try { await post(`/chat/group-calls/${encodeURIComponent(id)}/leave`, { device: DEVICE }); } catch (_) { /* it ends by itself */ }
+            const end = sayLeft(id, call.conversationId);
+            await soon([end], 4000);
         }
         if (why) toast(why, 'info');
         refreshCard(call.conversationId);
@@ -697,23 +749,24 @@
     // call over closed connections, and no microphone or camera left on.
     window.addEventListener('pagehide', (e) => {
         const call = G.call;
-        if (!call) return;
         // Closed while the join is on its way: its place, once taken, is left too (a call just started has no id
-        // here yet, and its place ends when it goes silent).
-        const id = call.id || call.asked;
-        if (id) {
+        // here yet, and its place ends when it goes silent). And the calls left before, not heard of yet.
+        const over = new Set(G.endings.keys());
+        if (call && (call.id || call.asked)) {
+            over.add(String(call.id || call.asked));
             call.people.forEach((peer) => closePeer(peer));
-            if (typeof API_BASE !== 'undefined' && typeof authToken !== 'undefined' && authToken) {
-                try {
-                    fetch(`${API_BASE}/chat/group-calls/${encodeURIComponent(id)}/leave`, {
-                        method: 'POST', keepalive: true,
-                        headers: { 'Content-Type': 'application/json', ...authHeaders(authToken) },
-                        body: JSON.stringify({ device: DEVICE }),
-                    });
-                } catch (_) { /* the server ends the place when it goes silent */ }
-            }
         }
-        if (e && e.persisted) finish(call);
+        over.forEach((id) => {
+            if (typeof API_BASE === 'undefined' || typeof authToken === 'undefined' || !authToken) return;
+            try {
+                fetch(`${API_BASE}/chat/group-calls/${encodeURIComponent(id)}/leave`, {
+                    method: 'POST', keepalive: true,
+                    headers: { 'Content-Type': 'application/json', ...authHeaders(authToken) },
+                    body: JSON.stringify({ device: DEVICE }),
+                });
+            } catch (_) { /* the server ends the place when it goes silent */ }
+        });
+        if (call && e && e.persisted) finish(call);
     });
 
     // The tab's next word that it is there: two thirds of the vault's period (15 s) to all of it after this tab's
@@ -780,6 +833,7 @@
         }
         if (G.call !== call || !out || !out.call) return out || null;
         noteVault(call, out.call);
+        if (call.relay && Date.now() >= call.relay.half) newRelay(call);
         if (out.relay_only) call.relayOnly = true;      // hidden during the call: the next connections use the relay
         // Showing a screen turned off during the call: the screen shown stops, and the button goes.
         if (G.config && typeof out.screen_share === 'boolean') G.config.screen_share = out.screen_share;
@@ -820,6 +874,29 @@
 
     // ------------------------------------------------------------------ the connections
 
+    // The relay's credential ends after a while, and a connection made late in a long call needs one that holds: asked
+    // for anew at half its time (alive), for new addresses of the connections in use too.
+    function relayGiven(call, out) {
+        if (Array.isArray(out.ice_servers) && out.ice_servers.length) call.ice = out.ice_servers;
+        const ms = (out.ice_seconds || 0) * 1000;
+        call.relay = ms ? { half: Date.now() + ms / 2 } : null;
+    }
+
+    async function newRelay(call) {
+        if (call.relayAsked) return;
+        call.relayAsked = true;
+        try {
+            const out = await call.line.ask(`/chat/group-calls/${encodeURIComponent(call.id)}/ice`);
+            if (G.call !== call || !out) return;
+            relayGiven(call, out);
+            call.people.forEach(({ pc }) => {
+                try {
+                    pc.setConfiguration(Object.assign({}, pc.getConfiguration(), { iceServers: call.ice }));
+                } catch (_) { /* closed */ }
+            });
+        } catch (_) { /* asked again */ } finally { call.relayAsked = false; }
+    }
+
     // What the picture line of each connection may carry: the camera's small picture, or a screen shown.
     // (``peer``: the connection, lowered while its upload or processor cannot keep up; none for a new one.)
     function pictureLimits(call, peer) {
@@ -842,11 +919,13 @@
         } catch (_) { /* the browser's own limits apply */ }
     }
 
-    // The picture line of a connection (one per connection, made with it).
-    function pictureLine(peer) {
-        return peer.pc.getTransceivers().find((t) => t.receiver && t.receiver.track && t.receiver.track.kind === 'video'
+    // The sound or the picture line of a connection (one of each, made with it).
+    function lineOf(peer, kind) {
+        return peer.pc.getTransceivers().find((t) => t.receiver && t.receiver.track && t.receiver.track.kind === kind
             && !t.stopped && t.currentDirection !== 'stopped') || null;
     }
+
+    function pictureLine(peer) { return lineOf(peer, 'video'); }
 
     // What this page sends on the picture line: the screen it shows, else its camera while video calls are on.
     function outgoingPicture(call) {
@@ -867,8 +946,9 @@
     }
 
     // The answering side: its microphone and its picture (camera or screen) go on the lines of the offer it has just
-    // applied. The picture line is open both ways while pictures are allowed, even with nothing on it yet: a screen
-    // shown later, or by someone who joined with sound only, then needs no new negotiation.
+    // applied, of every offer. The sound line is open both ways also without a microphone (speak). The picture line
+    // is open both ways while pictures are allowed, even with nothing on it yet: a screen shown later, or by someone
+    // who joined with sound only, then needs no new negotiation.
     async function attachLocal(call, peer) {
         const mic = call.local.getAudioTracks()[0] || null;
         const pic = outgoingPicture(call);
@@ -877,11 +957,11 @@
             const kind = t.receiver && t.receiver.track && t.receiver.track.kind;
             const track = kind === 'audio' ? mic : (kind === 'video' ? (pictures ? pic : null) : null);
             if (!kind || t.stopped || t.currentDirection === 'stopped') continue;
-            if (t.sender.track !== track) { try { await t.sender.replaceTrack(track); } catch (_) { /* gone */ } }
-            if (track && typeof t.sender.setStreams === 'function') {
+            if (t.sender.track !== track) await window.CallConnection.of(peer.pc, t.sender.replaceTrack(track));
+            if (typeof t.sender.setStreams === 'function') {
                 try { t.sender.setStreams(kind === 'audio' ? call.voice : call.local); } catch (_) { /* older browser */ }
             }
-            t.direction = (kind === 'video' ? pictures : !!track) ? 'sendrecv' : 'recvonly';
+            t.direction = kind === 'audio' || pictures ? 'sendrecv' : 'recvonly';
             if (kind === 'video' && pictures) limitPicture(call, t.sender, peer);
         }
     }
@@ -898,24 +978,28 @@
         });
         const peer = {
             userId, device, pc, dc: null, stream: new MediaStream(), pending: [], chain: Promise.resolve(),
-            state: { mic: true, cam: false, screen: false }, connected: false, retries: 0, offerer: false, outbox: [],
+            // What is known of a person stays with them: one who is muted is not shown speaking on a new connection.
+            state: call.known.get(userId) || { mic: true, cam: false, screen: false },
+            connected: false, retries: 0, offerer: false, outbox: [],
             createdAt: Date.now(), gen: ++connections, remoteGen: null, unreachable: false,
             // What arrives on it (checkLinks), whether nothing does now, and the number of the last offer made again.
-            flow: null, quiet: false, tries: 0,
+            flow: null, quiet: false, unheard: false, tries: 0,
             // Whether it stands in the place of one that was up (follows), and the last of theirs before it.
             again: false, over: null,
             // Whether the app's socket was opened anew for this person's silence (checkLinks).
             reopened: false,
-            flushTimer: null, connectTimer: null, giveUpTimer: null, dropTimer: null, quality: null,
+            overTimer: null, flushTimer: null, connectTimer: null, giveUpTimer: null, dropTimer: null, quality: null,
         };
         peer.dc = pc.createDataChannel('state', { negotiated: true, id: 0 });
         peer.dc.onopen = () => sendState(call, peer);
         peer.dc.onmessage = (e) => {
-            let msg = null;
-            try { msg = JSON.parse(e.data); } catch (_) { return; }
+            const msg = window.CallConnection.word(e.target, e.data);
+            // Any word is a sign of life, the answer to this page's own question before all.
+            if (msg && peer.flow) peer.flow.came(performance.now());
             if (msg && msg.t === 'state') {
                 const was = peer.state.screen;
                 peer.state = { mic: !!msg.mic, cam: !!msg.cam, screen: !!msg.screen };
+                call.known.set(userId, peer.state);
                 if (was && !peer.state.screen) call.screenEnded = { userId: peer.userId, at: Date.now() };
                 render(call);
             }
@@ -969,8 +1053,8 @@
         if (offerer) {
             peer.offerer = true;
             const mic = call.local.getAudioTracks()[0];
-            // No microphone left (unplugged, and the browser has no other one): a sound line that only receives.
-            pc.addTransceiver(mic || 'audio', mic ? { direction: 'sendrecv', streams: [call.voice] } : { direction: 'recvonly' });
+            // Open both ways also with no microphone left (unplugged, and the browser has no other one): speak.
+            pc.addTransceiver(mic || 'audio', { direction: 'sendrecv', streams: [call.voice] });
             // A picture line open both ways while pictures are allowed (video calls or showing a screen on: the
             // server refuses an offer that sends one while both are off), with the camera or the screen shown on it,
             // or nothing yet.
@@ -993,6 +1077,7 @@
         if (!peer) return;
         closePeer(peer);
         call.people.delete(userId);
+        call.known.delete(userId);
         call.released.set(userId, Date.now());
         render(call);
     }
@@ -1000,11 +1085,12 @@
     function closePeer(peer) {
         if (peer.connected && G.call) G.call.lastLinked = Date.now();   // a connection closed while it was up
         if (peer.flushTimer) { clearTimeout(peer.flushTimer); peer.flushTimer = null; }
+        if (peer.overTimer) { clearTimeout(peer.overTimer); peer.overTimer = null; }
         if (peer.connectTimer) { clearTimeout(peer.connectTimer); peer.connectTimer = null; }
         if (peer.giveUpTimer) { clearTimeout(peer.giveUpTimer); peer.giveUpTimer = null; }
         if (peer.dropTimer) { clearTimeout(peer.dropTimer); peer.dropTimer = null; }
         try { if (peer.dc) peer.dc.close(); } catch (_) { /* closed */ }
-        try { if (peer.pc) peer.pc.close(); } catch (_) { /* closed */ }
+        if (peer.pc) window.CallConnection.shut(peer.pc);
     }
 
     function send(call, peer, data) {
@@ -1056,9 +1142,12 @@
 
     function sendState(call, peer) {
         const list = peer ? [peer] : Array.from(call.people.values());
+        // The microphone as it is: unplugged, or kept by the device for something else, it gives no sound.
+        const live = !!call.local && call.local.getAudioTracks().some((t) => t.readyState === 'live' && !t.muted);
+        const text = JSON.stringify({ t: 'state', mic: !call.muted && live, cam: call.camOn, screen: !!call.sharing });
         list.forEach((p) => {
             if (p.dc && p.dc.readyState === 'open') {
-                try { p.dc.send(JSON.stringify({ t: 'state', mic: !call.muted, cam: call.camOn, screen: !!call.sharing })); } catch (_) { /* closed */ }
+                try { p.dc.send(text); } catch (_) { /* closed */ }
             }
         });
     }
@@ -1066,10 +1155,14 @@
     async function offer(call, peer) {
         peer.offerer = true;
         peer.offeredAt = Date.now();
+        // Numbered as every later one is: an answer to it that comes after another offer went is not taken for that
+        // one's, which would leave the two sides with addresses that do not fit.
+        peer.tries += 1;
+        const n = peer.tries;
         try {
             const o = await peer.pc.createOffer();
             await peer.pc.setLocalDescription(o);
-            await send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp });
+            await send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp, try: n });
         } catch (_) { /* offered again below */ }
         watchConnect(call, peer);
     }
@@ -1097,8 +1190,14 @@
     }
 
     function retry(call, peer) {
-        if (!peer.offerer) return;
         if (G.call !== call || call.people.get(peer.userId) !== peer) return;
+        // Its own encryption has ended: with new addresses it says "connected" again, and carries nothing. Whichever
+        // side sees it starts the pair over (startOver). While no answer can reach this page, it is left to checkLinks.
+        if (ended(peer.pc)) {
+            if (window.CallConnection.online() && window.dockvaultSocketState === 'open') startOver(call, peer);
+            return;
+        }
+        if (!peer.offerer) return;
         // An offer made for this drop is still on its way, unanswered and recent: the browser saying the same drop
         // again (disconnected, then failed) is not a new try, so one drop uses one try, not all of them. While this
         // device's own network is gone, the tries are checkLinks's (anew), which count from none each time.
@@ -1140,11 +1239,42 @@
         }, GIVE_UP_MS);
     }
 
-    // The button on the tile of someone this page cannot reach: this side starts the pair over with a new
-    // connection, which offers (the other side takes it in place of its own, given up or not).
+    function renewalsOf(call, userId) {
+        const N = window.CallConnection;
+        if (!call.renewals.has(userId)) call.renewals.set(userId, N.renewals(N.RENEW_MOST));
+        return call.renewals.get(userId);
+    }
+
+    // A connection that has ended by itself: another one takes its place, as soon as the last ones leave time for it.
+    // Tried enough, the tile says so.
+    function startOver(call, peer) {
+        if (peer.pc.signalingState === 'closed') return;        // about to be made again (reconnect)
+        const wait = renewalsOf(call, peer.userId).due(performance.now());
+        if (!wait) { reconnect(call, peer.userId); return; }
+        if (!isFinite(wait)) {
+            if (!peer.unreachable) { peer.unreachable = true; render(call); }
+            return;
+        }
+        if (peer.overTimer) return;
+        peer.overTimer = setTimeout(() => {
+            peer.overTimer = null;
+            if (G.call === call && call.people.get(peer.userId) === peer && ended(peer.pc)) startOver(call, peer);
+        }, wait + 50);
+    }
+
+    // The button on the tile of someone this page cannot reach.
+    function tryAgain(call, userId) {
+        renewalsOf(call, userId).again();
+        reconnect(call, userId);
+    }
+
+    // This side starts the pair over with a new connection, which offers (the other side takes it in place of its own,
+    // given up or not).
     function reconnect(call, userId) {
         const old = call.people.get(userId);
         if (G.call !== call || !old) return;
+        renewalsOf(call, userId).made(performance.now());
+        old.failed = ended(old.pc);
         closePeer(old);
         old.unreachable = false;
         old.connected = false;
@@ -1156,17 +1286,27 @@
         }, RELEASE_MS));
     }
 
-    // A connection in the place of one that was up: tended from the start like one that is (checkLinks), and what
-    // still comes from their connection of before is known.
+    // A connection in the place of one that was up, or ended as it came up: tended from the start like one that is
+    // (checkLinks), and what still comes from their connection of before is known.
     function follows(peer, old) {
-        if (old.flow) Object.assign(peer, { again: true, over: old.remoteGen, anewAt: Date.now() });
+        if (old.flow || old.failed) Object.assign(peer, { again: true, over: old.remoteGen, anewAt: Date.now() });
         return peer;
     }
 
-    async function onSignal(ev) {
+    // One person's setup messages, one after another: two offers that come close together would each find the other's
+    // half-made. A step that waits for a connection closed meanwhile ends with it (CallConnection.of).
+    function onSignal(ev) {
         const call = G.call;
-        if (!call || ev.call_id !== call.id || ev.to_device !== DEVICE) return;
+        if (!call || ev.call_id !== call.id || ev.to_device !== DEVICE) return Promise.resolve();
         const from = String(ev.actor_id || '');
+        const turn = (call.turns.get(from) || Promise.resolve())
+            .then(() => (G.call === call ? hear(call, from, ev) : null)).catch(() => {});
+        call.turns.set(from, turn);
+        return turn;
+    }
+
+    async function hear(call, from, ev) {
+        const { of } = window.CallConnection;
         const data = ev.signal || {};
         // Which of their connections this comes from (none from an older page).
         const gen = Number.isInteger(data.gen) ? data.gen : null;
@@ -1178,6 +1318,10 @@
         let old = null;
         if (data.type === 'offer') {
             if (peer && peer.device !== ev.device) { releasePeer(call, from); peer = null; }
+            // New addresses for the connection this side has just closed to start over: no other one can take them, as
+            // Firefox stays with the encryption it began with. This side's own offer is on its way (reconnect).
+            if (peer && peer.pc.signalingState === 'closed' && gen !== null && peer.remoteGen !== null
+                && gen <= peer.remoteGen) return;
             // This side's connection is closed (started over) or given up: theirs is taken, whatever state it is in.
             if (peer && (peer.unreachable || peer.pc.signalingState === 'closed')) {
                 closePeer(peer);
@@ -1188,10 +1332,14 @@
             if (peer && gen !== null && (peer.remoteGen !== null || peer.over !== null)) {
                 // From a connection of theirs older than the one this side is paired with: they closed it (it lost
                 // when two offers crossed, and was on its way meanwhile). Applied, it would cut the pair off.
-                if (stale()) { if (unheard()) anew(call, peer); return; }
+                if (stale()) { if (unheard()) offerAgain(call, peer); return; }
                 // From a newer connection of theirs (they started over): this side's goes, and a new one answers. Also
                 // with an offer of this side's under way: it was for the connection they closed.
                 if (peer.remoteGen !== null && gen > peer.remoteGen) {
+                    // Too soon after the last ones: left, and taken when they offer it again.
+                    const made = renewalsOf(call, from);
+                    if (made.due(performance.now(), true) > 0) return;
+                    made.made(performance.now());
                     old = peer;
                     closePeer(peer);
                     call.people.delete(from);
@@ -1221,22 +1369,27 @@
                 if (!peer) peer = addPeer(call, from, ev.device, false);
                 if (old) follows(peer, old);
             }
+            // New addresses for a connection that has ended on this side: not answered (startOver).
+            if (ended(peer.pc)) { startOver(call, peer); return; }
             if (gen !== null) peer.remoteGen = gen;
             peer.asked = false;
             // An offer that sends no picture, while this side would send one: video calls and showing a screen may
             // have been turned off since the settings were read (the server would refuse the answer). Read them again
             // first.
             if (pictureAllowed() && !sendsPicture(data.sdp)) {
-                const cfg = await freshConfig();
+                const cfg = await of(peer.pc, freshConfig()).catch(() => G.config || {});
                 if (G.call !== call) return;
                 if (cfg.video === false || !pictureAllowed(cfg)) stopPictures(call, cfg);
             }
+            const { pc } = peer;
             try {
-                await peer.pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+                await of(pc, pc.setRemoteDescription({ type: 'offer', sdp: data.sdp }));
                 await attachLocal(call, peer);
-                for (const c of peer.pending.splice(0)) { try { await peer.pc.addIceCandidate(c); } catch (_) { /* stale */ } }
-                const a = await peer.pc.createAnswer();
-                await peer.pc.setLocalDescription(a);
+                for (const c of peer.pending.splice(0)) {
+                    try { await of(pc, pc.addIceCandidate(c)); } catch (_) { /* stale */ }
+                }
+                const a = await of(pc, pc.createAnswer());
+                await of(pc, pc.setLocalDescription(a));
                 send(call, peer, Object.assign({ type: 'answer', sdp: peer.pc.localDescription.sdp },
                     data.try ? { try: data.try } : null));
                 if (!peer.offerer && !peer.connected) watchAnswered(call, peer);
@@ -1254,28 +1407,28 @@
             return;
         }
         if (stale()) {                          // from a connection of theirs already closed
-            if (data.type === 'restart' && unheard()) anew(call, peer);
+            if (data.type === 'restart' && unheard()) offerAgain(call, peer);
             return;
         }
         if (data.type === 'restart') {
             // The side that answers lost this connection: new addresses, now.
-            if (!peer.offerer) return;
-            if (Date.now() - (peer.anewAt || 0) >= 250) peer.anewAt = 0;       // unless one has only just gone
-            anew(call, peer);
+            if (peer.offerer) offerAgain(call, peer);
         } else if (data.type === 'answer') {
             // An answer to an offer replaced since: its addresses do not fit the one that stands.
             if (data.try && data.try !== peer.tries) return;
             try {
-                await peer.pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
+                await of(peer.pc, peer.pc.setRemoteDescription({ type: 'answer', sdp: data.sdp }));
                 if (gen !== null) peer.remoteGen = gen;
-                for (const c of peer.pending.splice(0)) { try { await peer.pc.addIceCandidate(c); } catch (_) { /* stale */ } }
+                for (const c of peer.pending.splice(0)) {
+                    try { await of(peer.pc, peer.pc.addIceCandidate(c)); } catch (_) { /* stale */ }
+                }
             } catch (_) { /* a late answer */ }
         } else if (data.type === 'candidate' || data.type === 'candidates') {
             const list = data.type === 'candidates' ? (data.candidates || []) : [data.candidate];
             for (const c of list) {
                 if (!c) continue;
                 if (!peer.pc.remoteDescription) { peer.pending.push(c); continue; }
-                try { await peer.pc.addIceCandidate(c); } catch (_) { /* stale */ }
+                try { await of(peer.pc, peer.pc.addIceCandidate(c)); } catch (_) { /* stale */ }
             }
         }
     }
@@ -1328,13 +1481,18 @@
             back: () => {
                 if (G.call !== call) return;
                 call.line.back(performance.now());
-                all((peer) => { peer.anewAt = 0; anew(call, peer); });
+                all((peer) => {
+                    renewalsOf(call, peer.userId).again();        // it is known why the last ones ended
+                    peer.anewAt = 0;
+                    anew(call, peer);
+                });
                 alive(call);          // at once: the vault may have heard nothing from this tab for long by now
             },
-            doubt: () => {},
+            doubt: () => { call.line.closed(); },
             // An answer or a request sent while the socket was down never came: asked again.
             socket: () => {
                 if (G.call !== call) return;
+                call.line.opened();
                 if (call.lost) alive(call);
                 all((peer) => {
                     // Also with the sound back already.
@@ -1368,7 +1526,11 @@
         try {
             const met = [];
             for (const peer of Array.from(call.people.values())) {
-                if (!peer.connected && !peer.flow && !peer.again) continue;        // never connected: its tile says so
+                if (!peer.connected && !peer.flow && !peer.again) {
+                    // Never seen up: its tile says so. One that has ended will not come up either (retry).
+                    if (ended(peer.pc)) retry(call, peer);
+                    continue;
+                }
                 if (!peer.flow) {
                     peer.flow = N.flow(() => {
                         if (peer.dc && peer.dc.readyState === 'open') {
@@ -1381,8 +1543,14 @@
                 const late = new Promise((r) => { setTimeout(r, 2000); });
                 try { report = await Promise.race([peer.pc.getStats(), late]); } catch (_) { /* closed */ }
                 if (G.call !== call) return;
-                if (report) peer.flow.note(report, performance.now());
-                if (call.people.get(peer.userId) === peer) met.push(peer);
+                const read = performance.now();
+                if (report) peer.flow.note(report, read);
+                if (call.people.get(peer.userId) !== peer) continue;
+                met.push(peer);
+                renewalsOf(call, peer.userId).stands(read, heard(peer));
+                // A connection can be up and carry no sound: said, or two people sit before tiles that look whole.
+                const unheard = peer.flow.unheard(read, heard(peer) && !call.lost && peer.state.mic) >= N.SOUND_MS;
+                if (unheard !== peer.unheard) { peer.unheard = unheard; render(call); }
             }
             const silent = met.length > 0 && !met.some(heard);
             const socketDown = window.dockvaultSocketState !== 'open';
@@ -1417,13 +1585,17 @@
                 const quiet = !heard(peer);
                 // The connection's own encryption has ended, which no new address brings back (Firefox ends it within
                 // a second or so of either side's network going): this side starts the pair over.
-                if (N.online() && !socketDown && ended(peer.pc)) { reconnect(call, peer.userId); return; }
+                if (N.online() && !socketDown && ended(peer.pc)) { startOver(call, peer); return; }
                 // Asked for once, and again while no answer comes: either may have gone over the network that went.
-                const again = waitsForAnswer(peer) && Date.now() - (peer.anewAt || 0) >= N.UNANSWERED_MS;
+                // Also when the new addresses were answered and did not connect: they may be those of the network
+                // before. Not while no answer can reach this page: that is seen to as the socket opens.
+                const asked = waitsForAnswer(peer);
+                const again = !socketDown
+                    && Date.now() - (peer.anewAt || 0) >= (asked ? N.UNANSWERED_MS : N.UNCONNECTED_MS);
                 if (quiet && (!peer.quiet || again) && N.online() && !call.lost) {
-                    if (peer.quiet && silent && !peer.reopened) {
-                        // Nobody is heard, and the app's socket may only look open, on a network that is gone: opened
-                        // anew, once, and asked again as it opens (watchLink).
+                    if (peer.quiet && asked && !peer.reopened) {
+                        // No answer: the app's socket may only look open, on a network that is gone, also while someone
+                        // else is still heard. Opened anew, once, and asked again as it opens (watchLink).
                         Object.assign(peer, { reopened: true, anewAt: Date.now() });
                         call.line.back(now);
                     } else anew(call, peer);
@@ -1448,6 +1620,24 @@
         peer.offeredAt = 0;
         peer.retries = 0;
         retry(call, peer);
+    }
+
+    // They ask for an offer, or show that they never got this side's last one: another one, now. One that has only just
+    // gone may have been lost just before their socket opened, and is said again if it is not answered at once.
+    function offerAgain(call, peer) {
+        const last = Math.max(peer.anewAt || 0, peer.offeredAt || 0);
+        if (Date.now() - last >= 250) {
+            peer.anewAt = 0;
+            anew(call, peer);
+            return;
+        }
+        const n = peer.tries;
+        call.timers.push(setTimeout(() => {
+            if (G.call !== call || call.people.get(peer.userId) !== peer) return;
+            if (peer.tries !== n || !waitsForAnswer(peer)) return;
+            peer.anewAt = 0;
+            anew(call, peer);
+        }, 500));
     }
 
     function lose(call) {
@@ -1639,7 +1829,8 @@
             note = el('div', 'group-call-unreachable');
             note.setAttribute('role', 'status');
             note.appendChild(el('span', null, `Can't reach ${who}. Try again, or leave the call and join again.`));
-            const again = smallButton('btn btn-sm btn-secondary group-call-again', 'Try again', null, () => reconnect(call, userId));
+            const again = smallButton('btn btn-sm btn-secondary group-call-again', 'Try again', null,
+                () => tryAgain(call, userId));
             again.setAttribute('aria-label', `Try again to reach ${who}`);
             note.appendChild(again);
             note.hidden = true;
@@ -1698,10 +1889,13 @@
             t.shown.hidden = !screen;
             t.tile.setAttribute('aria-label', screen ? `${nameOf(call.conversationId, uid)} is showing their screen` : nameOf(call.conversationId, uid));
             t.mic.hidden = peer.state.mic;
-            t.weak.hidden = (peer.connected && !peer.quiet) || peer.unreachable;
+            const silent = peer.connected && !peer.quiet && peer.unheard;
+            const word = silent ? 'No sound comes' : 'Connecting';
+            if (t.weak.textContent !== word) t.weak.textContent = word;
+            t.weak.hidden = (peer.connected && !peer.quiet && !silent) || peer.unreachable;
             t.note.hidden = !peer.unreachable;
             if (t.signal) {
-                t.signal.hidden = !peer.connected || peer.quiet || !!call.lost;
+                t.signal.hidden = !peer.connected || peer.quiet || silent || !!call.lost;
                 window.CallQuality.setMark(t.signal, peer.quality ? peer.quality.shown : 'good', nameOf(call.conversationId, uid));
             }
             t.tile.classList.toggle('is-connected', peer.connected);
@@ -1727,12 +1921,12 @@
             call.titleNode.textContent = `${(c && c.title) || 'Group call'} · ${n} ${n === 1 ? 'person' : 'people'}`;
         }
         if (call.micBtn) {
-            // No microphone left: nothing to unmute (the others would be told this side speaks, and hear nothing).
+            // No microphone left: the others are told so, and Unmute looks for one again (toggleMute).
             const none = !call.local || call.local.getAudioTracks().length === 0;
-            call.micBtn.disabled = none;
+            call.micBtn.disabled = !call.local;
             call.micBtn.classList.toggle('is-off', call.muted || none);
             call.micBtn.replaceChildren(icon(call.muted || none ? 'mic-off' : 'mic'));
-            call.micBtn.title = none ? 'No microphone' : (call.muted ? 'Unmute' : 'Mute');
+            call.micBtn.title = call.muted || none ? 'Unmute' : 'Mute';
             call.micBtn.setAttribute('aria-label', call.micBtn.title);
             call.micBtn.setAttribute('aria-pressed', String(call.muted || none));
         }
@@ -1757,8 +1951,16 @@
         if (call.statusNode.textContent !== text) call.statusNode.textContent = text;
     }
 
-    function toggleMute(call) {
-        if (!call.local || call.local.getAudioTracks().length === 0) return;
+    async function toggleMute(call) {
+        if (!call.local) return;
+        if (!call.local.getAudioTracks().length) {
+            // Pressed to speak, with none here so far: one plugged in since is taken.
+            const fresh = await anotherMic(call);
+            if (G.call !== call || (!fresh && call.micOpening)) return;
+            if (!fresh) { toast('The browser finds no microphone.', 'info'); return; }
+            call.muted = true;
+            speak(call);
+        }
         call.muted = !call.muted;
         call.local.getAudioTracks().forEach((t) => { t.enabled = !call.muted; });
         sendState(call);
@@ -1951,7 +2153,9 @@
     // once the vault has answered it: sent after, the leave would be refused with the session, and the others would
     // keep this tab until its place goes silent.
     function reset() {
-        const leaving = G.call ? leave() : null;
+        const leaving = G.call ? leave() : (G.endings.size ? soon(Array.from(G.endings.values()), 4000) : null);
+        // Not said on with the session of whoever signs in next.
+        if (leaving) leaving.then(() => G.endings.forEach((end) => end.stop()));
         G.cards.clear();
         G.dismissed.clear();
         G.config = null;

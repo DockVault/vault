@@ -64,9 +64,14 @@ def test_a_call_rung_answered_set_up_and_hung_up(admin, people):
     cfg = ada.get("/chat/calls/config")
     assert cfg.status_code == 200 and cfg.json()["available"] is True
     assert "no-store" in cfg.headers.get("Cache-Control", "")
-    call = _ok(_call(ada, cid, "video"))["call"]
+    begun = _ok(_call(ada, cid, "video"))
+    call = begun["call"]
     assert (call["state"], call["kind"], call["you"]) == ("ringing", "video", "caller")
     cid_call = call["id"]
+    # With the servers comes how long the relay's credential lasts (0 on a vault without a relay).
+    assert isinstance(begun["ice_seconds"], int) and begun["ice_seconds"] >= 0
+    later = _ok(ada.get(f"/chat/calls/{cid_call}/ice"))
+    assert set(later) == {"ice_servers", "ice_seconds"} and later["ice_servers"] == begun["ice_servers"]
     # bob's page, opened now, shows it ringing; cy sees nothing and cannot touch it.
     live = _ok(bob.get("/chat/calls/live"))["calls"]
     assert [(c["id"], c["you"]) for c in live] == [(cid_call, "callee")]

@@ -155,18 +155,30 @@ the call ends if that has not worked within 15 s.
 
 **Noticing a lost connection** (`static/js/call_connection.js`). A browser calls a connection "disconnected" only after
 about five seconds, so the page looks for itself, twice a second, at how much has arrived. After one second of silence
-it sends a small message on the data channel, whose receipt is itself something that arrives, so an unplugged
-microphone is not taken for a lost connection. After two seconds of silence the connection counts as lost, after one
-while the app's own socket has just closed, and at once when the device says it is offline. A browser that does not
-count what arrives is judged by the connection's own state only.
+it asks on the data channel (`ping`), and the other page answers (`pong`): every word that comes over the channel is a
+sign of life. So an unplugged microphone is not taken for a lost connection. The receipt of the question is not enough:
+Chromium counts it, Firefox shows a page neither the packets of the path nor those of the channel, and there a listener
+ended a whole call 47 s after the other person's microphone had gone. A page of an older version does not answer; it
+gives what it gave before, no less. After two seconds of silence the connection counts as lost, after one while the
+app's own socket has just closed, and at once when the device says it is offline. A browser that does not count what
+arrives is judged by the connection's own state only.
+
+A connection can also be up, and carry no sound. When nothing of the sound has come for five seconds from somebody whose
+microphone is on, "No sound comes" stands in the place of the bars that show how good the connection is. Nothing is set
+up anew for it: a microphone kept by another program looks the same from outside.
 
 Both sides then set the connection up anew. Only the caller offers new addresses, so two offers never cross; the person
-called asks for them (`restart`). Each offer has a number (`try`) that its answer gives
-back, so a late answer to an earlier offer is ignored. This is done at once when the device comes back online or
-changes networks, whether or not the loss was noticed, and again after 3 s without an answer or 8 s without a
-connection. In a group call each pair does the same, the side that offered at the start offering again. After 45 s
-without the other side the call ends; a group call ends for a person whose own connection has been gone that long, so
-their microphone and camera are let go.
+called asks for them (`restart`). The server takes an offer from the caller only, and an answer from the person
+called only. Each offer has a number (`try`), the first one too, that its answer gives
+back, so a late answer to an earlier offer is ignored. Setup messages are taken in one after another, and the person
+called puts their microphone and picture on the lines of every offer: two offers a few milliseconds apart would
+otherwise leave the second one's lines empty. The first offer of a call is said again every 3 s until it is answered. A
+request for an offer that comes a moment after one went out is answered with another one half a second later, if the
+first is still unanswered: it may have been lost just before their socket opened. Connecting anew is done at once when
+the device comes back online or changes networks, whether or not the loss was noticed, and again after 3 s without an
+answer or 8 s without a connection. In a group call each pair does the same, the side that offered at the start
+offering again. After 45 s without the other side the call ends; a group call ends for a person whose own connection
+has been gone that long, so their microphone and camera are let go.
 
 New addresses do not help when the connection itself has ended. Firefox ends a connection's own encryption about a
 second after its network, or the other side's, has gone; the other browser can go on calling it connected. In a call
@@ -176,6 +188,14 @@ again. The caller offers it at once; the person called asks for it, and says whi
 `ended`, the number of the last offer they had), so a request heard twice, or one that crosses the caller's own new
 offer, makes one new connection and not two. The person called knows a new connection by its certificate, and leaves
 an offer older than the last one heard. For every other loss, new addresses are all that is offered.
+
+A connection that has ended is never offered new addresses, also when it never stood: Firefox says "connected" after
+them and carries nothing. Another one takes its place at once the first time, then after 1, 2, 4 seconds and so on, at
+most every 8 seconds, until one was heard for three seconds; in a group no more than ten times. So two pages that cannot
+agree, or one changed by its user, do not make connections without end. What the other side makes anew is taken after
+half of that time, and never refused for good, as they may have pressed "Try again". In a group, an offer that was
+meant for the connection just closed is left without an answer: two Firefox pages would pair the old connection with the
+new one, and stay silent for good.
 
 In a group call the side whose connection ended starts that one pair over, as "Try again" on a tile does, and the
 others go on. The connections are numbered (`gen`), so the other side takes the new one, also while an offer of its own
@@ -190,7 +210,29 @@ A lift or a tunnel can swallow everything without the device saying that it is o
 hangs, waits ever longer between its own tries, and holds one of the few connections a browser keeps to one server. So
 a lost call sends nothing (a call between two, one offer as it notices) until the app's own socket opens: it is opened
 anew at the first try and then every 6 s, each time a new connection. When it opens, the page says at once that it is
-there and offers new addresses. The first answer to an earlier request opens the socket at once too.
+there and offers new addresses, and gives up the requests that hang from before the socket closed: what is said next
+would wait behind them. What it says after that can still go over a connection the browser kept from the network before
+(Firefox tries each of them): until the vault was heard again, a request is given up and sent again after 1, 2 and 3
+seconds. The first answer to an earlier request opens the socket at once too.
+
+**A microphone that goes and comes.** When the microphone in use ends (unplugged, a headset switched off), the page
+takes the browser's other one. If there is none, the others are shown that it is off. In a call between two the sound
+line stays; in a group it stays open both ways too, also for somebody who joined without a microphone or meanwhile, so
+a microphone that comes later goes onto the line of every pair without setting anything up. Pressing Unmute looks for
+one; the page never opens a microphone by itself.
+
+**A muted microphone and a camera that is off** stay so on every connection made anew, from its first packet: a muted
+microphone is a track that gives silence, and no picture is put on the line. The page shows what it last knew of the
+others, so somebody muted is not shown as speaking while their page has not said so again.
+
+**The relay's credential in a long call.** With the relay servers comes how long the credential lasts (`ice_seconds`).
+The page asks for another one at half of that, and before a connection it makes when the time is over; the open
+connections take it too.
+
+**The end, said until it is heard.** Hanging up without a network told nobody, and the other side waited 75 s. The page
+repeats the end of that call (`/end`, `/leave`, naming it) until the vault answers, for at most 80 s, and at once when
+the device or the app's socket is back, also when the page is in another call by then. A new call to the same
+person waits up to 3 s for it.
 
 The page tells the vault that it is there at once when its connection is back, not at the next 15 s. The vault counts
 75 s of silence before it ends a call, or a place in a group call: 45 s of trying, 15 s that the last word can be
