@@ -9,6 +9,7 @@ between two (tests/_call_page.py).
 - ``GROUP`` keeps every setup message a page sends and every number of a check it shows, and hands each group-call
   event to ``window.__meddle`` first, which may change it or, by answering false, keep it.
 """
+import re
 import time
 
 import pytest
@@ -169,8 +170,11 @@ class Crew:
     def own_errors(self) -> list:
         """The errors that are the page's own, not a refused request: a setup message still on its way as somebody
         left or the call ended is refused, and the browser notes every refused request. Nor the scripts of a test,
-        which Chromium keeps out of the page's empty frame for the preview of an e-mail."""
-        return [e for e in self.errors if "Blocked script execution in 'about:blank'" not in e
+        which Chromium keeps out of the page's empty frame for the preview of an e-mail; nor the app's socket opened
+        anew on another network, of which Firefox notes each one that was closed before it was open."""
+        socket = re.compile(r"Firefox can.t establish a connection to the server at \S+/ws/monitor|"
+                            r"The connection to \S+/ws/monitor was interrupted while the page was loading")
+        return [e for e in self.errors if "Blocked script execution in 'about:blank'" not in e and not socket.search(e)
                 and not any(f"status of {code}" in e for code in (404, 409))]
 
 
