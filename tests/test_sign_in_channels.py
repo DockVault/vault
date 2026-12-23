@@ -12,6 +12,7 @@ the web on a running stack.
 """
 import tempfile
 import uuid
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -111,6 +112,18 @@ def test_sessions_record_where_they_were_signed_in(Session, account):
     _sign_in(Session, name, A.SFTP_CHANNEL)
     _key_session(Session, uid)
     assert sorted(c for c, _a, _t in _rows(Session, uid)) == ["sftp", "sftp", "web"]
+
+
+def test_a_keys_session_ends_as_late_as_a_passwords(Session, account):
+    """A session a key opened had no last end, and one in use is never idle: a program that kept its connection could
+    keep it for good. Mutation: no end given to the key's session."""
+    uid, name = account
+    _sign_in(Session, name, A.SFTP_CHANNEL)
+    _key_session(Session, uid)
+    with Session() as s:
+        rows = s.query(ActiveSession).filter(ActiveSession.user_id == uid).all()
+        lasts = [row.expires_at - row.started_at for row in rows]
+    assert len(lasts) == 2 and all(abs(last - timedelta(days=31)) < timedelta(minutes=1) for last in lasts), lasts
 
 
 def test_sftp_sign_ins_end_no_other_session(Session, account):

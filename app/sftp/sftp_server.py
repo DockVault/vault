@@ -1385,10 +1385,10 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                 if not session:
                     safe_event('session.terminated', session=_session_ref(token))
                     return False
-                # Enforce the session's HARD expiry on every op, not just at login. A regular
-                # PASSWORD account session now carries an absolute 31-day expires_at (set in
-                # authenticate_user); a KEY-based SFTP session still carries NULL (no hard bound →
-                # skipped); a temp-credential session carries the credential's expires_at, so a cred
+                # Enforce the session's HARD expiry on every op, not just at login. An account's own
+                # session carries an absolute 31-day expires_at, whether a password or a key opened it
+                # (authenticate_user, create_sftp_key_session); one without (written by an earlier release)
+                # is skipped; a temp-credential session carries the credential's expires_at, so a cred
                 # with a short total lifetime can't keep operating over SFTP past it (the web path
                 # rejects per request; nothing on the SFTP path did). Stored naive (UTC).
                 from datetime import datetime, timezone
