@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -268,7 +269,7 @@ def _auth_world(monkeypatch, tmp_path, pool, *, principal_ok=True, locked_status
     db = _StandInSession(pool, provider)
     user = _Row(db, id=uid)
 
-    async def judge(credentials, db_):
+    def judge(token, db_, let_in_before=False):
         calls["judged"] += 1
         db_.query(S.User).first()          # the shipped dependency's lookups, on the same Session
         if not principal_ok:
@@ -289,7 +290,7 @@ def _auth_world(monkeypatch, tmp_path, pool, *, principal_ok=True, locked_status
                 raise S.PermissionDeniedError("no longer a member")
             return _Row(db, id=vid)
 
-    monkeypatch.setattr(S, "get_current_user", judge)
+    monkeypatch.setattr(S, "_user_for_token", judge)
     # The re-authorisation asks the same guards the pre-body path asked; the two it imports from
     # their own modules are stubbed there, so a guard that stopped being asked shows up as a
     # missing call rather than as an import error.
@@ -338,7 +339,7 @@ def test_the_authenticated_chunk_write_holds_no_connection_while_the_body_stream
     pool = _Pool()
     db, sid, vid, user, calls = _auth_world(monkeypatch, tmp_path, pool)
     # As the request would have arrived: the principal already judged on this Session (one checkout).
-    run_coroutine(S.get_current_user(None, db))
+    run_coroutine(S.get_current_user(SimpleNamespace(credentials="t"), db))
     req = _Request(_slow_body(pool), headers={"authorization": "Bearer t"})
     out = run_coroutine(_raw(S.upload_chunk)(vid, sid, 1, req, current_user=user, db=db, x_vault_password=None))
     assert pool.seen_during_stream == [0, 0, 0, 0], pool.seen_during_stream
@@ -523,7 +524,7 @@ def test_every_guard_the_request_passed_is_asked_again_after_the_body(monkeypatc
     # _reauthorize_after_body -> its count stays at 1 -> red.)
     pool = _Pool()
     db, sid, vid, user, calls = _auth_world(monkeypatch, tmp_path, pool)
-    run_coroutine(S.get_current_user(None, db))
+    run_coroutine(S.get_current_user(SimpleNamespace(credentials="t"), db))
     req = _Request(_slow_body(pool), headers={"authorization": "Bearer t"})
     run_coroutine(_raw(S.upload_chunk)(vid, sid, 1, req, current_user=user, db=db, x_vault_password=None))
     assert calls["judged"] == 2, calls            # the principal: once to admit, once after the body
@@ -543,10 +544,10 @@ def test_a_pool_or_lock_timeout_after_the_body_leaves_no_staged_bytes(monkeypatc
     pool = _Pool()
     db, sid, vid, user, calls = _auth_world(monkeypatch, tmp_path, pool)
 
-    async def _timeout(credentials, db_):
+    def _timeout(token, db_, let_in_before=False):
         raise OperationalError("SELECT 1", {}, Exception("QueuePool limit reached, timed out"))
 
-    monkeypatch.setattr(S, "get_current_user", _timeout)
+    monkeypatch.setattr(S, "_user_for_token", _timeout)
     req = _Request(_slow_body(pool), headers={"authorization": "Bearer t"})
     with pytest.raises(OperationalError):
         run_coroutine(_raw(S.upload_chunk)(vid, sid, 1, req, current_user=user, db=db, x_vault_password=None))

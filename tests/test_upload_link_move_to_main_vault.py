@@ -32,7 +32,8 @@ def mia(people, monkeypatch):  # noqa: F811 -- the fixture imported above
     """mia under the personal profile with upload links on, her main vault made (as her first page makes it), and
     the bearer token of a request read as her account."""
     tag = _personal_links(people.w, monkeypatch, people.mia)
-    monkeypatch.setattr(api, "_user_for_token", lambda token, db: db.get(m.User, uuid.UUID(token)))
+    monkeypatch.setattr(api, "_user_for_token",
+                        lambda token, db, let_in_before: db.get(m.User, uuid.UUID(token)))
     main = _main(people.w, people.mia)
     assert main["available"] is True, main
     return SimpleNamespace(w=people.w, id=people.mia, owen=people.owen, tag=tag, main=uuid.UUID(main["vault_id"]))

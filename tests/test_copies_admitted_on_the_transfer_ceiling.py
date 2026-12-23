@@ -114,7 +114,7 @@ class _World:
         monkeypatch.setattr(S, "_principal_can_replace_file", lambda *a, **k: False)
         monkeypatch.setattr(S, "get_client_ip", lambda request: "192.0.2.1")
         # What is asked again once it has its slot (tests/test_transfers_asked_again_after_the_wait.py).
-        monkeypatch.setattr(S, "_user_for_token", lambda token, db: SimpleNamespace(id=uuid.uuid4()))
+        monkeypatch.setattr(S, "_user_for_token", lambda token, db, let_in_before: SimpleNamespace(id=uuid.uuid4()))
         monkeypatch.setattr(S, "_vault_credential_fingerprint", lambda db, vault_id: None)
         import app.core.endpoint_permissions as endpoint_permissions
         import app.core.temp_scope as temp_scope

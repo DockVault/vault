@@ -149,7 +149,8 @@ class _World:
                     raise S.PermissionDeniedError("out of scope")
             return check
 
-        def user_for_token(token, db):
+        def user_for_token(token, db, let_in_before=False):
+            assert let_in_before, "asked again after the wait: a session renewed meanwhile stands"
             assert token == TOKEN
             world.db.checked_out()
             if ask("session"):

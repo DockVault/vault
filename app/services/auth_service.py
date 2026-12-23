@@ -129,8 +129,13 @@ def denylist_token(session_token: str, ttl_seconds: int) -> None:
 
 
 def is_token_denylisted(session_token: str) -> bool:
-    """True if this token was revoked (logged out). Fails OPEN on a Redis error so a Redis
-    outage can't lock everyone out — the token still expires via its own JWT exp.
+    """True if this token was revoked (logged out): is_session_denylisted, for the token itself."""
+    return bool(session_token) and is_session_denylisted(hash_session_token(session_token))
+
+
+def is_session_denylisted(stored_token: str) -> bool:
+    """True if the session whose token is stored as `stored_token` was revoked (logged out). Fails OPEN on a
+    Redis error so a Redis outage can't lock everyone out — the token still expires via its own JWT exp.
 
     This read is on the hot path of EVERY authenticated request, so it goes through the same
     read-through guard the best-effort session-cache writes use: while the guard is open (the rate
@@ -139,16 +144,14 @@ def is_token_denylisted(session_token: str) -> bool:
     the limiter's breaker but never writes it. Behaviour is unchanged — an outage already fails open
     here — but an authenticated request no longer freezes for the timeout while the cache is down,
     which is what lets the login offload actually keep the server responsive during an outage."""
-    if not session_token:
-        return False
     now = time.time()
     if _cache_guard_is_open(now):
         return False  # guard open: this check fails open anyway, so skip the stall
     from app.core import redis_guard
     try:
         listed = bool(redis_guard.timed_redis(
-            "is_token_denylisted",
-            lambda: redis_client.exists(f"denylist:session:{hash_session_token(session_token)}")))
+            "is_session_denylisted",
+            lambda: redis_client.exists(f"denylist:session:{stored_token}")))
         _cache_guard_record_success()
         return listed
     except Exception:

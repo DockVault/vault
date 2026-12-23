@@ -515,10 +515,20 @@ release();
 await pressedAgain;
 results.its_own_renewal = await askedAgain;
 results.holds_the_renewal = authToken === renewed;
+// A piece of an upload, refused outside apiRequest while the renewal is on its way (uploadManager._send).
+authToken = mine;
+store.set('authToken', mine);
+const pressedOnceMore = listeners['session-stay:click']();
+await settle();
+const aPiece = SessionWatch.carriesOn(mine);
+await settle();
+release();
+await pressedOnceMore;
+results.a_piece_of_an_upload = await aPiece;
 out(results);
 """)
     assert out == {"someone_else_held": False, "someone_else_after_the_renewal": False,
-                   "its_own_renewal": True, "holds_the_renewal": True}
+                   "its_own_renewal": True, "holds_the_renewal": True, "a_piece_of_an_upload": True}
 
 
 @pytest.mark.parametrize("arrives, held", [(True, "again"), (False, None)],

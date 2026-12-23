@@ -95,7 +95,8 @@ class _World:
                     raise S.PermissionDeniedError("no longer a member")
                 return SimpleNamespace(id=vault_id, type="standard", total_size_bytes=0, size_limit=0)
 
-        def user_for_token(token, db):
+        def user_for_token(token, db, let_in_before=False):
+            assert let_in_before, "asked again after the wait: a session renewed meanwhile stands"
             assert token == TOKEN
             if ask("session"):
                 raise HTTPException(status_code=401, detail="Session has been terminated. Please login again.")

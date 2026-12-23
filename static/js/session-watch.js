@@ -620,6 +620,14 @@
         return true;
     }
 
+    // Whether the tab holds, or now takes, a token that carries the sign-in of `sent` on: for a request refused for its
+    // session outside apiRequest (a piece of an upload). Stay signed in, on its way in this tab, ends the old session
+    // before its answer is here, so it is waited for.
+    async function carriesOn(sent) {
+        if (renewing && renewing.token === sent) await renewing.done;
+        return takeNewerToken(sent);
+    }
+
     // Another tab told this one that it renewed the session this tab holds, and stored `stored`, the token its
     // message names (static/js/app.js, the sign-out channel). Taken only when it renews this tab's sign-in
     // (renewsSignIn): a tab the browser froze gets its messages when it wakes, by which time the token stored may
@@ -831,8 +839,7 @@
     window.SessionWatch = { armFromToken, armTemporary, armAt, disarm, show, remaining, adopt, forgetArrival,
                             refusedSession, endedElsewhere, takeToldRenewal, toldRefused, refusalFor,
                             isTemporary: () => temporary, WARN_SECONDS,
-                            // Whether the tab holds, or now takes, a token that carries the sign-in of `sent` on.
-                            carriesOn: takeNewerToken,
+                            carriesOn,
                             // Whether the token `held` renews the sign-in of the token `sent` (renewsSignIn).
                             renews: (sent, held) => renewsSignIn(claimsOf(sent), claimsOf(held)),
                             REASONS: { ran_out: RAN_OUT, temporary_ran_out: TEMPORARY_RAN_OUT } };

@@ -63,18 +63,29 @@ after_commit.handler(_WORK, _write)
 def reason(db, session_token: str) -> Optional[str]:
     """Why the revoked session of ``session_token`` ended, or None when nothing says so. Never raises: a refusal is
     the same refusal without its reason."""
+    return reason_of_stored(db, hash_session_token(session_token))
+
+
+def by_an_administrator(db, stored_token: str) -> bool:
+    """Whether what ended the session was an administrator's act alone: the account switched off or locked, or all its
+    sessions ended. Not for a password or a second factor changed: the person does that too."""
+    return reason_of_stored(db, stored_token) in (OFF, LOCKED, EVERYWHERE)
+
+
+def reason_of_stored(db, stored_token: str) -> Optional[str]:
+    """reason, for the session whose token is stored as ``stored_token``."""
     try:
-        return _reason(db, session_token)
+        return _reason(db, stored_token)
     except Exception as exc:  # noqa: BLE001
         print(f"Warning: why a session ended could not be read ({type(exc).__name__})")
         return None
 
 
-def _reason(db, session_token: str) -> Optional[str]:
+def _reason(db, stored_token: str) -> Optional[str]:
     from app.core.models import ActiveSession, User
     from app.services.auth_service import admin_locked
     session = (db.query(ActiveSession.user_id, ActiveSession.started_at)
-               .filter(ActiveSession.session_token == hash_session_token(session_token)).first())
+               .filter(ActiveSession.session_token == stored_token).first())
     if session is None:
         return None
     account = db.query(User.is_active, User.is_locked, User.locked_until).filter(User.id == session.user_id).first()
@@ -84,7 +95,7 @@ def _reason(db, session_token: str) -> Optional[str]:
         return OFF
     if admin_locked(account):
         return LOCKED
-    return _marked(session.user_id, session.started_at, hash_session_token(session_token))
+    return _marked(session.user_id, session.started_at, stored_token)
 
 
 def _marked(user_id: uuid.UUID, started_at, stored_token: str) -> Optional[str]:

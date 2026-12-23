@@ -284,7 +284,8 @@ download, a preview, a copy, a move to another vault or a folder copy that waite
 let it in is asked again (by a copy, in the thread it runs in): the session, the account, a temporary
 credential's scope, each vault's access and its password (a changed password refuses it), the item's
 row and, for a copy or a move, whether a same-name file may be replaced, so a sign-out or a change
-made during the wait applies to it; a public link's download asks its link's gates again. A move
+made during the wait applies to it (a session renewed with "Stay signed in" during the wait still
+stands); a public link's download asks its link's gates again. A move
 within one vault copies no bytes and takes no slot. The API's connection pool is
 therefore sized from the ceiling: one connection for each transfer the two ceilings admit (this one
 and the upload links' quarter of it), 8 for sign-ins, and 10 more: 38 at the default ceiling, never
@@ -340,8 +341,9 @@ a slot may be held with no forward progress is the proper fix and is not in this
 
 **A download does not outlive its session.** Somebody who signs out, or whose account is switched off
 or deleted, has a download that is still being read end within about 15 seconds: the server asks
-every 15 seconds while it sends, in one short query. This ends no stalled download either: where the
-client has stopped reading, nothing is sent and nothing is asked.
+every 15 seconds while it sends, in one short query. "Stay signed in" is no end: it puts a new session
+in the old one's place, and the download goes on with that one. This ends no stalled download either:
+where the client has stopped reading, nothing is sent and nothing is asked.
 
 **A rendered preview has a time limit of 5 seconds.** Rendering a Markdown, HTML or source file for
 the preview's Render view runs in a short-lived Python process of its own, started for that one

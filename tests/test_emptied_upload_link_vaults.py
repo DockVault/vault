@@ -48,7 +48,8 @@ def mia(people, monkeypatch):  # noqa: F811 -- the fixture imported above
     """mia under the personal profile with upload links on and her main vault made, a bearer token read as her
     account, no wait for a transfer slot, ada, an administrator, and owen, another person."""
     tag = _personal_links(people.w, monkeypatch, people.mia)
-    monkeypatch.setattr(api, "_user_for_token", lambda token, db: db.get(m.User, uuid.UUID(token)))
+    monkeypatch.setattr(api, "_user_for_token",
+                        lambda token, db, let_in_before: db.get(m.User, uuid.UUID(token)))
 
     async def _no_wait(db, *, account=None):
         db.rollback()

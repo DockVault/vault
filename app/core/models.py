@@ -860,6 +860,11 @@ class ActiveSession(Base):
     # during the hold after an administrator changed the account's sign-in details (app/core/envelope_hold.py).
     # It releases this session only, and only for changes made before it. NULL: never released.
     zk_envelope_released_at = Column(DateTime, nullable=True)
+    # The session that took this one's place when the person pressed "Stay signed in" (app/services/sign_in.py renew):
+    # its session_token, as stored. A renewal ends this session, and what runs since before it, a large download, goes
+    # on with that one (app/core/live_session.py stands_as). NULL: never renewed, or renewed by an earlier release.
+    # It signs nobody in. Nullable and added by the boot DDL.
+    renewed_as = Column(String(255), nullable=True)
     
     # Relationships
     user = relationship('User', back_populates='active_sessions')

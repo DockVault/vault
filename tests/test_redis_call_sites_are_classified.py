@@ -102,7 +102,7 @@ _REGISTRY = {
         "is_cancelled": ("D", 1), "cancel_operation": ("D", 1),
     },
     "services/auth_service.py": {
-        "denylist_token": ("E", 1), "is_token_denylisted": ("E", 1),
+        "denylist_token": ("E", 1), "is_session_denylisted": ("E", 1),
         "denylisted_tokens": ("E", 1),           # one MGET for the live sockets' check, off-loop, guarded
     },
     "services/security_monitor.py": {

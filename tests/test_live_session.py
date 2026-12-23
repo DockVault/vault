@@ -51,6 +51,8 @@ def _now():
 def db(monkeypatch):
     denylisted = set()
     monkeypatch.setattr("app.services.auth_service.is_token_denylisted", lambda t: t in denylisted)
+    monkeypatch.setattr("app.services.auth_service.is_session_denylisted",
+                        lambda stored: stored in {hash_session_token(t) for t in denylisted})
     monkeypatch.setattr("app.services.auth_service.denylisted_tokens", lambda ts: [t in denylisted for t in ts])
     monkeypatch.setattr("app.core.temp_scope.attach_scope", lambda db, user, cred: None)
     with tempfile.TemporaryDirectory() as tmp:
@@ -445,7 +447,8 @@ def test_the_batched_check_reads_the_columns_the_single_check_reads():
     """session_is_live and sessions_live make the same checks, so they read the same columns (a check added to one
     reads a column the other would not)."""
     import inspect
-    single, batched = inspect.getsource(ls.session_is_live), inspect.getsource(ls.sessions_live)
+    single = "".join(map(inspect.getsource, (ls.session_is_live, ls._temporary_session_stands, ls._account_stands)))
+    batched = inspect.getsource(ls.sessions_live)
     for column in ("ActiveSession.revoked", "ActiveSession.last_activity", "ActiveSession.is_active",
                    "TemporaryCredential.is_active", "TemporaryCredential.slot_released_at",
                    "TemporaryCredential.deactivate_at", "TemporaryCredential.expires_at",
@@ -755,12 +758,12 @@ def _download(answers, token=None):
     """A download's session, its clock, and how often the database was asked: ``answers`` in turn, the last again."""
     clock, asked = _Clock(), []
 
-    def ask(claims):
-        asked.append(claims)
+    def ask(claims, stored):
+        asked.append(stored)
         answer = answers[min(len(asked), len(answers)) - 1]
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        return stored if answer is True else answer or None
     token = token or create_access_token({"sub": str(uuid.uuid4()), "session_token": "s"})
     return ls.DownloadSession(token, ask=ask, clock=clock), clock, asked
 
@@ -798,7 +801,7 @@ def test_from_the_event_loop_the_database_is_asked_in_a_thread():
     session, clock, asked = _download([False])
     where = []
     ask = session._ask
-    session._ask = lambda claims: (where.append(threading.current_thread()), ask(claims))[1]
+    session._ask = lambda *of: (where.append(threading.current_thread()), ask(*of))[1]
 
     async def go():
         first = await session.ended_off_loop()
@@ -827,3 +830,206 @@ def test_a_download_ends_with_the_account_or_its_session(db, monkeypatch, change
     db.commit()
     clock.now += ls.DOWNLOAD_RECHECK_SECONDS
     assert download.ended() is ended
+
+
+# --------------------------------------------------------------------------- a session renewed meanwhile
+
+def _renew(db, claims):
+    """What app/services/sign_in.py renew leaves of a session (tests/test_sign_in_renewal.py holds it to that): the
+    old row ended, naming the one that took its place, and its token on the denylist. Returns the new one's claims."""
+    old = db.query(ActiveSession).filter(
+        ActiveSession.session_token == hash_session_token(claims["session_token"])).one()
+    new = _regular(db, db.get(User, old.user_id))
+    old.is_active, old.revoked, old.renewed_as = False, True, hash_session_token(new["session_token"])
+    db.commit()
+    db.denylisted.add(claims["session_token"])
+    return new
+
+
+def _sign_out(db, claims):
+    db.query(ActiveSession).filter(ActiveSession.session_token == hash_session_token(claims["session_token"])).update(
+        {"is_active": False, "revoked": True})
+    db.commit()
+    db.denylisted.add(claims["session_token"])
+
+
+def _change_password(db, claims):
+    """Every session of the account, as _revoke_sessions ends them."""
+    db.query(ActiveSession).filter(ActiveSession.user_id == uuid.UUID(claims["sub"])).update(
+        {"is_active": False, "revoked": True})
+    db.commit()
+
+
+def _switch_off(db, claims):
+    db.query(User).filter(User.id == uuid.UUID(claims["sub"])).update({"is_active": False})
+    db.commit()
+
+
+def _lock(db, claims):
+    db.query(User).filter(User.id == uuid.UUID(claims["sub"])).update({"is_locked": True, "locked_until": None})
+    db.commit()
+
+
+def _delete(db, claims):
+    db.query(ActiveSession).filter(ActiveSession.user_id == uuid.UUID(claims["sub"])).delete()
+    db.query(User).filter(User.id == uuid.UUID(claims["sub"])).delete()
+    db.commit()
+
+
+ENDS = {"signed out": _sign_out, "password changed": _change_password, "switched off": _switch_off, "locked": _lock,
+        "deleted": _delete}
+
+
+def _running(db, monkeypatch, claims):
+    """A download under way, and what asks it as time passes."""
+    monkeypatch.setattr("app.core.database.SessionLocal", lambda: _Borrowed(db))
+    clock = _Clock()
+    download = ls.DownloadSession(create_access_token(claims), clock=clock)
+
+    def ended():
+        clock.now += ls.DOWNLOAD_RECHECK_SECONDS
+        return download.ended()
+    return ended, download
+
+
+@pytest.mark.parametrize("asked_between", [True, False], ids=["asked between", "all since the last question"])
+@pytest.mark.parametrize("renewals", [1, 2, 5])
+@pytest.mark.parametrize("end", sorted(ENDS))
+def test_a_download_goes_on_with_the_renewed_session_and_ends_with_it(db, monkeypatch, renewals, asked_between, end):
+    """"Stay signed in" ends the old session and puts another in its place: the person has not signed out. Mutations:
+    the renewal not followed; followed once only; the last one's end not looked at: caught."""
+    claims = _regular(db, _account(db))
+    ended, _download_ = _running(db, monkeypatch, claims)
+    for _ in range(renewals):
+        claims = _renew(db, claims)
+        if asked_between:
+            assert ended() is False
+    assert ended() is False
+    ENDS[end](db, claims)
+    assert ended() is True
+
+
+def test_a_long_download_goes_on_from_the_session_it_was_told_last(db, monkeypatch):
+    """Each question starts at the session the last answer named, not at the first one of all: a download of many hours,
+    in calls that renew by themselves, is never followed through all its renewals again. Mutation: the first token asked
+    about every time: caught."""
+    monkeypatch.setattr(ls, "RENEWALS_FOLLOWED", 3)
+    claims = _regular(db, _account(db))
+    ended, _download_ = _running(db, monkeypatch, claims)
+    for _ in range(8):
+        claims = _renew(db, claims)
+        assert ended() is False
+    _sign_out(db, claims)
+    assert ended() is True
+
+
+def test_a_renewal_brings_no_ended_session_back(db, monkeypatch):
+    """Signed out first: a later sign-in of the same person is not the session the download began with, and the old
+    token stays refused at the door, before and after a renewal. Mutation: any live session of the account taken for
+    the one renewed: caught."""
+    user = _account(db)
+    claims = _regular(db, user)
+    ended, _download_ = _running(db, monkeypatch, claims)
+    _sign_out(db, claims)
+    _regular(db, user)
+    assert ended() is True
+    renewed = _renew(db, other := _regular(db, user))
+    assert not ls.session_is_live(db, other) and not _web_door_admits(db, other)
+    assert ls.session_is_live(db, renewed) and _web_door_admits(db, renewed)
+
+
+def test_the_session_followed_is_the_accounts_own(db):
+    """A row that named another account's session would lend it nothing. Mutation: the account left out of the
+    question: caught."""
+    mine, theirs = _regular(db, _account(db)), _regular(db, _account(db))
+    db.query(ActiveSession).filter(ActiveSession.session_token == hash_session_token(mine["session_token"])).update(
+        {"revoked": True, "renewed_as": hash_session_token(theirs["session_token"])})
+    db.commit()
+    assert ls.stands_as(db, hash_session_token(mine["session_token"]), uuid.UUID(mine["sub"])) is None
+
+
+def test_a_renewal_between_the_two_questions_is_not_taken_for_a_sign_out(db, monkeypatch):
+    """The renewal commits its rows and then lists the old token. Asked in between, the denylist first and the row
+    after it, the download finds the session renewed. Mutation: the row read first and the denylist after it: a
+    download cut in the moment of the renewal, caught."""
+    from app.services import auth_service
+    claims = _regular(db, _account(db))
+    listed, renewed = auth_service.is_session_denylisted, []
+
+    def renewed_as_it_is_asked(stored):
+        """The first of the two questions, and the renewal the moment after it."""
+        answer = listed(stored)
+        if not renewed:
+            renewed.append(_renew(db, claims))
+        return answer
+    monkeypatch.setattr(auth_service, "is_session_denylisted", renewed_as_it_is_asked)
+    stands = ls.stands_as(db, hash_session_token(claims["session_token"]), uuid.UUID(claims["sub"]))
+    assert stands == hash_session_token(renewed[0]["session_token"])
+
+
+def test_a_chain_of_renewals_without_end_is_an_ended_session(db):
+    """Two rows that named each other (nothing writes them so) end the question, and not the server."""
+    user = _account(db)
+    a, b = _regular(db, user), _regular(db, user)
+    for one, other in ((a, b), (b, a)):
+        db.query(ActiveSession).filter(ActiveSession.session_token == hash_session_token(one["session_token"])).update(
+            {"revoked": True, "renewed_as": hash_session_token(other["session_token"])})
+    db.commit()
+    assert ls.stands_as(db, hash_session_token(a["session_token"]), user.id) is None
+
+
+@pytest.mark.parametrize("renewals", [0, 1, 2])
+@pytest.mark.parametrize("end", [None] + sorted(ENDS), ids=str)
+def test_a_second_ask_of_a_request_let_in_follows_the_renewal(db, renewals, end):
+    """An upload whose body has just arrived, a transfer that waited for its turn: asked again with the token it came
+    with. Mutations: the second ask as strict as the door: refused after a renewal; the renewed session's end not
+    looked at: caught."""
+    first = claims = _regular(db, _account(db))
+    for _ in range(renewals):
+        claims = _renew(db, claims)
+    if end:
+        ENDS[end](db, claims)
+    token = create_access_token(first)
+    if end is None:
+        user = S._user_for_token(token, db, let_in_before=True)
+        assert str(user.id) == first["sub"] and user._session_token == first["session_token"]
+    else:
+        with pytest.raises(HTTPException) as refused:
+            S._user_for_token(token, db, let_in_before=True)
+        assert refused.value.status_code in (401, 403)
+    # At the door the renewed session's old token stays refused.
+    assert _web_door_admits(db, first) is (renewals == 0 and end is None)
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_a_second_ask_agrees_with_the_door_where_nothing_was_renewed(db, name):
+    claims, expected = CASES[name](db)
+    try:
+        S._user_for_token(create_access_token(claims), db, let_in_before=True)
+        admitted = True
+    except HTTPException:
+        admitted = False
+    assert admitted is expected, name
+
+
+@pytest.mark.parametrize("renewals", [0, 1])
+@pytest.mark.parametrize("end,theirs", [("signed out", False), ("password changed", False), ("switched off", True),
+                                        ("locked", True), ("deleted", False)])
+def test_who_ended_the_session_of_a_download(db, monkeypatch, renewals, end, theirs):
+    """What a share's download is given back for: an administrator's act alone. Mutation: every end taken for an
+    administrator's: a sign-out before the last byte uncaps a share, caught."""
+    claims = _regular(db, _account(db))
+    ended, download = _running(db, monkeypatch, claims)
+    for _ in range(renewals):
+        claims = _renew(db, claims)
+    ENDS[end](db, claims)
+    monkeypatch.setattr("app.core.session_end._marked", lambda *of: "password" if end == "password changed" else None)
+    assert ended() is True and download.ended_by_an_administrator(db) is theirs
+
+
+def test_all_sessions_ended_by_an_administrator_is_an_administrators_act(db, monkeypatch):
+    claims = _regular(db, _account(db))
+    ended, download = _running(db, monkeypatch, claims)
+    _change_password(db, claims)
+    monkeypatch.setattr("app.core.session_end._marked", lambda *of: "everywhere")
+    assert ended() is True and download.ended_by_an_administrator(db) is True

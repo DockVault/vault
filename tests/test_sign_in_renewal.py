@@ -122,6 +122,38 @@ def test_the_new_session_and_the_end_of_the_old_one_are_committed_together(db, m
     assert _naive(new_row.expires_at) > datetime.utcnow() + timedelta(days=30)
 
 
+def test_what_began_in_the_old_session_goes_on_with_the_new_one_through_two_renewals(db, monkeypatch):
+    """The old session's row names the one that took its place, so a download under way is not cut by "Stay signed
+    in" (app/core/live_session.py, stands_as). The end of the last one ends it, and the old token opens nothing: it
+    is refused for a renewal too. Mutation: the row left without the name: caught."""
+    from app.core import live_session
+    monkeypatch.setattr(auth_service, "is_session_denylisted", lambda stored: False)
+    user, old = _signed_in(db)
+    began = hash_session_token(OLD)
+    assert live_session.stands_as(db, began, user.id) == began
+    claims = old
+    for _ in range(2):
+        renewed = sign_in.renew(db, user, claims, client_ip="127.0.0.1")
+        with pytest.raises(HTTPException) as refused:
+            sign_in.renew(db, user, claims, client_ip="127.0.0.1")
+        assert refused.value.status_code == 401
+        claims = jwt.decode(renewed.access_token, options={"verify_signature": False})
+        assert live_session.stands_as(db, began, user.id) == hash_session_token(claims["session_token"])
+    assert _row_of(db, claims["session_token"]).renewed_as is None
+    api._end_web_session(db, claims["session_token"], user_id=user.id)
+    assert live_session.stands_as(db, began, user.id) is None
+
+
+def test_a_password_changed_after_a_renewal_ends_what_began_before_it(db, monkeypatch):
+    from app.core import live_session
+    monkeypatch.setattr(auth_service, "is_session_denylisted", lambda stored: False)
+    user, old = _signed_in(db)
+    sign_in.renew(db, user, old, client_ip="127.0.0.1")
+    api._revoke_sessions(db, user_id=user.id, actor_username=user.username)
+    db.commit()
+    assert live_session.stands_as(db, hash_session_token(OLD), user.id) is None
+
+
 def test_a_crash_before_the_commit_leaves_nothing(db, monkeypatch):
     user, old = _signed_in(db)
 

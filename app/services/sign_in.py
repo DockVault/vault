@@ -1489,7 +1489,8 @@ def renew(db, user, old: dict, *, client_ip: Optional[str], now: Optional[dateti
        account's sessions takes too) and reads the old session under it, locked. A session that has ended, or is
        not this account's, is refused here with nothing made.
     3. In that same transaction the new session row is made, what the old one remembers of an identity
-       provider's sign-in moves to it (``carry_renewed_provider_session``) and the old one is ended, all committed
+       provider's sign-in moves to it (``carry_renewed_provider_session``), the old one's row names it (``renewed_as``:
+       a download under way goes on with it, app/core/live_session.py) and the old one is ended, all committed
        together. Nothing sees the old session ended with the new one not yet there, or the new one while the old
        still stands. A revocation of the account's sessions (a password change, a sign-out everywhere) comes wholly
        before the renewal, which then finds its session ended and makes nothing, or wholly after it, and ends the
@@ -1529,6 +1530,7 @@ def renew(db, user, old: dict, *, client_ip: Optional[str], now: Optional[dateti
         push_notices.carry(db, old_row.id, new_row[0] if new_row else None, until=expires_at,
                            kept_until=datetime.fromtimestamp(auth_time, tz=timezone.utc)
                            + api._session_renewal_limit(db))
+        old_row.renewed_as = hash_session_token(new_session)
         # Ends the old session and commits: the new session and the old one's end become visible together.
         _row, ended = api._end_web_session(db, old_session, user_id=user_id)
     except BaseException:

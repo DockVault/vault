@@ -635,9 +635,8 @@ def _upload_in_pieces(w, monkeypatch, user_id, vault_id, body=b"hello settings")
     monkeypatch.setattr(api, "_admitted_again",
                         lambda db, token, vid, *a, **k: (db.get(m.User, user_id), db.get(m.Vault, vid)))
 
-    async def signed_in(credentials, db):     # the chunk's second look at its bearer token
-        return db.get(m.User, user_id)
-    monkeypatch.setattr(api, "get_current_user", signed_in)
+    # The chunk's second look at its bearer token.
+    monkeypatch.setattr(api, "_user_for_token", lambda token, db, let_in_before: db.get(m.User, user_id))
 
     class _Tracker:
         def start_operation(self, **k):

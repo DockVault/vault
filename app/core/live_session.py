@@ -78,53 +78,116 @@ def _aware(value):
     return value
 
 
+def _account_of(claims: dict) -> Optional[uuid.UUID]:
+    try:
+        return uuid.UUID(str(claims.get("sub")))
+    except ValueError:
+        return None
+
+
 def session_is_live(db, claims: dict) -> bool:
     """The checks get_current_user makes, as one answer. `claims` come from session_claims."""
-    from app.core.models import ActiveSession, TemporaryCredential, User
+    from app.core.models import ActiveSession
     from app.core.session_hash_utils import hash_session_token
-    from app.services.auth_service import admin_locked, is_token_denylisted
+    from app.services.auth_service import is_token_denylisted
 
-    session_token = claims.get("session_token")
-    try:
-        user_id = uuid.UUID(str(claims.get("sub")))
-    except ValueError:
+    session_token, user_id = claims.get("session_token"), _account_of(claims)
+    if user_id is None or not session_token or is_token_denylisted(session_token):
         return False
-    if not session_token or is_token_denylisted(session_token):
-        return False
-    now = datetime.now(timezone.utc)
-
+    stored = hash_session_token(session_token)
     if not claims.get("is_temporary", False):
-        row = db.query(ActiveSession.revoked).filter(
-            ActiveSession.session_token == hash_session_token(session_token)).first()
+        row = db.query(ActiveSession.revoked).filter(ActiveSession.session_token == stored).first()
         if row is None or row[0]:
             return False
-    else:
-        from app.core import deployment_profile
-        if not deployment_profile.temporary_credentials_offered():
-            return False
-        row = db.query(ActiveSession.last_activity, ActiveSession.temp_credential_id).filter(
-            ActiveSession.session_token == hash_session_token(session_token),
-            ActiveSession.is_active == True,  # noqa: E712
-        ).first()
-        if row is None:
-            return False
-        grace = int(os.getenv("TEMP_CRED_SESSION_GRACE_MINUTES", "65"))
-        last_activity = _aware(row[0])
-        if last_activity is not None and last_activity < now - timedelta(minutes=grace):
-            return False
-        cred = db.query(TemporaryCredential.is_active, TemporaryCredential.slot_released_at,
-                        TemporaryCredential.deactivate_at, TemporaryCredential.expires_at).filter(
-            TemporaryCredential.id == row[1]).first()
-        if cred is None or not cred[0] or cred[1] is not None:
-            return False
-        for limit in (cred[2], cred[3]):
-            if limit is not None and now > _aware(limit):
-                return False
-
-    user = db.query(User.is_active, User.is_locked, User.locked_until).filter(User.id == user_id).first()
-    if user is None or not user.is_active or admin_locked(user):
+    elif not _temporary_session_stands(db, stored):
         return False
+    return _account_stands(db, user_id)
+
+
+def _temporary_session_stands(db, stored: str) -> bool:
+    """session_is_live's checks of a temporary credential's session and of the credential."""
+    from app.core import deployment_profile
+    from app.core.models import ActiveSession, TemporaryCredential
+    if not deployment_profile.temporary_credentials_offered():
+        return False
+    row = db.query(ActiveSession.last_activity, ActiveSession.temp_credential_id).filter(
+        ActiveSession.session_token == stored,
+        ActiveSession.is_active == True,  # noqa: E712
+    ).first()
+    if row is None:
+        return False
+    now = datetime.now(timezone.utc)
+    grace = int(os.getenv("TEMP_CRED_SESSION_GRACE_MINUTES", "65"))
+    last_activity = _aware(row[0])
+    if last_activity is not None and last_activity < now - timedelta(minutes=grace):
+        return False
+    cred = db.query(TemporaryCredential.is_active, TemporaryCredential.slot_released_at,
+                    TemporaryCredential.deactivate_at, TemporaryCredential.expires_at).filter(
+        TemporaryCredential.id == row[1]).first()
+    if cred is None or not cred[0] or cred[1] is not None:
+        return False
+    for limit in (cred[2], cred[3]):
+        if limit is not None and now > _aware(limit):
+            return False
     return True
+
+
+def _account_stands(db, user_id) -> bool:
+    """session_is_live's checks of the account."""
+    from app.core.models import User
+    from app.services.auth_service import admin_locked
+    user = db.query(User.is_active, User.is_locked, User.locked_until).filter(User.id == user_id).first()
+    return user is not None and bool(user.is_active) and not admin_locked(user)
+
+
+# --------------------------------------------------------------------------- what runs on after the request was let in
+
+# The most renewals one question follows. "Stay signed in" is pressed now and then, and a download asks every 15
+# seconds: more than this between two questions is no person, and is answered as an ended session.
+RENEWALS_FOLLOWED = 100
+
+
+def stands_as(db, stored: str, user_id) -> Optional[str]:
+    """The session, by its stored token, that the account's session ``stored`` stands as now, or None when it has
+    ended: itself while it stands or, once "Stay signed in" has put another in its place (app/services/sign_in.py
+    renew, which names it in renewed_as), that one, through as many renewals as there were.
+
+    For what was let in with the session and is asked about again while it runs or waits: a download, an upload whose
+    body has just arrived, a transfer that waited for its turn. A renewal ends the old session, and the person is still
+    signed in. Never for letting a request in: there the token of a renewed session stays refused. A session ended in
+    any other way (signed out, a password changed, an administrator) names no other, so nothing brings it back, and a
+    sign-out after the renewal ends the session followed here.
+
+    The denylist is asked before the row: a renewal commits the rows first and then lists the old token, so a session
+    found listed because it was renewed already says so in its row."""
+    from app.core.models import ActiveSession
+    from app.services.auth_service import is_session_denylisted
+    for _ in range(RENEWALS_FOLLOWED):
+        listed = is_session_denylisted(stored)
+        row = db.query(ActiveSession.revoked, ActiveSession.renewed_as).filter(
+            ActiveSession.session_token == stored, ActiveSession.user_id == user_id).first()
+        if row is None:
+            return None
+        if row.revoked and row.renewed_as:
+            stored = row.renewed_as
+            continue
+        return None if listed or row.revoked else stored
+    return None
+
+
+def running_stands_as(db, claims: dict, stored: str) -> Optional[str]:
+    """For a download under way: the session it goes on with (stands_as), or None when it has ended or its account no
+    longer stands. ``stored`` is what the question before this one answered. A temporary credential's session is never
+    renewed: the checks at the door."""
+    from app.services.auth_service import is_session_denylisted
+    user_id = _account_of(claims)
+    if user_id is None:
+        return None
+    if claims.get("is_temporary", False):
+        stands = stored if not is_session_denylisted(stored) and _temporary_session_stands(db, stored) else None
+    else:
+        stands = stands_as(db, stored, user_id)
+    return stands if stands is not None and _account_stands(db, user_id) else None
 
 
 # The most sessions sessions_live asks the database about in one statement.
@@ -232,13 +295,20 @@ class DownloadSession:
     is let in once, at its start, and may run for hours; an account switched off or deleted meanwhile got the rest of
     the file, however long it read, while its uploads and every other request were refused.
 
+    A session renewed meanwhile ("Stay signed in", which a page in a call does by itself) has not ended: the download
+    goes on with the session that took its place (stands_as), and ends with that one.
+
     Asked before each piece, and of the database at most once in DOWNLOAD_RECHECK_SECONDS, on a connection of its own
     that is given back at once: the request's own may be in the middle of something. The token's own end is not asked:
     a download may go on past it. When the database cannot say, the download goes on and asks again after the same
-    time: a database that restarts must not end every download under way."""
+    time: a database that restarts must not end every download under way.
+
+    ``ask(claims, stored)`` answers with the stored token of the session the download goes on with, or None."""
 
     def __init__(self, token: str, ask=None, clock=time.monotonic):
+        from app.core.session_hash_utils import hash_session_token
         self._claims = session_claims(b"Bearer " + token.encode("latin-1", "replace"))
+        self._stored = hash_session_token(self._claims["session_token"]) if self._claims else None
         self._ask, self._clock = ask, clock
         self._asked_at = clock()     # the route that serves the download has just asked
 
@@ -251,7 +321,11 @@ class DownloadSession:
         if not self._due():
             return False
         try:
-            return self._claims is None or not (self._ask or _ask_database)(self._claims)
+            goes_on_with = (self._ask or _ask_for_a_download)(self._claims, self._stored) if self._claims else None
+            if goes_on_with is None:
+                return True
+            self._stored = goes_on_with
+            return False
         except Exception as failed:  # noqa: BLE001 -- the database could not say
             from app.core.safe_log import safe_event
             safe_event("download.session-check.failed", failed)
@@ -265,12 +339,28 @@ class DownloadSession:
         from starlette.concurrency import run_in_threadpool
         return await run_in_threadpool(self.ended)
 
+    def ended_by_an_administrator(self, db) -> bool:
+        """For a download that ended() stopped: whether an administrator ended its session (the account switched off
+        or locked, every session of it ended), and not the person (app/core/session_end.py). False where nothing says
+        so."""
+        from app.core import session_end
+        return self._stored is not None and session_end.by_an_administrator(db, self._stored)
+
 
 def _ask_database(claims: dict) -> bool:
     from app.core.database import SessionLocal
     db = SessionLocal()
     try:
         return session_is_live(db, claims)
+    finally:
+        db.close()
+
+
+def _ask_for_a_download(claims: dict, stored: str) -> Optional[str]:
+    from app.core.database import SessionLocal
+    db = SessionLocal()
+    try:
+        return running_stands_as(db, claims, stored)
     finally:
         db.close()
 

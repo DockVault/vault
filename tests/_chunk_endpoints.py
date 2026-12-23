@@ -90,6 +90,10 @@ class ChunkWorld:
             assert credentials.credentials == TOKEN
             return world.user
 
+        def user_for_token(token, db, let_in_before=False):
+            assert token == TOKEN and let_in_before, "asked again after the body: a session renewed meanwhile stands"
+            return world.user
+
         def resolved(db, token, session_id):
             assert token == TOKEN
             return (SimpleNamespace(id=uuid.uuid4()), world.session, SimpleNamespace(id=world.vault_id),
@@ -101,6 +105,7 @@ class ChunkWorld:
         monkeypatch.setattr(S, "require_folder_scope", lambda *a, **k: None)
         monkeypatch.setattr(S, "_session_principal", lambda user: True)
         monkeypatch.setattr(S, "get_current_user", current_user)
+        monkeypatch.setattr(S, "_user_for_token", user_for_token)
         monkeypatch.setattr(S, "_receiver_resolve_session", resolved)
         import app.core.endpoint_permissions as endpoint_permissions
         import app.core.temp_scope as temp_scope

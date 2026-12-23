@@ -88,7 +88,8 @@ def link(pg_url, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(settings, "file_storage_path", str(tmp_path / "storage"))
     monkeypatch.setattr(api, "get_client_ip", lambda request: "192.0.2.9")
     monkeypatch.setattr(endpoint_permissions, "endpoint_permission_denial", lambda *a, **k: None)
-    monkeypatch.setattr(api, "_user_for_token", lambda token, db: db.get(m.User, uuid.UUID(token)))
+    monkeypatch.setattr(api, "_user_for_token",
+                        lambda token, db, let_in_before: db.get(m.User, uuid.UUID(token)))
 
     async def _no_wait(db, *, account=None):
         db.rollback()

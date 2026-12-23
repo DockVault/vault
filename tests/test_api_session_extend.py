@@ -187,3 +187,48 @@ def test_a_temporary_credentials_session_knows_when_its_credential_ends(admin):
                                                   timeout=15).json()
     finally:
         admin.delete_vault(v["id"])
+
+
+@pytest.mark.parametrize("meanwhile,status", [("renewed", 200), ("renewed twice", 200), ("signed out", 401),
+                                              ("renewed, then signed out", 401)])
+def test_a_piece_of_an_upload_on_its_way_while_the_session_is_renewed_is_kept(admin, meanwhile, status):
+    """A piece may take a minute to arrive, and who sent it is asked again when it has. The person who pressed "Stay
+    signed in" meanwhile is still signed in; the one who signed out is not. Mutation: the second ask as strict as the
+    door: the piece refused after a renewal, and the upload stopped, caught."""
+    import http.client
+    from urllib.parse import urlsplit
+    size = 1024 * 1024
+    person = admin.create_user(role="user")
+    try:
+        client = ApiClient()
+        client.login(person["_username"], person["_password"])
+        at = f"/vaults/{client.create_vault()['id']}/uploads"
+        opened = client.post(at, json={"file_name": "slow.bin", "total_size": size, "total_chunks": 1,
+                                       "chunk_size": size}).json()["session_id"]
+        to = urlsplit(BASE_URL)
+        kind = http.client.HTTPSConnection if to.scheme == "https" else http.client.HTTPConnection
+        line = kind(to.hostname, to.port, timeout=30)
+        line.putrequest("PUT", f"{at}/{opened}/chunks/0")
+        for name, value in (("Authorization", f"Bearer {client.token}"), ("Content-Length", str(size)),
+                            ("Content-Type", "application/octet-stream")):
+            line.putheader(name, value)
+        line.endheaders()
+        line.send(b"a" * (size // 2))
+        time.sleep(1)
+        token = client.token
+        for _ in range({"renewed": 1, "renewed twice": 2, "signed out": 0}.get(meanwhile, 1)):
+            token = _extend(token).json()["access_token"]
+        if "signed out" in meanwhile:
+            assert requests.post(f"{BASE_URL}/api/logout", headers={"Authorization": f"Bearer {token}"},
+                                 timeout=15).status_code == 200
+        line.send(b"a" * (size - size // 2))
+        answer = line.getresponse()
+        said = answer.read()
+        line.close()
+        assert answer.status == status, said
+        if status == 200:
+            done = requests.post(f"{BASE_URL}{at}/{opened}/complete", headers={"Authorization": f"Bearer {token}"},
+                                 timeout=60)
+            assert done.status_code == 200, done.text
+    finally:
+        admin.delete_user(person["id"])

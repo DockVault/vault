@@ -2334,10 +2334,15 @@ async def get_current_user(
     return _user_for_token(credentials.credentials, db)
 
 
-def _user_for_token(token, db) -> User:
+def _user_for_token(token, db, *, let_in_before=False) -> User:
     """get_current_user's whole decision, synchronous: a request that waited for a transfer slot asks it again,
     in a thread of app/core/off_loop.py when its work runs there (_admitted_again). One implementation, so the
-    second ask cannot drift from the first."""
+    second ask cannot drift from the first.
+
+    ``let_in_before``: a second ask, of a request this session was let in with. A session renewed meanwhile ("Stay
+    signed in" ends the old one and puts another in its place) is then asked about as the one that took its place
+    (app/core/live_session.py stands_as): the person did not sign out. At the door the token of a renewed session
+    stays refused."""
     payload = verify_access_token(token)
     if not payload:
         raise _not_signed_in()
@@ -2378,7 +2383,10 @@ def _user_for_token(token, db) -> User:
     # tab, which would clear the storage of a session signed in since in another tab, its saved uploads and the
     # look kept for the browser. The web app signs the tab out on this 401 and clears what is its own.
     from app.services.auth_service import is_token_denylisted
-    if session_token and is_token_denylisted(session_token):
+    # What a second ask finds in place of the session, where it was renewed: checked for both of the refusals below.
+    goes_on = (let_in_before and not is_temporary
+               and live_session.stands_as(db, hash_session_token(session_token), uuid.UUID(user_id)) is not None)
+    if session_token and not goes_on and is_token_denylisted(session_token):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session has been terminated. Please login again.",
@@ -2393,7 +2401,7 @@ def _user_for_token(token, db) -> User:
     # for a since-deleted user (the row was cascade-removed) — both must be denied, not admitted.
     # A new login does NOT set `revoked`, so concurrent sessions keep working (no single-session
     # side effect). Temp sessions get a stricter is_active check below.
-    if session_token and not is_temporary:
+    if session_token and not is_temporary and not goes_on:
         from app.core.models import ActiveSession
         revoked_session = db.query(ActiveSession.revoked).filter(
             ActiveSession.session_token == hash_session_token(session_token)
@@ -29052,7 +29060,8 @@ async def _reauthorize_after_body(db: Session, request: Request, vault_id, folde
     they stop must include a transfer already in flight. The receiver path re-runs its whole
     resolution for the same reason; this is the authenticated path's equivalent.
 
-    The PRINCIPAL first -- a user deactivated or locked, a session revoked, a temporary credential
+    The PRINCIPAL first -- a user deactivated or locked, a session revoked (not one renewed by "Stay signed
+    in" while the body was on its way: _user_for_token, let_in_before), a temporary credential
     withdrawn -- then the endpoint permission, the vault capability, the vault's own access check
     (membership, group access, temp-credential vault scope) and the folder scope. Each asks the
     same helper the pre-body guard asked, so the second ask cannot drift from the first.
@@ -29080,7 +29089,7 @@ async def _reauthorize_after_body(db: Session, request: Request, vault_id, folde
     from app.core.endpoint_permissions import check_endpoint_permission
     from app.core.temp_scope import require_cap
 
-    user = await get_current_user(_bearer_credentials(request), db)
+    user = _user_for_token(_bearer_credentials(request).credentials, db, let_in_before=True)
     check_endpoint_permission(db, user, group_name, {"vault_id": vault_id, "db": db})
     require_cap(user, vault_id, cap)
     permission_service = PermissionService(db)
@@ -31285,7 +31294,15 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                 # the failure, so the burned downloads are returned -- exactly the claims the burn
                 # consumed, once. Not ObjectChangedDuringRead: a same-name replacement is a race, not
                 # a corrupt blob, and a colluding writer could otherwise trigger refunds at will.
-                if burned_share_claim_ids and is_refundable_serve_failure(failure):
+                #
+                # So is a download the vault cut because an administrator switched the account off or locked it, or
+                # ended all its sessions: the person did not bring that about. One that ended because the person
+                # signed out or changed how they sign in stays burned, like a disconnect: the same person could do it
+                # again just before every last byte.
+                give_back = burned_share_claim_ids and (
+                    is_refundable_serve_failure(failure)
+                    or (session_ended and download_session.ended_by_an_administrator(db)))
+                if give_back:
                     try:
                         (permission_service.refund_share_preview if is_preview else permission_service.refund_share_download)(burned_share_claim_ids)
                     except Exception:      # noqa: BLE001 - a failed refund must not mask the transfer
@@ -32261,7 +32278,8 @@ def _admitted_again(db, token, vault_id, password_hash_before, group_name, cap, 
 
     A transfer waits for its slot holding no connection (_admitted_holding_no_connection), for up to the queue's
     wait (TRANSFER_QUEUE_WAIT_SECONDS: 20 s by default, up to an hour). Every decision that let it in is about a
-    world that may have moved meanwhile: the session signed out or ended by an administrator, the account
+    world that may have moved meanwhile: the session signed out or ended by an administrator (one the person renewed
+    has not ended: _user_for_token, let_in_before), the account
     deactivated or locked, a temporary credential switched off or its scope narrowed, a membership or a share
     removed, the vault's password changed. Each exists to stop what this principal does, so it stops a transfer
     that has not started yet too. Asked in the order the door asks it: the principal (get_current_user's decision,
@@ -32279,7 +32297,7 @@ def _admitted_again(db, token, vault_id, password_hash_before, group_name, cap, 
     against the vault's password throttle, and redeem a temporary credential's passcode a second time."""
     from app.core.endpoint_permissions import check_endpoint_permission
     from app.core.temp_scope import require_cap_recorded
-    user = _user_for_token(token, db)
+    user = _user_for_token(token, db, let_in_before=True)
     check_endpoint_permission(db, user, group_name, {"vault_id": vault_id, "db": db})
     require_cap_recorded(db, user, vault_id, cap)
     return user, _vault_again(db, user, vault_id, password_hash_before, allow_share=allow_share)
@@ -35331,6 +35349,9 @@ END $$;""",
             # a change's hold. Nullable, no default; an older release ignores both.
             "ALTER TABLE active_sessions ADD COLUMN IF NOT EXISTS zk_envelope_released_at TIMESTAMP",
             "ALTER TABLE credential_changes ADD COLUMN IF NOT EXISTS envelope_released_at TIMESTAMP",
+            # The session a renewed one went on as (see ActiveSession.renewed_as). Nullable, no default; an older
+            # release ignores it.
+            "ALTER TABLE active_sessions ADD COLUMN IF NOT EXISTS renewed_as VARCHAR(255)",
             # Previews of shared files, counted apart from downloads (the model declares NOT NULL DEFAULT 0).
             "ALTER TABLE share_claims ADD COLUMN IF NOT EXISTS preview_count INTEGER NOT NULL DEFAULT 0",
             # Whether a view-only recipient may view a share's files in the browser: a switch on each tag,
