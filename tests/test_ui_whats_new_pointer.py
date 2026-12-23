@@ -385,6 +385,14 @@ def test_the_advanced_settings_are_hidden_again_unless_the_setting_was_used(page
         expect(page.locator(TITLE)).to_be_visible()
         assert page.evaluate(advanced) is False, name
         page.keyboard.press("Escape")
+    # Loaded again in the middle of it: there is no way back then.
+    _show(page, "tell-people")
+    _pointed(page)
+    assert page.evaluate(advanced) is True
+    page.reload()
+    expect(page.locator("#nav-whats-new")).to_have_css("display", "flex", timeout=15000)
+    assert page.evaluate(advanced) is False
+
 
 # --------------------------------------------------------------------------- low and small windows
 

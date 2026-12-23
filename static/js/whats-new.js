@@ -970,6 +970,12 @@
         if (window.Live && !held) window.Live.point(false);
     }
 
+    // The page goes while something is pointed at, by a reload, say: what was changed for that is put back, as on the
+    // way back.
+    window.addEventListener('pagehide', () => {
+        if (pointing && pointing.target.after) pointing.target.after();
+    });
+
     // To where the person was, with the window at the same highlight; nobody who has left meanwhile.
     async function goBack() {
         const p = pointing;

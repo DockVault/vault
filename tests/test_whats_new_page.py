@@ -46,7 +46,8 @@ global.getComputedStyle = (n) => ({ display: n.style.display || 'block', positio
     zIndex: n.style.zIndex || 'auto' });
 let phone = false;
 global.matchMedia = () => ({ matches: phone });
-global.addEventListener = () => {};
+const onWindow = {};
+global.addEventListener = (type, f) => { (onWindow[type] = onWindow[type] || []).push(f); };
 global.requestAnimationFrame = (f) => setTimeout(f, 1).unref();     // the frames alone keep no script running
 global.cancelAnimationFrame = (t) => clearTimeout(t);
 // Days in one language: a browser follows the person's, and Node the machine's, which differs between machines.
@@ -1279,12 +1280,22 @@ on = true;
 const theirs = await goes(() => send('keydown', { key: 'Escape' }));
 on = false;
 const used = await goes(() => send('click', { target: setting }));
-W.reset();
-out({ back, left, theirs, used });
+// The page goes, by a reload, say; and one the browser keeps, and shows again.
+const pageGoes = () => onWindow.pagehide.forEach((f) => f());
+on = false;
+const reloaded = await goes(pageGoes);
+send('keydown', { key: 'Escape' }); await wait(20);
+const kept = turns.slice();
+on = true;
+const theirsToo = await goes(pageGoes);
+W.reset(); turns.length = 0; pageGoes();
+out({ back, left, theirs, used, reloaded, kept, theirsToo, none: turns });
 """)
     assert got["back"] == got["left"] == [[True, False], True, False]
     assert got["theirs"] == [[], True, False], "somebody who had them on keeps them"
     assert got["used"] == [[True], True, False], "used: the setting stays in sight"
+    assert got["reloaded"][0] == got["kept"] == [True, False], "the page is not there for the way back"
+    assert got["theirsToo"][0] == [] and got["none"] == []
 
 
 def test_settings_that_come_late_do_not_turn_anything_on_for_somebody_who_left():
