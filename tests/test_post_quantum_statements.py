@@ -218,7 +218,7 @@ def test_the_envelopes_figures_are_the_codes(policy):
     assert "with PBKDF2-HMAC-SHA256 at {:,} iterations for a new envelope".format(iterations) in _flat(policy)
     js = (ROOT / "static" / "js" / "ecc_crypto.js").read_text(encoding="utf-8")
     assert re.search(r"this\.PBKDF2_ITERATIONS = (\d+);", js).group(1) == str(iterations)
-    assert "no build writes it yet" in REGISTRY.by_name("dv-envelope-v2").summary
+    assert "no vault is given one yet" in REGISTRY.by_name("dv-envelope-v2").summary
 
 
 # --- the sealed secrets -------------------------------------------------------------------------------------
@@ -236,7 +236,7 @@ def test_the_sealed_secrets_are_still_written_with_fernet_and_the_new_format_is_
     assert Fernet(key).decrypt(token.encode("ascii")) == b"a secret"
     said = _flat(policy)
     assert "They are sealed with Fernet, which is AES-128-CBC with HMAC-SHA256, under `ENCRYPTION_KEY`" in said
-    assert "0.40.0 still writes every one of them that way" in said
+    assert "0.41.0 still writes every one of them that way" in said
 
 
 def test_a_value_of_the_new_format_that_does_not_open_is_refused_not_used(policy):

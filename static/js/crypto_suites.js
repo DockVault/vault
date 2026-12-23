@@ -754,7 +754,7 @@ const CryptoSuites = (() => {
     },
     {
       "id": "0x0503", "name": "dv-envelope-v2", "kind": "envelope", "status": "allowed",
-      "summary": "The version-2 private-key envelope: a typed list of key records under a key that a passphrase slot opens, with the KDF named by an envelope-kdf suite. Every build reads it; no build writes it yet.",
+      "summary": "The version-2 private-key envelope: a typed list of key records under a key that a passphrase slot opens, with the KDF named by an envelope-kdf suite. Every build reads it; the web app's library can write one, and no vault is given one yet.",
       "components": [{"role": "kdf", "alg": "named by an envelope-kdf suite"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"version": 2, "reader_floor": 600000, "reader_ceiling": 10000000},
       "source": ["static/js/ecc_crypto.js"]
@@ -1190,7 +1190,7 @@ const CryptoSuites = (() => {
     },
     {
       "name": "mlkem1024-p384-v3", "post_quantum": true,
-      "summary": "Version-3 wraps to an ML-KEM-1024 and P-384 key: a DVZ2 header, then an HPKE seal. Read, and written where the vault's own state asks for it.",
+      "summary": "Version-3 wraps to an ML-KEM-1024 and P-384 key: a DVZ2 header, then an HPKE seal. The web app's library reads and writes them; no vault is given one yet.",
       "suites": [
         "dv-wrap-direct-mlkem1024-p384-v3",
         "dv-wrap-team-mlkem1024-p384-v3",

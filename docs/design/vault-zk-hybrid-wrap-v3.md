@@ -1104,7 +1104,7 @@ page asks an owner to share the vault again. Otherwise a member who replaced ano
 
 ## 12. Registry entries
 
-All six are `allowed`: read, and written where the vault's own state asks for it. The five wraps name
+All six are `allowed`: the web app's library reads and writes them, and no vault is given one yet. The five wraps name
 `dv-key-mlkem1024-p384-cg` as their `key_suite` and have the components `kem` MLKEM1024-P384, `kdf` HKDF-SHA384 and
 `aead` AES-256-GCM.
 

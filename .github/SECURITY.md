@@ -305,13 +305,14 @@ What this means, and its limits:
 ### Formats read before they are written
 
 A new stored format is read by a release before any release writes it, so a release that starts writing
-it can still be rolled back to one that reads it. 0.40.0 reads two such formats and writes neither:
+it can still be rolled back to one that reads it. 0.41.0 reads three such formats and gives a vault none of
+them:
 
 - **The server's sealed secrets.** The server keeps a few secrets it must read back: a mail relay's
   password, authenticator seeds, a sign-in provider's client secret and the ID token it keeps to end a
   session there, the one-time private keys of the key challenges, and the value that checks
   `ENCRYPTION_KEY` at start. They are sealed with Fernet, which is AES-128-CBC with HMAC-SHA256, under
-  `ENCRYPTION_KEY` (`dv-sealed-secret-fernet` (`preferred`)), and 0.40.0 still writes every one of
+  `ENCRYPTION_KEY` (`dv-sealed-secret-fernet` (`preferred`)), and 0.41.0 still writes every one of
   them that way. It also reads secrets sealed with AES-256-GCM under a key derived from
   `ENCRYPTION_KEY` for each key version and bound to the place the value is kept
   (`dv-sealed-secret-aes256gcm-v1` (`allowed`),
@@ -320,8 +321,12 @@ it can still be rolled back to one that reads it. 0.40.0 reads two such formats 
   does not open refuses to send, and says why. A later release writes the format once every release it
   can be rolled back to reads it.
 - **The private-key envelope, version 2.** The web app reads a version-2 envelope (`dv-envelope-v2`
-  (`allowed`), [docs/design/vault-private-key-envelope-v2.md](../docs/design/vault-private-key-envelope-v2.md))
-  and writes none.
+  (`allowed`), [docs/design/vault-private-key-envelope-v2.md](../docs/design/vault-private-key-envelope-v2.md)).
+  Its library can write one, and nothing in the web app asks it to.
+- **The key wraps of version 3**, sealed to a key that combines ML-KEM-1024 with P-384
+  ([docs/design/vault-zk-hybrid-wrap-v3.md](../docs/design/vault-zk-hybrid-wrap-v3.md)). The web app's library
+  reads and writes them, and nothing in the web app asks it to: no account has such a key, and every wrap a
+  vault is given is still the classical one described above.
 
 ### What we do not claim
 
