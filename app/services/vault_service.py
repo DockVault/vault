@@ -1953,6 +1953,17 @@ class VaultService:
         if file_info.get('row_begun') is False or self._names_the_file(file_info) is False:
             self._remove_blobs([file_info['storage_path']])
 
+    @contextlib.contextmanager
+    def gone_unless_recorded(self, file_info: dict):
+        """Around the steps that give a file, whole on the disk by now, its row: when any of them fails the file is
+        removed, unless its row is there all the same (remove_unrecorded). Without a row nobody sees the file, can
+        delete it or is counted for it, and no sweep looks for one."""
+        try:
+            yield
+        except BaseException:
+            self.remove_unrecorded(file_info)
+            raise
+
     def _destroy_blobs(self, rel_paths, *, fallback: bool = False, path: str = '') -> List[str]:
         """Destroy committed blobs (storage paths relative to the storage root), after their rows'
         deletion committed: every destruction of a committed blob comes here. A blob a legal hold
@@ -3704,27 +3715,28 @@ class VaultService:
         finally:
             reader.close()
         file_info['stored_credit'] = min(credit, total)
-        # A file-level password goes with the copy (same hash → same protection), in the row it is stored with. The
-        # reader above already proved the caller can read the source, so this grants no new access. Asked as it stands
-        # now; a source deleted while it was read is not copied.
-        source = self.db.query(File.password_hash).filter(File.id == source_id).first()
-        if source is None:
-            self._give_up(file_info, FileNotFoundError("File not found"))
-        file_info['password_hash'] = source.password_hash
-        try:
-            # The right to replace a file as it is now: it was asked before the whole file was written.
-            new_file = self.finalize_streaming_upload(
-                file_info, total, hasher.hexdigest(), may_replace=may_replace,
-                replace_same_name=replace_same_name and self.permission_service.can_access_vault(
-                    user, dest_vault_id, VaultPermissionEnum.DELETE),
-            )
-        except StorageLimitExceeded as refused:
-            # Another file took the room since the check above; the copy is removed already. Over the
-            # destination owner's limits, the sentence finalize gave already says which.
-            if refused.kind not in _COPY_REFUSALS:
-                raise
-            raise StorageLimitExceeded(_COPY_REFUSALS[refused.kind], kind=refused.kind,
-                                       used=refused.used, cap=refused.cap) from None
+        with self.gone_unless_recorded(file_info):
+            # A file-level password goes with the copy (same hash → same protection), in the row it is stored with.
+            # The reader above already proved the caller can read the source, so this grants no new access. Asked as it
+            # stands now; a source deleted while it was read is not copied.
+            source = self.db.query(File.password_hash).filter(File.id == source_id).first()
+            if source is None:
+                self._give_up(file_info, FileNotFoundError("File not found"))
+            file_info['password_hash'] = source.password_hash
+            try:
+                # The right to replace a file as it is now: it was asked before the whole file was written.
+                new_file = self.finalize_streaming_upload(
+                    file_info, total, hasher.hexdigest(), may_replace=may_replace,
+                    replace_same_name=replace_same_name and self.permission_service.can_access_vault(
+                        user, dest_vault_id, VaultPermissionEnum.DELETE),
+                )
+            except StorageLimitExceeded as refused:
+                # Another file took the room since the check above; the copy is removed already. Over the
+                # destination owner's limits, the sentence finalize gave already says which.
+                if refused.kind not in _COPY_REFUSALS:
+                    raise
+                raise StorageLimitExceeded(_COPY_REFUSALS[refused.kind], kind=refused.kind,
+                                           used=refused.used, cap=refused.cap) from None
         try:
             new_file.id                                    # read here: the callers name the copy by it
         except ObjectDeletedError:

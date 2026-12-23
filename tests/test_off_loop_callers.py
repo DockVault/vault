@@ -57,6 +57,7 @@ STEPS = [
     (API, "upload_file", "ctx.write_chunk", PLAIN),
     (API, "upload_file", "ctx.sync_written", PLAIN),
     (API, "upload_file", "vault_service.finalize_streaming_upload", ON_SESSION),
+    (API, "upload_file", "vault_service.remove_unrecorded", ON_SESSION),
     (API, "copy_file_endpoint", "_copy_and_record", ON_SESSION),
     (API, "move_file_endpoint", "_move_and_record", ON_SESSION),
     (API, "copy_folder_endpoint", "_copy_folder_and_record", ON_SESSION),

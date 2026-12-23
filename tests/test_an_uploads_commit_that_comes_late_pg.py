@@ -262,11 +262,9 @@ def test_a_file_whose_commit_nobody_can_wait_for_stays(signed_in, monkeypatch): 
     assert after.paths == {new} and new in after.blobs, after
 
 
-def test_a_file_whose_commit_never_came_goes(signed_in, monkeypatch):  # noqa: F811
-    """The database rolled back with the connection: no row, and nobody else would ever remove the file."""
-    _finish(signed_in, _open(signed_in, 1000))
-    before, straight = _state(signed_in), signed_in.engine
-    real = vs.VaultService.finalize_streaming_upload
+def _whose_commit_never_comes(w, monkeypatch):
+    """The database ends the connection just before the COMMIT of a file's row, and rolls back with it."""
+    straight, real = w.engine, vs.VaultService.finalize_streaming_upload
 
     def finalize(self, *args, **kwargs):
         commit = self.db.commit
@@ -281,9 +279,44 @@ def test_a_file_whose_commit_never_came_goes(signed_in, monkeypatch):  # noqa: F
         self.db.commit = last
         return real(self, *args, **kwargs)
     monkeypatch.setattr(vs.VaultService, "finalize_streaming_upload", finalize)
+
+
+def _files(state):
+    """The files on the disk, without the notes of what was about to go (app/core/removal_notes.py): a later pass finds
+    the row of a replaced file that stayed, and lets go of its note."""
+    return {path for path in state.blobs if not path.startswith(".removals/")}
+
+
+def test_a_file_whose_commit_never_came_goes(signed_in, monkeypatch):  # noqa: F811
+    """No row, and nobody else would ever remove the file."""
+    _finish(signed_in, _open(signed_in, 1000))
+    before = _state(signed_in)
+    _whose_commit_never_comes(signed_in, monkeypatch)
     assert _replacing(signed_in)[0] is None
     after = _state(signed_in)
-    # The note that the replaced file was about to go is on the disk (app/core/removal_notes.py): a later pass finds
-    # that file's row, and lets go of the note.
-    files = {path for path in after.blobs if not path.startswith(".removals/")}
-    assert (after.sizes, after.paths, files) == (before.sizes, before.paths, before.blobs), after
+    assert (after.sizes, after.paths, _files(after)) == (before.sizes, before.paths, before.blobs), after
+
+
+@pytest.mark.parametrize("how", ["copy_file", "move_file"])
+def test_a_copy_and_a_move_whose_commit_never_came_leave_no_file(signed_in, monkeypatch, how):  # noqa: F811
+    """The copy's file is removed, and the one it was made from is whole. Mutation: the copy written without
+    gone_unless_recorded: a file nobody sees or can delete stays."""
+    w = signed_in
+    _finish(w, _open(w, 1000))
+    db = _session(w)
+    try:
+        service = vs.VaultService(db, PermissionService(db))
+        me = db.get(m.User, w.owner)
+        other = service.create_vault(name="other", owner=me, description="Other", vault_type="standard",
+                                     size_limit=1024 ** 2).id
+        source = db.query(m.File).filter(m.File.vault_id == w.vault).one().id
+        before = _state(w)
+        _whose_commit_never_comes(w, monkeypatch)
+        with pytest.raises(Exception):
+            getattr(service, how)(source, me, other, None)
+    finally:
+        db.close()
+    after = _state(w)
+    assert (after.paths, _files(after)) == (before.paths, before.blobs), after
+    with w.engine.connect() as on:
+        assert on.execute(text("SELECT count(*) FROM files WHERE vault_id = :i"), {"i": other}).scalar() == 0

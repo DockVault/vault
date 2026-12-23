@@ -259,6 +259,8 @@ def _upload(monkeypatch, names, fails_at, how):
             name = file_info["storage_path"]
             if name == fails_at and how == "row":
                 raise _ran_out()
+            if name == fails_at and isinstance(how, BaseException):
+                raise how
             stored.append(name)
             return SimpleNamespace(id=uuid.uuid4(), original_name=name, size_bytes=3, mime_type="text/plain")
 
@@ -295,6 +297,15 @@ def test_an_upload_that_stored_nothing_is_busy_and_leaves_no_file(monkeypatch):
     """The web app sends it again: the file written for a row that was not is removed, or each try would leave one."""
     failed, stored, removed = _upload(monkeypatch, ["a.txt"], "a.txt", "row")
     assert (_answer(failed)[0], stored, removed) == (503, [], ["a.txt"])
+
+
+@pytest.mark.parametrize("refused, status", [
+    (RuntimeError("anything"), 500), (S.PermissionDeniedError("no"), 403), (S.DuplicateNameError("taken"), 409)])
+def test_an_upload_refused_for_anything_as_its_row_is_written_leaves_no_file(monkeypatch, refused, status):
+    """Only a wait for a lock that ran out removed it: after any other failure the file stayed on the disk with no row.
+    Mutation: the removal taken out of the route."""
+    failed, stored, removed = _upload(monkeypatch, ["a.txt"], "a.txt", refused)
+    assert (_answer(failed)[0], stored, removed) == (status, [], ["a.txt"])
 
 
 def test_an_upload_with_a_file_stored_already_is_not_asked_for_again(monkeypatch):

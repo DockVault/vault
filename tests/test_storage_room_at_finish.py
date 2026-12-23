@@ -488,7 +488,9 @@ def test_each_upload_route_answers_finalizes_refusal(route, inner, words, extra)
     if inner is not None:
         node = _function(node, inner, ast.FunctionDef)
     tries = [t for t in ast.walk(node) if isinstance(t, ast.Try)
-             and "finalize_streaming_upload" in "".join(ast.unparse(s) for s in t.body)]
+             and "finalize_streaming_upload" in "".join(ast.unparse(s) for s in t.body)
+             # A handler that tidies up and raises the same again answers nothing.
+             and not all(ast.unparse(h.body[-1]) == "raise" for h in t.handlers)]
     # The innermost: the first handlers the refusal meets.
     innermost = [t for t in tries if not any(o is not t and o in list(ast.walk(t)) for o in tries)]
     assert len(innermost) == 1, f"{route}: {len(innermost)} innermost tries around the finalize call"

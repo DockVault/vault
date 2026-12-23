@@ -624,12 +624,23 @@ def test_a_file_sent_in_a_chat_keeps_the_id_it_pointed_at_on_every_row(place, mo
     monkeypatch.setattr(chat, "_still_sending", lambda *a, **k: True)       # what the copy asks is asked elsewhere
     monkeypatch.setattr(VaultService, "_refuse_a_copy_without_room", lambda self, *a, **k: None)
     monkeypatch.setattr(VaultService, "open_download_stream", lambda self, *a, **k: Reader())
-    monkeypatch.setattr(VaultService, "upload_file_streaming", lambda self, *a, **k: (None, Upload()))
+    written, removed = {"storage_path": "z"}, []
+    monkeypatch.setattr(VaultService, "upload_file_streaming", lambda self, *a, **k: (written, Upload()))
+    monkeypatch.setattr(VaultService, "remove_unrecorded", lambda self, info: removed.append(info))
+
+    def broke(self, *a, **k):
+        raise RuntimeError("the connection broke")
+    monkeypatch.setattr(VaultService, "finalize_streaming_upload", broke)
+    with w.factory() as db, pytest.raises(RuntimeError):
+        chat._deliver_one(db, waiting)
+    assert removed == [written], "a copy whose row could not be written stays on the disk, and nobody sees it"
+    removed.clear()
     monkeypatch.setattr(VaultService, "finalize_streaming_upload", finalize)
     with w.factory() as db:
         assert chat._deliver_one(db, waiting) == cid
     (delivered,) = _rows(w, message_id=mid, state="delivered")
     assert (delivered.holder_id, delivered.file_id, delivered.sent_file_id) == (w.bob, copy, copy)
+    assert removed == []
 
 
 # --------------------------------------------------------------------------- the start

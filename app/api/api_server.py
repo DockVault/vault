@@ -29270,14 +29270,20 @@ async def upload_file(
                 # Off the event loop, to its end: a replaced file is overwritten before it goes. When it fails,
                 # the replace's row locks and the rows it marked are rolled back before the error is handled,
                 # so the failure's audit record does not commit them.
-                file = await off_loop.run_to_end_on_session(
-                    db, vault_service.finalize_streaming_upload,
-                    file_info=file_info,
-                    total_size=final_size,
-                    checksum=final_checksum,
-                    replace_same_name=_principal_can_replace_file(db, current_user, vault_id),
-                    may_replace=may_replace,
-                )
+                try:
+                    file = await off_loop.run_to_end_on_session(
+                        db, vault_service.finalize_streaming_upload,
+                        file_info=file_info,
+                        total_size=final_size,
+                        checksum=final_checksum,
+                        replace_same_name=_principal_can_replace_file(db, current_user, vault_id),
+                        may_replace=may_replace,
+                    )
+                except BaseException:
+                    # Refused, failed or stopped with the server: the file is whole on the disk, and without its row
+                    # nothing would ever remove it. Unless the row is there all the same.
+                    await off_loop.run_to_end_on_session(db, vault_service.remove_unrecorded, file_info)
+                    raise
 
                 uploaded_files.append({
                     'id': str(file.id),
@@ -29345,10 +29351,6 @@ async def upload_file(
                     # Deleted while the file was written, and its directory with it: not an error of the vault's.
                     gone = DestinationGoneError('vault')
                     raise RefusedWithMore(status.HTTP_409_CONFLICT, detail=str(gone), more=_what_is_gone(gone)) from e
-                if not _op_ok and _is_lock_wait_ran_out(e) and file_info:
-                    # The file was written and its row was not (the wait for a lock ended the transaction): nothing
-                    # else would ever remove it, and the web app sends the upload again.
-                    await off_loop.run_to_end_on_session(db, vault_service.remove_unrecorded, file_info)
                 # Logged by the 500 handler below (an id, the class and the place, never the message).
                 audit_logger.log_action(
                     action='file_upload',
