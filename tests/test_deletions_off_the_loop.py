@@ -127,6 +127,28 @@ def test_different_deletions_take_turns_file_by_file_one_at_a_time():
     assert max(most) == 1
 
 
+def test_a_deletion_stopped_with_the_server_still_removes_its_file():
+    """The row is gone by then. The request that is cancelled while its file waits for the thread is let go
+    only once the bytes are gone. Mutation: a cancelled request's work dropped when no thread has taken it yet."""
+    hold, removed = threading.Event(), []
+
+    async def everyone():
+        busy = asyncio.ensure_future(S._deleted_off_the_loop(_Session([]), iter([lambda: hold.wait(20)])))
+        await asyncio.sleep(0.05)
+        waiting = asyncio.ensure_future(S._deleted_off_the_loop(_Session([]), iter([lambda: removed.append("it")])))
+        await asyncio.sleep(0.05)
+        waiting.cancel()
+        await asyncio.sleep(0.05)
+        assert not waiting.done() and not removed
+        hold.set()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        await busy
+
+    run_coroutine(asyncio.wait_for(everyone(), 30))
+    assert removed == ["it"]
+
+
 @pytest.fixture
 def step(monkeypatch):
     """A step of 1 MiB."""
@@ -189,7 +211,7 @@ def test_without_a_place_for_the_locks_a_file_is_overwritten_all_the_same(tmp_pa
         monkeypatch.setattr(hash_slots, "_shared_directory", lambda: directory)
         if directory is None or os.name != "nt":
             encrypted_file_storage.overwrite(blob)
-            assert blob.stat().st_size == 100 and blob.read_bytes() != b"x" * 100
+            assert blob.stat().st_size == 100 and blob.read_bytes() not in (b"x" * 100, bytes(100))
 
 
 def test_what_a_deletion_refuses_reaches_its_route():
