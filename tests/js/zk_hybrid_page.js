@@ -403,8 +403,9 @@ const scenarios = {
             }),
             ...[['none is made any more', refusal(409, 'pq-key-writes-off', 'Not made here now.')],
                 ['one is made later', refusal(409, 'pq-key-waiting', 'Not yet.')],
-                ['the server cannot', cannot], ['a refusal of the moment', refusal(409, 'envelope-differs', 'x')]].map(
-                ([name, e]) => from(`${name}, three times`, { hybrid: false, fault: (n, m, r) => (
+                ['the server cannot', cannot],
+                ['refused for no reason given', refusal(403, undefined, 'Forbidden')]].map(([name, e]) => from(
+                `${name}, three times`, { hybrid: false, fault: (n, m, r) => (
                     r === '/ecc/keys/hybrid' && m === 'POST' ? e : null) }, UNLOCK, async (p) => {
                     for (let i = 0; i < 2; i += 1) {
                         await p.zkEnsureUnlocked();
@@ -579,8 +580,8 @@ const scenarios = {
         return out;
     },
 
-    /** The person whose file's key the server never knew comes back when it makes such keys: at the next unlock they get
-     * one of their own, and the same file still restores the account key. */
+    /** The person whose file's key the server never knew comes back when it makes such keys: at the next unlock they
+     * get one of their own, and the same file still restores the account key. */
     async later() {
         const { server, files } = await account({ hybrid: false, state: 'waiting' });
         const step = async (says, flow, work) => {
@@ -589,8 +590,8 @@ const scenarios = {
             await p.looked();
             await settled();
             return { got, titles: p.titles(), said: [...p.warned(), ...p.read()], rows: rows(server),
-                left: p.left(), unlocked: !!p.zkState.privateKey, console: p.shown.filter(([k]) => k === 'console').length,
-                format: formatOf(server.text) };
+                left: p.left(), unlocked: !!p.zkState.privateKey,
+                console: p.shown.filter(([k]) => k === 'console').length, format: formatOf(server.text) };
         };
         const restore = p => p.zkRestoreFromRecoveryKey(files.newest);
         const out = { restored: await step(RESTORE, 'restore', restore) };
@@ -652,6 +653,7 @@ const scenarios = {
             p.events.length = 0;
             const got = await run(p, 'export', () => p.zkExportRecoveryKey());
             out[name] = { got, titles: p.titles(), files: p.files.length, warned: p.warned(), left: p.left(),
+                looks: p.events.filter(e => e === 'GET /ecc/keys/private').length,
                 kit: p.files.length ? p.lib.parseRecoveryKitFile(p.files[0][1]).kit.version : null,
                 acknowledged: server.rows.some(r => !!r.kit) };
         };

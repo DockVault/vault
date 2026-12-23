@@ -246,12 +246,13 @@ def test_an_account_key_stands_where_the_server_cannot_encrypt(page, name):
 
 
 @pytest.mark.parametrize("name, written", [("none is made any more", 1), ("one is made later", 1),
-                                           ("the server cannot", 1), ("a refusal of the moment", 3)])
+                                           ("the server cannot", 1),
+                                           ("refused for no reason given", 3)])
 def test_a_server_that_makes_no_new_key_is_not_tried_at_every_unlock(page, name, written):
     """Each try writes the stored key anew, and the writes of a quarter of an hour are counted."""
     got = page["unlock"][f"{name}, three times"]
     assert (got["got"], got["unlocked"], got["rows"], got["warned"]) == ("done", True, [], [])
-    assert min(got["writes"].count("PUT /ecc/keys/private"), 3) == written
+    assert got["writes"].count("PUT /ecc/keys/private") == written
 
 
 @pytest.mark.parametrize("title", ["Export recovery key", "Recovery passphrase", "Confirm recovery passphrase"])
@@ -261,6 +262,8 @@ def test_no_file_is_saved_that_lacks_a_key_made_meanwhile(page, title):
     assert (got["files"], got["titles"]) == (0, ["ask: Export recovery key", *KIT])
     same = page["exported"]["nothing made meanwhile"]
     assert (same["got"], same["files"], same["kit"]) == ("done", 1, 1)
+    # A server that knows no such keys can have none made meanwhile, and is not asked twice.
+    assert page["exported"]["older server"]["looks"] == 1
 
 
 def test_a_changed_passphrase_says_which_ways_to_unlock_went_with_it(page):
