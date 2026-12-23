@@ -297,11 +297,14 @@ async def _http_exception_handler(request: StarletteRequest, exc: StarletteHTTPE
     (app/core/safe_log.py, log_failure), never the detail: the same text the answer leaves out.
 
     A 500 a route made of a wait that ran out (no turn for a password hash, no database connection free), caught
-    with every other error by an ``except Exception``, is the busy answer the wait itself gets: 503 with the wait."""
+    with every other error by an ``except Exception``, is the busy answer the wait itself gets: 503 with the wait. And
+    one made of encryption that could not run is the answer that gets (_encryption_unavailable_handler)."""
     if exc.status_code == 500:
         waited_for = _what_ran_out_beneath(exc)
         if waited_for is not None:
             return _busy_answer(request, waited_for)
+        if any(_encryption_could_not_run(error) for error in _beneath(exc)):
+            return _encryption_unavailable_answer(exc)
         from app.core.safe_log import log_failure
         error_id = log_failure("Sanitized HTTP 500", exc)
         return JSONResponse(
@@ -323,16 +326,50 @@ def _what_was_short(exc: hash_slots.Busy) -> str:
 def _what_ran_out_beneath(exc):
     """What a wait that ran out under ``exc`` was waiting for (its cause, its context, theirs, ten deep), said as the
     busy line says it; None where none ran out."""
-    beneath = exc.__cause__ or exc.__context__
-    for _ in range(10):
-        if beneath is None:
-            return None
+    for beneath in _beneath(exc):
         if isinstance(beneath, hash_slots.Busy):
             return _what_was_short(beneath)
         if isinstance(beneath, _PoolTimeoutError):
             return "no database connection was free"
-        beneath = beneath.__cause__ or beneath.__context__
     return None
+
+
+def _beneath(exc):
+    """The errors under ``exc``: its cause or its context, that one's, and so on, ten deep."""
+    beneath = exc.__cause__ or exc.__context__
+    for _ in range(10):
+        if beneath is None:
+            return
+        yield beneath
+        beneath = beneath.__cause__ or beneath.__context__
+
+
+ENCRYPTION_UNAVAILABLE = ("The vault cannot do this right now, because a part of its encryption is not working. An "
+                          "administrator finds the reason in the vault's log.")
+
+
+def _encryption_could_not_run(exc) -> bool:
+    """Whether ``exc`` says that no crypto provider could do what was asked: none that passed its self-test does it, or
+    two gave different answers. A value that does not open (OpenFailed) is about that value, and is no such failure."""
+    return isinstance(exc, _ProviderError) and not isinstance(exc, _OpenFailed)
+
+
+def _encryption_unavailable_answer(exc) -> JSONResponse:
+    """503 with a sentence and an error id. The log has, under that id, the class and place of the failure and of what
+    led to it, never its text (app/core/safe_log.py)."""
+    from app.core.safe_log import log_failure
+    return JSONResponse(status_code=503, content={"detail": ENCRYPTION_UNAVAILABLE,
+                                                  "error_id": log_failure("Encryption unavailable", exc)})
+
+
+async def _encryption_unavailable_handler(request: StarletteRequest, exc: Exception):
+    """A crypto provider's failure (app/core/crypto_providers) that no route caught was a 500, as if the vault had a
+    fault in the request's own work. It is a part of the vault that is not available. The one application serves the
+    web app and the administration, so this holds on both; a route that turned the failure into a 500 of its own gets
+    the same answer above (_http_exception_handler)."""
+    if not _encryption_could_not_run(exc):
+        raise exc
+    return _encryption_unavailable_answer(exc)
 
 
 LOCK_WAIT_RAN_OUT = "55P03"          # PostgreSQL's lock_not_available
@@ -437,6 +474,8 @@ async def _no_connection_handler(request: StarletteRequest, exc: Exception):
 from sqlalchemy.exc import TimeoutError as _PoolTimeoutError  # noqa: E402
 app.add_exception_handler(hash_slots.Busy, _no_turn_handler)
 app.add_exception_handler(_PoolTimeoutError, _no_connection_handler)
+from app.core.crypto_providers import OpenFailed as _OpenFailed, ProviderError as _ProviderError  # noqa: E402
+app.add_exception_handler(_ProviderError, _encryption_unavailable_handler)
 
 
 # A refusal on a key-proof path renders as {"detail": <sentence>, "reason": <slug>}, never a 401 and never
