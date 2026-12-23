@@ -68,6 +68,33 @@ def test_the_bytes_go_in_a_thread_one_after_another_and_the_loop_answers_meanwhi
                      "2 gone"]
 
 
+def test_files_that_a_hold_keeps_let_the_others_in_between_too():
+    """Nothing is removed for them, so nothing is waited for: a large folder's rows went in one go."""
+    seen, at = [], [0]
+
+    def deletion():
+        for number in range(1, 51):
+            at[0] = number
+            yield None
+
+    async def everyone():
+        async def another_request():
+            while at[0] < 50:
+                seen.append(at[0])
+                await asyncio.sleep(0)
+        await asyncio.gather(S._deleted_off_the_loop(_Session([]), deletion()), another_request())
+
+    run_coroutine(asyncio.wait_for(everyone(), 30))
+    assert len(seen) > 40, seen
+
+
+def test_a_deletions_note_does_not_wait_behind_the_overwriting():
+    where = []
+    note = S.removal_notes.Noting(lambda: where.append(threading.current_thread().name))
+    run_coroutine(S._deleted_off_the_loop(_Session([]), iter([note])))
+    assert where and not where[0].startswith("overwriting") and where[0] != threading.current_thread().name
+
+
 def test_different_deletions_take_turns_file_by_file_one_at_a_time():
     """A small file never waits behind somebody else's whole folder, and two files are never overwritten at once."""
     gone, now, most, small_asked = [], [], [], threading.Event()

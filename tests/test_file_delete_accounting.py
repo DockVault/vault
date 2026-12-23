@@ -162,7 +162,7 @@ def _delete_route(monkeypatch, raised):
     monkeypatch.setattr(S, "require_file_scope", lambda *a, **k: None)
     monkeypatch.setattr(VaultService, "get_vault", lambda self, *a, **k: vault)
 
-    def deletion_of_file(self, file_id, user):
+    def deletion_of_file(self, file_id, user, **_k):
         raise raised(f"File not found: {file_id}")
         yield
     monkeypatch.setattr(VaultService, "deletion_of_file", deletion_of_file)

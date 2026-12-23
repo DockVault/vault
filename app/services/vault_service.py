@@ -1786,6 +1786,7 @@ class VaultService:
         else:
             return []
         paths: List[str] = []
+        files = []
         # Vault row, then the matching file rows, locked: the expiry sweep's order. A row the sweep
         # deleted first is not returned by the locked read, so its size is not taken off the
         # vault's counters a second time.
@@ -1799,10 +1800,11 @@ class VaultService:
             if not paths:
                 kept_tables.mark_deletes(self.db, "replaced", actor)
             paths.append(ex.storage_path)
+            files.append((ex.id, ex.storage_path))
             self._adjust_vault_totals(vault, -(ex.size_bytes or 0), -1)
             self.db.delete(ex)
         if paths:
-            self._about_to_remove(paths)
+            self._about_to_remove(files)
             # Force the DELETEs to hit the DB NOW, before the caller inserts the replacement
             # row. SQLAlchemy's unit-of-work otherwise orders INSERTs ahead of DELETEs within
             # a flush, which would momentarily put the new row alongside the old one and trip
@@ -1835,10 +1837,11 @@ class VaultService:
 
     _notes = ()             # of the files this one's transaction deletes, until their bytes are gone
 
-    def _about_to_remove(self, rel_paths) -> None:
+    def _about_to_remove(self, files) -> None:
         """Note on the disk which bytes go once this transaction has committed, so that a stop of the server in
-        between leaves none for good (app/core/removal_notes.py). Before each commit that deletes files' rows."""
-        note = removal_notes.write(self.storage_path, rel_paths)
+        between leaves none for good (app/core/removal_notes.py). ``files``: (id, stored path) of each. Before each
+        commit that deletes files' rows."""
+        note = removal_notes.write(self.storage_path, files)
         if note is not None:
             self._notes = (*self._notes, note)
 
@@ -1917,6 +1920,8 @@ class VaultService:
                     pass
                 return [], [], paths
         kept_paths = {row[2] for row in kept}
+        for note in self._notes if kept_paths else ():      # the hold's own purge removes these, and notes them then
+            note.kept.update(kept_paths)
         return [rel for rel in paths if rel not in kept_paths], kept, sorted(kept_paths)
 
     def _destroy(self, rel_paths, *, fallback: bool, path: str = '') -> None:
@@ -2789,15 +2794,16 @@ class VaultService:
             file.original_name, mime, file.checksum_sha256,
             content_mac=_etag_mac)
     
-    @staticmethod
-    def _at_once(deletion):
+    def _at_once(self, deletion):
         """Carry a deletion out here, its bytes as well; returns what it returns."""
         while True:
             try:
                 bytes_of_one = next(deletion)
             except StopIteration as done:
                 return done.value
-            bytes_of_one()
+            self.db.rollback()          # the rows are committed: no transaction stands while the bytes go
+            if bytes_of_one is not None:
+                bytes_of_one()
 
     def delete_file(self, file_id: uuid.UUID, user: User, *, reason: str = "deleted", while_stands=None,
                     still_in=None):
@@ -2806,11 +2812,13 @@ class VaultService:
                                             still_in=still_in))
 
     def deletion_of_file(self, file_id: uuid.UUID, user: User, *, reason: str = "deleted", while_stands=None,
-                         still_in=None):
+                         still_in=None, noted=False, gone_now=lambda: None):
         """
-        Securely delete a file, in two steps: a generator that deletes the row, commits, and yields the function that
-        overwrites and removes the bytes. That one uses no database and takes seconds for a large file: a gigabyte
-        took ten, and with it on the event loop nobody was answered meanwhile. Whoever takes it runs it, in a thread.
+        Securely delete a file, in steps: a generator that first yields the writing of a note (a
+        removal_notes.Noting), then deletes the row, commits, and yields the function that overwrites and removes the
+        bytes, or None when a legal hold keeps them. Neither uses a database, and the second takes seconds for a large
+        file: a gigabyte took ten, and with it on the event loop nobody was answered meanwhile. Whoever takes a step
+        runs it, in a thread.
 
         Args:
             file_id: File UUID
@@ -2823,6 +2831,9 @@ class VaultService:
                 would leave a gap between the two in which both files went.
             still_in: asked, once nobody can move the file any more, with the id of the folder it lies in then
                 (None: the vault itself). A file for which it says no was moved away and is "not found".
+            noted: the caller has noted this file with others.
+            gone_now: called as soon as the row is gone, for whoever records it: whoever stops while the bytes go
+                does not come back here.
         """
         from app.core.id_scope import id_in_scope
         from app.core.temp_scope import scope_ids
@@ -2835,7 +2846,15 @@ class VaultService:
         self.permission_service.require_vault_permission(
             user, file.vault_id, VaultPermissionEnum.DELETE
         )
-        
+        if not noted:
+            # Before any lock: the note waits for the disk. What is read above is read again under the locks, and the
+            # stored path never changes.
+            yield removal_notes.Noting(self._about_to_remove, [(file.id, file.storage_path)])
+            file = self.db.query(File).filter(File.id == file_id).first()
+            if not file:
+                raise FileNotFoundError("File not found")
+            self.permission_service.require_vault_permission(user, file.vault_id, VaultPermissionEnum.DELETE)
+
         # Lock the vault row and then the file row -- the order the expiry sweep and a same-name
         # replacement take them -- and read the file again under the lock. Until the lock is held,
         # either of them may delete this row and take its size off the vault's counters; taking it
@@ -2871,17 +2890,15 @@ class VaultService:
         self._adjust_vault_totals_by_id(vault_id, -(locked.size_bytes or 0), -1)
         kept_tables.mark_deletes(self.db, reason, user)
         self.db.delete(file)
-        if not any(locked.storage_path in note.rel_paths for note in self._notes):      # its folder's note names it
-            self._about_to_remove([locked.storage_path])
         self.db.commit()
+        gone_now()
 
         # Secure delete with overwrite, falling back to a manual overwrite -- unless a legal hold
         # keeps the file, which is asked here, before either.
         gone, kept, _ = self._what_no_hold_keeps([locked.storage_path])
         if kept:
             self._record_kept(kept)
-        if gone:
-            yield functools.partial(self._destroy, gone, fallback=True)
+        yield functools.partial(self._destroy, gone, fallback=True) if gone else None
         self._removed([locked.storage_path])
 
     def delete_folder_tree(self, vault_id: uuid.UUID, folder_id: uuid.UUID,
@@ -2891,9 +2908,9 @@ class VaultService:
 
     def deletion_of_folder_tree(self, vault_id: uuid.UUID, folder_id: uuid.UUID, user: User, *,
                                 so_far=lambda outcome: None):
-        """A generator, as deletion_of_file: it yields the removal of each file's bytes, one after another, and
-        returns a FolderDeletion. ``so_far`` is called with one as soon as a file's row is gone, for whoever stops part
-        way and never gets the last one.
+        """A generator, as deletion_of_file: it yields one note, then the removal of each file's bytes, one after
+        another, and returns a FolderDeletion. ``so_far`` is called with one as soon as a file's row is gone, for
+        whoever stops part way and never gets the last one.
 
         Delete a folder, the folders under it and every file in them -- or, when a file cannot
         be deleted, stop and keep the folder.
@@ -2923,7 +2940,8 @@ class VaultService:
                  .filter(File.folder_id.in_(tree)).order_by(File.id).all())
         file_ids = [fid for fid, _path in files]
         # One note for all of them. A file that is not deleted after all still has its row, and stays.
-        self._about_to_remove([path for _fid, path in files])
+        if files:
+            yield removal_notes.Noting(self._about_to_remove, [tuple(file) for file in files])
         stored = {path for _fid, path in files}
 
         def lies_under_it(now):
@@ -2931,7 +2949,7 @@ class VaultService:
         deleted = 0
         for position, fid in enumerate(file_ids):
             try:
-                for remove in self.deletion_of_file(fid, user, still_in=lies_under_it):
+                for remove in self.deletion_of_file(fid, user, still_in=lies_under_it, noted=True):
                     so_far(FolderDeletion(deleted + 1, len(file_ids) - position - 1, False))
                     yield remove
             except FileNotFoundError:
@@ -2953,7 +2971,7 @@ class VaultService:
                 return FolderDeletion(deleted, len(file_ids) - position, False)
             deleted += 1
             so_far(FolderDeletion(deleted, len(file_ids) - position - 1, False))
-        self._removed(stored)
+        yield removal_notes.Noting(self._removed, stored)
 
         try:
             # The vault row first, as every other writer takes it, then the folders from the top.
@@ -3299,7 +3317,7 @@ class VaultService:
         rows = self.db.query(*self._EXPIRED_ROW).filter(*due).with_for_update(of=File).all()
         if rows:
             self._delete_expired_rows(rows, now)
-            self._about_to_remove([r.storage_path for r in rows])
+            self._about_to_remove([(r.id, r.storage_path) for r in rows])
         return [r.storage_path for r in rows]
 
     def cleanup_expired_files(self, batch_size: int = 200,
@@ -3371,7 +3389,7 @@ class VaultService:
                 return []
 
             self._delete_expired_rows(rows, now)
-            self._about_to_remove([r.storage_path for r in rows])
+            self._about_to_remove([(r.id, r.storage_path) for r in rows])
             self.db.commit()
         except Exception:
             self.db.rollback()

@@ -1317,7 +1317,7 @@ def purge(session_factory, *, now: Optional[datetime] = None, batch: int = 200,
                                                     "kept_at": _iso(r.kept_at)}))
                 if record:
                     record(db, len(rows), HeldFile.__tablename__)
-            note = removal_notes.write(storage_root(), [r.storage_path for r in rows])
+            note = removal_notes.write(storage_root(), [(r.id, r.storage_path) for r in rows])
             db.commit()
         except BaseException:
             db.rollback()

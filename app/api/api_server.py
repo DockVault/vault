@@ -69,6 +69,7 @@ from app.core.link_attempts import LOCKED_DETAIL, LinkAttempts
 from app.core.sign_in_lockout import source_of
 from app.core import zero_knowledge_rules as zk_rules
 from app.core import redis_guard
+from app.core import removal_notes
 from app.core import email_confirmation
 from app.core.rate_limiter import redis_circuit_open, retry_after_seconds
 from app.core.auth_offload import (
@@ -26088,15 +26089,22 @@ def _off_the_loop(service) -> _VaultOffTheLoop:
 async def _deleted_off_the_loop(db, deletion):
     """Carry out a deletion of VaultService (deletion_of_file, deletion_of_folder_tree): its rows here, a short
     transaction for each file, and each file's bytes in the lane for overwriting (app/core/off_loop.py), one after
-    another. Everyone else is answered meanwhile, and no database connection is held: the row is committed, so ending
-    the transaction loses nothing. Returns what the deletion returns."""
+    another; the note before them (app/core/removal_notes.py) in the pool, ahead of whoever is being overwritten.
+    Everyone else is answered meanwhile, also between files that have nothing to remove (a legal hold keeps them), and
+    no database connection is held: the row is committed, so ending the transaction loses nothing. Returns what the
+    deletion returns."""
     while True:
         try:
-            remove = next(deletion)
+            step = next(deletion)
         except StopIteration as done:
             return done.value
         db.rollback()
-        await off_loop.run_overwriting_to_end(remove)
+        if step is None:
+            await asyncio.sleep(0)
+        elif isinstance(step, removal_notes.Noting):
+            await off_loop.run_to_end(step)
+        else:
+            await off_loop.run_overwriting_to_end(step)
 
 
 async def _off_the_loop_if(secret, fn, /, *args, **kwargs):
@@ -32119,27 +32127,29 @@ async def delete_file(
         file_name = file.original_name
         disp_name = file_name or '(encrypted file)'
 
+        person_id = current_user.id
+
+        def record():
+            # As soon as the row is gone: a request that ends while the bytes go does not come back here.
+            audit_logger.log_action(
+                action='file_delete',
+                status='success',
+                user=current_user,
+                resource_type='file',
+                resource_id=str(file_id),
+                details={'vault_id': str(vault_id), 'file_name': file_name},
+                ip_address=get_client_ip(request)
+            )
+            # Feed the bulk-deletion detector (rapid single-file API deletions raise a BULK_FILE_DELETION
+            # alert). Best-effort: monitoring must never fail the delete.
+            try:
+                from app.services.security_monitor import get_security_monitor
+                get_security_monitor(db).record_file_deletion(str(person_id), str(vault_id), file_count=1)
+            except Exception:
+                pass
+
         # Delete file
-        await _deleted_off_the_loop(db, vault_service.deletion_of_file(file_id, current_user))
-
-        # Audit log
-        audit_logger.log_action(
-            action='file_delete',
-            status='success',
-            user=current_user,
-            resource_type='file',
-            resource_id=str(file_id),
-            details={'vault_id': str(vault_id), 'file_name': file_name},
-            ip_address=get_client_ip(request)
-        )
-
-        # Feed the bulk-deletion detector (rapid single-file API deletions raise a BULK_FILE_DELETION
-        # alert). Best-effort: monitoring must never fail the delete.
-        try:
-            from app.services.security_monitor import get_security_monitor
-            get_security_monitor(db).record_file_deletion(str(current_user.id), str(vault_id), file_count=1)
-        except Exception:
-            pass
+        await _deleted_off_the_loop(db, vault_service.deletion_of_file(file_id, current_user, gone_now=record))
 
         return await _with_emptied_link_vault(db, {'message': f'File "{disp_name}" deleted successfully'},
                                               vault_id, current_user, request)
@@ -36494,7 +36504,7 @@ def _add_name_uniqueness():
                 )).fetchall()
                 if dup_groups:
                     vs = VaultService(db, PermissionService(db))
-                    stale_blobs, removed = [], 0
+                    stale_blobs, stale_files, removed = [], [], 0
                     # What a legal hold keeps of these is kept as a duplicate the start removed.
                     from app.core import kept_tables
                     kept_tables.mark_deletes(db, "duplicate")
@@ -36508,9 +36518,10 @@ def _add_name_uniqueness():
                                 vault.total_size_bytes = max(0, (vault.total_size_bytes or 0) - (f.size_bytes or 0))
                                 vault.file_count = max(0, (vault.file_count or 0) - 1)
                             stale_blobs.append(f.storage_path)
+                            stale_files.append((f.id, f.storage_path))
                             db.delete(f)
                             removed += 1
-                    vs._about_to_remove(stale_blobs)
+                    vs._about_to_remove(stale_files)
                     db.commit()
                     vs._remove_blobs(stale_blobs)  # only after the rows are committed-deleted
                     print(f"[OK] Collapsed {removed} duplicate same-name file row(s) before adding the name unique index")

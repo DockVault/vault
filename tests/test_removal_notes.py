@@ -69,10 +69,22 @@ class _World:
         where = self.root / removal_notes.DIRECTORY
         return sorted(os.listdir(where)) if where.is_dir() else []
 
-    def note(self, *rel_paths):
+    def note(self, *rel_paths, retired=True):
         """As a deletion that is over left it."""
-        note = removal_notes.write(self.root, rel_paths)
-        note._handle.close()
+        files = [(uuid.uuid4(), rel) for rel in rel_paths]
+        if retired:
+            self.retire(*(fid for fid, _rel in files))
+        removal_notes.write(self.root, files)._handle.close()
+
+    def retire(self, *ids):
+        """The rows the files table's trigger writes in the deleting transaction."""
+        self.db.add_all([m.RetiredObjectId(id=fid, kind=m.RetiredObjectId.KIND_FILE, vault_id=self.vault.id)
+                         for fid in ids])
+        self.db.commit()
+
+    def noted_ids(self):
+        where = self.root / removal_notes.DIRECTORY
+        return {uuid.UUID(fid) for name in self.notes() for fid, _rel in json.loads((where / name).read_text())}
 
     def sweep(self, budget=60.0):
         return removal_notes.sweep(retention.Pass(self.make, batch_rows=100, budget_seconds=budget))
@@ -88,6 +100,7 @@ def world(monkeypatch):
         monkeypatch.setattr(settings, "file_storage_path", str(root))
         if removal_notes.fcntl is None:
             monkeypatch.setattr(removal_notes, "GRACE", timedelta(0))
+        monkeypatch.setattr(removal_notes, "_looked_at", "")
         w = _World(make, root)
         yield w
         w.db.close()
@@ -144,6 +157,7 @@ def test_what_a_stop_leaves_is_removed_by_the_job_and_nothing_else_is(world, mon
     _stopped_before_the_bytes_go(monkeypatch, delete)
     assert all((world.root / rel).read_bytes() == b"secret" for rel in paths) and len(world.notes()) == 1
     assert world.db.query(m.File).filter(m.File.storage_path.in_(paths)).count() == 0
+    world.retire(*world.noted_ids())
     assert world.sweep() == len(paths)
     assert not any((world.root / rel).exists() for rel in paths) and not world.notes()
     assert (world.root / other.storage_path).exists() and (world.root / never_noted).exists()
@@ -160,6 +174,7 @@ def test_the_bytes_are_overwritten_before_they_go(world, monkeypatch):
     from app.services import encrypted_file_storage
     (rel,), delete = _delete(world)
     _stopped_before_the_bytes_go(monkeypatch, delete)
+    world.retire(*world.noted_ids())
     overwritten, real = [], encrypted_file_storage.overwrite
     monkeypatch.setattr(encrypted_file_storage, "overwrite", lambda path: (overwritten.append(path), real(path)))
     world.sweep()
@@ -187,8 +202,11 @@ def test_a_folder_stopped_part_way_keeps_the_files_it_did_not_reach(world):
     world.db.commit()
     files = {f.id: f.storage_path for f in (world.file(folder_id=folder.id) for _ in range(4))}
     deletion = world.service().deletion_of_folder_tree(world.vault.id, folder.id, world.owner)
+    next(deletion)()            # the note
     next(deletion)()            # one removed
     next(deletion)              # the second one's row is gone, its bytes are not
+    stand = {fid for (fid,) in world.db.query(m.File.id).all()}
+    world.retire(*(set(files) - stand))
     assert world.sweep() == 0, "the deletion goes on: its note is its own"
     deletion.close()
     del deletion
@@ -207,17 +225,18 @@ def test_a_folder_deleted_whole_writes_one_note_and_leaves_none(world, monkeypat
     for _ in range(5):
         world.file(folder_id=folder.id)
     written, real = [], removal_notes.write
-    monkeypatch.setattr(removal_notes, "write", lambda root, paths: (written.append(len(paths)), real(root, paths))[1])
+    monkeypatch.setattr(removal_notes, "write", lambda root, files: (written.append(len(files)), real(root, files))[1])
     assert world.service().delete_folder_tree(world.vault.id, folder.id, world.owner).deleted == 5
     assert written == [5] and not world.notes()
 
 
 @pytest.mark.skipif(removal_notes.fcntl is None, reason="no file locks between processes here")
 def test_the_note_of_a_deletion_under_way_in_another_process_waits_until_that_process_ends(world):
-    rel = world.blob()
+    rel, fid = world.blob(), uuid.uuid4()
+    world.retire(fid)
     other = subprocess.Popen([sys.executable, "-c", (
-        "import sys; from app.core import removal_notes; note = removal_notes.write(sys.argv[1], [sys.argv[2]]);"
-        "print('noted', flush=True); sys.stdin.read()"), str(world.root), rel],
+        "import sys; from app.core import removal_notes; note = removal_notes.write(sys.argv[1], [sys.argv[2:]]);"
+        "print('noted', flush=True); sys.stdin.read()"), str(world.root), str(fid), rel],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=ROOT)
     try:
         assert other.stdout.readline().strip() == b"noted"
@@ -226,6 +245,88 @@ def test_the_note_of_a_deletion_under_way_in_another_process_waits_until_that_pr
         other.kill()            # as the system ends it, with no word to anybody
         other.communicate(timeout=20)
     assert world.sweep() == 1 and not (world.root / rel).exists() and not world.notes()
+
+
+def test_a_vault_started_beside_another_database_removes_nothing(world, monkeypatch):
+    """An older copy, or an empty one: it has no row of these files, and no word of their deletion either."""
+    folder = m.Folder(id=uuid.uuid4(), vault_id=world.vault.id, name="f")
+    world.db.add(folder)
+    world.db.commit()
+    files = {f.id: f.storage_path for f in (world.file(folder_id=folder.id) for _ in range(3))}
+    deletion = world.service().deletion_of_folder_tree(world.vault.id, folder.id, world.owner)
+    next(deletion)()
+    del deletion
+    gc.collect()
+    world.db.query(m.File).delete()
+    world.db.commit()
+    assert world.sweep() == 0 and len(world.notes()) == 1
+    assert all((world.root / rel).read_bytes() == b"secret" for rel in files.values())
+
+
+def test_what_a_hold_keeps_leaves_no_note(world):
+    """Its purge notes it when the time comes. Kept notes would be asked about at every pass, for years."""
+    folder = m.Folder(id=uuid.uuid4(), vault_id=world.vault.id, name="f")
+    world.db.add(folder)
+    world.db.commit()
+    files = [world.file(folder_id=folder.id) for _ in range(3)]
+    paths = [f.storage_path for f in files]
+    world.db.add_all([m.HeldFile(id=f.id, vault_id=world.vault.id, storage_path=f.storage_path, size_bytes=6,
+                                 kept_reason="deleted", kept_at=datetime.utcnow()) for f in files[:2]])
+    world.db.commit()
+    assert world.service().delete_folder_tree(world.vault.id, folder.id, world.owner).folder_deleted
+    assert [(world.root / rel).exists() for rel in paths] == [True, True, False] and not world.notes()
+    world.note(paths[0])
+    assert world.sweep() == 0 and not world.notes() and (world.root / paths[0]).exists()
+
+
+def test_notes_that_wait_keep_no_other_from_its_turn(world, monkeypatch):
+    waiting = [world.blob() for _ in range(5)]
+    for rel in waiting:
+        world.note(rel, retired=False)
+    left = world.blob()
+    world.note(left)
+
+    class _TwoAPass(retention.Pass):
+        asked = 0
+
+        def time_left(self):
+            self.asked += 1
+            return self.asked <= 2
+    for _ in range(6):
+        removal_notes.sweep(_TwoAPass(world.make, batch_rows=100, budget_seconds=60))
+    assert not (world.root / left).exists() and all((world.root / rel).exists() for rel in waiting)
+
+
+def test_when_the_disk_does_not_answer_the_note_waits(world, monkeypatch):
+    rel = world.blob()
+    world.note(rel)
+    with monkeypatch.context() as patched:
+        def broken(_path):
+            raise OSError(5, "Input/output error")
+        patched.setattr(removal_notes.os, "lstat", broken)
+        assert world.sweep() == 0 and len(world.notes()) == 1
+    assert world.sweep() == 1
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_an_uploads_file_goes_only_when_no_row_names_it(world, monkeypatch, stored):
+    """The connection broke as the commit was answered: the row is there, and the caller has an error."""
+    rel, fid = world.blob(), uuid.uuid4()
+    if stored:
+        world.db.add(m.File(id=fid, vault_id=world.vault.id, size_bytes=6, storage_path=rel))
+        world.db.commit()
+    world.service().remove_unrecorded({"id": fid, "storage_path": rel})
+    assert (world.root / rel).exists() is stored
+
+
+def test_an_uploads_file_stays_when_nobody_can_say_whether_a_row_names_it(world, monkeypatch):
+    rel = world.blob()
+
+    def broken(*_a):
+        raise RuntimeError("the database went away")
+    monkeypatch.setattr(world.db, "query", broken)
+    world.service().remove_unrecorded({"id": uuid.uuid4(), "storage_path": rel})
+    assert (world.root / rel).exists()
 
 
 def _hold(world):
@@ -238,6 +339,7 @@ def test_while_a_hold_keeps_anything_of_the_vault_the_note_waits(world, monkeypa
     """Whenever it was placed: also after the file was deleted."""
     (rel,), delete = _delete(world)
     _stopped_before_the_bytes_go(monkeypatch, delete)
+    world.retire(*world.noted_ids())
     _hold(world)
     assert world.sweep() == 0 and (world.root / rel).read_bytes() == b"secret" and len(world.notes()) == 1
     world.db.query(m.HeldFile).delete()
@@ -252,7 +354,9 @@ def test_when_the_holds_cannot_be_asked_nothing_goes(world, monkeypatch):
         def broken(*_a):
             raise RuntimeError("the database went away")
         patched.setattr(kept_tables, "kept_rows", broken)
-        assert world.sweep() == 0
+        with pytest.raises(RuntimeError):
+            world.sweep()
+    with monkeypatch.context() as patched:
         patched.setattr(kept_tables, "vault_keeps", broken)
         with pytest.raises(RuntimeError):
             world.sweep()
@@ -267,7 +371,8 @@ def test_a_note_reaches_nothing_but_a_plain_file_of_a_vault(world, tmp_path):
     (world.root / "_uploads" / "part").write_bytes(b"x")
     directory = str(world.vault.id)
     (world.root / directory / "files").mkdir(parents=True)
-    named = [str(outside), "_uploads/part", f"{directory}/files", f"{directory}/../_uploads/part", directory, "", "/"]
+    named = [str(outside), "_uploads/part", f"{directory}/files", f"{directory}/../_uploads/part", directory, "", "/",
+             f"{directory}/files/a\0b"]
     try:
         os.symlink(outside, world.root / directory / "files" / "link")
         os.symlink(tmp_path, world.root / directory / "way", target_is_directory=True)
@@ -283,9 +388,12 @@ def test_a_note_never_finished_or_damaged_removes_nothing(world):
     rel = world.blob()
     where = world.root / removal_notes.DIRECTORY
     where.mkdir()
-    (where / "a.new").write_text(json.dumps([rel]))
+    fid = uuid.uuid4()
+    world.retire(fid)
+    (where / "a.new").write_text(json.dumps([[str(fid), rel]]))
     (where / "b").write_text('["')
     (where / "c").write_text("5")
+    (where / "d").write_text(json.dumps([rel]))
     assert world.sweep() == 0 and not world.notes() and (world.root / rel).exists()
 
 
@@ -313,3 +421,34 @@ def test_it_is_a_job_of_the_pruner(world):
     job = next(j for j in retention.JOBS if j.name == "deleted_files")
     assert job.held is False
     assert job.run(retention.Pass(world.make, batch_rows=100, budget_seconds=60)).deleted == 1
+
+
+@pytest.mark.parametrize("finish", ["_receiver_finish", "_complete_chunked_upload", "upload_file"])
+def test_a_failed_uploads_file_is_asked_about_before_it_goes(finish):
+    """Never by _remove_blobs from a route: that one takes the caller's word that no row names the file."""
+    import inspect
+    from app.api import api_server
+    source = inspect.getsource(getattr(api_server, finish))
+    assert "remove_unrecorded" in source and "_remove_blobs" not in source
+
+
+def test_a_finish_whose_commit_was_answered_with_an_error_keeps_the_file(world, monkeypatch):
+    """Finalize itself, and what every caller does with its error then."""
+    from sqlalchemy.exc import OperationalError
+    rel, fid = world.blob(), uuid.uuid4()
+    service, real = world.service(), world.db.commit
+
+    def answer_lost():
+        real()
+        raise OperationalError(None, None, Exception("server closed the connection unexpectedly"))
+    monkeypatch.setattr(service, "_claim_room", lambda *a: None)
+    info = {"id": fid, "vault": world.vault, "vault_id": world.vault.id, "folder_id": None, "original_name": "a.txt",
+            "name": "a.txt", "mime_type": "text/plain", "storage_path": rel, "is_encrypted": True,
+            "password_hash": None, "expires_at": None, "uploaded_by": world.owner.id}
+    monkeypatch.setattr(world.db, "commit", answer_lost)
+    with pytest.raises(OperationalError):
+        service.finalize_streaming_upload(file_info=info, total_size=6, checksum="0" * 64)
+    monkeypatch.setattr(world.db, "commit", real)
+    service.remove_unrecorded(info)
+    assert world.db.query(m.File).filter(m.File.storage_path == rel).count() == 1
+    assert (world.root / rel).read_bytes() == b"secret"
