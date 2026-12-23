@@ -46,7 +46,7 @@ class _DB:
 
     def commit(self):
         if self.fail_commit:
-            raise RuntimeError("the database went away")
+            raise self.fail_commit if isinstance(self.fail_commit, Exception) else RuntimeError("not saved")
         self.committed = True
 
     def rollback(self):
@@ -144,6 +144,18 @@ def test_a_save_that_fails_leaves_the_old_image_and_drops_the_new_one(brand):
     assert isinstance(out.error, RuntimeError)
     assert out.db.rolled_back
     assert out.files == [OLD], "the old image must stay, and the new one no setting names must go"
+
+
+def test_a_save_whose_connection_broke_keeps_both_images(brand):
+    """The database may have carried the save out, and the setting names the new image: removed, it was broken on every
+    page. The next upload removes the one nobody names. Mutation: the new image removed whatever failed."""
+    from sqlalchemy.exc import OperationalError
+    broke = OperationalError(None, None, Exception("server closed the connection unexpectedly"),
+                             connection_invalidated=True)
+    out = brand.upload(GIF, db=_DB(fail_commit=broke))
+    assert out.error is broke and out.db.rolled_back
+    assert sorted(out.files) == sorted([OLD, _name(GIF, "gif")])
+    assert brand.upload(PNG).files == [_name(PNG, "png")]
 
 
 @pytest.mark.parametrize("where", ["open", "sync_file", "replace", "sync_directory"])

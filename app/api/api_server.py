@@ -10182,9 +10182,12 @@ async def upload_brand_asset(
         try:
             _update_brand_row(db, set_map={f: url for f in fields})
             db.commit()
-        except Exception:
+        except Exception as e:
             db.rollback()
-            if shown_before != url:        # the new file is no one's: the setting still names the old one
+            # The new file is no one's: the setting still names the old one. Unless the connection broke, at the commit
+            # perhaps, which the database may have carried out: then both images stay, and the slot's next upload
+            # removes the one that the setting does not name.
+            if shown_before != url and not getattr(e, "connection_invalidated", False):
                 try:
                     os.remove(dest)
                 except OSError:
