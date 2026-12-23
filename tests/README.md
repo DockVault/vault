@@ -266,6 +266,13 @@ A test that needs another value sets it with `monkeypatch.setattr(settings, ...)
 function-scoped fixture of its own. A value that a module- or session-scoped fixture sets on the
 settings is undone before each of its tests. `test_settings_isolation.py` holds all of this.
 
+## When the sign-in page is first drawn
+
+`first_drawing.py` holds `app.js` back as a slow line does, and prints when the browser first drew something. It needs
+no vault. `python tests/first_drawing.py webkit` asks Playwright's WebKit; on a Mac, after `sudo safaridriver --enable`,
+`python tests/first_drawing.py safari` asks Safari itself, which is another browser. `test_ui_first_drawing.py` does the
+same with the browser of the run.
+
 ## When the machine's network changes during a browser test
 
 A container that starts or stops on the machine makes Chromium drop every request it has under way

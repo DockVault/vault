@@ -388,6 +388,9 @@ def test_the_name_hides_only_beside_a_brand_logo_that_loaded():
     # logo is gone, and the markup ships it. The name shows beside it.
     assert "if ((img.getAttribute('src') || '') === FALLBACK_LOGO) return false;" in loaded
     assert loaded.index("=== FALLBACK_LOGO) return false;") < loaded.index("data-brand-logo-loaded")
+    # Nor is the copy in the page itself, which the first screens show until the brand is known.
+    assert "if (/^data:/i.test(img.getAttribute('src') || '')) return false;" in loaded
+    assert loaded.index("if (/^data:/i") < loaded.index("data-brand-logo-loaded")
     sync =_function(BRAND_CODE, "function syncLogo(img)")
     assert "var logoOnly = !showName && logoLoaded(img);" in sync
     assert "name.style.display = logoOnly ? 'none' : '';" in sync

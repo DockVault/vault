@@ -115,6 +115,7 @@
     function logoLoaded(img) {
         if (img.hasAttribute('data-brand-fallback') || img.hasAttribute('data-brand-logo-hidden')) return false;
         if ((img.getAttribute('src') || '') === FALLBACK_LOGO) return false;
+        if (/^data:/i.test(img.getAttribute('src') || '')) return false;     // the built-in one in the page itself
         return img.hasAttribute('data-brand-logo-loaded') || (img.complete && img.naturalWidth > 0);
     }
 

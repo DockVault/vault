@@ -191,6 +191,11 @@ def test_shell_default_is_data_driven_from_branding(page: Page):
     expect(page.locator("#login-screen [data-brand-name]")).to_have_text(effective["app_name"], timeout=10000)
 
 
+def _is_the_built_in_logo(page, src):
+    """The logo the page came with: a file of ours, or the picture the served page carries itself."""
+    return bool(src) and (src.startswith("/static/") or f'<img src="{src}" data-brand-logo' in page.request.get("/").text())
+
+
 def test_hostile_brand_values_are_neutralised(page: Page):
     """Branding is admin-editable and could be hostile: the name must render as TEXT
     (not HTML) and a javascript: logo URL must be rejected — no script executes."""
@@ -201,9 +206,9 @@ def test_hostile_brand_values_are_neutralised(page: Page):
         h1 = page.locator("#login-screen [data-brand-name]")
         # textContent, so the payload shows as literal text and injects no element.
         expect(h1).to_have_text("<img src=x onerror=window.__xss=1>", timeout=10000)
-        # the javascript: URL is rejected -> logo src stays the static same-origin default.
+        # the javascript: URL is rejected -> logo src stays the page's own.
         logo_src = page.locator("#login-screen [data-brand-logo]").get_attribute("src")
-        assert logo_src and logo_src.startswith("/static/"), f"logo src not sanitised: {logo_src!r}"
+        assert _is_the_built_in_logo(page, logo_src), f"logo src not sanitised: {(logo_src or '')[:80]!r}"
         assert page.evaluate("() => window.__xss === undefined"), "hostile branding executed script"
 
 
@@ -325,7 +330,7 @@ def test_backslash_logo_url_rejected_as_cross_origin(page: Page):
     r"""Browsers normalise '\' to '/' when parsing URLs, so "/\host" resolves
     protocol-relative (cross-origin) like "//host" despite passing a naive
     leading-slash check. safeUrl's same-origin-path branch must reject it —
-    the logo src must stay on the static same-origin default."""
+    the logo src must stay the page's own."""
     with brand_override({"logo_url": "/\\attacker.example/logo.png",
                          "logo_small_url": "/\\attacker.example/logo.png"}):
         page.goto("/")
@@ -333,5 +338,5 @@ def test_backslash_logo_url_rejected_as_cross_origin(page: Page):
         # after apply), so the src check below cannot race the fetch.
         page.wait_for_function("() => !!window.localStorage.getItem('dv_branding')", timeout=10000)
         logo_src = page.locator("#login-screen [data-brand-logo]").get_attribute("src")
-        assert logo_src and logo_src.startswith("/static/"), \
-            f"backslash URL not rejected, logo src: {logo_src!r}"
+        assert _is_the_built_in_logo(page, logo_src), \
+            f"backslash URL not rejected, logo src: {(logo_src or '')[:80]!r}"

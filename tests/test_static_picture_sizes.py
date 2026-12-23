@@ -3,6 +3,7 @@ waits for every byte of it. It must still be sharp on a screen of triple density
 
 Pure files: nothing is started. The reading of a PNG is the standard library's.
 """
+import base64
 import re
 import struct
 from pathlib import Path
@@ -28,10 +29,13 @@ def _pictures():
     return sorted(p.relative_to(STATIC).as_posix() for p in STATIC.rglob("*") if p.suffix.lower() in KINDS)
 
 
-def _png(name):
-    data = (STATIC / name).read_bytes()
+def _size(data, name):
     assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{name} is not a PNG"
     return (*struct.unpack(">II", data[16:24]), len(data))
+
+
+def _png(name):
+    return _size((STATIC / name).read_bytes(), name)
 
 
 def test_every_picture_says_how_large_it_is_drawn():
@@ -69,3 +73,16 @@ def test_the_logo_is_sharp_on_a_screen_of_triple_density_wherever_a_page_draws_i
     assert {"index.html", "public-page.css", "ui-v2.css"} <= {where for where, _ in drawn}, drawn
     height = _png("assets/logo-small.png")[1]
     assert [(where, h) for where, h in drawn if h * DENSITY > height] == []
+
+
+@pytest.mark.parametrize("screen", ["boot-screen", "login-screen"])
+def test_the_first_screens_carry_their_logo_in_the_page(screen):
+    """WebKit draws nothing before a page has 1,024 pixels of pictures or 200 characters of text, or was read to its
+    end: with the logo in a file of its own, the first screen stayed empty until the last script had come."""
+    page = (STATIC / "index.html").read_text(encoding="utf-8")
+    tag = re.search(r"<img\b[^>]*\bdata-brand-logo\b[^>]*>", page[page.index(f'<div id="{screen}"'):])[0]
+    data = re.search(r'src="data:image/png;base64,([A-Za-z0-9+/=]+)"', tag)
+    assert data, tag[:120]
+    width, height, weight = _size(base64.b64decode(data[1], validate=True), screen)
+    assert width * height > 1024 and weight <= 12_000
+    assert height >= DENSITY * int(re.search(r"height:\s*(\d+)px", tag)[1])
