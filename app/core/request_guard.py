@@ -53,6 +53,9 @@ One address has three quarters of all places at most, so that others find one wh
 room for those is made among its own. The address of a trusted proxy or of this container's gateway stands for
 everybody behind it, so it says nothing and does not count.
 
+The container's own question whether the vault is up (app/core/healthcheck.py) comes over loopback and always finds a
+place: OWN_PLACES of those come on top of all the others. A full house is not a vault that is down.
+
 The number of places is made for one password check beside them. While so little memory is free that the checks which
 may run at once might soon not fit (_connections_here), there are only as many places as leave room for all of those,
 one address gets no more than TIGHT, its open pages apart, and what is over goes in the order above. Then, and somewhat
@@ -67,6 +70,7 @@ This leans on uvicorn's own class. tests/test_request_guard.py says loudly when 
 import asyncio
 import collections
 import heapq
+import ipaddress
 import logging
 import os
 import socket
@@ -107,6 +111,7 @@ PER_CONNECTION = 640 * KiB
 SOCKETS_A_PLACE = 4
 LEAST, MOST = 64, 4096
 TIGHT = 24
+OWN_PLACES = 4                    # beside all the others, for what comes over loopback
 # Memory is short this much before a password check might not fit: what a crowd took is not given back at once.
 SHORT_BEFORE = 16 * MiB
 FREE_FOR_SECONDS = 0.2           # how long the answer to how much is free is kept,
@@ -193,6 +198,15 @@ def _source(host: str) -> Optional[str]:
     return source_of(host)
 
 
+@lru_cache(maxsize=1024)
+def _is_loopback(host: str) -> bool:
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return (getattr(address, "ipv4_mapped", None) or address).is_loopback
+
+
 class Place:
     """One connection, from its accept to its end."""
     __slots__ = ("raw", "source", "since", "http", "_book", "_over", "_dropped")
@@ -240,17 +254,18 @@ class Connections:
     """The connections of this process: who has a place, who waits for one, and who goes for them. ``most``: how many
     have a place; ``files``: how many there may be at all, open pages included (None: no matter); ``little_free``:
     says whether memory is short, or "soon"; ``fewest``: how many have a place while it is; ``line``: how many wait;
-    ``later``: calls something after so many seconds.
+    ``own``: how many of loopback have a place beside them; ``later``: calls something after so many seconds.
 
-    What comes and waits is a Door: ``source``, what its address is counted under, ``raw``, its transport,
-    ``early``, what was read of it, ``go(place)`` and ``turned_away()``."""
+    What comes and waits is a Door: ``source``, what its address is counted under, ``loopback``, whether it is that,
+    ``raw``, its transport, ``early``, what was read of it, ``go(place)`` and ``turned_away()``."""
 
     def __init__(self, most: int, files: Optional[int] = None, little_free=None, clock=time.monotonic, *,
-                 fewest: Optional[int] = None, line: int = LINE, later=None):
+                 fewest: Optional[int] = None, line: int = LINE, own: int = 0, later=None):
         self.most, self.files, self.little_free, self.clock = most, files, little_free, clock
         self.fewest, self.may_wait = most if fewest is None else min(fewest, most), line
         self.later = later or (lambda seconds, call: asyncio.get_running_loop().call_later(seconds, call))
         self.tight, self._asked, self._narrow_until = False, None, None
+        self.may_be_own, self.own = own, set()          # places beside the others, see OWN_PLACES
         self.places = set()
         self.silent = set()               # those of them that have sent no request yet
         self.sockets = set()              # and those that are a WebSocket now
@@ -267,6 +282,9 @@ class Connections:
     def come(self, door) -> None:
         """The door has its place at once, or stands in the line."""
         self._ask_what_is_free()
+        if len(self.own) < self.may_be_own and door.loopback:
+            self._give(door, own=True)
+            return
         if door.source not in self.line and not self._full() and not self._too_many_of(door.source):
             self._give(door)            # whoever waits now waits for a place of its own address
             return
@@ -283,9 +301,11 @@ class Connections:
         """Somebody who waits has sent something."""
         self._look_again()
 
-    def _give(self, door) -> None:
-        place = Place(self, door.raw, door.source, self.clock())
+    def _give(self, door, own: bool = False) -> None:
+        place = Place(self, door.raw, None if own else door.source, self.clock())
         self.places.add(place)
+        if own:
+            self.own.add(place)
         self.silent.add(place)
         if place.source is not None:
             self.of[place.source] += 1
@@ -300,6 +320,7 @@ class Connections:
         if place not in self.places:
             return
         self.places.discard(place)
+        self.own.discard(place)
         self.silent.discard(place)
         self.sockets.discard(place)
         if place.source is not None:
@@ -355,10 +376,11 @@ class Connections:
 
     def _over(self) -> int:
         """How many have a place and more than there are."""
-        if len(self.places) < self.fewest:
+        places = len(self.places) - len(self.own)
+        if places < self.fewest:
             return -1
-        over = self._taken(len(self.places), self._open_pages(self.sockets)) - self._at_most()
-        return over if self.files is None else max(over, len(self.places) - self.files)
+        over = self._taken(places, self._open_pages(self.sockets - self.own)) - self._at_most()
+        return over if self.files is None else max(over, places - self.files)
 
     def _full(self) -> bool:
         return self._over() >= 0
@@ -491,7 +513,7 @@ class Connections:
         """Ends as many, or as many as may go; of this address only, where one is given."""
         if source not in self._can_go:                  # who may go does not change while the line is served
             now = self.clock()
-            turns = ((self._turn(place, now), place) for place in self.places
+            turns = ((self._turn(place, now), place) for place in self.places - self.own
                      if not source or place.source == source[0])
             self._can_go[source] = [(turn, -self.of.get(place.source, 0), place.since, id(place), place)
                                     for turn, place in turns if turn is not None]
@@ -625,7 +647,7 @@ def _connections_here(at_most: int) -> Connections:
         files = max(1, files - line)
         most = min(most, files)
     fewest = most_for(turns.limit, at_rest + turns.count * a_hash, files)
-    return Connections(most, files, little_free, line=line, fewest=fewest)
+    return Connections(most, files, little_free, line=line, fewest=fewest, own=OWN_PLACES)
 
 
 # ---- the door ----------------------------------------------------------------------------------------------------
@@ -660,6 +682,7 @@ class Door(asyncio.BufferedProtocol):
         self.loop, self.context, self.connections = loop, context, connections
         self.http = make()
         self.place = self.raw = self.source = None
+        self.loopback = False
         self.early, self._buffer = b"", None
 
     def connection_made(self, raw) -> None:
@@ -667,7 +690,7 @@ class Door(asyncio.BufferedProtocol):
         raw.set_write_buffer_limits(high=WRITE_BUFFER)
         peer = raw.get_extra_info("peername")
         host = peer[0] if isinstance(peer, (tuple, list)) and peer else None
-        self.source = _source(host) if host else None
+        self.source, self.loopback = (_source(host), _is_loopback(host)) if host else (None, False)
         self.http.connections.add(self)           # so that the server's stop ends it
         self.connections.come(self)
 

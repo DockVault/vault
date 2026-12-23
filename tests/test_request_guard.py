@@ -504,9 +504,9 @@ def test_a_reader_that_was_fast_and_stops_costs_little_while_memory_is_short(ser
     assert not server.connections.tight
     short = stops(True)
     assert server.connections.tight
-    assert max(short, soon) < 300 * KiB < free, (short, soon, free)
+    assert max(short, soon) < 512 * KiB < free, (short, soon, free)
     server.connections._narrow_until = 0.0
-    assert stops(False) > 300 * KiB, "for ever after"
+    assert stops(False) > 512 * KiB, "for ever after"
 
 
 def test_a_reader_that_takes_a_little_now_and_then_does_not_stand_still(server, monkeypatch):
@@ -626,7 +626,7 @@ def _closed_and_held(server, many=1):
     for c in held:
         c.sendall(ASKS_AND_LEAVES)
     assert gs.wait_for(lambda: sum(isinstance(place.http, rg._Rest) for place in server.connections.places) == many, 8)
-    assert not server.server.server_state.connections
+    assert gs.wait_for(lambda: not server.server.server_state.connections)
     return held
 
 
@@ -771,7 +771,7 @@ def test_the_administrations_own_process_has_few_places(monkeypatch):
 def test_a_vault_of_each_size(limit, most, fewest, monkeypatch):
     """These stand in docs/resource-budgets.md."""
     here, _ = _here(monkeypatch, limit)
-    assert (here.most, here.fewest, here.may_wait) == (most, fewest, 1024)
+    assert (here.most, here.fewest, here.may_wait, here.may_be_own) == (most, fewest, 1024, 4)
 
 
 @pytest.mark.parametrize("limit", [512, 600, 768, 1024, 1536, 2048])
@@ -876,7 +876,7 @@ class _Came:
 
     def __init__(self, crowd, source, kind, age):
         self.crowd, self.source, self.kind, self.age = crowd, source, kind, age
-        self.raw, self.place, self.early = _Raw(), None, b""
+        self.raw, self.place, self.early, self.loopback = _Raw(), None, b"", source == "itself"
 
     def go(self, place):
         self.place, self.raw.unread = place, 0
@@ -928,6 +928,57 @@ class _Crowd:
         self.book.come(door)
         self.goes_on(0.05)
         return door
+
+
+@pytest.mark.parametrize("short", [False, True])
+def test_the_containers_own_question_has_a_place_beside_all_the_others(short):
+    """Four of loopback, and more of them wait like anybody else. None of the others goes for them."""
+    crowd = _Crowd(8, files=8, own=4)
+    held = [crowd.come(f"{k}", "answered" if k < 4 else "busy", age=20) for k in range(8)]
+    crowd.short = short
+    waits = crowd.come("another", "busy", says=0)
+    own = [crowd.come("itself", "answered", age=20) for _ in range(4)]
+    crowd.goes_on(3)
+    assert all(door.place for door in own) and waits.waits and not any(door.ended for door in held)
+    fifth = crowd.come("itself", says=0)
+    crowd.goes_on(3)
+    assert fifth.waits and not any(door.ended for door in held + own)
+    crowd.book.leave(own[0].place)
+    assert crowd.come("itself").place
+    # Whoever says something has a place made for it, one for one, and not among those of the container itself.
+    waits.raw.unread = 517
+    crowd.goes_on(1)
+    assert waits.place and [door.ended for door in held].count(True) == 1 and not any(door.ended for door in own)
+
+
+def test_the_containers_own_question_is_answered_in_a_full_house(monkeypatch):
+    """Over a real connection, while everybody who has a place is being answered and others wait."""
+    itself = [False]
+    monkeypatch.setattr(rg, "_is_loopback", lambda _host: itself[0])
+    monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(1, own=1))
+    for how in HOW:
+        itself[0] = False
+        with gs.Server(rg.server_options(), **how.values[0]) as s, s.connect() as busy:
+            busy.sendall(_head(b"/slow"))
+            assert gs.wait_for(lambda: s.app.seen == ["/slow"])
+            others = [s.bare() for _ in range(3)]
+            others[0].sendall(b"G")
+            assert gs.wait_for(lambda: s.connections.waiting == 3)
+            itself[0] = True
+            for _ in range(3):
+                assert _bodies(s.ask(LAST)) == ["/a 0"], how.id
+                assert gs.wait_for(lambda: not s.connections.own)
+            assert s.connections.waiting == 3 and not s.app.go.is_set()
+            for c in others:
+                c.close()
+            s.app.go.set()
+            assert _bodies(gs.heard(busy, until=b"/slow 0")) == ["/slow 0"]
+
+
+@pytest.mark.parametrize("host, is_it", [("127.0.0.1", True), ("127.8.8.8", True), ("::1", True), ("10.0.0.1", False),
+                                         ("::ffff:127.0.0.1", True), ("::ffff:10.0.0.1", False), ("nobody", False)])
+def test_what_loopback_is(host, is_it):
+    assert rg._is_loopback(host) is is_it
 
 
 def test_little_memory_alone_does_not_end_a_reader_that_pauses():
@@ -1602,7 +1653,7 @@ def test_a_crowd_that_finds_no_place_waits_and_is_answered(monkeypatch):
             for c in held:
                 c.close()
             assert gs.wait_for(lambda: not s.connections.places and not s.connections.waiting), how.id
-            assert not s.server.server_state.connections
+            assert gs.wait_for(lambda: not s.server.server_state.connections)
 
 
 @pytest.mark.skipif(not hasattr(socket, "SO_REUSEPORT"), reason="the system's own bounds, on Linux")

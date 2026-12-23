@@ -826,6 +826,8 @@ server has a number of places for connections, by the memory its container may u
   before that the system is told to hold no more than 128 KiB each way for a connection, where it may hold 4 MiB
   otherwise; a transfer over a long line is slower while that lasts, and an upload that begins while others wait for a
   place takes a second or two longer to come to its speed.
+- **The container's own question whether the vault is up** always finds a place, so a vault that is full is not reported
+  as unhealthy.
 - **More memory is the way to more people at once.** Neither the places nor the wait has a setting.
 
 A request's head has bounds too: 32 KiB and 128 lines for its first line and headers together, over which the answer is
