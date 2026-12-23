@@ -40,6 +40,9 @@ const ZkHybridKeys = (() => {
     const RELOAD = new Set(['zk-key-proof-malformed', 'zk-key-proof-required', 'zk-envelope-client-too-old',
         'replaces-required', 'not-own-component']);
 
+    // The server takes no first post-quantum key, and no first envelope of the newer format, from this person now.
+    const NONE_NOW = new Set(['pq-key-waiting', 'pq-key-writes-off']);
+
     const SAYS = {
         noKey: 'No encryption key is set up for your account.',
         unreadable: 'This page sent a request the server could not read. Reload the page and try again.',
@@ -65,6 +68,7 @@ const ZkHybridKeys = (() => {
         putBackWithout: 'Your encryption key was not stored as it was sent, so DockVault put the one from before back. '
             + 'Your passphrase is the one from before. The post-quantum key you gave up stays given up; a new one is '
             + 'made when you unlock your key.',
+        notPrepared: 'DockVault could not prepare your encryption key for storing, so nothing was changed. Try again.',
         notStored: 'Your encryption key was not stored as it was sent. Try the restore again, and keep your recovery '
             + 'key file.',
     };
@@ -802,17 +806,41 @@ const ZkHybridKeys = (() => {
         }
 
         /**
-         * Restore from a recovery kit's envelope. A key in use that the kit lacks is given up only after the person
-         * has said that they have neither the newer kit nor their passphrase, and has confirmed the vaults it loses.
+         * The account key alone under `passphrase`, in the format from before post-quantum keys: `{ text, sha256 }`,
+         * as writePrivateEnvelope gives them, and opened again like it.
+         */
+        async function inTheOlderFormat(pem, passphrase) {
+            const text = JSON.stringify(await (lib.PRIV_ENVELOPE_WRITE_V1 ? lib.encryptPrivateKeyV1(pem, passphrase)
+                : lib.encryptPrivateKey(pem, passphrase)));
+            if (await lib.decryptPrivateEnvelope(text, passphrase) !== pem) throw problem('notPrepared');
+            return { text, sha256: await lib.envelopeDigest(text) };
+        }
+
+        /**
+         * Whether the server takes no envelope of the newer format from this person now: it has never given them a
+         * key, and lets nobody, or not them yet, have a first one. An older backup of the server does not know the
+         * keys a newer kit holds.
+         */
+        const takesNoneYet = account => account.next === 1 && !account.components.length
+            && ['waiting', 'off'].includes(account.wait.state);
+
+        /**
+         * Restore from a recovery kit's envelope. Where the server takes no envelope of the newer format now, the
+         * account key goes in alone, in the older one. `leftOut` tells that the kit's other keys are left out because
+         * the server does not know them: nothing it has is sealed to them. A key in use that the kit lacks is given up
+         * only after the person has said that they have neither the newer kit nor their passphrase, and has confirmed
+         * the vaults it loses.
          */
         async function restore(envelope, recovery) {
             const consent = consentTo(async about => (!about.kitSavedAt || await ask.newerKit(about))
                 && !await ask.knowsPassphrase(about), true);
             const sent = new Map();
             let next = null;
+            let older = false;
             return rounds(async (mine) => {
                 const account = await look({ heldIsEnough: true });
                 if (!account.known) throw tooNew();
+                older = older || takesNoneYet(account);
                 if (sent.has(account.envelope.sha256)) return sent.get(account.envelope.sha256);
                 const opened = await open(account, envelope, recovery, mine);
                 const inUse = opened.missing.find(c => c.status === 'active');
@@ -823,13 +851,21 @@ const ZkHybridKeys = (() => {
                 }
                 if (given.answered) throw ANSWERED;
                 const { leaves, ...goesOn } = whatGoesOn(account, opened);
-                const written = await lib.writePrivateEnvelope(envelope, recovery, account.pem, {
-                    newPassword: next, fromKit: true, withoutHybridKeys: leaves,
-                    iterations: iterations(account.wait) });
-                const result = { pem: opened.pem, passphrase: next, gaveUp: !!inUse };
+                const written = older ? await inTheOlderFormat(opened.pem, next)
+                    : await lib.writePrivateEnvelope(envelope, recovery, account.pem, {
+                        newPassword: next, fromKit: true, withoutHybridKeys: leaves,
+                        iterations: iterations(account.wait) });
+                const result = { pem: opened.pem, passphrase: next, gaveUp: !!inUse,
+                    leftOut: (older || account.next === 1) && opened.count > 0 };
                 sent.set(written.sha256, result);
                 await replace(account, opened.pem, written, {
-                    ...goesOn, lostVaults: given.lostVaults, givesUp: inUse ? inUse.component_id : null });
+                    ...goesOn, lostVaults: given.lostVaults, givesUp: inUse ? inUse.component_id : null,
+                }).catch((e) => {
+                    // Changed since the look. Only a person without any key is told this, so nothing is given up.
+                    if (older || account.components.length || !NONE_NOW.has(e && e.reason)) throw e;
+                    older = true;
+                    throw ANSWERED;
+                });
                 return result;
             });
         }

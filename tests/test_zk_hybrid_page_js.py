@@ -25,6 +25,8 @@ OFFER = "confirm: Save a recovery key"
 EARLY = "confirm: Do you use DockVault only in the browser?"
 NEWER, KNOWN = "confirm: You have a newer recovery key", "confirm: Do you know your current passphrase?"
 LOSS = "confirm: Restore and lose access?"
+NO_HELP = ("Giving it up does not shut out somebody who has a copy of it: they can still open what it opens "
+           "now.")
 HAVE_FILE, GO_ON = "confirm: Do you have a recovery key file?", "confirm: Go on and lose access?"
 UNLOCK_AGAIN = "ask: Unlock encryption key"
 REMINDER = "Your encryption key has a post-quantum key beside it. Export a new recovery key"
@@ -43,7 +45,8 @@ def _run(*names) -> dict:
 
 @pytest.fixture(scope="module")
 def page() -> dict:
-    return _run("setUp", "unlock", "change", "restore", "exported", "window", "names", "unanswered")
+    return _run("setUp", "unlock", "change", "restore", "exported", "window", "names", "unanswered",
+                "later")
 
 
 def _undated(text: str) -> str:
@@ -396,6 +399,7 @@ def test_a_passphrase_is_changed_without_the_post_quantum_key_only_after_both_qu
     assert got["opensWithNew"] and got["unlocked"]
     first, second = (_undated(text) for text in got["read"][:2])
     assert "saved after that key was made, on DAY, holds it. If you have one, cancel and restore from it." in first
+    assert NO_HELP in first
     assert second.startswith("Your stored encryption key does not hold your post-quantum key.")
     assert second.endswith("This cannot be undone. [LOSE ACCESS] <Go on anyway>")
     for name, titles in (("has a file", [CHANGE[0], HAVE_FILE]), ("not confirmed", [CHANGE[0], HAVE_FILE, GO_ON])):
@@ -420,6 +424,30 @@ def test_a_restore(page, name, titles, rows, fmt):
     assert got["opensWithNew"] and got["unlocked"] and got["warned"] == [] and got["releases"] == 0
 
 
+@pytest.mark.parametrize("state", ["waiting", "off"])
+def test_a_restore_where_the_server_never_knew_the_files_post_quantum_key(page, state):
+    got = page["restore"][f"newest file, a key the server never knew, {state}"]
+    assert (got["got"], got["titles"], got["rows"], got["format"]) == ("done", RESTORE, [], "earlier")
+    assert got["opensWithNew"] and got["unlocked"] and len(got["warned"]) == 1
+    assert "was left out: this server does not know it. Keep the file." in str(got["warned"][0])
+
+
+def test_the_same_person_later_gets_a_key_of_their_own_and_the_old_file_still_restores(page):
+    """Once the server makes such keys. The file is never called broken, invalid or somebody else's."""
+    later = page["later"]
+    assert [(name, got["got"], got["rows"], got["format"]) for name, got in later.items()] == [
+        ("restored", "done", [], "earlier"), ("back", "done", ["1 active"], "v2"),
+        ("again", "done", ["1 active"], "v2"),
+        ("sameFile", "done", ["1 retired", "2 active"], "v2"), ("end", "done", ["1 retired", "2 active"], "v2")]
+    assert all(got["unlocked"] and got["left"] == 0 and got["console"] == 0 for got in later.values())
+    # Nothing is asked at an unlock, and of the file only what a file from before the key is always asked.
+    assert later["back"]["titles"] == later["end"]["titles"] == ["ask: Unlock encryption key"]
+    assert later["sameFile"]["titles"] == [RESTORE[0], KNOWN, *RESTORE[1:], OFFER]
+    said = " ".join(text for got in later.values() for text in got["said"])
+    assert "a file from before that key was made does not hold it" in said
+    assert not re.search(r"corrupt|invalid|damaged|not a valid|different account|does not match|could not", said), said
+
+
 @pytest.mark.parametrize("name, titles", [
     ("early file, newer one is there", [RESTORE[0], NEWER]),
     ("early file, passphrase known", [RESTORE[0], NEWER, KNOWN]),
@@ -433,6 +461,10 @@ def test_a_restore(page, name, titles, rows, fmt):
 def test_a_restore_that_would_give_a_key_up_stops_at_any_answer_that_is_not_yes(page, name, titles):
     got = page["restore"][name]
     assert (got["got"], got["titles"], got["same"], got["rows"]) == ("Cancelled.", titles, True, ["1 active"])
+
+
+def test_giving_a_key_up_is_not_said_to_shut_anybody_out(page):
+    assert NO_HELP in page["restore"]["early file, passphrase known"]["known"]
 
 
 def test_the_recovery_passphrase_does_not_become_the_passphrase_of_the_key(page):

@@ -293,6 +293,32 @@ def test_a_restore_asks_what_it_must_and_nothing_else(toy, name, asked, gave_up,
     assert got["fromKit"], "the writer was not told that it writes from a kit"
 
 
+@pytest.mark.parametrize("name, puts, left_out, form", [
+    ("a key the server never knew, waiting", 1, True, 1),
+    ("a key the server never knew, off", 1, True, 1),
+    ("a key the server never knew, off, held back", 1, True, 1),
+    ("a key the server never knew, waiting by the time of the write", 2, True, 1),
+    ("a key the server never knew, off by the time of the write", 2, True, 1),
+    ("a newer kit without a key, waiting", 1, False, 1),
+    ("a key the server never knew, ready", 1, True, 2),
+    ("a key given up before, waiting", 1, False, 2),
+    ("a key given up before, off", 1, False, 2),
+])
+def test_a_server_that_never_knew_the_kits_key_lets_its_person_in(toy, name, puts, left_out, form):
+    """Its data may come from a backup older than the kit. While it takes no first envelope of the newer format, the
+    account key goes in alone, in the older one, and the page can say what was left out."""
+    got = toy["restore"][name]
+    assert _asked(got) == ["newPassphrase"]
+    assert (got["got"].get("leftOut"), got["got"].get("gaveUp")) == (left_out, False), got["got"]
+    assert (got["opensWith"], got["puts"], got["format"], got["left"]) == ("new", puts, form, 0)
+    assert got["records"] == ([1] if "given up before" in name else [])
+
+
+def test_an_envelope_of_the_older_format_that_does_not_open_is_not_sent(toy):
+    got = toy["restore"]["a key the server never knew, badly written"]
+    assert (got["got"]["failed"], got["puts"], got["same"]) == ("notPrepared", 0, True)
+
+
 def test_the_question_names_every_vault_that_is_lost(toy):
     asked = [a[1] for a in toy["restore"]["the list changes after it was confirmed"]["asked"] if a[0] == "loss"]
     assert [[v["vault_id"] for v in a["vaults"]] for a in asked] == [["v2", "v1"], ["v2", "v1", "v3"]]

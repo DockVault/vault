@@ -172,6 +172,10 @@ function zkHybridFilesWithTheKey({ madeAt }) {
 }
 
 // true: they no longer have the newer file.
+// Said with every giving up: it is no help against somebody who has taken the key.
+const ZK_GIVING_UP = 'Giving it up does not shut out somebody who has a copy of it: they can still open what it '
+    + 'opens now.';
+
 function zkHybridAskNewerKit({ kitSavedAt }) {
     return showConfirm(`You saved a newer recovery key on ${zkHybridDay(kitSavedAt)}. It holds your post-quantum key, `
         + 'and this file does not. Cancel, and restore from the newer file if you still have it.',
@@ -180,8 +184,9 @@ function zkHybridAskNewerKit({ kitSavedAt }) {
 
 async function zkHybridAskKnown(about) {
     return !await showConfirm('This recovery key does not hold your post-quantum key, so restoring from it gives that '
-        + `key up. ${zkHybridFilesWithTheKey(about)} Look for one first. If you still know your current passphrase, `
-        + 'cancel and unlock your key with it: DockVault then tells you if your post-quantum key is missing there too.',
+        + `key up. ${zkHybridFilesWithTheKey(about)} Look for one first. ${ZK_GIVING_UP} `
+        + 'If you still know your current passphrase, cancel and unlock your key with it: DockVault then tells you if '
+        + 'your post-quantum key is missing there too.',
     'Do you know your current passphrase?', null, 'I do not know it');
 }
 
@@ -189,7 +194,7 @@ async function zkHybridAskKnown(about) {
 function zkHybridAskGoOn(about) {
     return showConfirm('Your stored encryption key no longer holds your post-quantum key. '
         + `${zkHybridFilesWithTheKey(about)} If you have one, cancel and restore from it. Without one you can go on: `
-        + 'your post-quantum key is then given up, and a new one is made in its place.',
+        + `your post-quantum key is then given up, and a new one is made in its place. ${ZK_GIVING_UP}`,
     'Do you have a recovery key file?', null, 'I have no such file');
 }
 
@@ -407,8 +412,12 @@ async function zkHybridRestore(kit, typed = null) {
     const step = _zkSteps();
     const recovery = typed === null ? await zkHybridAskCurrent(
         step, 'Enter the RECOVERY passphrase for this recovery key.', 'Restore access') : typed;
-    const { pem, passphrase, gaveUp } = await step(() => zkHybrid().restore(kit.recovery, recovery));
+    const { pem, passphrase, gaveUp, leftOut } = await step(() => zkHybrid().restore(kit.recovery, recovery));
     await zkHybridKeep(step, pem);
+    if (leftOut) {
+        showToast('The post-quantum key in this recovery key file was left out: this server does not know it. Keep the '
+            + 'file. It still restores your encryption key.', 'warning', 20000);
+    }
     if (gaveUp) await zkHybridSetUp(passphrase);   // a new one in its place
 }
 

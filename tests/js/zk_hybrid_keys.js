@@ -149,8 +149,9 @@ class Server {
         if (!given.replaces) throw refusal(400, 'replaces-required');
         if (given.replaces && given.replaces !== sha(this.text)) throw refusal(409, 'envelope-changed');
         if (this.isNew && format !== 2) throw refusal(409, 'envelope-form-older');
-        if (format === 2 && !this.isNew && !this.rows.some(r => r.status !== 'pending-pop')
-            && this.state !== 'ready') throw refusal(409, `pq-key-${this.state === 'off' ? 'writes-off' : 'waiting'}`);
+        if (format === 2 && !this.isNew && this.last === 0 && !retires.length && this.state !== 'ready') {
+            throw refusal(409, `pq-key-${this.state === 'off' ? 'writes-off' : 'waiting'}`);
+        }
         const gives = given.gives_up || null;
         if (gives !== null && !retires.includes(gives)) throw refusal(422, undefined, 'body.gives_up: not retired');
         const used = this.live().filter(r => r.status === 'active').map(r => r.id);
@@ -300,6 +301,12 @@ function toyLibrary() {
             const [key, answer] = JSON.parse(sealedChallenge);
             if (key !== toyPublic(privateKey.seed)) throw coded('WRAP_FAILED', 'answerPossession.open');
             return `${answer} for ${componentId}`;
+        },
+        async encryptPrivateKey(key, pass) { return { v: 1, n: drawn += 1, pass, pem: PEM, key }; },
+        async decryptPrivateEnvelope(text, pass) {
+            const e = JSON.parse(text);
+            if (e.pass !== pass) throw coded('AUTH_FAILED', 'decryptPrivateEnvelope');
+            return lib.spoils ? 'another' : e.key;
         },
         async writePrivateEnvelope(source, pass, pem, change = {}) {
             const e = JSON.parse(source);
@@ -923,10 +930,11 @@ const toy = {
             } });
             const before = server.text;
             const p = page(server, { ask });
+            p.lib.spoils = !!given.spoils;
             const got = await settle(() => p.restore(kit, 'recovery'));
             out[name] = { got, asked, ...summary(server, p.lib), opensWith: JSON.parse(server.text).pass,
                 limited: server.limited, same: before === server.text,
-                puts: server.log.filter(l => l.startsWith('PUT')).length,
+                format: JSON.parse(server.text).v, puts: server.log.filter(l => l.startsWith('PUT')).length,
                 fromKit: p.lib.changes.every(c => c.fromKit) };
         };
         const whole = toyEnvelope([{ generation: 1, seed: 'a' }], 'recovery');
@@ -988,6 +996,24 @@ const toy = {
         await from('a kit with another key under the number', toyEnvelope([{ generation: 1, seed: 'q' }], 'recovery'),
             { loss: LOSS });
         await from('wrong recovery passphrase', toyEnvelope(null, 'another'), {});
+        // The server's data come from before the key: it has never given this person one.
+        for (const state of ['waiting', 'off', 'ready']) {
+            const none = { last: 0, rows: [], state, text: toyEnvelope(null, 'forgotten') };
+            await from(`a key the server never knew, ${state}`, whole, none);
+            await from(`a newer kit without a key, ${state}`, toyEnvelope([], 'recovery'), none);
+            await from(`a key the server never knew, ${state}, held back`, whole, { ...none, heldBack: true });
+            await from(`a key given up before, ${state}`, whole, { ...none, last: 1,
+                rows: [toyRow(1, 'a', 'retired')] });
+        }
+        await from('a key the server never knew, badly written', whole, { last: 0, rows: [], state: 'off', spoils: true,
+            text: toyEnvelope(null, 'forgotten') });
+        for (const later of ['waiting', 'off']) {
+            await from(`a key the server never knew, ${later} by the time of the write`, whole, { last: 0, rows: [],
+                text: toyEnvelope(null, 'forgotten') }, { newPassphrase: (server) => {
+                server.fault = (n, m) => { if (m === 'PUT') server.state = later; return null; };
+                return 'new';
+            } });
+        }
         await from('older server', whole, { older: true });
         let spoil = true;
         await from('stored otherwise than sent, held back', whole, { heldBack: true, stores(text) {

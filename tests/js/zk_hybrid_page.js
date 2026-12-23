@@ -521,6 +521,7 @@ const scenarios = {
             out[name] = { got, titles: p.titles(), rows: rows(server), same: server.text === before,
                 format: formatOf(server.text), left: p.left(), warned: p.warned(), releases: server.releases,
                 asked: (p.shown.find(([, title]) => title === LOSS) || [])[2],
+                known: (p.shown.find(([, title]) => title === KNOWN) || [])[2],
                 unlocked: !!p.zkState.privateKey,
                 script: !!p.zkState.privateKey && p.zkState.privateKey.extractable, armed: p.armed || 0,
                 opensWithNew: await run(again, 'unlock', () => again.zkEnsureUnlocked()) === 'done' };
@@ -555,6 +556,8 @@ const scenarios = {
                 p => p.refreshEncryptionKeyStatus()),
             from('early file, the stored key never comes', 'early', { hybrid: false, older: true,
                 silent: '/ecc/keys/private' }),
+            ...['waiting', 'off'].map(state => from(`newest file, a key the server never knew, ${state}`, 'newest',
+                { hybrid: false, state })),
             from('no second factor given', 'newest', { fault: secondFactor('step_up_required') }),
             from('no second factor to give', 'newest', { fault: secondFactor('enroll_required') }),
             from('newest file, older server', 'newest', { hybrid: false, older: true }),
@@ -573,6 +576,30 @@ const scenarios = {
             { ...giveUp, [LOSS]: false }),
             from('one link alone', 'early', { loss: { vaults: [], links_lost: 1 } }, { ...giveUp, [LOSS]: false }),
         ]);
+        return out;
+    },
+
+    /** The person whose file's key the server never knew comes back when it makes such keys: at the next unlock they get
+     * one of their own, and the same file still restores the account key. */
+    async later() {
+        const { server, files } = await account({ hybrid: false, state: 'waiting' });
+        const step = async (says, flow, work) => {
+            const p = tab(server, says);
+            const got = await run(p, flow, () => work(p));
+            await p.looked();
+            await settled();
+            return { got, titles: p.titles(), said: [...p.warned(), ...p.read()], rows: rows(server),
+                left: p.left(), unlocked: !!p.zkState.privateKey, console: p.shown.filter(([k]) => k === 'console').length,
+                format: formatOf(server.text) };
+        };
+        const restore = p => p.zkRestoreFromRecoveryKey(files.newest);
+        const out = { restored: await step(RESTORE, 'restore', restore) };
+        server.state = 'ready';
+        out.back = await step({ 'Unlock encryption key': 'new' }, 'unlock', p => p.zkEnsureUnlocked());
+        out.again = await step({ 'Unlock encryption key': 'new' }, 'unlock', p => p.zkEnsureUnlocked());
+        out.sameFile = await step({ ...RESTORE, 'New passphrase': 'third', 'Confirm new passphrase': 'third',
+            'Do you know your current passphrase?': true, 'Save a recovery key': false }, 'restore', restore);
+        out.end = await step({ 'Unlock encryption key': 'third' }, 'unlock', p => p.zkEnsureUnlocked());
         return out;
     },
 
