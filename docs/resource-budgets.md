@@ -1161,8 +1161,41 @@ For a server of 0.5 GB with a 100 Mbit/s uplink running the vault, its database,
 - **Group calls:** 60 ports for six people, relayed or not, so three six-person calls at once on the default 200.
 - **The processor** carries the vault's side easily: one core is far more than the ringing and the held calls need.
 
+### Group calls through a media server
+
+With a media server beside the vault (or one elsewhere) a group call may have up to 50 people. Sound and pictures go
+to the media server. What the vault does for such a call is its list of people and its secrets: every time somebody
+comes or goes, one browser makes a new secret for the call, the vault passes it on to each person, and each person's
+browser says that it holds it. So the vault's work grows with the people in the call **and** with how often somebody
+comes or goes, not with how long they talk.
+
+**The processor is the limit, not the memory.** Measured with the vault's web container held to one core and 448 MiB,
+with clients that send every request of a call and a real media server, on two busy servers (three runs on each):
+
+| People, all joining within | Until everybody hears everybody, after the last one joined | After one person left | The vault's core: while they join / during the call |
+|---|---|---|---|
+| 25, 5 s | 0.6 to 5.9 s | 0.1 to 0.3 s | 72 to 87 % / 3 to 4 % |
+| 25, 60 s | 0.4 to 0.8 s | 0.1 to 0.4 s | 15 to 20 % / 6 to 8 % |
+| 50, 60 s | 2.0 to 2.5 s | 0.4 to 1.0 s | 33 to 52 % / 6 to 17 % |
+| 50, 5 s | 9 to 35 s | 0.3 to 10 s | 76 to 99 % |
+
+The web container stayed below 200 MB in all of these runs. The media server's own needs come on top.
+
+- **Up to 25 people** fit on a server with one core, also when all come at the same moment.
+- **For 50**, give the vault a core that other programs do not use, and a disk of its own or a quick one. People who
+  come within a minute are no trouble. When all 50 come within seconds, it can take half a minute until everybody
+  hears everybody, and other pages of the vault answer more slowly meanwhile. A second core helps the database and
+  the media server; the web process uses one.
+- **The disk counts too.** Each change to the list of a call is on the disk before anybody is told of it. On a disk
+  that many programs write to at the same moment, one such write can take a tenth of a second. With a database made
+  that slow on purpose, 25 people joining within a minute noticed nothing, and with 50 it once took 16 s until
+  everybody heard everybody (1.7 and 2.3 s the other times). `pg_test_fsync` in the database's container shows what
+  yours takes.
+
 ### What was not measured
 
+- **A group call through a media server with real browsers in this number**: the clients above send what a browser
+  sends to the vault, and no sound. Nor the vault, its database and the media server together on one single core.
 - **Swap.** The test server has none, so a container over its limit was killed, never swapped. A server sold as
   0.5 GB keeps some of it for its own system; the 512 MiB here was for the four containers alone.
 - **Real devices and networks.** Every browser ran on one host over its loopback, on one network: no loss, delay or
