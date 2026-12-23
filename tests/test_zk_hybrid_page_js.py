@@ -7,6 +7,7 @@ against the server of ``tests/js/zk_hybrid_keys.js``. Without a running deployme
 """
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -178,6 +179,10 @@ def test_a_restore(page, name, titles, rows, fmt):
     ("early file, passphrase known", [RESTORE[0], NEWER, KNOWN]),
     ("early file, not confirmed", [RESTORE[0], NEWER, KNOWN, LOSS]),
     ("one link alone", [RESTORE[0], NEWER, KNOWN, LOSS]),
+    ("nobody else loses a file", [RESTORE[0], NEWER, KNOWN, LOSS]),
+    ("one file", [RESTORE[0], NEWER, KNOWN, LOSS]),
+    ("not counted anywhere", [RESTORE[0], NEWER, KNOWN, LOSS]),
+    ("counted in part", [RESTORE[0], NEWER, KNOWN, LOSS]),
 ])
 def test_a_restore_that_would_give_a_key_up_stops_at_any_answer_that_is_not_yes(page, name, titles):
     got = page["restore"][name]
@@ -185,12 +190,29 @@ def test_a_restore_that_would_give_a_key_up_stops_at_any_answer_that_is_not_yes(
 
 
 def test_what_is_lost_is_named_and_must_be_typed(page):
-    assert page["restore"]["early file, not confirmed"]["asked"] == (
-        "This recovery key does not hold your post-quantum key. You lose for good what is in: Papers (all of it); "
-        "Photos (a part of it); 1 more vault whose name this page cannot show. 2 saved link addresses can no longer "
-        "be shown. This cannot be undone. [LOSE ACCESS] <Restore anyway>")
-    assert "what is in" not in page["restore"]["one link alone"]["asked"]
-    assert "1 saved link address can" in page["restore"]["one link alone"]["asked"]
+    said = {name: re.sub(r"The one you saved on \S+ does\.", "The one you saved on DAY does.", got["asked"])
+            for name, got in page["restore"].items() if got.get("asked")}
+    starts = "This recovery key does not hold your post-quantum key. The one you saved on DAY does. "
+    ends = " This cannot be undone. [LOSE ACCESS] <Restore anyway>"
+    assert said["early file, not confirmed"] == (
+        starts + "You lose for good what is in: Papers (all of it); Photos (a part of it); 1 more vault whose name "
+        "this page cannot show. 15 files are lost for everybody, because nobody else can open them: 12 in Papers; 3 in "
+        "the vault whose name this page cannot show. 2 saved link addresses can no longer be shown." + ends)
+    assert said["nobody else loses a file"] == (
+        starts + "You lose for good what is in: Photos (a part of it). Somebody else can still open every file in "
+        "there." + ends)
+    assert said["one file"] == (
+        starts + "You lose for good what is in: Papers (all of it). 1 file is lost for everybody, because nobody else "
+        "can open it: 1 in Papers." + ends)
+    assert said["not counted anywhere"] == (
+        starts + "You lose for good what is in: Papers (all of it). DockVault could not find out whether anybody else "
+        "can still open the files in: Papers." + ends)
+    assert said["counted in part"] == (
+        starts + "You lose for good what is in: Papers (all of it); Photos (a part of it); 2 more vaults whose names "
+        "this page cannot show. 14 files are lost for everybody, because nobody else can open them: 12 in Papers; 2 in "
+        "the vaults whose names this page cannot show. DockVault could not find out whether anybody else can still "
+        "open the files in: Photos; a vault whose name this page cannot show." + ends)
+    assert said["one link alone"] == starts + "1 saved link address can no longer be shown." + ends
 
 
 def test_a_newer_file_is_not_taken_by_an_older_server(page):

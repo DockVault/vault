@@ -233,6 +233,10 @@ def _asked(got) -> list:
     ("an earlier kit, nothing is lost", ["knowsPassphrase", "newPassphrase"], True, ["1 retired"]),
     ("the list changes after it was confirmed", ["knowsPassphrase", "loss", "newPassphrase", "loss"], True,
      ["1 retired"]),
+    ("others leave a vault meanwhile", ["knowsPassphrase", "loss", "newPassphrase", "loss"], True, ["1 retired"]),
+    ("a file is added meanwhile", ["knowsPassphrase", "loss", "newPassphrase"], True, ["1 retired"]),
+    ("no longer counted", ["knowsPassphrase", "loss", "newPassphrase", "loss"], True, ["1 retired"]),
+    ("not counted", ["knowsPassphrase", "loss", "newPassphrase"], True, ["1 retired"]),
 ])
 def test_a_restore_asks_what_it_must_and_nothing_else(toy, name, asked, gave_up, rows):
     got = toy["restore"][name]
@@ -244,7 +248,27 @@ def test_a_restore_asks_what_it_must_and_nothing_else(toy, name, asked, gave_up,
 def test_the_question_names_every_vault_that_is_lost(toy):
     asked = [a[1] for a in toy["restore"]["the list changes after it was confirmed"]["asked"] if a[0] == "loss"]
     assert [[v["vault_id"] for v in a["vaults"]] for a in asked] == [["v2", "v1"], ["v2", "v1", "v3"]]
-    assert asked[0]["links_lost"] == 3
+    assert asked[0]["links_lost"] == 3 and [v["files"] for v in asked[0]["vaults"]] == [2, 0]
+    assert asked[0]["kitSavedAt"] is None
+    newer = [a[1] for a in toy["restore"]["an earlier kit, the newer one is gone"]["asked"] if a[0] == "loss"]
+    assert [a["kitSavedAt"] for a in newer] == ["2026-12-01T00:00:00Z"]
+    uncounted = next(a[1] for a in toy["restore"]["not counted"]["asked"] if a[0] == "loss")
+    assert [v["files"] for v in uncounted["vaults"]] == [None, None], "a number nobody sent is not 0"
+
+
+@pytest.mark.parametrize("name", [
+    "no answer about the loss", "the answer about the loss takes too long", "the server cannot say",
+    "a server without the question", "an answer without vaults", "an answer without links",
+])
+def test_no_restore_gives_up_a_key_while_nobody_can_say_what_is_lost(toy, name):
+    got = toy["restore"][name]
+    assert (_asked(got), got["got"]["failed"]) == (["knowsPassphrase"], "lossUnknown")
+    assert "could not find out what you would lose" in got["got"]["said"]
+    assert got["same"] and got["rows"] == ["1 active"] and got["puts"] == 0 and got["left"] == 0
+
+
+def test_the_question_what_is_lost_waits_for_a_limited_time(toy):
+    assert set(toy["restore"]["an earlier kit"]["limited"]) == {"/ecc/keys/loss?for=restore"}
 
 
 @pytest.mark.parametrize("name, asked, failed", [

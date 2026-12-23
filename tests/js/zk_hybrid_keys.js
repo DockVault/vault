@@ -44,7 +44,7 @@ class Server {
         Object.assign(this, { checks, text: null, pem: null, rows: [], last: 0, state: 'ready', cost: undefined,
             offered: false, chosen: null, older: false, heldBack: false, loss: { vaults: [], links_lost: 0 },
             challenges: new Map(), log: [], statements: [], fault: () => null, stores: text => text, releases: 0,
-            reads: 0, onRead: null, wide: null }, given);
+            limited: [], reads: 0, onRead: null, wide: null }, given);
     }
 
     get isNew() { return JSON.parse(this.text).v === 2; }
@@ -54,6 +54,7 @@ class Server {
     async request(route, options = {}) {
         const method = options.method || 'GET';
         this.log.push(`${method} ${route}`);
+        if (options.signal) this.limited.push(route);
         const fault = this.fault(this.log.length, method, route);
         if (fault === 'before') throw new TypeError('Failed to fetch');
         if (fault && fault !== 'after') throw fault;
@@ -93,8 +94,7 @@ class Server {
         if (at === 'POST /ecc/keys/hybrid') return this.register(given);
         if (at === 'POST /ecc/keys/hybrid/challenge') return this.possession(given);
         if (at === 'POST /ecc/keys/hybrid/pop') return this.possess(given, body, proof);
-        const lost = /^GET \/ecc\/keys\/hybrid\/([0-9a-f-]+)\/loss$/.exec(at);
-        if (lost && this.live().some(r => r.id === lost[1])) return { component_id: lost[1], ...this.loss };
+        if (at === 'GET /ecc/keys/loss?for=restore') return this.loss;
         throw refusal(404, 'component-not-found');
     }
 
@@ -587,7 +587,8 @@ const toy = {
 
     async restore() {
         const out = {};
-        const LOSS = { vaults: [{ vault_id: 'v2', whole: true }, { vault_id: 'v1', whole: false }], links_lost: 3 };
+        const LOSS = { links_lost: 3,
+            vaults: [{ vault_id: 'v2', whole: true, files: 2 }, { vault_id: 'v1', whole: false, files: 0 }] };
         const from = async (name, kit, given, answers = {}) => {
             const server = toyServer({ last: 1, text: toyEnvelope([{ generation: 1, seed: 'a' }], 'forgotten'),
                 rows: [toyRow(1, 'a', 'active', given.row)], ...given });
@@ -602,7 +603,8 @@ const toy = {
             const p = page(server, { ask });
             const got = await settle(() => p.restore(kit, 'recovery'));
             out[name] = { got, asked, ...summary(server, p.lib), opensWith: JSON.parse(server.text).pass,
-                same: before === server.text, puts: server.log.filter(l => l.startsWith('PUT')).length };
+                limited: server.limited, same: before === server.text,
+                puts: server.log.filter(l => l.startsWith('PUT')).length };
         };
         const whole = toyEnvelope([{ generation: 1, seed: 'a' }], 'recovery');
         const early = toyEnvelope(null, 'recovery');
@@ -617,9 +619,31 @@ const toy = {
         await from('an earlier kit, not confirmed', early, { loss: LOSS }, { loss: false });
         await from('an earlier kit, nothing is lost', early, {});
         await from('the list changes after it was confirmed', early, { loss: LOSS }, { newPassphrase: (server) => {
-            server.loss = { vaults: [...LOSS.vaults, { vault_id: 'v3', whole: true }], links_lost: 3 };
+            server.loss = { vaults: [...LOSS.vaults, { vault_id: 'v3', whole: true, files: 0 }], links_lost: 3 };
             return 'new';
         } });
+        // The first write meets another list, and when the page looks again only the numbers are new.
+        const numbers = (name, files) => {
+            let writes = 0;
+            return from(name, early, { loss: LOSS, fault(n, m) {
+                if (m !== 'PUT' || writes++) return null;
+                this.loss = { ...LOSS, vaults: LOSS.vaults.map(v => ({ ...v, files: files(v) })) };
+                return refusal(409, 'loss-list-differs');
+            } });
+        };
+        await numbers('a file is added meanwhile', v => v.files && v.files + 1);
+        await numbers('others leave a vault meanwhile', () => 4);
+        await numbers('no longer counted', v => v.files || null);
+        const uncounted = { ...LOSS, vaults: [{ ...LOSS.vaults[0], files: null }, { vault_id: 'v1', whole: false }] };
+        await from('not counted', early, { loss: uncounted });
+        const noAnswer = (name, how) => from(name, early, { loss: LOSS, fault: (n, m, r) => (r.includes('/loss?')
+            ? how : null) });
+        await noAnswer('no answer about the loss', 'before');
+        await noAnswer('the answer about the loss takes too long', new DOMException('late', 'TimeoutError'));
+        await noAnswer('the server cannot say', refusal(503, 'busy', 'Try again.', { retryAfterMs: 1 }));
+        await noAnswer('a server without the question', refusal(404, undefined, 'Not Found'));
+        await from('an answer without vaults', early, { loss: { links_lost: 0 } });
+        await from('an answer without links', early, { loss: { vaults: [] } });
         await from('the server names another list for good', early, { loss: LOSS, fault: (n, m) => (m === 'PUT'
             ? refusal(409, 'loss-list-differs') : null) });
         await from('a waiting key the kit lacks', whole, { last: 2,
@@ -875,7 +899,7 @@ const real = {
         const p = page(server, { lib, ask: { newPassphrase: async () => 'new', knowsPassphrase: async () => false,
             loss: async () => true } });
         await p.setUp('old');
-        server.loss = { vaults: [{ vault_id: randomUUID(), whole: true }], links_lost: 0 };
+        server.loss = { vaults: [{ vault_id: randomUUID(), whole: true, files: 1 }], links_lost: 0 };
         const got = await settle(() => p.restore(kit, 'recovery'));
         const again = await settle(() => p.setUp('new'));
         return { gaveUp: got.gaveUp, failed: got.failed, again,

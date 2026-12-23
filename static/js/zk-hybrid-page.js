@@ -106,20 +106,46 @@ async function zkHybridAskKnown() {
         + 'lost.', 'Do you know your current passphrase?', null, 'I do not know it');
 }
 
-function zkHybridAskLoss({ vaults, links_lost: links }) {
+// `files` is how many files of a vault nobody at all could open afterwards, or null where the server did not count.
+function zkHybridAskLoss({ vaults, links_lost: links, kitSavedAt }) {
     const named = [];
+    const gone = [];
+    const unsure = [];
     let unnamed = 0;
-    for (const { vault_id: id, whole } of vaults) {
+    let goneUnnamed = 0;
+    let unsureUnnamed = 0;
+    for (const { vault_id: id, whole, files } of vaults) {
         const vault = (state.allVaults || []).find(v => v && v.id === id);
-        if (vault && vault.name) named.push(`${vault.name} (${whole ? 'all of it' : 'a part of it'})`);
-        else unnamed += 1;
+        if (vault && vault.name) {
+            named.push(`${vault.name} (${whole ? 'all of it' : 'a part of it'})`);
+            if (files === null) unsure.push(vault.name);
+            else if (files) gone.push([files, vault.name]);
+        } else {
+            unnamed += 1;
+            if (files === null) unsureUnnamed += 1;
+            else goneUnnamed += files;
+        }
     }
     if (unnamed) {
-        named.push(`${unnamed} ${named.length ? 'more ' : ''}${unnamed === 1 ? 'vault' : 'vaults'} whose `
-            + `${unnamed === 1 ? 'name' : 'names'} this page cannot show`);
+        const those = unnamed === 1 ? 'vault whose name this page cannot show'
+            : 'vaults whose names this page cannot show';
+        named.push(`${unnamed} ${named.length ? 'more ' : ''}${those}`);
+        if (goneUnnamed) gone.push([goneUnnamed, `the ${those}`]);
+        if (unsureUnnamed === 1) unsure.push('a vault whose name this page cannot show');
+        else if (unsureUnnamed) unsure.push(`${unsureUnnamed} vaults whose names this page cannot show`);
     }
     const lost = [];
+    if (kitSavedAt) lost.push(`The one you saved on ${zkHybridDay(kitSavedAt)} does.`);
     if (named.length) lost.push(`You lose for good what is in: ${named.join('; ')}.`);
+    if (gone.length) {
+        const all = gone.reduce((sum, [files]) => sum + files, 0);
+        lost.push(`${all} ${all === 1 ? 'file is' : 'files are'} lost for everybody, because nobody else can open `
+            + `${all === 1 ? 'it' : 'them'}: ${gone.map(([files, where]) => `${files} in ${where}`).join('; ')}.`);
+    } else if (named.length && !unsure.length) lost.push('Somebody else can still open every file in there.');
+    if (unsure.length) {
+        lost.push('DockVault could not find out whether anybody else can still open the files in: '
+            + `${unsure.join('; ')}.`);
+    }
     if (links) {
         lost.push(`${links} saved link ${links === 1 ? 'address' : 'addresses'} can no longer be shown.`);
     }

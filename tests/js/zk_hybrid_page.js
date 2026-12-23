@@ -341,8 +341,8 @@ const scenarios = {
         const KNOWN = 'Do you know your current passphrase?';
         const NEWER = 'You have a newer recovery key';
         const LOSS = 'Restore and lose access?';
-        const vaults = [{ vault_id: 'one', whole: true }, { vault_id: 'two', whole: false },
-            { vault_id: 'x', whole: true }];
+        const vaults = [{ vault_id: 'one', whole: true, files: 12 }, { vault_id: 'two', whole: false, files: 0 },
+            { vault_id: 'x', whole: true, files: 3 }];
         const from = async (name, file, given, says = {}) => {
             const { server, files } = await account(given);
             const before = server.text;
@@ -377,6 +377,15 @@ const scenarios = {
             from('early file, newer one is there', 'early', { loss }, { [NEWER]: false }),
             from('early file, passphrase known', 'early', { loss }, { [NEWER]: true, [KNOWN]: false }),
             from('early file, not confirmed', 'early', { loss }, { ...giveUp, [LOSS]: false }),
+            from('nobody else loses a file', 'early', { loss: { vaults: [{ ...vaults[1] }], links_lost: 0 } },
+                { ...giveUp, [LOSS]: false }),
+            from('one file', 'early', { loss: { vaults: [{ ...vaults[0], files: 1 }], links_lost: 0 } },
+                { ...giveUp, [LOSS]: false }),
+            from('not counted anywhere', 'early', { loss: { vaults: [{ ...vaults[0], files: null }], links_lost: 0 } },
+                { ...giveUp, [LOSS]: false }),
+            from('counted in part', 'early', { loss: { links_lost: 0, vaults: [vaults[0], { ...vaults[1], files: null },
+                { ...vaults[2], files: null }, { vault_id: 'y', whole: true, files: 2 }] } },
+            { ...giveUp, [LOSS]: false }),
             from('one link alone', 'early', { loss: { vaults: [], links_lost: 1 } }, { ...giveUp, [LOSS]: false }),
         ]);
         return out;
@@ -416,7 +425,7 @@ const scenarios = {
             unlock: [account, UNLOCK, async (p) => { await p.zkEnsureUnlocked(); await settled(); }],
             change: [account, CHANGE, p => p.zkChangePassphrase()],
             exported: [account, EXPORT, p => p.zkExportRecoveryKey()],
-            restore: [() => account({ loss: { vaults: [{ vault_id: 'one', whole: true }], links_lost: 0 } }),
+            restore: [() => account({ loss: { vaults: [{ vault_id: 'one', whole: true, files: 1 }], links_lost: 0 } }),
                 { ...RESTORE, ...LOSS, ...SAVE_KIT }, (p, files) => p.zkRestoreFromRecoveryKey(files.early)],
         };
         const [start, says, work] = operations[name];

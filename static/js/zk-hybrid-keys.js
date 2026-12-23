@@ -25,6 +25,7 @@ const ZkHybridKeys = (() => {
     const READS = '0x0503';
     const TRIES = 3;
     const LONGEST_WAIT_MS = 30000;
+    const LONGEST_COUNT_MS = 30000;
     // PBKDF2 iterations of a new envelope: never below the first, and an answer above the second is not followed.
     const COST_FLOOR = 600000;
     const COST_CEILING = 10000000;
@@ -52,6 +53,8 @@ const ZkHybridKeys = (() => {
         unconfirmed: 'DockVault could not check that the change to your encryption key was saved. Reload the page and '
             + 'unlock your key. If you were changing your passphrase and the new one is refused, use the one from '
             + 'before.',
+        lossUnknown: 'DockVault could not find out what you would lose with this recovery key, so nothing was changed. '
+            + 'Try again later.',
         locked: 'Your encryption key was locked before this was finished. Unlock it and try again.',
         putBack: 'Your encryption key was not stored as it was sent, so DockVault put the one from before back. '
             + 'Nothing has changed.',
@@ -582,6 +585,28 @@ const ZkHybridKeys = (() => {
         }
 
         /**
+         * What a restore without the key in use loses: vaults: [{ vault_id, whole, files }] and links_lost. `files`
+         * counts what nobody at all could open then, and is null where the server did not count. Without an answer
+         * there is no restore: nobody is asked to give up something this page cannot name.
+         */
+        async function lossOfRestore() {
+            const inTime = typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+                ? AbortSignal.timeout(LONGEST_COUNT_MS) : undefined;
+            let loss;
+            try {
+                loss = await send('/ecc/keys/loss?for=restore', { signal: inTime });
+            } catch (e) {
+                throw ended || LOOK_AGAIN.has(e && e.reason) ? e : problem('lossUnknown', { cause: e });
+            }
+            if (!loss || !Array.isArray(loss.vaults) || !Number.isInteger(loss.links_lost)) {
+                throw problem('lossUnknown');
+            }
+            const counted = n => (Number.isInteger(n) && n >= 0 ? n : null);
+            return { links_lost: loss.links_lost, vaults: loss.vaults.map(v => (
+                { vault_id: v.vault_id, whole: v.whole, files: counted(v.files) })) };
+        }
+
+        /**
          * Restore from a recovery kit's envelope. A key in use that the kit lacks is given up only after the person
          * has said that they have neither the newer kit nor their passphrase, and has confirmed the vaults it loses.
          */
@@ -604,12 +629,14 @@ const ZkHybridKeys = (() => {
                         if (await ask.knowsPassphrase()) throw cancelled();
                         asked = true;
                     }
-                    const loss = await send(`/ecc/keys/hybrid/${inUse.component_id}/loss`);
+                    const loss = await lossOfRestore();
                     lostVaults = loss.vaults.map(v => v.vault_id).sort();
-                    const what = JSON.stringify([
-                        loss.vaults.map(v => [v.vault_id, v.whole]).sort(), loss.links_lost]);
+                    // Files come and go while the person reads. That some are now lost for everybody, or that nobody
+                    // can tell any more, is asked again.
+                    const what = JSON.stringify([loss.vaults.map(v => [
+                        v.vault_id, v.whole, v.files === null ? null : v.files > 0]).sort(), loss.links_lost]);
                     if ((lostVaults.length || loss.links_lost) && what !== confirmed) {
-                        if (!await ask.loss(loss)) throw cancelled();
+                        if (!await ask.loss({ ...loss, kitSavedAt: inUse.kit_acknowledged_at })) throw cancelled();
                         confirmed = what;
                     }
                 }
