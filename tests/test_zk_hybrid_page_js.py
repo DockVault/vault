@@ -193,10 +193,71 @@ def test_a_key_that_is_there_is_never_dropped_for_want_of_an_answer(page, operat
         assert operation == "exported" or alone["got"].startswith(NOT_KNOWN_YET), name
 
 
-def test_an_early_file_is_not_restored_over_a_key_of_an_unknown_form(page):
-    """The server holds the stored key back, so only its answer can say whether there is a post-quantum key."""
-    got = page["restore"]["early file, held back, no answer about the key"]
-    assert got["got"].startswith(UNKNOWN) and got["same"] and got["titles"] == RESTORE[:1]
+@pytest.mark.parametrize("answer", ["refused by a firewall", "busy", "cannot", "no answer"])
+def test_a_restore_while_the_stored_key_is_held_back_does_not_hang_on_the_question_about_another(page, answer):
+    """Forgotten passphrase, new sign-in details, a recovery key file: the way back is not closed by a question whose
+    answer the server gives itself when it stores the key. It refuses the file that would lose a post-quantum key."""
+    got = page["restore"][f"early file, held back, {answer}"]
+    assert (got["got"], got["titles"], got["rows"], got["format"]) == ("done", RESTORE, [], "earlier")
+    assert (got["opensWithNew"], got["warned"], got["releases"]) == (True, [], 0)
+    has = page["restore"][f"early file, held back, has one, {answer}"]
+    assert has["got"].startswith(NOT_KNOWN_YET), "never without a word about what is there"
+    assert (has["same"], has["rows"], has["format"]) == (True, ["1 active"], "v2")
+
+
+@pytest.mark.parametrize("name", ["early file, no post-quantum key, the question fails",
+                                  "early file, no post-quantum key, server known",
+                                  "early file, the stored key never comes"])
+def test_a_restore_names_what_it_replaces_and_waits_for_nothing(page, name):
+    got = page["restore"][name]
+    assert (got["got"], got["titles"], got["format"], got["opensWithNew"]) == ("done", RESTORE, "earlier", True)
+
+
+@pytest.mark.parametrize("flow, titles", [("change", CHANGE), ("restore", RESTORE)])
+@pytest.mark.parametrize("name, says", [
+    ("no second factor given", "This action needs an extra confirmation."),
+    ("no second factor to give", "This asks for two-factor authentication."),
+])
+def test_a_second_factor_not_given_is_said_as_it_is(page, flow, titles, name, says):
+    """Nothing was stored, so nothing is said to be in doubt."""
+    got = page[flow][name]
+    assert says in got["got"] and "could not check" not in got["got"]
+    assert (got["titles"], got["same"], got["rows"], got["opensWithNew"]) == (titles, True, ["1 active"], False)
+
+
+CANNOT = "The vault cannot do this right now."
+
+
+@pytest.mark.parametrize("name, asked", [("the server cannot list the keys", 0), ("the server cannot store it", 3)])
+def test_a_server_that_cannot_encrypt_is_not_said_to_be_busy(page, name, asked):
+    got = page["change"][name]
+    assert (got["got"], got["titles"], got["same"]) == (CANNOT, CHANGE[:asked], True)
+    assert (got["waits"], got["warned"]) == ([], []), "sent once"
+
+
+@pytest.mark.parametrize("name", ["the server cannot, before the key", "the server cannot, at the end"])
+def test_an_account_key_stands_where_the_server_cannot_encrypt(page, name):
+    got = page["setUp"][name]
+    assert (got["got"], got["unlocked"], got["files"], len(got["warned"])) == ("done", True, [], 1)
+    assert "could not be added" in got["warned"][0] and got["warned"][0].endswith(CANNOT)
+
+
+@pytest.mark.parametrize("name, written", [("none is made any more", 1), ("one is made later", 1),
+                                           ("the server cannot", 1), ("a refusal of the moment", 3)])
+def test_a_server_that_makes_no_new_key_is_not_tried_at_every_unlock(page, name, written):
+    """Each try writes the stored key anew, and the writes of a quarter of an hour are counted."""
+    got = page["unlock"][f"{name}, three times"]
+    assert (got["got"], got["unlocked"], got["rows"], got["warned"]) == ("done", True, [], [])
+    assert min(got["writes"].count("PUT /ecc/keys/private"), 3) == written
+
+
+@pytest.mark.parametrize("title", ["Export recovery key", "Recovery passphrase", "Confirm recovery passphrase"])
+def test_no_file_is_saved_that_lacks_a_key_made_meanwhile(page, title):
+    got = page["exported"][f"made meanwhile: {title}"]
+    assert got["got"] == "Your encryption key was changed meanwhile, so no recovery key file was saved. Try again."
+    assert (got["files"], got["titles"]) == (0, ["ask: Export recovery key", *KIT])
+    same = page["exported"]["nothing made meanwhile"]
+    assert (same["got"], same["files"], same["kit"]) == ("done", 1, 1)
 
 
 def test_a_changed_passphrase_says_which_ways_to_unlock_went_with_it(page):
@@ -287,6 +348,13 @@ def test_a_changed_passphrase(page, name, fmt, releases):
     busy = name == "busy for a moment"
     assert got["waits"] == ([7000] if busy else []), "the wait the server asked for"
     assert got["warned"] == (["The server is busy. Trying again."] if busy else []), "said while it waits"
+
+
+def test_a_key_given_up_is_no_hindrance_to_the_next_change(page):
+    """The server lists the new key alone."""
+    got = page["change"]["again after a key was given up"]
+    assert (got["got"], got["titles"], got["rows"]) == ("done", CHANGE, ["1 retired", "2 active"])
+    assert got["opensWithNew"] and got["unlocked"]
 
 
 def test_a_lock_is_not_the_end_of_the_pages_flows(page):

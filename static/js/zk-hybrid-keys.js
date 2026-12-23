@@ -80,9 +80,10 @@ const ZkHybridKeys = (() => {
     const bytesOf = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
     const base64Of = bytes => btoa(Array.from(bytes, b => String.fromCharCode(b)).join(''));
 
-    /** Whether the server asked for a wait: it did nothing then. */
+    /** Whether the server asked for a wait: it did nothing then. A 503 that names no wait is no such answer. */
     function waits(e) {
-        return !!e && (e.status === 429 || e.status === 503);
+        return !!e && (e.status === 429
+            || (e.status === 503 && (e.reason === 'busy' || Number.isFinite(e.retryAfterMs))));
     }
     /** No answer of the server's own (a lost connection, a proxy's error page): it may have carried the request out. */
     const unknown = e => !!e && !e.problem && !e.isCryptoError
@@ -635,7 +636,7 @@ const ZkHybridKeys = (() => {
          */
         async function concerns(kitFormat = null) {
             const account = await look({ heldIsEnough: kitFormat !== null }).catch((e) => {
-                throw e && e.ofKeys ? problem('keysUnknown', { cause: e }) : e;
+                throw e && e.ofKeys && e.reason !== 'crypto-unavailable' ? problem('keysUnknown', { cause: e }) : e;
             });
             let format = null;
             try {

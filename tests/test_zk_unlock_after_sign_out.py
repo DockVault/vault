@@ -276,7 +276,8 @@ const showPrompt = held('prompt');
 const zkFetchPrivateEnvelope = held('envelope');
 const zkPutPrivateEnvelope = held('put');
 const zkWrapPrivateKey = held('wrap');
-const zkBeside = () => ({ replaces: 'NAME', ask() {}, takes: held('takes'), setUp: held('hybrid') });
+const zkBeside = () => ({ replaces: 'NAME', ask() {}, takes: held('takes'), setUp: held('hybrid'),
+  stillStored: held('still stored') });
 const zkHybridChange = held('hybrid change');
 const zkHybridExport = held('hybrid export');
 const zkHybridRestore = held('hybrid restore');
@@ -346,7 +347,7 @@ KEYOPS = {
     "change": ["takes", "envelope", "digest", "prompt", "takes", "derive", "api /ecc/keys/public", "match", "prompt",
                "prompt", "wrap", "import", "put", "import"],
     "export": ["takes", "envelope", "prompt", "takes", "derive", "api /ecc/keys/public", "match", "prompt", "prompt",
-               "wrap"],
+               "wrap", "still stored"],
     "restore": ["takes", "api /ecc/keys/public", "prompt", "takes", "derive", "public from private", "match", "prompt",
                 "prompt", "wrap", "import", "put", "import"],
 }

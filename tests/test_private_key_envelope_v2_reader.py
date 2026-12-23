@@ -518,7 +518,7 @@ const zkBeside = () => ({
     given.push(args.slice(2));
     return (await eccLib().openPrivateEnvelope(...args)).pem;
   },
-  afterUnlock() {}, async setUp() {},
+  afterUnlock() {}, async setUp() {}, async stillStored() {},
 });
 const zkPutPrivateEnvelope = answer('put', {});
 const safeMessageForCode = (code, operation) => code + ' @ ' + operation;

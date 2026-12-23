@@ -195,6 +195,15 @@ def test_nothing_is_tried_more_than_three_times(toy):
     assert toy["restore"]["the server names another list for good"]["puts"] == 3
 
 
+@pytest.mark.parametrize("reason", ["crypto-unavailable", "no reason"])
+@pytest.mark.parametrize("at, route", [("the envelope", STORE[1]), ("the key", "POST /ecc/keys/hybrid"),
+                                       ("the answer", SHOW[1])])
+def test_a_server_that_names_no_wait_is_not_asked_again(toy, reason, at, route):
+    got = toy["startingPoints"][f"{reason} at {at}"]
+    assert got["got"]["said"] == "It cannot be done here now." and got["left"] == 0
+    assert (got["log"].count(route), got["pauses"]) == (1, [])
+
+
 def test_the_work_factor_is_the_servers_from_the_floor_to_the_ceiling_and_never_bent(toy):
     cost = toy["cost"]
     assert [cost[k] for k in ("undefined", "null", "1", "600000", "700000", "10000000")] == [

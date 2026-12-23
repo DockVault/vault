@@ -14,7 +14,7 @@
 let _zkHybridFlows = {};
 let _zkHybridServer = null;
 
-// What this sign-in has learned of the server: { makes }.
+// What this sign-in has learned of the server: { makes, refused }. `refused`: it makes no new key now.
 function zkHybridServer() {
     if (!_zkHybridServer || _zkHybridServer.signOuts !== _zkSignOuts) {
         _zkHybridServer = { signOuts: _zkSignOuts, makes: null };
@@ -36,6 +36,9 @@ function zkHybrid(beside = false) {
                     return await apiRequest(path, { ...options, silent: true });
                 } catch (e) {
                     if (e && e.invalid) e.status = 422;   // a request the server could not read
+                    // A refusal that carries no status, such as a second factor not given. A lost connection is a
+                    // TypeError: only then may the server have done what was asked.
+                    else if (e && e.name === 'Error' && e.status === undefined) e.status = 403;
                     throw e;
                 }
             }),
@@ -70,7 +73,6 @@ function zkHybridBeside(kitFormat = null) {
     let begun = false;
     let looked = false;
     let storedV2 = false;
-    let held = false;
     // Before a restore, which does not open the stored key: its name, so that nothing another tab stored is written
     // over. The restore does not wait for it, or need it.
     const readStored = async () => {
@@ -83,8 +85,8 @@ function zkHybridBeside(kitFormat = null) {
             const name = await step(() => naming);
             beside.replaces = beside.replaces || name;
         } catch (e) {
-            // Held back by the server: its format is unknown, so a server that has not said must.
-            held = !!e && e.reason === 'zk-envelope-hold';
+            // Held back by the server, which names it all the same. Its format stays unknown: a server that keeps a
+            // post-quantum key there refuses the older format over it.
             beside.replaces = beside.replaces || (e && e.envelopeSha256) || null;
         }
     };
@@ -97,8 +99,7 @@ function zkHybridBeside(kitFormat = null) {
         // newer format (`v2`) the server must say, or this ends with the reason. For any other the flow goes on, and
         // asks again once the person has answered: by then the server mostly has too.
         async takes(v2 = false) {
-            const mayBeV2 = v2 || storedV2 || (held && server.makes === null);
-            if (!mayBeV2 && (looked || !server.makes)) {
+            if (!v2 && !storedV2 && (looked || !server.makes)) {
                 if (begun || looked) return false;
                 begun = true;
                 if (server.makes === null) beside.ask();
@@ -109,6 +110,16 @@ function zkHybridBeside(kitFormat = null) {
             const { known, here, sha256 } = await step(() => zkHybrid().concerns(kitFormat));
             beside.replaces = sha256 || beside.replaces;
             return known && here;
+        },
+        // Before a recovery key file is saved without a post-quantum key: one may have been made since the stored key
+        // `text` was read, and the file would lack it without a word.
+        async stillStored(text) {
+            if (!server.makes) return;
+            const now = await step(() => zkFetchPrivateEnvelope());
+            if (now.encrypted_private_key !== text) {
+                throw new Error('Your encryption key was changed meanwhile, so no recovery key file was saved. '
+                    + 'Try again.');
+            }
         },
         open: (envelope, passphrase, publicKeyPem) => zkHybridOpen(envelope, passphrase, publicKeyPem),
         afterUnlock: passphrase => zkHybridAfterUnlock(passphrase),
@@ -279,11 +290,15 @@ async function zkHybridAfterUnlock(passphrase) {
             showToast('Your stored encryption key no longer holds your post-quantum key. To get it back, open Your '
                 + `account, Encryption key, and restore from ${from}. If you have no such file, change your passphrase `
                 + 'there: DockVault then goes on without that key.', 'warning', 20000);
-        } else if (got.ready) {
+        } else if (got.ready && !zkHybridServer().refused) {
             const { state: now, kitSavedAt } = await step(() => flows.setUp(passphrase));
             if (now === 'active' && !kitSavedAt) zkHybridRemindOfTheFile();
         }
     } catch (e) {
+        // Each try writes the stored key once more, so a server that makes none now is not tried at every unlock.
+        if (e && ['pq-key-writes-off', 'pq-key-waiting', 'crypto-unavailable'].includes(e.reason)) {
+            zkHybridServer().refused = true;
+        }
         console.error('post-quantum key after an unlock:', (e && (e.code || e.reason || e.problem)) || 'UNCODED');
     }
 }

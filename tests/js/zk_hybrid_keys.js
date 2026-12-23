@@ -518,7 +518,15 @@ const toy = {
         await from('a long wait', { fault: n => (n === 5
             ? refusal(429, undefined, 'slow', { retryAfterMs: 90000 }) : null) });
         await from('busy at the answer', { fault: (n, m, r) => (n === 10 && r.endsWith('/pop')
-            ? refusal(503, 'zk-crypto-provider-unavailable', 'busy') : null) });
+            ? refusal(503, 'busy', 'busy', { retryAfterMs: 1 }) : null) });
+        // The server says that it cannot, or something between says nothing: neither is a wait.
+        for (const reason of ['crypto-unavailable', undefined]) {
+            for (const [name, at] of [['the envelope', /^PUT/], ['the key', /^POST \/ecc\/keys\/hybrid$/],
+                ['the answer', /\/pop$/]]) {
+                await from(`${reason || 'no reason'} at ${name}`, { fault: (n, m, r) => (at.test(`${m} ${r}`)
+                    ? refusal(503, reason, 'It cannot be done here now.') : null) });
+            }
+        }
         await from('a proof always refused', { fault: (n, m, r) => (r.endsWith('/pop')
             ? refusal(403, 'key-check-failed') : null) });
         await from('an answer nobody knows', { fault: (n, m, r) => (r.endsWith('/pop')

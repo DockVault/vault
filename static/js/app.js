@@ -18704,6 +18704,7 @@ function zkBeside(kitFormat) {
     return {
         replaces: null, loadedFor, ask() {}, async takes(v2) { loadedFor(v2); return false; },
         open: (...given) => eccLib().decryptPrivateEnvelope(...given), afterUnlock() {}, async setUp() {}, status() {},
+        async stillStored() {},
     };
 }
 
@@ -18960,6 +18961,7 @@ async function zkExportRecoveryKey() {
     if (confirm !== rec) throw new Error('Passphrases do not match.');
 
     const enc = await step(() => zkWrapPrivateKey(pem, rec));  // legacy shape, or v1 when enabled
+    await step(() => beside.stillStored(priv.encrypted_private_key));
     // Reuse the response fetched above rather than asking again. The read is not free (it stamps
     // last_used and commits), and reusing it guarantees the kit records the very public key the
     // private key was just checked against, rather than a second read that could disagree with
