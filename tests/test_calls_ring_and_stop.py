@@ -7,7 +7,8 @@ handed to a tab as its own line would. So:
   * a call taken or declined in one tab goes from the others before the vault says a word;
   * a call that ended while its card was being made never shows, and one whose end came while the page was away goes
     when the page has asked again, and from the other tabs with it;
-  * a call taken where the vault could not be reached is shown again in every tab, for as long as it rings there;
+  * a call taken where the vault could not be reached is shown again in every tab, for as long as it rings there, also
+    in a tab that reaches the vault for the calls and not for their settings, and in whatever order the tabs hear of it;
   * a call that nobody answered says that nobody is at the page, one that was taken or declined does not;
   * the tab says that it rings for as long as a card is there and it has no call of its own, and that somebody is there
     only once it has a call.
@@ -311,6 +312,94 @@ out({ times, pressed, back, said: a.said, after: [a.cards(), b.cards(), b.ringin
     assert out["back"] == [["c1"], ["c1"], True, True]
     assert out["said"] == ["The vault could not be reached, so the call was not answered."]
     assert out["after"] == [[], [], False] and out["call"] is True, "the second press takes the call as ever"
+
+
+@pytest.mark.parametrize("word", [None, 503])
+def test_the_call_comes_back_also_in_a_tab_that_cannot_read_the_settings_again(word):
+    """Three tabs. Accept fails in the first, whose requests for the settings all fail, and so do the third's: the
+    calls that ring are still told, so each shows the call, once, at the first asking."""
+    out = _node("""
+const vault = { live: [%s] };
+const tabs = ['a', 'b', 'c'].map((name) => tab(name, vault));
+tabs.forEach((t) => t.on('dockvault:signed-in'));
+await settle();
+const lost = (path) => (path === '/chat/calls/config' ? Object.assign(new Error('no'), %s) : null);
+tabs[0].broken = lost; tabs[2].broken = lost;
+tabs[0].press('Accept');
+await settle();
+const asked = tabs.map((t) => t.asked.filter((p) => p === '/chat/calls/live').length);
+out({ asked, cards: tabs.map((t) => t.cards()), ringing: tabs.map((t) => t.ringing()), said: tabs[0].said });
+""" % (RINGING, "{ status: %d }" % word if word else "{}"))
+    assert out["said"] == ["no" if word else "The vault could not be reached, so the call was not answered."]
+    assert out["cards"] == [["c1"]] * 3, "a call that rings on shows nowhere, or not in every tab"
+    assert out["ringing"] == [True] * 3 and out["asked"] == [2, 2, 2]
+
+
+def test_a_vault_that_refuses_the_settings_brings_no_call_back():
+    """Calls were turned off, or are not this person's to use: that is an answer, and the tab does not go on asking."""
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault);
+a.on('dockvault:signed-in');
+await settle();
+const no = Object.assign(new Error('Calls are off.'), { status: 403 });
+a.broken = (path) => (path === '/chat/calls/config' ? no : null);
+a.press('Accept');
+await new Promise((r) => setTimeout(r, 60));
+const asked = (path) => a.asked.filter((p) => p === path).length;
+out({ cards: a.cards(), said: a.said, settings: asked('/chat/calls/config'), live: asked('/chat/calls/live') });
+""" % RINGING)
+    assert out == {"cards": [], "said": ["Calls are off."], "settings": 3, "live": 1}
+
+
+def test_a_tab_that_never_read_the_settings_asks_until_it_has_them():
+    out = _node("""
+const a = tab('a', { live: [%s] });
+let away = 3;
+a.broken = (path) => (path === '/chat/calls/config' && away > 0 ? (away -= 1, new TypeError('Failed to fetch')) : null);
+new Channel('dockvault.calls').postMessage({ back: 'c1' });      // as another tab says it
+await new Promise((r) => setTimeout(r, 120));
+out({ away, cards: a.cards() });
+""" % RINGING)
+    assert out == {"away": 0, "cards": ["c1"]}
+
+
+@pytest.mark.parametrize("when, between", [("before", []), ("meanwhile", []), ("after", ["c1"])])
+def test_an_answer_whose_reply_was_lost_leaves_no_card_in_whatever_order_the_tabs_hear_of_it(when, between):
+    """The vault has the answer, the page that gave it does not know: it brings the call back in every tab. The word
+    that it was answered reaches the tabs before that, while the other tab asks what rings, or once its card is back."""
+    out = _node("""
+let go;
+const vault = { live: [%s] };
+const a = tab('a', vault), b = tab('b', vault, { slow: new Promise((r) => { go = r; }) });
+b.quick = true;                                 // only the question is slow
+a.on('dockvault:signed-in'); b.live({ call_event: 'ring', kind: 'audio' }, 'c1');
+await settle();
+const shown = [a.cards(), b.cards()];
+const when = '%s';
+const answered = () => {
+    vault.live = [Object.assign({}, vault.live[0], { state: 'active' })];
+    [a, b].forEach((t) => t.live({ call_event: 'answered', device: a.Calls._device }, 'c1'));
+};
+a.broken = (path) => {
+    if (!path.endsWith('/answer')) return null;
+    if (when === 'before') answered();
+    return new TypeError('Failed to fetch');
+};
+a.press('Accept');
+await settle();
+const asks = b.asked.filter((p) => p === '/chat/calls/live').length;
+if (when === 'meanwhile') answered();
+go();
+await settle();
+const between = b.cards();
+if (when === 'after') answered();
+await new Promise((r) => setTimeout(r, 60));
+out({ shown, asks, between, cards: [a.cards(), b.cards()], ringing: [a.ringing(), b.ringing()] });
+""" % (RINGING, when))
+    assert out["shown"] == [["c1"], ["c1"]] and out["asks"] == 1, "the other tab was not asking: not this order"
+    assert out["between"] == between
+    assert out["cards"] == [[], []] and out["ringing"] == [False, False]
 
 
 def test_a_network_that_stays_away_is_asked_again_and_the_card_comes_with_it():

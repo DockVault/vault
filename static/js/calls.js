@@ -1682,10 +1682,14 @@
         }
     }
 
-    // True once the vault has answered; false when it could not be reached.
+    // The vault's own word that it does not offer this; anything else says only that it could not be reached now.
+    function refused(e) { return !!(e && e.status >= 400 && e.status < 500 && e.status !== 429); }
+
+    // True once the vault has answered; false when it could not be reached. The settings read before do where only
+    // they could not be read now: a call that rings is shown for the vault's word on the calls, not for theirs.
     async function catchUp() {
         try {
-            await loadConfig(true);
+            await loadConfig(true).catch((e) => { if (refused(e) || !C.config) throw e; });
             if (!C.config.available) return true;
             const shown = Array.from(C.incoming.keys());
             const out = await api('/chat/calls/live');
@@ -1700,7 +1704,7 @@
             }));
             return true;
         } catch (e) {
-            return !!(e && e.status >= 400 && e.status < 500 && e.status !== 429);      // calls are not offered
+            return refused(e);
         }
     }
 

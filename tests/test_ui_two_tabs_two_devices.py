@@ -187,7 +187,9 @@ def test_the_ring_goes_on_in_the_next_tab_when_the_ringing_one_is_closed(devices
 @pytest.mark.parametrize("fails", ["config*", "*/answer"])
 def test_an_accept_that_does_not_reach_the_vault_puts_the_call_back_in_every_tab(devices, person, ada,  # noqa: F811
                                                                                  calls_on, fails):  # noqa: F811
-    """One request lost, the live line unharmed: the call must not vanish while the caller still hears it ring."""
+    """One request is lost each time that tab sends it, its others and the live line are unharmed: the call must not
+    vanish while the caller still hears it ring. A card that goes fades for a moment, so the cards of before the press
+    are marked, and only another one counts as the call shown again."""
     laptop = devices(RINGS)
     laptop.grant_permissions(["notifications", "microphone"], origin=BASE_URL)
     one = laptop.new_page()
@@ -203,12 +205,15 @@ def test_an_accept_that_does_not_reach_the_vault_puts_the_call_back_in_every_tab
     call = _call(ada, _conversation(ada, person))
     for page in tabs:
         expect(page.locator(".call-incoming")).to_have_count(1, timeout=10000)
+    for page in tabs:
+        page.evaluate("() => { document.querySelector('.call-incoming').dataset.before = ''; }")
     two.route(f"**/chat/calls/{fails}", lambda route: route.abort())
     two.locator(".call-incoming").get_by_role("button", name="Accept").first.click()
     said = two.locator(".toast", has_text="The vault could not be reached, so the call was not answered.")
     expect(said).to_be_visible(timeout=10000)
     for page in tabs:
-        expect(page.locator(".call-incoming")).to_have_count(1, timeout=10000)
+        expect(page.locator(".call-incoming:not([data-before])")).to_have_count(1, timeout=10000)
+        expect(page.locator(".call-incoming[data-before]")).to_have_count(0, timeout=5000)
     _until(lambda: _in_one_tab_each([tabs]), "the call shows again and rings nowhere")
     assert [c["state"] for c in ada.get("/chat/calls/live").json()["calls"]] == ["ringing"]
     ada.post(f"/chat/calls/{call}/end", json={"device": TAB_A})
