@@ -378,6 +378,12 @@ Keeping the envelope key is what keeps a PRF slot, or a slot of a later type, wo
 holds the envelope key, which the writer cannot seal again into a slot it cannot open. A writer that holds a
 passphrase other than the one that opened the envelope never rewrites: it makes the change above.
 
+**A seed that was never registered is never used.** A set-up that breaks off leaves a hybrid seed in the
+envelope that the server lists no public key for. So does whoever knew an earlier passphrase and put one there,
+and a passphrase change keeps it (step 4 above). Nothing tells the two apart, so a client makes no key from
+such a record: it leaves the record out and draws a new seed, in one write. A set-up that broke off costs a new
+seed and nothing else, since nothing was sealed to a key the server never listed.
+
 Every write draws its salt and nonces from a cryptographic random source, never carries a salt or nonce
 forward from an earlier envelope, and uses each nonce once. A writer derives with a PBKDF2 suite only, at a
 cost from the writer's floor to the reader's ceiling (section 4).
@@ -636,7 +642,7 @@ binds only the AES-256-GCM of its slot and body, and the slot derives through th
   learned the current passphrase) can write a body the current passphrase slot opens, with any key record in
   it: the slot binds only itself (section 5). So a build uses a key record of a type other than the account's
   P-384 key only after it has checked that record against a public value the person's client trusts, as
-  step 13 does for the account key.
+  step 13 does for the account key. Where there is no such value, it does not use the record (section 8).
 - **An older copy served as the current one.** A server can serve an envelope from before a key was added. The
   reader cannot tell it from the newest; a build that implements the added key type notices that the key is
   missing when it compares the person's key components with the records.

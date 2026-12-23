@@ -75,6 +75,8 @@ def _items() -> list:
         {"name": "first hybrid key", **minimal, "change": {"newHybridKey": 1}},
         {"name": "next hybrid key", **full, "change": {"newHybridKey": first + 5}},
         {"name": "replaced hybrid key", **full, "change": {"newHybridKey": first + 5, "withoutHybridKeys": [first]}},
+        {"name": "a seed nobody registered", **full, "change": {
+            "newHybridKey": first, "withoutHybridKeys": [first], "newPassword": NEW}},
         {"name": "hybrid key left out", **full, "change": {"withoutHybridKeys": [first]}},
         {"name": "restore", "source": json.loads(kit_text)["recovery"], "password": kit["recovery_passphrase"],
          "change": {"newPassword": NEW, "fromKit": True}},
@@ -193,6 +195,17 @@ def test_a_new_hybrid_key_stands_beside_every_other_record(written, name, source
     assert after.envelope_key == before.envelope_key
 
 
+def test_a_seed_nobody_registered_gives_way_to_a_new_one_under_its_number(written):
+    """Whoever knew an earlier passphrase may have put it there, so the page never uses it: one write drops it and
+    draws another."""
+    first, got = _generations("full")[0], written["a seed nobody registered"]
+    [planted] = [r for r in v2._opened("full").records if (r.suite, r.generation) == (HYBRID, first)]
+    [new] = [r for r in _read(written, "a seed nobody registered", NEW).records
+             if (r.suite, r.generation) == (HYBRID, first)]
+    assert new.secret != planted.secret
+    assert hybrid.HybridKey.from_seed(new.secret).public_key.hex() == got["newKey"]["publicKey"]
+
+
 def test_a_hybrid_key_is_left_out_only_where_it_is_named(written):
     before = v2._opened("full")
     after = _read(written, "hybrid key left out", v2._case("full")["passphrase"])
@@ -299,7 +312,8 @@ def test_an_opened_envelope_gives_its_hybrid_key_once_and_never_its_seed(written
         "twice": "INVALID_INPUT @ hybridKeyOfEnvelope.input",
         "another": "KEY_MISMATCH @ hybridKeyFromSeed.publicKey",
         "afterAnother": "INVALID_INPUT @ hybridKeyOfEnvelope.input",
-        "nothingToCompare": "INVALID_INPUT @ hybridKeyOfEnvelope.input", "unregistered": True,
+        "nothingToCompare": "INVALID_INPUT @ hybridKeyOfEnvelope.input",
+        "unregistered": "INVALID_INPUT @ hybridKeyOfEnvelope.input",
         "forgotten": "INVALID_INPUT @ hybridKeyOfEnvelope.input",
         "digest": hashlib.sha256(v2._text(v2._case("full")["text"]).encode()).hexdigest(),
     }

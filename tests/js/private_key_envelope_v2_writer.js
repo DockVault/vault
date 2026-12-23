@@ -167,8 +167,7 @@ async function opened({ text, password, registered, publicKey, other }) {
     out.afterAnother = await settle(() => lib.hybridKeyOfEnvelope(got.hybridKeys[0], stored));
     got = await open();
     out.nothingToCompare = await settle(() => lib.hybridKeyOfEnvelope(got.hybridKeys[0]));
-    out.unregistered = await settle(async () => hex(await lib.hybridPublicKey(
-        await lib.hybridKeyOfEnvelope(got.hybridKeys[0], null))) === publicKey);
+    out.unregistered = await settle(() => lib.hybridKeyOfEnvelope(got.hybridKeys[0], null));
     got = await open();
     lib.forgetEnvelopeKeys(got.hybridKeys);
     out.forgotten = await settle(() => lib.hybridKeyOfEnvelope(got.hybridKeys[0], stored));

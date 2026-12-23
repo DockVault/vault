@@ -222,13 +222,13 @@ export class ECCCryptoLibrary {
     decryptPrivateEnvelope(envelope: object | string, password: string, registeredPublicKeyPEM?: Pem): Promise<Pem>;
     /**
      * Reads an envelope of any version, with the hybrid keys it holds. Give each to hybridKeyOfEnvelope with the public
-     * key the vault lists for its generation (null where it lists none, for a key that was never registered), or to
-     * forgetEnvelopeKeys.
+     * key the vault lists for its generation, or to forgetEnvelopeKeys. A key the vault lists nothing for is never
+     * used: leave it out with writePrivateEnvelope, which can make a new one in the same call.
      */
     openPrivateEnvelope(envelope: object | string, password: string, registeredPublicKeyPEM?: Pem): Promise<{
         format: ParsedPrivateEnvelope['format']; pem: Pem; hybridKeys: readonly EnvelopeHybridKey[];
     }>;
-    hybridKeyOfEnvelope(held: EnvelopeHybridKey, storedPublicKey: Uint8Array | null): Promise<HybridPrivateKey>;
+    hybridKeyOfEnvelope(held: EnvelopeHybridKey, storedPublicKey: Uint8Array): Promise<HybridPrivateKey>;
     forgetEnvelopeKeys(hybridKeys: Iterable<EnvelopeHybridKey>): void;
     /** The SHA-256 of an envelope's exact text, in lower-case hex. */
     envelopeDigest(text: string): Promise<string>;
