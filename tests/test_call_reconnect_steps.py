@@ -144,7 +144,7 @@ const pair = (role) => {
         + part(src, '    // From the first time the call connects', '    // ---- placing a call')
         + part(src, '    async function onSignal(ev) {', '    function flushRemote(call) {')
         + part(src, '    async function sayHere(call) {', '    const LOST_FOR_GOOD');
-    const f = run(names, code + '\nreturn { watchLink, keepAlive, onSignal };');
+    const f = run(names, code + '\nreturn { watchLink, keepAlive, onSignal, lose };');
     const call = { id: 'c', role, pc: makePc(), timers: [], state: 'connected', sendChain: Promise.resolve(), tries: 0,
         offeredAt: 0, asked: false, reconnecting: false, lostAt: 0, line: N.line(api),
         madeWith: 0, heard: 0, theirs: '', toldAt: -Infinity, pendingLocal: [], remote: { getTracks: () => [] },
@@ -153,7 +153,7 @@ const pair = (role) => {
     net.answer = () => ({ call: { state: 'active' } });
     f.keepAlive(call);
     f.watchLink(call);
-    return { C, call, get: (signal) => f.onSignal({ call_id: 'c', to_device: 'd', signal }) };
+    return { C, call, lose: () => f.lose(call), get: (signal) => f.onSignal({ call_id: 'c', to_device: 'd', signal }) };
 };
 // A group call with these people (each {offerer}) connected: what static/js/group_calls.js does about lost connections.
 const group = (people, mine = 'me') => {
@@ -619,6 +619,21 @@ out({ plain, ended, later: kinds(plain.length + ended.length), made });
 """)
     assert got["plain"] == ["answer4", "restart"] and got["ended"] == ["restart ended4"], got
     assert set(got["later"]) == {"restart ended4"} and 2 <= len(got["later"]) <= 4 and got["made"] == 1, got
+
+
+@pytest.mark.parametrize("role, says", [("caller", ["offer1", "offer2"]), ("callee", ["answer4", "restart ended4"])])
+def test_a_connection_that_ended_right_after_an_offer_is_told_of_without_another_look_at_it(role, says):
+    got = _node(SDP + f"const role = {json.dumps(role)};" + """
+const { call, get, lose } = pair(role);
+await get(role === 'caller' ? { type: 'restart' } : { type: 'offer', sdp: sdp('AA'), try: 4 });
+await settle();
+call.pc.dtls = 'failed';
+call.pc.getStats = () => new Promise(() => {});
+lose();
+await settle();
+out({ said: kinds(), made });
+""")
+    assert got == {"said": says, "made": 2 if role == "caller" else 1}
 
 
 def test_asked_for_a_new_connection_twice_the_caller_makes_one():

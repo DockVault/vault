@@ -500,7 +500,8 @@
         call.lostAt = performance.now();
         call.line.lost();
         window.Sounds.cue('lost');
-        if (window.CallConnection.online()) restartIce(call);
+        // One that has ended is told of also when an offer has only just gone: its addresses do not help.
+        if (window.CallConnection.online()) (pcEnded(call.pc) ? tellEnded : restartIce)(call);
         render();
     }
 
