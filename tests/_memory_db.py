@@ -105,6 +105,9 @@ class MemoryDB:
     def refresh(self, obj, attribute_names=None):
         pass
 
+    def expire(self, obj, attribute_names=None):
+        pass
+
     # -- evaluation ---------------------------------------------------------------------------
     def rows_of(self, model):
         return self.tables.setdefault(model, [])

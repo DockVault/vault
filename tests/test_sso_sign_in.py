@@ -606,6 +606,30 @@ def test_login_csrf_through_the_link_callback_links_nothing(monkeypatch):
     assert h.finish_link(location, verifier="mallory-tab")[0] == 409 and h.identities() == []
 
 
+@pytest.mark.parametrize("came_first, answer", [("a reset", 401), ("a switch-off", 403)])
+@pytest.mark.parametrize("step", ["link", "unlink"])
+def test_no_way_in_is_added_or_taken_away_after_an_administrators_change(monkeypatch, step, came_first, answer):
+    """Made while the request waited for the account's turn. A reset ends the session to shut out whoever was signed
+    in, and an identity linked after it would have let them back in. Mutations: the session and the account not read
+    again in the turn, at the link or at the unlink: each goes through."""
+    alice, p = _user(), _provider(policy={"sso_lapse_ends_sign_in": False})            # an unlink in one step
+    held = [] if step == "link" else [_identity(alice, p, last_sign_in_at=datetime.utcnow())]
+    h = Harness(monkeypatch, [alice], [p], identities=list(held))
+    if step == "link":
+        location = h.callback(p, h.state_of(h.start_link(p)[1]["authorization_url"])[0])[1]
+
+    def the_change_had_the_turn(db, owner):
+        if came_first == "a switch-off":
+            alice.is_active = False
+        else:           # no session is kept here: one that is asked for has ended
+            monkeypatch.setattr(h.S, "_comes_with_a_token", lambda request: True)
+    monkeypatch.setattr(h.S, "_sessions_turn", the_change_had_the_turn)
+    status, body = (h.finish_link(location) if step == "link"
+                    else _call(h.S, "DELETE", f"/users/me/identities/{held[0].id}")[:2])
+    assert status == answer, body
+    assert h.identities() == held
+
+
 def test_a_link_needs_a_session_that_proved_the_password_and_the_factor(monkeypatch):
     alice, p = _user(), _provider()
     h = Harness(monkeypatch, [alice], [p])

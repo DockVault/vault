@@ -3376,11 +3376,7 @@ class VaultService:
                 return src_file  # already there
             src_file.folder_id = dest_folder_id
             src_file.updated_at = datetime.now(timezone.utc)
-            try:
-                self.db.commit()
-            except IntegrityError:
-                self.db.rollback()
-                raise DuplicateNameError("A file with that name already exists in the destination.")
+            self._commit_a_move("file")
             self.db.refresh(src_file)
             return src_file
 

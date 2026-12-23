@@ -56,6 +56,11 @@ ENDED_WINDOW_DAYS = 14
 
 HOST_OPERATOR = "operator@host"
 
+# What of the account says whose its password is: read again together (app/core/sso_only.read_again) in the account's
+# turn at its sessions, which every change of a password takes, by what decides on it or writes it there.
+COLUMNS = ("password_hash", "password_nobody_knows", "had_a_password_at", "password_set_by",
+           "password_set_by_other_at", "password_set_by_other_ended_at")
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)

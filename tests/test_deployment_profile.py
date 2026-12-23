@@ -1869,6 +1869,8 @@ def walk(deployment, town, monkeypatch):
     monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
     monkeypatch.setattr(api, "_refuse_if_must_enroll", lambda *a, **k: None)
     monkeypatch.setattr(api, "_fire_action_email", lambda *a, **k: None)
+    # Signed in through the overrides below, so with no session stored: a change of a way to sign in asks for it.
+    monkeypatch.setattr(api, "_session_still_stands_in_the_turn", lambda *a, **k: None)
     from app.api import managed_settings_router
     monkeypatch.setattr(managed_settings_router, "_step_up", lambda *a, **k: None)
     w.root = _person(w, "root", role=m.RoleEnum.ADMIN, email="root@example.com")

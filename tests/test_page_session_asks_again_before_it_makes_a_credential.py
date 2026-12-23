@@ -233,6 +233,7 @@ def _refusing(seen, action):
 def device_route(monkeypatch):
     seen = []
     monkeypatch.setattr(api, "_page_device_step_up", _refusing(seen, DEVICE))
+    monkeypatch.setattr(api, "_account_in_its_turn", lambda db, user, request: user)
     monkeypatch.setattr(api.settings, "max_devices_per_user", 0, raising=False)
 
     def secret():
@@ -324,6 +325,7 @@ def owner(monkeypatch):
     from app.core.models import RoleEnum, User
     told, mailed = [], []
     monkeypatch.setattr(run_admins, "is_one", lambda user: False)
+    monkeypatch.setattr(api, "_session_still_stands_in_the_turn", lambda *a, **k: None)     # ann's is not stored
     monkeypatch.setattr(api, "_audit_device", lambda *a, **k: None)
     monkeypatch.setattr(api, "_notify_users", lambda ids, ntype, title, body=None, target=None, **_k:
                         told.append((list(ids), title, body)) or list(ids))

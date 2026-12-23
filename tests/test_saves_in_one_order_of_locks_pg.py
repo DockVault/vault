@@ -10,6 +10,7 @@ throwaway container (docker). Offline, on SQLite, none of this can happen: it lo
 In two orders each side holds what the other waits for, and the database ends one of them (40P01, deadlock detected).
 Each side runs in a thread with a connection of its own, held where the other must wait.
 """
+import secrets
 import time
 import uuid
 
@@ -25,6 +26,7 @@ from app.api import email_studio_router as studio
 from app.core import host_mail
 from app.core import models as m
 from app.core import security
+from app.core.session_hash_utils import hash_session_token
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
 
@@ -50,10 +52,16 @@ def _waits_for_a_row(url, side, timeout=20) -> bool:
 # ------------------------------------------------------------------------------- a name and a new password
 
 @pytest.fixture
-def with_a_password(two):  # noqa: F811
+def with_a_password(two, monkeypatch):  # noqa: F811
+    """cy with a password, signed in: a save the password proves asks for its session again."""
+    session = secrets.token_urlsafe(16)
     with two.engine.begin() as c:
         c.execute(text("UPDATE users SET password_hash = :h WHERE id = :i"),
                   {"h": security.hash_password(OLD), "i": two.cy})
+        c.execute(m.ActiveSession.__table__.insert().values(
+            id=uuid.uuid4(), user_id=two.cy, session_token=hash_session_token(session), channel="web", is_active=True,
+            ip_address="192.0.2.7", revoked=False))
+    monkeypatch.setattr(api, "_current_session_token", lambda request: session)
     return two
 
 

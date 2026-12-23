@@ -1275,6 +1275,9 @@ async def finish_link(
     try:
         # The account's turn before its flag is read: what the link ends is told from the flag as it is committed.
         sso.decide_in_the_accounts_turn(db, account)
+        # And the session that started the link, with the account, read again in it: a link is a way in, and an
+        # administrator's reset made meanwhile ended the session to shut out whoever was signed in.
+        account = api._account_in_its_turn(db, account, request)
         had_password = not getattr(account, "sso_only", False)
         # Where the link ends the account's password, the sessions the password made end with it; not this one,
         # in which the person has just proved themselves at the provider.
@@ -1963,9 +1966,11 @@ async def unlink_my_identity(
     # account holds its turn until it commits. A turn still held is answered as busy. Nothing was changed; the
     # step-up the request came with is used, so the person gives it again with the next try.
     from sqlalchemy.exc import OperationalError
-    from app.services import sign_in as _sign_in
     try:
-        _sign_in.with_a_short_wait(db, lambda: api._sessions_turn(db, current_user.id))
+        # The account as it is committed, read in the turn, and the session with it: the one the request was checked
+        # with was loaded before it, and a setting that makes the account sign in only through its provider may have
+        # been saved since.
+        account = api._account_in_its_turn(db, current_user, request)
     except OperationalError as waited:
         if getattr(getattr(waited, "orig", None), "pgcode", None) != LOCK_NOT_AVAILABLE:
             raise
@@ -1978,9 +1983,6 @@ async def unlink_my_identity(
                                                  ExternalIdentity.user_id == current_user.id).first()
     if identity is None:
         raise HTTPException(status_code=404, detail="That identity was not found.")
-    # The account as it is committed, read in the turn: the one the request was checked with was loaded before
-    # it, and a setting that makes the account sign in only through its provider may have been saved since.
-    account = db.query(User).filter(User.id == current_user.id).populate_existing().first() or current_user
     row = _provider(db, identity.provider_id)
     # What refuses the unlink before anything is asked of the provider (owners_unlink_refusal: no way in left,
     # the identity the account was made with, a refusal or days run out). The list of the caller's identities

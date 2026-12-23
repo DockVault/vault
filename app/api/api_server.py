@@ -7089,6 +7089,9 @@ async def accept_invite(token: str, payload: InviteAccept, request: Request,
 INVITED_ADDRESS_REFUSED = ("That email address cannot be used here. This vault may not take addresses of its domain: "
                            "try another, or ask whoever invited you.")
 OWN_ADDRESS_REFUSED = "That email address cannot be used for your account. Try another, or ask an administrator."
+CURRENT_PASSWORD_REFUSED = "Your current password is required and must be correct."
+# It was correct when it was checked, and is no longer the account's as the change is written (_account_in_its_turn).
+PASSWORD_CHANGED_MEANWHILE = "Your password was changed in the meantime. Nothing was saved. Sign in again."
 # (how many, in how many seconds): the addresses one account, or one invitation, may try where the answer shows
 # whether the address was taken.
 ADDRESS_TRIES = (5, 3600)
@@ -8275,6 +8278,11 @@ def _credential_change(db, actor, target, kind, *, summary, payload, request=Non
     # The account's turn at its sessions before its row (cc.decide locks the row): a sign-in writes in that turn
     # and then needs the row, so taken the other way round the two would wait for each other.
     _sessions_turn(db, target.id)
+    # The address as it is committed: the person's own save of it takes the same turn. Read before it, an address the
+    # person had given the account a moment ago was confirmed under the name of the one before, and the record of the
+    # change named an address the account no longer had.
+    from app.core.sso_only import read_again
+    read_again(db, target, ["email", "email_confirmed_at", "email_confirmed_for"])
     run_admins.refuse_sign_in_details(db, actor, target, kind)
     try:
         last = cc.decide(db, requester_id=requester_id, target_id=target.id, now=now)
@@ -8821,13 +8829,14 @@ def _record_admin_grant(db, user, *, by, by_name=None, inherited=None) -> None:
     # The account's flag as it is committed, read again in the turn. A save of a provider's setting may have
     # made the account sign in only through its provider a moment ago, or ended that. Decided on what was loaded
     # before the turn, the promotion left an administrator flagged, with a password nobody knows and a reset
-    # link that was refused. Only the flag is read again, and nothing below reads anything else of the account
-    # that another request could have changed: what the caller has changed on it stays as it is. The role above
-    # all: a caller may have set it already, and read again it would come back as it was committed, the
-    # promotion undone with no word.
-    refresh = getattr(db, "refresh", None)
-    if refresh is not None and getattr(user, "_sa_instance_state", None) is not None:
-        refresh(user, attribute_names=["sso_only"])
+    # link that was refused. And with it whose the account's password is (_take_back_password_at_promotion, next): one
+    # an administrator set in the moment of the promotion was taken for the person's own, and whoever set it went on
+    # knowing the new administrator's password. What the caller has changed on the account stays as it is
+    # (sso_only.read_again), and the role is not read at all: a caller may have set it already, and read again it
+    # would come back as it was committed, the promotion undone with no word.
+    from app.core import password_origin
+    from app.core.sso_only import read_again
+    read_again(db, user, ["sso_only", *password_origin.COLUMNS])
     refusal = auditor_rights.promotion_refusal(db, user)
     if refusal is not None:
         raise HTTPException(status_code=409, detail=refusal)
@@ -9665,6 +9674,11 @@ async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db:
     # password is, so a refused link answers as an unknown one whatever password comes with it. The account's turn
     # at its sessions comes before the rows (the reset ends the sessions, in that turn).
     _sessions_turn(db, user.id)
+    # Whose the password is, as it is committed: one an administrator set meanwhile left its mark on the account, and
+    # the person's own, written over what was read before the turn, did not take it off.
+    from app.core import legal_holds, password_origin
+    from app.core.sso_only import read_again
+    read_again(db, user, password_origin.COLUMNS)
     if _signs_in_only_through_its_provider_now(db, user):
         # Held to its provider while this request waited for the turn (a provider's save settles its accounts in
         # their turns): refused as above. Decided on the flag read before the turn, the reset wrote a password
@@ -9686,7 +9700,6 @@ async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db:
     user.password_hash = password_hash
     # Whose password it now is: a link another account made could have been used by its maker, so the
     # password counts as theirs; one the person asked for (or the host operator made) is the person's own.
-    from app.core import legal_holds, password_origin
     made_by_other = _reset_link_made_by_other(r)
     if made_by_other:
         password_origin.set_by_other(user, r.created_by)
@@ -12327,6 +12340,7 @@ async def restore_device_endpoint(
     if not (owned.suspended and owned.is_active):
         raise not_restorable
     _page_step_up(_page_device_step_up, db, current_user, request)
+    current_user = _account_in_its_turn(db, current_user, request)
     device = (db.query(Device).filter(Device.id == device_id, Device.user_id == current_user.id)
               .populate_existing().with_for_update().first())
     if device is None:
@@ -12448,6 +12462,7 @@ async def register_device_endpoint(
     label = _validate_device_label(body.label, current_user.username)
     # From the web app's page: the password again (and any second factor), before a secret is made.
     _page_step_up(_page_device_step_up, db, current_user, request)
+    current_user = _account_in_its_turn(db, current_user, request)
     secret = generate_device_secret()
     device = Device(
         user_id=current_user.id,
@@ -13524,10 +13539,10 @@ async def update_own_account(
             raise HTTPException(status_code=409, detail=(
                 "This account signs in only through its organisation's provider and has no password of its own to change."))
         sensitive = body.new_password is not None or changing_email
+        proved = user.password_hash
         if sensitive:
-            if not body.current_password or not user.password_hash or not verify_password(
-                    body.current_password, user.password_hash):
-                raise HTTPException(status_code=400, detail="Your current password is required and must be correct.")
+            if not body.current_password or not proved or not verify_password(body.current_password, proved):
+                raise HTTPException(status_code=400, detail=CURRENT_PASSWORD_REFUSED)
         # When the organization requires it, a self email CHANGE must be proved with a code sent to
         # the new address (request-email-change / confirm-email-change below). A direct change here is
         # refused so the verification can't be bypassed, before a step-up is asked for: the request for the
@@ -13554,15 +13569,15 @@ async def update_own_account(
             # Hashed before the turn below, which the account's sign-ins wait for.
             new_hash = hash_password(body.new_password)
         sftp = sftp_switches.named(body)
-        if sftp or new_hash is not None:
+        if sftp or sensitive:
             # In the turn an administrator's change of the account takes, before anything of the save is written. A new
             # password takes it as the account's sessions end (_revoke_sessions), which is after a name, a phone number
             # or an address of the same save has written the account's row: the row before the turn, which a sign-in or
-            # an administrator's change, holding the turn and going on to the row, meets as a ring of waiters.
-            _sessions_turn(db, user.id)
-            if db.query(User).filter(User.id == user_id).first() is None:       # deleted while this waited
-                db.rollback()
-                raise HTTPException(status_code=404, detail="User not found")
+            # an administrator's change, holding the turn and going on to the row, meets as a ring of waiters. And what
+            # the password was checked against is read again there: a reset made meanwhile is not written over.
+            user = _account_in_its_turn(db, user, request, password=body.current_password if sensitive else None,
+                                        proved=proved)
+            changing_email = changing_email and new_email != user.email
         if sftp:
             sftp_switches.read_again(db, user)
             _refuse_sftp_held_off(db, user, request, sftp)
@@ -13713,10 +13728,11 @@ async def request_email_change(
     if not _smtp_configured(db):
         raise _no_code_can_be_sent()
     # Re-prove the current password before starting the flow (a hijacked live session must not be
-    # able to move the account to an attacker's address).
+    # able to move the account to an attacker's address). Nothing of the account is written here, so its turn is not
+    # taken: the code opens nothing but the confirmation, which asks for the session again in the turn.
     if not user.password_hash or not await _hash_off_the_loop(
             verify_password, body.current_password, user.password_hash):
-        raise HTTPException(status_code=400, detail="Your current password is required and must be correct.")
+        raise HTTPException(status_code=400, detail=CURRENT_PASSWORD_REFUSED)
     # The step-up an administrator may ask for this change, as at PATCH /users/me: asked whatever the address, and
     # before a code is minted, so no code exists that was not stepped up for. A request that brings no proof is told
     # so here and counts nothing; a proof brought is spent only once the limit below has let the request through.
@@ -13839,7 +13855,15 @@ async def request_email_confirmation(
     return JSONResponse(status_code=202, content={"sent": True, "expires_in_minutes": ttl})
 
 
+def _the_code_is_used_up():
+    """What the two steps below answer when the account's turn did not come in time: the code was spent before the
+    wait, so the usual answer, which says to try again, would send the person back with a code that is not valid."""
+    return HTTPException(status_code=503,
+                         detail="The vault is busy, and the code can be used once. Ask for a new code.")
+
+
 @app.post("/users/me/email/confirmation")
+@sign_in.after_a_spent_code_busy_is(_the_code_is_used_up)
 async def confirm_own_email(
     body: EmailConfirmationCode,
     request: Request,
@@ -13862,6 +13886,9 @@ async def confirm_own_email(
                                 pepper=settings.jwt_secret_key)
     if not result.ok or not result.destination:
         raise HTTPException(status_code=400, detail="That code is invalid or has expired.")
+    # Read in the account's turn: an address an administrator gives the account in this moment is not the one the
+    # code was sent to.
+    user = _account_in_its_turn(db, user, request)
     held_now = normalize_email(user.email) if (user.email or "").strip() else None
     if held_now is None or held_now != result.destination:
         raise HTTPException(status_code=409, detail=(
@@ -13877,6 +13904,7 @@ async def confirm_own_email(
 
 
 @app.post("/users/me/confirm-email-change", response_model=UserResponse)
+@sign_in.after_a_spent_code_busy_is(_the_code_is_used_up)
 async def confirm_email_change(
     body: EmailChangeConfirm,
     request: Request,
@@ -13908,6 +13936,8 @@ async def confirm_email_change(
     if not result.ok or not result.destination:
         raise HTTPException(status_code=400, detail="That code is invalid or has expired.")
     new_email = result.destination
+    # In the account's turn, with the session and the account read again: the code was asked for with the password.
+    user = _account_in_its_turn(db, user, request)
     # Re-check uniqueness at apply time — the address may have been taken since the request. The database's own index
     # refuses it below too, but not everywhere: a deployment that already held one address in two spellings runs
     # without that index (app/core/email_identity.py), and there this look is the only one.
@@ -14101,6 +14131,62 @@ def _session_still_stands_in_the_turn(db, user, request) -> None:
         raise HTTPException(status_code=401, detail="Session has been terminated. Please login again.")
 
 
+def _comes_with_a_token(request) -> bool:
+    """Whether the request carries a session's token, however old: every one that get_current_user let in does. What is
+    no request (a step called by other code) has no session to look for."""
+    from app.core.session_cookie import token_of
+    return isinstance(request, Request) and bool(token_of(request)[0])
+
+
+def _account_in_its_turn(db, user, request, *, password=None, proved=None):
+    """Before a change the person proved, with the account's current password or with a step-up, is written: take the
+    account's turn at its sessions and read in it what the proof was made against. Returns the account as it is now.
+
+    The proof comes first, and what follows it waits: for the turn, for a place to hash a new password. An
+    administrator's reset, lock or switch-off committed in that time was written over by a change that the account's
+    password no longer proved: the old password's holder kept the account's address, and the next reset link went
+    there. Read in the turn, the change comes wholly before the administrator's, which then finds it, or it is refused:
+
+    - the session has ended (401): what sets a password or resets a second factor ends them all;
+    - the account is switched off or locked by an administrator (403), or gone (404);
+    - ``password``, checked against the stored hash ``proved``, is not the account's any more (409). A hash that only
+      costs more, of the same password (app/core/password_rehash.py), is no other password: it is checked again.
+
+    Taken before anything of the change is written, and after every step that commits (a receipt spent, a code used):
+    a commit gives the turn away. A refusal rolls back. On the server's one loop the wait is the short one, as at an
+    unlink (app/services/sign_in.py with_a_short_wait), and a turn still held is answered as busy."""
+    from app.core.security import verify_password
+    from app.services.auth_service import admin_locked
+    user_id = user.id
+
+    def read():
+        _sessions_turn(db, user_id)
+        now = db.query(User).filter(User.id == user_id).populate_existing().first()
+        if now is None:
+            raise HTTPException(status_code=404, detail="User not found")
+        if _comes_with_a_token(request):
+            _session_still_stands_in_the_turn(db, now, request)
+        if not now.is_active:
+            raise HTTPException(status_code=403, detail="User account is inactive")
+        if admin_locked(now):
+            raise HTTPException(status_code=403, detail="User account is locked")
+        if password is not None and now.password_hash != proved and not (
+                now.password_hash and verify_password(password, now.password_hash)):
+            raise HTTPException(status_code=409, detail=PASSWORD_CHANGED_MEANWHILE)
+        return now
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        on_the_loop = False
+    else:
+        on_the_loop = True
+    try:
+        return sign_in.with_a_short_wait(db, read) if on_the_loop else read()
+    except HTTPException:
+        db.rollback()
+        raise
+
+
 def _current_session_hash(request) -> Optional[str]:
     """The hash of the CURRENT request's session (matches ActiveSession.session_token), or None. Used to
     keep the caller's own session when revoking the account's OTHER sessions, and (later) to bind a
@@ -14263,10 +14349,12 @@ async def enroll_totp(
         _factor_before_another_from_a_session(db, user, request, pending)
         if not user.password_hash or not await _hash_off_the_loop(
                 verify_password, body.current_password, user.password_hash):
-            raise HTTPException(status_code=400, detail="Your current password is required and must be correct.")
+            raise HTTPException(status_code=400, detail=CURRENT_PASSWORD_REFUSED)
 
     seed = sf.generate_totp_secret()
-    # Replace any prior UNCONFIRMED row (a restarted enrollment); never an active one (guarded above).
+    # Replace any prior UNCONFIRMED row (a restarted enrollment); never an active one (guarded above). Not in the
+    # account's turn: an unconfirmed one is no factor, and what makes it one (acknowledge_recovery_codes) asks for the
+    # session again in the turn.
     db.query(SecondFactorEnrollment).filter(
         SecondFactorEnrollment.user_id == user.id,
         SecondFactorEnrollment.status == "unconfirmed",
@@ -14458,6 +14546,9 @@ async def disable_second_factor(
     Gated by the account.second_factor step-up (an enrolled caller presents their factor to turn it off)."""
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="Temporary credentials cannot manage the second factor.")
+    # In the account's turn, before what decides it is read: a factor set up anew after an administrator's reset is
+    # not removed by a session the reset ended.
+    current_user = _account_in_its_turn(db, current_user, request)
     stays = _why_the_second_factor_stays(db, current_user)
     if stays:
         raise HTTPException(status_code=409, detail=stays)
@@ -14629,9 +14720,15 @@ async def regenerate_recovery_codes(
         raise HTTPException(status_code=403, detail="Temporary credentials cannot manage the second factor.")
     if not _sf_enrollment(db, current_user.id, status="active"):
         raise HTTPException(status_code=400, detail="No active second factor to regenerate codes for.")
+    # Hashed first, which takes a second or two, holding nothing. Then the account's turn, and what the codes are for
+    # read again in it: codes made while an administrator reset the factor would have stayed on the account, for
+    # whoever asked for them.
+    generated = await _hash_off_the_loop(sf.generate_recovery_codes)
+    current_user = _account_in_its_turn(db, current_user, request)
+    if not _sf_enrollment(db, current_user.id, status="active"):
+        raise HTTPException(status_code=400, detail="No active second factor to regenerate codes for.")
     db.query(SecondFactorRecoveryCode).filter(
         SecondFactorRecoveryCode.user_id == current_user.id).delete(synchronize_session=False)
-    generated = await _hash_off_the_loop(sf.generate_recovery_codes)
     for _plain, prefix, code_hash in generated:
         db.add(SecondFactorRecoveryCode(user_id=current_user.id, code_prefix=prefix, code_hash=code_hash))
     # A second factor of the person's own changed (codes a lost phone may hold no longer work): the devices of their
@@ -14952,7 +15049,7 @@ def _passkey_first_proof(db, user, request, current_password) -> None:
                 # A wrong password, not a missing one (the page asks once without, to learn what is owed).
                 _passkey_audit(db, user, request, "passkey_registration_failed", {"reason": "wrong_password"},
                                status="failure")
-            raise HTTPException(status_code=400, detail="Your current password is required and must be correct.")
+            raise HTTPException(status_code=400, detail=CURRENT_PASSWORD_REFUSED)
         return
     if kind == "none":
         raise HTTPException(status_code=409, detail=(
@@ -15315,6 +15412,8 @@ async def remove_my_passkey(
     last passkey of an account whose role must hold one, or the last factor of an account whose policy requires
     one, that signs in only through a provider, or that the administration on demand admits. Sessions stay: a passkey is a way in, not a session."""
     _passkey_refuse_temp(current_user)
+    # In the account's turn: of two keys removed at once, each found the other and counted it as the one that is left.
+    current_user = _account_in_its_turn(db, current_user, request)
     row = _passkey_of(db, current_user.id, passkey_id)
     refusal = _passkey_last_factor_refusal(db, current_user, row)
     if refusal is not None:
@@ -15416,6 +15515,10 @@ async def confirm_my_passkey(
         raise HTTPException(status_code=409, detail=(
             "This passkey can be confirmed only with a factor older than it: your authenticator app, a recovery "
             "code, or a passkey you registered before it. Prove the step-up with one of those."))
+    # Written in the account's turn, on the key as it is there: a second factor's reset retires the account's keys.
+    current_user = _account_in_its_turn(db, current_user, request)
+    db.expire(row)
+    row = _passkey_of(db, current_user.id, passkey_id)
     row.provisional_until = None
     # A second factor of the person's own changed (the key now counts as one): the devices of their sign-ins that
     # have ended get no more notices (app/core/push_notices.py), in this transaction.
@@ -17083,6 +17186,7 @@ async def add_ssh_key(
         # sign-out of every session, so a session somebody else got hold of must not be enough to add one.
         # Asked after the key itself is read, so that nobody types a password for a key that is refused.
         _own_ssh_key_step_up(db, current_user, request)
+        current_user = target = _account_in_its_turn(db, current_user, request)
     # A key added to someone else's account is a credential change: the second one within 14 days
     # waits for another administrator (app/core/credential_changes.py). Your own key is not affected.
     outcome = _credential_change(
