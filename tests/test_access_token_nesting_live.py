@@ -14,11 +14,12 @@ import requests
 
 from conftest import BASE_URL
 
-# Tokens of about 267 KB (the array) and 800 KB (the object). The shipped image turned such a token
-# into a 500 from about 6,300 levels; this depth is past an 8 MiB main thread as well. The server now
-# refuses a token this long on its length before decoding it (tests/test_access_token_length_live.py),
-# and the answer asked for here is the same either way.
-DEPTH = 100_000
+# Tokens of about 27 KB, the most that comes in: a request's headers have a bound of 32 KiB together,
+# and what is longer is turned away before the vault reads it (tests/test_access_token_length_live.py).
+# The image that decoded such a token turned it into a 500 from about 6,300 levels, which the array is
+# past. The server refuses a token this long on its length before decoding it, and the answer asked for
+# here is the same either way.
+DEPTH = {"array": 10_000, "object": 3_300}
 TIMEOUT = 30
 
 
@@ -26,14 +27,14 @@ def _b64u(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
-def _nested(opening: bytes, closing: bytes, middle: bytes = b"") -> str:
-    header = opening * DEPTH + middle + closing * DEPTH
+def _nested(depth: int, opening: bytes, closing: bytes, middle: bytes = b"") -> str:
+    header = opening * depth + middle + closing * depth
     return f"{_b64u(header)}.{_b64u(b'{}')}.{_b64u(b'x')}"
 
 
 _TOKENS = {
-    "array": _nested(b"[", b"]"),
-    "object": _nested(b'{"a":', b"}", b"1"),
+    "array": _nested(DEPTH["array"], b"[", b"]"),
+    "object": _nested(DEPTH["object"], b'{"a":', b"}", b"1"),
 }
 
 # (method, path, JSON body, the dependency's own refusal)
