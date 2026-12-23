@@ -822,12 +822,16 @@ def leave(db, me, conversation_id, *, uninvited: Optional[list] = None) -> None:
     db.commit()
 
 
-def clear_for_me(db, me, conversation_id) -> None:
-    """"Delete chat for me": everything up to now is hidden from ``me``, and the conversation leaves their list until
-    something new is said in it. The others keep it as it is."""
+def clear_for_me(db, me, conversation_id, seq=None) -> None:
+    """"Delete chat for me": everything up to message ``seq`` is hidden from ``me``, and the conversation leaves their
+    list until something newer is said in it. ``seq`` is the last message they had in front of them when they were
+    asked: one that came while the question was open stays, and is new to them. Without it, everything up to now. What
+    was hidden before stays hidden. The others keep the chat as it is."""
     conv, member = membership(db, conversation_id, me.id)
-    member.cleared_seq = conv.last_seq or 0
-    member.last_read_seq = max(member.last_read_seq or 0, conv.last_seq or 0)
+    last = int(conv.last_seq or 0)
+    upto = last if seq is None else max(int(member.cleared_seq or 0), min(int(seq), last))
+    member.cleared_seq = upto
+    member.last_read_seq = max(member.last_read_seq or 0, upto)
     member.cleared_at = datetime.utcnow()
     db.commit()
 

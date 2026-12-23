@@ -472,14 +472,19 @@ def leave_conversation(conversation_id: uuid.UUID, request: Request, current_use
     return {"status": "left"}
 
 
+class ChatClear(BaseModel):
+    seq: Optional[int] = Field(default=None, ge=0, le=2 ** 53)
+
+
 @router.post("/chat/conversations/{conversation_id}/clear")
-def clear_conversation(conversation_id: uuid.UUID, current_user: User = Depends(get_current_user),
-                       db: Session = Depends(get_db)):
-    """Delete the chat for the caller only: what was said so far is hidden from them."""
+def clear_conversation(conversation_id: uuid.UUID, body: Optional[ChatClear] = None,
+                       current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Delete the chat for the caller only: what was said so far is hidden from them, or what was said up to message
+    ``seq``, the last one their page showed as they were asked."""
     _ready_in(current_user)
     _charge(current_user, chat.CHANGE_LIMIT)
     try:
-        chat.clear_for_me(db, current_user, conversation_id)
+        chat.clear_for_me(db, current_user, conversation_id, body.seq if body else None)
     except chat.ChatError as exc:
         _raise(exc)
     chat.nudge([current_user.id], conversation_id, "members", actor=current_user.id, db=db)

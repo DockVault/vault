@@ -568,6 +568,51 @@ def test_delete_chat_for_me_hides_the_past_until_someone_writes_again(room):
     assert _texts(w, w.bob, cid) == ["new"] and _list(w, w.bob)[0]["unread"] == 1
 
 
+def test_delete_chat_for_me_goes_as_far_as_what_was_seen(room):
+    """A message that came while the question was open stays, unread, and so does the chat. A number below what is
+    hidden already brings nothing back, and one the chat has not reached hides nothing that is yet to come. Mutations:
+    the number not looked at, taken as it is, or without what was hidden before (clear_for_me): each caught."""
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    for text in ("one", "two", "three"):
+        _say(w, w.ada, cid, text)
+    seqs = [m_["seq"] for m_ in _page(w, w.bob, cid)["messages"]]
+
+    def clear(seq):
+        with _db(w) as db:
+            chat.clear_for_me(db, _me(db, w.bob), cid, seq)
+        listed = _list(w, w.bob)
+        return _texts(w, w.bob, cid), [c["unread"] for c in listed]
+    assert clear(seqs[1]) == (["three"], [1])
+    assert clear(seqs[0]) == (["three"], [1])
+    assert clear(seqs[2] + 100) == ([], [])
+    _say(w, w.ada, cid, "four")
+    assert (_texts(w, w.bob, cid), [c["unread"] for c in _list(w, w.bob)]) == (["four"], [1])
+    assert _texts(w, w.ada, cid) == ["one", "two", "three", "four"]
+
+
+def test_the_route_of_delete_chat_for_me_takes_the_number_or_nothing(room, monkeypatch):
+    """Mutation: the number not handed on (clear_conversation): caught."""
+    from pydantic import ValidationError
+    from app.api import chat_router
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    _say(w, w.ada, cid, "one")
+    seen = _page(w, w.bob, cid)["messages"][-1]["seq"]
+    _say(w, w.ada, cid, "two")
+    monkeypatch.setattr(chat_router, "_charge", lambda *a, **k: True)
+    monkeypatch.setattr(chat, "nudge", lambda *a, **k: None)
+    with _db(w) as db:
+        chat_router.clear_conversation(cid, chat_router.ChatClear(seq=seen), _me(db, w.bob), db)
+    assert _texts(w, w.bob, cid) == ["two"]
+    with _db(w) as db:                                      # a page of an earlier release, or a tool: no body at all
+        chat_router.clear_conversation(cid, None, _me(db, w.bob), db)
+    assert _texts(w, w.bob, cid) == []
+    for wrong in (-1, 2 ** 53 + 1, "x"):
+        with pytest.raises(ValidationError):
+            chat_router.ChatClear(seq=wrong)
+
+
 # --------------------------------------------------------------------------- live and retention
 
 def test_muting_tells_the_persons_own_sessions_and_nobody_else(room, monkeypatch):

@@ -3365,13 +3365,19 @@
     }
 
     async function clearForMe(c) {
-        const ok = await showConfirm('Everything said so far is removed from your view. The others keep the chat as it is, and it comes back to your list when someone writes in it again.', 'Delete chat for you?', null, 'Delete for me');
+        // What was on the page as the question was asked: a message that arrives meanwhile stays.
+        const seq = lastSeq(c.id) || c.last_seq || 0;
+        const others = c.kind === 'direct' ? `${titleOf(c)} keeps` : 'The others keep';
+        const ok = await showConfirm(`Everything said so far is removed from your view. ${others} the chat as it is, `
+            + 'and it comes back to your list when someone writes in it again.',
+            `Delete ${chatOf(c)} for you?`, null, 'Delete for me');
         if (!ok) return;
         try {
-            await api(`/chat/conversations/${encodeURIComponent(c.id)}/clear`, { method: 'POST' });
-            S.threads.delete(c.id);
+            await api(`/chat/conversations/${encodeURIComponent(c.id)}/clear`,
+                { method: 'POST', body: JSON.stringify({ seq }) });
             forget(c.id);
             renderDetail();
+            refreshListSoon();
         } catch (e) { showToast(e.message || 'Not deleted', 'error'); }
     }
 

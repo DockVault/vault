@@ -131,6 +131,27 @@ def test_enter_in_a_groups_rename_that_changed_nothing_renames_nothing(page: Pag
     assert _ok(bob.get(f"/chat/conversations/{team}"))["conversation"]["title"] == "Gamma team"
 
 
+def test_deleting_a_chat_for_oneself_leaves_what_came_meanwhile(page: Page, people, errors):  # noqa: F811
+    """Ada writes while Bob reads the question: he has not seen it, so it stays, unread, and so does the chat.
+    Mutations: the page sends no number, or the last one at the answer (clearForMe), and the server clears up to its
+    last message all the same (clear_for_me): each caught."""
+    ada, _cy, bob, first, _second = _two_chats(page, people)
+    _more(page, "Delete chat for me")
+    expect(page.locator(ASK)).to_be_visible()
+    _write(ada, first, "the new price is 9")
+    expect(page.locator(".chat-main .chat-text", has_text="the new price is 9")).to_be_visible(timeout=8000)
+    page.click(YES)
+    _wait_for(page, lambda: _said(bob, first) == [("the new price is 9", [])])
+    item = page.locator(f'.chat-item[data-conversation-id="{first}"]')
+    expect(item).to_contain_text("the new price is 9", timeout=8000)
+    item.click()
+    expect(page.locator(".chat-main .chat-text")).to_have_text(["the new price is 9"], timeout=8000)
+    assert [t for t, _f in _said(ada, first)] == ["hello bob", "the new price is 9"]
+    assert errors == []
+
+
+# --------------------------------------------------------------------------- rooms
+
 def test_a_long_name_of_one_word_stays_inside_its_question(page: Page, people, errors):  # noqa: F811
     """In its text and in its title, at 360 pixels. Mutation: the words not broken (components.css): caught."""
     page.set_viewport_size({"width": 360, "height": 780})
