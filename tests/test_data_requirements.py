@@ -450,6 +450,34 @@ def test_going_back_to_a_version_without_the_check_is_refused_even_when_forced(
     assert deployment.image() == deployment.dv.LOCAL_IMAGE, "the downgrade went ahead"
 
 
+@pytest.mark.parametrize("target", ["v0.33.1", "v0.33.0"])
+def test_going_back_over_a_change_that_cannot_be_undone_names_the_backup_not_an_undo(
+        tmp_path, monkeypatch, capsys, target):
+    """The post-quantum markers' way back opens "This cannot be undone. Restore a backup ...": the check says that as
+    it stands and sends the operator to a restore, never "undo it first" or "undo these first, then run update
+    again". A change that can be undone, beside it, is still offered as one. Mutations: the opening not recognised
+    (every undo offered as one to undo first), or the closing line the same for both: caught."""
+    from app.core import pq_key_wraps_marker, pq_retire_marker, pq_wrap_marker
+    deployment = _Deployment(tmp_path, monkeypatch)
+    for module in (pq_key_wraps_marker, pq_retire_marker, pq_wrap_marker):
+        assert module.UNDO.startswith(deployment.dv.NO_UNDO_OPENING + " Restore a backup taken before "), module
+    undo = pq_key_wraps_marker.UNDO
+    blockers = [{"key": "wraps", "requires_at_least": "0.34.0", "reason": "holds wraps", "undo": undo}, _HOLD]
+    deployment = _Deployment(tmp_path, monkeypatch, ask=_answers(blockers))
+
+    with pytest.raises(SystemExit):
+        deployment.update(target)
+
+    out = capsys.readouterr().out
+    assert "      the way back: " + undo in out
+    assert "undo it first, with 0.34.0 running: " + undo not in out
+    assert "undo it first, with 0.34.0 running: release the holds" in out
+    assert "undo these with 0.34.0 first" not in out
+    assert ("not every one of these can be undone: go back by restoring a backup taken before them, as each says "
+            "(python dockvault.py backup --action restore --bundle-dir DIR --force), not with update.") in out
+    assert deployment.image() == deployment.dv.LOCAL_IMAGE, "the downgrade went ahead"
+
+
 def test_going_back_with_nothing_in_the_way_goes_ahead(tmp_path, monkeypatch):
     deployment = _Deployment(tmp_path, monkeypatch, ask=_answers([]))
 

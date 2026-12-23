@@ -123,8 +123,9 @@ def test_each_row_asks_for_its_version_with_its_words():
         "in an older release would leave these files and names behind.")
     assert rbm.texts(rbm.PQ_KEY_WRAPS)[1] == (
         "This cannot be undone. Restore a backup taken before the first post-quantum key wrap was made. Started anyway "
-        "under ALLOW_START_ON_NEWER_DATA, it opens the vaults through their classical wraps, and the release that "
-        "wrote the post-quantum wraps sets them in order again when it runs.")
+        "under ALLOW_START_ON_NEWER_DATA, it opens a vault that has classical wraps through them, and a vault "
+        "that has only post-quantum wraps not at all; the release that wrote the post-quantum wraps sets them "
+        "in order again when it runs.")
     assert "release before 0.41.0 " in rbm.texts(rbm.PQ_WRAPS)[0]
     assert "release before 0.41.1 " in rbm.texts(rbm.PQ_ONLY_VAULTS)[0]
     assert "release before 0.41.1 " in rbm.texts(rbm.PQ_KEY_WRAPS)[0]

@@ -23,8 +23,9 @@ REASON = ("Vaults here hold post-quantum key wraps. A release before {introduced
           "of them, opens those vaults only through their classical wraps, and leaves the post-quantum wraps behind "
           "when it changes a vault's keys or members.")
 UNDO = ("This cannot be undone. Restore a backup taken before the first post-quantum key wrap was made. Started anyway "
-        "under ALLOW_START_ON_NEWER_DATA, it opens the vaults through their classical wraps, and the release that "
-        "wrote the post-quantum wraps sets them in order again when it runs.")
+        "under ALLOW_START_ON_NEWER_DATA, it opens a vault that has classical wraps through them, and a vault "
+        "that has only post-quantum wraps not at all; the release that wrote the post-quantum wraps sets them "
+        "in order again when it runs.")
 
 # What reads the rows in this tree, as "path:function": none yet. The browser can open a version-3 wrap
 # (static/js/ecc_crypto.js), but no route hands it one.

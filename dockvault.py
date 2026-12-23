@@ -5157,6 +5157,25 @@ def checks_newer_data(version):
     return bool(parsed) and parsed >= parse_semver(FIRST_NEWER_DATA_CHECK)
 
 
+# How the way back of a change that has none begins (the post-quantum markers' undo, app/core/pq_*_marker.py): such
+# a change is not undone with the newer release running, and the only way back is a backup taken before it.
+NO_UNDO_OPENING = "This cannot be undone."
+RESTORE_INSTEAD = ("not every one of these can be undone: go back by restoring a backup taken before them, as each "
+                   "says (python dockvault.py backup --action restore --bundle-dir DIR --force), not with update.")
+
+
+def has_no_undo(undo):
+    return str(undo or "").startswith(NO_UNDO_OPENING)
+
+
+def undo_advice(undo, running):
+    """The line under a change an older version cannot read: how to undo it with `running`, or, for a change that
+    cannot be undone, its way back as it stands."""
+    if has_no_undo(undo):
+        return "the way back: %s" % undo
+    return "undo it first, with %s running: %s" % (running, undo)
+
+
 # What `crypto inventory` says when the running image's host tool has no crypto inventory.
 NO_CRYPTO_INVENTORY = ("The running image has no crypto inventory: it is older than the release that added it. Update "
                        "the vault (python dockvault.py update), then run this again.")
@@ -13026,22 +13045,23 @@ class DockVault:
                                                     (" (needs %s or later)" % needs) if needs else ""),
                                     "red"))
                     if blocker.get("undo"):
-                        print("      undo it first, with %s running: %s"
-                              % (current, server_text(blocker.get("undo"))))
+                        print("      " + undo_advice(server_text(blocker.get("undo")), current))
+                first = ("undo these with %s first, then run update again." % current
+                         if not any(has_no_undo(server_text(b.get("undo"))) for b in blockers) else RESTORE_INSTEAD)
                 if not target_checks:
                     self._fail(
-                        "undo these with %s first, then run update again. %s is older than %s, the "
+                        first + " %s is older than %s, the "
                         "first version that checks for this: it would start on this data regardless, "
                         "and may delete or change what %s keeps. --force-downgrade does not go back to "
                         "a version older than %s; to go back without undoing these, choose %s or later."
-                        % (current, tag, FIRST_NEWER_DATA_CHECK, current, FIRST_NEWER_DATA_CHECK,
+                        % (tag, FIRST_NEWER_DATA_CHECK, current, FIRST_NEWER_DATA_CHECK,
                            FIRST_NEWER_DATA_CHECK))
                 if not (args and getattr(args, "force_downgrade", False)):
                     self._fail(
-                        "undo these with %s first, then run update again. %s would refuse to start "
+                        first + " %s would refuse to start "
                         "on this data. (--force-downgrade goes back anyway; %s then starts only with "
                         "%s=true in .env, on data it cannot fully read.)"
-                        % (current, tag, tag, NEWER_DATA_ESCAPE))
+                        % (tag, tag, NEWER_DATA_ESCAPE))
                 print(pal.paint(
                     "  --force-downgrade given: going on. %s refuses to start on this data unless "
                     "%s=true is set in .env." % (tag, NEWER_DATA_ESCAPE), "yellow"))
@@ -15200,7 +15220,8 @@ class DockVault:
                 print(pal.paint("  needs %s or later: %s" % (server_text(b.get("requires_at_least")),
                                                               server_text(b.get("reason"))), "yellow"))
                 if b.get("undo"):
-                    print("    to undo it first: %s" % server_text(b.get("undo")))
+                    undo = server_text(b.get("undo"))
+                    print("    %s: %s" % ("the way back" if has_no_undo(undo) else "to undo it first", undo))
             print()
             return
 

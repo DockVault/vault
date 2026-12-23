@@ -165,6 +165,20 @@ def test_downgrade_blockers_are_listed(app, monkeypatch, capsys):
     app.cases(_args("--action", "downgrade-blockers", "--target", "0.33.2", "--non-interactive"))
     out = capsys.readouterr().out
     assert "needs 0.34.0 or later: Legal holds keep files" in out and "Release them" in out
+    assert "to undo it first: Release them" in out
+
+
+def test_a_change_that_cannot_be_undone_is_not_offered_as_one_to_undo(app, monkeypatch, capsys):
+    """A row whose way back is a backup, the post-quantum markers' undo, is listed as its way back, never as something
+    to undo first. Mutation: every undo listed as one to undo first: caught."""
+    undo = "This cannot be undone. Restore a backup taken before the first post-quantum key wrap was made."
+    tool = _Tool({"downgrade-blockers": {"ok": True, "blockers": [
+        {"key": "wraps", "requires_at_least": "0.41.1", "reason": "Vaults hold wraps", "undo": undo}]}})
+    monkeypatch.setattr(app, "_run_case_tool", tool)
+    app.cases(_args("--action", "downgrade-blockers", "--target", "0.40.0", "--non-interactive"))
+    out = capsys.readouterr().out
+    assert "the way back: " + undo in out
+    assert "undo it first" not in out
 
 
 class _Proc:
