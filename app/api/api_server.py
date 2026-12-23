@@ -92,7 +92,7 @@ from app.services.auth_service import SignInThroughProviderError
 from app.core.authorization import PermissionService, PermissionDeniedError, ResourceNotFoundError, AuthorizationError
 from app.services.vault_service import VaultService, PasswordRequiredError, InvalidPasswordError, FileTooLargeError, StorageLimitExceeded, RateLimitExceededError, FileNotFoundError, FileServiceError, VaultNotFoundError, FolderNotFoundError, DuplicateNameError, DestinationGoneError, _name_match_filter, is_refundable_serve_failure
 from app.services.vault_service import require_file_scope, require_folder_scope, require_item_scope, require_download_scope, require_preview_scope, folder_ancestry, filter_listing_for_scope, folder_is_navigable
-from app.services.vault_service import said_when_its_vault_went, vault_is_gone
+from app.services.vault_service import name_as_kept, said_when_its_vault_went, vault_is_gone
 from app.core import live_session
 from app.core.id_scope import id_in_scope
 from sqlalchemy.exc import IntegrityError
@@ -28775,8 +28775,9 @@ async def upload_file(
             # already strip control bytes, incl. NUL, so this closes the one path that did not.)
             if '\x00' in upload_file.filename:
                 raise HTTPException(status_code=400, detail="Filename contains an invalid NUL byte.")
-            # Any other control character is taken out, as on every way a name comes in (app/core/item_names.py).
-            upload_file.filename = item_names.as_given(upload_file.filename) or "download"
+            # Any other control character is taken out, as on every way a name comes in (app/core/item_names.py),
+            # but for a file from before that has them in its name: that one is replaced, not the one without them.
+            upload_file.filename = name_as_kept(db, vault_id, folder_uuid, upload_file.filename) or "download"
             _enforce_name_length(upload_file.filename)
 
             # Reject a disallowed file type up front (before any reservation/streaming work).
@@ -29805,7 +29806,8 @@ async def init_chunked_upload(
         # strip control chars (CR/LF etc.) from the stored name. The download-header
         # sink is also defended, but keeping the at-rest name clean avoids log/listing
         # corruption from a crafted chunked-upload file_name. The one rule: app/core/item_names.py.
-        body.file_name = item_names.as_given(body.file_name) or "download"
+        asked_name = body.file_name
+        body.file_name = item_names.as_given(asked_name) or "download"
         _enforce_name_length(body.file_name)
         # Standard (non-ZK) uploads carry a plaintext name — enforce the admin file-type allowlist.
         # ZK names are browser-encrypted (server-invisible), so ZK vaults are exempt.
@@ -29863,6 +29865,10 @@ async def init_chunked_upload(
         # The answer a folder deleted while the file is stored gets: whoever sends the file is told the same.
         gone = DestinationGoneError('folder')
         raise RefusedWithMore(status.HTTP_409_CONFLICT, detail=str(gone), more=_what_is_gone(gone))
+    if not is_zk:
+        # A file from before that has control characters in its name is replaced under that name, never the one that
+        # has the same name without them.
+        body.file_name = name_as_kept(db, vault_id, folder_uuid, asked_name) or body.file_name
 
     # The same-name lock is taken below, once the session this request opens or continues is known,
     # and only after every other refusal: see _web_upload_name_lock.

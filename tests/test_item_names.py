@@ -507,14 +507,17 @@ def test_the_session_says_at_its_opening_that_it_replaces_in_one_step(monkeypatc
 # -------------------------------------------------------------------------------------------------- the web's doors
 
 def test_every_door_of_the_web_asks_the_one_rule():
-    """The multipart upload, the first request of a pieced one and of an upload link. Mutation: one of them with a rule
-    of its own, or without the limit on a name's length: caught."""
+    """The multipart upload, the first request of a pieced one and of an upload link. A name a file there has from before
+    is kept (name_as_kept, tests/test_a_name_kept_from_before.py), which an upload link never replaces. Mutation: one of
+    them with a rule of its own, or without the limit on a name's length: caught."""
     source = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
-    for door in ("async def upload_file(", "async def init_chunked_upload(", "def _receiver_open_session("):
+    for door, rule in (("async def upload_file(", "name_as_kept(db, "),
+                       ("async def init_chunked_upload(", "item_names.as_given("),
+                       ("def _receiver_open_session(", "item_names.as_given(")):
         start = source.index(door)
         body = source[start:source.index("\n\n\n", start)] if door.startswith("def") else \
             source[start:source.index("\n@app.", start)]
-        assert body.index("item_names.as_given(") < body.index("_enforce_name_length("), door
+        assert body.index(rule) < body.index("_enforce_name_length("), door
 
 
 def test_an_upload_takes_no_name_that_a_rename_refuses_as_too_long():

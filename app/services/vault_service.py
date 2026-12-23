@@ -153,6 +153,26 @@ def _name_match_filter(model, vault, name: str):
     return plain_col == name
 
 
+def name_as_kept(db, vault_id, folder_id, name: Optional[str]) -> str:
+    """The stored name that ``name`` stands for in a folder (None: the vault's root) of a vault whose names the server
+    knows: ``name`` itself where a file or a folder there has exactly that one, else ``name`` without its control
+    characters (item_names.as_given), which is how a name is kept today.
+
+    A file from before those characters were taken out on every way in still has them, and ``a<TAB>b.txt`` may stand
+    beside ``ab.txt``. Whoever asks for the first, to read, write over, rename or delete it, must never get the second.
+    One that has expired counts too: it is not found, and nothing else is taken for it."""
+    kept = item_names.as_given(name)
+    if not name or kept == name or '\0' in name:            # the database can store no NUL, so nothing has one
+        return kept
+    from app.core.security import name_blind_index
+    bi = name_blind_index(vault_id, name)
+    there = (db.query(File.id).filter(File.vault_id == vault_id, File.folder_id == folder_id,
+                                      or_(File.name_bi == bi, File.original_name == name)).first()
+             or db.query(Folder.id).filter(Folder.vault_id == vault_id, Folder.parent_folder_id == folder_id,
+                                           or_(Folder.name_bi == bi, Folder.name == name)).first())
+    return name if there is not None else kept
+
+
 def vaults_stored_bytes(db) -> int:
     """Total stored bytes across all active vaults in this deployment (one deployment =
     one customer org): the bytes their counters hold."""
@@ -3001,7 +3021,8 @@ class VaultService:
         # ---- Standard / legacy plaintext rename ----
         # The rule every way a name comes in follows (app/core/item_names.py): whatever an upload takes, a
         # rename takes, or a program that uploads under another name and renames would lose the file.
-        new_name = item_names.as_given(new_name)
+        new_name = name_as_kept(self.db, target.vault_id,
+                                folder.parent_folder_id if folder is not None else file.folder_id, new_name)
         refused = item_names.refusal(new_name)
         if refused is not None:
             raise ValueError(refused)

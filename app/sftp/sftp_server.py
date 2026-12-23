@@ -72,6 +72,7 @@ from app.services.vault_service import (
     require_item_scope,
     filter_listing_for_scope,
     folder_is_navigable,
+    name_as_kept,
     StorageLimitExceeded,
 )
 from app.services.vault_service import FileNotFoundError as VaultFileNotFoundError
@@ -1517,7 +1518,8 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         """Walk folder names from the vault root. '' / [] => vault root (None).
         Raises _PathNotFound if any segment doesn't name a real sub-folder."""
         parent: Optional[uuid.UUID] = None
-        for seg in map(item_names.as_given, segments):
+        for seg in segments:
+            seg = name_as_kept(db, vault_id, parent, seg)
             folder = db.query(Folder).filter(
                 Folder.vault_id == vault_id,
                 Folder.parent_folder_id == parent,
@@ -1534,9 +1536,9 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         """Find a file by its display name within a vault+folder. Matches the
         human ``original_name`` first, then the sanitized stored ``name``. An expired file is
         not found: stat, open, remove and rename all resolve through here. A name is looked for as it is
-        kept, without its control characters: a program that put ``Icon\\r``, which a Mac does, asks for it
-        by that name at once, and took the answer for a failed upload."""
-        name = item_names.as_given(name)
+        kept (name_as_kept): a program that put ``Icon\\r``, which a Mac does, asks for it by that name at
+        once, and took the answer for a failed upload."""
+        name = name_as_kept(db, vault_id, folder_id, name)
         q = db.query(File).filter(
             File.vault_id == vault_id,
             File.folder_id == folder_id,
@@ -1888,6 +1890,8 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             if not self._scope_ok_folder(db, user, vault.id, folder_id):
                 return paramiko.SFTP_NO_SUCH_FILE
             vault_id = vault.id
+            # A file from before that has control characters in its name is written over under that name.
+            filename = name_as_kept(db, vault_id, folder_id, segments[-1])
             can_overwrite = self._may_replace_files(vault_service, user, vault_id)
             # No-clobber: a principal lacking DELETE may CREATE files but may not replace an
             # existing one. Reject at open() (a visible error) rather than silently inserting
@@ -2257,7 +2261,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             target_id = f.id if f is not None else None
             if target_id is None:
                 # Maybe it's a folder being renamed.
-                folder_name = item_names.as_given(old_seg[-1])
+                folder_name = name_as_kept(db, vault.id, folder_id, old_seg[-1])
                 folder = db.query(Folder).filter(
                     Folder.vault_id == vault.id,
                     Folder.parent_folder_id == folder_id,
@@ -2271,7 +2275,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             # parent — so the item's own scope covers both source and destination); else non-existent.
             if not self._scope_ok_item(db, user, vault.id, target_id):
                 return paramiko.SFTP_NO_SUCH_FILE
-            new_name = item_names.as_given(new_seg[-1])
+            new_name = name_as_kept(db, vault.id, folder_id, new_seg[-1])
             replaced_id = None
             if replacing and f is not None:
                 # The file that has the name is deleted: as at a write over it, that needs the authority to
