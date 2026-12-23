@@ -98,8 +98,9 @@ def test_everybody_is_heard_and_seen_and_nothing_can_be_read(crew):  # noqa: F81
                 assert m == n or any(f[i:i + 12] in pieces for f in opened
                                      for i in range(clear, max(clear, len(f) - 11))), (media, n, m)
     # A connection that stands is not taken for a lost one, which the page would give up after a while.
-    assert [page.evaluate("""() => { const { call } = window.GroupCalls._state;
-        return [!!call.lost, call.mesh.lost, call.mesh.whole]; }""") for page in call.pages] == [[False, False, None]] * 3
+    stands = [page.evaluate("""() => { const { call } = window.GroupCalls._state;
+        return [!!call.lost, call.mesh.lost, call.mesh.whole]; }""") for page in call.pages]
+    assert stands == [[False, False, None]] * 3
     # One connection up and one down for each page, however many people there are.
     assert [page.evaluate("() => window.__pcs.filter((pc) => pc.signalingState !== 'closed').length")
             for page in call.pages] == [2, 2, 2]
@@ -276,7 +277,8 @@ def test_without_the_media_server_the_call_goes_on_between_the_browsers(crew, me
         expect(call.pages[n].locator("#group-call-sign")).to_have_text(SIGN)
         expect(call.pages[n].locator("#group-call-trouble")).to_be_hidden()
     # The browser says of itself that the passage closed.
-    assert [m for m in call.own_errors() if not re.search("websocket connection|failed to load resource|/media/rtc", m, re.I)] == [], call.errors
+    closed = re.compile("websocket connection|failed to load resource|/media/rtc", re.I)
+    assert [m for m in call.own_errors() if not closed.search(m)] == [], call.errors
 
 
 def test_a_restart_of_the_vault_is_not_heard(crew):  # noqa: F811
@@ -320,6 +322,8 @@ def test_a_seventh_person_moves_a_direct_call_to_the_media_server(small_calls_di
     call.joins(6)
     for n in range(7):
         call.pages[n].wait_for_function(f"() => ({WAY})() === 'on'", timeout=30000)
+        expect(call.pages[n].locator("#group-call-check")).to_be_hidden()
+        expect(call.pages[n].get_by_text("This call is too large to check.")).to_be_visible(timeout=10000)
     call.everyone(*range(7), timeout=45000)
     _sound_goes_on(call, *range(7), within=30)
     assert call.own_errors() == [], call.errors

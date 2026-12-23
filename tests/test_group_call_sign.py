@@ -136,6 +136,27 @@ out([all.map((a) => a.sign.node.dataset.state), new Set(shown).size, new Set(sho
     assert got == [["checked"] * 6, 1, 6]
 
 
+def test_a_call_of_more_than_six_says_that_it_is_too_large_to_check():
+    """Six are the most that a direct call takes: here the sign is told of a seventh, as in a call through a media
+    server."""
+    got = run("""
+const [ada] = await join('ada', 'ben', 'tom', 'kim', 'lea', 'max');
+const { people } = ada.sign;
+const eva = { person: 'eva-id', shown: 'eva', name: 'e'.repeat(64) };
+const says = (list, connected = true) => {
+    ada.sign.stands(ada.mesh.each.concat(list.includes(eva) ? [{ ...eva, connected, flows: true }] : []));
+    ada.sign.listed(list);
+    return [text(ada.sign.button), text(ada.sign.left), seen(ada.sign.waits)];
+};
+const six = says(people);
+const seven = [says([...people, eva], false), says([...people, eva])];
+const { newest } = ada.sign.rounds;
+await ada.sign.begin();
+out([six, seven, ada.sign.asking, ada.sign.rounds.newest === newest, says(people)]);""")
+    six, large = ["Check this call", "", False], [None, "This call is too large to check.", False]
+    assert got == [six, [large, large], False, True, six], got
+
+
 # ---- coming and going
 
 def test_somebody_joins_and_leaves_after_the_check():

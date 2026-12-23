@@ -27,6 +27,8 @@
     const WORD_MS = 10000;
     // How many checks are left when the page begins to say so.
     const FEW_LEFT = 5;
+    // Nobody reads out numbers to more people than this; the vault begins no check then (app/core/call_list.py).
+    const CHECK_PEOPLE = 6;
 
     const LISTENING = 'Somebody may be listening. Leave this call and do not use it for anything private.';
 
@@ -266,6 +268,7 @@
          *  while somebody still reads the old ones aloud, and what is then different says nothing. */
         async begin() {
             this.open = true;
+            if (this.large) { this.draw(); return; }
             if (this.asking || !this.rounds || this.missing().length || this.unanswered().length) {
                 this.draw();
                 return;
@@ -285,6 +288,8 @@
             }
             this.draw();
         }
+
+        get large() { return this.others.length + 1 > CHECK_PEOPLE; }
 
         toldNow(what) {
             Object.assign(this, { asking: false, told: what, blamed: [] });
@@ -493,19 +498,20 @@
             this.node.dataset.check = waiting ? 'waiting' : shows ? 'numbers' : 'none';
             this.node.dataset.round = String((view && view.round) || '');
             const answers = view ? this.unanswered().length : 0;
-            this.button.hidden = !flows || shows || waiting;
+            this.button.hidden = !flows || shows || waiting || this.large;
             this.button.disabled = !this.rounds || missing.length > 0 || (done && !answers);
             this.renew.hidden = !shows || answers > 0;
             this.renew.disabled = missing.length > 0 || done;
             const failed = !waiting && !shows && !!this.told && !['read', 'new'].includes(this.told);
             this.hide.hidden = !shows && !failed;
             say(this.hide, shows ? 'Hide the numbers' : 'Close');
-            this.waits.hidden = !flows || !missing.length || waiting || (shows && answers > 0);
+            this.waits.hidden = !flows || !missing.length || waiting || (shows && answers > 0) || this.large;
             say(this.waits, `Not connected to ${listed(missing.map((one) => one.shown))} yet.`);
             const told = waiting ? 'waiting' : failed || (shows && answers > 0) ? this.told : '';
             this.note.dataset.say = told;
             say(this.note, told === 'waiting' ? 'Waiting for everyone\'s page.' : this.words(told, state));
-            say(this.left, state.roundsLeft > FEW_LEFT ? '' : done ? 'This call cannot be checked any more.'
+            say(this.left, this.large ? (flows ? 'This call is too large to check.' : '')
+                : state.roundsLeft > FEW_LEFT ? '' : done ? 'This call cannot be checked any more.'
                 : `You can check this call ${state.roundsLeft} more ${state.roundsLeft === 1 ? 'time' : 'times'}.`);
             this.stop.hidden = !this.trouble;
             say(this.stopText, this.trouble ? WHOLE[this.trouble.is] : '');

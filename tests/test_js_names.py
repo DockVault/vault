@@ -35,7 +35,7 @@ def _twice(code: str) -> list:
 def test_the_look_itself_finds_a_name_said_twice():
     in_class = "    class A {\n        get lost() { return 1; }\n\n        lost(live) {\n        }\n    }\n"
     assert _twice(in_class) == [(4, "lost")]
-    in_object = "        return {\n            async open(peer) {\n            },\n            open: (track) => 1,\n        };\n"
+    in_object = "    return {\n        async open(peer) {\n        },\n        open: (track) => 1,\n    };\n"
     assert _twice(in_object) == [(4, "open")]
     assert _twice("    class A {\n        get way() { return 1; }\n        set way(to) {\n        }\n    }\n") == []
 
