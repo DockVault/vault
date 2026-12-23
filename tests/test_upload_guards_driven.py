@@ -81,7 +81,8 @@ const uploadManager = { items: new Map(), _samePlace: () => true, _holdsName: ()
         return { say: (t) => h.said.push(t), wants: (f) => !h.dropped.has(f.name), end: () => { h.over = true; } }; },
     _sameNameRows: () => [], _knownFrom: (rows) => ({ rows }),
     enqueueNamed(list, place) { enqueued.push(...list.map(e => ({ name: e.name, size: e.file.size,
-        sealedFrameByFrame: !!e.zkPlain, refusedButQueued: !e.zkPlain, replaces: e.replaces || null }))); } };
+        sealedFrameByFrame: !!e.zkPlain, refusedButQueued: !e.zkPlain, replaces: e.replaces || null,
+        ...(e.keepBoth ? { keepBoth: e.keepBoth } : {}) }))); } };
 class File { constructor(parts, name, opts) { this.name = name; this.size = parts.reduce((n, p) => n + (p.byteLength || p.size || 0), 0); this.type = (opts || {}).type || ''; }
     slice() { return this; } async arrayBuffer() { return new ArrayBuffer(this.size); } }
 const file = (name, size) => ({ name, size, type: '', arrayBuffer: async () => new ArrayBuffer(size) });
@@ -326,6 +327,41 @@ def test_one_skipped_file_leaves_the_others_and_is_named():
     assert out["went"] == [["b", "id-b"], ["free", None]]
     assert out["noted"] == [[["a", "c"], None]], "one row for the whole drop, in the folder it was dropped into"
     assert out["count"] == 2
+
+
+def test_what_was_chosen_goes_with_the_file():
+    """"Keep both" goes on by itself when the next name is taken too, a name somebody typed is asked about; and of two
+    files of one name, sealed under different keys, both are named."""
+    out = _upload_files(ONE_EACH + """
+    state.currentFiles.push({ id: 'id-a2', name: 'a', type: 'file' });
+    ask = async (name) => ({ a: { action: 'overwrite' }, b: { action: 'autorename', name: 'b - 1' },
+        c: { action: 'rename', name: 'typed' } })[name];
+    await uploadFiles(['a', 'b', 'c'].map((name) => file(name, 1)));
+    out.went = enqueued.map((e) => [e.name, e.replaces && e.replaces.files, e.keepBoth || null]);""")
+    assert out["went"] == [["a", ["id-a", "id-a2"], None], ["b - 1", None, {"base": "b", "tried": []}],
+                           ["typed", None, None]], out
+
+
+def test_a_drop_that_waited_looks_again_when_its_turn_comes():
+    """The list may be on its way again by then, or the person signed out; its rows go either way."""
+    out = _upload_files(ONE_EACH + """
+    const turn = async (meanwhile) => { const open = []; held.length = 0; enqueued.length = 0; said.length = 0;
+        ask = (name) => new Promise((resolve) => open.push([name, resolve]));
+        const first = uploadFiles([file('a', 1)]), second = uploadFiles([file('free', 1)]); await rest();
+        meanwhile(); open[0][1]({ action: 'skip' }); await first; await second;
+        return { went: went(), said: said.slice(), over: held.map((h) => h.over) }; };
+    out.still = await turn(() => {});
+    out.opening = await turn(() => { listed = false; }); listed = true;
+    // Two folders' questions, one behind the other; the second one's person signs out before it is asked.
+    const open = []; asked.length = 0; ask = (name) => new Promise((resolve) => open.push([name, resolve]));
+    const first = uploadFiles([file('a', 1)]);
+    await rest(); state.currentFolderId = 'D'; const second = uploadFiles([file('b', 1)]); await rest();
+    uploadManager._epoch = 1; open[0][1]({ action: 'skip' }); await first; await rest();
+    out.signedOut = open.map(([name]) => name); if (open[1]) open[1][1]({ action: 'skip' }); await second;""")
+    assert out["still"]["went"] == [["free", None]] and set(out["still"]["over"]) == {True}, out["still"]
+    assert out["opening"]["went"] == [] and "being opened again" in out["opening"]["said"][-1], out["opening"]
+    assert set(out["opening"]["over"]) == {True}, out["opening"]
+    assert out["signedOut"] == ["a"], out
 
 
 def test_a_second_drop_waits_for_the_question_about_the_first():

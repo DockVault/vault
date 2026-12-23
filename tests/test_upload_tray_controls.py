@@ -608,6 +608,140 @@ def test_the_answer_for_all_counts_only_for_the_rows_the_window_shows():
     assert out["once"] == [1, {"o": ["done", ["of-o"]], "p": ["done", ["of-p"]]}], out["once"]
 
 
+ZK_NAMES = """
+    const sealedAs = (name, id, epoch) => `${name} for ${id} at ${epoch}`;
+    globalThis.eccLib = () => ({ encryptName: async (name, dek, vault, what, epoch, id) => sealedAs(name, id, epoch),
+        decryptName: async (sealed) => sealed.split(' for ')[0], nameBlindIndex: async (name) => 'index of ' + name });
+    globalThis.zkGetWriteDek = globalThis.zkGetVaultDek = async () => 'key';
+    globalThis.zkUploadNameCandidates = async (lib, name) => ['index of ' + name, 'older index of ' + name];
+    zkUploadStore.schemaVersion = () => 1; const kept = [];
+    zkUploadStore.put = async (record) => { kept.push(record); return { ok: true }; };
+    const zk = (extra) => ours({ replaces: null, isZk: true, clientFileId: 'obj', zkKeyVersion: 3, zkPipelined: true,
+        frameMacs: [], zkStream: { resumeState: () => ({}) }, encName: sealedAs('X', 'obj', 3), nameBi: 'index of X',
+        nameBiCandidates: ['index of X'], ...extra });
+"""
+
+
+def test_another_name_in_a_zero_knowledge_vault_is_told_with_its_own_index():
+    """The server tells names apart by the index alone: with the old one, the file would stand under its new name and
+    be taken for the old."""
+    out = _serve(TAKEN + ZK_NAMES + """
+    fresh(zk({ mayReplace: ['F'] })); server.completes = [taken()]; answers = [{ action: 'rename', name: 'Y' }];
+    await um._run('o'); out.renamed = await rest(); out.kept = kept.at(-1);
+    // Rebuilt after a reload, the row shows a placeholder: the question and the free name are about its own name.
+    fresh(zk({ restored: true, fileName: '(encrypted upload)' })); server.completes = [taken()]; questions.length = 0;
+    answers = [{ action: 'autorename' }]; await um._run('o'); out.rebuilt = await rest(); out.asked = questions.slice();
+    """, extra=("_resumeRecord(it) {",))
+    new = {"enc_name": "Y for obj at 3", "name_bi": "index of Y",
+           "name_bi_candidates": ["index of Y", "older index of Y"]}
+    assert out["renamed"]["told"] == [{"file_id": "obj", "replaces": ["F"]},
+                                      {"file_id": "obj", "replaces": "none", "new_name": new}], out["renamed"]
+    # ... and so does the record a reload goes on from.
+    assert (out["kept"]["encName"], out["kept"]["nameBi"]) == ("Y for obj at 3", "index of Y"), out["kept"]
+    assert out["asked"][0][:2] == ["X", "X - 2"], out["asked"]
+    assert out["rebuilt"]["told"][1]["new_name"]["name_bi"] == "index of X - 2", out["rebuilt"]
+
+
+def test_what_an_answer_carries_to_the_server():
+    out = _serve(TAKEN + """
+    const asks = (id, extra) => sent(id, id + '-sess', { status: 'asks', standing, canReplace: true, mayReplace: ['F'],
+        ...extra });
+    const answered = async (answer, ...rows) => { fresh(...rows); answers = [answer]; questions.length = 0;
+        await um.choose('o'); return rest(); };
+    // Two files have the name, sealed under different keys: both are named, or the server asks for ever.
+    out.both = await answered({ action: 'overwrite' },
+        asks('o', { standing: [{ id: 'G', size: 1 }, { id: 'I', size: 2 }] }));
+    // The later answer counts when two rows of one name meet at the finish.
+    const seq = um.seq; await answered({ action: 'overwrite' }, asks('o', { askedAt: 1 }));
+    out.later = um.items.get('o').askedAt > 100;
+    // A name typed for one file is for that file alone.
+    out.rename = await answered({ action: 'rename', name: 'Y', applyAll: true },
+        asks('o'), asks('p', { fileName: 'P' }));
+    out.other = [um.items.get('p').fileName, um.items.get('p').status];
+    // A row in the tray has "X - 2" already.
+    out.free = await answered({ action: 'autorename' }, asks('o'),
+        sent('p', 'p-sess', { fileName: 'X - 2', status: 'asks' }));
+    // Taken away while the answers are carried out: not sent.
+    const away = asks('p'), first = um._answered;
+    um._answered = async function (it, answer) { um._answered = first; um.items.delete('p');
+        return first.call(um, it, answer); };
+    const waved = [], start = um._start;
+    um._start = function (it) { waved.push(it.id); return start.call(um, it); };
+    await answered({ action: 'overwrite', applyAll: true }, asks('o'), away);
+    out.waved = waved.slice(); um._start = start;
+    // The server says "taken" to every name there is: not for ever.
+    server.completes = []; fresh(ours({ replaces: null }));
+    server.onRequest = async (method, url) => { if (url.endsWith('/complete')) server.completes = [taken()]; };
+    answers = [{ action: 'autorename' }]; questions.length = 0;
+    const over = (it) => server.told.length > 1 && it.status === 'asks' && !it.keepBoth;
+    await um._run('o'); for (let k = 0; k < 9000 && !over(um.items.get('o')); k++) await settle();
+    out.end = { status: um.items.get('o').status, times: server.told.length, asked: questions.length };
+    """)
+    assert out["both"]["told"] == [{"replaces": ["G", "I"]}], out["both"]
+    assert out["later"] is True
+    assert out["rename"]["name"] == "Y" and out["other"] == ["P", "asks"], out
+    assert out["free"]["told"] == [{"replaces": "none", "new_name": {"file_name": "X - 3"}}], out["free"]
+    assert out["waved"] == ["o"], out["waved"]
+    assert out["end"]["status"] == "asks" and out["end"]["asked"] == 1 and 90 < out["end"]["times"] < 110, out["end"]
+
+
+def test_the_start_says_what_it_may_replace_and_sent_again_it_has_its_own_name():
+    js = APP_JS.read_text(encoding="utf-8")
+    start = _method(js, "async _init(it) {")
+    out = _serve(TAKEN + """
+    const opened = []; const realInit = ({ """ + start + """ })._init;
+    um._init = async function (it) { return realInit.call(this, it); };
+    um._serverMs = () => 0;
+    const really = um._send; um._send = function (it, url, opts, ...more) {
+        if (opts.method === 'POST' && url.endsWith('/uploads')) {
+            opened.push(JSON.parse(opts.body));
+            return Promise.resolve({ ok: true, json: async () => ({ session_id: 's-new' }) });
+        }
+        return really.call(this, it, url, opts, ...more); };
+    const picked = (extra) => ours({ replaces: null, sessionId: null, received: new Set(), lastPut: null, chunkSize: 10,
+        file: { size: 10, slice: () => ({ arrayBuffer: async () => new ArrayBuffer(10) }) }, ...extra });
+    fresh(picked({ mayReplace: ['F'] })); await um._run('o');
+    fresh(picked()); await um._run('o'); out.said = opened.map((o) => o.replaces);
+    // Renamed, then expired, which the finish says or a look at the session before it: the new session is opened under
+    // the new name, and its finish has none to change.
+    for (const [key, how] of [['finish', () => { server.completes = [{ ok: false, status: 410,
+            json: async () => ({ detail: 'Upload session expired' }) }]; }],
+        ['look', () => { server.held = { status: 'expired' };
+            Object.assign(um.items.get('o'), { lastPut: null, replaces: chose() }); }]]) {
+        opened.length = 0; fresh(picked({ sessionId: 'new-sess', received: new Set([0]), renamed: true, fileName: 'Y',
+            lastPut: { complete: true, bytes_received: 10 } })); how();
+        await um._run('o'); const error = row('o').error; server.held = null; server.told = [];
+        um.resume('o'); await um.lastRun;
+        out[key] = { error, opened: opened.map((o) => o.file_name), told: server.told, after: row('o').status };
+    }
+    """)
+    assert out["said"] == [["F"], "none"], out["said"]
+    for key in ("finish", "look"):
+        r = out[key]
+        assert "waited too long" in (r["error"] or ""), (key, r)
+        assert r["opened"] == ["Y"] and r["told"] == [{"replaces": "none"}] and r["after"] == "done", (key, r)
+
+
+def test_a_row_that_waits_for_the_files_before_it_holds_no_name():
+    out = _serve("""
+    out.holds = ['waiting', 'asks', 'uploading', 'paused', 'error', 'done'].filter(
+        (status) => um._holdsName(sent('o', null, { status })));
+    """)
+    assert out["holds"] == ["asks", "uploading", "paused", "error"], out
+
+
+def test_one_question_at_a_time_whatever_became_of_the_one_before():
+    out = _serve("""
+    const open = []; const asks = (name) => askInTurn(() => new Promise((yes, no) => open.push([name, yes, no])));
+    const names = () => open.map(([name]) => name);
+    const first = asks('a').catch(() => 'broke'), second = asks('b');
+    await settle(); out.one = names(); open[0][2](new Error('x'));
+    out.first = await first; await settle(); out.two = names();
+    open[1][1]('yes'); out.second = await second;
+    """)
+    assert out == {"one": ["a"], "first": "broke", "two": ["a", "b"], "second": "yes"}, out
+
+
 def test_an_upload_that_waited_too_long_says_so_and_can_be_sent_again():
     out = _serve(TAKEN + """
     const gone = (status, detail) => ({ ok: false, status, json: async () => ({ detail }) });
