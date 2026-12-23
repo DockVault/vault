@@ -672,6 +672,9 @@ def set_provider_state(provider_id: str, body: ProviderState, request: Request,
             raise _refused(refusal)
     _step_up(db, current_user, request)        # may commit (a receipt is used once)
     row = _row_or_404(db, provider_id, lock=True)
+    if row.state == body.state:                # another request turned it so while this waited
+        db.rollback()
+        return {"provider": providers.public(db, row), "changed": False}
     if body.state == providers.ENABLED:
         refusal = providers.enable_refusal(db, row)
         if refusal is not None:

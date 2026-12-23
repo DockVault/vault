@@ -7833,6 +7833,7 @@ def _mint_reset_link(db: Session, user, base_url: str, *, created_by_id,
     if not pepper_ok(_reset_pepper()):
         return None
     _, ttl = _password_reset_policy(db)
+    _sessions_turn(db, user.id)               # of two made at once the later ends the earlier, as one after the other
     plaintext = _add_reset_token(db, user, created_by_id=created_by_id,
                                  expires_at=datetime.utcnow() + timedelta(minutes=ttl), made_by_other=made_by_other)
     db.commit()
@@ -15787,6 +15788,8 @@ async def confirm_my_passkey(
     current_user = _account_in_its_turn(db, current_user, request)
     db.expire(row)
     row = _passkey_of(db, current_user.id, passkey_id)
+    if not (row.provisional_until and row.provisional_until > now):          # confirmed while this waited
+        return _passkey_public(db, row, now)
     row.provisional_until = None
     # A second factor of the person's own changed (the key now counts as one): the devices of their sign-ins that
     # have ended get no more notices (app/core/push_notices.py), in this transaction.
@@ -15835,6 +15838,9 @@ async def admin_remove_passkey(
         raise HTTPException(status_code=404, detail="User not found")
     if target.id == current_user.id:
         raise HTTPException(status_code=400, detail="Remove your own passkeys from your profile.")
+    # With the account's turn, in which its keys change: of two that remove the same key the second finds it removed,
+    # and asks nobody to approve that.
+    _sessions_turn(db, target.id)
     row = _passkey_of(db, target.id, passkey_id)
     outcome = _credential_change(db, current_user, target, cc.PASSKEY,
                                  summary=_request_summary(cc.PASSKEY, key_name=row.label or ""),

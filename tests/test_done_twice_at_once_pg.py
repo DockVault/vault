@@ -13,8 +13,12 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from test_two_at_once_pg import _at_once, _bare, _person, _request, engine, person, sessions  # noqa: F401
-from app.api import api_server as api, ecc_router, email_studio_router, push_router, user_management_api
-from app.core import chat, kept_chats, kept_tables, models as m, one_at_a_time, push_notices, vault_access
+from app.api import (
+    api_server as api, ecc_router, email_studio_router, push_router, sso_providers_router, user_management_api,
+)
+from app.core import (
+    chat, kept_chats, kept_tables, models as m, one_at_a_time, push_notices, second_factor, vault_access,
+)
 from app.core.config import settings
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
@@ -410,6 +414,70 @@ def test_the_choice_about_notices_is_kept_by_both(sessions, engine, person, monk
                                                  db) == {}
         return one
     assert _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id = '{person}'", ask(True), ask(False)) == [True] * 2
+
+
+def _passkey(sessions, whose, **more):                                                       # noqa: F811
+    with sessions() as db:
+        db.add(m.WebAuthnCredential(id=(key := uuid.uuid4()), user_id=whose, credential_id=key.bytes,
+                                    public_key_cose=b"k", cose_alg=-7, **more))
+        db.commit()
+    return key
+
+
+def test_somebody_elses_passkey_is_removed_once(sessions, engine, person):                   # noqa: F811
+    """The second found the key while it stood, and asked another administrator to approve that it be removed."""
+    mine, _another = _person(sessions, m.RoleEnum.ADMIN), _person(sessions, m.RoleEnum.ADMIN)
+    key = _passkey(sessions, person)
+    ask = _asked(api.admin_remove_passkey, mine, user_id=person, passkey_id=key)
+    said = _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id = '{person}'", ask, ask)
+    assert sorted(map(str, said)) == ["404", "done"]
+    with sessions() as db:
+        changes = db.query(m.CredentialChange).filter_by(target_user_id=person).all()
+        assert [c.status for c in changes] == ["made"]
+
+
+def test_a_passkey_is_confirmed_once(sessions, engine, person, monkeypatch):                 # noqa: F811
+    key = _passkey(sessions, person, provisional_until=SOON)
+    monkeypatch.setattr(api, "_passkey_vouchers", lambda *a: True)
+    monkeypatch.setattr(api, "_sf_requirement_for", lambda *a: ({"must_enroll": False}, True))
+    monkeypatch.setattr(api, "_current_session_hash", lambda request: None)
+    monkeypatch.setattr(api, "_authenticator_app_older_than", lambda *a: True)
+    monkeypatch.setattr(second_factor, "consume_step_up_receipt_detail", lambda *a, **k: "totp")
+    before = _recorded(sessions, "passkey_confirmed")
+    ask = _asked(api.confirm_my_passkey, person, passkey_id=key)
+    held = f"SELECT 1 FROM webauthn_credentials WHERE id = '{key}'"
+    assert _at_once(sessions, engine, held, ask, ask) == ["done", "done"]
+    assert _recorded(sessions, "passkey_confirmed") - before == 1
+
+
+def test_of_two_reset_links_made_at_once_one_is_left(sessions, engine, person, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(api, "_reset_pepper", lambda: "p" * 64)
+
+    async def ask(db):
+        return bool(api._mint_reset_link(db, db.get(m.User, person), "", created_by_id=person))
+    assert _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id = '{person}'", ask, ask) == [True, True]
+    with sessions() as db:
+        assert db.query(m.PasswordResetToken).filter_by(user_id=person, consumed_at=None).count() == 1
+
+
+@pytest.mark.parametrize("was, asked", [("enabled", "disabled"), ("disabled", "enabled")])
+def test_a_sign_in_provider_is_turned_on_or_off_once(sessions, engine, monkeypatch, was, asked):  # noqa: F811
+    told = []
+    monkeypatch.setattr(sso_providers_router, "_step_up", lambda *a: None)
+    monkeypatch.setattr(sso_providers_router, "_refuse_locked", lambda: None)
+    monkeypatch.setattr(sso_providers_router.providers, "enable_refusal", lambda db, row: None)
+    monkeypatch.setattr(sso_providers_router, "_tell_administrators", lambda *a: told.append(a))
+    me, before = _person(sessions, m.RoleEnum.ADMIN), _recorded(sessions, "sso_provider_updated")
+    with sessions() as db:
+        db.add(m.SsoProvider(id=(one := uuid.uuid4()), name=str(one), kind="oidc", state=was))
+        db.commit()
+
+    async def ask(db):
+        return sso_providers_router.set_provider_state(
+            str(one), sso_providers_router.ProviderState(state=asked), _request(), db.get(m.User, me), db)["changed"]
+    said = _at_once(sessions, engine, f"SELECT 1 FROM sso_providers WHERE id = '{one}'", ask, ask)
+    assert sorted(said) == [False, True] and len(told) == 1
+    assert _recorded(sessions, "sso_provider_updated") - before == 1
 
 
 def test_as_it_stands_reads_the_row_again_and_locks_it(sessions, engine, person):            # noqa: F811
