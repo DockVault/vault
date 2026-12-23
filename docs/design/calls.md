@@ -619,7 +619,7 @@ newest only, or none would arrive in time then.
 
 **Between the browsers.** Without a media server (today: always) the same list is numbered, with no keeper, and each
 newcomer's public key goes round with the change. `group_calls.fall_back` turns a call from one way to the other, as
-one change for everyone and for good; what asks the media server whether it is gone comes with it.
+one change for everyone and for good; section 5c says when, and what asks.
 
 **The check that nobody is in the middle.** The vault numbers its rounds and passes the steps on; it keeps no result.
 A press while a round runs (10 s) joins it, unless the page says that this round is over there (`after`), and a round
@@ -801,10 +801,18 @@ before anything is asked of the database.
 answers; asked once, as the call starts. Any other goes between the browsers and holds six. How many people one through
 the media server holds is a setting (2 to 50, 10 by default).
 
+**Keeping small calls direct** is a setting, off by default. With it such a call starts between the browsers and moves
+to the media server when a seventh person joins, once, and stays there when people leave again. The vault asks the
+media server before it takes any lock; when that does not answer, the seventh is told that the call is full, and why.
+The move is one numbered change, the same one that brings the seventh in, and it names the keeper and the next. From
+then on the vault passes no setup messages between browsers any more; connections that stand need none, so the pages
+can keep them until the first sound through the media server.
+
 **When the media server is gone.** A page that hears nothing asks the vault (`POST .../media/silent`), which asks the
 media server. While that answers, the page connects again; when it does not, within a second, the call moves back to
 the browsers for everyone and for good, as one numbered change of the list (section 5b). That way holds six people:
-a call with more waits for the media server instead.
+a call with more waits for the media server instead. The vault keeps when that was (`fell_at`), so that a media server
+that comes and goes does not move a call up and down: a seventh person is told that it stays at six, and why.
 
 **When the vault restarts,** the call is heard through: sound and pictures do not pass the vault. The pages connect
 again when it is back and keep their connection to the media server. The vault then follows every room it still has
@@ -828,8 +836,8 @@ a random name, connects to it and reads which addresses it gives out, and says w
 network or is not where the vault's name points to. Whether sound comes through to a person only their browser can
 tell.
 
-**What is kept.** On the call, the room's random name until the media server has closed the room. The media server
-that comes with the vault logs errors only.
+**What is kept.** On the call, the room's random name until the media server has closed the room, and when the call had
+to leave that server. The media server that comes with the vault logs errors only.
 
 ## 6. Not built, and why
 
