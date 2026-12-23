@@ -5,6 +5,7 @@ Implements a comprehensive schema for users, credentials, vaults, files, permiss
 from datetime import datetime, timedelta
 from typing import Optional, List
 from enum import Enum as PyEnum
+import sys
 import uuid
 
 from sqlalchemy import (
@@ -3810,8 +3811,14 @@ def _computed_on_sqlite(element, compiler, **kw):
 
 
 def _sqlite_wrap_sha256(dbapi_connection, _record) -> None:
-    import sqlite3
-    if isinstance(dbapi_connection, sqlite3.Connection):
+    """Give a SQLite connection dv_wrap_sha256; any other connection is left as it is.
+
+    The image has no sqlite3 (the Dockerfile removes _sqlite3), so this never imports it: it listens to every
+    engine's connections, and an import here failed the first PostgreSQL connection and the start with it. A
+    SQLite engine has already imported sqlite3 (its dialect loads the module when the engine is made), so a
+    SQLite connection always finds it in sys.modules."""
+    sqlite3 = sys.modules.get("sqlite3")
+    if sqlite3 is not None and isinstance(dbapi_connection, sqlite3.Connection):
         dbapi_connection.create_function("dv_wrap_sha256", 1, _wrap_sha256, deterministic=True)
 
 
