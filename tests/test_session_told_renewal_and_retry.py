@@ -439,13 +439,14 @@ globalThis.__end = (reason, unsent, stopped, unsaved) => {
 };
 """) + r""", { filename: 'app-reasons.js' });
 const got = {};
-for (const [name, reason, unsent, stopped, unsaved] of [['ended', SessionWatch.REASONS.ran_out, true, false],
-                                               ['nothing', SessionWatch.REASONS.ran_out, false, false],
-                                               ['no_code', 'Something the server alone knows.', true, false],
-                                               ['no_reason', '', true, false],
-                                               ['download', SessionWatch.REASONS.ran_out, false, true],
-                                               ['save', 'Your password was changed. Sign in again.', false, false, true],
-                                               ['both', '', true, true]]) {
+const ENDS = [['ended', SessionWatch.REASONS.ran_out, true, false],
+    ['nothing', SessionWatch.REASONS.ran_out, false, false],
+    ['no_code', 'Something the server alone knows.', true, false],
+    ['no_reason', '', true, false],
+    ['download', SessionWatch.REASONS.ran_out, false, true],
+    ['save', 'Your password was changed. Sign in again.', false, false, true],
+    ['both', '', true, true]];
+for (const [name, reason, unsent, stopped, unsaved] of ENDS) {
     const [named, note] = globalThis.__end(reason, unsent, stopped, unsaved);
     got[name] = { kept: kept.get('reason'), named, note: JSON.parse(note) };
 }

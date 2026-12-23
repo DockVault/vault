@@ -19,8 +19,8 @@
  *
  * The four pages stay in the document, so what is typed in one is still there after a look at another; its tab carries
  * a dot meanwhile. Closing the window asks once when something typed would be lost, and waits for what is being saved
- * (static/js/account-saves.js, through which everything here is sent). Profile and SFTP have a Save in the footer;
- * everything else acts by itself, each with its own button.
+ * (static/js/account-saves.js, through which everything here is sent). Loading the page again, or leaving it, lets the
+ * browser ask. Profile and SFTP have a Save in the footer; everything else acts by itself, each with its own button.
  *
  * The parts drawn elsewhere: the full name and the phone number (static/js/person-details.js), two-factor and passkeys
  * (static/js/app.js), single sign-on (static/js/sso.js), the sounds (static/js/sounds.js).
@@ -319,7 +319,23 @@
             if (!stands()) return false;
         }
         const what = lost(now ? Object.keys(HELD).filter(AccountSaves.has).map((one) => HELD[one]) : []);
-        return !what || (await showConfirm(`${why} ${what}`, title, null, go) && stands());
+        settled = (!what || await showConfirm(`${why} ${what}`, title, null, go)) && stands();
+        return settled;
+    }
+
+    let settled = false;       // the page goes by a press that was asked about: the browser does not ask again
+
+    // The page is loaded again, or left for another address, by the browser itself: it asks, in its own words, while
+    // something is being saved, recovery codes are only here, or something typed would have to be typed anew. A
+    // password or a code from an app or a mail is not worth the question. A sign-out leaves nothing to ask about.
+    function onLeaving(e) {
+        if (settled) return;
+        const here = isOpen() && !temporary && (codes() || switched().length > 0
+            || (window.PersonDetails && PersonDetails.unsaved())
+            || ['us-new-email', ...KEY_FIELDS].some((id) => holds(el(id))));
+        if (!here && !AccountSaves.doing() && !AccountSaves.unseen()) return;
+        e.preventDefault();
+        e.returnValue = '';                                 // for the browsers that go by this
     }
 
     // ---- the forms that open under their line ----------------------------------------------------------------------
@@ -836,6 +852,8 @@
         const modal = windowOf();
         if (!modal || modal.dataset.wired) return;
         modal.dataset.wired = 'true';
+        window.addEventListener('beforeunload', onLeaving);
+        ['pointerdown', 'keydown'].forEach((type) => document.addEventListener(type, () => { settled = false; }, true));
         const on = (id, type, run) => el(id).addEventListener(type, run);
 
         // Asked as the menu opens, so that the window opens with the tabs this vault has.

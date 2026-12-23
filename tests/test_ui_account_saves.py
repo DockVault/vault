@@ -872,6 +872,62 @@ def test_new_codes_nobody_has_seen_are_said_until_they_are_in_sight(page: Page, 
     expect(page.locator("#us-2fa-body")).to_contain_text("aaaa-bbb9")
 
 
+# --------------------------------------------------------------------------- the page is loaded again, or left
+
+def _browser_asks(page):
+    return page.evaluate("() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))")
+
+
+def test_the_browser_asks_before_the_page_goes_with_something_typed_or_being_saved(page: Page, opened, save):
+    assert _browser_asks(page) is False
+    SAVES[save][0](page, opened)
+    assert _browser_asks(page) is (save != "password")        # which is typed again in a moment
+    method, path = SAVES[save][2]
+    page.evaluate("(rule) => hold(...rule)", [method, path, BUSY])
+    page.click(SAVES[save][1])
+    page.wait_for_function("() => window.asked.length === 1", timeout=10000)
+    page.click("#us-close")
+    page.click("#us-close")
+    expect(page.locator(WINDOW)).to_be_hidden()
+    assert _browser_asks(page) is True                        # on its way, the window closed over it
+    _release(page)
+    _toast(page, SAVES[save][5])
+    assert _browser_asks(page) is False                       # it was told
+
+
+def test_the_browser_asks_while_only_the_page_holds_the_new_recovery_codes(page: Page, opened):
+    message = _new_codes_behind_a_closed_window(page)
+    assert _browser_asks(page) is True
+    message.get_by_role("button", name="Show").click()
+    expect(page.locator("#us-2fa-body")).to_contain_text("aaaa-bbb9", timeout=10000)
+    assert _browser_asks(page) is True
+    page.click("#us-2fa-codes-kept")
+    expect(page.locator("#us-2fa-codes-kept")).to_have_count(0, timeout=10000)
+    assert _browser_asks(page) is False
+
+
+def test_the_browser_asks_nothing_after_a_sign_out_or_a_press_that_asked_already(page: Page, opened):
+    """The browser's own question, once: at a reload with something typed, and not at one the window asked about."""
+    asked = []
+    page.on("dialog", lambda dialog: (asked.append(dialog.type), dialog.accept()))
+    _details(page, opened)
+    page.reload()
+    assert asked == ["beforeunload"]
+    open_account(page)
+    _details(page, opened)
+    show_tab(page, "preferences")
+    page.select_option("#us-skin", "v1")
+    with page.expect_navigation():
+        page.click("#confirm-modal-confirm-btn")
+    assert asked == ["beforeunload"]
+    open_account(page)
+    _email(page, opened)
+    _send(page, opened, "details")                            # typed, and on its way
+    assert _browser_asks(page) is True
+    assert page.evaluate("() => { logout(SIGN_OUT_ASKED);"
+                         " return !window.dispatchEvent(new Event('beforeunload', { cancelable: true })); }") is False
+
+
 # --------------------------------------------------------------------------- the code for a new address
 
 def test_after_three_wrong_codes_the_page_says_to_send_a_new_one(page: Page, opened):
