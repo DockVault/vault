@@ -4243,8 +4243,6 @@
                                     <div id="us-2fa-body"></div>
                                 </div>
 
-                                <p class="form-help us-credential" id="us-keys-kept" hidden></p>
-
                                 <!-- Filled by app.js (renderAccountPasskeys) when the vault offers passkeys. -->
                                 <div class="us-section us-credential" id="us-passkeys-section" style="display: none;">
                                     <h4 class="us-section-title">Passkeys</h4>
@@ -4259,7 +4257,8 @@
                             </div>
 
                             <div class="us-page" id="us-page-sftp" role="tabpanel" aria-labelledby="us-tab-sftp" hidden>
-                                <div class="us-section us-credential">
+                                <p class="alert alert-info us-credential" id="us-keys-kept" hidden>This vault has SFTP turned off, so these keys sign nobody in. They would work again if it is turned on. Remove those you no longer want.</p>
+                                <div class="us-section us-credential" id="us-sftp-access">
                                     <h4 class="us-section-title">Access</h4>
                                     <label class="checkbox-row"><input type="checkbox" id="us-sftp-enabled" aria-describedby="us-sftp-error us-sftp-held"><span>SFTP access</span></label>
                                     <label class="checkbox-row"><input type="checkbox" id="us-sftp-pw-auth" aria-describedby="us-sftp-error us-sftp-held"><span>Sign in to SFTP with your password</span></label>
@@ -4962,7 +4961,7 @@
     <script src="/static/js/account-menu.js?v=20261222a" integrity="sha384-fiKb04iSs40JFjZpMfvxAgJ6o2ZF+ccQpnhZwMqA5kg4j8acocirX4a6jTNyW0ci"></script>
     <script src="/static/js/account-pages.js?v=20261221a" integrity="sha384-OUK7EGmP6m16mrR3NWCGN7vjecKFteG0702o4iIESkiNtKgBeBAC5la7glkl6AZw"></script>
     <!-- "Your account", its tabs and forms. -->
-    <script src="/static/js/account-window.js?v=20261222a" integrity="sha384-IqYvBre1SL972uN7w+w7vJlwb94zm86JbxkECHC3dwmEfX1SY3m6d+ZUHlxPCCEv"></script>
+    <script src="/static/js/account-window.js?v=20261222a" integrity="sha384-ZLiUD5S/zsO9I2a0Iu2d3OtDQWXblJOs/GWfbV+BfrGqN0NY+w9mfHGqlncxKAVc"></script>
     <script src="/static/js/compliance.js?v=20261223a" integrity="sha384-tEWjzXo/KklK/NCFUdH9dKJM8nAwb9MlF7u6lBH/MXy/0ASH/Azk4D3WVRcPwud3"></script>
     <script src="/static/js/settings-decoys.js?v=20261217a" integrity="sha384-6OYdpzuGM8W3rexsBBLX22gnT/GG+MQSoIfo7MfXCeSo/KR6eauvL0ab2Ih7KAbW"></script>
     <script src="/static/js/main-vault.js?v=20261221a" integrity="sha384-Jy9PABdX7E4nGiRw6tk7BfQqnsxIdQCxEIRBGwpOLBbW3eAdD26mWQnA6WNKIqWd"></script>

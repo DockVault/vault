@@ -499,13 +499,75 @@ def test_after_three_wrong_codes_the_page_says_to_send_a_new_one(page: Page, ope
 
 # --------------------------------------------------------------------------- where the vault runs no SFTP
 
+def NO_SFTP(route):
+    route.fulfill(status=200, json={"status": "healthy", "sftp": "disabled"})
+
+
 def test_sftp_asked_for_where_there_is_none_is_said(page: Page, opened):
-    page.route("**/health", lambda route: route.fulfill(status=200, json={"status": "healthy", "sftp": "disabled"}))
+    page.route("**/health", NO_SFTP)
     page.click("#us-close")
     page.evaluate("() => openUserSettingsModal('sftp')")
-    expect(page.locator("#us-tab-profile")).to_have_attribute("aria-selected", "true", timeout=10000)
-    expect(page.locator("#us-tab-sftp")).to_be_hidden()
-    _toast(page, "This vault has SFTP turned off. SSH keys you added stay stored, and sign nobody in.")
+    expect(page.locator("#us-tab-sftp")).to_be_hidden(timeout=10000)
+    expect(page.locator("#us-tab-profile")).to_have_attribute("aria-selected", "true")
+    _toast(page, "This vault has SFTP turned off.")
+
+
+@pytest.mark.parametrize("heard", ["the keys first", "the keys last"])
+def test_keys_kept_where_there_is_no_sftp_can_be_removed_and_nothing_else_is_offered(page: Page, opened, heard):
+    keys = [{"id": 71, "name": "old laptop", "fingerprint": "SHA256:abc", "added_by": opened["_username"]}]
+    held = []
+
+    def answer(route):
+        if route.request.method == "DELETE":
+            keys.clear()
+            route.fulfill(status=200, json={"message": "SSH key removed"})
+            return
+        if heard == "the keys last":
+            held.append(route)
+        else:
+            route.fulfill(status=200, json=keys)
+
+    def the_keys_come():
+        if heard == "the keys last":
+            page.wait_for_timeout(600)                     # that there is no SFTP is known by now
+            while held:
+                held.pop().fulfill(status=200, json=keys)
+    page.route("**/users/*/ssh-keys*", answer)
+    page.route("**/users/*/ssh-keys/*", answer)
+    page.route("**/health", NO_SFTP)
+    for how in ("a notice", "the tab"):                    # and once it is known that there is no SFTP
+        page.click("#us-close")
+        page.evaluate("(tab) => openUserSettingsModal(tab)", "sftp" if how == "a notice" else "profile")
+        the_keys_come()
+        page.click("#us-tab-sftp", timeout=10000)
+        expect(page.locator("#us-keys-kept")).to_contain_text("so these keys sign nobody in")
+        expect(page.locator("#us-page-sftp .ssh-key-item")).to_have_count(1)
+        for gone in ("#us-sftp-access", "#us-ssh-form", "#us-sftp-save"):
+            expect(page.locator(gone)).to_be_hidden()
+    page.click("#us-page-sftp .ssh-key-delete-btn")
+    page.click("#confirm-modal-confirm-btn")
+    the_keys_come()
+    expect(page.locator("#us-page-sftp")).to_contain_text("No SSH keys registered.", timeout=10000)
+    page.click("#us-close")
+    page.evaluate("() => openUserSettingsModal('profile')")
+    the_keys_come()
+    expect(page.locator("#us-tab-sftp")).to_be_hidden(timeout=10000)
+
+
+def test_the_sftp_tab_is_whole_again_once_the_vault_runs_sftp(page: Page, opened):
+    page.route("**/users/*/ssh-keys", lambda route: route.fulfill(status=200, json=[
+        {"id": 71, "name": "old laptop", "fingerprint": "SHA256:abc"}]))
+    page.route("**/health", NO_SFTP)
+    page.click("#us-close")
+    page.evaluate("() => openUserSettingsModal('sftp')")
+    expect(page.locator("#us-keys-kept")).to_be_visible(timeout=10000)
+    page.click("#us-close")
+    page.unroute("**/health")
+    page.route("**/health", lambda route: route.fulfill(status=200, json={"status": "healthy", "sftp": "external"}))
+    page.evaluate("() => openUserSettingsModal('sftp')")
+    for there in ("#us-sftp-access", "#us-ssh-form", "#us-sftp-save"):
+        expect(page.locator(there)).to_be_visible(timeout=10000)
+    expect(page.locator("#us-keys-kept")).to_be_hidden()
 
 
 # --------------------------------------------------------------------------- a phone, upright and sideways

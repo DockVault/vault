@@ -50,6 +50,7 @@
     let turn = 0;              // counts openings and sign-outs: an answer to an earlier one draws nothing
     let awaited = null;        // the new address a code was sent to: kept while the page is loaded
     let sftpRuns = true;       // whether this vault runs SFTP at all, as last heard
+    let keysKept = false;      // whether the person still has SSH keys stored where it does not
     let temporary = false;     // opened with a temporary credential: one page, nothing to change
     let leaving = false;       // closed while something is being saved: it closes once that has its answer
     let reopened = false;      // opened again while something is still being saved
@@ -125,7 +126,7 @@
             pageOf(other).hidden = !on;
         });
         el('us-details-save').hidden = tab !== 'profile';
-        el('us-sftp-save').hidden = tab !== 'sftp';
+        el('us-sftp-save').hidden = tab !== 'sftp' || !sftpRuns;
         const body = windowOf().querySelector('.modal-body');
         if (body) body.scrollTop = 0;
         if (focus) tabOf(tab).focus();
@@ -614,26 +615,31 @@
         mark();
     }
 
-    const NO_SFTP = 'This vault has SFTP turned off. SSH keys you added stay stored, and sign nobody in.';
+    const NO_SFTP = 'This vault has SFTP turned off.';
 
-    // ``wanted``: the tab was asked for by name, by a notice or a link.
-    function askWhetherSftpRuns(mine, wanted) {
-        _tcSftpRuns(true).then((runs) => {
-            sftpRuns = runs;
-            if (mine !== turn || temporary) return;
-            const focused = document.activeElement === tabOf('sftp');      // asked before it is hidden
-            tabOf('sftp').hidden = !runs;
-            if (!runs && chosen === 'sftp') select('profile', focused);
-            if (!runs && wanted) showInfo(NO_SFTP);
-            drawKeptKeys();
-        });
+    // The SFTP tab is there where the vault runs SFTP, and where it does not for whoever still has keys stored: they
+    // would sign in again the day it is turned on, so they are listed, to be removed, and nothing else is offered.
+    // ``wanted``: the tab was asked for by name, by a notice or a link. ``keys``: settles once the list has come.
+    async function askWhetherSftpRuns(mine, wanted, keys) {
+        const runs = await _tcSftpRuns(true);
+        sftpRuns = runs;
+        if (mine !== turn || temporary) return;
+        drawSftp();
+        if (!runs) await keys;
+        if (mine !== turn) return;
+        keysKept = !runs && !!pageOf('sftp').querySelector('.ssh-key-item');
+        const there = runs || keysKept;
+        const focused = document.activeElement === tabOf('sftp');      // asked before it is hidden
+        tabOf('sftp').hidden = !there;
+        if (!there && chosen === 'sftp') select('profile', focused);
+        if (there && wanted && chosen === 'profile') select('sftp');
+        if (!there && wanted) showInfo(NO_SFTP);
     }
 
-    // Keys of a vault that no longer runs SFTP: their tab is gone, so that they are kept is said under Sign-in.
-    function drawKeptKeys() {
-        const some = !sftpRuns && !temporary && !!pageOf('sftp').querySelector('.ssh-key-item');
-        el('us-keys-kept').hidden = !some;
-        el('us-keys-kept').textContent = some ? NO_SFTP : '';
+    function drawSftp() {
+        ['us-sftp-access', 'us-ssh-form'].forEach((id) => { el(id).hidden = !sftpRuns; });
+        el('us-keys-kept').hidden = sftpRuns;
+        el('us-sftp-save').hidden = chosen !== 'sftp' || !sftpRuns;
     }
 
     function drawPreferences() {
@@ -685,7 +691,7 @@
         closeMenu();
         if (isOpen()) {                          // asked for again from inside it: what is typed in it stays
             if (!temporary) select(to, front());
-            if (!temporary && to === 'sftp' && !sftpRuns) showInfo(NO_SFTP);
+            if (!temporary && to === 'sftp' && tabOf('sftp').hidden) showInfo(NO_SFTP);
             return;
         }
         const mine = ++turn;
@@ -698,9 +704,9 @@
         drawLines();
         drawPreferences();
         if (!temporary) {
-            tabOf('sftp').hidden = !sftpRuns;
+            tabOf('sftp').hidden = !sftpRuns && !keysKept;
+            drawSftp();
             select(to);
-            askWhetherSftpRuns(mine, wanted);
             drawPhoto();
             drawSwitches();
             ['password', 'email', 'sftp', 'key', 'photo'].forEach(AccountSaves.giveBack);
@@ -708,7 +714,7 @@
             // The list of SSH keys, for this person, and in this window only: the Users page has rows of its own.
             modal.querySelectorAll('.ssh-keys-list, .ssh-key-name, .ssh-key-public')
                 .forEach((node) => node.setAttribute('data-user-id', String(currentUser.id)));
-            loadUserSshKeys(currentUser.id, modal).then(() => { if (mine === turn) drawKeptKeys(); });
+            askWhetherSftpRuns(mine, wanted, loadUserSshKeys(currentUser.id, modal));
             if (window.PersonDetails) PersonDetails.open().then((me) => heard(me, mine, asked));
             renderAccount2FA().then(() => { if (mine === turn) AccountSaves.giveBack('codes'); });
             renderAccountPasskeys();
@@ -747,6 +753,7 @@
     function reset() {
         turn += 1;
         chosen = null;
+        keysKept = false;
         named = null;
         awaited = null;
         AccountSaves.forget();
