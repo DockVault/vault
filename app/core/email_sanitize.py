@@ -72,6 +72,34 @@ ALLOWED_URL_SCHEMES: set[str] = {"http", "https", "mailto"}
 CLEAN_CONTENT_TAGS: set[str] = {"script", "style", "title", "noscript", "template"}
 
 
+# How much markup a message may hold as it is saved or previewed. The sanitizer looks through every open element at each
+# tag, through the attributes a tag has at each further one, and through what is left at each "&", so that all three
+# cost by the square of their number: seconds, up to minutes, at what fits in a body, and it is cleaned again whenever
+# it is sent. A long newsletter holds a few hundred tags, and a few attributes in each.
+MOST_TAGS = 10_000              # opening and closing
+MOST_AMPERSANDS = 50_000
+MOST_ATTRIBUTES = 1_000         # of one tag
+_TAG_RE = re.compile(r"</?[a-zA-Z]")
+# A tag to its end: a ">" between quotes does not end it.
+_WHOLE_TAG_RE = re.compile(r"""<[a-zA-Z](?:[^>"']++|"[^"]*+"|'[^']*+')*+""")
+# What begins a further attribute in a tag: a space or a slash, or the end of a value in quotes.
+_ATTRIBUTE_RE = re.compile(r"""[\s/]+|"[^"]*+"|'[^']*+'""")
+
+
+def too_much_markup(raw: Optional[str]) -> Optional[str]:
+    """What a person is told whose message holds more markup than one may. None for any other, asked before anything
+    else looks at the message."""
+    raw = raw or ""
+    if sum(1 for _ in _TAG_RE.finditer(raw)) > MOST_TAGS:
+        return f"The message has too many HTML tags. A message can have up to {MOST_TAGS:,}."
+    if raw.count("&") > MOST_AMPERSANDS:
+        return f"The message has too many & signs. A message can have up to {MOST_AMPERSANDS:,}."
+    if any(sum(1 for _ in _ATTRIBUTE_RE.finditer(tag.group())) > 2 * MOST_ATTRIBUTES
+           for tag in _WHOLE_TAG_RE.finditer(raw)):
+        return f"An HTML tag of the message has too many attributes. A tag can have up to {MOST_ATTRIBUTES:,}."
+    return None
+
+
 def sanitize_email_html(raw: Optional[str]) -> str:
     """Return an allowlist-sanitized copy of ``raw`` safe to store and to send.
 
@@ -102,9 +130,11 @@ def sanitize_email_html(raw: Optional[str]) -> str:
 # mention (`use the vbscript: prefix`), so a legitimate template that merely displays such strings
 # is not falsely rejected. Some obfuscations (entity-encoded scheme letters) are intentionally left
 # to nh3 rather than widened here, because widening reliably produces false positives.
-_URL_ATTR = r"(?:href|src|action|formaction|xlink:href)\s*=\s*['\"]?\s*"
+# No two runs of spaces stand beside each other in them: a long run could be shared out between the two in as many ways
+# as it is long, and each was tried.
+_URL_ATTR = r"(?:href|src|action|formaction|xlink:href)\s*=\s*(?:['\"]\s*)?"
 _MALICIOUS_PATTERNS: tuple[tuple[str, "re.Pattern[str]"], ...] = (
-    ("script_tag", re.compile(r"<\s*/?\s*script\b", re.IGNORECASE)),
+    ("script_tag", re.compile(r"<\s*(?:/\s*)?script\b", re.IGNORECASE)),
     # `[\s/]` catches both `<a onclick=` and the HTML5 slash-delimited `<a/onclick=`. The between
     # scan is BOUNDED ({0,300}, not `*?`) so the match stays O(n): an unbounded lazy `[^>]*?` is
     # O(n^2) on adversarial input like "<a<a<a…" (no '>' to anchor), enough to pin a worker for

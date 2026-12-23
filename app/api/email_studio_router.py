@@ -615,6 +615,7 @@ def _guard_template_input(db: Session, request: Request, admin: User, payload: T
     if payload.profile_id is not None and db.get(EmailProfile, payload.profile_id) is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="The selected sending profile does not exist.")
+    _refuse_too_much_markup(payload.body_html)
     # Only ACTUAL injection attempts (script/handler/js-uri/iframe/…) reject + raise a security
     # event; benign-but-unsupported markup (a <style> block, <meta>, <form>) is left for the
     # sanitizer to strip silently, so pasting ordinary marketing HTML isn't treated as an attack.
@@ -628,6 +629,13 @@ def _guard_template_input(db: Session, request: Request, admin: User, payload: T
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="The template contains content that is not allowed (for example scripts or event handlers) and was blocked.")
     _refuse_misplaced_secret(db, payload.subject, payload.body_html)
+
+
+def _refuse_too_much_markup(body: Optional[str]) -> None:
+    """400 for a message that would take the server long to clean (email_sanitize.too_much_markup)."""
+    refusal = email_sanitize.too_much_markup(body)
+    if refusal:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=refusal)
 
 
 def _refuse_misplaced_secret(db: Session, subject: Optional[str], body: Optional[str]) -> None:
@@ -755,6 +763,7 @@ async def preview_template(payload: PreviewIn, request: Request,
     # under the cap; the limit only bounds a scripted loop against the (now byte-inlining) preview.
     _rate_limit(admin.id, limit=120, window=60, prefix="email_preview",
                 detail="Too many preview requests; please slow down.")
+    _refuse_too_much_markup(payload.body_html)
     # Preview uses SAMPLE values so the admin sees every token resolve, including the sender/branding
     # and the automated-action tokens (which are empty in a manual send but populated for invite/reset).
     ctx = email_sanitize.token_context(
