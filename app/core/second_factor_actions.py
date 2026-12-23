@@ -34,7 +34,8 @@ SECOND_FACTOR_ACTIONS = [
     ("public_link.create",             "Create a public link (note or file)",      False),
     ("receiver.create",                "Create an upload link (receiver)",         False),
     ("temp_credential.create",         "Mint a temporary credential",              False),
-    ("admin.user.manage",             "Manage users (create / edit / delete / invite)", False),
+    ("admin.user.manage",
+     "Manage users (create / edit / delete / invite), groups and permissions", False),
     ("admin.settings.write",           "Change organization settings",             False),
 ]
 

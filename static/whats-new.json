@@ -9,7 +9,7 @@
           "id": "profile-photo",
           "short": "profile photos",
           "title": "Add a photo of yourself",
-          "text": "Choose a picture, place it in the square and save. People who see your name then see your photo beside it.",
+          "text": "Choose a photo, place it in the square and save. People who see your name then see your photo beside it.",
           "picture": "photo",
           "for": "everyone",
           "needs": ["photos"],
