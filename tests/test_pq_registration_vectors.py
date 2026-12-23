@@ -1992,18 +1992,18 @@ def test_a_name_index_row_is_written_and_reported_by_its_own_rules():
 
 
 def test_a_link_token_wrap_is_the_owners_and_its_report_names_the_stored_wrap():
-    """The link-wrap statement carries a 0x0242 wrap sealed to the owner's active component (link kind ``share`` is
-    the wrap's subject ``file-link``, epoch 0); the report names the SHA-256 of the wrap the server stores. The
+    """The link-wrap statement carries a 0x0242 wrap sealed to the owner's active component (link kind ``file-link``,
+    the wrap's subject type in the same word, epoch 0); the report names the SHA-256 of the wrap the server stores. The
     server cannot see which key a blob is sealed to: a wrap sealed to the owner's retired component is accepted,
     and the owner's read-back with their active component refuses it, so no report follows."""
     case, report = _case(LINK_WRAP), _case(LINK_REPORT)
     value = json.loads(_bytes(case["body"]))
-    assert list(value) == ["statement", "link_id", "link_kind", "blob"] and value["link_kind"] == "share"
+    assert list(value) == ["statement", "link_id", "link_kind", "blob"] and value["link_kind"] == "file-link"
     (entry,) = case["wraps"]
     key, ctx, blob = _keys()[entry["recipient_key"]], _wrap_context(entry), _bytes(entry["wrap"])
     assert base64.b64decode(value["blob"]) == blob
     assert (entry["kind"], entry["suite"], ctx.subject_type, ctx.subject_id, ctx.epoch) == \
-        ("linktoken", "0x0242", "file-link", value["link_id"], 0)
+        ("linktoken", "0x0242", value["link_kind"], value["link_id"], 0)
     assert ctx.recipient_id == case["account"]["person_id"] == case["links"][0]["owner"]
     owners = {c["component_id"]: c for c in _load(REFUSALS)["components"]}
     (active,) = [c["component_id"] for c in case["account"]["components"] if c["status"] == "active"]
@@ -2025,7 +2025,7 @@ def test_a_link_token_wrap_is_the_owners_and_its_report_names_the_stored_wrap():
     assert (refused.value.answer, refused.value.step) == ("WRAP_FAILED", "open")
     retired_ctx = _wrap_context(entry, recipient_generation=sealed["generation"])
     assert v3.open_wrap("linktoken", 0x0242, other, retired_ctx, _keys()[sealed["key"]]) == _bytes(entry["plaintext"])
-    body = pr.statement_body("link-wrap", link_id=value["link_id"], link_kind="share", blob=other)
+    body = pr.statement_body("link-wrap", link_id=value["link_id"], link_kind="file-link", blob=other)
     assert pr.link_statement_decision(_proof_account(case["account"]), _links(case["links"]), json.loads(body)) == \
         "accepted"
 
@@ -2074,8 +2074,8 @@ def test_the_key_proof_document_gives_the_bodies_the_vectors_hold():
                   '"epoch":<int>,"wrap_sha256":<64 lowercase hex>}, ...]}',
         "failure-closed": 'failure close {"statement":"failure-closed","vault_id":<uuid>,"reporter_id":<uuid>, '
                           '"rows":[{"row_id":<uuid>,"epoch":<int>,"wrap_sha256":<64 lowercase hex>}, ...]}',
-        "link-wrap": 'link token wrap {"statement":"link-wrap","link_id":<uuid>,"link_kind":"share"|"note"|"upload", '
-                     '"blob":<base64>}',
+        "link-wrap": 'link token wrap {"statement":"link-wrap","link_id":<uuid>, '
+                     '"link_kind":"note-link"|"file-link"|"upload-link","blob":<base64>}',
         "verified-link": 'link token report {"statement":"verified-link","link_id":<uuid>,"wrap_sha256":<64 '
                          'lowercase hex>}',
     }
@@ -2085,9 +2085,14 @@ def test_the_key_proof_document_gives_the_bodies_the_vectors_hold():
     for name, line in lines.items():
         value = json.loads(_bytes(cases[name]["body"]))
         assert _keys_of(line) == [k for k in _keys_of(json.dumps(value))], name
-    kinds = re.search(r'"link_kind":((?:"\w+"\|)*"\w+")', bodies).group(1)
-    assert re.findall(r'"(\w+)"', kinds) == ["share", "note", "upload"]
-    assert list(pr.LINK_KINDS) == ["share", "note", "upload"]
+    kinds = re.search(r'"link_kind":((?:"[\w-]+"\|)*"[\w-]+")', bodies).group(1)
+    assert re.findall(r'"([\w-]+)"', kinds) == ["note-link", "file-link", "upload-link"]
+    assert list(pr.LINK_KINDS) == ["note-link", "file-link", "upload-link"]
+    # One set of words: the link kinds are the subject types of field 3 (v3 design, 5.2) that the table's check takes.
+    models = (Path(__file__).resolve().parents[1] / "app" / "core" / "models.py").read_text(encoding="utf-8")
+    check = re.search(r'CheckConstraint\("subject_type IN \(([^)]*)\)"', models).group(1)
+    assert re.findall(r"'([\w-]+)'", check) == ["vault", *pr.LINK_KINDS]
+    assert sorted(v3.SUBJECT_TYPES) == sorted(["vault", *pr.LINK_KINDS])
     flat = _flat(statement)
     for text in ("The bodies are compact JSON, with the keys in this order and no others; an extra or repeated "
                  "key, an empty list or a repeated id is refused as malformed. Every id is a lowercase UUID, "
@@ -2935,17 +2940,26 @@ PINS = {
     (V3_DOC, "### 3.3 "): [
         "| `failed_at` | when a failure report on it took effect (10.1); whether one is open is read from its reports "
         "|",
-        "**Failure reports** are kept in `key_wrap_reports`, one row per `key_wraps` row and reporter: the "
-        "reporter, when, the SHA-256 of the wrap the report named, the reporter's holding of the row's key when"
-        " they made it (the id of their key row, that row's `activation_count` then, and the id of their "
-        "component, 10.1), and its state: `open` (it took effect), `recorded` (it was recorded with no effect) "
-        "or `closed` (a manager closed it, recorded with the manager and when). Both of its references are `ON "
-        "DELETE CASCADE`. A new write of the row deletes its `open` and `recorded` reports and keeps its "
-        "`closed` ones. An `open` or `recorded` report stands only while its reporter holds the row's key "
-        "through that same holding (10.1), and only while the reporter is the vault's owner or a member whose "
-        "`vault_members.added_at` is not later than the report's `reported_at`. A report made through a name-index "
-        "row keeps no count (`reporter_key_row_activation` is NULL): that membership rule is what ends it when its "
-        "reporter is removed and added again. This is read when it is needed, never stored.",
+        "**Failure reports** are kept in `key_wrap_reports`, at most one `open` or `recorded` row per `key_wraps` "
+        "row and reporter, beside any number of `closed` ones (a unique index where the state is not `closed`): the"
+        " reporter, the wrap's vault (`vault_id`, named with the wrap in one composite foreign key to the wrap's "
+        "`id` and `vault_id`, so the two cannot disagree; a link token's row of no vault takes no report), when, "
+        "the SHA-256 of the wrap the report named, the reporter's holding of the row's key when they made it (the "
+        "id of their key row, that row's `activation_count` then, and the id of their component, 10.1), and its "
+        "state: `open` (it took effect), `recorded` (it was recorded with no effect) or `closed` (a manager closed "
+        "it, recorded with the manager and when). Its wrap, its vault and its reporter are `ON DELETE CASCADE`: a "
+        "report goes with its vault, with its wrap and with its reporter's account; the manager who closed it is "
+        "`ON DELETE SET NULL`. Two partial indexes where the state is `open` or `recorded`, one on `vault_id` and "
+        "the unique one on (reporter, row), answer the limits of 10.1 per vault, per person and overall. A new "
+        "write of the row deletes its `open` and `recorded` reports and keeps its `closed` ones. A report that has "
+        "lapsed keeps its stored state (`open` or `recorded`): lapsing is read, never stored. So the reporter's next "
+        "report on the same row is written into that row, an update, never a second row beside it, which the unique "
+        "index would refuse. An `open` or "
+        "`recorded` report stands only while its reporter holds the row's key through that same holding (10.1), and"
+        " only while the reporter is the vault's owner or a member whose `vault_members.added_at` is not later than"
+        " the report's `reported_at`. A report made through a name-index row keeps no count "
+        "(`reporter_key_row_activation` is NULL): that membership rule is what ends it when its reporter is removed"
+        " and added again. This is read when it is needed, never stored.",
         "A row is served as usable only if the first two of these hold, and counts toward any check (the "
         "preconditions and the state of section 16, a temporary credential's key authority, a task's progress) only "
         "if all three hold:",
@@ -3066,12 +3080,15 @@ PINS = {
         "holding ends: they are removed from the vault, their key row is switched off, or their component is retired. "
         "Adding a removed member again switches their key row on again, which raises its `activation_count`, or writes "
         "a new one; either, or a new component, makes a new holding, so an old report of theirs stays lapsed; a new "
-        "report of theirs takes its place: the count, not the row's id, tells the new holding from the old. A "
+        "report of theirs takes its place, in the same row: a lapsed report keeps its stored state, `open` or "
+        "`recorded`, since lapsing is read and never stored, so the new report writes that row again and never adds "
+        "a second one; the count, not the row's id, tells the new holding from the old. A "
         "name-index row keeps no count, so membership tells it: a removal deletes the member's `vault_members` row and "
         "adding them again inserts a new one with a new `added_at`. Every report stands only while its reporter is the "
         "vault's owner, or a member whose `added_at` is not later than the report's `reported_at` (a membership row "
-        "with no `added_at`, written before that column was filled, is taken as not later). A lapsed report is not "
-        "open, holds back nothing and no longer counts toward their limits. It is checked when it is read, under the "
+        "with no `added_at`, written before that column was filled, is taken as not later). A lapsed report takes no "
+        "effect, whatever its stored state: it holds back nothing and no longer counts toward their limits. It is "
+        "checked when it is read, under the "
         "vault row lock, never remembered;",
         "- reports are bounded: one failure report per row and reporter, open or recorded, and a limit of failure "
         "reports, open or recorded, per person, per vault and overall; lapsed and closed ones are not counted. The "

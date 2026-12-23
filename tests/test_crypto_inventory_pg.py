@@ -48,9 +48,9 @@ _PG_NAME = "dvhx-pg-inventory-" + secrets.token_hex(4)
 _PG_PW = secrets.token_hex(16)
 REG = cs.REGISTRY
 CREATED = datetime(2026, 1, 2, 3, 4, 5)
-# The stores read in batches: neither a plain label column nor a header read by its first characters.
+# The stores read in batches: neither a plain label column, a suite id, nor a header read by its first characters.
 BATCHED = [s for s in st.STORES
-           if not (s.told_by == st.LABEL and s.label_member is None)
+           if not (s.told_by == st.LABEL and s.label_member is None) and s.told_by != st.SUITE_ID
            and not (s.told_by == st.HEADER and s.purpose is not None and s.entry_member is None)]
 VAULTS = 1300
 HISTORY = 1100

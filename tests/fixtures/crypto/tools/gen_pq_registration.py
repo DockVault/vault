@@ -1470,7 +1470,7 @@ def index_vault(holders=None, **changes) -> dict:
                        else holders, **changes)
 
 
-def links(owner: str = PERSON, kind: str = "share", wrap_sha256=None) -> list:
+def links(owner: str = PERSON, kind: str = "file-link", wrap_sha256=None) -> list:
     entry = {"link_id": LINK_ID, "owner": owner, "link_kind": kind}
     if wrap_sha256 is not None:
         entry["wrap_sha256"] = io.hexval(wrap_sha256)
@@ -1498,7 +1498,7 @@ def report_cases() -> list:
         statement_case(INDEX_REPORT_CASE, "verified", GRANTEE, vault=index_rows, component=GRANTEE_COMPONENT,
                        vault_id=DIRECT_VAULT, rows=_report_rows([index_rows["rows"][1]["row_id"]], index_rows["rows"])),
         statement_case(LINK_WRAP_CASE, "link-wrap", PERSON, links=links(), wraps=[wrap], link_id=LINK_ID,
-                       link_kind="share", blob=io.hexjoin(wrap["wrap"])),
+                       link_kind="file-link", blob=io.hexjoin(wrap["wrap"])),
         statement_case(LINK_REPORT_CASE, "verified-link", PERSON, links=links(wrap_sha256=_link_sha256()),
                        link_id=LINK_ID, wrap_sha256=_link_sha256().hex()),
     ]
@@ -1638,7 +1638,7 @@ def link_refusals(by_name: dict) -> list:
         proof_refusal("a link token's wrap for a link of another person", wrap, pr.NOT_LINK_OWNER,
                       links=links(owner=OTHER_PERSON), header=header),
         proof_refusal("a link token's wrap naming another kind than the link's", wrap, pr.NO_SUCH_ROW,
-                      links=links(kind="note"), header=header),
+                      links=links(kind="note-link"), header=header),
         proof_refusal("a link token's wrap by an owner without an active component", wrap, pr.COMPONENT_NOT_ACTIVE,
                       account=pending, header=header),
         proof_refusal("a link token's report naming other bytes than the stored wrap", report, pr.ROW_CHANGED,
@@ -1650,14 +1650,16 @@ def link_refusals(by_name: dict) -> list:
                       header=header),
     ]
     name = "a link token's wrap whose blob is a name-index wrap"
-    body = pr.statement_body("link-wrap", link_id=LINK_ID, link_kind="share", blob=io.hexjoin(index_wrap()["wrap"]))
+    body = pr.statement_body("link-wrap", link_id=LINK_ID, link_kind="file-link",
+                             blob=io.hexjoin(index_wrap()["wrap"]))
     challenge, signed = _signed_statement(name, wrap, body)
     out.append(proof_refusal(name, wrap, pr.NOT_THE_SUITES_HEADER, challenge=challenge, body=body, header=signed))
-    # A kind no link has, even where the link names it: malformed before any link is looked up.
-    name = "a link token's wrap naming a kind that is not share, note or upload"
-    body = pr.statement_body("link-wrap", link_id=LINK_ID, link_kind="file", blob=io.hexjoin(link_wrap()["wrap"]))
+    # A kind no link has, even where the link names it (the internal share's word, which has no token): malformed
+    # before any link is looked up.
+    name = "a link token's wrap naming a kind that is not note-link, file-link or upload-link"
+    body = pr.statement_body("link-wrap", link_id=LINK_ID, link_kind="share", blob=io.hexjoin(link_wrap()["wrap"]))
     challenge, signed = _signed_statement(name, wrap, body)
-    out.append(proof_refusal(name, wrap, pr.PROOF_MALFORMED, links=links(kind="file"), challenge=challenge,
+    out.append(proof_refusal(name, wrap, pr.PROOF_MALFORMED, links=links(kind="share"), challenge=challenge,
                              body=body, header=signed))
     out.append(proof_refusal("a link token's report for a link with no stored wrap", report, pr.NO_SUCH_ROW,
                              links=links(), header=report_header))

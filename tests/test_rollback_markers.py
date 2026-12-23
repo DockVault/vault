@@ -776,7 +776,7 @@ def test_downgrade_blockers_names_it(make, monkeypatch):
 
 LATER = {rbm.RUN_ADMINISTRATORS: "0.39.0", rbm.SECURE_ROOMS: "0.40.0", rbm.FROM_OUTSIDE: "0.40.0",
          rbm.CASE_CHATS: "0.40.0", rbm.GROUP_CHOICES: "0.41.0", rbm.PQ_WRAPS: "0.41.0",
-         rbm.PQ_ONLY_VAULTS: "0.41.0"}
+         rbm.PQ_ONLY_VAULTS: "0.41.1", rbm.PQ_KEY_WRAPS: "0.41.1"}
 
 
 def _guest(db, *, room_guest=True, active=True):
@@ -947,17 +947,19 @@ def test_people_from_outside_narrowed_keep_an_earlier_release_from_starting(make
 def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
     """Built as 0.41.0, every row asks for the release that introduced it and says so, so 0.37.0 and 0.38.1 still
     start on the first rows' state; the temporary administrators' asks for 0.39.0, the two of the rooms for 0.40.0,
-    people's choice about groups and the two of the post-quantum wraps for 0.41.0. Mutation: required_version
-    answering one version for every row, or texts naming it: caught."""
+    people's choice about groups and the hybrid keys for 0.41.0, the version-3 wraps and the vaults only they open
+    for 0.41.1, which this build, older than that, writes as its own version. Mutation: required_version answering
+    one version for every row, or texts naming it: caught."""
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.41.0")
     db = _all_rows_written(make, monkeypatch)
     rows = _rows(make)
     assert set(rbm.KEYS) <= set(rows)
     for key in rbm.KEYS:
         asked = LATER.get(key, "0.37.0")
+        written = "0.41.0" if asked == "0.41.1" else asked      # a build before the release starts on its data
         assert rbm.BY_KEY[key].introduced == asked, key
-        assert rbm.required_version(key) == asked, key
-        assert rows[key][0] == asked, key
+        assert rbm.required_version(key) == written, key
+        assert rows[key][0] == written, key
         assert rows[key][1:] == rbm.texts(key), key
         assert f"release before {asked} " in rows[key][1], key
     for target in ("0.37.0", "0.38.1"):
@@ -965,9 +967,9 @@ def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
         assert unmet & set(rbm.KEYS) == set(LATER), target
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.39.0")}
     assert unmet & set(rbm.KEYS) == {rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.CASE_CHATS, rbm.GROUP_CHOICES,
-                                     rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS}
+                                     rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS}
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.40.0")}
-    assert unmet & set(rbm.KEYS) == {rbm.GROUP_CHOICES, rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS}
+    assert unmet & set(rbm.KEYS) == {rbm.GROUP_CHOICES, rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS}
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.38.1")
     assert rbm.required_version(rbm.RUN_ADMINISTRATORS) == "0.38.1", "a build before the release starts on its data"
     assert rbm.required_version(rbm.CREDENTIALS) == "0.37.0"
@@ -992,9 +994,14 @@ def _all_rows_written(make, monkeypatch):
     _room_row(db)
     _narrow(db, "external_sftp", False)
     _chat_case(db)
-    db.add(m.UserKeyComponent(user_id=eve.id, key_suite_id=0x0102, generation=1, public_key="hybrid",
-                              fingerprint="a" * 96, status="pending-pop"))
-    db.add(m.Vault(id=uuid.uuid4(), name="v3", owner_id=eve.id, type="zero_knowledge", v3_only_epoch=1))
+    hybrid = m.UserKeyComponent(user_id=eve.id, key_suite_id=0x0102, generation=1, public_key="hybrid",
+                                fingerprint="a" * 96, status="active")
+    v3_only = m.Vault(id=uuid.uuid4(), name="v3", owner_id=eve.id, type="zero_knowledge", v3_only_epoch=1)
+    db.add_all([hybrid, v3_only])
+    db.flush()
+    db.add(m.KeyWrap(kind="direct", subject_type="vault", subject_id=v3_only.id, vault_id=v3_only.id,
+                     recipient_type="user", recipient_id=eve.id, recipient_user_component_id=hybrid.id, epoch=1,
+                     wrap_suite_id=0x0204, blob="eA=="))
     db.commit()
     monkeypatch.setattr(settings, "share_with_contacts_only", True)
     monkeypatch.setattr(settings, "admin_allowed_networks", "gateway")

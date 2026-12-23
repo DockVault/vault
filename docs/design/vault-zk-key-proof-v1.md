@@ -1059,13 +1059,15 @@ failure report       {"statement":"failed","vault_id":<uuid>,
                       "rows":[{"row_id":<uuid>,"epoch":<int>,"wrap_sha256":<64 lowercase hex>}, ...]}
 failure close        {"statement":"failure-closed","vault_id":<uuid>,"reporter_id":<uuid>,
                       "rows":[{"row_id":<uuid>,"epoch":<int>,"wrap_sha256":<64 lowercase hex>}, ...]}
-link token wrap      {"statement":"link-wrap","link_id":<uuid>,"link_kind":"share"|"note"|"upload",
-                      "blob":<base64>}
+link token wrap      {"statement":"link-wrap","link_id":<uuid>,
+                      "link_kind":"note-link"|"file-link"|"upload-link","blob":<base64>}
 link token report    {"statement":"verified-link","link_id":<uuid>,"wrap_sha256":<64 lowercase hex>}
 ```
 
 A `link-wrap` is accepted only from the link's owner and only sealed to the owner's own `active`
-component; its link and kind must match a link that person owns. A failure report has the row binding and
+component; its link and kind must match a link that person owns. The three kinds are the vault's three links
+with a token, in the words of field 3 of the wrap's context (v3 design, section 5.2): a note link, a file link
+(a file or a folder) and an upload link. A failure report has the row binding and
 the rules for who may report of a verification report.
 
 A close is accepted only from a person who may manage the vault's keys and holds the row's generation,

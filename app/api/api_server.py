@@ -35601,6 +35601,10 @@ END $$;""",
 )
 
 
+from app.core.models import VAULT_MEMBER_KEY_V2_LABEL, VAULT_MEMBER_INDEX_KEY_V2_LABEL  # noqa: E402
+from app.core.models import KEY_WRAP_USER_COMPONENT_STATE, KEY_WRAP_TEAM_COMPONENT_STATE  # noqa: E402
+
+
 # Post-quantum key wraps (docs/design/vault-zk-hybrid-wrap-v3.md, sections 3 and 16.2). The new tables come from
 # create_all; these reach the tables an earlier release made. A vault's two epochs, when its version-2 forms were
 # removed and its cached state, nullable; when a member's version-2 wrap was retired, and an index of the vaults
@@ -35609,7 +35613,11 @@ END $$;""",
 # or that was written with only a version-3 wrap, holds neither. An older release ignores the new columns, and every
 # row it wrote keeps both values. The rest reach tables an earlier build of this release made: the failure-report
 # table's count, the unique key of a person's keys, moved from the key to its fingerprint, the checks and foreign
-# keys of a wrap's kind and recipient, and the indexes of the columns that name an account or a component.
+# keys of a wrap's kind and recipient, and the indexes of the columns that name an account or a component; then
+# the last shape before the tables ship: suite ids as integers from 1 to 65534, the allowed subject types, when a
+# component was retired, a wrap's hash worked out from its blob, a report's vault and the indexes of its limits, the
+# index of the kept rows, a person's first envelope fetch kept in a row of its own, and a member row's label kept
+# with its version-2 wrap; last, a wrap's place unique per side and its component named with its status.
 PQ_KEY_WRAPS_DDL = (
     "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS pq_state VARCHAR(64)",
     "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS v3_only_epoch INTEGER",
@@ -35647,26 +35655,23 @@ END $$;""",
   END IF;
 END $$;""",
     "ALTER TABLE user_key_components DROP CONSTRAINT IF EXISTS uq_user_key_component_public_key",
-    # The row kinds of key_wraps, and the component of its recipient, on a table an earlier build of this release made
-    # (empty: nothing writes it yet); the unique keys the two composite foreign keys name come first.
+    # The row kinds of key_wraps, and a person's component as its recipient's, on a table an earlier build of this
+    # release made (empty: nothing writes it yet); the unique key the composite foreign key names comes first. A team
+    # component and its vault are named at the end, with the status.
     """DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_user_key_component_owner'
                  AND conrelid = 'user_key_components'::regclass) THEN
     ALTER TABLE user_key_components ADD CONSTRAINT uq_user_key_component_owner UNIQUE (id, user_id);
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_vault_team_key_component_vault'
-                 AND conrelid = 'vault_team_key_components'::regclass) THEN
-    ALTER TABLE vault_team_key_components ADD CONSTRAINT uq_vault_team_key_component_vault UNIQUE (id, vault_id);
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_key_wrap_subject'
                  AND conrelid = 'key_wraps'::regclass) THEN
     ALTER TABLE key_wraps ADD CONSTRAINT ck_key_wrap_subject
       CHECK (kind = 'linktoken' OR (subject_type = 'vault' AND vault_id IS NOT NULL AND vault_id = subject_id));
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_key_wrap_link_epoch'
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_key_wrap_epoch_zero'
                  AND conrelid = 'key_wraps'::regclass) THEN
-    ALTER TABLE key_wraps ADD CONSTRAINT ck_key_wrap_link_epoch
-      CHECK (kind <> 'linktoken' OR epoch = 0);
+    ALTER TABLE key_wraps ADD CONSTRAINT ck_key_wrap_epoch_zero
+      CHECK ((kind = 'linktoken') = (epoch = 0));
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_key_wrap_team_kind'
                  AND conrelid = 'key_wraps'::regclass) THEN
@@ -35684,12 +35689,6 @@ END $$;""",
       FOREIGN KEY (recipient_user_component_id, recipient_id) REFERENCES user_key_components (id, user_id)
       ON DELETE CASCADE;
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_key_wrap_team_component_vault'
-                 AND conrelid = 'key_wraps'::regclass) THEN
-    ALTER TABLE key_wraps ADD CONSTRAINT fk_key_wrap_team_component_vault
-      FOREIGN KEY (recipient_team_component_id, recipient_id) REFERENCES vault_team_key_components (id, vault_id)
-      ON DELETE CASCADE;
-  END IF;
 END $$;""",
     # Each column of these tables that names an account or a component is found by an index when that is deleted.
     "CREATE INDEX IF NOT EXISTS idx_key_wrap_created_by ON key_wraps (created_by)",
@@ -35697,6 +35696,216 @@ END $$;""",
     "CREATE INDEX IF NOT EXISTS idx_key_wrap_report_closed_by ON key_wrap_reports (closed_by)",
     "CREATE INDEX IF NOT EXISTS idx_vault_team_key_component_created_by ON vault_team_key_components (created_by)",
     "CREATE INDEX IF NOT EXISTS idx_zk_account_challenge_component ON zk_account_challenges (component_id)",
+    # A suite id is two bytes, more than a smallint holds; the checks of its range replace the checks of its sign.
+    """DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'user_key_components'
+             AND column_name = 'key_suite_id' AND data_type = 'smallint') THEN
+    ALTER TABLE user_key_components ALTER COLUMN key_suite_id TYPE INTEGER;
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'user_key_generations'
+             AND column_name = 'key_suite_id' AND data_type = 'smallint') THEN
+    ALTER TABLE user_key_generations ALTER COLUMN key_suite_id TYPE INTEGER;
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'vault_team_key_components'
+             AND column_name = 'key_suite_id' AND data_type = 'smallint') THEN
+    ALTER TABLE vault_team_key_components ALTER COLUMN key_suite_id TYPE INTEGER;
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'key_wraps'
+             AND column_name = 'wrap_suite_id' AND data_type = 'smallint') THEN
+    ALTER TABLE key_wraps ALTER COLUMN wrap_suite_id TYPE INTEGER;
+  END IF;
+END $$;""",
+    "ALTER TABLE user_key_components DROP CONSTRAINT IF EXISTS ck_user_key_component_suite",
+    "ALTER TABLE user_key_generations DROP CONSTRAINT IF EXISTS ck_user_key_generation_suite",
+    "ALTER TABLE vault_team_key_components DROP CONSTRAINT IF EXISTS ck_vault_team_key_component_suite",
+    "ALTER TABLE user_key_components ADD COLUMN IF NOT EXISTS retired_at TIMESTAMP WITHOUT TIME ZONE",
+    "ALTER TABLE vault_team_key_components ADD COLUMN IF NOT EXISTS retired_at TIMESTAMP WITHOUT TIME ZONE",
+    "ALTER TABLE key_wraps ADD COLUMN IF NOT EXISTS blob_sha256 VARCHAR(64) NOT NULL "
+    "GENERATED ALWAYS AS (encode(sha256(decode(blob, 'base64')), 'hex')) STORED",
+    # A wrap kept as the last form of its epoch, which the first build of these tables did not have; and the check
+    # that epoch 0 is a link token's alone replaces the one that only kept a link token at 0.
+    "ALTER TABLE key_wraps ADD COLUMN IF NOT EXISTS kept_at TIMESTAMP WITHOUT TIME ZONE",
+    "ALTER TABLE key_wraps DROP CONSTRAINT IF EXISTS ck_key_wrap_link_epoch",
+    """DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_user_key_component_suite_range'
+                 AND conrelid = 'user_key_components'::regclass) THEN
+    ALTER TABLE user_key_components ADD CONSTRAINT ck_user_key_component_suite_range
+      CHECK (key_suite_id BETWEEN 1 AND 65534);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_user_key_generation_suite_range'
+                 AND conrelid = 'user_key_generations'::regclass) THEN
+    ALTER TABLE user_key_generations ADD CONSTRAINT ck_user_key_generation_suite_range
+      CHECK (key_suite_id BETWEEN 1 AND 65534);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_vault_team_key_component_suite_range'
+                 AND conrelid = 'vault_team_key_components'::regclass) THEN
+    ALTER TABLE vault_team_key_components ADD CONSTRAINT ck_vault_team_key_component_suite_range
+      CHECK (key_suite_id BETWEEN 1 AND 65534);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_key_wrap_suite_range'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT ck_key_wrap_suite_range
+      CHECK (wrap_suite_id BETWEEN 1 AND 65534);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_key_wrap_subject_type'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT ck_key_wrap_subject_type
+      CHECK (subject_type IN ('vault', 'note-link', 'file-link', 'upload-link'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_user_key_component_retired'
+                 AND conrelid = 'user_key_components'::regclass) THEN
+    ALTER TABLE user_key_components ADD CONSTRAINT ck_user_key_component_retired
+      CHECK ((status = 'retired') = (retired_at IS NOT NULL));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_vault_team_key_component_retired'
+                 AND conrelid = 'vault_team_key_components'::regclass) THEN
+    ALTER TABLE vault_team_key_components ADD CONSTRAINT ck_vault_team_key_component_retired
+      CHECK ((status = 'retired') = (retired_at IS NOT NULL));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_key_wrap_vault'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT uq_key_wrap_vault UNIQUE (id, vault_id);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_key_wrap_link_subject'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT ck_key_wrap_link_subject
+      CHECK (kind <> 'linktoken' OR subject_type <> 'vault');
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_key_wrap_team_vault'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT ck_key_wrap_team_vault
+      CHECK (recipient_type <> 'team' OR (vault_id IS NOT NULL AND recipient_id = vault_id));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_key_wrap_kept_kind'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT ck_key_wrap_kept_kind
+      CHECK (kept_at IS NULL OR kind IN ('direct', 'teampriv'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_vault_team_key_component_generation'
+                 AND conrelid = 'vault_team_key_components'::regclass) THEN
+    ALTER TABLE vault_team_key_components ADD CONSTRAINT ck_vault_team_key_component_generation
+      CHECK (team_generation > 0);
+  END IF;
+END $$;""",
+    # A report names its wrap's vault: a report an earlier build made takes it from its wrap (one of a wrap of no
+    # vault holds none, and goes), and the foreign key of the wrap alone becomes one of the wrap and its vault.
+    """DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'key_wrap_reports'
+                 AND column_name = 'vault_id') THEN
+    ALTER TABLE key_wrap_reports ADD COLUMN vault_id UUID;
+    UPDATE key_wrap_reports r SET vault_id = w.vault_id FROM key_wraps w WHERE w.id = r.wrap_id;
+    DELETE FROM key_wrap_reports WHERE vault_id IS NULL;
+    ALTER TABLE key_wrap_reports ALTER COLUMN vault_id SET NOT NULL;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'key_wrap_reports_vault_id_fkey'
+                 AND conrelid = 'key_wrap_reports'::regclass) THEN
+    ALTER TABLE key_wrap_reports ADD CONSTRAINT key_wrap_reports_vault_id_fkey
+      FOREIGN KEY (vault_id) REFERENCES vaults (id) ON DELETE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_key_wrap_report_wrap_vault'
+                 AND conrelid = 'key_wrap_reports'::regclass) THEN
+    ALTER TABLE key_wrap_reports ADD CONSTRAINT fk_key_wrap_report_wrap_vault
+      FOREIGN KEY (wrap_id, vault_id) REFERENCES key_wraps (id, vault_id)
+      ON DELETE CASCADE;
+  END IF;
+END $$;""",
+    "ALTER TABLE key_wrap_reports DROP CONSTRAINT IF EXISTS key_wrap_reports_wrap_id_fkey",
+    "CREATE INDEX IF NOT EXISTS idx_key_wrap_report_vault ON key_wrap_reports (vault_id)",
+    "CREATE INDEX IF NOT EXISTS idx_key_wrap_report_vault_counted ON key_wrap_reports (vault_id) "
+    "WHERE state IN ('open', 'recorded')",
+    # One open or recorded report per reporter and wrap, a closed one kept beside a new one: the partial unique
+    # index first, so a start stopped before the old key goes still has one.
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_key_wrap_report_standing ON key_wrap_reports (reporter_id, wrap_id) "
+    "WHERE state IN ('open', 'recorded')",
+    "ALTER TABLE key_wrap_reports DROP CONSTRAINT IF EXISTS uq_key_wrap_report",
+    "CREATE INDEX IF NOT EXISTS idx_key_wrap_report_wrap ON key_wrap_reports (wrap_id)",
+    "CREATE INDEX IF NOT EXISTS idx_key_wrap_kept ON key_wraps (recipient_id, vault_id) WHERE kept_at IS NOT NULL",
+    # A person's first fetch of the envelope is kept once, in their row of zk_web_only_choices, not per client: on
+    # tables an earlier build made, the earliest of a person's records (or the time of their choice, which came
+    # after a fetch) becomes it before the clients' column goes.
+    """DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'zk_web_only_choices'
+             AND column_name = 'chosen_at') THEN
+    ALTER TABLE zk_web_only_choices RENAME COLUMN chosen_at TO web_only_chosen_at;
+    ALTER TABLE zk_web_only_choices ALTER COLUMN web_only_chosen_at DROP NOT NULL;
+    ALTER TABLE zk_web_only_choices ADD COLUMN first_fetch_at TIMESTAMP WITHOUT TIME ZONE;
+    UPDATE zk_web_only_choices SET first_fetch_at = web_only_chosen_at;
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'zk_envelope_fetches'
+             AND column_name = 'first_fetch_at') THEN
+    INSERT INTO zk_web_only_choices (user_id, first_fetch_at)
+      SELECT user_id, min(first_fetch_at) FROM zk_envelope_fetches GROUP BY user_id
+      ON CONFLICT (user_id) DO UPDATE
+        SET first_fetch_at = LEAST(zk_web_only_choices.first_fetch_at, EXCLUDED.first_fetch_at);
+    ALTER TABLE zk_envelope_fetches DROP COLUMN first_fetch_at;
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'zk_web_only_choices'
+             AND column_name = 'first_fetch_at' AND is_nullable = 'YES') THEN
+    ALTER TABLE zk_web_only_choices ALTER COLUMN first_fetch_at SET NOT NULL;
+  END IF;
+END $$;""",
+    # A member row's label says whether it holds a version-2 wrap (app/core/key_wrap_algorithms.py); every row an
+    # earlier release wrote holds one under a version-2 label, so the checks hold on them.
+    """DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_vault_member_key_v2_label'
+                 AND conrelid = 'vault_member_keys'::regclass) THEN
+    ALTER TABLE vault_member_keys ADD CONSTRAINT ck_vault_member_key_v2_label
+      CHECK ({member});
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_vault_member_index_key_v2_label'
+                 AND conrelid = 'vault_member_index_keys'::regclass) THEN
+    ALTER TABLE vault_member_index_keys ADD CONSTRAINT ck_vault_member_index_key_v2_label
+      CHECK ({index});
+  END IF;
+END $$;""".format(member=VAULT_MEMBER_KEY_V2_LABEL, index=VAULT_MEMBER_INDEX_KEY_V2_LABEL),
+    # A wrap's place is unique per side: one key over the present columns and a person's component, one over them
+    # and a team component. They replace the key over both component columns, which counted the empty one as equal
+    # (NULLS NOT DISTINCT, PostgreSQL 15 and later). A wrap that is not kept names its component with the status
+    # `active` (a stored generated column per side), so the table refuses a row sealed to a component that is not
+    # active, and a component's retirement under such a row. A team component no longer cascades to its rows, and
+    # the key with its status also ties it to its vault, which the key of the component and the vault alone did. The
+    # new keys first, then the old ones go, each under its own name: a start stopped between the two keeps a key.
+    "ALTER TABLE key_wraps ADD COLUMN IF NOT EXISTS recipient_user_component_state VARCHAR(16) "
+    f"GENERATED ALWAYS AS ({KEY_WRAP_USER_COMPONENT_STATE}) STORED",
+    "ALTER TABLE key_wraps ADD COLUMN IF NOT EXISTS recipient_team_component_state VARCHAR(16) "
+    f"GENERATED ALWAYS AS ({KEY_WRAP_TEAM_COMPONENT_STATE}) STORED",
+    """DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_key_wrap_place_user'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT uq_key_wrap_place_user UNIQUE (kind, subject_type, subject_id, recipient_type,
+      recipient_id, recipient_user_component_id, epoch, wrap_suite_id);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_key_wrap_place_team'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT uq_key_wrap_place_team UNIQUE (kind, subject_type, subject_id, recipient_type,
+      recipient_id, recipient_team_component_id, epoch, wrap_suite_id);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_user_key_component_state'
+                 AND conrelid = 'user_key_components'::regclass) THEN
+    ALTER TABLE user_key_components ADD CONSTRAINT uq_user_key_component_state UNIQUE (id, user_id, status);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_vault_team_key_component_state'
+                 AND conrelid = 'vault_team_key_components'::regclass) THEN
+    ALTER TABLE vault_team_key_components ADD CONSTRAINT uq_vault_team_key_component_state
+      UNIQUE (id, vault_id, status);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_key_wrap_user_component_state'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT fk_key_wrap_user_component_state
+      FOREIGN KEY (recipient_user_component_id, recipient_id, recipient_user_component_state)
+      REFERENCES user_key_components (id, user_id, status) ON DELETE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_key_wrap_team_component_state'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT fk_key_wrap_team_component_state
+      FOREIGN KEY (recipient_team_component_id, recipient_id, recipient_team_component_state)
+      REFERENCES vault_team_key_components (id, vault_id, status);
+  END IF;
+END $$;""",
+    "ALTER TABLE key_wraps DROP CONSTRAINT IF EXISTS uq_key_wrap",
+    "ALTER TABLE key_wraps DROP CONSTRAINT IF EXISTS fk_key_wrap_team_component_vault",
+    "ALTER TABLE key_wraps DROP CONSTRAINT IF EXISTS key_wraps_recipient_team_component_id_fkey",
+    "ALTER TABLE vault_team_key_components DROP CONSTRAINT IF EXISTS uq_vault_team_key_component_vault",
 )
 
 

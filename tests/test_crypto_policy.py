@@ -69,8 +69,10 @@ def _crypto_problems():
 
 
 # What the registry lists as allowed because the web app reads it, and nothing in this release writes.
+# The labels of a member row with no version-2 wrap are read and not yet written (no code retires a wrap yet).
 READ_AND_NOT_WRITTEN = {"dv-key-mlkem1024-p384-cg", "dv-envelope-v1", "dv-envelope-v2",
-                        "dv-sealed-secret-aes256gcm-v1", "dv-fingerprint-sha384",
+                        "dv-sealed-secret-aes256gcm-v1", "dv-fingerprint-sha384", "dv-wrap-direct-none-label",
+                        "dv-wrap-teampriv-none-label", "dv-wrap-index-none-label",
                         *crypto_suites.REGISTRY.wrap_level("mlkem1024-p384-v3").suites}
 
 

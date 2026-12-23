@@ -107,6 +107,14 @@ def _vocabulary(registry):
         # was never true of them -- and a marker-guarded boot migration relabels them
         # (app/core/name_index_label_migration.py).
         'NAME_INDEX_ALGO_V2': _label_of(registry, 'dv-wrap-index-p384-gcm-v2'),
+        # --- a row that holds no version-2 wrap ------------------------------------------------
+        # Its version-2 wrap was retired, or it was written with only a version-3 wrap (key_wraps). It
+        # keeps a label of its own kind, so who holds an epoch or a team generation is still read from
+        # the row; a version-2 label would say a wrap is there that is not. The models' checks keep the
+        # label and the NULL wrap together (ck_vault_member_key_v2_label, ck_vault_member_index_key_v2_label).
+        'DIRECT_DEK_ALGO_NONE': _label_of(registry, 'dv-wrap-direct-none-label'),
+        'TEAMPRIV_ALGO_NONE': _label_of(registry, 'dv-wrap-teampriv-none-label'),
+        'NAME_INDEX_ALGO_NONE': _label_of(registry, 'dv-wrap-index-none-label'),
         # --- what we accept: every label of the kind, each generation alike ---------------------
         'DIRECT_DEK_ALGOS': registry.labels(_DIRECT_KIND),
         'TEAMPRIV_ALGOS': registry.labels(_TEAMPRIV_KIND),
@@ -128,6 +136,9 @@ DIRECT_DEK_ALGO_LEGACY = _VOCABULARY['DIRECT_DEK_ALGO_LEGACY']
 DIRECT_DEK_ALGO_V2 = _VOCABULARY['DIRECT_DEK_ALGO_V2']
 TEAMPRIV_ALGO_V2 = _VOCABULARY['TEAMPRIV_ALGO_V2']
 NAME_INDEX_ALGO_V2 = _VOCABULARY['NAME_INDEX_ALGO_V2']
+DIRECT_DEK_ALGO_NONE = _VOCABULARY['DIRECT_DEK_ALGO_NONE']
+TEAMPRIV_ALGO_NONE = _VOCABULARY['TEAMPRIV_ALGO_NONE']
+NAME_INDEX_ALGO_NONE = _VOCABULARY['NAME_INDEX_ALGO_NONE']
 
 DIRECT_DEK_ALGOS = _VOCABULARY['DIRECT_DEK_ALGOS']
 TEAMPRIV_ALGOS = _VOCABULARY['TEAMPRIV_ALGOS']

@@ -10,11 +10,14 @@ import uuid
 from sqlalchemy import (
     Column, String, Integer, SmallInteger, Boolean, Date, DateTime, ForeignKey,
     Text, BigInteger, LargeBinary, Enum, Table, JSON, Index, CheckConstraint, UniqueConstraint, text, DDL,
-    ForeignKeyConstraint
+    ForeignKeyConstraint, Computed
 )
 from sqlalchemy.orm import relationship, declarative_base, backref
 from sqlalchemy.dialects.postgresql import UUID, JSONB
+from sqlalchemy.engine import Engine as _SaEngine
 from sqlalchemy.ext.compiler import compiles
+
+from app.core import key_wrap_algorithms as _kwa
 
 Base = declarative_base()
 
@@ -3299,6 +3302,19 @@ class VaultKeyProof(Base):
     )
 
 
+# A member row or a name-index row whose version-2 wrap is NULL (retired, or the row written with only a version-3
+# wrap in key_wraps) carries the label of its kind that says it holds none, and a row with a version-2 wrap never
+# carries one (docs/design/vault-zk-hybrid-wrap-v3.md, section 3.3). Holding an epoch or a team generation is read
+# from these rows and their label, never from key_wraps, so the label keeps the row's kind; a version-2 label would
+# say a wrap is there that is not. COALESCE: a row with no label at all is a version-2 direct row written before
+# labels, so it must hold its wrap.
+VAULT_MEMBER_KEY_V2_LABEL = (
+    "(encrypted_dek IS NULL) = (COALESCE(wrapping_algorithm, '') IN ('{}', '{}'))".format(
+        _kwa.DIRECT_DEK_ALGO_NONE, _kwa.TEAMPRIV_ALGO_NONE))
+VAULT_MEMBER_INDEX_KEY_V2_LABEL = (
+    "(encrypted_index_key IS NULL) = (COALESCE(wrapping_algorithm, '') = '{}')".format(_kwa.NAME_INDEX_ALGO_NONE))
+
+
 class VaultMemberKey(Base):
     """
     Stores per-member wrapped vault Data Encryption Keys (DEKs).
@@ -3328,7 +3344,9 @@ class VaultMemberKey(Base):
     # ECDH ephemeral public key (for deriving shared secret); NULL exactly when encrypted_dek is
     ephemeral_public_key = Column(Text, nullable=True)
 
-    # Key metadata
+    # Key metadata. The label names the row's kind and the generation of its version-2 wrap; a row without one
+    # (encrypted_dek NULL) carries the label of its kind that says so, never a version-2 label
+    # (ck_vault_member_key_v2_label, app/core/key_wrap_algorithms.py).
     wrapping_algorithm = Column(String(50), default='ECDH-AES-256-GCM')
     # Which DEK epoch (Vault.dek_version) this wrapped copy belongs to. On a forward-only
     # rekey the remaining members KEEP their old-epoch rows (to read old files) AND gain a
@@ -3368,6 +3386,8 @@ class VaultMemberKey(Base):
         # A version-2 wrap is whole or absent: never a wrap without its ephemeral key, nor the other way round.
         CheckConstraint('(encrypted_dek IS NULL) = (ephemeral_public_key IS NULL)',
                         name='ck_vault_member_key_v2_pair'),
+        # A row holds a version-2 wrap exactly when its label is not one of the labels that say it holds none.
+        CheckConstraint(VAULT_MEMBER_KEY_V2_LABEL, name='ck_vault_member_key_v2_label'),
         Index('idx_vault_member_key_vault', 'vault_id'),
         Index('idx_vault_member_key_user', 'user_id'),
         Index('idx_vault_member_key_active', 'vault_id', 'user_id', 'key_version', 'is_active'),
@@ -3635,6 +3655,7 @@ class VaultMemberIndexKey(Base):
         Index('idx_vault_member_index_key_lookup', 'vault_id', 'user_id'),
         CheckConstraint('(encrypted_index_key IS NULL) = (ephemeral_public_key IS NULL)',
                         name='ck_vault_member_index_key_v2_pair'),
+        CheckConstraint(VAULT_MEMBER_INDEX_KEY_V2_LABEL, name='ck_vault_member_index_key_v2_label'),
     )
 
 
@@ -3644,26 +3665,34 @@ _sa_event.listen(VaultMemberIndexKey, 'before_update', _clear_retired_on_classic
 # --------------------------------------------------------------------------- post-quantum key wraps
 # The records of docs/design/vault-zk-hybrid-wrap-v3.md, section 3, and the account-scoped records the hybrid
 # key's registration and the envelope's conversion keep. Nothing in this release writes a version-3 wrap yet:
-# the tables exist so that readers ship before writers. Suite ids are the registry's (docs/crypto-suites.json).
+# the tables exist so that what reads them ships before what writes them. Suite ids are the registry's
+# (docs/crypto-suites.json): two bytes in a wrap's header, so a column holds 1 to 65534 (0x0000 and 0xffff are never
+# ids), an integer, since a smallint stops at 0x7fff.
+SUITE_ID_RANGE = "{} BETWEEN 1 AND 65534"
 
 class UserKeyComponent(Base):
     """One key a person holds beside the account's P-384 key: today the hybrid key (key suite 0x0102).
 
     `status` is `pending-pop` from its registration until the proof of possession passes, then `active`, and
-    `retired` once the person's own envelope write leaves its seed out or the person is erased. A person has at
+    `retired` once the person's own envelope write leaves its seed out (`retired_at` says when; set exactly when the
+    status is `retired`). A retired component is never deleted: the rows kept as the last form of an epoch are sealed
+    to it, and deleting it would take them; it goes with the account. A person has at
     most one `active` and at most one `pending-pop` component of a key type (the two partial unique indexes); a
     waiting one is deleted 30 days after `created_at`, and its generation is never given again
     (user_key_generations). The unique key on the fingerprint lets a second registration of the same key find
     its row, and a retired key be found and refused. The server works the fingerprint out from the key type and
     the key it received (design section 3.4) and never takes it from the page. The key itself is not in a unique
     key: a btree entry holds at most 2,704 bytes, less than the public key of some reserved key types. Nothing is
-    ever sealed to a component that is not `active`.
+    ever sealed to a component that is not `active`, and the table says so: a wrap names its component with the
+    status `active` (fk_key_wrap_user_component_state), so a row sealed to a waiting or retired component is refused,
+    and so is the retirement of a component while a row that is not kept is sealed to it. A retirement therefore
+    deletes or keeps its rows first, in its own transaction.
     """
     __tablename__ = 'user_key_components'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
-    key_suite_id = Column(SmallInteger, nullable=False)
+    key_suite_id = Column(Integer, nullable=False)
     generation = Column(Integer, nullable=False)
     public_key = Column(Text, nullable=False)
     # SHA-384 of the key type and the key (design section 3.4), 96 lowercase hex characters: worked out by the server
@@ -3674,18 +3703,23 @@ class UserKeyComponent(Base):
     pop_verified_at = Column(DateTime, nullable=True)
     # When the person's browser reported a recovery kit with this key's seed saved and read back.
     kit_acknowledged_at = Column(DateTime, nullable=True)
+    # When it was retired: the time a newer recovery kit's acknowledgement and a kept row are compared with.
+    retired_at = Column(DateTime, nullable=True)
 
     __table_args__ = (
         UniqueConstraint('user_id', 'key_suite_id', 'generation', name='uq_user_key_component_generation'),
         UniqueConstraint('user_id', 'key_suite_id', 'fingerprint', name='uq_user_key_component_fingerprint'),
-        # What a wrap's foreign key to its component and recipient names (fk_key_wrap_user_component_owner).
+        # What a wrap's foreign key to its component and recipient names (fk_key_wrap_user_component_owner), and the
+        # same with the status, which a wrap that is not kept names too (fk_key_wrap_user_component_state).
         UniqueConstraint('id', 'user_id', name='uq_user_key_component_owner'),
+        UniqueConstraint('id', 'user_id', 'status', name='uq_user_key_component_state'),
         Index('uq_user_key_component_active', 'user_id', 'key_suite_id', unique=True,
               postgresql_where=text("status = 'active'"), sqlite_where=text("status = 'active'")),
         Index('uq_user_key_component_pending', 'user_id', 'key_suite_id', unique=True,
               postgresql_where=text("status = 'pending-pop'"), sqlite_where=text("status = 'pending-pop'")),
         CheckConstraint("status IN ('pending-pop', 'active', 'retired')", name='ck_user_key_component_status'),
-        CheckConstraint('key_suite_id > 0', name='ck_user_key_component_suite'),
+        CheckConstraint("(status = 'retired') = (retired_at IS NOT NULL)", name='ck_user_key_component_retired'),
+        CheckConstraint(SUITE_ID_RANGE.format('key_suite_id'), name='ck_user_key_component_suite_range'),
         CheckConstraint('generation > 0', name='ck_user_key_component_generation'),
     )
 
@@ -3697,11 +3731,11 @@ class UserKeyGeneration(Base):
     __tablename__ = 'user_key_generations'
 
     user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
-    key_suite_id = Column(SmallInteger, primary_key=True, autoincrement=False)
+    key_suite_id = Column(Integer, primary_key=True, autoincrement=False)
     last_generation = Column(Integer, nullable=False)
 
     __table_args__ = (
-        CheckConstraint('key_suite_id > 0', name='ck_user_key_generation_suite'),
+        CheckConstraint(SUITE_ID_RANGE.format('key_suite_id'), name='ck_user_key_generation_suite_range'),
         CheckConstraint('last_generation >= 0', name='ck_user_key_generation_value'),
     )
 
@@ -3710,31 +3744,87 @@ class VaultTeamKeyComponent(Base):
     """One team key of a hierarchical vault, for every team generation: `wrap` (data keys are wrapped to it) or
     `proof` (it verifies key proofs). A team rotation that adds the hybrid key makes two `wrap` components of the
     new generation, the hybrid key and a new P-384 key. Rows are kept for every generation, so the public key of
-    an earlier generation can be found."""
+    an earlier generation can be found. `retired_at` is set exactly when the status is `retired`. A team row is
+    sealed only to an `active` component of its own vault (fk_key_wrap_team_component_state), and never kept: the
+    table refuses to retire or delete a component while a row is sealed to it, so what replaces or removes the
+    components deletes their rows first, in the same transaction. A component goes with its vault, its rows
+    with it."""
     __tablename__ = 'vault_team_key_components'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     vault_id = Column(UUID(as_uuid=True), ForeignKey('vaults.id', ondelete='CASCADE'), nullable=False)
     team_generation = Column(Integer, nullable=False)
     role = Column(String(8), nullable=False)
-    key_suite_id = Column(SmallInteger, nullable=False)
+    key_suite_id = Column(Integer, nullable=False)
     public_key = Column(Text, nullable=False)
     fingerprint = Column(String(96), nullable=False)
     status = Column(String(16), nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    retired_at = Column(DateTime, nullable=True)
     # The account that wrote the components; NULL once that account is deleted, the components staying.
     created_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
 
     __table_args__ = (
         UniqueConstraint('vault_id', 'team_generation', 'role', 'key_suite_id',
                          name='uq_vault_team_key_component'),
-        # What a team wrap's foreign key to its component and recipient names (fk_key_wrap_team_component_vault).
-        UniqueConstraint('id', 'vault_id', name='uq_vault_team_key_component_vault'),
+        # What a team wrap's foreign key to its component, its vault and the status `active` names
+        # (fk_key_wrap_team_component_state). It also ties the component to the vault: a team row is never kept, so
+        # its status column is always set, and one key says both.
+        UniqueConstraint('id', 'vault_id', 'status', name='uq_vault_team_key_component_state'),
         Index('idx_vault_team_key_component_created_by', 'created_by'),
         CheckConstraint("role IN ('wrap', 'proof')", name='ck_vault_team_key_component_role'),
         CheckConstraint("status IN ('active', 'retired')", name='ck_vault_team_key_component_status'),
-        CheckConstraint('key_suite_id > 0', name='ck_vault_team_key_component_suite'),
+        CheckConstraint("(status = 'retired') = (retired_at IS NOT NULL)", name='ck_vault_team_key_component_retired'),
+        CheckConstraint(SUITE_ID_RANGE.format('key_suite_id'), name='ck_vault_team_key_component_suite_range'),
+        CheckConstraint('team_generation > 0', name='ck_vault_team_key_component_generation'),
     )
+
+
+# The SHA-256 of a wrap, in lowercase hex, worked out by the database from the stored blob: PostgreSQL decodes the
+# base64 and hashes the bytes in a stored generated column (decode, sha256 and encode are immutable; convert_to is
+# not, and the hash is of the wrap's bytes, not of their text). The offline tests' SQLite has neither function: the
+# same column is computed there by dv_wrap_sha256, which the connection is given below.
+KEY_WRAP_BLOB_SHA256 = "encode(sha256(decode(blob, 'base64')), 'hex')"
+
+
+def _wrap_sha256(blob):
+    """dv_wrap_sha256 on SQLite: what KEY_WRAP_BLOB_SHA256 gives on PostgreSQL. Text that is not base64 is refused."""
+    import base64
+    import binascii
+    import hashlib
+    if blob is None:
+        return None
+    try:
+        raw = base64.b64decode(blob, validate=True)
+    except (binascii.Error, ValueError, TypeError) as exc:
+        raise ValueError("a wrap's blob is base64") from exc
+    return hashlib.sha256(raw).hexdigest()
+
+
+@compiles(Computed, "sqlite")
+def _computed_on_sqlite(element, compiler, **kw):
+    """The blob's hash on SQLite through dv_wrap_sha256; any other computed column as SQLAlchemy writes it."""
+    if str(element.sqltext) == KEY_WRAP_BLOB_SHA256:
+        return "GENERATED ALWAYS AS (dv_wrap_sha256(blob)) STORED"
+    return compiler.visit_computed_column(element, **kw)
+
+
+def _sqlite_wrap_sha256(dbapi_connection, _record) -> None:
+    import sqlite3
+    if isinstance(dbapi_connection, sqlite3.Connection):
+        dbapi_connection.create_function("dv_wrap_sha256", 1, _wrap_sha256, deterministic=True)
+
+
+_sa_event.listen(_SaEngine, 'connect', _sqlite_wrap_sha256)
+
+
+# The status a wrap names its component with, a stored generated column per side: `active` where that side's
+# component is set and the row is not kept, else NULL. The composite foreign key over the component, the recipient
+# and this column then reaches only an active component; a kept row (NULL here) is checked by its owner key alone.
+KEY_WRAP_USER_COMPONENT_STATE = ("CASE WHEN recipient_user_component_id IS NOT NULL AND kept_at IS NULL "
+                                 "THEN 'active' END")
+KEY_WRAP_TEAM_COMPONENT_STATE = ("CASE WHEN recipient_team_component_id IS NOT NULL AND kept_at IS NULL "
+                                 "THEN 'active' END")
 
 
 class KeyWrap(Base):
@@ -3743,14 +3833,24 @@ class KeyWrap(Base):
     The wrap names its suite by `wrap_suite_id`, never by a label; a later suite of the same kind is one more row.
     Exactly one of the two component columns is set: the team's for a `team` row, whose recipient is the team (the
     vault), the person's for every other kind. The component belongs to the recipient: a person's component to
-    `recipient_id`, a team component to the vault `recipient_id` names (the two composite foreign keys). A row of
-    every kind but `linktoken` belongs to its vault, which it names twice, as `vault_id` and as its subject; a
-    `linktoken` row is at epoch 0. Membership is never read from this table: a row is served only to its
+    `recipient_id`, a team component to the vault `recipient_id` names (the two composite foreign keys), and that
+    vault is the row's own. A row of every kind but `linktoken` belongs to its vault, which it names twice, as
+    `vault_id` and as its subject, at epoch 1 or more; a `linktoken` row, and only it, is at epoch 0 and has a link
+    as its subject. Membership is never read from this table: a row is served only to its
     recipient, and only while the records an older release also keeps say the recipient is a member. A
     `linktoken` row carries the SHA-256 (lowercase hex) of the link's token it was written for; a row whose hash
     differs from the link's present one is read as no wrap. `kept_at` is set on a direct or team private-key row
     kept, when its component was retired, as the last form of its epoch or generation: such a row is served to
-    nobody, counts toward nothing, is offered to its own recipient alone, and goes with its epoch.
+    nobody, counts toward nothing, is offered to its own recipient alone, and goes with its epoch. `blob_sha256` is
+    the SHA-256 of the wrap's bytes (the blob is their canonical base64), which the database works out from the blob:
+    it is never written, and can never disagree with the blob.
+
+    A row's place is unique: one unique key for each side, each over the present columns and its own side's
+    component column, so the other side's empty column takes no part (no NULLS NOT DISTINCT, which PostgreSQL has
+    only from 15 on). The two `*_component_state` columns name the component with the status `active` wherever the
+    row is not kept: a row sealed to a waiting or retired component is refused, and so is a component's retirement
+    while such a row is sealed to it. A person's component cascades to its rows; a team component does not (NO
+    ACTION): its rows are deleted first, or go with the vault.
     """
     __tablename__ = 'key_wraps'
 
@@ -3763,12 +3863,12 @@ class KeyWrap(Base):
     recipient_id = Column(UUID(as_uuid=True), nullable=False)
     recipient_user_component_id = Column(UUID(as_uuid=True),
                                          ForeignKey('user_key_components.id', ondelete='CASCADE'), nullable=True)
-    recipient_team_component_id = Column(UUID(as_uuid=True),
-                                         ForeignKey('vault_team_key_components.id', ondelete='CASCADE'),
-                                         nullable=True)
+    # Its vault and status are named with it in fk_key_wrap_team_component_state, which does not cascade.
+    recipient_team_component_id = Column(UUID(as_uuid=True), nullable=True)
     epoch = Column(Integer, nullable=False)
-    wrap_suite_id = Column(SmallInteger, nullable=False)
+    wrap_suite_id = Column(Integer, nullable=False)
     blob = Column(Text, nullable=False)
+    blob_sha256 = Column(String(64), Computed(KEY_WRAP_BLOB_SHA256, persisted=True), nullable=False)
     link_token_sha256 = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     created_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
@@ -3776,33 +3876,60 @@ class KeyWrap(Base):
     verified_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
     failed_at = Column(DateTime, nullable=True)
     kept_at = Column(DateTime, nullable=True)
+    recipient_user_component_state = Column(String(16), Computed(KEY_WRAP_USER_COMPONENT_STATE, persisted=True))
+    recipient_team_component_state = Column(String(16), Computed(KEY_WRAP_TEAM_COMPONENT_STATE, persisted=True))
 
     __table_args__ = (
-        # NULLS NOT DISTINCT needs PostgreSQL 15 or later, the version the compose files run.
+        # A row's place, one key per side: the other side's component column, always empty there, is left out.
         UniqueConstraint('kind', 'subject_type', 'subject_id', 'recipient_type', 'recipient_id',
-                         'recipient_user_component_id', 'recipient_team_component_id', 'epoch', 'wrap_suite_id',
-                         name='uq_key_wrap', postgresql_nulls_not_distinct=True),
+                         'recipient_user_component_id', 'epoch', 'wrap_suite_id', name='uq_key_wrap_place_user'),
+        UniqueConstraint('kind', 'subject_type', 'subject_id', 'recipient_type', 'recipient_id',
+                         'recipient_team_component_id', 'epoch', 'wrap_suite_id', name='uq_key_wrap_place_team'),
+        # What a report's foreign key to its wrap and the wrap's vault names (fk_key_wrap_report_wrap_vault).
+        UniqueConstraint('id', 'vault_id', name='uq_key_wrap_vault'),
         CheckConstraint('(recipient_user_component_id IS NULL) <> (recipient_team_component_id IS NULL)',
                         name='ck_key_wrap_one_component'),
         CheckConstraint("kind IN ('direct', 'team', 'teampriv', 'index', 'linktoken')", name='ck_key_wrap_kind'),
+        # Field 3 of a wrap's context (design section 5.2): a vault, or one of the three kinds of link.
+        CheckConstraint("subject_type IN ('vault', 'note-link', 'file-link', 'upload-link')",
+                        name='ck_key_wrap_subject_type'),
+        CheckConstraint(SUITE_ID_RANGE.format('wrap_suite_id'), name='ck_key_wrap_suite_range'),
         CheckConstraint("recipient_type IN ('user', 'team')", name='ck_key_wrap_recipient_type'),
         CheckConstraint("(kind = 'linktoken') = (link_token_sha256 IS NOT NULL)", name='ck_key_wrap_link_token'),
         CheckConstraint('epoch >= 0', name='ck_key_wrap_epoch'),
         # The row kinds of design section 3.3: every kind but a link token's wraps a key of the vault it names.
         CheckConstraint("kind = 'linktoken' OR (subject_type = 'vault' AND vault_id IS NOT NULL "
                         "AND vault_id = subject_id)", name='ck_key_wrap_subject'),
-        CheckConstraint("kind <> 'linktoken' OR epoch = 0", name='ck_key_wrap_link_epoch'),
+        # Epoch 0 is a link token's alone; every other row's epoch or generation is 1 or more (design section 5.2).
+        CheckConstraint("(kind = 'linktoken') = (epoch = 0)", name='ck_key_wrap_epoch_zero'),
+        # A link token wraps a link's token, never a vault's key: its subject is one of the three kinds of link (the
+        # other half, that every other row's subject is its vault, is ck_key_wrap_subject).
+        CheckConstraint("kind <> 'linktoken' OR subject_type <> 'vault'", name='ck_key_wrap_link_subject'),
         CheckConstraint("(kind = 'team') = (recipient_type = 'team')", name='ck_key_wrap_team_kind'),
+        # The team a team row is sealed to is the row's own vault, so another vault's deletion never takes it.
+        CheckConstraint("recipient_type <> 'team' OR (vault_id IS NOT NULL AND recipient_id = vault_id)",
+                        name='ck_key_wrap_team_vault'),
         CheckConstraint("(recipient_type = 'team') = (recipient_team_component_id IS NOT NULL)",
                         name='ck_key_wrap_team_component'),
         ForeignKeyConstraint(['recipient_user_component_id', 'recipient_id'],
                              ['user_key_components.id', 'user_key_components.user_id'], ondelete='CASCADE',
                              name='fk_key_wrap_user_component_owner'),
-        ForeignKeyConstraint(['recipient_team_component_id', 'recipient_id'],
-                             ['vault_team_key_components.id', 'vault_team_key_components.vault_id'],
-                             ondelete='CASCADE', name='fk_key_wrap_team_component_vault'),
+        # The component is active where the row is not kept (a kept row's status column is NULL, so this key passes
+        # it and the owner key above checks it). Retiring a component under such a row is refused (ON UPDATE NO
+        # ACTION); deleting it takes the row.
+        ForeignKeyConstraint(['recipient_user_component_id', 'recipient_id', 'recipient_user_component_state'],
+                             ['user_key_components.id', 'user_key_components.user_id', 'user_key_components.status'],
+                             ondelete='CASCADE', name='fk_key_wrap_user_component_state'),
+        # A team row: its component, of its own vault, active. Neither its deletion nor its retirement takes or
+        # leaves the row (NO ACTION); the vault's deletion takes both.
+        ForeignKeyConstraint(['recipient_team_component_id', 'recipient_id', 'recipient_team_component_state'],
+                             ['vault_team_key_components.id', 'vault_team_key_components.vault_id',
+                              'vault_team_key_components.status'], name='fk_key_wrap_team_component_state'),
         CheckConstraint("kept_at IS NULL OR kind IN ('direct', 'teampriv')", name='ck_key_wrap_kept_kind'),
         Index('idx_key_wrap_vault', 'vault_id'),
+        # A person's kept rows in a vault, which the read of their own kept rows asks for.
+        Index('idx_key_wrap_kept', 'recipient_id', 'vault_id', postgresql_where=text('kept_at IS NOT NULL'),
+              sqlite_where=text('kept_at IS NOT NULL')),
         Index('idx_key_wrap_subject', 'subject_type', 'subject_id'),
         Index('idx_key_wrap_user_component', 'recipient_user_component_id'),
         Index('idx_key_wrap_team_component', 'recipient_team_component_id'),
@@ -3818,8 +3945,13 @@ KEY_WRAP_LINK_TOKEN_HEX = ("ALTER TABLE key_wraps ADD CONSTRAINT ck_key_wrap_lin
 _sa_event.listen(KeyWrap.__table__, 'after_create', DDL(KEY_WRAP_LINK_TOKEN_HEX).execute_if(dialect='postgresql'))
 
 
+# The reports the limits of design section 10.1 count; a lapsed one among them is told from the rows when read.
+KEY_WRAP_REPORT_COUNTED = "state IN ('open', 'recorded')"
+
+
 class KeyWrapReport(Base):
-    """A report that a key_wraps row did not open to the right key: one row per wrap and reporter. It names the
+    """A report that a key_wraps row did not open to the right key: at most one `open` or `recorded` row per wrap
+    and reporter, beside any number of `closed` ones. It names the
     SHA-256 of the wrap the reporter checked and how they held the row's key then: their key row, that row's
     activation_count at the time of the report, and their component. Adding a removed member again switches the
     same key row on again and adds one to its count, so the count, not the row's id, tells the holding a report was
@@ -3829,11 +3961,18 @@ class KeyWrapReport(Base):
     later added_at. Every report stands only while its reporter is the vault's owner, or a member whose added_at is
     not later than reported_at (app/core/key_wrap_reports.py). `open`: it took effect; `recorded`: kept with no
     effect; `closed`: a manager closed it, with who and when. A new write of the wrap deletes its `open` and
-    `recorded` reports and keeps its `closed` ones."""
+    `recorded` reports and keeps its `closed` ones.
+
+    `vault_id` is the wrap's own vault: one foreign key names the wrap and its vault together, so the two cannot
+    disagree, and a wrap of no vault (a link's of no vault) takes no report. A report goes with its vault, with its
+    wrap and with its reporter's account; the account that closed it is cleared. The limits count the `open` and
+    `recorded` reports per vault, per person and overall through two partial indexes, one of them the unique index
+    on (reporter, wrap); whether one has lapsed is read from the rows at the time."""
     __tablename__ = 'key_wrap_reports'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    wrap_id = Column(UUID(as_uuid=True), ForeignKey('key_wraps.id', ondelete='CASCADE'), nullable=False)
+    wrap_id = Column(UUID(as_uuid=True), nullable=False)
+    vault_id = Column(UUID(as_uuid=True), ForeignKey('vaults.id', ondelete='CASCADE'), nullable=False)
     reporter_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
     reported_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     wrap_sha256 = Column(String(64), nullable=False)
@@ -3847,10 +3986,20 @@ class KeyWrapReport(Base):
     closed_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
 
     __table_args__ = (
-        UniqueConstraint('wrap_id', 'reporter_id', name='uq_key_wrap_report'),
         CheckConstraint("state IN ('open', 'recorded', 'closed')", name='ck_key_wrap_report_state'),
+        ForeignKeyConstraint(['wrap_id', 'vault_id'], ['key_wraps.id', 'key_wraps.vault_id'], ondelete='CASCADE',
+                             name='fk_key_wrap_report_wrap_vault'),
         Index('idx_key_wrap_report_reporter', 'reporter_id'),
         Index('idx_key_wrap_report_closed_by', 'closed_by'),
+        Index('idx_key_wrap_report_vault', 'vault_id'),
+        Index('idx_key_wrap_report_wrap', 'wrap_id'),
+        # The reports a limit counts: open or recorded, per vault, per person and overall. One open or recorded
+        # report per reporter and wrap (a closed one stays beside a new one); led by the reporter, the same index
+        # answers the count per person.
+        Index('idx_key_wrap_report_vault_counted', 'vault_id', postgresql_where=text(KEY_WRAP_REPORT_COUNTED),
+              sqlite_where=text(KEY_WRAP_REPORT_COUNTED)),
+        Index('uq_key_wrap_report_standing', 'reporter_id', 'wrap_id', unique=True,
+              postgresql_where=text(KEY_WRAP_REPORT_COUNTED), sqlite_where=text(KEY_WRAP_REPORT_COUNTED)),
     )
 
 
@@ -3886,10 +4035,12 @@ class ZkAccountChallenge(Base):
 
 class ZkEnvelopeFetch(Base):
     """A client that fetched a person's private-key envelope: a web session or a token, by its own id, with the
-    name its requests give (their client header, cut to 256 characters), the first and last fetch, whether the
-    last one listed the version-2 envelope in X-DV-Crypto, and when a fetch last came without it. Recorded under
-    every CRYPTO_REWRAP setting; a person's envelope moves to version 2 only once these show 30 days of fetches
-    that could read it."""
+    name its requests give (their client header, cut to 256 characters), its last fetch, whether the last one
+    listed the version-2 envelope in X-DV-Crypto, and when a fetch last came without it. Recorded under every
+    CRYPTO_REWRAP setting; a person's envelope moves to version 2 only once their first recorded fetch
+    (zk_web_only_choices) is 30 days old and none of these shows a fetch without the header in the last 30 days.
+    The person's first fetch is kept in that row of its own, not here, so dropping a record never starts the wait
+    again."""
     __tablename__ = 'zk_envelope_fetches'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -3897,7 +4048,6 @@ class ZkEnvelopeFetch(Base):
     client_kind = Column(String(16), nullable=False)
     client_ref = Column(String(64), nullable=False)
     client_name = Column(String(256), nullable=True)
-    first_fetch_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     last_fetch_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     last_listed_v2 = Column(Boolean, nullable=False, default=False)
     last_without_header_at = Column(DateTime, nullable=True)
@@ -3910,12 +4060,15 @@ class ZkEnvelopeFetch(Base):
 
 
 class ZkWebOnlyChoice(Base):
-    """A person's statement that they use only the web app, which lets their envelope move before the 30 days of
-    fetches: when it was made. One row per person."""
+    """The 30-day wait before a person's envelope moves to version 2, one row per person: written at their first
+    recorded fetch of the envelope, which `first_fetch_at` keeps and nothing moves, whatever fetch records are dropped
+    later; and when they said that they use only the web app, which lets the envelope move before the 30 days
+    (`web_only_chosen_at`, NULL until then)."""
     __tablename__ = 'zk_web_only_choices'
 
     user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
-    chosen_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    first_fetch_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    web_only_chosen_at = Column(DateTime, nullable=True)
 
 
 class RetiredObjectId(Base):

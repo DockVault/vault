@@ -47,7 +47,8 @@ def _columns():
     tables = {}
     for s in st.STORES:
         cols = tables.setdefault(s.table, ["id"])
-        for c in (s.column, s.label_column, "password_hash" if s.table in inv.UNLABELLED_SEAL else None):
+        for c in (s.column, s.label_column, s.id_column,
+                  "password_hash" if s.table in inv.UNLABELLED_SEAL else None):
             if c and c not in cols:
                 cols.append(c)
     return tables
@@ -95,6 +96,14 @@ def seed(seeds: Seeds):
             seeds.add(store, {store.column: MARK + "-wrap", store.label_column: None}, inv.UNKNOWN)
             other = next(x for x in seeds.reg.suites if x.label and x.kind not in store.kinds)
             seeds.add(store, {store.column: MARK + "-wrap", store.label_column: other.label}, inv.UNKNOWN)
+        elif store.told_by == st.SUITE_ID:
+            for x in [x for x in seeds.usable(store) if st.id_store_holds(store, x)]:
+                seeds.add(store, {store.column: MARK + "-wrap", store.id_column: int(x.id, 16)}, x.name)
+            other = next(x for x in seeds.reg.suites if x.kind not in store.kinds)
+            earlier = next(x for x in seeds.usable(store) if not st.id_store_holds(store, x))
+            # another kind's, one of its kinds told elsewhere, no suite's, none at all
+            for got in (int(other.id, 16), int(earlier.id, 16), 0xFFFF, None):
+                seeds.add(store, {store.column: MARK + "-wrap", store.id_column: got}, inv.UNKNOWN)
         elif store.label_member is not None:
             for x in seeds.usable(store):
                 if x.label is not None:
@@ -559,9 +568,11 @@ def _with(*suites):
 
 
 def _in_use(registry=REG, names=None, n=3):
-    """n values of each named suite (every usable one when none are named) in each store of its kind."""
+    """n values of each named suite (every usable one when none are named) in each store of its kind that may hold
+    it (a suite-id store holds only the suites crypto_stores.id_store_holds says)."""
     return [(s, x.name, n) for s in st.STORES for k in s.kinds for x in registry.of_kind(k)
-            if x.usable and (names is None or x.name in names)]
+            if x.usable and (names is None or x.name in names)
+            and (s.told_by != st.SUITE_ID or st.id_store_holds(s, x))]
 
 
 def _suite(*algs, status="allowed"):
@@ -651,10 +662,14 @@ def test_a_suite_added_to_the_registry_is_judged_with_no_change_to_the_code(data
 def test_a_value_counted_as_unknown_makes_the_verdict_cannot_tell_never_meets():
     registry = _with(DUMMY_CNSA)
     [index_store] = [s for s in st.STORES if s.table == "vault_member_index_keys"]
-    [shared] = [s for s in st.STORES if len(s.kinds) > 1]
-    for store, profile, observed in ((index_store, "default", _in_use()),
-                                     (shared, "default", _in_use()),
-                                     (shared, "cnsa2", _in_use(registry, {DUMMY_CNSA["name"]}))):
+    # Each store of more than one kind: the member keys' and the version-3 wraps'.
+    shared_stores = [s for s in st.STORES if len(s.kinds) > 1]
+    assert {(s.table, s.column) for s in shared_stores} == {("vault_member_keys", "encrypted_dek"),
+                                                            ("key_wraps", "blob")}
+    cases = [(index_store, "default", _in_use())]
+    cases += [(shared, "default", _in_use()) for shared in shared_stores]
+    cases += [(shared, "cnsa2", _in_use(registry, {DUMMY_CNSA["name"]})) for shared in shared_stores]
+    for store, profile, observed in cases:
         clean = inv.answer(observed, {}, registry, profile=profile)["profile"]
         assert clean["verdict"] == inv.MEETS, profile
         verdict = inv.answer(observed + [(store, inv.UNKNOWN, 1)], {}, registry, profile=profile)["profile"]
@@ -764,18 +779,20 @@ def test_where_each_algorithm_stands_is_pinned_row_by_row_and_every_registry_alg
 
 
 def test_a_use_whose_store_holds_other_kinds_cannot_tell_while_that_store_holds_unknown_values():
-    [shared] = [s for s in st.STORES if len(s.kinds) > 1]
-    suite = next(x for x in REG.of_kind(shared.kinds[0]) if x.usable)
-    observed = [(shared, suite.name, 5), (shared, inv.UNKNOWN, 3)]
-    verdict = inv.answer(observed, {}, profile="default")["profile"]
-    uses = {u["kind"]: u for u in verdict["uses"]}
-    assert set(shared.kinds) <= set(uses)
-    for kind in shared.kinds:
-        assert (uses[kind]["verdict"], uses[kind]["unknown"], uses[kind]["possibly_unknown"]) == (
-            inv.CANNOT_TELL, 0, 3), kind
-    assert verdict["verdict"] == inv.CANNOT_TELL
-    clean = inv.answer(observed[:1], {}, profile="default")["profile"]
-    assert {u["kind"]: u["verdict"] for u in clean["uses"]} == {shared.kinds[0]: inv.MEETS}
+    shared_stores = [s for s in st.STORES if len(s.kinds) > 1]
+    assert len(shared_stores) == 2
+    for shared in shared_stores:
+        suite = next(x for x in REG.of_kind(shared.kinds[0]) if x.usable)
+        observed = [(shared, suite.name, 5), (shared, inv.UNKNOWN, 3)]
+        verdict = inv.answer(observed, {}, profile="default")["profile"]
+        uses = {u["kind"]: u for u in verdict["uses"]}
+        assert set(shared.kinds) <= set(uses)
+        for kind in shared.kinds:
+            assert (uses[kind]["verdict"], uses[kind]["unknown"], uses[kind]["possibly_unknown"]) == (
+                inv.CANNOT_TELL, 0, 3), kind
+        assert verdict["verdict"] == inv.CANNOT_TELL
+        clean = inv.answer(observed[:1], {}, profile="default")["profile"]
+        assert {u["kind"]: u["verdict"] for u in clean["uses"]} == {shared.kinds[0]: inv.MEETS}
 
 
 def test_with_nothing_stored_the_verdict_says_so_never_meets_and_names_what_new_keys_are_written_with():

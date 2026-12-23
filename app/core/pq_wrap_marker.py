@@ -1,16 +1,16 @@
-"""The row that keeps a release before 0.41.0 from starting while post-quantum keys or wraps exist.
+"""The row that keeps a release before 0.41.0 from starting while post-quantum keys or newer envelopes exist.
 
 ``older-releases-refuse-pq-wraps`` is one of the rows of app/core/rollback_markers.py: written in the transaction
 that makes its state hold, removed when it ends, at each start, by the pruner's pass and before downgrade-blockers
 answers. This module is its question and its words.
 
-It holds while any of these exists: a hybrid key of a person (``user_key_components``, whatever its status), a
-version-3 wrap (``key_wraps``), or a private-key envelope of version 2 or later (``user_keypairs``). An earlier
-release reads none of them. Started anyway (ALLOW_START_ON_NEWER_DATA), it opens dual-wrapped vaults through their
-classical wraps, but it cannot change the passphrase of a person whose envelope is newer or export their recovery
-kit, and its kit restore overwrites that envelope, losing the post-quantum key it holds. It also switches member
-key rows on again without counting the activation, so a failure report made before a person was removed does not
-lapse when that release adds them back.
+It holds while either of these exists: a hybrid key of a person (``user_key_components``, whatever its status), or
+a private-key envelope of version 2 or later (``user_keypairs``). An earlier release reads neither. Started anyway
+(ALLOW_START_ON_NEWER_DATA), it cannot change the passphrase of a person whose envelope is newer or export their
+recovery kit, and its kit restore overwrites that envelope, losing the post-quantum key it holds. It also switches
+member key rows on again without counting the activation, so a failure report made before a person was removed
+does not lapse when that release adds them back. A version-3 wrap (``key_wraps``) has a row of its own
+(app/core/pq_key_wraps_marker.py): this release reads keys and envelopes, not wraps.
 
 The envelope is a JSON object whose ``v`` member names its version (docs/design/vault-private-key-envelope-v2.md,
 section 2); an object without one is the earlier, unversioned shape. A value that is not such an object is not
@@ -24,15 +24,19 @@ from typing import Optional
 from sqlalchemy import text
 
 KEY = "older-releases-refuse-pq-wraps"
-# The table the question always reads; the two newer tables are read where they exist.
+# The table the question always reads; the newer table of keys is read where it exists.
 TABLES = ("user_keypairs",)
 
-REASON = ("People here hold post-quantum keys, key wraps or private-key envelopes in the newer format. A release "
-          "before {introduced} reads none of them: it opens vaults only through their classical wraps, cannot "
-          "change such a person's passphrase or export their recovery kit, and its recovery kit restore overwrites "
-          "the newer envelope, losing the post-quantum key it holds.")
+REASON = ("People here hold post-quantum keys or private-key envelopes in the newer format. A release before "
+          "{introduced} reads neither: it cannot change such a person's passphrase or export their recovery kit, "
+          "and its recovery kit restore overwrites the newer envelope, losing the post-quantum key it holds.")
 UNDO = ("Roll back only from a backup taken before the upgrade. Under ALLOW_START_ON_NEWER_DATA, do not restore "
         "anyone from a recovery kit. A person it removes and adds back keeps the failure reports they made before.")
+
+# What reads keys and newer envelopes in this tree, as "path:function": the browser's reader of a version-2
+# envelope, the hybrid key's seed in it, and the change of passphrase that keeps it.
+READERS = ("static/js/ecc_crypto.js:parsePrivateEnvelope", "static/js/ecc_crypto.js:hybridKeyOfEnvelope",
+           "static/js/zk-hybrid-keys.js:changePassphrase")
 
 # The first envelope version an earlier release cannot use.
 NEWER_VERSION = 2
@@ -86,5 +90,5 @@ def newer_envelope_exists(db) -> bool:
 
 
 def holds(db, now=None) -> bool:
-    """Whether a hybrid key, a version-3 wrap or a newer envelope exists."""
-    return _any_row(db, "user_key_components") or _any_row(db, "key_wraps") or newer_envelope_exists(db)
+    """Whether a hybrid key or a newer envelope exists."""
+    return _any_row(db, "user_key_components") or newer_envelope_exists(db)

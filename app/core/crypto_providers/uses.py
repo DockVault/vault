@@ -19,4 +19,7 @@ SEALED_SECRET = REGISTRY.by_name("dv-sealed-secret-aes256gcm-v1")
 
 # Suites the registry allows, because this build reads them or can work them out, and no writer of it uses yet, in the
 # browser or here. The change that ships a writer takes its suite out of here (crypto_policy offers none of them).
-NOT_WRITTEN = (REGISTRY.by_name("dv-envelope-v1"), SEALED_SECRET, REGISTRY.by_name("dv-fingerprint-sha384"))
+NOT_WRITTEN = (REGISTRY.by_name("dv-envelope-v1"), SEALED_SECRET, REGISTRY.by_name("dv-fingerprint-sha384"),
+               # The labels of a member row with no version-2 wrap: no writer of this build makes such a row.
+               REGISTRY.by_name("dv-wrap-direct-none-label"), REGISTRY.by_name("dv-wrap-teampriv-none-label"),
+               REGISTRY.by_name("dv-wrap-index-none-label"))

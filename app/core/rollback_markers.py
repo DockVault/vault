@@ -56,16 +56,20 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 - ``cases-asking-for-chats``: a compliance case that is not closed (pending, active, suspended, or keeping only its
   hold) asks for a person's chats or a room's channels. A release before 0.40.0 knows no chats: a case approved or
   held there records none of them, so its auditor reads none and its hold keeps none.
-- ``older-releases-refuse-pq-wraps``: a person's hybrid key, a version-3 key wrap, or a private-key envelope of
-  version 2 or later exists (app/core/pq_wrap_marker.py). A release before 0.41.0 reads none of them.
+- ``older-releases-refuse-pq-wraps``: a person's hybrid key, or a private-key envelope of version 2 or later
+  exists (app/core/pq_wrap_marker.py). A release before 0.41.0 reads neither.
 - ``older-releases-refuse-pq-only-vaults``: a zero-knowledge vault keeps a file or a name under a key epoch with no
-  version-2 wrap left, or its current epoch was made version-3 only (app/core/pq_retire_marker.py). A release before
-  0.41.0 cannot open them.
+  version-2 wrap left, or its current epoch was made version-3 only (app/core/pq_retire_marker.py). A release that
+  serves no version-3 wrap cannot open them.
+- ``older-releases-refuse-version-3-wraps``: a version-3 key wrap of any kind exists (app/core/pq_key_wraps_marker.py).
+  A release with no reader of them serves none and leaves them behind.
 
 Each row asks for the release that introduced it (Row.introduced): 0.37.0 for the first rows, 0.39.0 for
 ``run-administrators``, 0.40.0 for the two of the rooms and ``cases-asking-for-chats``, 0.41.0 for
-``people-group-choices`` and the two of the post-quantum wraps. A build made before that release asks for its own
-version instead, so it starts on its own data (required_version).
+``people-group-choices`` and the hybrid keys. A build made before that release asks for its own version instead, so
+it starts on its own data (required_version). A row about records this release does not read yet (the version-3 wraps
+and the vaults that only they open) asks for 0.41.1, the next version above 0.41.0, so that 0.41.0 is refused on data
+a later release wrote; the commit that brings the reader lowers it (see ROWS).
 
 How a row keeps in step with its state. sync(db, key) answers the question in the caller's transaction and writes
 the row (recording_marker.write_row, the shared upsert) or removes it. It first takes a lock of its own for the row
@@ -100,7 +104,7 @@ from typing import Callable, Optional
 
 from sqlalchemy import text
 
-from app.core import pq_retire_marker, pq_wrap_marker
+from app.core import pq_key_wraps_marker, pq_retire_marker, pq_wrap_marker
 
 TABLE = "data_requirements"
 # The first release that keeps these rows: the oldest that can be gone back to while their state holds.
@@ -123,6 +127,7 @@ CASE_CHATS = "cases-asking-for-chats"
 GROUP_CHOICES = "people-group-choices"
 PQ_WRAPS = pq_wrap_marker.KEY
 PQ_ONLY_VAULTS = pq_retire_marker.KEY
+PQ_KEY_WRAPS = pq_key_wraps_marker.KEY
 # The settings that narrow what accounts from outside may do, each with the value that narrows (app/core/room_settings.py).
 FROM_OUTSIDE_NARROWED = {"externals_only_through_rooms": True, "external_temp_credentials": False,
                          "external_sftp": False}
@@ -463,11 +468,17 @@ ROWS = (
         "again in their own privacy settings, or their account is deleted; until then only "
         "ALLOW_START_ON_NEWER_DATA starts this version, which ignores their choice while it runs.",
         _group_choices, ("users",), "0.41.0"),
+    # Each post-quantum row asks for what this release reads: 0.41.0 reads hybrid keys and newer envelopes. It
+    # reads no version-3 wrap and opens no vault that only such wraps open, so those two rows ask for 0.41.1, the
+    # next version the rows can name, which refuses 0.41.0. The commit that brings the reader of a row names it in
+    # its module's READERS and lowers the row to the release that ships it (0.41.0, if that is this release).
     Row(PQ_WRAPS, pq_wrap_marker.REASON, pq_wrap_marker.UNDO, pq_wrap_marker.holds, pq_wrap_marker.TABLES,
         "0.41.0"),
     Row(PQ_ONLY_VAULTS, pq_retire_marker.REASON, pq_retire_marker.UNDO, pq_retire_marker.holds,
-        pq_retire_marker.TABLES, "0.41.0",
+        pq_retire_marker.TABLES, "0.41.1",
         Each(pq_retire_marker.vaults_of, pq_retire_marker.holds_among, pq_retire_marker.holds_beside)),
+    Row(PQ_KEY_WRAPS, pq_key_wraps_marker.REASON, pq_key_wraps_marker.UNDO, pq_key_wraps_marker.holds,
+        pq_key_wraps_marker.TABLES, "0.41.1"),
 )
 BY_KEY = {row.key: row for row in ROWS}
 KEYS = tuple(row.key for row in ROWS)
@@ -706,10 +717,11 @@ _CHANGES = {
     "account_invitations": ((INVITATIONS,), (INVITATIONS,),
                             {column: (INVITATIONS,) for column in ("accepted_at", "revoked_at", "expires_at",
                                                                     "limits")}),
-    # Any hybrid key or version-3 wrap holds the row, whatever its columns say; an envelope by its version (a new
-    # or changed one moves the row only when the version before or after is a newer one: _moved).
+    # Any hybrid key holds the row of keys, and any version-3 wrap the row of wraps, whatever their columns say; an
+    # envelope by its version (a new or changed one moves the row only when the version before or after is a newer
+    # one: _moved).
     "user_key_components": ((PQ_WRAPS,), (PQ_WRAPS,), {}),
-    "key_wraps": ((PQ_WRAPS,), (PQ_WRAPS,), {}),
+    "key_wraps": ((PQ_KEY_WRAPS,), (PQ_KEY_WRAPS,), {}),
     "user_keypairs": ((PQ_WRAPS,), (PQ_WRAPS,), {"encrypted_private_key": (PQ_WRAPS,)}),
     # What can start the post-quantum vaults' row (app/core/pq_retire_marker.py): a vault made with no version-2 wrap
     # of its key (_moved), a vault's epochs, mode or team keys changed, a vault deleted; a member row written without

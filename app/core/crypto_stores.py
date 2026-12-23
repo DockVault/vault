@@ -6,7 +6,9 @@ A wrap is stored in one of a few columns, and each column tells the suite of wha
   member of a JSON column (``method`` in ``vaults.key_encryption_metadata``);
 - by its own **header**: the version and purpose bytes that open a version-2 zero-knowledge value
   (``docs/design/vault-zk-envelope-v2.md``, section 6.1), or the ``v`` member of a private-key envelope
-  (``docs/design/vault-private-key-envelope-v1.md``, section 5).
+  (``docs/design/vault-private-key-envelope-v1.md``, section 5);
+- by a **suite id** beside the value: an integer column of the same row that holds the registry id of the suite
+  (``key_wraps.wrap_suite_id``, ``docs/design/vault-zk-hybrid-wrap-v3.md``, section 3.3).
 
 This module lists those columns as data, each with the registry kinds (``docs/crypto-suites.json``) it holds, so
 code that must reach every stored wrap, such as a count by suite or a change of suite, reads one list instead of
@@ -35,6 +37,7 @@ from typing import Optional, Tuple
 # How a store names the suite of what it holds.
 LABEL = "label"     # a label beside the value: a column of the row, or a member of a JSON column
 HEADER = "header"   # the value itself: its version and purpose bytes, or its version member
+SUITE_ID = "suite-id"   # an integer column of the row: the registry id of the suite
 
 # Who makes what is stored, and so who can open it.
 CLIENT = "client"   # a member's browser; the server holds the value and cannot open it
@@ -49,7 +52,9 @@ class Store:
     tells them apart. ``label_column`` (and ``label_member``, for a JSON column) is where a ``LABEL`` store's
     label is. ``purpose`` is the purpose byte of a ``HEADER`` store's version-2 header, and ``version_member``
     the member that names a JSON value's version; a ``HEADER`` store has one of the two. ``entry_member`` is,
-    for a column that holds a JSON object of entries, the member of each entry that holds the wrap.
+    for a column that holds a JSON object of entries, the member of each entry that holds the wrap. ``id_column``
+    is where a ``SUITE_ID`` store's suite id is, and ``min_version`` the least header version of the suites its
+    rows may name (``id_store_holds``).
     """
 
     table: str
@@ -62,6 +67,8 @@ class Store:
     purpose: Optional[int] = None
     version_member: Optional[str] = None
     entry_member: Optional[str] = None
+    id_column: Optional[str] = None
+    min_version: Optional[int] = None
     about: str = ""
 
 
@@ -112,6 +119,13 @@ STORES: Tuple[Store, ...] = (
         purpose=0x06,
         about="An upload link's address token wrapped to the link's owner, as for a note link; "
               "receivers.token_enc_for says which address it is a copy of.",
+    ),
+    Store(
+        "key_wraps", "blob", ("wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken"),
+        SUITE_ID, CLIENT, id_column="wrap_suite_id", min_version=3,
+        about="A version-3 wrap of a vault's key or a link's token, sealed in a member's browser to one component "
+              "of a person or of a vault's team, header first, in base64. The row names its suite by its registry "
+              "id, never by a label; its kind column says which of the five kinds it is.",
     ),
     Store(
         "vault_key_proofs", "sealed_private_key", ("wrap-proofkey",), HEADER, CLIENT,
@@ -231,6 +245,15 @@ NOT_STORES: Tuple[NotAStore, ...] = (
     NotAStore("vaults", "member_keys", None,
               "Unused: nothing writes or reads it. vault_member_keys holds the members' wraps."),
 )
+
+
+def id_store_holds(store: Store, suite) -> bool:
+    """Whether a row of the suite-id store ``store`` may name ``suite`` (a registry suite): one of its kinds, with
+    no label (a labelled suite is told by its label, in another table) and a header version of at least the
+    store's ``min_version``."""
+    version = suite.params.get("version")
+    return (suite.kind in store.kinds and suite.label is None and isinstance(version, int)
+            and version >= (store.min_version or 0))
 
 
 def stores_of_kind(kind: str) -> Tuple[Store, ...]:

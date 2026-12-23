@@ -528,6 +528,17 @@ const CryptoSuites = (() => {
       "components": [{"role": "kem", "alg": "HQC", "spec": "no FIPS published"}]
     },
     {
+      "id": "0x0200", "name": "dv-wrap-direct-none-label", "kind": "wrap-direct", "status": "allowed",
+      "summary": "A direct member-key row that holds no version-2 wrap: the label names its kind, never a format.",
+      "label": "NO-V2-WRAP-DIRECT", "label_field": "vault_member_keys.wrapping_algorithm",
+      "components": [
+        {"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"},
+        {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"},
+        {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}
+      ],
+      "source": ["app/core/models.py"]
+    },
+    {
       "id": "0x0201", "name": "dv-wrap-direct-default-label", "kind": "wrap-direct", "status": "legacy-read-only",
       "summary": "The column's default label, which direct wraps written before the label was set explicitly carry. It names only the kind of wrap: a reader tells the wrap's format from its length.",
       "label": "ECDH-AES-256-GCM", "label_field": "vault_member_keys.wrapping_algorithm",
@@ -586,6 +597,17 @@ const CryptoSuites = (() => {
       "source": ["static/js/ecc_crypto.js"]
     },
     {
+      "id": "0x0220", "name": "dv-wrap-teampriv-none-label", "kind": "wrap-teampriv", "status": "allowed",
+      "summary": "A team private-key row that holds no version-2 wrap: the label names its kind, never a format.",
+      "label": "NO-V2-WRAP-TEAMPRIV", "label_field": "vault_member_keys.wrapping_algorithm",
+      "components": [
+        {"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"},
+        {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"},
+        {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}
+      ],
+      "source": ["app/core/models.py"]
+    },
+    {
       "id": "0x0221", "name": "dv-wrap-teampriv-p384-gcm-v1", "kind": "wrap-teampriv", "status": "legacy-read-only",
       "summary": "The first-generation team private-key wrap: ECDH with the member's key, HKDF with an empty salt, then AES-256-GCM with no associated data.",
       "label": "ECDH-P384-AES-GCM-TEAMPRIV", "label_field": "vault_member_keys.wrapping_algorithm",
@@ -610,6 +632,17 @@ const CryptoSuites = (() => {
       "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"version": 3, "purpose": 3, "info_label": "dv-w3-teampriv", "min_length": 1926, "max_length": 8192},
       "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0230", "name": "dv-wrap-index-none-label", "kind": "wrap-index", "status": "allowed",
+      "summary": "A name-index key row that holds no version-2 wrap: the label names its kind, never a format.",
+      "label": "NO-V2-WRAP-NAMEIDX", "label_field": "vault_member_index_keys.wrapping_algorithm",
+      "components": [
+        {"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"},
+        {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"},
+        {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}
+      ],
+      "source": ["app/core/models.py"]
     },
     {
       "id": "0x0231", "name": "dv-wrap-index-p384-gcm-v2", "kind": "wrap-index", "status": "preferred",

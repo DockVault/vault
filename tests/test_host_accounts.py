@@ -783,15 +783,31 @@ def test_delete_person_without_with_data_is_refused(world, capsys):
 _ROW_NEEDS = {"vault_key_proofs": {"source": "create"}, "system_folders": {"role": "shared"},
               "chat_attachments": {"state": "delivered"}, "chat_conversations": {"kind": "group"},
               "chat_members": {"place": "member"}, "chat_messages": {"kind": "text"},
-              "vault_team_key_components": {"role": "wrap", "status": "active"}, "key_wrap_reports": {"state": "open"},
+              "vault_team_key_components": {"role": "wrap", "status": "active"},
+              # A member row holds its version-2 wrap under the column's default label (one with none carries a
+              # label of its own, which _a_row does not pick).
+              "vault_member_keys": {"encrypted_dek": "w", "ephemeral_public_key": "e"},
+              "vault_member_index_keys": {"encrypted_index_key": "w", "ephemeral_public_key": "e"},
+              # A report names a wrap of its own vault (one foreign key names the two together).
+              "key_wrap_reports": {"state": "open", "vault_id": lambda w, made, at: at["vaults"],
+                                   "wrap_id": lambda w, made, at: _a_team_wrap(w, at["vaults"])},
               # A team data-key wrap: of the vault it names, to the team (the vault), sealed to its team component.
-              "key_wraps": {"kind": "team", "subject_type": "vault", "recipient_type": "team",
+              "key_wraps": {"kind": "team", "subject_type": "vault", "recipient_type": "team", "blob": "eA==",
                             "subject_id": lambda w, made, at: at["vaults"],
                             "recipient_id": lambda w, made, at: at["vaults"],
                             "recipient_team_component_id": lambda w, made, at: _insert(
                                 w, "vault_team_key_components", vault_id=at["vaults"], team_generation=2, role="wrap",
                                 key_suite_id=1, public_key="k", fingerprint="f", status="active")}}
 _TARGETS = ("vaults", "files", "folders")
+
+
+def _a_team_wrap(w, vault):
+    """A team data-key wrap of ``vault``, sealed to a team component of a generation of its own."""
+    team = _insert(w, "vault_team_key_components", vault_id=vault, team_generation=3, role="wrap", key_suite_id=1,
+                   public_key="k", fingerprint="f", status="active")
+    return _insert(w, "key_wraps", kind="team", subject_type="vault", subject_id=vault, vault_id=vault,
+                   recipient_type="team", recipient_id=vault, recipient_team_component_id=team, epoch=1,
+                   wrap_suite_id=1, blob="eA==")
 
 
 def _a_value(column, n):
@@ -813,8 +829,8 @@ def _a_row(w, name, made, at, counter=[0]):
     values = {}
     for column in table.columns:
         counter[0] += 1
-        if column.name in _ROW_NEEDS.get(name, {}):
-            continue                    # given below
+        if column.name in _ROW_NEEDS.get(name, {}) or column.computed is not None:
+            continue                    # given below, or worked out by the database
         targets = [fk.column.table.name for fk in column.foreign_keys]
         if targets:
             target = targets[0]

@@ -1,12 +1,15 @@
-"""The two rows that stop a release before 0.41.0 while post-quantum keys or wraps exist, offline
-(app/core/pq_wrap_marker.py, app/core/pq_retire_marker.py, rows of app/core/rollback_markers.py).
+"""The three rows that stop an older release while post-quantum keys or wraps exist, offline
+(app/core/pq_wrap_marker.py, app/core/pq_key_wraps_marker.py, app/core/pq_retire_marker.py, rows of
+app/core/rollback_markers.py).
 
-``older-releases-refuse-pq-wraps`` is written in the transaction of the first hybrid key, version-3 wrap or newer
-envelope, never after a rollback of it, and removed when the last of them goes. ``older-releases-refuse-pq-only-vaults``
-holds while a zero-knowledge vault keeps a file or a name under an epoch with no version-2 wrap left, or its current
-epoch was made version-3 only. A release before 0.41.0 (run here as 0.40.0) refuses to start on either and names it;
-it starts with the escape; dockvault.py lists both as blockers. tests/test_pq_wraps_pg.py runs the same writes on
-PostgreSQL.
+``older-releases-refuse-pq-wraps`` is written in the transaction of the first hybrid key or newer envelope, never
+after a rollback of it, and removed when the last of them goes. ``older-releases-refuse-version-3-wraps`` is
+written in the transaction of the first version-3 wrap and removed when the last goes.
+``older-releases-refuse-pq-only-vaults`` holds while a zero-knowledge vault keeps a file or a name under an epoch
+with no version-2 wrap left, or its current epoch was made version-3 only. Each asks for a release that reads what
+it holds: 0.41.0 for the keys, 0.41.1 for the other two, which 0.41.0 does not read. A release before (run here as
+0.40.0) refuses to start on any of them and names it; it starts with the escape; dockvault.py lists them as
+blockers. tests/test_pq_wraps_pg.py runs the same writes on PostgreSQL.
 """
 import json
 import uuid
@@ -22,9 +25,10 @@ set_bare_api_env()
 
 from app.core import data_requirements as dr  # noqa: E402
 from app.core import models as m  # noqa: E402
-from app.core import pq_retire_marker, pq_wrap_marker  # noqa: E402
+from app.core import pq_key_wraps_marker, pq_retire_marker, pq_wrap_marker  # noqa: E402
 from app.core import recording_marker  # noqa: E402
-from app.core.key_wrap_algorithms import DIRECT_DEK_ALGO, TEAMPRIV_ALGO  # noqa: E402
+from app.core.key_wrap_algorithms import DIRECT_DEK_ALGO, DIRECT_DEK_ALGO_NONE, TEAMPRIV_ALGO  # noqa: E402
+from app.core.key_wrap_algorithms import NAME_INDEX_ALGO_NONE, TEAMPRIV_ALGO_NONE, TEAMPRIV_ALGOS  # noqa: E402
 from app.core import rollback_markers as rbm  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -95,21 +99,110 @@ def _vault(db, owner, kind="zero_knowledge", **values):
 
 # --------------------------------------------------------------------------- the words
 
-def test_each_row_asks_for_0_41_0_with_its_words():
+MODULES = ((rbm.PQ_WRAPS, pq_wrap_marker, "0.41.0"), (rbm.PQ_ONLY_VAULTS, pq_retire_marker, "0.41.1"),
+           (rbm.PQ_KEY_WRAPS, pq_key_wraps_marker, "0.41.1"))
+
+
+def test_each_row_asks_for_its_version_with_its_words():
+    """The keys' row asks for 0.41.0, which reads hybrid keys and newer envelopes; the wraps' row and the row of
+    the vaults only wraps open ask for 0.41.1, the next version, since 0.41.0 reads no version-3 wrap."""
     assert rbm.PQ_WRAPS == "older-releases-refuse-pq-wraps"
     assert rbm.PQ_ONLY_VAULTS == "older-releases-refuse-pq-only-vaults"
-    for key, module in ((rbm.PQ_WRAPS, pq_wrap_marker), (rbm.PQ_ONLY_VAULTS, pq_retire_marker)):
+    assert rbm.PQ_KEY_WRAPS == "older-releases-refuse-version-3-wraps"
+    for key, module, version in MODULES:
         row = rbm.BY_KEY[key]
-        assert row.introduced == "0.41.0" and row.holds is module.holds and row.tables == module.TABLES
+        assert row.introduced == version and row.holds is module.holds and row.tables == module.TABLES
         assert rbm.KEYS.index(key) >= rbm.KEYS.index(rbm.GROUP_CHOICES), "a new row takes the next lock, never one"
+    assert rbm.KEYS.index(rbm.PQ_KEY_WRAPS) == len(rbm.KEYS) - 1, "the newest row takes the next lock"
     assert rbm.texts(rbm.PQ_WRAPS)[1] == (
         "Roll back only from a backup taken before the upgrade. Under ALLOW_START_ON_NEWER_DATA, do not restore "
         "anyone from a recovery kit. A person it removes and adds back keeps the failure reports they made before.")
     assert rbm.texts(rbm.PQ_ONLY_VAULTS)[1] == (
         "Some zero-knowledge vaults hold only post-quantum key wraps. An older release cannot open them, and an "
         "owner key reset in it would make them classical again. Roll back only from a backup.")
+    assert rbm.texts(rbm.PQ_KEY_WRAPS)[1] == (
+        "Roll back only from a backup taken before the upgrade. Started anyway under ALLOW_START_ON_NEWER_DATA, it "
+        "opens the vaults through their classical wraps, and the release that wrote the post-quantum wraps sets them "
+        "in order again when it runs.")
     assert "release before 0.41.0 " in rbm.texts(rbm.PQ_WRAPS)[0]
-    assert "release before 0.41.0 " in rbm.texts(rbm.PQ_ONLY_VAULTS)[0]
+    assert "release before 0.41.1 " in rbm.texts(rbm.PQ_ONLY_VAULTS)[0]
+    assert "release before 0.41.1 " in rbm.texts(rbm.PQ_KEY_WRAPS)[0]
+    assert "wrap" not in rbm.texts(rbm.PQ_WRAPS)[0], "the keys' row says nothing of the wraps it no longer holds on"
+
+
+def _parts(version: str) -> tuple:
+    return tuple(int(part) for part in version.split("."))
+
+
+def _tree_version() -> tuple:
+    """The newest release this tree describes: its VERSION file, or a newer release's notes already written."""
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    found = [(root / "VERSION").read_text(encoding="utf-8").strip()]
+    found += [p.stem for p in (root / "docs" / "release-notes").glob("*.md")]
+    return max(_parts(v) for v in found if re.fullmatch(r"\d+\.\d+\.\d+", v))
+
+
+def _defines(path, name) -> bool:
+    import re
+    text = path.read_text(encoding="utf-8")
+    return re.search(rf"^\s*(?:async\s+)?(?:function\s+|def\s+)?{re.escape(name)}\s*\([^)]*\)\s*(?:\{{|:|->)", text,
+                     re.MULTILINE) is not None
+
+
+def test_each_row_asks_for_a_release_with_its_readers_and_names_readers_that_exist():
+    """A row asks for a version at or below this tree's (0.41.0) only when its module names what reads its rows,
+    and each name is a function defined in the file it names; with none named it asks for a version above this
+    tree's. The keys' row names the browser's readers of a newer envelope; the wraps' rows name none, since no route
+    hands a client a version-3 wrap. Mutations: the wraps' row lowered to 0.41.0, or a reader named that does not
+    exist: caught."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    tree = _tree_version()
+    assert tree >= (0, 41, 0)
+    for key, module, _ in MODULES:
+        for reader in module.READERS:
+            path, name = reader.split(":")
+            assert _defines(root / path, name), reader
+        asked = _parts(rbm.BY_KEY[key].introduced)
+        if asked <= tree:
+            assert module.READERS, f"{key} asks for {asked}, which has no reader of its rows"
+        else:
+            assert not module.READERS, f"{key} names its readers: lower it to the release that ships them"
+    assert pq_wrap_marker.READERS and not pq_key_wraps_marker.READERS and not pq_retire_marker.READERS
+    assert not _defines(root / "static/js/ecc_crypto.js", "noSuchReader")
+
+
+def test_a_later_build_writes_the_wraps_rows_so_that_this_release_is_refused(make, monkeypatch):
+    """Written by a later release (run here as 0.42.0): a wrap writes its row asking for 0.41.1, so this tree's own
+    version is refused; a version-3-only vault then adds its row; a hybrid key alone refuses only releases before
+    0.41.0. Mutation: either row asking for 0.41.0: caught."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.42.0")
+    tree = ".".join(str(part) for part in _tree_version())
+    db = make()
+    ada = _person(db)
+    comp = _component(db, ada, status="active")
+    db.commit()
+    unmet = lambda v: {r.key for r in dr.unmet(dr.read_requirements(db.connection()), v)} & set(rbm.KEYS)  # noqa: E731
+    assert _rows(make)[rbm.PQ_WRAPS][0] == "0.41.0"
+    assert unmet(tree) == set() and unmet("0.40.0") == {rbm.PQ_WRAPS}
+    vault = _vault(db, ada)
+    db.flush()
+    db.add(m.KeyWrap(kind="direct", subject_type="vault", subject_id=vault.id, vault_id=vault.id,
+                     recipient_type="user", recipient_id=ada.id, recipient_user_component_id=comp.id, epoch=1,
+                     wrap_suite_id=0x0204, blob="eA=="))
+    db.commit()
+    assert _rows(make)[rbm.PQ_KEY_WRAPS][0] == "0.41.1"
+    assert unmet(tree) == {rbm.PQ_KEY_WRAPS}, "this tree's own version is refused by the wraps' row"
+    assert unmet("0.41.1") == set()
+    _vault(db, ada, v3_only_epoch=1)
+    db.commit()
+    assert _rows(make)[rbm.PQ_ONLY_VAULTS][0] == "0.41.1"
+    assert unmet("0.41.0") == {rbm.PQ_KEY_WRAPS, rbm.PQ_ONLY_VAULTS}
+    with pytest.raises(dr.NewerDataRefusal) as refused:
+        dr.check(db.connection(), "0.41.0", allow=False)
+    assert f"({rbm.PQ_KEY_WRAPS}): " in str(refused.value) and "release before 0.41.1 " in str(refused.value)
 
 
 @pytest.mark.parametrize("value, newer", [
@@ -124,16 +217,21 @@ def test_a_newer_envelope_is_one_whose_own_v_is_2_or_later(value, newer):
 
 # --------------------------------------------------------------------------- the first write
 
-@pytest.mark.parametrize("first", ["component", "wrap", "team wrap", "envelope", "envelope changed"])
+FIRST_ROWS = {"component": {rbm.PQ_WRAPS}, "wrap": {rbm.PQ_WRAPS, rbm.PQ_KEY_WRAPS}, "team wrap": {rbm.PQ_KEY_WRAPS},
+              "envelope": {rbm.PQ_WRAPS}, "envelope changed": {rbm.PQ_WRAPS}}
+
+
+@pytest.mark.parametrize("first", list(FIRST_ROWS))
 def test_the_first_write_writes_the_row_in_its_own_transaction(make, first):
     """The row is written by the commit that makes the state hold, before that commit's COMMIT, on its connection.
-    A team wrap holds it alone, with no person's key anywhere: only the wraps themselves say so. Mutations: dropping
-    a table from the listener's rules, the wraps not asked, or the envelope's version check: caught."""
+    A wrap writes the wraps' row; a team wrap holds it alone, with no person's key anywhere: only the wraps
+    themselves say so, and the keys' row stays away. Mutations: dropping a table from the listener's rules, the
+    wraps not asked, the wraps holding the keys' row, or the envelope's version check: caught."""
     db = make()
     ada = _person(db)
     pair = _keypair(db, ada, V1)
     db.commit()
-    assert rbm.PQ_WRAPS not in _rows(make)
+    assert not FIRST_ROWS["wrap"] & set(_rows(make))
     if first == "component":
         _component(db, ada)
     elif first == "wrap":
@@ -142,7 +240,7 @@ def test_the_first_write_writes_the_row_in_its_own_transaction(make, first):
         db.flush()
         db.add(m.KeyWrap(kind="direct", subject_type="vault", subject_id=vault.id, vault_id=vault.id,
                          recipient_type="user", recipient_id=ada.id, recipient_user_component_id=comp.id, epoch=1,
-                         wrap_suite_id=0x0204, blob="x"))
+                         wrap_suite_id=0x0204, blob="eA=="))
     elif first == "team wrap":
         vault = _vault(db, ada)
         team = m.VaultTeamKeyComponent(vault_id=vault.id, team_generation=1, role="wrap", key_suite_id=HYBRID,
@@ -151,7 +249,7 @@ def test_the_first_write_writes_the_row_in_its_own_transaction(make, first):
         db.flush()
         db.add(m.KeyWrap(kind="team", subject_type="vault", subject_id=vault.id, vault_id=vault.id,
                          recipient_type="team", recipient_id=vault.id, recipient_team_component_id=team.id, epoch=1,
-                         wrap_suite_id=0x0213, blob="x"))
+                         wrap_suite_id=0x0213, blob="eA=="))
     elif first == "envelope":
         _keypair(db, _person(db, "bob"), V2)
     else:
@@ -170,7 +268,9 @@ def test_the_first_write_writes_the_row_in_its_own_transaction(make, first):
     writes = [i for i, s in enumerate(sent) if "data_requirements" in s and s.lstrip().upper().startswith(
         ("INSERT", "UPDATE"))]
     assert writes and writes[-1] < sent.index("COMMIT"), sent
-    assert _rows(make)[rbm.PQ_WRAPS][0] == "0.41.0"
+    rows = _rows(make)
+    assert FIRST_ROWS["wrap"] & set(rows) == FIRST_ROWS[first]
+    assert all(rows[key][0] == "0.41.0" for key in FIRST_ROWS[first]), "a build before 0.41.1 writes its own"
 
 
 @pytest.mark.parametrize("first", ["component", "envelope"])
@@ -210,8 +310,8 @@ def test_an_envelope_of_version_1_or_none_moves_no_row_and_runs_no_question(make
 
 # --------------------------------------------------------------------------- the end
 
-def test_the_row_ends_when_the_last_key_wrap_and_newer_envelope_go(make):
-    """Mutation: holds answering from one of the three only: caught."""
+def test_the_row_ends_when_the_last_hybrid_key_and_newer_envelope_go(make):
+    """Mutation: holds answering from one of the two only: caught."""
     db = make()
     ada = _person(db)
     pair = _keypair(db, ada, V2)
@@ -224,6 +324,32 @@ def test_the_row_ends_when_the_last_key_wrap_and_newer_envelope_go(make):
     pair.encrypted_private_key = V1
     db.commit()
     assert rbm.PQ_WRAPS not in _rows(make)
+
+
+def test_the_wraps_row_ends_by_itself_when_the_last_wrap_goes(make):
+    """A team wrap holds the wraps' row alone; it ends with the last wrap, and the keys' row neither is written nor
+    holds. Mutations: the wraps' row kept after the last one, or the keys' row asking the wraps again: caught."""
+    db = make()
+    ada = _person(db)
+    vault = _vault(db, ada)
+    team = m.VaultTeamKeyComponent(vault_id=vault.id, team_generation=1, role="wrap", key_suite_id=HYBRID,
+                                   public_key="t", fingerprint="b" * 96, status="active")
+    db.add(team)
+    db.flush()
+    wraps = [m.KeyWrap(kind="team", subject_type="vault", subject_id=vault.id, vault_id=vault.id,
+                       recipient_type="team", recipient_id=vault.id, recipient_team_component_id=team.id,
+                       epoch=epoch, wrap_suite_id=0x0213, blob="eA==") for epoch in (1, 2)]
+    db.add_all(wraps)
+    db.commit()
+    assert set(_rows(make)) & FIRST_ROWS["wrap"] == {rbm.PQ_KEY_WRAPS}
+    assert not rbm.holds(make(), rbm.PQ_WRAPS), "a wrap alone holds no key's row, at a start or the pruner's pass"
+    db.delete(wraps[0])
+    db.commit()
+    assert rbm.PQ_KEY_WRAPS in _rows(make), "another wrap still holds it"
+    db.delete(wraps[1])
+    db.commit()
+    assert rbm.PQ_KEY_WRAPS not in _rows(make)
+    assert not rbm.holds(make(), rbm.PQ_KEY_WRAPS)
 
 
 def test_a_deleted_keypair_with_a_newer_envelope_ends_the_row(make):
@@ -251,10 +377,15 @@ def test_the_envelopes_are_read_in_batches_until_a_newer_one(make, monkeypatch):
 
 # --------------------------------------------------------------------------- the vaults with only version-3 wraps
 
+def _none_label(algo):
+    """The label of a member row of ``algo``'s kind that holds no version-2 wrap."""
+    return TEAMPRIV_ALGO_NONE if algo in TEAMPRIV_ALGOS else DIRECT_DEK_ALGO_NONE
+
+
 def _member(db, vault, user, epoch, *, wrap="w", algo=DIRECT_DEK_ALGO, active=True):
     row = m.VaultMemberKey(vault_id=vault.id, user_id=user.id, key_version=epoch, wrapped_dek=wrap,
-                           ephemeral_public_key=None if wrap is None else "e", wrapping_algorithm=algo,
-                           is_active=active)
+                           ephemeral_public_key=None if wrap is None else "e",
+                           wrapping_algorithm=algo if wrap is not None else _none_label(algo), is_active=active)
     db.add(row)
     return row
 
@@ -324,6 +455,7 @@ def test_a_folder_name_or_a_file_under_a_retired_epoch_holds_the_second_row(make
     db.commit()
     assert rbm.PQ_ONLY_VAULTS not in _rows(make), "one active version-2 wrap of epoch 1 is left"
     mine.wrapped_dek, mine.ephemeral_public_key, mine.retired_at = None, None, NOW
+    mine.wrapping_algorithm = _none_label(mine.wrapping_algorithm)
     db.commit()
     assert rbm.PQ_ONLY_VAULTS in _rows(make)
     theirs.is_active = True
@@ -420,7 +552,7 @@ def test_a_classical_vault_and_a_retired_name_index_key_alone_hold_nothing(make)
     db.flush()
     _file(db, vault, 1)
     db.add(m.VaultMemberIndexKey(vault_id=vault.id, user_id=ada.id, encrypted_index_key=None,
-                                 ephemeral_public_key=None, retired_at=NOW))
+                                 ephemeral_public_key=None, wrapping_algorithm=NAME_INDEX_ALGO_NONE, retired_at=NOW))
     db.commit()
     assert not _synced(make)
 
@@ -626,6 +758,7 @@ def test_the_commits_answer_is_the_answer_about_every_vault(make):
 
     def retire(row):
         row.wrapped_dek, row.ephemeral_public_key, row.retired_at = None, None, NOW
+        row.wrapping_algorithm = _none_label(row.wrapping_algorithm)
 
     def move(row, vault):
         db.refresh(row)                 # the vault it leaves loaded, so the commit is told it
@@ -645,7 +778,7 @@ def test_the_commits_answer_is_the_answer_about_every_vault(make):
     step("b: a classical rotation", lambda: (setattr(b, "dek_version", 3), _member(db, b, ada, 3)))
     step("a: bob's row moved to c", lambda: move(rows[a.id][1], c))
     step("a: ada's wrap back", lambda: setattr(rows[a.id][0], "wrapped_dek", "w") or setattr(
-        rows[a.id][0], "ephemeral_public_key", "e"))
+        rows[a.id][0], "ephemeral_public_key", "e") or setattr(rows[a.id][0], "wrapping_algorithm", DIRECT_DEK_ALGO))
     step("a new vault made version-3 only", lambda: made.update(v=_vault(db, ada, dek_version=1, v3_only_epoch=1)))
     step("the new vault removed", lambda: remove(made["v"]))
     step("b: removed", lambda: remove(b))
@@ -655,23 +788,34 @@ def test_the_commits_answer_is_the_answer_about_every_vault(make):
 
 # --------------------------------------------------------------------------- an earlier release
 
+PQ_ROWS = (rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS)
+
+
 def _both_rows(make):
+    """Every post-quantum row: a hybrid key, a version-3 wrap sealed to it, and a version-3-only vault."""
     db = make()
     ada = _person(db)
-    _component(db, ada)
-    _vault(db, ada, v3_only_epoch=1)
+    comp = _component(db, ada, status="active")
+    vault = _vault(db, ada, v3_only_epoch=1)
+    db.flush()
+    db.add(m.KeyWrap(kind="direct", subject_type="vault", subject_id=vault.id, vault_id=vault.id,
+                     recipient_type="user", recipient_id=ada.id, recipient_user_component_id=comp.id, epoch=1,
+                     wrap_suite_id=0x0204, blob="eA=="))
     db.commit()
     return db
 
 
 def test_an_earlier_release_refuses_on_both_rows_and_starts_with_the_escape(make):
+    """Written by this build (0.41.0, below the 0.41.1 the wraps' rows ask for), every row asks for 0.41.0, so
+    this build starts on its own data; the later build's test above shows 0.41.0 refused when a later release
+    wrote them."""
     db = _both_rows(make)
     with pytest.raises(dr.NewerDataRefusal) as refused:
         dr.check(db.connection(), "0.40.0", allow=False)
-    for key in (rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS):
+    for key in PQ_ROWS:
         reason, undo = rbm.texts(key)
         assert f"({key}): {reason}" in str(refused.value) and undo in str(refused.value), key
-    assert {r.key for r in dr.check(db.connection(), "0.40.0", allow=True)} >= {rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS}
+    assert {r.key for r in dr.check(db.connection(), "0.40.0", allow=True)} >= set(PQ_ROWS)
     assert {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.41.0")} == set()
 
 
@@ -687,6 +831,6 @@ def test_downgrade_blockers_names_both_rows(make, monkeypatch):
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
     listed = {b["key"]: b for b in tool.parse_downgrade_blockers(answer)}
-    for key in (rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS):
+    for key in PQ_ROWS:
         assert (listed[key]["reason"], listed[key]["undo"]) == rbm.texts(key)
         assert listed[key]["requires_at_least"] == "0.41.0"

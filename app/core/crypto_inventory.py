@@ -81,6 +81,23 @@ def suite_of_label(store, label, registry=None) -> str:
     return _name_if_held(_registry(registry).by_label(label), store)
 
 
+def suite_of_id(store, suite_id, registry=None) -> str:
+    """The suite a suite-id store's id names, or UNKNOWN (no id, an id this registry does not know, or of a suite
+    the store does not hold: crypto_stores.id_store_holds). The id is the integer of the registry's hexadecimal
+    id."""
+    try:
+        number = int(suite_id)
+    except (TypeError, ValueError):
+        return UNKNOWN
+    if not 0 <= number <= 0xFFFF:
+        return UNKNOWN
+    try:
+        suite = _registry(registry).by_id("0x%04x" % number)
+    except KeyError:
+        return UNKNOWN
+    return suite.name if crypto_stores.id_store_holds(store, suite) else UNKNOWN
+
+
 def _decoded(text, chars: Optional[int] = None) -> Optional[bytes]:
     if not isinstance(text, str) or not text:
         return None
@@ -466,6 +483,13 @@ def observe(db, registry=None):
             rows = db.execute(select(label, func.count()).select_from(t).where(value.isnot(None)).group_by(label))
             for got, n in rows:
                 yield store, suite_of_label(store, got, reg), n
+        elif store.told_by == crypto_stores.SUITE_ID:
+            suite_id = column(store.id_column)
+            t = table(store.table, value, suite_id)
+            rows = db.execute(select(suite_id, func.count()).select_from(t).where(value.isnot(None))
+                              .group_by(suite_id))
+            for got, n in rows:
+                yield store, suite_of_id(store, got, reg), n
         elif store.told_by == crypto_stores.HEADER and store.purpose is not None and store.entry_member is None:
             prefix = func.substr(value, 1, HEADER_CHARS)
             t = table(store.table, value)

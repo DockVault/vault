@@ -1,5 +1,5 @@
-"""The row that tells a release before 0.41.0 that some zero-knowledge vaults hold data only post-quantum key wraps
-open.
+"""The row that tells a release that does not read version-3 wraps that some zero-knowledge vaults hold data only
+post-quantum key wraps open.
 
 ``older-releases-refuse-pq-only-vaults`` is one of the rows of app/core/rollback_markers.py: written in the
 transaction that makes its state hold, removed when it ends, at each start, by the pruner's pass and before
@@ -25,6 +25,11 @@ Which vaults are asked. The start, the pruner's pass and downgrade-blockers ask 
 answer, and only a change seen by the commit of its own transaction can start one, so the answer is the same as
 asking about them all. A change the session cannot tie to a vault (a statement run without the ORM, a row whose
 vault was not loaded) asks about every vault, as before.
+
+The version it asks for is above every release that has no reader of such a vault (Row.introduced in
+app/core/rollback_markers.py): 0.41.0 serves no version-3 wrap, so it cannot open one either. READERS names none.
+The commit that brings the reader names it there and lowers the version to the release that ships it (0.41.0, if
+that is this release).
 """
 from __future__ import annotations
 
@@ -41,6 +46,9 @@ REASON = ("Some zero-knowledge vaults hold files or names that only post-quantum
           "{introduced} cannot open them, and an owner key reset there would leave them behind.")
 UNDO = ("Some zero-knowledge vaults hold only post-quantum key wraps. An older release cannot open them, and an "
         "owner key reset in it would make them classical again. Roll back only from a backup.")
+# What opens such a vault in this tree, as "path:function": none yet. The browser can open a version-3 wrap
+# (static/js/ecc_crypto.js), but no route hands it one.
+READERS = ()
 
 # The vaults that took part in the post-quantum work; {among} keeps to some vaults or leaves some out (_rows). A
 # vault's retired rows are found through idx_vault_member_key_retired.

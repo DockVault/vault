@@ -240,8 +240,9 @@ Its behaviour is unchanged by being a view: the same constants, the same sets, t
 views, only the providers write a suite's name.
 
 **Stores.** `app/core/crypto_stores.py` lists, as data, every column that holds a wrapped key or a key
-envelope, with the registry kinds it holds and how it tells its suite: by a label beside the value, or
-by the value's own header (its version and purpose bytes, or its version member). Code that must reach
+envelope, with the registry kinds it holds and how it tells its suite: by a label beside the value, by
+the value's own header (its version and purpose bytes, or its version member), or by a suite id beside the
+value (the registry id as an integer, `key_wraps.wrap_suite_id`). Code that must reach
 every stored wrap, such as a count by suite, reads that list instead of knowing the tables. Columns
 that look like stores and are not, such as sealed secrets and sealed text, are listed beside it with
 the kind of what they hold.
@@ -267,15 +268,15 @@ code that does it ships. In this release nothing reads the policy to choose what
 checked and reported only (`crypto_policy.current()`, `crypto_policy.report()`).
 
 **Inventory.** `app/core/crypto_inventory.py` counts the stored keys of every store of
-`app/core/crypto_stores.py` by the suite that wrote them: a label store by a GROUP BY on its label, a header
-store by a GROUP BY on its value's first characters (its version and purpose bytes), and a JSON value (a seal's
-metadata, the team-key object, a private-key envelope) in bounded batches, every statement under a statement
-timeout. Each suite of a store's kinds is listed, with 0 when nothing holds it, so a new suite is counted with no
-change to the code; a value no suite of the store's kinds names is counted as `unknown`. It adds the providers
-in use with their libraries and versions, and any dropped for a failed self-test. It reads only, and says counts
-and names, never a value, a label read from a row or an identifier. The host tool asks for it:
-`python -m app.core.host_operator crypto-inventory` (JSON, with `schema_version`), shown by
-`dockvault.py crypto inventory` (text) and `--json`.
+`app/core/crypto_stores.py` by the suite that wrote them: a label store by a GROUP BY on its label, a suite-id
+store by a GROUP BY on its id, a header store by a GROUP BY on its value's first characters (its version and
+purpose bytes), and a JSON value (a seal's metadata, the team-key object, a private-key envelope) in bounded
+batches, every statement under a statement timeout. Each suite of a store's kinds is listed, with 0 when
+nothing holds it, so a new suite is counted with no change to the code; a value no suite of the store's kinds
+names is counted as `unknown`. It adds the providers in use with their libraries and versions, and any dropped
+for a failed self-test. It reads only, and says counts and names, never a value, a label read from a row or an
+identifier. The host tool asks for it: `python -m app.core.host_operator crypto-inventory` (JSON, with
+`schema_version`), shown by `dockvault.py crypto inventory` (text) and `--json`.
 
 **Profile.** From the counts, the inventory says per kind, and over all of it, whether the crypto profile in force
 (`CRYPTO_PROFILE`, read through the settings registry) accepts the suites in use. `default` accepts a suite whose

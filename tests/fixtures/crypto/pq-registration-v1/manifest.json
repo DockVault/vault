@@ -6,11 +6,11 @@
   "vectors": [
     {
       "path": "pq-registration-v1.json",
-      "sha256": "8ed80a15e32a9bc0d2151951ea6359ccab289a47662ae73087817591443d0f60"
+      "sha256": "bb2beafecaaecc79cc91e26b461cd89f81fc3ce61db85c996b9e8c3b1f1125d9"
     },
     {
       "path": "pq-registration-v1-refusals.json",
-      "sha256": "4eae302344166f8c361b5d950b4d16c875eb54fe004feb6801eac2384ee5ef5a"
+      "sha256": "03c8b0e1b1a470f834fc39839bfa54b5e613fe432bbc31cfbc4aab97a260be73"
     }
   ]
 }

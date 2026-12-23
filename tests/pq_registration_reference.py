@@ -929,7 +929,9 @@ REPORT_ANSWERS = (PROOF_MALFORMED, NO_SUCH_ROW, ROW_CHANGED, NOT_REPORTABLE, CLA
 # The limit of open failure reports per person, per vault and overall (v3, 10.1). A parameter of the check; the
 # value here is the one the vectors use.
 OPEN_FAILURE_REPORTS = 50
-LINK_KINDS = ("share", "note", "upload")
+# The kinds a link token's wrap statement names: the three links with a token, in the words of field 3 of the
+# wrap's context (v3, 5.2), as key_wraps.subject_type stores them.
+LINK_KINDS = ("note-link", "file-link", "upload-link")
 REPORT_STATEMENTS = ("verified", "failed")
 CLOSE_STATEMENT = "failure-closed"
 # The row kinds whose every holder opens the same key, so a manager may close a failure report on them (v3, 10.1).
@@ -1628,7 +1630,9 @@ def record_verification(vault, stored: StoredRow, person: str) -> StoredRow:
 def record_failure(vault, stored: StoredRow, person: str) -> StoredRow:
     """The change an accepted failure report makes to a row: an open report when it takes effect
     (``failure_effect``), else a recorded one, with the holding through which the reporter holds the row's key now
-    (``report_holding``); it takes the place of a lapsed report of theirs. Either way the alert names the
+    (``report_holding``); it takes the place of a lapsed report of theirs. Lapsing is read, never stored: a lapsed
+    report keeps its state, so the new one is that report written again (in key_wrap_reports, an update of the row
+    the unique index on reporter and wrap holds), never a second report beside it. Either way the alert names the
     reporter."""
     holding = report_holding(vault, person, stored)
     kept = replace(stored, failed_by=stored.failed_by - {person}, recorded_by=stored.recorded_by - {person},
@@ -2497,7 +2501,8 @@ def retire_component(vault, component_id: str):
     is kept, marked (``kept``): served to nobody, counting toward nothing, offered to its own recipient alone
     (``offered``), and deleted when a manager retires its epoch (``retire_old_epochs``), when its recipient leaves
     the vault or their account is deleted. Their failure reports lapse, and stay lapsed once they have another
-    ``active`` component."""
+    ``active`` component. The rows go or are kept before the component's status changes: the table refuses to
+    retire a component while a row that is not kept is sealed to it."""
     people = dict(_person_components(vault))
     person, _ = people[component_id]
     people[component_id] = (person, "retired")

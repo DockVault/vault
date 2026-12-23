@@ -31,15 +31,20 @@ LABELS = {
     "DIRECT_DEK_ALGO": "ECDH-P384-AES-GCM-DIRECT-V2",
     "TEAMPRIV_ALGO": "ECDH-P384-AES-GCM-TEAMPRIV-V2",
     "NAME_INDEX_ALGO": "ECDH-P384-AES-GCM-NAMEIDX-V2",
+    # A member row with no version-2 wrap keeps the label of its kind that says so (added in 0.41.0).
+    "DIRECT_DEK_ALGO_NONE": "NO-V2-WRAP-DIRECT",
+    "TEAMPRIV_ALGO_NONE": "NO-V2-WRAP-TEAMPRIV",
+    "NAME_INDEX_ALGO_NONE": "NO-V2-WRAP-NAMEIDX",
 }
 
 SETS = {
-    "DIRECT_DEK_ALGOS": {"ECDH-AES-256-GCM", "ECDH-P384-AES-KW", "ECDH-P384-AES-GCM-DIRECT-V2"},
-    "TEAMPRIV_ALGOS": {"ECDH-P384-AES-GCM-TEAMPRIV", "ECDH-P384-AES-GCM-TEAMPRIV-V2"},
-    "NAME_INDEX_ALGOS": {"ECDH-P384-AES-GCM-NAMEIDX-V2"},
+    "DIRECT_DEK_ALGOS": {"ECDH-AES-256-GCM", "ECDH-P384-AES-KW", "ECDH-P384-AES-GCM-DIRECT-V2", "NO-V2-WRAP-DIRECT"},
+    "TEAMPRIV_ALGOS": {"ECDH-P384-AES-GCM-TEAMPRIV", "ECDH-P384-AES-GCM-TEAMPRIV-V2", "NO-V2-WRAP-TEAMPRIV"},
+    "NAME_INDEX_ALGOS": {"ECDH-P384-AES-GCM-NAMEIDX-V2", "NO-V2-WRAP-NAMEIDX"},
     "ALL_KNOWN_ALGOS": {"ECDH-AES-256-GCM", "ECDH-P384-AES-KW", "ECDH-P384-AES-GCM-DIRECT-V2",
                         "ECDH-P384-AES-GCM-TEAMPRIV", "ECDH-P384-AES-GCM-TEAMPRIV-V2",
-                        "ECDH-P384-AES-GCM-NAMEIDX-V2"},
+                        "ECDH-P384-AES-GCM-NAMEIDX-V2", "NO-V2-WRAP-DIRECT", "NO-V2-WRAP-TEAMPRIV",
+                        "NO-V2-WRAP-NAMEIDX"},
 }
 
 FUNCTIONS = {"classify", "is_direct_dek", "is_teampriv", "is_name_index"}
@@ -52,6 +57,9 @@ ANSWERS = {
     "ECDH-P384-AES-GCM-TEAMPRIV": ("teampriv", False, True, False),
     "ECDH-P384-AES-GCM-TEAMPRIV-V2": ("teampriv", False, True, False),
     "ECDH-P384-AES-GCM-NAMEIDX-V2": ("name_index", False, False, True),
+    "NO-V2-WRAP-DIRECT": ("direct", True, False, False),
+    "NO-V2-WRAP-TEAMPRIV": ("teampriv", False, True, False),
+    "NO-V2-WRAP-NAMEIDX": ("name_index", False, False, True),
     # Not wrap labels of this build: each must stay unknown, not be guessed.
     "": (None, False, False, False),
     "ECDH-P384-SOMETHING-NOBODY-REGISTERED": (None, False, False, False),

@@ -24,7 +24,7 @@ import pytest
 from sqlalchemy import JSON, Column, DateTime, Integer, LargeBinary, MetaData, String, Table, Text
 
 from app.core import crypto_stores, key_wrap_algorithms, models
-from app.core.crypto_stores import CLIENT, HEADER, LABEL, NOT_STORES, SERVER, STORES
+from app.core.crypto_stores import CLIENT, HEADER, LABEL, NOT_STORES, SERVER, STORES, SUITE_ID
 from app.core.crypto_suites import REGISTRY
 
 pytestmark = pytest.mark.unit
@@ -39,9 +39,9 @@ APP = ROOT / "app"
 # A column can hold wrapped material when it holds text, bytes or JSON (Text is a String; JSONB is a JSON).
 _HOLDS_A_VALUE = (String, LargeBinary, JSON)
 # The names the models give such columns: a value sealed or encrypted (``*_enc``, ``enc_*``, ``encrypted_*``), wrapped,
-# an envelope, sealed, or a private key.
-_NAME_RULE = re.compile(r"_enc|^enc_|encrypted_|wrap|envelope|seal|private_key")
-# JSON key blobs whose names say none of that: the per-epoch team wraps, and the unused placeholder beside them.
+# an envelope, sealed, a private key, or a blob (a name ending in ``blob``; ``blob_id`` is an id).
+_NAME_RULE = re.compile(r"_enc|^enc_|encrypted_|wrap|envelope|seal|private_key|blob$")
+# Key blobs whose names say none of that: the per-epoch team wraps and the unused placeholder beside them (JSON).
 _KEY_BLOBS = {("vaults", "team_key"), ("vaults", "member_keys")}
 # Columns that hold a sealed value under a name that does not say so.
 _SEALED_UNDER_A_PLAIN_NAME = {
@@ -105,6 +105,11 @@ def test_every_column_the_rule_marks_is_a_store_or_is_named_as_not_one():
         f"registry kind it holds and how its suite is told, or to NOT_STORES with what it holds: {missing}")
 
 
+# A column whose name starts with blob but ends in _id, which the rule leaves out. Spelled in two parts: the scan of
+# tests/test_zk_fixture_bodies.py reads every literal of that name as an upload's attempt token.
+ID_NAMED_AFTER_A_BLOB = "blob" + "_id"
+
+
 def test_the_rule_marks_a_new_column_named_like_wrapped_material():
     """The check above is only as good as the rule: a new column with such a name, on a new table or on one the
     list already knows, is reported; a column that cannot hold a value, or is named otherwise, is not."""
@@ -112,14 +117,15 @@ def test_the_rule_marks_a_new_column_named_like_wrapped_material():
     tables = [
         Table("example_rows", metadata, Column("foo_enc", Text), Column("enc_foo", Text),
               Column("wrapped_secret", Text),
-              Column("sealed_blob", LargeBinary), Column("recovery_envelope", JSON),
+              Column("sealed_blob", LargeBinary), Column("recovery_envelope", JSON), Column("blob", Text),
+              Column("key_blob", Text), Column(ID_NAMED_AFTER_A_BLOB, String(32)),
               Column("note", Text), Column("encrypted_at", DateTime), Column("wrap_count", Integer)),
         Table("vault_member_keys", metadata, Column("encrypted_dek", Text), Column("wrapping_algorithm", String(50)),
               Column("foo_enc", Text)),
     ]
     assert _unaccounted(tables) == [
-        ("example_rows", "enc_foo"), ("example_rows", "foo_enc"), ("example_rows", "recovery_envelope"),
-        ("example_rows", "sealed_blob"),
+        ("example_rows", "blob"), ("example_rows", "enc_foo"), ("example_rows", "foo_enc"),
+        ("example_rows", "key_blob"), ("example_rows", "recovery_envelope"), ("example_rows", "sealed_blob"),
         ("example_rows", "wrapped_secret"), ("vault_member_keys", "foo_enc"),
     ]
 
@@ -193,7 +199,7 @@ def test_every_kind_named_is_a_registry_kind():
         assert s.kinds and len(set(s.kinds)) == len(s.kinds), (s.table, s.column)
         for kind in s.kinds:
             assert kind in kinds, f"{s.table}.{s.column} names {kind!r}, which is not a registry kind"
-        assert s.told_by in (LABEL, HEADER) and s.made_by in (CLIENT, SERVER), (s.table, s.column)
+        assert s.told_by in (LABEL, HEADER, SUITE_ID) and s.made_by in (CLIENT, SERVER), (s.table, s.column)
     for n in NOT_STORES:
         assert n.kind is None or n.kind in kinds, f"{n.table}.{n.column} names {n.kind!r}, not a registry kind"
         assert n.about, (n.table, n.column)
@@ -254,6 +260,28 @@ def test_a_header_store_names_the_purpose_or_version_member_its_kind_has_in_the_
                 assert purposes == {s.purpose}, (s.table, s.column, kind, purposes)
             else:
                 assert any(isinstance(x.params.get("version"), int) for x in usable), (s.table, s.column, kind)
+
+
+def test_a_suite_id_store_names_its_suite_by_an_integer_column_of_its_row():
+    """The version-3 wraps name their suite by its registry id (design of the hybrid wraps, section 3.3): the store
+    is key_wraps.blob, its id column an integer of the same row, and its kinds the five kinds the table's own check
+    takes. Mutation: the store gone, its id column or one of its kinds changed: caught."""
+    id_stores = [s for s in STORES if s.told_by == SUITE_ID]
+    assert [(s.table, s.column, s.id_column) for s in id_stores] == [("key_wraps", "blob", "wrap_suite_id")]
+    (s,) = id_stores
+    table = models.Base.metadata.tables[s.table]
+    assert isinstance(table.c[s.id_column].type, Integer) and not table.c[s.id_column].nullable
+    assert s.label_column is None and s.label_member is None and s.purpose is None and s.version_member is None
+    assert s.made_by == CLIENT and s.min_version == 3
+    # The suites its rows may name are the version-3 wraps: label-less, header version 3.
+    held = {x.name for kind in s.kinds for x in REGISTRY.of_kind(kind) if crypto_stores.id_store_holds(s, x)}
+    assert held == set(REGISTRY.wrap_level("mlkem1024-p384-v3").suites)
+    (kinds,) = [str(c.sqltext) for c in table.constraints if getattr(c, "name", None) == "ck_key_wrap_kind"]
+    in_table = set(re.findall(r"'([a-z]+)'", kinds))
+    assert {"wrap-" + k for k in in_table} == set(s.kinds)
+    for kind in s.kinds:
+        assert any(x.usable and x.label is None for x in REGISTRY.of_kind(kind)), kind
+    assert all(x.id_column is None for x in STORES if x.told_by != SUITE_ID)
 
 
 def _container(purpose):

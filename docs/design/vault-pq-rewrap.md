@@ -209,12 +209,14 @@ stored value, which `.env` does not lower unless the key is in `SETTINGS_LOCKED_
 
 ## 6. Rollback
 
-Two data markers (v3 design, sections 13 and 16.3) tell an older image what it would meet. Each is a
+Three data markers (v3 design, sections 13 and 16.3) tell an older image what it would meet. Each is a
 derived row in the shape of `app/core/rollback_markers.py`, brought up to date in the transaction that
 writes what it is about:
 
-- `older-releases-refuse-pq-wraps` holds while any version-2 envelope, hybrid component or `key_wraps` row
-  exists, and ends when none does;
+- `older-releases-refuse-pq-wraps` holds while any version-2 envelope or hybrid component exists, and ends
+  when none does;
+- `older-releases-refuse-version-3-wraps` holds while any `key_wraps` row exists, and ends when none does. It
+  asks for a version above every release that serves no version-3 wrap (0.41.1 while 0.41.0 serves none);
 - `older-releases-refuse-pq-only-vaults` holds while any zero-knowledge vault has `v3_only_epoch` equal to
   its `dek_version`, or has had its version-2 forms retired, and ends when no vault does.
 
@@ -228,7 +230,7 @@ writes what it is about:
   classical epoch to them.
 
 **The upgrade edge.** In `docs/upgrade-matrix.json` the edge into the release that ships this is
-`"reversible": true` with `"requires_backup": true`, and carries two conditions named as the two markers.
+`"reversible": true` with `"requires_backup": true`, and carries three conditions named as the three markers.
 Each has a `detect` over `data_requirements` and `blocks_rollback: true`, so a rollback is refused while
 its marker holds unless it is forced. `"reversible": false` is not used: it has no way to force. The first
 condition's `summary` also carries the check to make before upgrading: section 5's list of settings
@@ -236,7 +238,7 @@ refused from this release on, word for word; the change of the `CRYPTO_REWRAP` d
 of section 4. The installed older `dockvault.py` prints each condition's `summary` and `detect`, so that is
 where an operator reads them.
 
-`dockvault.py update` refuses a rollback past either marker unless forced (`--force-downgrade`), and names
+`dockvault.py update` refuses a rollback past any of them unless forced (`--force-downgrade`), and names
 the reason. The only clean rollback is from a backup taken before the upgrade.
 
 When the newer release starts again, it reconciles (v3 design, section 13):

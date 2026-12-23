@@ -643,7 +643,10 @@ binds only the AES-256-GCM of its slot and body, and the slot derives through th
    fetch. A session opened before the upgrade counts once it fetches. A person's envelope is converted only when
    their first recorded fetch is at least 30 days old and no fetch of the last 30 days lacked the header:
    a fetch is exactly what a client that cannot read version 2 would fail on, whatever kind of client it
-   is. A client that was signed out still counts until 30 days after its last fetch. The person and the
+   is. The first recorded fetch is kept once per person (`zk_web_only_choices.first_fetch_at`), written with
+   that fetch and never moved, and a client's record keeps only its last fetch: dropping the records of clients
+   long gone can never start a person's wait again. A client that was signed out still counts until 30 days
+   after its last fetch. The person and the
    administrators see which client holds them, its last fetch and the date the wait ends, with "sign it
    out". The wait is for a person's first hybrid key: a person who has had one gets the replacement, and a
    version-2 envelope, at their next unlock, and a fetch refused because the envelope is version 2 is
