@@ -257,7 +257,11 @@ def clear(db) -> dict:
     from app.core.models import EmailProfile, EmailTemplate
     from app.services.audit_logger import AuditLogger
     logger = AuditLogger(db)
-    profiles = (db.query(EmailProfile).with_for_update().order_by(EmailProfile.created_at, EmailProfile.id).all())
+    # Locked in the order a save on the web takes them (app/api/email_studio_router.py): the default first, then the
+    # others, oldest first. By age alone, this and a save that makes an older one the default each held a profile the
+    # other waited for, and the database ended one of the two.
+    profiles = (db.query(EmailProfile).with_for_update()
+                .order_by(EmailProfile.is_default.desc(), EmailProfile.created_at, EmailProfile.id).all())
     for profile in profiles:
         db.query(EmailTemplate).filter(EmailTemplate.profile_id == profile.id).update(
             {"profile_id": None}, synchronize_session=False)

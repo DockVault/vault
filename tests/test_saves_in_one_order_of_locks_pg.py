@@ -111,3 +111,47 @@ def test_a_new_password_that_waited_for_the_deletion_finds_no_account(with_a_pas
     assert deleting.outcome[0] == "ok", deleting.outcome
     assert own.outcome == (404, "User not found"), own.outcome
     assert _left(w) == NOTHING
+
+
+# ------------------------------------------------------------------------------------- the sending profiles
+
+def _profile(c, name, default, made):
+    pid = uuid.uuid4()
+    c.execute(text("INSERT INTO email_profiles (id, name, smtp_server, smtp_port, from_email, smtp_allow_insecure_tls, "
+                   "is_default, created_at, updated_at) VALUES (:i, :n, 'mail.example.org', 587, 'v@example.org', "
+                   "false, :d, :t, :t)"), {"i": pid, "n": name, "d": default, "t": made})
+    return pid
+
+
+def test_a_cleared_mail_server_and_a_profile_made_the_default_do_not_block_each_other(two, monkeypatch):  # noqa: F811
+    """Mutation: the profiles locked by age alone, the older one before the default: a deadlock, caught."""
+    monkeypatch.setattr(studio, "_step_up", lambda *a, **k: None)
+    with two.engine.begin() as c:
+        c.execute(text("DELETE FROM email_profiles"))
+        older = _profile(c, "Older", False, "2026-01-01")
+        _profile(c, "The default", True, "2026-02-01")
+    gate = _Gate()
+
+    def save(db):
+        def after(_conn, _cursor, statement, *_rest):
+            if "email_profiles" in statement and "FOR UPDATE" in statement:
+                gate()                          # the default is locked, the older one not yet
+        event.listen(db.get_bind(), "after_cursor_execute", after)
+        run_coroutine(studio.update_profile(
+            older, studio.ProfileIn(name="Older", smtp_server="mail.example.org", smtp_port=587,
+                                    from_email="v@example.org", is_default=True), _REQUEST,
+            admin=db.get(m.User, two.root), db=db))
+        return "saved"
+
+    saving, clearing = _Side(two.url, save), _Side(two.url, host_mail.clear)
+    saving.start()
+    assert gate.reached.wait(60), saving.outcome
+    clearing.start()
+    waited = _waits_for_a_row(two.url, clearing)
+    gate.open.set()
+    saving.join(60)
+    clearing.join(60)
+    assert waited, (saving.outcome, clearing.outcome)
+    # The save committed first. Its answer reads the profile again, which the clearing may have removed by then.
+    assert saving.outcome in (("ok", "saved"), (404, "Profile not found.")), saving.outcome
+    assert clearing.outcome[0] == "ok" and clearing.outcome[1]["profiles"] == 2, clearing.outcome

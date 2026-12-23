@@ -706,6 +706,20 @@ def test_a_profile_save_that_keeps_the_default_locks_only_its_row(db, admin, mon
     assert not any("is_default IS true" in s[0] for s in seen[1:])
 
 
+def test_a_profile_that_goes_right_after_its_save_is_answered_as_one_that_is_not_there(db, admin, monkeypatch):
+    # The mail server cleared on the host waits for the save and then deletes the profile: the save read it again for
+    # its answer, and ended in an internal error.
+    p = _profile(db)
+
+    def cleared(db_, request, user, action, **details):
+        db_.query(EmailProfile).delete(synchronize_session=False)
+        db_.commit()
+    monkeypatch.setattr(studio, "_audit", cleared)
+    with pytest.raises(HTTPException) as refused:
+        _update(db, admin, p, name="Renamed")
+    assert (refused.value.status_code, refused.value.detail) == (404, "Profile not found.")
+
+
 def test_a_settings_save_locks_and_reads_again_the_settings_it_merges_into(db, admin, monkeypatch):
     _store(db)
     seen = _statements_after_the_step_up(db, monkeypatch, api, "_mail_relay_step_up")

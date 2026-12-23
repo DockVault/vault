@@ -370,15 +370,18 @@ async def update_profile(profile_id: uuid.UUID, payload: ProfileIn, request: Req
         p.is_default = True
     elif payload.is_default is False and p.is_default:
         p.is_default = False
+    name = p.name
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail="Another default profile was set at the same time; please retry.")
-    db.refresh(p)
-    _audit(db, request, admin, "email_profile_updated", profile_id=str(p.id), name=p.name,
+    _audit(db, request, admin, "email_profile_updated", profile_id=str(profile_id), name=name,
            changes=relay_changes or None)
+    p = db.get(EmailProfile, profile_id, populate_existing=True)
+    if p is None:                           # deleted right after this save, or cleared on the host while it waited
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile not found.")
     return _profile_out(p)
 
 
