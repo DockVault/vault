@@ -99,6 +99,7 @@ TURNS = ("the password hashes' turns: a folder for the vault's user alone and em
          "lock while a hash runs, and made again from nothing if lost")
 PAGE_COPIES = ("the compressed copies of the web app's own files, written as the image is built and never by the "
                "running vault: each is compared with its file at every start, and one that is not right is not used")
+OF_THE_SYSTEM = "one number for Linux about the process itself, in /proc: no file on any disk"
 
 # (file, enclosing function) -> (the writing calls in it that hold no stored bytes, and why).
 NO_STORED_BYTES = {
@@ -110,6 +111,7 @@ NO_STORED_BYTES = {
     ("app/services/encrypted_file_storage.py", "_locked"): (["os.open", "os.open"], TURNS),
     ("app/core/hash_slots.py", "_Turns._file"): (["os.open"], TURNS),
     ("app/core/removal_notes.py", "_left"): (["open"], TURNS),
+    ("app/core/host_process.py", "goes_first"): (["open"], OF_THE_SYSTEM),
     ("app/core/health.py", "check_storage_status"): (["open"], WRITE_TEST),
     ("app/sftp/sftp_server.py", "SFTPServerInterface._open_write"): (
         ["_SFTP_TMP_DIR.mkdir", "tempfile.mkstemp", "open"], SCRATCH),
@@ -1137,4 +1139,4 @@ def test_every_entry_says_why():
     for key, (calls, reason) in NO_STORED_BYTES.items():
         assert calls and reason in (HELPER, LOG, LIVENESS, WRITE_TEST, SCRATCH, RESUME_HINT, IN_MEMORY, NOT_A_FILE,
                                     LOCK, QR_IN_MEMORY, CONTROL, RENDER_PROCESS, DECRYPTS, TLS_FILES, TURNS,
-                                    PAGE_COPIES), key
+                                    PAGE_COPIES, OF_THE_SYSTEM), key
