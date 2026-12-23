@@ -333,7 +333,8 @@ async def _http_exception_handler(request: StarletteRequest, exc: StarletteHTTPE
 
     A 500 a route made of a wait that ran out (no turn for a password hash, no database connection free, a lock held
     for longer than a request waits), caught with every other error by an ``except Exception``, is the busy answer the
-    wait itself gets: 503 with the wait. And one made of encryption that could not run is the answer that gets
+    wait itself gets: 503 with the wait; so is one made of a row another request deleted meanwhile
+    (_was_gone_meanwhile). And one made of encryption that could not run is the answer that gets
     (_encryption_unavailable_handler). Neither where the route says a second try would do harm (DoneInPart): a 503
     asks for one."""
     if exc.status_code == 500:
@@ -364,6 +365,21 @@ def _is_lock_wait_ran_out(exc) -> bool:
     return getattr(getattr(exc, "orig", None), "pgcode", None) == LOCK_WAIT_RAN_OUT
 
 
+FOREIGN_KEY_VIOLATION = "23503"      # PostgreSQL's foreign_key_violation
+GONE_MEANWHILE = "what a request had read was deleted before it wrote"
+
+
+def _was_gone_meanwhile(exc) -> bool:
+    """Whether ``exc`` says that a row the request had read was deleted by another request before this one wrote it, or
+    wrote a row that names it: between the two another request may come (app/core/lock_wait.py). Nothing is wrong with
+    the server, the statement wrote nothing, and the next try finds that the row is gone and says so. Not a deletion
+    the database refuses because a row still names what is deleted: nothing is gone there."""
+    if isinstance(exc, _IntegrityError):
+        return (getattr(exc.orig, "pgcode", None) == FOREIGN_KEY_VIOLATION
+                and not (exc.statement or "").lstrip().upper().startswith("DELETE"))
+    return isinstance(exc, (_StaleDataError, ObjectDeletedError))
+
+
 def _which_wait_ran_out(refused) -> str:
     from app.core.lock_wait import LockWaitGivenUp
     return ("too many requests waited for a lock" if isinstance(refused, LockWaitGivenUp) else
@@ -380,6 +396,8 @@ def _what_ran_out_beneath(exc):
             return "no database connection was free"
         if _is_lock_wait_ran_out(beneath):
             return _which_wait_ran_out(beneath.orig)
+        if _was_gone_meanwhile(beneath):
+            return GONE_MEANWHILE
     return None
 
 
@@ -467,9 +485,21 @@ async def _lock_wait_ran_out_handler(request: StarletteRequest, exc: Exception):
                         headers={"Retry-After": str(sign_in_lockout.BUSY_RETRY_SECONDS)})
 
 
-from sqlalchemy.exc import OperationalError as _OperationalError  # noqa: E402
+from sqlalchemy.exc import IntegrityError as _IntegrityError, OperationalError as _OperationalError  # noqa: E402
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError as _StaleDataError  # noqa: E402
 app.add_exception_handler(_OperationalError, _lock_wait_ran_out_handler)
+
+
+async def _gone_meanwhile_handler(request: StarletteRequest, exc: Exception):
+    """A row that another request deleted before this one wrote (_was_gone_meanwhile), which the route did not look for
+    again. Any other refusal of the database is not this handler's: raised again, it is the 500 it was."""
+    if not _was_gone_meanwhile(exc):
+        raise exc
+    return _busy_answer(request, GONE_MEANWHILE)
+
+
+for _gone in (_StaleDataError, ObjectDeletedError, _IntegrityError):
+    app.add_exception_handler(_gone, _gone_meanwhile_handler)
 
 # The routes that answer busy in the sign-in's own words (app/services/sign_in.py BUSY), as their own refusals do.
 _SIGN_IN_ROUTES = frozenset({"/auth/login", "/auth/signup", "/invites/{token}/accept"})

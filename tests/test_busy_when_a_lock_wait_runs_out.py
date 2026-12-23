@@ -241,3 +241,52 @@ def test_every_route_that_spends_a_one_time_code_gives_its_own_busy_answer():
     assert back.status_code in (302, 303, 307) and back.headers["location"].endswith("/#sso-error=busy")
     again = sign_in.start_again()
     assert (again.status_code, again.detail, again.headers) == (503, sign_in.BUSY_START_AGAIN, None)
+
+
+def _gone_meanwhile():
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
+    return [StaleDataError("UPDATE statement on table 'a-name-that-must-not-be-shown' expected to update 1 row(s)"),
+            ObjectDeletedError(None, "a-name-that-must-not-be-shown"),
+            IntegrityError("INSERT INTO vault_members", {}, types.SimpleNamespace(pgcode="23503"))]
+
+
+@pytest.mark.parametrize("which", range(3))
+def test_a_row_another_request_deleted_meanwhile_is_answered_as_busy(which, capsys):
+    """A route read a row, waited for a lock, and wrote the row, or one that names it, after another request had
+    deleted it: a 500, though nothing is wrong with the server. The next try finds that it is gone and says so.
+    Through the application, so that it is registered for each of the three."""
+    S = _api()
+    error = _gone_meanwhile()[which]
+    handler = S.app.exception_handlers.get(type(error))
+    assert handler is not None
+    asked = _request("/vaults/x/permissions", "/vaults/{vault_id}/permissions")
+    answer = run_coroutine(handler(asked, error), timeout=30)
+    assert answer.status_code == 503 and answer.headers["retry-after"] == "5"
+    assert json.loads(answer.body) == {"detail": "The vault is busy with this right now. Try again in a moment."}
+    logged = capsys.readouterr().out
+    assert "POST /vaults/{vault_id}/permissions" in logged and "a-name-that-must-not-be-shown" not in logged
+
+
+@pytest.mark.parametrize("which", range(3))
+def test_a_route_that_makes_a_500_of_it_is_answered_as_busy_too(which):
+    """Many routes catch every error and answer 500. Not one that says a second try would do harm (DoneInPart)."""
+    from fastapi import HTTPException
+    S = _api()
+    for of_the_route, answered in ((HTTPException(500, detail="x"), 503), (S.DoneInPart("x"), 500)):
+        of_the_route.__context__ = _gone_meanwhile()[which]
+        answer = run_coroutine(S._http_exception_handler(_request(), of_the_route), timeout=30)
+        assert answer.status_code == answered, of_the_route
+
+
+@pytest.mark.parametrize("statement, pgcode", [("INSERT INTO vaults", "23505"), ("INSERT INTO vaults", "23502"),
+                                               ("INSERT INTO vaults", None), ("DELETE FROM vaults", "23503")])
+def test_another_refusal_of_the_database_is_the_error_it_was(statement, pgcode, capsys):
+    """Two rows of one name, a missing value, a row still named by another: none went away, and a next try may end the
+    same way."""
+    from sqlalchemy.exc import IntegrityError
+    S = _api()
+    error = IntegrityError(statement, {}, types.SimpleNamespace(pgcode=pgcode))
+    with pytest.raises(IntegrityError) as raised:
+        run_coroutine(S.app.exception_handlers[IntegrityError](_request(), error), timeout=30)
+    assert raised.value is error and capsys.readouterr().out == ""
