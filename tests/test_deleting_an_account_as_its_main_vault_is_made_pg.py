@@ -49,7 +49,7 @@ class _Side(threading.Thread):
 
     def run(self):
         engine = create_engine(self.url)
-        db = sessionmaker(bind=engine)()
+        db = sessionmaker(bind=engine, autoflush=False)()       # as the application's (app/core/database.py)
         try:
             self.outcome = ("ok", self.step(db))
         except api.HTTPException as refused:
