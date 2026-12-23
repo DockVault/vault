@@ -2460,17 +2460,16 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
                 + `This page tries again by itself in about ${seconds} seconds.`;
             errorDiv.className = 'alert alert-info mt-md';
             errorDiv.style.display = 'block';
-        });
-        if (!response) return;                   // the form was sent again meanwhile: that one goes on
+        }).catch(() => null);
+        if (mine !== _passwordTries) return;     // the form was sent again meanwhile: that one goes on
         errorDiv.style.display = 'none';
         errorDiv.className = 'alert alert-error mt-md';
 
-        if (!response.ok) {
-            const error = await response.json().catch(() => ({ detail: 'Invalid credentials' }));
-            throw new Error(error.detail || 'Invalid credentials');
+        const data = response && await response.json().catch(() => null);
+        if (!data || !response.ok) {
+            throw new Error(_signInRefusal(response, data, 'password',
+                'This sign-in could not be finished. Try again.'));
         }
-        
-        const data = await response.json();
         _endPasswordStage();
 
         // Two-step login: an account with the second factor in effect (or one the policy requires to
@@ -3004,6 +3003,29 @@ function _showLoginError(message) {
     errorDiv.style.display = 'block';
 }
 
+// What to do after an answer that says nothing about what was given: the password, a code, a passkey. A code is good
+// once, and one whose answer was lost may be used up.
+const _SIGN_IN_AGAIN = {
+    password: 'your password. Try again in a moment.',
+    totp: 'your code. Try again in a moment, with the code your app shows then.',
+    recovery: 'your recovery code. Try again in a moment, and use another one if it is refused then.',
+    passkey: 'your passkey. Try again in a moment.',
+};
+
+// What the sign-in screen says of an answer that is no sign-in. Only the vault can say that a password, a code or a
+// passkey is wrong, and it does so in a sentence of its own, as it does when it is busy. Anything else (no answer, a
+// proxy's page in place of one, a 401 that is not the vault's) says nothing about what was given, which the screen says.
+// ``resp``: null where no answer came; ``data``: its JSON, null where there is none; ``given``: a key of
+// _SIGN_IN_AGAIN; ``otherwise``: for a refusal of the vault's without a sentence.
+function _signInRefusal(resp, data, given, otherwise) {
+    const detail = data && data.detail;
+    const own = typeof detail === 'string' ? detail : detail && detail.message;
+    if (typeof own === 'string' && own) return own;
+    if (data && resp.status < 500 && resp.status !== 401 && resp.status !== 429) return otherwise;
+    const why = resp && resp.status === 429 ? 'is busy' : 'did not answer';
+    return `The vault ${why}. This says nothing about ${_SIGN_IN_AGAIN[given]}`;
+}
+
 // conditional: the offer on the username field (silent: a cancelled or aborted offer shows nothing).
 async function _passkeySignIn({ conditional = false } = {}) {
     const errorDiv = document.getElementById('login-error');
@@ -3024,17 +3046,15 @@ async function _passkeySignIn({ conditional = false } = {}) {
         // No username is sent: the options are the same for everyone and the authenticator offers its own keys.
         const start = await fetch(`${API_BASE}/auth/passkeys/sign-in/options`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({})
-        });
+        }).catch(() => null);
+        const offer = start && await start.json().catch(() => null);
         if (!current()) return;
-        if (!start.ok) {
-            if (!conditional) {
-                const e = await start.json().catch(() => ({}));
-                if (!current()) return;
-                refuse((e && typeof e.detail === 'string') ? e.detail : 'Passkey sign-in is not available right now.');
-            }
+        if (!offer || !start.ok) {
+            if (conditional) return;
+            refuse(_signInRefusal(start, offer, 'passkey', 'Passkey sign-in is not available right now.'));
             return;
         }
-        const { challenge_id, options, expires_in } = await start.json();
+        const { challenge_id, options, expires_in } = offer;
         if (conditional) {
             // The challenge lapses (expires_in); the browser keeps the offer open past that. Renew it a little before,
             // while the person is at the field and the page is in view; otherwise let it go, and focus starts a new one.
@@ -3055,12 +3075,11 @@ async function _passkeySignIn({ conditional = false } = {}) {
         const resp = await _signInFetch(`${API_BASE}/auth/passkeys/sign-in/verify`, {
             method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DV-Client': 'page' },
             body: JSON.stringify({ challenge_id, credential })
-        });
-        const data = await resp.json().catch(() => ({}));
+        }).catch(() => null);
+        const data = resp && await resp.json().catch(() => null);
         if (!current()) return;
-        if (!resp.ok) {
-            const detail = data && data.detail;
-            refuse(typeof detail === 'string' ? detail : (detail && detail.message) || 'That passkey was not accepted.');
+        if (!data || !resp.ok) {
+            refuse(_signInRefusal(resp, data, 'passkey', 'That passkey was not accepted.'));
             return;
         }
         _markPasskeyUsedHere();
@@ -3439,13 +3458,13 @@ function renderVerifyCard(box, opts) {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', ...authHeaders(preAuthToken) },
                 body: JSON.stringify({ method, code })
-            });
-            if (!resp.ok) {
-                const e = await resp.json().catch(() => ({}));
-                _sfError(err, (e && e.detail) || 'That code is not valid.');
+            }).catch(() => null);
+            const d = resp && await resp.json().catch(() => null);
+            if (!d || !resp.ok) {
+                _sfError(err, _signInRefusal(resp, d, method === 'recovery' ? 'recovery' : 'totp',
+                    'That code is not valid.'));
                 verify.disabled = false; return;
             }
-            const d = await resp.json();
             await _signInStepAnswer(d);
         } catch (e) {
             _sfError(err, 'Could not reach the server. Please try again.');
@@ -3465,20 +3484,21 @@ function renderVerifyCard(box, opts) {
             passkey.disabled = true;
             try {
                 const headers = { 'Content-Type': 'application/json', ...authHeaders(preAuthToken) };
-                const start = await fetch(`${API_BASE}/auth/second-factor/passkey/options`, { method: 'POST', headers });
-                if (!start.ok) {
-                    const e = await start.json().catch(() => ({}));
-                    _sfError(err, (e && typeof e.detail === 'string') ? e.detail : 'Your passkey cannot be used right now.');
+                const start = await fetch(`${API_BASE}/auth/second-factor/passkey/options`, { method: 'POST', headers })
+                    .catch(() => null);
+                const offer = start && await start.json().catch(() => null);
+                if (!offer || !start.ok) {
+                    _sfError(err, _signInRefusal(start, offer, 'passkey', 'Your passkey cannot be used right now.'));
                     return;
                 }
-                const { challenge_id, options } = await start.json();
+                const { challenge_id, options } = offer;
                 const credential = await Passkeys.get(options);
                 const resp = await _signInFetch(`${API_BASE}/auth/second-factor/passkey/verify`, {
                     method: 'POST', headers, body: JSON.stringify({ challenge_id, credential })
-                });
-                const d = await resp.json().catch(() => ({}));
-                if (!resp.ok) {
-                    _sfError(err, (d && typeof d.detail === 'string') ? d.detail : 'That passkey was not accepted.');
+                }).catch(() => null);
+                const d = resp && await resp.json().catch(() => null);
+                if (!d || !resp.ok) {
+                    _sfError(err, _signInRefusal(resp, d, 'passkey', 'That passkey was not accepted.'));
                     return;
                 }
                 _markPasskeyUsedHere();
