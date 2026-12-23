@@ -760,6 +760,22 @@ def test_recovery_codes_in_sight_are_asked_about_and_a_set_up_left_there_says_so
                                                          timeout=10000)
 
 
+def test_after_a_refused_finish_the_window_asks_about_the_codes_again(page: Page, opened):
+    _set_up(page, opened)
+    _type_the_code(page)
+    page.press("#sf-enroll-code", "Enter")
+    page.check("#sf-ack-cb", timeout=10000)
+    page.evaluate("(answer) => hold('POST', '/recovery/acknowledge$', answer)", BUSY)
+    page.get_by_role("button", name="Finish").click()
+    page.wait_for_function("() => window.asked.length === 1", timeout=10000)
+    _release(page)
+    expect(page.locator("#us-2fa-body")).to_contain_text("The vault is busy. Try again.")
+    page.click("#us-close")
+    expect(page.locator("#confirm-modal-message")).to_have_text(
+        "Two-factor authentication is not on until you press Finish.")
+    expect(page.locator(WINDOW)).to_be_visible()
+
+
 def test_codes_that_came_after_the_window_closed_are_in_it_at_the_next_opening(page: Page, opened):
     _set_up(page, opened)
     _type_the_code(page)
