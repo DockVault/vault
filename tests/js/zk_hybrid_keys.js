@@ -133,6 +133,7 @@ class Server {
     async put(given, body, proof) {
         const retires = given.retires || [];
         this.body = body;
+        (this.replaced = this.replaced || []).push('replaces' in given ? given.replaces : 'left out');
         if (retires.length && !this.older) {
             await this.signed('envelope_retire', body, given,
                 ['encrypted_private_key', 'replaces', 'keeps', 'retires', 'lost_vaults', 'gives_up'], proof);
@@ -148,11 +149,11 @@ class Server {
             return { ok: true, message: 'Private key updated' };
         }
         const format = JSON.parse(given.encrypted_private_key).v;
-        // An account whose stored envelope is gone has nothing to name: the write says nothing of it.
-        if ('replaces' in given === (this.text === null)) {
-            throw this.text === null ? refusal(422, undefined, 'body.replaces') : refusal(400, 'replaces-required');
-        }
-        if (this.text !== null && given.replaces !== sha(this.text)) throw refusal(409, 'envelope-changed');
+        // An account whose stored envelope is gone has nothing to name: null in a write that retires, which always has
+        // the field, and no field in any other.
+        if (!retires.length && given.replaces === null) throw refusal(422, undefined, 'body.replaces');
+        if (!('replaces' in given) && this.text !== null) throw refusal(400, 'replaces-required');
+        if ((given.replaces || null) !== sha(this.text)) throw refusal(409, 'envelope-changed');
         if (this.isNew && format !== 2) throw refusal(409, 'envelope-form-older');
         if (format === 2 && !this.isNew && this.last === 0 && !retires.length && this.state !== 'ready') {
             throw refusal(409, `pq-key-${this.state === 'off' ? 'writes-off' : 'waiting'}`);
@@ -1015,7 +1016,8 @@ const toy = {
             p.lib.spoils = !!given.spoils;
             const got = await settle(() => p.restore(kit, 'recovery'));
             out[name] = { got, asked, ...summary(server, p.lib), opensWith: JSON.parse(server.text).pass,
-                limited: server.limited, lostNamed: JSON.stringify(server.lostNamed), same: before === server.text,
+                limited: server.limited, lostNamed: JSON.stringify(server.lostNamed), replaced: server.replaced,
+                same: before === server.text,
                 format: JSON.parse(server.text).v, puts: server.log.filter(l => l.startsWith('PUT')).length,
                 fromKit: p.lib.changes.every(c => c.fromKit) };
         };
@@ -1024,6 +1026,15 @@ const toy = {
         await from('a kit with the key', whole, {});
         await from('while the envelope is held back', whole, { heldBack: true });
         await from('no envelope is stored', whole, { text: null });
+        await from('no envelope is stored, an earlier kit', early, { text: null, loss: LOSS });
+        // Another tab stores one between the look and the write.
+        const meanwhile = () => ({ text: null, fault(n, method) {
+            if (method === 'PUT' && this.text === null) {
+                this.text = toyEnvelope([{ generation: 1, seed: 'a' }], 'forgotten');
+            }
+        } });
+        await from('an envelope is stored meanwhile', whole, meanwhile());
+        await from('an envelope is stored meanwhile, an earlier kit', early, { ...meanwhile(), loss: LOSS });
         await from('an earlier kit', early, { loss: LOSS });
         await from('an earlier kit, a newer one is there', early, { loss: LOSS, row: { kit: '2026-12-01T00:00:00Z' } },
             { newerKit: false });

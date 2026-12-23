@@ -271,6 +271,10 @@ def _asked(got) -> list:
     ("a kit with the key", ["newPassphrase"], False, ["1 active"]),
     ("while the envelope is held back", ["newPassphrase"], False, ["1 active"]),
     ("no envelope is stored", ["newPassphrase"], False, ["1 active"]),
+    ("no envelope is stored, an earlier kit", ["knowsPassphrase", "loss", "newPassphrase"], True, ["1 retired"]),
+    ("an envelope is stored meanwhile", ["newPassphrase"], False, ["1 active"]),
+    ("an envelope is stored meanwhile, an earlier kit", ["knowsPassphrase", "loss", "newPassphrase"], True,
+     ["1 retired"]),
     ("a waiting key the kit lacks", ["newPassphrase"], False, ["1 active", "2 retired"]),
     ("a kit with a waiting key and a seed nobody registered", ["newPassphrase"], False, ["1 active", "2 retired"]),
     ("an earlier kit", ["knowsPassphrase", "loss", "newPassphrase"], True, ["1 retired"]),
@@ -293,6 +297,15 @@ def test_a_restore_asks_what_it_must_and_nothing_else(toy, name, asked, gave_up,
     assert got["got"].get("gaveUp") is gave_up, got["got"]
     assert (got["rows"], got["opensWith"], got["sound"], got["left"]) == (rows, "new", True, 0)
     assert got["fromKit"], "the writer was not told that it writes from a kit"
+
+
+def test_a_write_says_when_nothing_was_stored(toy):
+    """The signed request that gives up a key always has the field, null then; any other write leaves it out."""
+    assert toy["restore"]["no envelope is stored"]["replaced"] == ["left out"]
+    assert toy["restore"]["no envelope is stored, an earlier kit"]["replaced"] == [None]
+    for name, first in (("", "left out"), (", an earlier kit", None)):
+        one, other = toy["restore"][f"an envelope is stored meanwhile{name}"]["replaced"]
+        assert one == first and len(other) == 64, name
 
 
 @pytest.mark.parametrize("name, puts, left_out, form", [

@@ -485,6 +485,10 @@ const ZkHybridKeys = (() => {
                 answer = await put(account, identity, written.text, {
                     replaces: account.envelope.sha256, keeps, retires, lostVaults, givesUp, restores }) || {};
             } catch (e) {
+                // Nothing was stored at the look, and something is now: not the page is too old, its look is.
+                if (e && e.reason === 'replaces-required' && account.envelope.sha256 === null) {
+                    throw problem('elsewhere', { again: true, cause: e });
+                }
                 if (!e || !e.mayStand) throw e;
                 failed = e;
             }
