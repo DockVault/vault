@@ -2,6 +2,7 @@
 import ast
 import asyncio
 import contextvars
+import functools
 import gc
 import pathlib
 import re
@@ -234,6 +235,9 @@ def test_one_route_too_many_is_given_up_and_the_loop_goes_on(engine, lock, one_t
     the loop waits for it, a moment. Mutations: the limit not asked; the end of the statement waited for on the loop,
     or not at all."""
     monkeypatch.setattr(lock_wait, "GIVEN_UP_AT_ONCE", at_once)
+    # Threads of this test's own: made with this limit and kept, the pool would be one short for the tests after it.
+    threads = functools.cache(lock_wait._threads.__wrapped__)
+    monkeypatch.setattr(lock_wait, "_threads", threads)
     ticks = []
 
     async def tick():
@@ -251,6 +255,7 @@ def test_one_route_too_many_is_given_up_and_the_loop_goes_on(engine, lock, one_t
         other.cancel()
     run_coroutine(go())
     longest = max(b - a for a, b in zip(ticks, ticks[1:]))
+    threads().shutdown()
     assert (longest > 0.3) == stands_still and lock_wait._paused == lock_wait._given_up == 0
 
 
