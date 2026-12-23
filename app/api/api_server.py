@@ -14466,13 +14466,14 @@ async def confirm_totp(
 ):
     """Prove the authenticator by a correct code, then generate the MANDATORY recovery codes and return
     them ONCE. The enrollment stays 'unconfirmed' until acknowledge — the codes are not optional.
-    Reachable with a normal session OR a forced-enrollment pre-auth token."""
+    Reachable with a normal session OR a forced-enrollment pre-auth token. The codes that stand are the ones shown
+    last: a code of the authenticator gives them once, and nobody is shown codes that do not work."""
     from app.core import second_factor as sf
     from app.core.security import SecretPurpose, decrypt_secret_strict
     from app.core.models import SecondFactorEnrollment, SecondFactorRecoveryCode
     from datetime import datetime, timezone
 
-    current_user, _pending = principal
+    current_user, pending = principal
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="Temporary credentials cannot manage the second factor.")
     enr = db.query(SecondFactorEnrollment).filter(
@@ -14489,13 +14490,33 @@ async def confirm_totp(
     step = sf.matching_totp_step(seed, body.code)
     if step is None:
         raise HTTPException(status_code=400, detail="That code is not valid. Check your authenticator's clock and try again.")
+    # Hashed first, which takes a second or two, holding nothing. Then the account's turn, as where the codes are made
+    # anew (regenerate_recovery_codes), and what they are for read again in it: of two confirmations at the same moment
+    # each dropped the codes that were there before both, and twenty worked.
+    generated = await _hash_off_the_loop(sf.generate_recovery_codes)
+    if pending is None:
+        current_user = _account_in_its_turn(db, current_user, request)
+    else:
+        # A held sign-in has no session to ask for: what the acknowledgement asks of it (it takes the turn too). The
+        # account may have come to hold a factor since, whose recovery codes these would replace.
+        sign_in.refuse_a_factor_the_sign_in_could_not_finish(db, current_user, pending, get_client_ip(request))
+        sign_in.refuse_enrollment_before_the_accounts_factor(db, current_user, pending)
+    # Locked, for a set-up started again takes no turn: it deletes this row and puts another in its place.
+    enr = (db.query(SecondFactorEnrollment)
+           .filter(SecondFactorEnrollment.id == enr.id, SecondFactorEnrollment.status == "unconfirmed")
+           .populate_existing().with_for_update().first())
+    if enr is None:
+        raise HTTPException(status_code=409, detail="This was finished or started again in another window. "
+                                                    "Go on there, or start again here.")
+    # A code confirms once: the second is given no codes, for the first was shown the ones that stand.
+    if step <= (enr.last_used_step or 0):
+        raise HTTPException(status_code=400, detail="That code was used already. Enter the next one your app shows.")
     # Record the step so the confirming code can't be replayed as the first login, and mark confirmed.
     enr.last_used_step = step
     enr.confirmed_at = datetime.now(timezone.utc)
     # (Re)issue the mandatory recovery codes: drop any prior set, store (prefix, argon2) for the new ten.
     db.query(SecondFactorRecoveryCode).filter(
         SecondFactorRecoveryCode.user_id == current_user.id).delete(synchronize_session=False)
-    generated = await _hash_off_the_loop(sf.generate_recovery_codes)
     for _plain, prefix, code_hash in generated:
         db.add(SecondFactorRecoveryCode(user_id=current_user.id, code_prefix=prefix, code_hash=code_hash))
     db.commit()

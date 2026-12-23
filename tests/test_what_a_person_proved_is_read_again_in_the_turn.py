@@ -87,6 +87,15 @@ class _World:
         self.request = Request({"type": "http", "method": "POST", "path": "/x", "raw_path": b"/x", "query_string": b"",
                                 "headers": [(b"authorization", f"Bearer {token}".encode())]})
 
+    def scans_a_new_code(self):
+        """The authenticator is being set up: its seed scanned, no code of it taken yet."""
+        self.seed = second_factor.generate_totp_secret()
+        with self.factory() as s:
+            row = s.query(SecondFactorEnrollment).one()
+            row.status, row.confirmed_at = "unconfirmed", None
+            row.secret_enc = security.encrypt_secret(self.seed)
+            s.commit()
+
     def then(self, act):
         with self.factory() as s:
             act(s, s.get(User, self.user_id), s.query(ActiveSession).one())
@@ -107,6 +116,10 @@ def _own_save(**fields):
                                                  _hash_turn=None))
 
 
+def _confirm_authenticator(current_user, **rest):
+    return S.confirm_totp(principal=(current_user, None), **rest)      # it lets a held sign-in in as well
+
+
 ROUTES = {
     "a new address": _own_save(email="somebody.else@example.net"),
     "no address": _own_save(email=None),
@@ -114,6 +127,9 @@ ROUTES = {
     "SFTP turned on": _own_save(sftp_enabled=True),
     "an address confirmed as a change": lambda w: (S.confirm_email_change, dict(body=S.EmailChangeConfirm(code="c"))),
     "the address confirmed": lambda w: (S.confirm_own_email, dict(body=S.EmailConfirmationCode(code="c"))),
+    "the authenticator confirmed": lambda w: (_confirm_authenticator, dict(
+        body=S.TotpConfirmRequest(code=second_factor._totp_at_step(w.seed, second_factor.current_totp_step())),
+        _a_token=None, _hash_turn=None)),
     "the authenticator removed": lambda w: (S.disable_second_factor, {}),
     "new recovery codes": lambda w: (S.regenerate_recovery_codes, dict(_a_token=None, _hash_turn=None)),
     "a passkey removed": lambda w: (S.remove_my_passkey, dict(passkey_id=w.keys[0])),
@@ -126,7 +142,7 @@ ROUTES = {
 
 
 @pytest.fixture
-def world(monkeypatch):
+def world(monkeypatch, request):
     for name in ("_own_ssh_key_step_up", "_page_step_up", "_enforce_step_up", "_count_address_try",
                  "_email_confirmation_limit", "_passkey_notice", "_tell_owner_of_a_device", "_audit_device"):
         monkeypatch.setattr(S, name, lambda *a, **k: None)
@@ -139,6 +155,9 @@ def world(monkeypatch):
     monkeypatch.setattr(rate_limiter, "check_rate_limit", lambda **k: (True, 1, 0))
     with kept_database() as (factory, engine):
         w = _World(factory, engine)
+        case = getattr(request.node, "callspec", None)
+        if case is not None and case.params.get("what") == "the authenticator confirmed":
+            w.scans_a_new_code()
 
         def the_code(db, *, purpose, **_k):
             to = "somebody.else@example.net" if purpose == "email_change" else "theirs@example.org"

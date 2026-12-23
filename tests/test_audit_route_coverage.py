@@ -80,8 +80,6 @@ NOT_RECORDED = {
         "only lists the methods a step-up accepts; the step-up itself is recorded when it fails",
     ("app/api/api_server.py", "POST /users/me/second-factor/totp/change"):
         "hands out a new authenticator's seed and stores nothing; the change is recorded when it is confirmed",
-    ("app/api/api_server.py", "POST /users/me/second-factor/totp/confirm"):
-        "an unconfirmed enrollment; the second factor is recorded when it is switched on",
     ("app/api/api_server.py", "PUT /users/me/preferences"):
         "the person's own display preferences (skin, sort order)",
     ("app/api/settings_catalogue_router.py", "POST /settings/catalogue/seen"):
