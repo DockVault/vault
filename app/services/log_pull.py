@@ -18,7 +18,11 @@ from app.core.log_redaction import redact_secret_urls_in_text
 KNOWN_COMPONENTS = ("web", "sftp", "db-diag", "redis-diag")
 SERVEABLE_COMPONENTS = ("web", "sftp")
 
-_JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+# A signed token: three runs of its characters with a dot between them, from the "eyJ" in the first. Looked for once in
+# each run (from its start, and only where two more follow): a line is as long as the address somebody asked for, and
+# from every "eyJ" in it to the run's end took time by the square of its length.
+_JWT_RE = re.compile(r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]++\.[A-Za-z0-9_-]++\.[A-Za-z0-9_-])([A-Za-z0-9_-]*?)"
+                     r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 _BEARER_RE = re.compile(r"(?i)(authorization\s*:\s*bearer\s+)\S+")
 
 # A credential keyword. Prefix-tolerant (temp_password, admin_password, DB_PASSWORD — the prefix
@@ -163,5 +167,5 @@ def redact_log_text(text, secret_values):
     text = _BEARER_RE.sub(lambda m: m.group(1) + _REDACTED, text)
     text = _CRED_RE.sub(lambda m: m.group(1) + _REDACTED, text)
     text = _CONN_RE.sub(lambda m: m.group(1) + _REDACTED + m.group(3), text)
-    text = _JWT_RE.sub("«redacted-jwt»", text)
+    text = _JWT_RE.sub(r"\1«redacted-jwt»", text)
     return text

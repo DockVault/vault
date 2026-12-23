@@ -3,7 +3,10 @@ hashing, scope validation, per-service filtering, the enable gate, and redaction
 no app import, no running vault.
 """
 import os
+import random
+import re
 import sys
+import time
 
 import pytest
 
@@ -223,7 +226,6 @@ def test_redaction_is_linear_on_a_long_hostile_line():
     a host as loaded as a full test run across every CPU stretches the clock more than the work. Even the
     work grows there (a CPU shared with another process's thread did the same work five times slower in
     trial runs), so the bound is two seconds: tens of milliseconds linear, many seconds quadratic."""
-    import time
     hostile = "[sftp] uploaded " + ("a" * 60000) + "="  # keyword-free run + a trailing separator
     t0 = time.thread_time()
     out = log_pull.redact_log_text(hostile, [])
@@ -237,7 +239,6 @@ def test_conn_regex_is_linear_on_scheme_dense_line():
     class `[^@\\s]+` overlapped the `://…:` structural chars and was O(n^2) (~11s at 200k / ~7s per
     truncated line, blocking the event loop). Bounded to {1,256} it is linear. In this thread's CPU time, with
     the bound of the test above: under a tenth of a second linear, several seconds unbounded."""
-    import time
     hostile = "://a:" * 40000  # ~200k of scheme-colon tokens, no '@' anywhere
     t0 = time.thread_time()
     log_pull.redact_log_text(hostile, [])
@@ -264,6 +265,30 @@ def test_the_redaction_patterns_scan_bounded_runs_from_a_fixed_start():
     scans = regex_bounds.scans(conn, "://a:")
     assert scans and all(most is not None and most <= CONN_PASSWORD_WINDOW for most in scans), scans
     assert all(most <= CONN_PASSWORD_WINDOW for most in regex_bounds.bounds(conn) if most is not None)
+
+
+def test_a_signed_token_in_a_line_is_masked_as_before():
+    """Mutations: looked for at the beginning of its run alone; what stands before it lost; a run taken for one that
+    follows: caught."""
+    dice = random.Random(20261223)
+    before = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+    pieces = ("eyJ", "eyJ", "eyJhb", "a", "-", "_", ".", ".", ".", " ", "=", "e", "9")
+    found = 0
+    for _ in range(100_000):
+        text = "".join(dice.choice(pieces) for _ in range(dice.randint(1, 14)))
+        assert log_pull._JWT_RE.sub(r"\1#", text) == before.sub("#", text), text
+        found += before.search(text) is not None
+    assert found > 1_000
+    line = "bearer=xeyJhbGciOi.eyJzdWIi.c2ln&a=1 eyJhbGciOi.eyJzdWIi.c2ln."
+    assert log_pull.redact_log_text(line, []) == "bearer=x«redacted-jwt»&a=1 «redacted-jwt»."
+
+
+@pytest.mark.parametrize("again", ["eyJ", "eyJa.", "a", "a.", "eyJa.b.c "])
+def test_a_long_line_is_looked_through_once_for_a_signed_token(again):
+    """The limit is many times what a slow machine needs. Mutation: looked for from every "eyJ": caught."""
+    began = time.thread_time()
+    log_pull._JWT_RE.sub("", again * (200_000 // len(again)))
+    assert time.thread_time() - began < 2
 
 
 def test_redaction_leaves_benign_lines_intact():
