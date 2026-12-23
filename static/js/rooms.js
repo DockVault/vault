@@ -242,6 +242,31 @@
     // The same room as it was last read: a page that stayed as it was drawn holds an earlier answer about it.
     function latest(room) { return R.room && R.room.id === room.id ? R.room : room; }
 
+    // A question about a room, or about a channel of it, made by ``words`` from their names: {text, title, act}, and
+    // ``typed`` when the name is to be typed. Somebody may rename either while it stands, and behind a question the
+    // page does not follow. So the names are read again at the press, and with a new one the question is asked once
+    // more: nobody answers for a name that is gone. What cannot be read is taken as it was.
+    async function sure(room, words, channel) {
+        const { turn } = R;
+        let names = [latest(room).name, channel ? channelName(channel) : null];
+        for (let changed = ''; ; changed = 'Somebody changed the name meanwhile. ') {
+            const { text, title, act, typed = null } = words(...names);
+            if (!await showConfirm(changed + text, title, typed, act)) return false;
+            const now = await namesNow(room, channel, names);
+            if (now.every((name, i) => name === names[i]) || tooLate(turn)) return true;
+            names = now;
+        }
+    }
+
+    async function namesNow(room, channel, names) {
+        try {
+            const [is, channels] = await Promise.all([api(`/rooms/${enc(room.id)}`),
+                channel ? READ.channels(room) : []]);
+            const same = channel && channels.find((c) => c.id === channel.id);
+            return [is.name, same ? channelName(same) : names[1]];
+        } catch (_) { return names; }
+    }
+
     // ------------------------------------------------------------------ starting, and the guest's app
 
     // An account from outside the vault reaches nothing but its rooms and its own account: the rest of the side
@@ -1465,20 +1490,25 @@
 
     // Internal-only is never lifted (the server refuses), so it is asked first, with why.
     async function makeInternal(room, channel) {
-        const ok = await showConfirm(`Make "${channelName(channel)}" in ${called(room)} internal-only? This cannot be `
-            + 'undone: people from outside this vault will never be in this channel or see its files, because what is '
-            + 'said and kept in it is then for this vault\'s people only. For people from outside, make a new channel. '
-            + 'The room\'s overseers are then in it only if someone adds them; its admins stay.',
-        'Make the channel internal-only', null, 'Make internal-only');
+        const ok = await sure(room, (roomName, name) => ({
+            text: `Make "${name}" in "${roomName}" internal-only? This cannot be `
+                + 'undone: people from outside this vault will never be in this channel or see its files, because what '
+                + 'is said and kept in it is then for this vault\'s people only. For people from outside, make a new '
+                + 'channel. The room\'s overseers are then in it only if someone adds them; its admins stay.',
+            title: 'Make the channel internal-only', act: 'Make internal-only',
+        }), channel);
         if (!ok) return;
         await changeChannel(room, channel, { internal_only: true });
     }
 
     async function renameChannel(room, channel) {
-        const name = await showPrompt(`A new name for this channel of ${called(room)}`,
-            `Rename "${channelName(channel)}"`, { defaultValue: channel.title || '' });
-        if (!name || !name.trim()) return;
-        await changeChannel(room, channel, { name: name.trim() });
+        // Left as the question opened with, it changes nothing, whatever somebody else called the channel meanwhile.
+        const was = channel.title || '';
+        const typed = await showPrompt(`A new name for this channel of ${called(room)}`,
+            `Rename "${channelName(channel)}"`, { defaultValue: was });
+        const name = (typed || '').trim();
+        if (!name || name === was) return;
+        await changeChannel(room, channel, { name });
     }
 
     async function changeChannel(room, channel, change) {
@@ -1490,8 +1520,10 @@
 
     async function deleteChannel(room, channel) {
         const { turn } = R;
-        const ok = await showConfirm(`Delete "${channelName(channel)}" from ${called(room)}? Its messages and its `
-            + 'files go with it.', 'Delete channel', null, 'Delete');
+        const ok = await sure(room, (roomName, name) => ({
+            text: `Delete "${name}" from "${roomName}"? Its messages and its files go with it.`,
+            title: 'Delete channel', act: 'Delete',
+        }), channel);
         if (!ok) return;
         try {
             await api(`/rooms/${enc(room.id)}/channels/${enc(channel.id)}`, { method: 'DELETE' });
@@ -1504,8 +1536,10 @@
         const me = myId();
         if (!me) return;
         const { turn } = R;
-        const ok = await showConfirm(`Leave "${channelName(channel)}" in ${called(room)}? Someone has to add you `
-            + 'again to come back.', 'Leave the channel', null, 'Leave');
+        const ok = await sure(room, (roomName, name) => ({
+            text: `Leave "${name}" in "${roomName}"? Someone has to add you again to come back.`,
+            title: 'Leave the channel', act: 'Leave',
+        }), channel);
         if (!ok) return;
         try {
             await api(`/rooms/${enc(room.id)}/channels/${enc(channel.id)}/members/${enc(me)}`, { method: 'DELETE' });
@@ -1734,8 +1768,9 @@
     }
 
     async function removeMember(room, p) {
-        const ok = await showConfirm(`Take ${p.name || p.username} out of ${called(room)}?`, 'Remove from the room',
-            null, 'Remove');
+        const ok = await sure(room, (roomName) => ({
+            text: `Take ${p.name || p.username} out of "${roomName}"?`, title: 'Remove from the room', act: 'Remove',
+        }));
         if (!ok) return;
         try {
             await api(`/rooms/${enc(room.id)}/members/${enc(p.id)}`, { method: 'DELETE' });
@@ -1746,8 +1781,10 @@
     async function leaveRoom(room) {
         const me = myId();
         if (!me) return;
-        const ok = await showConfirm(`Leave ${called(room)}? Someone has to add you again to come back.`,
-            'Leave the room', null, 'Leave');
+        const ok = await sure(room, (roomName) => ({
+            text: `Leave "${roomName}"? Someone has to add you again to come back.`,
+            title: 'Leave the room', act: 'Leave',
+        }));
         if (!ok) return;
         try {
             await api(`/rooms/${enc(room.id)}/members/${enc(me)}`, { method: 'DELETE' });
@@ -1940,8 +1977,10 @@
     }
 
     async function deleteVault(room, v) {
-        const ok = await showConfirm(`Delete "${v.name}" and every file in it from ${called(room)}?`,
-            'Delete room vault', null, 'Delete');
+        const ok = await sure(room, (roomName) => ({
+            text: `Delete "${v.name}" and every file in it from "${roomName}"?`,
+            title: 'Delete room vault', act: 'Delete',
+        }));
         if (!ok) return;
         try {
             await api(`/rooms/${enc(room.id)}/vaults/${enc(v.id)}`, { method: 'DELETE' });
@@ -2294,9 +2333,11 @@
 
     // Closing and erasing cannot be taken back: each names the room it is about.
     async function closeRoom(room) {
-        const ok = await showConfirm(`Close "${latest(room).name}"? It becomes read only, everyone from outside loses it `
-            + 'at once, its open invitations are withdrawn, and it cannot be opened again.', 'Close the room', false,
-        'Close it');
+        const ok = await sure(room, (roomName) => ({
+            text: `Close "${roomName}"? It becomes read only, everyone from outside loses it at once, its open `
+                + 'invitations are withdrawn, and it cannot be opened again.',
+            title: 'Close the room', act: 'Close it',
+        }));
         if (!ok) return;
         try {
             await post(`/rooms/${enc(room.id)}/close`, {});
@@ -2306,11 +2347,13 @@
     }
 
     async function deleteRoom(room) {
-        const { name } = latest(room);
-        const typed = await showConfirm(`Erase "${name}" now: its channels and what was written in them, its files, `
-            + 'its invitations and who was in it. Its name, dates and admins stay for the record. The guests\' '
-            + 'accounts stay until an administrator removes them.', 'Delete the room', name, 'Erase it');
-        if (!typed) return;
+        const ok = await sure(room, (roomName) => ({
+            text: `Erase "${roomName}" now: its channels and what was written in them, its files, `
+                + 'its invitations and who was in it. Its name, dates and admins stay for the record. The guests\' '
+                + 'accounts stay until an administrator removes them.',
+            title: 'Delete the room', typed: roomName, act: 'Erase it',
+        }));
+        if (!ok) return;
         try {
             await api(`/rooms/${enc(room.id)}`, { method: 'DELETE' });
             done('The room is erased.', room);

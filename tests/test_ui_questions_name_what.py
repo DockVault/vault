@@ -152,6 +152,112 @@ def test_deleting_a_chat_for_oneself_leaves_what_came_meanwhile(page: Page, peop
 
 # --------------------------------------------------------------------------- rooms
 
+def _in_plans(page, people, name="Teal deal"):
+    ada, bob_u, room = _admin_of(people, name)
+    plans = _channel(ada, room["id"], "Plans", [bob_u["id"]])
+    _signed_in_and_listening(page, bob_u)
+    _open(page, name)
+    _pick(page, "Plans")
+    return ada, bob_u, room, plans
+
+
+def _channels(ada, room):
+    return [c["title"] for c in _ok(ada.get(f"/rooms/{room['id']}/channels"))["channels"]]
+
+
+@pytest.mark.parametrize("then", ["Delete", "Cancel"])
+def test_a_channel_renamed_under_its_question_is_asked_about_again(page: Page, people, errors, then):  # noqa: F811
+    """Mutations: the names not read again (sure), and the question not asked again: each caught."""
+    ada, _bob_u, room, plans = _in_plans(page, people)
+    _channel_bar_button(page, "Delete").click()
+    expect(page.locator(ASKED)).to_have_text('Delete "Plans" from "Teal deal"? Its messages and its files go with it.')
+    _ok(ada.patch(f"/rooms/{room['id']}/channels/{plans}", json={"name": "Board minutes"}))
+    page.click(YES)
+    expect(page.locator(ASKED)).to_have_text('Somebody changed the name meanwhile. Delete "Board minutes" from '
+                                             '"Teal deal"? Its messages and its files go with it.', timeout=8000)
+    expect(page.locator(ASK)).to_be_visible()
+    assert "Board minutes" in _channels(ada, room)
+    page.locator(ASK).get_by_role("button", name=then, exact=True).click()
+    expect(page.locator(ASK)).to_be_hidden()
+    if then == "Delete":
+        _wait_for(page, lambda: "Board minutes" not in _channels(ada, room))
+    else:
+        page.wait_for_timeout(1000)
+        assert "Board minutes" in _channels(ada, room)
+    assert _ours(errors) == []
+
+
+def test_a_room_renamed_under_close_and_erase(page: Page, people, errors):  # noqa: F811
+    """Closing is asked again; the name to type for the erasure is the one it has. Mutation: as above: caught."""
+    ada, bob_u, room = _admin_of(people, "Teal deal")
+    _signed_in_and_listening(page, bob_u)
+    _open(page, "Teal deal")
+    _tab(page, "Settings")
+    page.get_by_role("button", name="Close the room").click()
+    expect(page.locator(ASKED)).to_contain_text('Close "Teal deal"?')
+    _ok(ada.patch(f"/rooms/{room['id']}", json={"name": "Merger two"}))
+    page.click(YES)
+    expect(page.locator(ASKED)).to_contain_text('Somebody changed the name meanwhile. Close "Merger two"?',
+                                                timeout=8000)
+    assert _ok(ada.get(f"/rooms/{room['id']}"))["state"] == "active"
+    page.click(YES)
+    _wait_for(page, lambda: _ok(ada.get(f"/rooms/{room['id']}"))["state"] == "closed")
+    page.get_by_role("button", name="Delete the room now").click()
+    expect(page.locator(ASKED)).to_contain_text('Erase "Merger two" now')
+    page.fill("#confirm-modal-input", "Merger two")
+    page.click(YES)
+    expect(page.locator(".rooms-list, .rooms-head h2").first).to_be_visible(timeout=8000)
+    _wait_for(page, lambda: ada.get(f"/rooms/{room['id']}").status_code == 404)
+
+
+def test_a_question_after_a_rename_has_the_new_name_at_once(page: Page, people, errors):  # noqa: F811
+    """The page followed the rename, and so do the controls drawn before it: one question, not two. Mutation: the room
+    as it was drawn (latest): caught."""
+    ada, _bob_u, room, _plans = _in_plans(page, people)
+    _ok(ada.patch(f"/rooms/{room['id']}", json={"name": "Merger two"}))
+    expect(page.locator(NAME)).to_have_text("Merger two", timeout=8000)
+    _channel_bar_button(page, "Delete").click()
+    expect(page.locator(ASKED)).to_have_text('Delete "Plans" from "Merger two"? Its messages and its files go with it.')
+    page.click(YES)
+    _wait_for(page, lambda: "Plans" not in _channels(ada, room))
+    expect(page.locator(ASK)).to_be_hidden()
+
+
+def test_a_question_whose_names_cannot_be_read_goes_on(page: Page, people, errors):  # noqa: F811
+    """Mutation: a failed reading given up on (namesNow): caught."""
+    ada, _bob_u, room, _plans = _in_plans(page, people)
+    _channel_bar_button(page, "Delete").click()
+    refused = []
+
+    def answer(route):
+        if route.request.method != "GET" or len(refused) > 1:
+            return route.fallback()
+        refused.append(route.request.url)
+        return route.fulfill(status=503, json={"detail": "Try again."})
+    _answers(page, rf"/rooms/{room['id']}(/channels)?$", answer)
+    page.click(YES)
+    _wait_for(page, lambda: "Plans" not in _channels(ada, room))
+    assert len(refused) == 2
+
+
+def test_enter_in_a_channels_rename_that_changed_nothing_renames_nothing(page: Page, people, errors):  # noqa: F811
+    """Ada called it something else while Bob's question stood. Mutation: sent all the same (renameChannel): caught."""
+    ada, _bob_u, room, plans = _in_plans(page, people)
+    sent = []
+    page.on("request", lambda r: sent.append(r.url) if r.method == "PATCH" else None)
+    _channel_bar_button(page, "Rename").click()
+    expect(page.locator("#confirm-modal-input")).to_have_value("Plans")
+    _ok(ada.patch(f"/rooms/{room['id']}/channels/{plans}", json={"name": "Board minutes"}))
+    page.wait_for_timeout(1200)
+    page.keyboard.press("Enter")
+    expect(page.locator(".rooms-channel-title")).to_have_text("Board minutes", timeout=8000)
+    assert sent == [] and "Board minutes" in _channels(ada, room)
+    _channel_bar_button(page, "Rename").click()
+    page.fill("#confirm-modal-input", "Minutes")
+    page.keyboard.press("Enter")
+    _wait_for(page, lambda: "Minutes" in _channels(ada, room))
+
+
 def test_a_long_name_of_one_word_stays_inside_its_question(page: Page, people, errors):  # noqa: F811
     """In its text and in its title, at 360 pixels. Mutation: the words not broken (components.css): caught."""
     page.set_viewport_size({"width": 360, "height": 780})
