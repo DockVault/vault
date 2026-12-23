@@ -597,6 +597,12 @@
             if (mayRenew(call, now)) tellEnded(call);            // else at a later look
             return;
         }
+        // Looked for each time: when the way to the other side failed before the connection's own encryption ended, the
+        // connection had said "failed" already, and says nothing more (onConnection).
+        if (call.seal && pcEnded(call.pc) && !(now - call.begunAt < STEP_MS)) {
+            inTurn(call, () => (pcEnded(call.pc) ? beginAnew(call) : null));
+            return;
+        }
         const since = now - call.offeredAt;
         if (since >= (waitsForAnswer(call) ? N.UNANSWERED_MS : N.UNCONNECTED_MS)) {
             if (call.line.fresh(now)) offerAnew(call);           // else as soon as the socket opens (watchLink)

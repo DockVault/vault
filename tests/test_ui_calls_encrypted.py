@@ -533,6 +533,38 @@ def test_a_connection_that_ends_while_it_is_read_is_replaced(two, who):  # noqa:
         expect(one.locator("#call-problem")).to_have_count(0)
 
 
+# The same end, but the browser had said "failed" before it and says nothing more; and nothing arrives.
+CONNECTION_HAS_ENDED = """() => {
+    const { pc } = window.Calls._state.call;
+    pc.onconnectionstatechange = null;
+    pc.getStats = async () => new Map([['T', { id: 'T', type: 'transport', bytesReceived: 1 }]]);
+    Object.defineProperty(pc, 'connectionState', { configurable: true, get: () => 'failed' });
+    pc.getSenders = () => [{ transport: { state: 'failed' }, track: null }];
+}"""
+
+
+@pytest.mark.parametrize("who", ["caller", "callee"])
+def test_a_connection_that_ended_without_another_word_is_replaced(two, who):  # noqa: F811
+    """The way to the other side failed first, and the connection's own encryption after it: no event tells of that."""
+    a, b, cid = two()
+    _call(a, b, cid)
+    page = a if who == "caller" else b
+    before = page.evaluate(WIRE)
+    made = page.evaluate("() => window.__pcs.length")
+    page.evaluate(CONNECTION_HAS_ENDED)
+    page.wait_for_function("(was) => window.Calls._state.call.wire.line !== was", arg=before["line"], timeout=15000)
+    _sound_is_back(a, b)
+    now = page.evaluate(WIRE)
+    assert all(now[k] != before[k] for k in ("line", "mine", "theirs", "fingerprint")), (before, now)
+    # One new connection is enough: the looks that came while it was made ask for no second one.
+    page.wait_for_timeout(5000)
+    assert page.evaluate("() => window.__pcs.length") == made + 1
+    for one in (a, b):
+        cp.encrypted(one)
+        expect(one.locator("#call-problem")).to_have_count(0)
+    assert _of_the_page(two.errors) == [], two.errors
+
+
 @pytest.mark.parametrize("engine", [one for one in cp.PAIRS if one != "chromium-calls-firefox"], indirect=True)
 def test_another_network_keeps_the_keys_and_the_counters_go_on(two):  # noqa: F811
     a, b, cid = two({"init": [SIGN]}, {"init": [SIGN]})
