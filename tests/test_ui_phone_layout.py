@@ -69,6 +69,19 @@ ROWS_WITH_BUTTONS = (".passkey-row", ".identity-row", ".sso-provider-row", ".sso
 
 
 @pytest.mark.unit
+def test_a_finger_in_a_field_does_not_make_an_iphone_zoom_in():
+    for sheet in ("mobile.css", "public-page.css"):
+        css = (ROOT / "static" / "css" / sheet).read_text(encoding="utf-8")
+        rule = css[css.rindex("@media (max-width: 860px), (hover: none) and (pointer: coarse) {"):]
+        assert "select, textarea," in rule and "{ font-size: 16px !important; }" in rule, sheet
+    for html in sorted((ROOT / "static").glob("*.html")):
+        head = re.search(r'<meta name="viewport" content="([^"]*)">', html.read_text(encoding="utf-8"))
+        assert head and "width=device-width" in head.group(1), html.name
+        # The other way to stop it takes the zoom away from people who need it.
+        assert not re.search(r"maximum-scale|user-scalable", head.group(1)), html.name
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("row", ROWS_WITH_BUTTONS)
 def test_a_row_of_text_and_buttons_wraps_on_a_phone(row):
     rules = _phone_rules()
@@ -327,6 +340,20 @@ def test_the_drawer_does_not_slide_when_motion_is_reduced(page: Page, phone_admi
     durations = page.evaluate("() => getComputedStyle(document.getElementById('sidebar')).transitionDuration")
     # Both skins already cap every transition at .001ms under reduced motion; the drawer must not undo it.
     assert all(float(d.strip().rstrip("s") or 0) <= 0.001 for d in durations.split(",")), durations
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("skin", ["v2", "v1"])
+def test_no_field_has_text_an_iphone_zooms_in_on(page: Page, phone_admin, skin):
+    small = """() => [...document.querySelectorAll('input, select, textarea, [contenteditable=true]')]
+        .filter(e => !/^(checkbox|radio|range|hidden|file|color|button|submit)$/.test(e.type) && parseFloat(getComputedStyle(e).fontSize) < 16)
+        .map(e => e.id || e.className)"""
+    page.set_viewport_size(PHONE)
+    page.goto("/")
+    expect(page.locator("#username")).to_be_visible(timeout=15000)
+    assert page.evaluate(small) == []
+    _login(page, phone_admin, skin)
+    assert page.evaluate(small) == []
 
 
 @pytest.mark.ui

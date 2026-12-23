@@ -237,3 +237,10 @@ button.quiet:hover:not(:disabled), .files .remove:hover:not(:disabled), .row but
     .receipt-actions { flex-direction: column; }
     .row-actions { flex-direction: column; }
 }
+
+/* An iPhone zooms in on a field whose text is under 16 px as soon as a finger is in it, and stays so afterwards: the
+   page then stands a little too large. As in mobile.css. */
+@media (max-width: 860px), (hover: none) and (pointer: coarse) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea,
+    [contenteditable="true"] { font-size: 16px !important; }
+}
