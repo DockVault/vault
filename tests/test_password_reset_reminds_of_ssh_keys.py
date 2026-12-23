@@ -39,6 +39,11 @@ def db():
         session.close()
 
 
+@pytest.fixture(autouse=True)
+def sftp_runs(monkeypatch):
+    monkeypatch.setenv("RUN_SFTP", "1")
+
+
 @pytest.fixture
 def told(monkeypatch):
     notices = []
@@ -59,6 +64,17 @@ def _key(db, user, name):
     db.add(UserSSHKey(id=uuid.uuid4(), user_id=user.id, name=name, key_type="ssh-ed25519",
                       public_key=f"ssh-ed25519 {name}", fingerprint=f"SHA256:{name}"))
     db.commit()
+
+
+def test_where_the_vault_runs_no_sftp_the_kept_keys_are_said_to_sign_nobody_in(db, told, monkeypatch):
+    monkeypatch.delenv("RUN_SFTP")
+    monkeypatch.setattr("app.core.tripwire_heartbeat.split_layout", lambda: False)
+    alice = _user(db, "alice")
+    _key(db, alice, "laptop")
+    api._remind_of_ssh_keys(db, alice)
+    ((_ids, _ntype, _title, body, target),) = told
+    assert "This vault has SFTP turned off, so it signs nobody in now." in body and "still signs" not in body
+    assert "ask an administrator to remove it" in body and target == "#profile/sign-in"
 
 
 def test_an_account_with_keys_is_told_they_are_kept(db, told):

@@ -158,11 +158,11 @@ def test_a_new_address_of_ones_own_has_the_card_asked_for_again():
     code = _code("account-window.js")
     taken = code[code.index("function addressIs(user) {"):]
     assert "if (window.PersonCard) PersonCard.forget(currentUser.id);" in taken[:taken.index("\n    }\n")]
-    for request_made in ("JSON.stringify({ current_password: current, email: email || null }) });",
+    for request_made in ("JSON.stringify({ current_password: current, email: email || null }) }) };",
                          "apiRequest('/users/me/confirm-email-change', {"):
         assert code.count(request_made) == 1, request_made
         after = code.split(request_made)[1]
-        assert "addressIs(user);" in after[:after.index("showSuccess(")]
+        assert "addressIs(user);" in after[:after.index("said:")]
 
 
 def test_a_sign_out_forgets_the_cards_before_the_next_person():

@@ -7,12 +7,20 @@
  *   AccountWindow.next(tab)         -> the tab of the next opening that names none (null: forgotten again).
  *   AccountWindow.reset()           -> at a sign-out: nothing of this person stays in it.
  *   AccountWindow.wrong(id, text)   -> says ``text`` under the field ``id`` ('' takes it away).
+ *   AccountWindow.allWrong(list, focus) -> the same for several, [[id, text], ...]; the first takes the focus, unless
+ *                                      ``focus`` is false.
+ *   AccountWindow.says(id, text)    -> above a form's buttons: what is about none of its fields.
  *   AccountWindow.mark()            -> what is typed and not saved was changed by a script: look again.
+ *   AccountWindow.settle(tab)       -> after something on that tab was drawn anew: the focus, if it went with it, is on
+ *                                      the tab.
+ *   AccountWindow.mayLeave(why, title, go) -> before the page goes elsewhere: waits for what is being saved, asks about
+ *                                      what is typed, and answers whether to go.
  *   AccountWindow.photo()           -> the person's photo changed (static/js/profile-photo.js).
  *
  * The four pages stay in the document, so what is typed in one is still there after a look at another; its tab carries
- * a dot meanwhile. Closing the window asks once when something typed would be lost. Profile and SFTP have a Save in the
- * footer; everything else acts by itself, each with its own button.
+ * a dot meanwhile. Closing the window asks once when something typed would be lost, and waits for what is being saved
+ * (static/js/account-saves.js, through which everything here is sent). Profile and SFTP have a Save in the footer;
+ * everything else acts by itself, each with its own button.
  *
  * The parts drawn elsewhere: the full name and the phone number (static/js/person-details.js), two-factor and passkeys
  * (static/js/app.js), single sign-on (static/js/sso.js), the sounds (static/js/sounds.js).
@@ -43,24 +51,11 @@
     let awaited = null;        // the new address a code was sent to: kept while the page is loaded
     let sftpRuns = true;       // whether this vault runs SFTP at all, as last heard
     let temporary = false;     // opened with a temporary credential: one page, nothing to change
+    let leaving = false;       // closed while something is being saved: it closes once that has its answer
+    let reopened = false;      // opened again while something is still being saved
+    let codeTries = 0;         // refusals of the code awaited: the server takes three
 
     // ---- what is said ---------------------------------------------------------------------------------------------
-
-    // Over all the tabs: only what is about the whole window.
-    function showError(text) {
-        const box = el('us-error');
-        if (!box) return;
-        box.textContent = text;
-        box.style.display = '';
-        box.scrollIntoView({ block: 'nearest' });
-    }
-
-    function hideError() {
-        const box = el('us-error');
-        if (!box) return;
-        box.style.display = 'none';
-        box.textContent = '';
-    }
 
     // Under a field, which is marked as wrong until something else is typed in it.
     function wrong(id, text) {
@@ -73,12 +68,21 @@
         return true;
     }
 
-    // Under several fields at once, the focus on the first: [[id, text], ...] in the order of the page.
-    function allWrong(list) {
+    // Under several fields at once, the focus on the first: [[id, text], ...] in the order of the page. The form's
+    // buttons stay in sight, which the lines push down.
+    function allWrong(list, focus) {
         const said = list.filter(([, text]) => text);
         said.forEach(([id, text]) => wrong(id, text));
-        if (said.length) el(said[0][0]).focus();
-        return said.length > 0;
+        if (!said.length) return false;
+        if (focus === false) return true;
+        const first = el(said[0][0]);
+        first.focus();
+        const buttons = first.closest('form') && first.closest('form').querySelector('.us-form-actions');
+        if (buttons) {
+            buttons.scrollIntoView({ block: 'nearest' });
+            first.scrollIntoView({ block: 'nearest' });
+        }
+        return true;
     }
 
     // Above a form's own buttons: what is about none of its fields.
@@ -92,12 +96,13 @@
 
     // Where the server's refusal belongs: at the current password when it names that, at the field it judged when it
     // refused what was given (400, 409, 422), and above the buttons for the rest (no connection, too many tries).
-    function refused(err, fallback, { password, field, form }) {
-        const message = (err && (err.sentence || err.message)) || fallback;
+    // ``focus``: whether that field may take it, which it does only when nothing else has it.
+    function refused(err, fallback, { password, field, form }, focus) {
+        const message = AccountSaves.reason(err, fallback);
         const malformed = /^body\./.test((err && err.message) || '');
         const at = password && /current password/i.test(message) ? password
             : (malformed || [400, 409].includes(err && err.status)) ? field : null;
-        if (at) allWrong([[at, malformed && !err.sentence ? fallback : message]]);
+        if (at) allWrong([[at, message]], focus && AccountSaves.free());
         else formSays(form, message);
     }
 
@@ -110,6 +115,7 @@
     function select(name, focus) {
         const tab = offered().includes(name) ? name : 'profile';
         chosen = tab;
+        stay();
         TABS.forEach((other) => {
             const on = other === tab;
             const button = tabOf(other);
@@ -158,37 +164,52 @@
 
     // ---- what is typed and not saved --------------------------------------------------------------------------------
 
+    // A field at rest holds what is being saved, which is no longer the person's to lose.
+    const holds = (input) => !input.disabled && input.value !== '';
+
     // Any text a person can type on the page, also in what other scripts draw there (a code, a password).
-    function typedOn(page) {
-        return Array.from(page.querySelectorAll('input, textarea')).some((input) => !input.readOnly
-            && !['checkbox', 'radio', 'hidden', 'button', 'submit'].includes(input.type) && input.value !== '');
+    function typedOn(page, but) {
+        return Array.from(page.querySelectorAll('input, textarea')).some((input) => !input.readOnly && holds(input)
+            && !['checkbox', 'radio', 'hidden', 'button', 'submit'].includes(input.type) && !but.includes(input.id));
     }
 
     function switched() {
         return SWITCHES.filter(([id, field]) => el(id).checked !== (currentUser[field] !== false));
     }
 
-    // The tabs that hold something typed and not saved, by name.
-    function unsaved() {
+    // The tabs that hold something typed and not saved, by name; ``but``: fields that do not count.
+    function typed(but = []) {
         if (temporary || !currentUser) return [];
         const details = !!(window.PersonDetails && PersonDetails.unsaved());
         return [
-            (details || EMAIL_FIELDS.some((id) => el(id).value !== '')) && 'profile',
-            typedOn(pageOf('sign-in')) && 'sign-in',
-            (switched().length > 0 || KEY_FIELDS.some((id) => el(id).value !== '')) && 'sftp',
+            (details || EMAIL_FIELDS.some((id) => holds(el(id)))) && 'profile',
+            typedOn(pageOf('sign-in'), but) && 'sign-in',
+            ((switched().length > 0 && !AccountSaves.has('sftp')) || KEY_FIELDS.some((id) => holds(el(id)))) && 'sftp',
         ].filter(Boolean);
+    }
+
+    // Recovery codes in sight, which are shown once: app.js marks them, with the sentence that says what is lost.
+    const codes = () => (temporary ? null : windowOf().querySelector('[data-unkept]'));
+
+    // What would be lost, in sentences: '' for nothing.
+    function lost(but) {
+        const where = typed(but);
+        const shown = codes();
+        return [where.length && `What you changed under ${inWords(where)} is not saved yet.`,
+            shown && shown.dataset.unkept].filter(Boolean).join(' ');
     }
 
     function mark() {
         const modal = windowOf();
         if (!modal || !isOpen()) return;
-        const kept = unsaved();
+        const kept = [...typed(), ...AccountSaves.tabs(), codes() && 'sign-in'];
         TABS.forEach((name) => {
             const dot = tabOf(name).querySelector('.us-tab-dot');
             if (dot) dot.hidden = !kept.includes(name);
         });
-        el('us-sftp-save').disabled = temporary || !currentUser || switched().length === 0;
-        if (window.Dialogs) Dialogs.unsaved(modal, kept.length > 0);
+        el('us-sftp-save').disabled = temporary || !currentUser || AccountSaves.has('sftp') || switched().length === 0;
+        if (window.Dialogs) Dialogs.unsaved(modal, kept.some(Boolean));
+        if (asking) askAgain();
     }
 
     // What acts at once, or was just saved, is nothing typed: a press beside the window still closes it.
@@ -196,25 +217,84 @@
         if (window.Dialogs) Dialogs.retake(windowOf(), inputs);
     }
 
-    let asking = false;
+    // ---- closing it ------------------------------------------------------------------------------------------------
 
-    // Before the window goes: whether something typed would be lost, and then the question. True: it stays for now.
+    let asking = false;        // the question whether to close it is open
+    let moot = false;          // and nothing is left to ask about
+
+    const front = () => isOpen() && (!window.Dialogs || Dialogs.top() === windowOf());
+
+    // In the footer: what is still being saved, to somebody who is waiting for it.
+    function sayWhatIsSaved() {
+        const doing = leaving || reopened ? AccountSaves.doing() : '';
+        el('us-saving').textContent = doing && leaving ? doing + ' This window closes then.' : doing;
+    }
+
+    // The person goes on in the window: it does not close under their hands.
+    function stay() {
+        if (!leaving) return;
+        leaving = false;
+        sayWhatIsSaved();
+    }
+
+    // Before the window goes: something typed would be lost, and then the question; or something is being saved, and
+    // the window waits for the answer. Pressed once more it closes, and the answer comes as a message. True: it stays
+    // for now.
     function stays() {
-        const kept = unsaved();
-        if (!kept.length) return false;
-        if (!asking) ask(kept);
+        if (lost()) {
+            if (!asking) ask();
+            return true;
+        }
+        if (leaving || !AccountSaves.doing()) return false;
+        leaving = true;
+        sayWhatIsSaved();
         return true;
     }
 
-    async function ask(kept) {
+    const question = () => [lost(), AccountSaves.doing()].filter(Boolean).join(' ');
+
+    async function ask() {
         asking = true;
+        moot = false;
         const mine = turn;
-        const where = inWords(kept);
+        const some = typed().length > 0;
         try {
-            const go = await showConfirm(`What you changed under ${where} is not saved yet.`, 'Close without saving?',
-                null, 'Close without saving');
-            if (go && mine === turn && isOpen()) closeModal();
+            const go = await showConfirm(question(), some ? 'Close without saving?' : 'Close without the codes?', null,
+                some ? 'Close without saving' : 'Close without them');
+            if (mine !== turn || !isOpen()) return;
+            if (go) closeModal();
+            else if (moot && !stays()) closeModal();
         } finally { asking = false; }
+    }
+
+    // While the question is open something was saved, refused or taken away: it says what is so now, and goes when
+    // nothing is left to ask, for closing was what the person wanted.
+    function askAgain() {
+        if (moot) return;
+        if (lost()) {
+            el('confirm-modal-message').textContent = question();
+            return;
+        }
+        moot = true;
+        settleConfirmModal();
+    }
+
+    // A save has its answer (static/js/account-saves.js).
+    function answered(good) {
+        if (leaving && (!good || lost())) leaving = false;
+        if (leaving && !AccountSaves.doing() && front()) {
+            closeModal();
+            return;
+        }
+        sayWhatIsSaved();
+    }
+
+    // The page is about to go elsewhere, by a press in this window: what is being saved has its answer first, and what
+    // is typed is asked about. ``but``: the fields the press itself sends.
+    async function mayLeave(why, title, go, but) {
+        await AccountSaves.all();
+        const what = lost(but);
+        return !what || showConfirm(`${why} ${what}`, title, null, go);
     }
 
     // ---- the forms that open under their line ----------------------------------------------------------------------
@@ -230,11 +310,10 @@
         if (on) el(form).scrollIntoView({ block: 'nearest' });      // its buttons too, not only the field in focus
     }
 
-    function closePassword(focus) {
+    function closePassword() {
         empty(PASSWORD_FIELDS);
         formSays('us-password-error', '');
         showForm('us-password-form', 'us-password-change', false);
-        if (focus) el('us-password-change').focus();
         mark();
     }
 
@@ -244,37 +323,21 @@
         el('us-email-code-row').hidden = !awaited;
         el('us-email-save').hidden = !!awaited;
         el('us-email-confirm-btn').hidden = !awaited;
+        el('us-email-again').hidden = !awaited;
         el('us-email-code-hint').textContent = awaited
             ? `Enter the code sent to ${awaited}. Your address changes when you confirm it.` : '';
         formSays('us-email-error', '');
         showForm('us-email-form', 'us-email-change', on);
     }
 
-    function closeEmail(focus) {
+    function closeEmail() {
         awaited = null;
         empty(EMAIL_FIELDS);
         drawEmail(false);
-        if (focus) el('us-email-change').focus();
         mark();
     }
 
-    // One request of a form at a time; its answer is for the window it was sent from.
-    async function during(button, work) {
-        if (button.disabled) return;
-        const mine = turn;
-        const held = document.activeElement === button;
-        button.disabled = true;
-        try { await work(mine); } finally {
-            button.disabled = false;
-            // A button that rests loses the focus: it has it back, unless the answer put it elsewhere.
-            if (held && mine === turn && document.activeElement === document.body && !button.closest('[hidden]')) {
-                button.focus();
-            }
-            mark();
-        }
-    }
-
-    function savePassword(e) {
+    async function savePassword(e) {
         e.preventDefault();
         const [current, fresh, again] = PASSWORD_FIELDS.map((id) => el(id).value);
         PASSWORD_FIELDS.forEach((id) => wrong(id, ''));
@@ -283,17 +346,26 @@
             ['us-new-pw', !fresh ? 'Enter a new password.' : fresh.length < SHORTEST_PASSWORD
                 && `A password has at least ${SHORTEST_PASSWORD} characters.`],
             ['us-new-pw2', fresh && fresh !== again && 'The two new passwords are not the same.']])) return;
-        during(el('us-password-save'), async (mine) => {
-            try {
-                await apiRequest('/users/me', { method: 'PATCH',
-                    body: JSON.stringify({ current_password: current, new_password: fresh }) });
-                showSuccess('Password updated');
-                if (mine === turn) closePassword(true);
-            } catch (err) {
-                if (mine !== turn) return;
-                refused(err, 'The vault cannot take this password.',
-                    { password: 'us-cur-pw', field: 'us-new-pw', form: 'us-password-error' });
-            }
+        const mine = turn;
+        if (!await mayLeave('A new password signs you out here too.', 'Change your password without saving the rest?',
+            'Change password', PASSWORD_FIELDS) || mine !== turn) return;
+        const token = authToken;
+        AccountSaves.run({
+            form: 'password', tab: 'sign-in',
+            doing: 'Your new password is being saved', failed: 'Your password was not changed',
+            rest: [...PASSWORD_FIELDS, 'us-password-save', 'us-password-cancel', 'us-password-change'],
+            send: () => apiRequest('/users/me', { method: 'PATCH',
+                body: JSON.stringify({ current_password: current, new_password: fresh }) }),
+            // It ended every sign-in of the account, this one too: the way out is the one of a session ended elsewhere,
+            // whether or not the live connection tells the page.
+            done: (_, open) => {
+                if (open) closePassword();
+                if (window.SessionWatch) SessionWatch.endedElsewhere(token).catch(() => {});
+            },
+            said: 'Password updated',
+            refused: (err, focus) => refused(err, 'The vault cannot take this password.',
+                { password: 'us-cur-pw', field: 'us-new-pw', form: 'us-password-error' }, focus),
+            home: 'us-password-change',
         });
     }
 
@@ -310,6 +382,8 @@
         if (awaited) confirmEmail(); else changeEmail();
     }
 
+    const EMAIL_RESTS = [...EMAIL_FIELDS, 'us-email-save', 'us-email-confirm-btn', 'us-email-again', 'us-email-cancel'];
+
     function changeEmail() {
         const field = el('us-new-email');
         const email = field.value.trim();
@@ -317,59 +391,82 @@
         const malformed = !!(field.validity && field.validity.typeMismatch);
         if (allWrong([['us-new-email', malformed && 'This is not an email address.'],
             ['us-email-cur-pw', !current && 'Enter your current password.']])) return;
-        const at = { password: 'us-email-cur-pw', field: 'us-new-email', form: 'us-email-error' };
-        during(el('us-email-save'), async (mine) => {
+        let fallback = 'The vault cannot take this address.';
+        AccountSaves.run({
+            form: 'email', tab: 'profile', fields: ['email'], rest: EMAIL_RESTS,
+            doing: email ? 'Your new address is being saved' : 'Your address is being removed',
+            failed: email ? 'Your new address was not saved' : 'Your address was not removed',
             // An empty box CLEARS the address rather than being rejected: an account may have no email. Sent as an
             // explicit null, because the server reads an omitted field as "leave it alone" and "" is not a valid
             // address. The current password required above keeps this deliberate.
-            try {
-                const user = await apiRequest('/users/me', { method: 'PATCH',
-                    body: JSON.stringify({ current_password: current, email: email || null }) });
-                if (mine !== turn) return;
-                addressIs(user);
-                showSuccess(email ? 'Email updated' : 'Email address removed');
-                closeEmail(true);
-            } catch (err) {
-                if (mine !== turn) return;
-                // Where the organization requires it, a new address is proved with a code sent to it. Somebody who is
-                // no administrator cannot read that policy, so the server refuses the direct change and says so.
-                if (!email || !/verification/i.test(err.message || '')) {
-                    refused(err, 'The vault cannot take this address.', at);
+            send: async () => {
+                try {
+                    return { user: await apiRequest('/users/me', { method: 'PATCH',
+                        body: JSON.stringify({ current_password: current, email: email || null }) }) };
+                } catch (err) {
+                    // Where the organization requires it, a new address is proved with a code sent to it. Somebody who
+                    // is no administrator cannot read that policy, so the server refuses the direct change and says so.
+                    if (!email || !/verification/i.test(err.message || '')) throw err;
+                }
+                fallback = 'Could not send a verification code.';
+                return { asked: await apiRequest('/users/me/request-email-change', { method: 'POST',
+                    body: JSON.stringify({ new_email: email, current_password: current }) }) || {} };
+            },
+            done: ({ user }, open) => {
+                if (user) {
+                    addressIs(user);
+                    if (open) closeEmail();
                     return;
                 }
-                try {
-                    const asked = await apiRequest('/users/me/request-email-change', { method: 'POST',
-                        body: JSON.stringify({ new_email: email, current_password: current }) });
-                    if (mine !== turn) return;
-                    awaited = email;
-                    empty(EMAIL_FIELDS);
-                    drawEmail(true);
-                    el('us-email-code').focus();
-                    showSuccess((asked && asked.message) || 'Check the new address for a verification code.');
-                } catch (e2) {
-                    if (mine === turn) refused(e2, 'Could not send a verification code.', at);
-                }
-            }
+                awaited = email;
+                codeTries = 0;
+                if (!open) return;
+                empty(EMAIL_FIELDS);
+                drawEmail(true);
+            },
+            said: ({ user, asked }) => (!user ? asked.message || 'Check the new address for a verification code.'
+                : email ? 'Email updated' : 'Email address removed'),
+            refused: (err, focus) => refused(err, fallback,
+                { password: 'us-email-cur-pw', field: 'us-new-email', form: 'us-email-error' }, focus),
+            put: () => { drawEmail(true); el('us-new-email').value = email; },
+            home: () => (awaited ? 'us-email-code' : 'us-email-change'),
         });
     }
 
     function confirmEmail() {
         const code = el('us-email-code').value.trim();
         if (allWrong([['us-email-code', !code && 'Enter the verification code.']])) return;
-        during(el('us-email-confirm-btn'), async (mine) => {
-            try {
-                const user = await apiRequest('/users/me/confirm-email-change', { method: 'POST',
-                    body: JSON.stringify({ code }) });
-                if (mine !== turn) return;
+        AccountSaves.run({
+            form: 'email', tab: 'profile', fields: ['email'], rest: EMAIL_RESTS,
+            doing: 'Your new address is being confirmed', failed: 'Your new address was not confirmed',
+            send: () => apiRequest('/users/me/confirm-email-change', { method: 'POST',
+                body: JSON.stringify({ code }) }),
+            done: (user, open) => {
                 addressIs(user);
-                showSuccess('Email updated');
-                closeEmail(true);
-            } catch (err) {
-                if (mine === turn) {
-                    refused(err, 'That code was not accepted.', { field: 'us-email-code', form: 'us-email-error' });
-                }
-            }
+                awaited = null;
+                if (open) closeEmail();
+            },
+            said: 'Email updated',
+            refused: (err, focus) => {
+                if (err && err.status === 400) codeTries += 1;
+                const spent = { status: 400, message: 'A code can be tried three times. Send a new one.' };
+                refused(codeTries < 3 ? err : spent,
+                    'That code was not accepted.', { field: 'us-email-code', form: 'us-email-error' }, focus);
+            },
+            put: () => { drawEmail(true); el('us-email-code').value = code; },
+            home: 'us-email-change',
         });
+    }
+
+    // Another code for the same address: the vault asks for the password again before it sends one.
+    function askForAnotherCode() {
+        const email = awaited;
+        awaited = null;
+        empty(EMAIL_FIELDS);
+        drawEmail(true);
+        el('us-new-email').value = email;
+        el('us-email-cur-pw').focus();
+        mark();
     }
 
     // ---- SFTP -------------------------------------------------------------------------------------------------------
@@ -379,7 +476,7 @@
     function drawSwitches() {
         const off = SWITCHES.filter(([id, field, held]) => {
             el(id).checked = currentUser[field] !== false;
-            el(id).disabled = !!currentUser[held];
+            el(id).disabled = !!currentUser[held] || AccountSaves.has('sftp');
             return currentUser[held];
         }).map((row) => row[3]);
         const note = el('us-sftp-held');
@@ -403,19 +500,22 @@
         const changes = {};
         switched().forEach(([id, field]) => { changes[field] = el(id).checked; });
         if (!Object.keys(changes).length) return;
+        const boxes = SWITCHES.map(([id]) => id);
         sftpSays('');
-        during(el('us-sftp-save'), async (mine) => {
-            try {
-                const user = await apiRequest('/users/me', { method: 'PATCH', body: JSON.stringify(changes) });
-                if (mine !== turn) return;
-                SWITCHES.forEach(([, field]) => { currentUser[field] = user[field]; });
+        AccountSaves.run({
+            form: 'sftp', tab: 'sftp', fields: Object.keys(changes), rest: [...boxes, 'us-sftp-save'],
+            doing: 'Your SFTP options are being saved', failed: 'Your SFTP options were not saved',
+            send: () => apiRequest('/users/me', { method: 'PATCH', body: JSON.stringify(changes) }),
+            done: (user, open) => {
+                Object.keys(changes).forEach((field) => { currentUser[field] = user[field]; });
+                if (!open) return;
                 drawSwitches();
-                taken(SWITCHES.map(([id]) => el(id)));
-                showSuccess('SFTP options saved');
-                tabOf('sftp').focus();           // Save has nothing left to do, and rests
-            } catch (err) {
-                if (mine === turn) sftpSays(err.message || 'Could not save SFTP options.');
-            }
+                taken(boxes.map(el));
+            },
+            said: 'SFTP options saved',
+            refused: (err) => sftpSays(AccountSaves.reason(err, 'Could not save SFTP options.')),
+            put: () => SWITCHES.forEach(([id, field]) => { if (field in changes) el(id).checked = changes[field]; }),
+            home: 'us-tab-sftp',             // Save has nothing left to do, and rests
         });
     }
 
@@ -427,18 +527,21 @@
         if (allWrong([['us-ssh-name', !name && 'Give the key a name, such as the device it is on.'],
             ['us-ssh-public', !key && 'Paste the public key here.']])) return;
         const id = currentUser.id;
-        during(el('us-ssh-add'), async (mine) => {
-            try {
-                const answer = await apiRequest(`/users/${id}/ssh-keys`, { method: 'POST',
-                    body: JSON.stringify({ name, public_key: key }) });
+        AccountSaves.run({
+            form: 'key', tab: 'sftp', rest: [...KEY_FIELDS, 'us-ssh-add'],
+            doing: 'Your SSH key is being added', failed: 'Your SSH key was not added',
+            send: () => apiRequest(`/users/${id}/ssh-keys`, { method: 'POST',
+                body: JSON.stringify({ name, public_key: key }) }),
+            done: (answer, open) => {
                 if (answer && answer.held) showHeldChange(answer); else showSuccess('SSH key added');
-                if (mine !== turn) return;
+                if (!open) return;
                 empty(KEY_FIELDS);
-                await loadUserSshKeys(id, windowOf());
-            } catch (err) {
-                if (mine === turn) refused(err, 'This is not a public key the vault can read.',
-                    { field: 'us-ssh-public', form: 'us-ssh-error' });
-            }
+                loadUserSshKeys(id, windowOf());
+            },
+            refused: (err, focus) => refused(err, 'This is not a public key the vault can read.',
+                { field: 'us-ssh-public', form: 'us-ssh-error' }, focus),
+            put: () => { el('us-ssh-name').value = name; el('us-ssh-public').value = key; },
+            home: 'us-ssh-add',
         });
     }
 
@@ -465,15 +568,13 @@
     }
 
     function removePhoto() {
-        during(el('us-photo-remove'), async (mine) => {
-            try {
-                await ProfilePhoto.takeAway();
-                showSuccess('Your photo is removed.');
-                if (mine === turn && isOpen()) {
-                    (el('us-photo-row').hidden || el('us-photo-change').hidden ? tabOf('profile')
-                        : el('us-photo-change')).focus();
-                }
-            } catch (err) { showToast(err.message || 'The photo could not be changed.', 'error'); }
+        AccountSaves.run({
+            form: 'photo', tab: 'profile', rest: ['us-photo-remove', 'us-photo-change'],
+            doing: 'Your photo is being removed', failed: 'Your photo was not removed',
+            send: () => ProfilePhoto.takeAway(),
+            done: () => {},
+            said: 'Your photo is removed.',
+            home: 'us-photo-change',
         });
     }
 
@@ -496,12 +597,15 @@
         el('us-email-kept').hidden = !provided || temporary;
     }
 
-    // The account as the server holds it now: what the sign-in said of it may have changed since.
-    function heard(me, mine) {
+    // The account as the server holds it now: what the sign-in said of it may have changed since. ``asked``: when it
+    // was asked for; what a save changed after that is newer than this answer.
+    function heard(me, mine, asked) {
         if (!me || mine !== turn || !currentUser || String(me.id) !== String(currentUser.id)) return;
         const kept = switched().length > 0;
         ['email', 'sso_only', 'sftp_enabled', 'sftp_password_auth', 'sftp_off_by_admin', 'sftp_password_off_by_admin']
-            .forEach((field) => { if (me[field] !== undefined) currentUser[field] = me[field]; });
+            .forEach((field) => {
+                if (me[field] !== undefined && !AccountSaves.changedSince(field, asked)) currentUser[field] = me[field];
+            });
         drawLines();
         if (!kept) {
             drawSwitches();
@@ -510,13 +614,26 @@
         mark();
     }
 
-    function askWhetherSftpRuns(mine) {
+    const NO_SFTP = 'This vault has SFTP turned off. SSH keys you added stay stored, and sign nobody in.';
+
+    // ``wanted``: the tab was asked for by name, by a notice or a link.
+    function askWhetherSftpRuns(mine, wanted) {
         _tcSftpRuns(true).then((runs) => {
             sftpRuns = runs;
             if (mine !== turn || temporary) return;
+            const focused = document.activeElement === tabOf('sftp');      // asked before it is hidden
             tabOf('sftp').hidden = !runs;
-            if (!runs && chosen === 'sftp') select('profile', document.activeElement === tabOf('sftp'));
+            if (!runs && chosen === 'sftp') select('profile', focused);
+            if (!runs && wanted) showInfo(NO_SFTP);
+            drawKeptKeys();
         });
+    }
+
+    // Keys of a vault that no longer runs SFTP: their tab is gone, so that they are kept is said under Sign-in.
+    function drawKeptKeys() {
+        const some = !sftpRuns && !temporary && !!pageOf('sftp').querySelector('.ssh-key-item');
+        el('us-keys-kept').hidden = !some;
+        el('us-keys-kept').textContent = some ? NO_SFTP : '';
     }
 
     function drawPreferences() {
@@ -567,12 +684,15 @@
         named = null;
         closeMenu();
         if (isOpen()) {                          // asked for again from inside it: what is typed in it stays
-            if (!temporary) select(to, true);
+            if (!temporary) select(to, front());
+            if (!temporary && to === 'sftp' && !sftpRuns) showInfo(NO_SFTP);
             return;
         }
         const mine = ++turn;
+        const asked = AccountSaves.now();
+        const wanted = to === 'sftp' && to !== chosen;
+        leaving = false;
         temporary = isScopedTemp || !!(sessionAccess && sessionAccess.is_scoped_temp);
-        hideError();
         clear();
         layOut();
         drawLines();
@@ -580,27 +700,30 @@
         if (!temporary) {
             tabOf('sftp').hidden = !sftpRuns;
             select(to);
-            askWhetherSftpRuns(mine);
+            askWhetherSftpRuns(mine, wanted);
             drawPhoto();
             drawSwitches();
+            ['password', 'email', 'sftp', 'key', 'photo'].forEach(AccountSaves.giveBack);
             drawSounds(mine);
             // The list of SSH keys, for this person, and in this window only: the Users page has rows of its own.
             modal.querySelectorAll('.ssh-keys-list, .ssh-key-name, .ssh-key-public')
                 .forEach((node) => node.setAttribute('data-user-id', String(currentUser.id)));
-            loadUserSshKeys(currentUser.id, modal);
-            if (window.PersonDetails) PersonDetails.open().then((me) => heard(me, mine));
-            renderAccount2FA();
+            loadUserSshKeys(currentUser.id, modal).then(() => { if (mine === turn) drawKeptKeys(); });
+            if (window.PersonDetails) PersonDetails.open().then((me) => heard(me, mine, asked));
+            renderAccount2FA().then(() => { if (mine === turn) AccountSaves.giveBack('codes'); });
             renderAccountPasskeys();
             if (window.Sso) Sso.renderAccount();     // the providers the account is linked to, or could be
         }
         openModal('user-settings-modal');
+        reopened = !!AccountSaves.doing();
+        sayWhatIsSaved();
         mark();
     }
 
     // Every field empty and every form shut, but for a code still awaited.
     function clear() {
         empty([...PASSWORD_FIELDS, ...EMAIL_FIELDS, ...KEY_FIELDS]);
-        ['us-password-error', 'us-ssh-error'].forEach((id) => formSays(id, ''));
+        ['us-password-error', 'us-ssh-error', 'us-details-error'].forEach((id) => formSays(id, ''));
         ['us-full-name', 'us-phone'].forEach((id) => wrong(id, ''));
         showForm('us-password-form', 'us-password-change', false);
         drawEmail(!!awaited);
@@ -608,7 +731,12 @@
 
     function closed() {
         turn += 1;
+        leaving = false;
+        reopened = false;
+        AccountSaves.left();
         clear();
+        el('us-saving').textContent = '';
+        el('us-2fa-body').replaceChildren();       // recovery codes, or the key of a two-factor set-up left half-way
         if (window.PersonDetails) PersonDetails.forget();
         TABS.forEach((name) => {
             const dot = tabOf(name).querySelector('.us-tab-dot');
@@ -621,6 +749,7 @@
         chosen = null;
         named = null;
         awaited = null;
+        AccountSaves.forget();
         if (!windowOf()) return;
         clear();
         ['us-username', 'us-email-display', 'us-role', 'us-last-login'].forEach((id) => { el(id).textContent = ''; });
@@ -655,6 +784,7 @@
 
         // What is wrong with a field is said until something else is typed in it.
         modal.addEventListener('input', (e) => {
+            stay();
             if (e.target.id && e.target.getAttribute('aria-invalid')) wrong(e.target.id, '');
             mark();
         });
@@ -669,10 +799,11 @@
             showForm('us-password-form', 'us-password-change', true);
             el('us-cur-pw').focus();
         });
-        on('us-password-cancel', 'click', () => closePassword(true));
+        on('us-password-cancel', 'click', () => { closePassword(); el('us-password-change').focus(); });
         document.getElementById('us-password-form').addEventListener('submit', savePassword);
         on('us-email-change', 'click', () => { drawEmail(true); el('us-new-email').focus(); });
-        on('us-email-cancel', 'click', () => closeEmail(true));
+        on('us-email-cancel', 'click', () => { closeEmail(); el('us-email-change').focus(); });
+        on('us-email-again', 'click', askForAnotherCode);
         document.getElementById('us-email-form').addEventListener('submit', saveEmail);
         on('us-photo-change', 'click', () => ProfilePhoto.openMine({ fromWindow: true }));
         on('us-photo-remove', 'click', removePhoto);
@@ -702,24 +833,23 @@
         const tm = window.themeManager;
         if (!tm || typeof tm.setUi !== 'function') return;
         const wanted = pick.value === 'v1' ? 'v1' : 'v2';
-        const kept = unsaved();
-        if (kept.length) {
-            const where = inWords(kept);
-            const go = await showConfirm('The page loads again to change its interface. What you changed under '
-                + `${where} is not saved yet.`, 'Change it without saving?', null, 'Change without saving');
-            if (!go) {
-                pick.value = tm.currentUi === 'v1' ? 'v1' : 'v2';
-                taken([pick]);
-                return;
-            }
+        if (!await mayLeave('The page loads again to change its interface.', 'Change it without saving?',
+            'Change without saving')) {
+            pick.value = tm.currentUi === 'v1' ? 'v1' : 'v2';
+            taken([pick]);
+            return;
         }
         tm.setUi(wanted);
     }
 
     window.openUserSettingsModal = open;
-    window._usShowError = showError;
-    window._usHideError = hideError;
-    window.AccountWindow = { next: (tab) => { named = tab; }, reset, wrong, allWrong, mark, photo: drawPhoto };
+    window.AccountWindow = {
+        next: (tab) => { named = tab; }, reset, wrong, allWrong, says: formSays, mark, mayLeave, isOpen, front,
+        answered,
+        shows: (tab) => front() && chosen === tab,
+        settle: (tab) => { if (front() && chosen === tab) AccountSaves.place('us-tab-' + tab); },
+        photo: drawPhoto,
+    };
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire);
     else wire();

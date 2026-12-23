@@ -95,6 +95,7 @@ class Element extends Node {
     click() { return this.dispatch('click'); }
     focus() { this.ownerDocument.activeElement = this; }
     scrollIntoView() {}
+    blur() { const d = this.ownerDocument; if (d.activeElement === this) d.activeElement = d.body; }
     matches(sel) { return sel.split(',').some((part) => matchCompound(this, part.trim())); }
     closest(sel) { let n = this; while (n && n.nodeType === 1) { if (n.matches(sel)) return n; n = n.parentNode; } return null; }
     get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }

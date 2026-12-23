@@ -239,6 +239,11 @@
         leaveFor(data.authorization_url);
     }
 
+    // Before a press in Your account that takes the page to the provider: what is being saved there has its answer, and
+    // what is typed is asked about. Whether to go.
+    const leaves = async () => !window.AccountWindow || AccountWindow.mayLeave('This page goes to the provider now.',
+        'Go without saving?', 'Go without saving');
+
     const startLink = (providerId) => startAuthed(`/users/me/identities/${encodeURIComponent(providerId)}/start`,
         'link', { provider: providerId });
     const startTest = (providerId) => startAuthed(`/admin/sso/providers/${encodeURIComponent(providerId)}/test/start`,
@@ -423,7 +428,7 @@
                     const go = await showConfirm('Unlink ' + name + '? You will no longer sign in through it. To '
                         + 'confirm it is you, ' + name + ' asks you to sign in there once more first.' + alsoSaid,
                         'Unlink single sign-on', null, 'Continue');
-                    if (!go) return;
+                    if (!go || !await leaves()) return;
                     unlink.disabled = true;
                     try { await startConfirm(identity.provider_id, UNLINK_CONFIRMATION, 'unlink:' + identity.id, name); }
                     catch (e) { unlink.disabled = false; showError((e && e.message) || 'It could not be started.'); }
@@ -468,6 +473,7 @@
                         + 'you sign in only through it.', 'Link and stop using your password?', null, 'Link');
                     if (!ok) return;
                 }
+                if (!await leaves()) return;
                 link.disabled = true;
                 try { await startLink(provider.id); }
                 catch (e) { link.disabled = false; showError((e && e.message) || 'The link could not be started.'); }
@@ -559,7 +565,8 @@
     }
 
     window.Sso = {
-        available, takeReturn, reasonText, renderButtons, startSignIn, startLink, startTest, startConfirm, confirmers, resume,
+        available, takeReturn, reasonText, renderButtons, startSignIn, startLink, startTest, startConfirm, leaves,
+        confirmers, resume,
         unlinkConfirmed, renderAccount, reset, leaveToSignOut,
     };
 })();

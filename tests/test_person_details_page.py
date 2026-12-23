@@ -32,9 +32,11 @@ for (const p of ['us-', 'edit-user-']) for (const f of ['full-name', 'phone']) {
 }
 add('button', 'us-details-save');
 const said = [], sent = [];
-global._usShowError = (m) => said.push('error: ' + m);
-global._usHideError = () => {};
+global.window.AccountWindow = global.AccountWindow = {
+    says: (id, m) => { if (m) said.push('error: ' + m); }, wrong: () => false, allWrong: () => false, mark() {},
+};
 global.showSuccess = (m) => said.push(m);
+global.showToast = (m) => { said.push('toast: ' + m); return null; };
 let me = { full_name: 'Ada', full_name_from: 'provider', phone: '142', phone_from: 'person' };
 let hold = null, fail = null, sentence = null;
 global.apiRequest = async (path, options) => {
@@ -44,6 +46,8 @@ global.apiRequest = async (path, options) => {
     if (options.method === 'PATCH') me = Object.assign({}, me, JSON.parse(options.body));
     return me;
 };
+vm.runInThisContext(fs.readFileSync('static/js/account-saves.js', 'utf8'));
+global.AccountSaves = window.AccountSaves;
 vm.runInThisContext(fs.readFileSync('static/js/person-details.js', 'utf8'));
 const D = window.PersonDetails;
 const el = (id) => document.getElementById(id);

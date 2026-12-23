@@ -28,7 +28,8 @@ def person(admin):
 @pytest.fixture
 def errors(page: Page):
     seen = []
-    page.on("pageerror", lambda e: seen.append(str(e)))
+    # WebKit reports a measuring that goes on in the next frame (the chat's, the rooms') as an error, which it is not.
+    page.on("pageerror", lambda e: None if "ResizeObserver loop" in str(e) else seen.append(str(e)))
     return seen
 
 

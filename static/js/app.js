@@ -3589,13 +3589,38 @@ function renderEnrollmentWizard(box, opts) {
         return fallback;
     };
 
+    // One request that changes the account. Under Your account it goes the way of everything saved there
+    // (static/js/account-saves.js): the window waits for it, and what comes back is told also after it closed. At a
+    // sign-in the button rests. ``job``: button, rest (what rests with it), ask (sends it), good (its answer), or
+    // (the words of a refusal that has none), line (where a refusal is said), and doing, failed, home and later as
+    // there.
+    async function sent(job) {
+        const request = async () => {
+            let resp;
+            try { resp = await job.ask(); } catch (_) { throw new Error('Could not reach the server.'); }
+            if (!resp.ok) throw new Error(said(await resp.json().catch(() => ({})), job.or));
+            return resp.json();
+        };
+        if (!preAuthToken) {
+            AccountSaves.run({ form: 'codes', tab: 'sign-in', doing: job.doing, failed: job.failed, home: job.home,
+                rest: [job.button, ...(job.rest || [])], send: request, later: job.later,
+                done: (answer, open) => { if (open) job.good(answer); },
+                refused: (err) => _sfError(job.line, err.message) });
+            return;
+        }
+        job.button.disabled = true;
+        try { await job.good(await request()); }
+        catch (err) { _sfError(job.line, err.message); job.button.disabled = false; }
+    }
+
     async function start() {
         clear();
         box.appendChild(_el('h2', 'text-lg font-bold mb-xs',
             changing ? 'Change your authenticator app' : 'Set up two-factor authentication'));
         box.appendChild(_el('p', 'text-secondary text-sm mb-md', changing
             ? 'The app you have keeps working until you confirm a code from the new one.'
-            : 'Your administrator requires a second factor. Scan the QR code with an authenticator app, then enter the code it shows.'));
+            : (preAuthToken ? 'Your administrator requires a second factor. ' : '')
+                + 'Scan the QR code with an authenticator app, then enter the code it shows.'));
         if (opts.why) box.appendChild(_el('p', 'text-secondary text-sm mb-md sf-set-up-again', opts.why));
         const status = _el('div', 'alert alert-info mt-sm', 'Preparing…'); status.setAttribute('role', 'status');
         box.appendChild(status);
@@ -3606,6 +3631,11 @@ function renderEnrollmentWizard(box, opts) {
             });
             if (!resp.ok) {
                 const e = await resp.json().catch(() => ({}));
+                // Under Your account the password was typed a step before: a wrong one is said there, at its field.
+                if (opts.onWrongPassword && /current password/i.test(said(e, ''))) {
+                    opts.onWrongPassword(said(e, ''));
+                    return;
+                }
                 status.className = 'alert alert-error mt-sm';
                 status.textContent = said(e, changing ? 'Could not start the change.' : 'Could not start enrollment.');
                 // The way back: the sign-in form for a held sign-in, the two-factor block under Your account.
@@ -3670,7 +3700,8 @@ function renderEnrollmentWizard(box, opts) {
         const sec = monoBlock(); sec.id = 'sf-enroll-secret'; sec.style.wordBreak = 'break-all'; sec.textContent = secret || '';
         box.appendChild(sec);
 
-        box.appendChild(_el('label', 'text-sm', 'Enter the 6-digit code'));
+        const name = _el('label', 'text-sm', 'Enter the 6-digit code'); name.htmlFor = 'sf-enroll-code';
+        box.appendChild(name);
         const input = _el('input', 'form-control'); input.id = 'sf-enroll-code'; input.setAttribute('inputmode', 'numeric');
         input.autocomplete = 'one-time-code'; input.placeholder = '123456';
         const grp = _el('div', 'form-group'); grp.appendChild(input); box.appendChild(grp);
@@ -3682,21 +3713,24 @@ function renderEnrollmentWizard(box, opts) {
         async function confirm() {
             const code = (input.value || '').trim();
             if (!code) { _sfError(e2, 'Enter the code.'); return; }
-            next.disabled = true;
-            try {
-                const resp = await fetch(`${API_BASE}/users/me/second-factor/totp/${changing ? 'change/confirm' : 'confirm'}`, {
+            const issued = (answer) => { recoveryCodes = answer.recovery_codes || []; renderRecoveryStep(); };
+            sent({
+                button: next, rest: [input], line: e2, or: 'That code is not valid.', home: 'sf-ack-cb',
+                doing: `Your ${changing ? 'new ' : ''}authenticator app is being confirmed`,
+                failed: changing ? 'Your authenticator app was not changed' : 'Your authenticator app was not set up',
+                ask: () => fetch(`${API_BASE}/users/me/second-factor/totp/${changing ? 'change/confirm' : 'confirm'}`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json', ...auth },
                     body: JSON.stringify(changing ? { change, code } : { code })
-                });
-                if (!resp.ok) {
-                    const e = await resp.json().catch(() => ({}));
-                    _sfError(e2, said(e, 'That code is not valid.')); next.disabled = false; return;
-                }
-                const dd = await resp.json();
-                if (changing) { renderChangedStep(); return; }
-                recoveryCodes = dd.recovery_codes || [];
-                renderRecoveryStep();
-            } catch (_) { _sfError(e2, 'Could not reach the server.'); next.disabled = false; }
+                }),
+                good: (answer) => { if (changing) renderChangedStep(); else issued(answer); },
+                // The window was closed meanwhile: the codes, shown this once, are in it when it opens again.
+                later: changing ? null : (answer) => {
+                    const place = document.getElementById('us-2fa-body');
+                    if (!place) return;
+                    place.replaceChildren(box);
+                    issued(answer);
+                },
+            });
         }
         next.addEventListener('click', confirm);
         input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); confirm(); } });
@@ -3716,7 +3750,7 @@ function renderEnrollmentWizard(box, opts) {
         row.appendChild(done); row.appendChild(codes); box.appendChild(row);
         const msg = _el('div', 'mt-sm'); box.appendChild(msg);
         done.addEventListener('click', () => onComplete());
-        codes.addEventListener('click', () => account2FARegenerate(msg));
+        codes.addEventListener('click', () => account2FARegenerate(msg, [done, codes]));
         done.focus();
     }
 
@@ -3734,25 +3768,37 @@ function renderEnrollmentWizard(box, opts) {
         box.appendChild(label);
         const e3 = _el('div', 'alert alert-error mt-sm'); e3.style.display = 'none'; e3.setAttribute('role', 'alert'); box.appendChild(e3);
         const done = _el('button', 'btn btn-primary btn-block', onComplete ? 'Finish' : 'Finish and sign in'); box.appendChild(done);
+        // What closing Your account now would lose (static/js/account-window.js, codes).
+        const lost = () => {
+            if (preAuthToken) return;
+            list.dataset.unkept = (cb.checked ? '' : 'Your recovery codes are shown only now. ')
+                + 'Two-factor authentication is not on until you press Finish.';
+            if (window.AccountWindow) AccountWindow.mark();
+        };
+        cb.addEventListener('change', lost);
+        lost();
         const backFromTheCodes = backToSignIn();
         if (backFromTheCodes) box.appendChild(backFromTheCodes);
 
         async function ack() {
             if (!cb.checked) { _sfError(e3, 'Please confirm you saved your recovery codes.'); return; }
-            done.disabled = true;
-            try {
-                const resp = await send(`${API_BASE}/users/me/second-factor/recovery/acknowledge`, {
-                    method: 'POST', headers: { ...auth }
-                });
-                if (!resp.ok) {
-                    const e = await resp.json().catch(() => ({}));
-                    _sfError(e3, said(e, 'Could not finish enrollment.')); done.disabled = false; return;
-                }
-                const dd = await resp.json();
-                if (dd.session || dd.second_factor_required) await _signInStepAnswer(dd);   // signed in, or one more step
-                else if (onComplete) onComplete();          // settings path: already signed in
-                else _sfRestoreLoginForm();
-            } catch (_) { _sfError(e3, 'Could not reach the server.'); done.disabled = false; }
+            sent({
+                button: done, rest: [cb], line: e3, or: 'Could not finish enrollment.', home: 'us-tab-sign-in',
+                doing: 'Two-factor authentication is being turned on',
+                failed: 'Two-factor authentication was not turned on',
+                ask: () => {
+                    delete list.dataset.unkept;             // said to be saved, and on its way
+                    return send(`${API_BASE}/users/me/second-factor/recovery/acknowledge`, {
+                        method: 'POST', headers: { ...auth }
+                    });
+                },
+                good: async (dd) => {
+                    // Signed in, or one more step.
+                    if (dd.session || dd.second_factor_required) await _signInStepAnswer(dd);
+                    else if (onComplete) onComplete();          // settings path: already signed in
+                    else _sfRestoreLoginForm();
+                },
+            });
         }
         done.addEventListener('click', ack);
     }
@@ -3962,7 +4008,8 @@ function _buildStepUpBody(action, methods, said) {
     let pwInput = null;
     if (hasPassword) {
         const g = _el('div', 'form-group mt-sm');
-        g.appendChild(_el('label', 'text-sm', 'Account password'));
+        const name = _el('label', 'text-sm', 'Account password'); name.htmlFor = 'stepup-password-input';
+        g.appendChild(name);
         pwInput = _el('input', 'form-control'); pwInput.type = 'password'; pwInput.id = 'stepup-password-input'; pwInput.autocomplete = 'current-password';
         g.appendChild(pwInput); body.appendChild(g);
     }
@@ -9700,8 +9747,16 @@ async function deleteSshKey(userId, keyId, keyName, root = document) {
         'Remove SSH key?'
     );
     if (!confirmed) return;
+    const send = () => apiRequest(`/users/${userId}/ssh-keys/${keyId}`, { method: 'DELETE' });
+    if (root.id === 'user-settings-modal') {
+        const row = root.querySelector(`.ssh-key-delete-btn[data-key-id="${keyId}"]`);
+        AccountSaves.run({ form: 'key-' + keyId, tab: 'sftp', rest: [row], said: 'SSH key removed', home: 'us-tab-sftp',
+            doing: `Your SSH key "${keyName}" is being removed`, failed: `Your SSH key "${keyName}" was not removed`,
+            send, done: () => { loadUserSshKeys(userId, root).then(() => AccountWindow.settle('sftp')); } });
+        return;
+    }
     try {
-        await apiRequest(`/users/${userId}/ssh-keys/${keyId}`, { method: 'DELETE' });
+        await send();
         showSuccess('SSH key removed');
         await loadUserSshKeys(userId, root);
     } catch (e) {
@@ -9972,7 +10027,8 @@ async function renderAccountPasskeys() {
                     await apiRequest('/users/me/passkeys/' + encodeURIComponent(key.id) + '/confirm', { method: 'POST' });
                     showSuccess('Passkey confirmed.');
                 } catch (e) { showError(e.message || 'The passkey was not confirmed.'); }
-                renderAccountPasskeys();
+                await renderAccountPasskeys();
+                if (window.AccountWindow) AccountWindow.settle('sign-in');
             });
             row.appendChild(confirm);
         }
@@ -9987,7 +10043,8 @@ async function renderAccountPasskeys() {
                     method: 'PATCH', body: JSON.stringify({ label })
                 });
             } catch (e) { showError(e.message || 'The passkey was not renamed.'); }
-            renderAccountPasskeys();
+            await renderAccountPasskeys();
+            if (window.AccountWindow) AccountWindow.settle('sign-in');
         });
         const remove = _el('button', 'btn btn-danger btn-sm', 'Remove');
         remove.setAttribute('aria-label', 'Remove ' + (key.label || 'this passkey'));
@@ -10000,8 +10057,7 @@ async function renderAccountPasskeys() {
                 showSuccess('Passkey removed.');
                 if (keys.length === 1) { try { storage.removeItem(PASSKEY_USED_HERE); } catch (_) {} }
             } catch (e) { showError(e.message || 'The passkey was not removed.'); }
-            renderAccountPasskeys();
-            renderAccount2FA();          // the two-factor section counts the passkeys too
+            _accountFactorsChanged();    // the two-factor section counts the passkeys too
         });
         row.appendChild(rename);
         if (!key.stays_because) row.appendChild(remove);
@@ -10046,8 +10102,7 @@ async function renderAccountPasskeys() {
         const goOn = _passkeyAddConfirmed;
         _passkeyAddConfirmed = false;                      // one try: the next one confirms again
         try { await _addPasskey({ confirmed: goOn }); } finally { add.disabled = false; }
-        renderAccountPasskeys();
-        renderAccount2FA();              // the two-factor section counts the passkeys too
+        _accountFactorsChanged();        // the two-factor section counts the passkeys too
     });
     body.appendChild(add);
     if (confirmed) {
@@ -10069,7 +10124,7 @@ async function _addPasskey({ confirmed = false } = {}) {
         const ok = await showConfirm('To add a passkey, confirm it is you with a fresh sign-in at '
             + (provider.label || 'your organisation\'s sign-in') + '. You will come back here afterwards.',
             'Confirm it is you', null, 'Continue');
-        if (!ok) return;
+        if (!ok || !await Sso.leaves()) return;
         try { await Sso.startConfirm(provider.id, proof.action || 'account.second_factor', 'add-passkey'); }
         catch (e) { showError((e && e.message) || 'The confirmation could not be started.'); }
         return;
@@ -10146,7 +10201,8 @@ async function renderAccount2FA() {
         }
         body.appendChild(row);
         const msg = _el('div', 'mt-sm'); body.appendChild(msg);
-        regen.addEventListener('click', () => account2FARegenerate(msg));
+        const buttons = () => Array.from(row.children);
+        regen.addEventListener('click', () => account2FARegenerate(msg, buttons()));
         if (st.stays_because) {
             // Turned off it would be refused, after a code was asked for: said here instead.
             const stays = _el('p', 'text-secondary text-sm mt-sm', st.stays_because);
@@ -10155,7 +10211,7 @@ async function renderAccount2FA() {
         } else {
             const off = _el('button', 'btn btn-secondary btn-sm', 'Turn off');
             row.appendChild(off);
-            off.addEventListener('click', () => account2FADisable(msg, st));
+            off.addEventListener('click', () => account2FADisable(msg, st, buttons()));
         }
     } else if (passkeys > 0) {
         // A passkey is the account's second factor: the sign-in asks for it. An authenticator app is added beside it
@@ -10178,9 +10234,25 @@ async function renderAccount2FA() {
             + 'up at a sign-in that asks for a second factor. Where this vault offers passkeys, you can add one here.');
         none.id = 'us-2fa-no-password';
         body.appendChild(none);
+    } else if (st && st.awaiting_acknowledge) {
+        // The app was confirmed and its codes were made, and Finish was never pressed.
+        const half = _el('p', 'text-sm mb-sm', 'Two-factor authentication is not on yet: the set-up of your '
+            + 'authenticator app was not finished. If you saved your recovery codes, turn it on now. If not, start '
+            + 'again, and remove the entry the app has now.');
+        half.id = 'us-2fa-unfinished';
+        body.appendChild(half);
+        const row = _el('div', 'flex gap-sm');
+        const on = _el('button', 'btn btn-primary btn-sm', 'I saved them, turn it on');
+        const again = _el('button', 'btn btn-secondary btn-sm', 'Start again');
+        row.appendChild(on); row.appendChild(again); body.appendChild(row);
+        const msg = _el('div', 'mt-sm'); body.appendChild(msg);
+        on.addEventListener('click', () => account2FAFinish(msg, [on, again]));
+        again.addEventListener('click', () => account2FASetup(body));
     } else {
-        body.appendChild(_el('p', 'text-secondary text-sm mb-sm',
-            'Two-factor authentication is off. Add an authenticator app for a second sign-in factor.'));
+        body.appendChild(_el('p', 'text-secondary text-sm mb-sm', st && st.required
+            ? 'Two-factor authentication is off, and your account must have it. Without it you cannot finish your next '
+              + 'sign-in.'
+            : 'Two-factor authentication is off. Add an authenticator app for a second sign-in factor.'));
         const start = _el('button', 'btn btn-primary btn-sm', 'Set up two-factor');
         body.appendChild(start);
         start.addEventListener('click', () => account2FASetup(body));
@@ -10188,32 +10260,61 @@ async function renderAccount2FA() {
 }
 
 // An authenticator app came or went: a passkey that had to stay may go now, or one that could go is the last factor.
-function _accountFactorsChanged() {
-    renderAccount2FA();
-    renderAccountPasskeys();
+async function _accountFactorsChanged() {
+    await Promise.all([renderAccount2FA(), renderAccountPasskeys()]);
+    if (window.AccountWindow) { AccountWindow.mark(); AccountWindow.settle('sign-in'); }
 }
 
-function account2FASetup(body) {
+// Something of the two-factor block is sent: ``msg`` is where a refusal is said, ``rest`` the buttons that rest.
+function _account2FASend(msg, rest, job) {
+    msg.replaceChildren();
+    AccountSaves.run({ form: 'codes', tab: 'sign-in', rest, home: 'us-tab-sign-in',
+        refused: (err) => {
+            const line = _el('div', 'alert alert-error', AccountSaves.reason(err, job.failed + '.'));
+            line.setAttribute('role', 'alert');
+            msg.replaceChildren(line);
+        }, ...job });
+}
+
+function account2FAFinish(msg, rest) {
+    _account2FASend(msg, rest, {
+        doing: 'Two-factor authentication is being turned on', failed: 'Two-factor authentication was not turned on',
+        send: () => apiRequest('/users/me/second-factor/recovery/acknowledge', { method: 'POST' }),
+        done: (_, open) => { if (open) _accountFactorsChanged(); },
+        said: 'Two-factor authentication is on.',
+    });
+}
+
+function account2FASetup(body, refusal) {
     body.replaceChildren();
     body.appendChild(_el('h4', 'text-sm font-bold mb-xs', 'Set up two-factor authentication'));
     const g = _el('div', 'form-group');
-    g.appendChild(_el('label', 'text-sm', 'Confirm your current password'));
+    const name = _el('label', 'text-sm', 'Confirm your current password'); name.htmlFor = 'us-2fa-cur-pw';
+    g.appendChild(name);
     const pw = _el('input', 'form-control'); pw.type = 'password'; pw.autocomplete = 'current-password'; pw.id = 'us-2fa-cur-pw';
-    g.appendChild(pw); body.appendChild(g);
-    const err = _el('div', 'alert alert-error mt-sm'); err.style.display = 'none'; err.setAttribute('role', 'alert'); body.appendChild(err);
+    pw.setAttribute('aria-describedby', 'us-2fa-cur-pw-error');
+    const err = _el('div', 'us-form-error'); err.id = 'us-2fa-cur-pw-error'; err.hidden = true;
+    err.setAttribute('role', 'alert');
+    g.appendChild(pw); g.appendChild(err); body.appendChild(g);
+    const wrong = (text) => {
+        err.textContent = text; err.hidden = false;
+        pw.setAttribute('aria-invalid', 'true');
+        pw.focus();
+    };
     const row = _el('div', 'flex gap-sm mt-sm');
     const cont = _el('button', 'btn btn-primary btn-sm', 'Continue');
     const cancel = _el('button', 'btn btn-secondary btn-sm', 'Cancel');
     row.appendChild(cont); row.appendChild(cancel); body.appendChild(row);
     cancel.addEventListener('click', () => renderAccount2FA());
     function go() {
-        if (!pw.value) { _sfError(err, 'Enter your current password.'); return; }
+        if (!pw.value) { wrong('Enter your current password.'); return; }
         const wiz = _el('div'); body.replaceChildren(wiz);
-        renderEnrollmentWizard(wiz, { token: authToken, password: pw.value, onComplete: _accountFactorsChanged });
+        renderEnrollmentWizard(wiz, { token: authToken, password: pw.value, onComplete: _accountFactorsChanged,
+            onWrongPassword: (text) => { if (wiz.isConnected) account2FASetup(body, text); } });
     }
     cont.addEventListener('click', go);
     pw.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
-    pw.focus();
+    if (refusal) wrong(refusal); else pw.focus();
 }
 
 function account2FAChange(body, st) {
@@ -10230,7 +10331,7 @@ function _account2FAPasskeys(st) {
 }
 
 // The removal takes the authenticator app and its recovery codes, nothing else: the question says what is left.
-async function account2FADisable(msg, st) {
+async function account2FADisable(msg, st, rest) {
     const question = _account2FAPasskeys(st) > 0
         ? 'Turn off the authenticator app? Your passkeys stay, and still confirm it is you.'
         : (st && st.password_to_type === false)
@@ -10238,31 +10339,52 @@ async function account2FADisable(msg, st) {
               + 'second factor from this vault.'
             : 'Turn off two-factor authentication? You will sign in with your password only.';
     if (!window.confirm(question)) return;
-    msg.replaceChildren();
-    try {
-        await apiRequest('/users/me/second-factor', { method: 'DELETE' });
-        _accountFactorsChanged();
-    } catch (e) {
-        msg.replaceChildren(_el('div', 'alert alert-error', (e && e.message) || 'Could not turn off two-factor.'));
-    }
+    _account2FASend(msg, rest, {
+        doing: 'Your authenticator app is being turned off', failed: 'Your authenticator app was not turned off',
+        send: () => apiRequest('/users/me/second-factor', { method: 'DELETE' }),
+        done: (_, open) => { if (open) _accountFactorsChanged(); },
+        said: 'Your authenticator app is turned off.',
+    });
 }
 
-async function account2FARegenerate(msg) {
-    msg.replaceChildren();
-    try {
-        const r = await apiRequest('/users/me/second-factor/recovery/regenerate', { method: 'POST' });
-        const codes = (r && r.recovery_codes) || [];
+async function account2FARegenerate(msg, rest) {
+    const show = (answer) => {
+        const codes = (answer && answer.recovery_codes) || [];
         msg.replaceChildren();
-        msg.appendChild(_el('p', 'text-sm mb-xs', 'New recovery codes — save them now, they are shown only once:'));
+        const line = _el('p', 'text-sm mb-xs', 'New recovery codes. Save them now, they are shown only once:');
+        line.id = 'us-2fa-new-codes'; line.setAttribute('role', 'status');
+        msg.appendChild(line);
         const list = _el('div', 'id-2fa-newcodes'); list.style.fontFamily = 'monospace'; list.style.lineHeight = '1.8';
         codes.forEach(c => list.appendChild(_el('div', null, c)));
+        // What closing the window now would lose (static/js/account-window.js, codes).
+        list.dataset.unkept = 'Your new recovery codes are shown only now, and the old ones no longer work.';
         msg.appendChild(list);
-        const done = _el('button', 'btn btn-secondary btn-sm mt-sm', 'Done');
-        done.addEventListener('click', () => renderAccount2FA());
+        const done = _el('button', 'btn btn-secondary btn-sm mt-sm', 'I saved them');
+        done.id = 'us-2fa-codes-kept';
+        done.addEventListener('click', async () => {
+            await renderAccount2FA();
+            if (window.AccountWindow) { AccountWindow.mark(); AccountWindow.settle('sign-in'); }
+        });
         msg.appendChild(done);
-    } catch (e) {
-        msg.replaceChildren(_el('div', 'alert alert-error', (e && e.message) || 'Could not regenerate recovery codes.'));
-    }
+    };
+    _account2FASend(msg, rest, {
+        doing: 'New recovery codes are being made', failed: 'No new recovery codes were made',
+        send: () => {
+            const wait = _el('p', 'text-secondary text-sm', 'Making new codes...'); wait.setAttribute('role', 'status');
+            msg.replaceChildren(wait);
+            return apiRequest('/users/me/second-factor/recovery/regenerate', { method: 'POST' });
+        },
+        done: (answer, open) => { if (open) show(answer); },
+        // Made, and the window is closed: they are in it when it opens again.
+        said: () => (msg.isConnected ? '' : 'New recovery codes are made. Open Your account to see them.'),
+        later: (answer) => {
+            const place = document.getElementById('us-2fa-body');
+            if (!place) return;
+            place.appendChild(msg);
+            show(answer);
+        },
+        home: 'us-2fa-codes-kept',
+    });
 }
 
 // Attach event listeners for user actions
@@ -29217,12 +29339,14 @@ function closeModal() {
 // the page for the rest of the session, and two dialogs (create-user, admin change-password) have
 // no reset on open at all. Clearing on the way out makes that window zero for all of them.
 //
+// A dialog still open keeps what is typed in it: a question or the photo dialog closed over it takes nothing from it.
+//
 // Found BY TYPE rather than from a hand-kept list of ids, so a dialog added later cannot quietly
 // opt out of this simply by existing. Scoped to dialogs on purpose: the login field and the SMTP
 // settings field are not in modals, and the SMTP one is a stored deployment credential that is
 // meant to persist in its form.
 function clearCredentialInputsOnClose() {
-    document.querySelectorAll('.modal input[type="password"]').forEach(el => { el.value = ''; });
+    document.querySelectorAll('.modal:not(.active) input[type="password"]').forEach(el => { el.value = ''; });
     // The shared prompt input is switched back to type=text as it closes, so the selector above
     // cannot see it even though it is the field most likely to be holding a passphrase.
     const shared = document.getElementById('confirm-modal-input');

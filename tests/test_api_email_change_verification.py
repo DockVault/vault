@@ -264,7 +264,8 @@ def test_confirm_applies_the_new_email(admin, restore_settings):
     try:
         _seed_code(u["id"], new, code, pepper)
         c = _client_for(admin, u)
-        r = c.post("/users/me/confirm-email-change", json={"code": code})
+        # As a phone may send it: in capitals, with a space after it.
+        r = c.post("/users/me/confirm-email-change", json={"code": f"{code.upper()} "})
         assert r.status_code == 200, r.text
         assert (c.get("/users/me").json().get("email") or "").lower() == new
         # single-use: the same code cannot be replayed

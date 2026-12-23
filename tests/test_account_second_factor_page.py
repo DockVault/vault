@@ -31,7 +31,7 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 # the page does, not on a missing name).
 _SHIPPED = ("_el", "authHeaders", "_sfError", "_sfQrLargerPutAway", "_sfQrLarger", "renderAccount2FA",
             "account2FASetup", "_account2FAPasskeys", "_accountFactorsChanged", "account2FADisable", "account2FAChange",
-            "account2FARegenerate", "renderEnrollmentWizard", "_signInFetch")
+            "_account2FASend", "account2FAFinish", "account2FARegenerate", "renderEnrollmentWizard", "_signInFetch")
 
 
 def _function(js, name):
@@ -68,6 +68,12 @@ const confirms = [];
 let confirmAnswer = false;
 global.confirm = (message) => { confirms.push(message); return confirmAnswer; };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+// Everything saved under Your account goes through the shipped static/js/account-saves.js.
+const toasts = [];
+global.showSuccess = (text) => { toasts.push(text); };
+global.showToast = (text) => { toasts.push(text); return null; };
+require('vm').runInThisContext(require('fs').readFileSync('static/js/account-saves.js', 'utf8'));
+global.AccountSaves = window.AccountSaves;
 const STATE = (more) => Object.assign({ enrolled: false, method: null, status: 'not_setup', awaiting_acknowledge: false,
     recovery_codes_remaining: 0, password_to_type: true, passkeys: 0 }, more || {});
 const said = () => body.querySelectorAll('p').map((p) => p.textContent);
@@ -295,6 +301,47 @@ out({ seen, deleted: asked.filter((a) => a.method === 'DELETE').length });
 ENROLL_URL = "/users/me/second-factor/totp/enroll"
 CONFIRM_URL = "/users/me/second-factor/totp/confirm"
 ACK_URL = "/users/me/second-factor/recovery/acknowledge"
+
+
+def test_an_account_that_must_have_a_factor_and_one_whose_set_up_was_left_read_so():
+    got = page_node(r"""
+const seen = {};
+for (const [name, state] of Object.entries({ must: STATE({ required: true }), chosen: STATE({ required: false }),
+        left: STATE({ method: 'totp', status: 'unconfirmed', awaiting_acknowledge: true }) })) {
+    answers['GET /users/me/second-factor'] = state;
+    await renderAccount2FA();
+    seen[name] = { said: said(), buttons: buttons() };
+}
+answers['POST /users/me/second-factor/recovery/acknowledge'] = { enrolled: true };
+global.renderAccountPasskeys = async () => {};
+answers['GET /users/me/second-factor'] = STATE({ enrolled: true, method: 'totp', status: 'active' });
+button('I saved them, turn it on').click();
+await settle();
+out({ seen, after: said()[0], toasts });
+""")
+    seen = got["seen"]
+    assert "your account must have it" in seen["must"]["said"][0] and "next sign-in" in seen["must"]["said"][0], seen
+    assert seen["chosen"]["said"] == ["Two-factor authentication is off. Add an authenticator app for a second sign-in "
+                                      "factor."], seen
+    assert "was not finished" in seen["left"]["said"][0], seen
+    assert seen["left"]["buttons"] == ["I saved them, turn it on", "Start again"], seen
+    assert got["after"].startswith("Two-factor authentication is on (authenticator app)."), got
+    assert got["toasts"] == ["Two-factor authentication is on."], got
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_that_an_administrator_requires_it_is_said_only_at_a_sign_in_held_for_it(held):
+    got = page_node(r"""
+let go; const wait = new Promise((r) => { go = r; });
+global.fetch = async () => { await wait; throw new Error('gone'); };
+const box = document.createElement('div'); body.replaceChildren(box);
+renderEnrollmentWizard(box, HELD ? { preAuthToken: 'held-1', password: 'pw' }
+    : { token: authToken, password: 'pw', onComplete: () => {} });
+await tick();
+out(box.textContent);
+""".replace("HELD", json.dumps(held)))
+    assert ("Your administrator requires a second factor." in got) is held, got
+    assert "Scan the QR code with an authenticator app" in got
 
 
 def test_the_passkeys_are_drawn_again_when_an_authenticator_app_came_or_went():

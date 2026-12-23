@@ -25,7 +25,7 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 # Your account's passkeys, as shipped; a name that is not in app.js is left out (and its test fails on what the page
 # does, not on a missing name).
 _SHIPPED = ("_el", "parseServerTime", "_passkeyWhen", "_passkeyStateText", "_addressFixable", "renderAccountPasskeys",
-            "_addPasskey", "_account2FAPasskeys", "renderAccount2FA")
+            "_addPasskey", "_account2FAPasskeys", "renderAccount2FA", "_accountFactorsChanged")
 
 
 def _function(js, name):

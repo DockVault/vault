@@ -326,6 +326,13 @@ def test_the_state_says_whether_an_auditor_right_ends_with_the_app(monkeypatch, 
     assert _call(h.S, "GET", STATE, None, {})[1]["auditor_right_ends"] is False
 
 
+@pytest.mark.parametrize("required", [True, False])
+def test_the_state_says_whether_the_account_must_hold_a_factor(monkeypatch, required):
+    h = _h(monkeypatch)
+    monkeypatch.setattr(h.S, "_second_factor_effective", lambda db, user: {"required": required})
+    assert _call(h.S, "GET", STATE, None, {})[1]["required"] is required
+
+
 @pytest.mark.parametrize("who, mode, method", [
     ("a person", "on_demand", "totp"), ("an administrator", "combined", "totp"),
     ("an administrator", "on_demand", "email")])

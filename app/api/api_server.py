@@ -9538,16 +9538,23 @@ def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str]
     its registered devices, for _send_ssh_key_reminder; None for an account with neither. It opens with how the
     password came to be new: reset by a link, changed by the person (``changed``), or ``opening`` in the caller's
     own words. The web app shows no devices, so who ends one is an administrator (DELETE /devices/{device_id})."""
+    from app.core.health import check_sftp_status
     from app.core.models import UserSSHKey
     kept = db.query(UserSSHKey.id).filter(UserSSHKey.user_id == user.id).count()
+    runs_sftp = check_sftp_status() != "disabled"
     devices = _devices_that_sync(db, user.id)
     if not (kept or devices):
         return None
     said = [opening or f"Your password was {'changed' if changed else 'reset'}."]
     if kept:
         keys, still = (("1 SSH key", "It still signs") if kept == 1 else (f"{kept} SSH keys", "They still sign"))
-        said.append(f"Your account has {keys}. {still} in to SFTP as you: a new password does not remove an SSH key. "
-                    "Look at them under Your account, and remove any you do not recognise.")
+        if runs_sftp:
+            said.append(f"Your account has {keys}. {still} in to SFTP as you: a new password does not remove an SSH "
+                        "key. Look at them under Your account, and remove any you do not recognise.")
+        else:
+            said.append(f"Your account has {keys}. This vault has SFTP turned off, so "
+                        f"{'it signs' if kept == 1 else 'they sign'} nobody in now. A new password does "
+                        "not remove an SSH key: if you do not know of one, ask an administrator to remove it.")
     if devices:
         some, sync = (("1 registered device", "It still syncs") if devices == 1 else
                       (f"{devices} registered devices", "They still sync"))
@@ -9556,7 +9563,8 @@ def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str]
                     "of one, ask an administrator to remove it.")
     what = " and ".join([*(["SSH keys"] if kept else []), *(["devices"] if devices else [])])
     return {"user_id": str(user.id), "title": f"Your account keeps its {what}", "body": " ".join(said),
-            "target": account_targets.SFTP if kept else account_targets.PROFILE}
+            "target": (account_targets.PROFILE if not kept else
+                       account_targets.SFTP if runs_sftp else account_targets.SIGN_IN)}
 
 
 def _send_ssh_key_reminder(notice: dict) -> None:
@@ -13883,7 +13891,8 @@ async def confirm_email_change(
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                             detail="Too many attempts; please wait a few minutes.",
                             headers={"Retry-After": str(retry_after_seconds(reset, 300))})
-    result = otp_service.verify(db, purpose="email_change", user_id=user.id, code=body.code,
+    # As people type it: the code is lower-case letters and digits, and a phone may capitalise or add a space.
+    result = otp_service.verify(db, purpose="email_change", user_id=user.id, code=body.code.strip().lower(),
                                 pepper=settings.jwt_secret_key)
     if not result.ok or not result.destination:
         raise HTTPException(status_code=400, detail="That code is invalid or has expired.")
@@ -14164,6 +14173,9 @@ async def get_my_second_factor(
         # Whether an auditor right is bound to the app in use: it ends with the app, and the page says so before the
         # app is changed.
         "auditor_right_ends": _an_auditor_right_ends_with_the_app(db, current_user, enr),
+        # Whether the account must hold a factor (the vault's rule, a department's, its own, or a reset): with none,
+        # the next sign-in stops at setting one up, and the page says so.
+        "required": bool(_second_factor_effective(db, current_user)["required"]),
     }
 
 
@@ -14947,7 +14959,7 @@ def _passkey_first_proof(db, user, request, current_password) -> None:
 
 
 def _passkey_notice(db, user, title: str, change: str, *, removed: bool = False,
-                    undo="remove it under Your account") -> None:
+                    undo="remove it under Your account", target: str = account_targets.SIGN_IN) -> None:
     """Tell the owner what was just done to the factors of their own account (a passkey added or removed, an
     authenticator app set up): in the app, and by email when the account has an address and email is configured.
     What to do if it was not them follows what was done (``removed``; ``undo``: how what was added is undone, or a
@@ -14959,8 +14971,7 @@ def _passkey_notice(db, user, title: str, change: str, *, removed: bool = False,
         print(f"⚠ passkey notice advice skipped: {type(e).__name__}")
         said = change
     try:
-        _notify_users([str(user.id)], "account_changed", title=title, body=said,
-                      target=account_targets.SIGN_IN)
+        _notify_users([str(user.id)], "account_changed", title=title, body=said, target=target)
     except Exception as e:      # noqa: BLE001
         print(f"⚠ passkey notice skipped: {type(e).__name__}")
     try:
@@ -17081,7 +17092,7 @@ async def add_ssh_key(
         # holds one of their sessions and their password would otherwise add a key unseen.
         _passkey_notice(db, target, "An SSH key was added to your account",
                         f"The SSH key \"{key.name}\" ({fingerprint}) was added to your account from one of "
-                        "its own sessions. It can sign in to SFTP as you.")
+                        "its own sessions. It can sign in to SFTP as you.", target=account_targets.SFTP)
     try:
         AuditLogger(db).log_action(
             action="ssh_key_add", status="success", user=current_user,

@@ -36,7 +36,7 @@
     <!-- The person's own pages from the account menu (static/js/account-pages.js). -->
     <link rel="stylesheet" href="/static/css/account-pages.css?v=20261222a" integrity="sha384-3cRjEPCuCiQ2IAsH1x716KmjBBCRMOCOZ1Y9JGnlp0ZMAU2RxR8xwUFv7H+bKHUI">
     <!-- "Your account" (static/js/account-window.js). -->
-    <link rel="stylesheet" href="/static/css/account-window.css?v=20261222a" integrity="sha384-mgBRlZZNmyweVa6SH7yWcIjyMSpube5WYMHxF/bbNutTkouLT3W4WRrl4CualaZr">
+    <link rel="stylesheet" href="/static/css/account-window.css?v=20261222a" integrity="sha384-tGIbSraOfgyhXu73K6Y4DrkprOWpKvtfw4dox9rJowAU6xSYd6ComHscVtcmAHsm">
     <!-- The changes the browser makes to the person's stored data (static/js/client_task_views.js). -->
     <link rel="stylesheet" href="/static/css/client-tasks.css?v=20261213a" integrity="sha384-waQBJ7W3p7WjR++8uEJlBnlqc23hl4ply0RBR69jJv8hFPzIjjZQoP2uQQ9TbFmx">
     <link rel="stylesheet" href="/static/css/chat.css?v=20261222a" integrity="sha384-ZmuMlS/he0bQujHX9ExLiJsTMBd2FBB+syeiem8mO28FUMYinRg444BsBgWuKPJg">
@@ -4118,8 +4118,7 @@
                             <button type="button" class="us-tab" id="us-tab-sftp" role="tab" aria-controls="us-page-sftp" aria-selected="false" tabindex="-1">SFTP<span class="us-tab-dot" hidden><span class="sr-only">, not saved</span></span></button>
                             <button type="button" class="us-tab" id="us-tab-preferences" role="tab" aria-controls="us-page-preferences" aria-selected="false" tabindex="-1">Preferences</button>
                         </div>
-                        <div class="modal-body">
-                            <div id="us-error" class="alert alert-error mb-md" role="alert" style="display:none;"></div>
+                        <div class="modal-body" tabindex="-1">
                             <div id="us-temp-note" class="alert alert-info mb-md" style="display:none;">You are signed in with a temporary credential. Account settings cannot be changed here.</div>
 
                             <div class="us-page" id="us-page-profile" role="tabpanel" aria-labelledby="us-tab-profile">
@@ -4148,6 +4147,7 @@
                                         <small class="form-help" id="us-phone-help">Digits, spaces and a + in front. The vault never calls or writes to it.</small>
                                         <small class="form-help" id="us-phone-from" hidden></small>
                                     </div>
+                                    <div class="us-form-error" id="us-details-error" role="alert" hidden></div>
                                     <p class="form-help" id="us-details-note">Both are optional. Administrators can see and
                                         change them. Other people see them only where your administrator allows it, and
                                         you can hide them from other people under Who can find me.</p>
@@ -4184,13 +4184,14 @@
                                     <div class="form-group" id="us-email-code-row" hidden>
                                         <label for="us-email-code">Verification code</label>
                                         <p class="form-help" id="us-email-code-hint"></p>
-                                        <input type="text" id="us-email-code" class="form-control" autocomplete="one-time-code" inputmode="text" aria-describedby="us-email-code-error us-email-code-hint">
+                                        <input type="text" id="us-email-code" class="form-control" autocomplete="one-time-code" inputmode="text" autocapitalize="none" spellcheck="false" aria-describedby="us-email-code-error us-email-code-hint">
                                         <small class="us-field-error" id="us-email-code-error" role="alert" hidden></small>
                                     </div>
                                     <div class="us-form-error" id="us-email-error" role="alert" hidden></div>
                                     <div class="us-form-actions">
                                         <button type="submit" class="btn btn-primary btn-sm" id="us-email-save">Save address</button>
                                         <button type="submit" class="btn btn-primary btn-sm" id="us-email-confirm-btn" hidden>Confirm</button>
+                                        <button type="button" class="btn btn-secondary btn-sm" id="us-email-again" hidden>Send a new code</button>
                                         <button type="button" class="btn btn-secondary btn-sm" id="us-email-cancel">Cancel</button>
                                     </div>
                                 </form>
@@ -4241,6 +4242,8 @@
                                     <h4 class="us-section-title">Two-factor authentication</h4>
                                     <div id="us-2fa-body"></div>
                                 </div>
+
+                                <p class="form-help us-credential" id="us-keys-kept" hidden></p>
 
                                 <!-- Filled by app.js (renderAccountPasskeys) when the vault offers passkeys. -->
                                 <div class="us-section us-credential" id="us-passkeys-section" style="display: none;">
@@ -4312,8 +4315,9 @@
                             </div>
                         </div>
                         <div class="modal-footer">
+                            <span class="us-saving" id="us-saving" role="status"></span>
                             <button type="button" class="close-modal-btn btn btn-secondary" id="us-close">Close</button>
-                            <button type="submit" form="us-details-form" class="btn btn-primary" id="us-details-save" disabled>Save</button>
+                            <button type="submit" form="us-details-form" class="btn btn-primary" id="us-details-save" disabled>Save details</button>
                             <button type="button" class="btn btn-primary" id="us-sftp-save" disabled hidden>Save</button>
                         </div>
                     </div>
@@ -4924,17 +4928,18 @@
     <script src="/static/js/password-policy.js?v=20261113a" integrity="sha384-2NdcmK0movt1+cW7Ka0FcxAUQHv1fuU2e7w6ZtjXIOvLEvO2PaSm/OXHBKSHlvma"></script>
     <script src="/static/js/dialogs.js?v=20261222a" integrity="sha384-tPh4AKSPqDvFq1lFsyxFWQU/u/+UaHBizLzXx6QF2qY9ph/eS1n2H2bfLtj5e5Cv"></script>
     <script src="/static/js/people.js?v=20261222a" integrity="sha384-XB9/BBTd4JRTaOe10QfwoZ6/KUgsQ4LDVm/EILbsueCGX3TrmKKbuwOdP8qnZhqf"></script>
-    <script src="/static/js/person-details.js?v=20261222a" integrity="sha384-I36j1VWf7jMsbXbnlFshGnjLtMUuzDRgq7hmDNpQlbizsgsV8IXtjsNKYS4yJiNs"></script>
+    <script src="/static/js/account-saves.js?v=20261223a" integrity="sha384-yo/HSVbeUGKSzlOd2TOprYCx1avfLitH4OgG5rigQoqLzbc9zrfS61WRkjD542aI"></script>
+    <script src="/static/js/person-details.js?v=20261222a" integrity="sha384-IHxbAyps5slh4ks0MAiUhLcBZ4ycp7VcqmS/h0fgPi1vDvmKEd6MUcIjT685FAiO"></script>
     <script src="/static/js/profile-photo.js?v=20261222a" integrity="sha384-Ar5ZgBE5dktAPMrqgayZSKoUC1vs2+YGkIwccsK6UxysWZyHrXCwR6YKAlJqIJ2u"></script>
     <script src="/static/js/person-card.js?v=20261222a" integrity="sha384-ep5+J3EUxqXp1aMBS6X4KPgL8Kk0we9OnF3d1ZoSNllvj25UNuI6vs4AaSWKHtpu"></script>
     <script src="/static/js/tables.js?v=20261207a" integrity="sha384-2swfawYPb6nzue5KBnhYxUWKtpYxZ1WOjbyCyYMF/UFzXF8RC3YUxjidlwzuEJJM"></script>
     <script src="/static/js/passkeys.js?v=20261126c" integrity="sha384-4N+07iKVNBYDvR/efz2aGpDN6tBMsbkudwXPx/iuKN3LKqT+v44m0TdQud12/rGt"></script>
-    <script src="/static/js/sso.js?v=20261213a" integrity="sha384-p+PZzbN+ziqp9VViA+d3dgPQ1GDvbfmw3dyKxvXNHU88VZq4IJeWZC5eVqwN1LCj"></script>
+    <script src="/static/js/sso.js?v=20261213a" integrity="sha384-xcMvgT6H9Oh8YGy4F2dMFoags512GwjbHjkObpyI4XFMV2VjAuCse60ddTeb2aIB"></script>
     <script src="/static/js/client_tasks.js?v=20261222a" integrity="sha384-LgM22sz4yuq6VvxIk3e0iJqZKU4/bnEUbkob1oNNMke0Fbi/QW3KEVTAjTRJVL80"></script>
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-8u2MF4qfz0OvTGbjE+Gh95eraNER5hcaAASoeXGhRElQwqPg2K+HuGfNYPhRsB93"></script>
     <script src="/static/js/client_task_admin.js?v=20261222a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-Zyw5rt39+SAHiNeC0RnabrZobm/hJ1KlNAwJ800n+Q3bJK3zelUX3PRL3gOy2DsY"></script>
-    <script src="/static/js/app.js?v=20261223a" integrity="sha384-pxE/3d/v0clkZLxvhsflvILEbT1d3YiLbM8MAnvgaT2irFzBjSgTYZ4D44ndPtqH"></script>
+    <script src="/static/js/app.js?v=20261223a" integrity="sha384-MF6utvVuNN5t7V2oHSeHhTPJqJdC7ReCatZh8yK9unU7AIUIl6arL86G8WXoXZJm"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-QZ0HHFztz1NP4G9HXSD09kA3h8+sruMz9fUGdCbR5OLF1Hext9tPMPHnFNN670Ff"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-rAfty325frXoozQSwWdwm/CO8wgAQZmv3LBblAk5DSO+SMxBkaMa2ydP/1OZ+Y3x"></script>
@@ -4957,7 +4962,7 @@
     <script src="/static/js/account-menu.js?v=20261222a" integrity="sha384-fiKb04iSs40JFjZpMfvxAgJ6o2ZF+ccQpnhZwMqA5kg4j8acocirX4a6jTNyW0ci"></script>
     <script src="/static/js/account-pages.js?v=20261221a" integrity="sha384-OUK7EGmP6m16mrR3NWCGN7vjecKFteG0702o4iIESkiNtKgBeBAC5la7glkl6AZw"></script>
     <!-- "Your account", its tabs and forms. -->
-    <script src="/static/js/account-window.js?v=20261222a" integrity="sha384-0BNbxpNOrvnrFu5TDC1paHvT6x4lTYF89v+wmRLJx9ISZvh4lOQNPHgrqI7KFZDq"></script>
+    <script src="/static/js/account-window.js?v=20261222a" integrity="sha384-IqYvBre1SL972uN7w+w7vJlwb94zm86JbxkECHC3dwmEfX1SY3m6d+ZUHlxPCCEv"></script>
     <script src="/static/js/compliance.js?v=20261223a" integrity="sha384-tEWjzXo/KklK/NCFUdH9dKJM8nAwb9MlF7u6lBH/MXy/0ASH/Azk4D3WVRcPwud3"></script>
     <script src="/static/js/settings-decoys.js?v=20261217a" integrity="sha384-6OYdpzuGM8W3rexsBBLX22gnT/GG+MQSoIfo7MfXCeSo/KR6eauvL0ab2Ih7KAbW"></script>
     <script src="/static/js/main-vault.js?v=20261221a" integrity="sha384-Jy9PABdX7E4nGiRw6tk7BfQqnsxIdQCxEIRBGwpOLBbW3eAdD26mWQnA6WNKIqWd"></script>

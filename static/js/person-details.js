@@ -53,9 +53,14 @@
 
     let asked = 0;           // an answer to an earlier opening, or for whoever was signed in before, is left alone
 
-    let ready = false;       // the form is the person's to write in: opened, and no save on its way
+    let loading = false;     // the server is being asked: the form is not the person's to write in yet
 
-    const unsaved = () => ready && Object.keys(changed('us-')).length > 0;
+    let latest = {};         // what the server answered to the last save: newer than an answer asked for before it
+
+    const IDS = ['us-full-name', 'us-phone'];
+
+    // A field that is off holds what is loading or being saved.
+    const unsaved = () => IDS.some((id) => el(id) && !el(id).disabled) && Object.keys(changed('us-')).length > 0;
 
     // Save rests until something is changed.
     function saves() {
@@ -65,7 +70,6 @@
     }
 
     function able(on) {
-        ready = on;
         FIELDS.forEach((field) => { const input = inputOf('us-', field); if (input) input.disabled = !on; });
         saves();
     }
@@ -78,64 +82,79 @@
     }
 
     function reset() {
+        AccountSaves.forget();             // before the fields are off again: no answer on its way is the next person's
         forget();
+        latest = {};
         fill('edit-user-', null, false);
     }
 
     // Each value the server refused ("body.phone: Value error, ..."), said under its own field: true when it named one.
-    function refusedAt(err) {
+    function refusedAt(err, focus) {
         const message = String(err.message || '');
         const list = FIELDS.map((field) => {
             const said = message.match(new RegExp(`body\\.${field}: (?:Value error, )?([^]*?)(?=, body\\.|$)`));
             return ['us-' + field.replace('_', '-'), said && said[1]];
         });
-        return !!(window.AccountWindow && AccountWindow.allWrong(list));
+        return !!(window.AccountWindow && AccountWindow.allWrong(list, focus && AccountSaves.free()));
     }
 
     async function open() {
         const mine = ++asked;
+        const since = AccountSaves.now();
+        loading = true;
         able(false);
         fill('us-', null, true);
+        says('');
         try {
-            const me = await apiRequest('/users/me', { silent: true });
+            const me = { ...await apiRequest('/users/me', { silent: true }) };
             if (mine !== asked) return;
+            FIELDS.filter((field) => field in latest && AccountSaves.changedSince(field, since))
+                .forEach((field) => { me[field] = latest[field]; me[field + '_from'] = latest[field + '_from']; });
+            loading = false;
             fill('us-', me, true);
             untouched();
-            able(true);
+            able(!AccountSaves.has('details'));
+            AccountSaves.giveBack('details');
+            saves();
             return me;
         } catch (_) {
-            if (mine === asked) _usShowError('Your details could not be loaded. Close this window and open it again.');
+            if (mine === asked) says('Your details could not be loaded. Close this window and open it again.');
         }
     }
 
-    async function save(event) {
+    // What is about neither field, under them.
+    function says(text) {
+        if (window.AccountWindow) AccountWindow.says('us-details-error', text);
+    }
+
+    function save(event) {
         event.preventDefault();
-        _usHideError();
+        if (AccountSaves.has('details')) return;
+        says('');
         const changes = changed('us-');
         if (!Object.keys(changes).length) { showSuccess('No changes'); return; }
-        const mine = asked;
-        if (window.AccountWindow) FIELDS.forEach((field) => AccountWindow.wrong('us-' + field.replace('_', '-'), ''));
-        const held = document.activeElement === el('us-details-save');
-        able(false);
-        let refusal = null;
-        try {
-            const me = await apiRequest('/users/me', { method: 'PATCH', body: JSON.stringify(changes) });
-            if (window.PersonCard) PersonCard.forget(me.id);
-            if (mine !== asked) return;
-            fill('us-', me, true);
-            untouched();
-            showSuccess('Details saved');
-        } catch (err) { refusal = err || {}; }
-        if (mine !== asked) return;
-        able(true);
-        // After the fields are on again: one that is off cannot take the focus, nor can Save with nothing left to save.
-        if (!refusal) {
-            const tab = el('us-tab-profile');
-            if (held && tab) tab.focus();
-        } else if (!refusedAt(refusal)) {
-            _usShowError(refusal.sentence || refusal.message || 'Could not save your details.');
-            if (held) el('us-details-save').focus();
-        }
+        IDS.forEach((id) => { if (window.AccountWindow) AccountWindow.wrong(id, ''); });
+        AccountSaves.run({
+            form: 'details', tab: 'profile', fields: Object.keys(changes), rest: [...IDS, 'us-details-save'],
+            doing: 'Your details are being saved', failed: 'Your details were not saved',
+            send: () => apiRequest('/users/me', { method: 'PATCH', body: JSON.stringify(changes) }),
+            done: (me, open) => {
+                latest = me;
+                if (window.PersonCard) PersonCard.forget(me.id);
+                if (!open) return;
+                fill('us-', me, true);
+                untouched();
+                able(!loading);
+            },
+            said: 'Details saved',
+            refused: (err, focus) => {
+                able(!loading);
+                if (!refusedAt(err, focus)) says(AccountSaves.reason(err, 'Could not save your details.'));
+            },
+            put: () => FIELDS.filter((field) => field in changes)
+                .forEach((field) => { inputOf('us-', field).value = changes[field] || ''; }),
+            home: 'us-tab-profile',            // Save has nothing left to do, and rests
+        });
     }
 
     const form = document.getElementById('us-details-form');

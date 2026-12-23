@@ -1,0 +1,530 @@
+"""Your account while something in it is being saved (static/js/account-saves.js): the answer is held back by the test,
+and the person closes the window, looks at another tab, or goes on typing meanwhile.
+
+  * what is being saved counts as not saved: the window waits for the answer, says so, and closes then;
+  * every answer is told: at the field while its tab is in front, else in a message that names it, and what was refused
+    after the window closed is in its form again at the next opening;
+  * an answer takes the focus from nothing that has it;
+  * an answer changes what was sent and nothing else, and an older answer does not draw over a newer save;
+  * Cancel rests while the save runs;
+  * the question whether to close goes away when nothing is left to ask about.
+"""
+import re
+
+import pytest
+from playwright.sync_api import Page, expect
+
+from _account_window import WINDOW, change_email_form, change_password_form, open_account, show_tab
+from _sf_helpers import totp
+from _ui_hand_over import tour_check_answered
+from conftest import personal
+from test_ui_account_tabs import ASKS, _dots, _sign_in, _wrong, errors, person  # noqa: F401 -- fixtures
+
+pytestmark = pytest.mark.ui
+
+NEW_PASSWORD = "BrandNewPass1!"
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG1kZ0m1xk1o3y1v8m0F0uZr1C1a2b3c4d5e6f7g8h9i test"
+
+# hold(method, path, answer): the next requests for it wait for release(). ``answer``: null for the server's own, 'lost'
+# for a connection that broke, else [status, body].
+HOLD = """(() => {
+    const real = window.fetch;
+    let rule = null;
+    window.asked = [];
+    window.hold = (method, path, answer) => {
+        let go;
+        const gate = new Promise((resolve) => { go = resolve; });
+        rule = { method, path: new RegExp(path), answer, gate };
+        window.asked = [];
+        window.release = () => { rule = null; go(); };
+    };
+    window.fetch = async (url, init) => {
+        const its = rule;
+        const method = (init && init.method) || 'GET';
+        const path = new URL(typeof url === 'string' ? url : url.url, location.href).pathname;
+        if (!its || method !== its.method || !its.path.test(path)) return real(url, init);
+        window.asked.push((init && init.body) || null);
+        await its.gate;
+        if (its.answer === 'lost') throw new TypeError('Failed to fetch');
+        if (!its.answer) return real(url, init);
+        return new Response(JSON.stringify(its.answer[1]),
+            { status: its.answer[0], headers: { 'Content-Type': 'application/json' } });
+    };
+})()"""
+
+
+def _details(page, _person):
+    show_tab(page, "profile")
+    expect(page.locator("#us-full-name")).to_be_enabled(timeout=10000)
+    page.fill("#us-full-name", "Ada Lovelace")
+
+
+def _email(page, person):
+    change_email_form(page)
+    page.fill("#us-new-email", "ada.new@example.com")
+    page.fill("#us-email-cur-pw", person["_password"])
+
+
+def _sftp(page, _person):
+    show_tab(page, "sftp")
+    page.click("#us-sftp-enabled")
+
+
+def _key(page, _person):
+    show_tab(page, "sftp")
+    page.fill("#us-ssh-name", "laptop")
+    page.fill("#us-ssh-public", KEY)
+
+
+def _password(page, person):
+    change_password_form(page)
+    page.fill("#us-cur-pw", person["_password"])
+    page.fill("#us-new-pw", NEW_PASSWORD)
+    page.fill("#us-new-pw2", NEW_PASSWORD)
+
+
+# The saves of the window: what is typed, its button, its request, its tab, its two sentences, and the field that holds
+# what was typed.
+SAVES = {
+    "details": (_details, "#us-details-save", ("PATCH", "/users/me$"), "profile", "Your details are being saved.",
+                "Your details were not saved: ", ("#us-full-name", "Ada Lovelace")),
+    "email": (_email, "#us-email-save", ("PATCH", "/users/me$"), "profile", "Your new address is being saved.",
+              "Your new address was not saved: ", ("#us-new-email", "ada.new@example.com")),
+    "sftp": (_sftp, "#us-sftp-save", ("PATCH", "/users/me$"), "sftp", "Your SFTP options are being saved.",
+             "Your SFTP options were not saved: ", None),
+    "key": (_key, "#us-ssh-add", ("POST", "/ssh-keys$"), "sftp", "Your SSH key is being added.",
+            "Your SSH key was not added: ", ("#us-ssh-name", "laptop")),
+    "password": (_password, "#us-password-save", ("PATCH", "/users/me$"), "sign-in",
+                 "Your new password is being saved.", "Your password was not changed: ", None),
+}
+TAKEN = {"details": "Details saved", "email": "Email updated", "sftp": "SFTP options saved", "key": "SSH key added"}
+LEAVE = {"the X": lambda page: page.click(f"{WINDOW} .modal-close"), "Close": lambda page: page.click("#us-close"),
+         "Escape": lambda page: page.keyboard.press("Escape")}
+BUSY = [503, {"detail": "The vault is busy. Try again."}]
+
+
+@pytest.fixture(params=list(SAVES))
+def save(request):
+    if personal() and request.param in ("sftp", "key"):
+        pytest.skip("A personal deployment runs no SFTP")
+    return request.param
+
+
+@pytest.fixture
+def opened(page: Page, person, errors):  # noqa: F811
+    page.add_init_script(HOLD)
+    _sign_in(page, person)
+    open_account(page)
+    expect(page.locator("#us-full-name")).to_be_enabled(timeout=10000)
+    yield person
+    assert errors == []
+
+
+def _send(page, person, name, answer=None):  # noqa: F811
+    """Type it, press its button, and stand where its answer is still to come."""
+    fill, button, (method, path) = SAVES[name][:3]
+    fill(page, person)
+    if name == "key" and answer is None:
+        answer = [200, {"id": "k", "name": "laptop"}]
+    if name == "email" and answer is None and personal():      # which asks for a code by mail first
+        answer = [200, {"id": person["id"], "email": "ada.new@example.com"}]
+    page.evaluate("(rule) => hold(...rule)", [method, path, answer])
+    page.click(button)
+    page.wait_for_function("() => window.asked.length === 1", timeout=10000)
+
+
+def _release(page):
+    page.evaluate("() => release()")
+
+
+def _toast(page, text):
+    expect(page.locator(".toast", has_text=text).first).to_be_visible(timeout=10000)
+
+
+# --------------------------------------------------------------------------- closing it
+
+@pytest.mark.parametrize("way", list(LEAVE))
+def test_the_window_waits_for_what_is_being_saved_and_closes_then(page: Page, opened, save, way):
+    _send(page, opened, save)
+    assert SAVES[save][3] in _dots(page)
+    LEAVE[way](page)
+    expect(page.locator("#us-saving")).to_have_text(SAVES[save][4] + " This window closes then.")
+    expect(page.locator(WINDOW)).to_be_visible()
+    expect(page.locator(ASKS)).to_have_count(0)                # nothing to ask: it is on its way
+    _release(page)
+    if save == "password":
+        expect(page.get_by_text("Your password was changed. Sign in again.")).to_be_visible(timeout=15000)
+        return
+    _toast(page, TAKEN[save])
+    expect(page.locator(WINDOW)).to_be_hidden(timeout=10000)
+
+
+def test_a_second_press_closes_it_and_the_answer_is_told_all_the_same(page: Page, opened, save):
+    _send(page, opened, save, BUSY)
+    page.click("#us-close")
+    page.click("#us-close")
+    expect(page.locator(WINDOW)).to_be_hidden(timeout=5000)
+    _release(page)
+    _toast(page, SAVES[save][5] + "The vault is busy. Try again.")
+    expect(page.locator(WINDOW)).to_be_hidden()
+    # What was typed is there again, with why it was refused; a password never is.
+    open_account(page, SAVES[save][3])
+    if save == "password":
+        expect(page.locator("#us-password-form")).to_be_hidden()
+        assert [page.input_value(i) for i in ("#us-cur-pw", "#us-new-pw", "#us-new-pw2")] == [""] * 3
+        return
+    expect(page.locator(".us-page:visible")).to_contain_text("The vault is busy. Try again.", timeout=10000)
+    if SAVES[save][6]:
+        field, typed = SAVES[save][6]
+        expect(page.locator(field)).to_have_value(typed)
+    if save == "sftp":
+        expect(page.locator("#us-sftp-enabled")).not_to_be_checked()
+        expect(page.locator("#us-sftp-save")).to_be_enabled()
+    if save == "email":
+        assert page.input_value("#us-email-cur-pw") == ""
+    assert SAVES[save][3] in _dots(page)
+
+
+def test_a_refusal_keeps_the_window_that_was_waiting_open(page: Page, opened, save):
+    _send(page, opened, save, BUSY)
+    page.click("#us-close")
+    _release(page)
+    expect(page.locator(".us-page:visible")).to_contain_text("The vault is busy. Try again.", timeout=10000)
+    expect(page.locator(WINDOW)).to_be_visible()
+    expect(page.locator("#us-saving")).to_be_hidden()
+    page.click("#us-close")                                    # and it is something typed again
+    expect(page.locator(ASKS)).to_be_visible()
+
+
+def test_the_question_names_what_is_typed_and_not_what_is_on_its_way(page: Page, opened):
+    _send(page, opened, "details")
+    change_password_form(page)
+    page.fill("#us-new-pw", "half a password")
+    page.click("#us-close")
+    expect(page.locator("#confirm-modal-message")).to_have_text(
+        "What you changed under Sign-in is not saved yet. Your details are being saved.")
+    _release(page)
+    expect(page.locator("#confirm-modal-message")).to_have_text(
+        "What you changed under Sign-in is not saved yet.", timeout=10000)
+    page.click("#confirm-modal-confirm-btn")
+    expect(page.locator(WINDOW)).to_be_hidden()
+
+
+def test_the_question_goes_away_when_nothing_is_left_to_ask(page: Page, opened):
+    show_tab(page, "sign-in")
+    page.get_by_role("button", name="Set up two-factor").click()
+    page.fill("#us-2fa-cur-pw", "half a password")
+    page.click("#us-close")
+    expect(page.locator(ASKS)).to_be_visible()
+    page.evaluate("() => renderAccount2FA().then(() => AccountWindow.mark())")
+    expect(page.locator(ASKS)).to_have_count(0, timeout=10000)
+    expect(page.locator(WINDOW)).to_be_hidden(timeout=5000)
+
+
+# --------------------------------------------------------------------------- what the person does meanwhile
+
+def test_an_answer_that_comes_while_another_tab_is_looked_at(page: Page, opened, save):
+    """A refusal is said in a message that names it and leads there, and at its place; and the focus stays put."""
+    _send(page, opened, save, BUSY)
+    show_tab(page, "preferences")
+    page.focus("#us-theme")
+    _release(page)
+    _toast(page, SAVES[save][5] + "The vault is busy. Try again.")
+    expect(page.locator("#us-theme")).to_be_focused()
+    assert SAVES[save][3] in _dots(page)
+    page.locator(".toast", has_text=SAVES[save][5]).get_by_role("button", name="Show").click()
+    expect(page.locator(f"#us-tab-{SAVES[save][3]}")).to_have_attribute("aria-selected", "true")
+    expect(page.locator(".us-page:visible")).to_contain_text("The vault is busy. Try again.")
+
+
+def test_an_answer_takes_the_focus_from_nothing_that_has_it(page: Page, opened):
+    _send(page, opened, "email", [400, {"detail": "This address is taken."}])
+    page.focus("#us-phone")
+    page.keyboard.type("142")
+    _release(page)
+    expect(page.locator("#us-new-email-error")).to_have_text("This address is taken.", timeout=10000)
+    expect(page.locator("#us-phone")).to_be_focused()
+    expect(page.locator("#us-phone")).to_have_value("142")
+
+
+def test_with_the_focus_nowhere_a_refusal_puts_it_at_the_field(page: Page, opened):
+    _send(page, opened, "email", [400, {"detail": "This address is taken."}])
+    _release(page)
+    _wrong(page, "us-new-email", "This address is taken.")
+    # Which the line pushed down. WebKit scrolls by whole pixels, so a hair of the edge may be out.
+    expect(page.locator("#us-email-save")).to_be_in_viewport(ratio=0.98)
+    expect(page.locator("#us-email-cancel")).to_be_in_viewport(ratio=0.98)
+
+
+def test_a_save_changes_nothing_else_that_is_typed(page: Page, opened):
+    _send(page, opened, "email")
+    page.fill("#us-full-name", "Ada Lovelace")
+    _release(page)
+    _toast(page, "Email updated")
+    expect(page.locator("#us-email-display")).to_have_text("ada.new@example.com")
+    expect(page.locator("#us-full-name")).to_have_value("Ada Lovelace")
+    assert _dots(page) == ["profile"]
+
+
+def test_the_form_rests_until_the_answer_and_is_sent_once(page: Page, opened, save):
+    cancel = {"email": "#us-email-cancel", "password": "#us-password-cancel"}.get(save)
+    _send(page, opened, save, BUSY)
+    expect(page.locator(SAVES[save][1])).to_be_disabled()
+    if SAVES[save][6]:
+        expect(page.locator(SAVES[save][6][0])).to_be_disabled()
+    if cancel:
+        expect(page.locator(cancel)).to_be_disabled()
+    page.evaluate("(id) => { const form = document.querySelector(id).form; if (form) form.requestSubmit(); }",
+                  SAVES[save][1])
+    assert page.evaluate("() => asked.length") == 1
+    _release(page)
+    expect(page.locator(SAVES[save][1])).to_be_enabled(timeout=10000)
+    if cancel:
+        expect(page.locator(cancel)).to_be_enabled()
+
+
+def test_the_form_of_a_save_that_a_sign_out_cut_short_is_free_for_the_next_person(page: Page, opened):
+    _send(page, opened, "email", BUSY)
+    expect(page.locator("#us-email-save")).to_be_disabled()
+    # What logout() does on this page before another person signs in on it.
+    page.evaluate("() => { PersonDetails.reset(); AccountWindow.reset(); }")
+    rests = "() => ['us-new-email', 'us-email-cur-pw', 'us-email-save', 'us-email-cancel'].filter((id) => " \
+            "document.getElementById(id).disabled)"
+    assert page.evaluate(rests) == []
+    _release(page)
+    page.wait_for_timeout(500)                       # the answer was for the one who has gone
+    assert page.evaluate("() => [document.getElementById('us-new-email').value, AccountSaves.doing()]") == ["", ""]
+    expect(page.locator("#toast-container")).not_to_contain_text("Your new address")
+
+
+def test_a_connection_that_broke_is_said_and_the_text_stays(page: Page, opened, save):
+    _send(page, opened, save, "lost")
+    _release(page)
+    line = page.locator(".us-page:visible .us-form-error:visible, .us-page:visible .us-field-error:visible")
+    expect(line.first).not_to_be_empty(timeout=15000)
+    if SAVES[save][6]:
+        field, typed = SAVES[save][6]
+        expect(page.locator(field)).to_have_value(typed)
+        expect(page.locator(field)).to_be_enabled()
+
+
+def test_opened_again_while_it_is_saved_the_form_is_as_it_was_sent(page: Page, opened):
+    _send(page, opened, "details")
+    page.click("#us-close")
+    page.click("#us-close")
+    open_account(page, "profile")
+    expect(page.locator("#us-saving")).to_have_text("Your details are being saved.")
+    expect(page.locator("#us-full-name")).to_have_value("Ada Lovelace", timeout=10000)
+    expect(page.locator("#us-full-name")).to_be_disabled()
+    _release(page)
+    _toast(page, "Details saved")
+    expect(page.locator("#us-full-name")).to_be_enabled()
+    expect(page.locator("#us-saving")).to_be_hidden()
+    assert _dots(page) == []
+
+
+@pytest.mark.skipif(personal(), reason="A personal deployment runs no SFTP")
+def test_an_older_answer_does_not_draw_over_a_newer_save(page: Page, opened, admin):
+    page.click("#us-close")
+    page.evaluate("() => hold('GET', '/users/me$', null)")
+    # The account as it is before the save, answered after it.
+    before = admin.get(f"/users/{opened['id']}").json()
+    page.evaluate("(me) => hold('GET', '/users/me$', [200, me])", before)
+    open_account(page, "sftp")
+    page.click("#us-sftp-enabled")
+    page.click("#us-sftp-save")
+    _toast(page, "SFTP options saved")
+    _release(page)
+    show_tab(page, "profile")
+    expect(page.locator("#us-full-name")).to_be_enabled(timeout=10000)     # the older answer is drawn
+    show_tab(page, "sftp")
+    expect(page.locator("#us-sftp-enabled")).not_to_be_checked()
+    assert admin.get(f"/users/{opened['id']}").json()["sftp_enabled"] is False
+
+
+# --------------------------------------------------------------------------- the password signs out
+
+def test_a_new_password_asks_first_about_what_is_typed_elsewhere(page: Page, opened):
+    _details(page, opened)
+    _password(page, opened)
+    page.evaluate("() => hold('PATCH', '/users/me$', null)")
+    page.click("#us-password-save")
+    expect(page.locator("#confirm-modal-message")).to_have_text(
+        "A new password signs you out here too. What you changed under Profile is not saved yet.")
+    page.keyboard.press("Escape")
+    expect(page.locator(ASKS)).to_have_count(0)
+    assert page.evaluate("() => asked.length") == 0
+    expect(page.locator("#us-new-pw")).to_have_value(NEW_PASSWORD)
+    page.click("#us-password-save")
+    page.click("#confirm-modal-confirm-btn")
+    page.wait_for_function("() => window.asked.length === 1", timeout=10000)
+    _release(page)
+    expect(page.get_by_text("Your password was changed. Sign in again.")).to_be_visible(timeout=15000)
+
+
+def test_a_new_password_signs_this_tab_out_without_the_live_connection(page: Page, person, errors):  # noqa: F811
+    # The connection opens and says nothing, and the tour's one check after a sign-in is over: nothing else is refused.
+    page.route_web_socket(re.compile(r"/ws/monitor$"), lambda ws: None)
+    with tour_check_answered(page):
+        _sign_in(page, person)
+    open_account(page)
+    _password(page, person)
+    page.wait_for_load_state("networkidle")
+    page.click("#us-password-save")
+    expect(page.get_by_text("Your password was changed. Sign in again.")).to_be_visible(timeout=5000)
+    assert errors == []
+
+
+def test_a_dialog_closed_over_the_window_leaves_the_password_typed_in_it(page: Page, opened):
+    change_password_form(page)
+    page.fill("#us-new-pw", "half a password")
+    show_tab(page, "profile")
+    page.click("#us-photo-change")
+    expect(page.locator(".modal.active")).to_have_count(2)
+    page.keyboard.press("Escape")
+    expect(page.locator(".modal.active")).to_have_count(1)
+    show_tab(page, "sign-in")
+    expect(page.locator("#us-new-pw")).to_have_value("half a password")
+    assert _dots(page) == ["sign-in"]
+
+
+# --------------------------------------------------------------------------- two-factor and its codes
+
+def _set_up(page, person, password=None):  # noqa: F811
+    show_tab(page, "sign-in")
+    page.locator("#us-2fa-body").get_by_role("button", name=re.compile("Set up two-factor|Start again")).click()
+    page.fill("#us-2fa-cur-pw", password or person["_password"])
+    page.press("#us-2fa-cur-pw", "Enter")
+
+
+def _type_the_code(page):
+    secret = page.locator("#sf-enroll-secret")
+    expect(secret).not_to_be_empty(timeout=10000)
+    page.fill("#sf-enroll-code", totp(secret.text_content().strip()))
+
+
+def test_a_wrong_password_for_two_factor_is_said_at_its_field(page: Page, opened):
+    _set_up(page, opened, "not my password 1!")
+    _wrong(page, "us-2fa-cur-pw", "current password")
+    expect(page.locator("#us-2fa-body")).not_to_contain_text("Your administrator requires")
+    page.fill("#us-2fa-cur-pw", opened["_password"])
+    page.press("#us-2fa-cur-pw", "Enter")
+    expect(page.locator("#sf-enroll-code")).to_be_focused(timeout=10000)
+    expect(page.locator("#us-2fa-body")).not_to_contain_text("Your administrator requires")
+
+
+def test_recovery_codes_in_sight_are_asked_about_and_a_set_up_left_there_says_so(page: Page, opened):
+    _set_up(page, opened)
+    _type_the_code(page)
+    page.press("#sf-enroll-code", "Enter")
+    expect(page.locator("#sf-ack-cb")).to_be_visible(timeout=10000)
+    page.keyboard.press("Escape")
+    expect(page.locator("#confirm-modal-message")).to_have_text(
+        "Your recovery codes are shown only now. Two-factor authentication is not on until you press Finish.")
+    page.click("#confirm-modal-confirm-btn")
+    expect(page.locator(WINDOW)).to_be_hidden()
+    assert page.locator("#us-2fa-body").text_content() == ""   # nor do they stay in the page behind it
+    open_account(page, "sign-in")
+    expect(page.locator("#us-2fa-unfinished")).to_be_visible(timeout=10000)
+    page.get_by_role("button", name="I saved them, turn it on").click()
+    _toast(page, "Two-factor authentication is on.")
+    expect(page.locator("#us-2fa-body")).to_contain_text("Two-factor authentication is on (authenticator app).",
+                                                         timeout=10000)
+
+
+def test_codes_that_came_after_the_window_closed_are_in_it_at_the_next_opening(page: Page, opened):
+    _set_up(page, opened)
+    _type_the_code(page)
+    page.evaluate("() => hold('POST', '/second-factor/totp/confirm$', null)")
+    page.press("#sf-enroll-code", "Enter")
+    page.wait_for_function("() => window.asked.length === 1", timeout=10000)
+    page.click("#us-close")
+    expect(page.locator("#us-saving")).to_contain_text("Your authenticator app is being confirmed.")
+    page.click("#us-close")
+    expect(page.locator(WINDOW)).to_be_hidden()
+    _release(page)
+    page.wait_for_timeout(1500)
+    open_account(page, "sign-in")
+    expect(page.locator("#sf-ack-cb")).to_be_visible(timeout=10000)
+    page.check("#sf-ack-cb")
+    page.get_by_role("button", name="Finish").click()
+    # New ones: said while they are made, and asked about while they are in sight.
+    make = page.get_by_role("button", name="Regenerate recovery codes")
+    expect(make).to_be_visible(timeout=10000)
+    ten = [f"aaaa-bbb{n}" for n in range(10)]
+    page.evaluate("(codes) => hold('POST', '/recovery/regenerate$', [200, { recovery_codes: codes }])", ten)
+    make.click()
+    expect(page.locator("#us-2fa-body")).to_contain_text("Making new codes...")
+    _release(page)
+    expect(page.locator("#us-2fa-codes-kept")).to_be_focused(timeout=10000)
+    assert _dots(page) == ["sign-in"]
+    page.click("#us-close")
+    expect(page.locator("#confirm-modal-message")).to_have_text(
+        "Your new recovery codes are shown only now, and the old ones no longer work.")
+    page.keyboard.press("Escape")
+    page.click("#us-2fa-codes-kept")
+    expect(page.locator("#us-2fa-codes-kept")).to_have_count(0, timeout=10000)
+    page.click("#us-close")
+    expect(page.locator(WINDOW)).to_be_hidden()
+
+
+# --------------------------------------------------------------------------- the code for a new address
+
+def test_after_three_wrong_codes_the_page_says_to_send_a_new_one(page: Page, opened):
+    sent = []
+    page.route("**/users/me", lambda route: route.fallback() if route.request.method != "PATCH" else route.fulfill(
+        status=400, json={"detail": "Changing your email requires verification with a code."}))
+    page.on("request", lambda r: r.url.endswith("/request-email-change") and sent.append(r.post_data_json))
+    page.route("**/users/me/request-email-change", lambda route: route.fulfill(
+        json={"message": "Check the new address for a verification code."}))
+    page.route("**/users/me/confirm-email-change", lambda route: route.fulfill(
+        status=400, json={"detail": "That code is invalid or has expired."}))
+    _email(page, opened)
+    page.click("#us-email-save")
+    code = page.locator("#us-email-code")
+    expect(code).to_be_focused(timeout=10000)
+    assert (code.get_attribute("autocapitalize"), code.get_attribute("spellcheck")) == ("none", "false")
+    for said in ("That code is invalid or has expired.",) * 2 + ("A code can be tried three times. Send a new one.",):
+        page.fill("#us-email-code", "Abcdef012345")
+        page.click("#us-email-confirm-btn")
+        _wrong(page, "us-email-code", said)
+    # The same address again, and the password, which a new code asks for.
+    page.click("#us-email-again")
+    expect(page.locator("#us-new-email")).to_have_value("ada.new@example.com")
+    page.fill("#us-email-cur-pw", opened["_password"])
+    page.click("#us-email-save")
+    expect(code).to_be_focused(timeout=10000)
+    assert [each["new_email"] for each in sent] == ["ada.new@example.com"] * 2
+
+
+# --------------------------------------------------------------------------- where the vault runs no SFTP
+
+def test_sftp_asked_for_where_there_is_none_is_said(page: Page, opened):
+    page.route("**/health", lambda route: route.fulfill(status=200, json={"status": "healthy", "sftp": "disabled"}))
+    page.click("#us-close")
+    page.evaluate("() => openUserSettingsModal('sftp')")
+    expect(page.locator("#us-tab-profile")).to_have_attribute("aria-selected", "true", timeout=10000)
+    expect(page.locator("#us-tab-sftp")).to_be_hidden()
+    _toast(page, "This vault has SFTP turned off. SSH keys you added stay stored, and sign nobody in.")
+
+
+# --------------------------------------------------------------------------- a phone, upright and sideways
+
+def test_on_a_phone_the_buttons_stay_where_they_are_while_the_window_waits(page: Page, opened):
+    page.set_viewport_size({"width": 390, "height": 844})
+    _send(page, opened, "details")
+    places = "() => ['us-close', 'us-details-save'].map((id) => document.getElementById(id).getBoundingClientRect().y)"
+    before = page.evaluate(places)
+    page.click("#us-close")
+    expect(page.locator("#us-saving")).to_contain_text("This window closes then.")
+    assert page.evaluate(places) == before
+    _release(page)
+
+
+def test_a_phone_held_sideways_has_the_whole_screen(page: Page, opened):
+    page.set_viewport_size({"width": 844, "height": 390})
+    page.wait_for_function("(at) => { const r = document.querySelector(at).getBoundingClientRect(); "
+                           "return r.x === 0 && r.y === 0 && r.width === innerWidth && r.height === innerHeight; }",
+                           arg=f"{WINDOW} .us-window")             # once it has come in
+    expect(page.locator("#us-details-save")).to_be_in_viewport(ratio=1)
+    assert page.locator(f"{WINDOW} .modal-body").bounding_box()["height"] >= 230

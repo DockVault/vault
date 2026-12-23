@@ -6,6 +6,7 @@ import json
 
 import first_drawing
 import pytest
+from _page_session import STAND_IN_MARKER
 from playwright.sync_api import Page, expect
 
 pytestmark = pytest.mark.ui
@@ -33,7 +34,7 @@ def test_the_sign_in_screen_is_drawn_before_the_last_script(page: Page, slow):
 
 
 def test_the_splash_of_a_person_who_is_signed_in_is_drawn_before_the_last_script(page: Page, slow):
-    page.add_init_script("localStorage.setItem('authToken', 'x')")
+    page.add_init_script(f"localStorage.setItem('authToken', '{STAND_IN_MARKER}')")
     page.goto(slow, wait_until="commit")
     expect(page.locator("#boot-screen [data-brand-logo]")).to_be_visible(timeout=HOLD * 1000 - 500)
     page.wait_for_load_state("load")
