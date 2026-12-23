@@ -36,6 +36,9 @@ an action was on. So is the name of the group of permissions taken from an accou
 Each of these is masked in the forms no route answers as well: a slash written twice, other letter case, a part too few
 or too many, the wrong method. A link sent with a typing mistake in it still holds the link's token.
 
+The mistake may be in the words around the token, or they may be missing. So in any address, a part long enough to be a
+link's token is masked unless it is an id or reads as a word of an address does (_KEPT_LONG).
+
 Under ``/compliance/`` every id is masked: the case's, and those of the vaults, the files and the chats read in it. A
 case may concern the very administrator who reads the log, to whom the pages say nothing of it
 (app/core/cases.py: hidden_from), and beside the lines of a vault's own routes the ids would tell which vault it is
@@ -83,6 +86,18 @@ _TEMP_CREDENTIAL_WORDS = re.compile("(?i)|temp-creds|list|password|deactivate|de
 _COMPLIANCE_WORDS = re.compile(r"[a-z-]*")
 
 
+# The words of a profile photo's address.
+_PHOTO_WORDS = re.compile("(?i)|people|photo")
+
+# A part of any address from this length on is masked, unless it is an id, a word (small letters with a hyphen, a dot or
+# a line between them, as the routes and the settings are named) or a file the server named (a logo, with the hash of
+# what it holds). A link's token holds letters of both cases and digits: 43 of an invitation's, a reset's or a share's,
+# and of a public link's as many as its tag asks for, 20 with three of the four tags a new vault has. A shorter one is
+# masked at the addresses above alone: so short, a part may as well be a number or a word an operator needs.
+LONG_PART = 20
+_KEPT_LONG = re.compile(_ID + r"|[a-z._-]{1,40}|[a-z0-9.-]{1,34}\.[a-z0-9]{2,5}")
+
+
 def _all_but(words):
     """What masks every part of an address that is none of ``words``."""
     def masked(found) -> str:
@@ -102,9 +117,10 @@ def _subs(start: str, part: str, rest: str, end: str) -> list:
     found = [
         *((f"({_written(prefix)}){part}({_written(follow or '')})", r"\1<redacted>\2")
           for prefix, follow in SECRET_PATH_ROUTES),
-        # A profile photo's address: the person and the version, both masked (see above). Not in the list, whose
-        # entries each mask one part of a link somebody can be sent.
-        (f"({_written('/people/')}){part}({_written('/photo/')}){part}", r"\1<redacted>\2<redacted>"),
+        # A profile photo's address: the person and the version, both masked (see above), and so is what stands in
+        # their places where the word between them is mistyped: both look like the ids that stay. A person's card has
+        # their id alone.
+        (f"{_written('/people/')}{part}/+(?!/|card{end}){rest}", _all_but(_PHOTO_WORDS)),
         *((f"({_written(prefix)}){kept}{part}", r"\1<redacted>") for prefix in _MAY_HOLD_AN_ID),
         (_written("/temp-creds/") + rest, _all_but(_TEMP_CREDENTIAL_WORDS)),
         # The name of a group of permissions, the last part of the address that takes it from an account.
@@ -166,7 +182,10 @@ def redact_log_path(path: str) -> str:
     """Mask replayable secrets carried in a URL path before it is written to the log-pull sink."""
     for rx, repl in LOG_PATH_SECRET_SUBS:
         path = rx.sub(repl, path)
-    return path
+    if len(path) <= LONG_PART:
+        return path
+    return "/".join("<redacted>" if len(part) >= LONG_PART and not _KEPT_LONG.fullmatch(part) else part
+                    for part in path.split("/"))
 
 
 # A query parameter's name as an access line prints it, matched in full (fullmatch: a "$" would also let a
@@ -233,12 +252,12 @@ def read_back_target(target: str) -> str:
     return redact_access_path(target)
 
 
-# A request line inside a log line read back ("GET /x?a=1 HTTP/1.1"): its target is reduced as
-# read_back_target reduces it, so a line written before query values were dropped serves none. The
+# A request line inside a log line read back ("GET /x?a=1 HTTP/1.1", or the vault's own "GET /x?a -> 200"): its target
+# is reduced as read_back_target reduces it, so a line written before query values were dropped serves none. The
 # target runs to " HTTP/": a quote does not end it, since a client can send one raw in a query and the
 # line holds the query as it came (a target never holds a space).
 _REQUEST_TARGET_RE = re.compile(
-    r"((?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE|CONNECT) )(\S+)( HTTP/)")
+    r"((?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE|CONNECT) )(\S+)( HTTP/| -> )")
 # The same for a WebSocket handshake line ('"WebSocket /ws/monitor?a=1" [accepted]'): the target runs to
 # the last quote before the space that follows it, so a raw quote inside it does not end it either.
 _WEBSOCKET_TARGET_RE = re.compile(r"(\"WebSocket )(\S+)(\")")

@@ -153,8 +153,8 @@ def test_a_route_written_with_escapes_is_masked_too(sent, expected):
 
 
 # A line break sent as an escape: decoded, it would end the line and start one the client wrote.
-_FORGED = '127.0.0.1 - "GET /forged HTTP/1.1" 200'
-_FORGED_SENT = "127.0.0.1%20-%20%22GET%20/forged%20HTTP/1.1%22%20200"
+_FORGED = '"GET /forged HTTP/1.1" 200'
+_FORGED_SENT = "%22GET%20/forged%20HTTP/1.1%22%20200"
 
 
 @pytest.mark.parametrize("sent, expected", [

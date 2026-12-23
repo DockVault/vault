@@ -651,10 +651,11 @@ from app.core.log_redaction import (  # noqa: E402
 def _referrer_policy(path: str, query: str) -> str:
     """The Referrer-Policy for a response: strict-origin-when-cross-origin, except when the response's own
     address holds a secret, a link's token in the path (a note, file or upload link's page, its redeem,
-    its download) or an invitation's or a reset's token in the query: the routes the access log masks
-    (app/core/log_redaction.py). Then a Referer carries the origin alone, to this origin as well, where a
-    reverse proxy may log it, so the page's own requests (its script, its redeem, the download it starts)
-    never repeat the token. Not no-referrer: that would also send `Origin: null` on the page's own POST.
+    its download) or an invitation's or a reset's token in the query: the addresses the access log masks
+    (app/core/log_redaction.py), a mistyped link's among them. Then a Referer carries the origin alone, to this
+    origin as well, where a reverse proxy may log it, so the page's own requests (its script, its redeem, the
+    download it starts) never repeat the token. Not no-referrer: that would also send `Origin: null` on the page's
+    own POST.
 
     A provider's callback holds its code and state, and its answer only sends the browser on: no-referrer. So does the
     administration on demand's page, where a test sign-in started there arrives with its one-time code: it posts no

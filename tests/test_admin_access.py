@@ -215,7 +215,8 @@ def test_from_outside_every_administration_route_answers_as_where_it_is_not_regi
 def test_the_answer_from_outside_carries_what_a_missing_paths_answer_carries(rule):
     rule(networks="192.0.2.0/24")
     status, body, headers = _call("GET", "/settings", client=OUTSIDE)
-    missing = _call("GET", "/settings-" + uuid.uuid4().hex, client=OUTSIDE)
+    # Short: a part as long as a link's token is masked in the log and sends no address on, whoever answers it.
+    missing = _call("GET", "/settings-" + uuid.uuid4().hex[:8], client=OUTSIDE)
     assert (status, body) == missing[:2] == (404, '{"detail":"Not Found"}')
     drop = {"x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset", "date"}
     assert {k: v for k, v in headers.items() if k not in drop} == {k: v for k, v in missing[2].items() if k not in drop}

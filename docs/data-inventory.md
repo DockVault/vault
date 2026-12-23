@@ -362,7 +362,9 @@ credentials no part of the vault opens, with no personal data (see
   photo without whose it is and without its version, that of an action on a temporary credential, such as
   deactivating it, without the credential's username, that of taking a group of permissions from an account
   without the group's name, and the addresses of compliance access without the ids of the case, the vault, the file
-  or the chat; each also where the address is mistyped and no route answers it) and the application's own lines
+  or the chat; each also with a second slash, another letter case or a missing part in the address; and of any address
+  without the parts of 20 characters or more that are no id, no word in small letters and no file the vault named, so
+  that a mistyped link does not tell its token) and the application's own lines
   (startup, counts from the cleanups, warnings). Those lines name an account by its id and a session by
   the start of its stored token's hash; apart from an error's text (below), they carry no username,
   email address, display name, provider's identifier for the person, name typed at sign-in, file name

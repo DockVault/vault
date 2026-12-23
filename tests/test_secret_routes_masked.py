@@ -299,6 +299,66 @@ def test_an_address_in_a_form_no_route_answers_is_masked_too(form):
     assert access_target(lines[0]) == lines[0], "a masked address stays as it is"
 
 
+LINK_TOKEN = "nT8uVq-3LrXw_ZkP05hYdQeJbMf7sAc2Gi9oR4tKvE1"           # as long as a link's is, and made of the same
+MISTYPED = (
+    "/{}", "/{}/", "/{}/redeem", "/p{}", "/p-{}", "/vault/p/{}", "/vault/l/{}", "/en/p/{}",
+    "/https:/vault.example/p/{}", "/https://vault.example/p/{}", "/vault.example/u/{}", "/./p/{}", "/x/../p/{}",
+    "/invite/{}", "/invites/accept/{}",
+    "/reset-password/{}", "/public-link/{}", "/share/{}", "/shares/claim/{}", "/join/{}", "/api/public-links/{}/redeem",
+    "/note-links/note-links/{}/redeem", "/invite={}", "/&invite={}", "/%3Freset={}", "/%3Finvite%3D{}",
+    "/%253Finvite%3D{}", "/%23invite={}", "/p%5C{}", "/p%252F{}", "/p;/{}", "/p%20/{}", "/p%0A{}", "/%E2%80%8B{}",
+    "/vaults/{}/files", "/compliance-cases/{}", "/static/{}", "/(/p/{})", "/{}.", "/{}.html",
+)
+
+
+@pytest.mark.parametrize("token", [LINK_TOKEN, "7Gh2Kq9TzXb4Lm0PwRs8"], ids=["43", "20"])
+@pytest.mark.parametrize("form", MISTYPED)
+def test_a_links_token_is_masked_whatever_stands_around_it(form, token):
+    """A link with its words mistyped or left out is answered as no address is, and still holds its token. Mutations:
+    only the known addresses masked; only what is as long as an invitation's token, where a public link's may have 20
+    characters; a long part kept for a dot in it; the vault's own line not read back: caught."""
+    import logging
+    from urllib.parse import unquote
+
+    from app.core.log_redaction import AccessLogRedactFilter, access_target
+    sent = form.format(token)
+    lines = [access_target(unquote(sent)), redact_secret_urls_in_text(f'"GET {sent} HTTP/1.1" 404 Not Found'),
+             redact_secret_urls_in_text(f"GET {sent} -> 404 203.0.113.9 3ms")]
+    for status in (307, 404, 405, 429):
+        record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                                   ("10.0.0.9:5", "GET", sent, "1.1", status), None)
+        assert AccessLogRedactFilter().filter(record) is True
+        lines.append(record.getMessage())
+    for line in lines:
+        assert token not in line and ("<redacted>" in line or line in ("/?reset", "/?invite")), line
+    assert access_target(lines[0]) in (lines[0], "/?<value>"), "a masked address stays as it is"
+    assert api._referrer_policy(unquote(sent), "") == "strict-origin"
+
+
+@pytest.mark.parametrize("path", [
+    "/vaults/6f1c2f0e-8a53-4f0e-9a51-0c1d2e3f4a5b/files/6F1C2F0E8A534F0E9A510C1D2E3F4A5B/download",
+    "/second-factor/actions/admin.settings.write", "/email/actions/receiver_upload_received/test",
+    "/brand-assets/favicon.0a1b2c3d.webp", "/static/js/settings-integrity.js", "/users/me",
+    "/vaults/6f1c2f0e-8a53-4f0e-9a51-0c1d2e3f4a5b/uploads/6f1c2f0e-8a53-4f0e-9a51-0c1d2e3f4a5b/chunks/12",
+])
+def test_what_an_operator_reads_a_line_for_stays_however_long_it_is(path):
+    """Ids, the words of an address and the files the server named. The words of every route: the test below."""
+    assert redact_access_path(path) == path
+    assert path in redact_secret_urls_in_text(f'"GET {path} HTTP/1.1" 200 OK')
+
+
+def test_a_photos_address_with_a_wrong_word_in_it_tells_neither_part():
+    """A photo's version looks like an id, and so does the person. Mutation: masked beside the right word alone:
+    caught."""
+    person, version = "6f1c2f0e-8a53-4f0e-9a51-0c1d2e3f4a5b", "0123456789abcdef" * 2
+    for word in ("photos", "Photo", "foto", "photo/x"):
+        for path in (f"/people/{person}/{word}/{version}", f"/people//{person}//{word}/{version}/"):
+            for line in (redact_access_path(path), redact_secret_urls_in_text(f'"GET {path} HTTP/1.1" 404'),
+                         redact_secret_urls_in_text(f"no answer for {path} (3 ms)")):
+                assert person not in line and version not in line, line
+    assert redact_access_path(f"/people/{person}/card") == f"/people/{person}/card"
+
+
 def test_the_words_of_every_route_and_the_ids_beside_a_link_stay_in_the_line():
     """An operator still reads which route was asked, and of which link. A new route whose own word stands where a token
     may is found here: it goes into ROUTE_WORDS (app/core/log_redaction.py). Under the prefixes that are a link's
