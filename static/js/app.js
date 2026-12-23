@@ -3572,14 +3572,14 @@ function renderPasskeyEnrollment(box, opts) {
 }
 
 function renderEnrollmentWizard(box, opts) {
-    // token: a forced-enrollment pre-auth token (login) OR the current session token (account settings).
-    // The enroll endpoints accept either. onComplete: called after a successful acknowledge on the
-    // settings path (where acknowledge returns NO session because the user is already signed in).
-    const token = opts.token || opts.preAuthToken || authToken;
+    // preAuthToken: of a sign-in held for the enrollment; without it the session of this page is used, as it is when a
+    // step is sent: "Stay signed in" pressed meanwhile gives it another token. The enroll endpoints accept either.
+    // onComplete: called after a successful acknowledge on the settings path (where acknowledge returns NO session
+    // because the user is already signed in).
     const preAuthToken = opts.preAuthToken || null;      // set at a sign-in held for the enrollment, not under Your account
     const password = opts.password || '';
     const onComplete = typeof opts.onComplete === 'function' ? opts.onComplete : null;
-    const auth = { ...authHeaders(token) };
+    const auth = () => authHeaders(preAuthToken || authToken);
     // Changing the authenticator app in use for another (Your account): the same steps, at its own two addresses. The
     // server keeps nothing until a code of the new app is confirmed, and gives the change to hold meanwhile.
     const changing = !!opts.change;
@@ -3616,7 +3616,7 @@ function renderEnrollmentWizard(box, opts) {
         if (!detail || typeof detail !== 'object' || !detail.second_factor_required) return resp;
         const receipt = await requestStepUpReceipt(detail.action, detail.methods || []);
         if (!receipt) return resp;
-        return fetch(url, { ...init, headers: { ...(init.headers || {}), 'X-Second-Factor': receipt } });
+        return fetch(url, { ...init, headers: { ...(init.headers || {}), ...auth(), 'X-Second-Factor': receipt } });
     }
     // The sentence of a refusal: its detail when that is the sentence, a structured refusal's message, else `fallback`.
     const said = (e, fallback) => {
@@ -3676,7 +3676,7 @@ function renderEnrollmentWizard(box, opts) {
         box.appendChild(status);
         try {
             const resp = await send(`${API_BASE}/users/me/second-factor/totp/${changing ? 'change' : 'enroll'}`, {
-                method: 'POST', headers: { 'Content-Type': 'application/json', ...auth },
+                method: 'POST', headers: { 'Content-Type': 'application/json', ...auth() },
                 body: JSON.stringify(changing ? {} : { current_password: password })
             });
             if (!resp.ok) {
@@ -3774,7 +3774,7 @@ function renderEnrollmentWizard(box, opts) {
                 next: `Enter the code ${changing ? 'the new app' : 'your app'} shows now and continue.`,
                 held: 'Enter the code your app shows now and continue.',
                 ask: () => fetch(`${API_BASE}/users/me/second-factor/totp/${changing ? 'change/confirm' : 'confirm'}`, {
-                    method: 'POST', headers: { 'Content-Type': 'application/json', ...auth },
+                    method: 'POST', headers: { 'Content-Type': 'application/json', ...auth() },
                     body: JSON.stringify(changing ? { change, code } : { code })
                 }),
                 told: changing ? 'Your authenticator app is changed.' : '',
@@ -3847,7 +3847,7 @@ function renderEnrollmentWizard(box, opts) {
                 ask: () => {
                     delete list.dataset.unkept;             // said to be saved, and on its way
                     return send(`${API_BASE}/users/me/second-factor/recovery/acknowledge`, {
-                        method: 'POST', headers: { ...auth }
+                        method: 'POST', headers: auth()
                     });
                 },
                 told: 'Two-factor authentication is on.',
@@ -10419,7 +10419,7 @@ function account2FASetup(body, refusal) {
     function go() {
         if (!pw.value) { wrong('Enter your current password.'); return; }
         const wiz = _el('div'); body.replaceChildren(wiz);
-        renderEnrollmentWizard(wiz, { token: authToken, password: pw.value, onComplete: _accountFactorsChanged,
+        renderEnrollmentWizard(wiz, { password: pw.value, onComplete: _accountFactorsChanged,
             onWrongPassword: (text) => { if (wiz.isConnected) account2FASetup(body, text); } });
     }
     cont.addEventListener('click', go);
@@ -10430,7 +10430,8 @@ function account2FASetup(body, refusal) {
 function account2FAChange(body, st) {
     const wiz = _el('div');
     body.replaceChildren(wiz);
-    renderEnrollmentWizard(wiz, { token: authToken, change: true, endsAuditorRight: !!(st && st.auditor_right_ends), onComplete: renderAccount2FA });
+    renderEnrollmentWizard(wiz, { change: true, endsAuditorRight: !!(st && st.auditor_right_ends),
+        onComplete: renderAccount2FA });
 }
 
 // How many usable passkeys the account holds, from GET /users/me/second-factor (0 while passkeys are turned off, and

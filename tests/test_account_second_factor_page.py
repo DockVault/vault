@@ -452,6 +452,31 @@ out({ seen, stepUps: stepUps.length, text: body.textContent });
     assert "[object Object]" not in got["text"]
 
 
+def test_a_set_up_goes_on_after_the_session_was_renewed():
+    """Each step goes out with the session the page holds then: "Stay signed in" gives it another one, and the one of
+    the step before is over."""
+    got = page_node(r"""
+replies = [[200, ENROLL], [200, { recovery_codes: ['aaaa-bbbb'] }], [403, STEP_UP], [200, { enrolled: true }]];
+receipts = ['receipt-1'];
+let completed = 0;
+const box = document.createElement('div'); body.replaceChildren(box);
+renderEnrollmentWizard(box, { password: 'pw', onComplete: () => { completed++; } });
+await settle();
+authToken = 'renewed-once';
+box.querySelector('#sf-enroll-code').value = '123456';
+box.querySelectorAll('button').find((b) => b.textContent === 'Continue').click();
+await settle();
+const ask = requestStepUpReceipt;
+requestStepUpReceipt = async (...given) => { authToken = 'renewed-twice'; return ask(...given); };
+box.querySelector('#sf-ack-cb').checked = true;
+box.querySelectorAll('button').find((b) => b.textContent === 'Finish').click();
+await settle();
+out({ held: sent.map((s) => s.headers.Authorization), completed });
+""")
+    assert got == {"held": ["Bearer token-of-alice", "Bearer renewed-once", "Bearer renewed-once",
+                            "Bearer renewed-twice"], "completed": 1}, got
+
+
 @pytest.mark.parametrize("how", ["lost", "proxy"])
 def test_a_set_up_goes_on_where_the_answer_to_a_step_was_lost(how):
     """The code never reached the vault and goes there once more. Finish is not sent twice, for the vault takes it
