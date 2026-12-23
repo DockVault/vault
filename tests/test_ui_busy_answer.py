@@ -320,11 +320,12 @@ def _enclosing(code: str, at: int):
 
 def test_no_script_waits_and_sends_again_on_a_busy_answer():
     """Every comparison of a status with 429 or 503 in the page's scripts, and the function it is in. The ones that
-    wait and send again by themselves are three: a paste, which waits for the person's own earlier copy or move on a
+    wait and send again by themselves are four: a paste, which waits for the person's own earlier copy or move on a
     429 only; the sign-out, which must reach the server and is owed until it does (it waits on a 429 or any server
-    error); and _fetchWhenFree, for an upload's requests and the reads of a vault with a password alone. The steps of an
-    account's keys wait too, all in one place (afterTheWait). No other 503 leads to a wait, and nothing after one sends
-    a request again unless the person asks for it."""
+    error); the sign-in form, on the one 429 that says many sign-ins come from the network (_whenSignInsAreTaken); and
+    _fetchWhenFree, for an upload's requests and the reads of a vault with a password alone. The steps of an account's
+    keys wait too, all in one place (afterTheWait). No other 503 leads to a wait, and nothing after one sends a request
+    again unless the person asks for it."""
     seen, resends = [], set()
     for path in sorted((ROOT / "static" / "js").glob("*.js")):
         code = strip_comments(path.read_text(encoding="utf-8"))
@@ -340,7 +341,9 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
                 sends = [s.start() for s in re.finditer(rf"\b(?:fetch|apiRequest|{re.escape(name)})\(", after)]
                 if sends:
                     assert "showConfirm(" in after[:min(sends)], (path.name, name, after[:400])
-    assert resends == {("app.js", "_pasteOne"), ("app.js", "_sendSignOut"), ("app.js", "_fetchWhenFree")}, resends
+    assert resends == {("app.js", "_pasteOne"), ("app.js", "_sendSignOut"), ("app.js", "_fetchWhenFree"),
+                       ("app.js", "_whenSignInsAreTaken")}, resends
+    assert [s for s in seen if s[1] == "_whenSignInsAreTaken"] == [("app.js", "_whenSignInsAreTaken", "429")]
     # Who asks through it: the two previews, the reads of apiRequest, and the uploads' one way out (_send).
     users = [path.name for path in sorted((ROOT / "static" / "js").glob("*.js"))
              for _ in re.finditer(r"(?<!function )\b_fetchWhenFree\(", strip_comments(path.read_text(encoding="utf-8")))]
