@@ -219,11 +219,11 @@ const ZkHybridKeys = (() => {
             return true;
         }
 
-        /** A request that may be sent again after a wait the server asks for. */
+        /** A request that may be sent again after a wait the server asks for. `options` may be made for each try. */
         async function send(path, options) {
             for (let attempt = 0; ; attempt++) {
                 try {
-                    return await request(path, options);
+                    return await request(path, typeof options === 'function' ? options() : options);
                 } catch (e) {
                     if (!await afterTheWait(e, attempt)) throw e;
                 }
@@ -718,7 +718,7 @@ const ZkHybridKeys = (() => {
                     asked = inUse.component_id;
                     answered = true;
                 }
-                const loss = await lossOfGivingUp(asked);
+                const loss = await lossOfGivingUp(asked, fromFile);
                 // The write names as lost what the server listed for this question. Nothing is worked out here.
                 const lostVaults = loss.vaults.map(({ vault_id: id, lost }) => ({ vault_id: id, ...lost }))
                     .sort((a, b) => (a.vault_id < b.vault_id ? -1 : 1));
@@ -832,18 +832,24 @@ const ZkHybridKeys = (() => {
          * What giving up the key in use loses: vaults: [{ vault_id, whole, files, lost }] and links_lost. `files`
          * counts what nobody at all could open then, and is null where the server did not count. `lost` names the
          * versions of the vault's key that go: { epochs } or, in a vault with a team key, { generations }, never both.
-         * Without an answer the key is not given up: nobody is asked to give up something this page cannot name.
+         * Without an answer the key is not given up: nobody is asked to give up something this page cannot name. The
+         * server may also say, in place of the vaults, that they are too many for one request to name.
          */
-        async function lossOfGivingUp(component) {
-            const inTime = typeof AbortSignal !== 'undefined' && AbortSignal.timeout
-                ? AbortSignal.timeout(LONGEST_COUNT_MS) : undefined;
+        async function lossOfGivingUp(component, fromFile) {
+            // Each try has its own time: the server may have asked for a wait before it.
+            const inTime = () => ({ signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+                ? AbortSignal.timeout(LONGEST_COUNT_MS) : undefined });
             let loss;
             try {
-                loss = await send('/ecc/keys/loss?for=restore', { signal: inTime });
+                loss = await send('/ecc/keys/loss?for=restore', inTime);
             } catch (e) {
                 throw ended || LOOK_AGAIN.has(e && e.reason) ? e : problem('lossUnknown', { cause: e });
             }
-            if (!loss || !Array.isArray(loss.vaults) || !Number.isInteger(loss.links_lost) || loss.links_lost < 0
+            if (loss && loss.too_long === true && loss.vaults === undefined) {
+                throw problem(fromFile ? 'restoreLosesTooMany' : 'changeLosesTooMany');
+            }
+            if (!loss || loss.too_long || !Array.isArray(loss.vaults)
+                || !Number.isInteger(loss.links_lost) || loss.links_lost < 0
                 || !loss.vaults.every(v => v && typeof v.vault_id === 'string' && typeof v.whole === 'boolean'
                     && versionsLost(v))
                 || new Set(loss.vaults.map(v => v.vault_id)).size !== loss.vaults.length

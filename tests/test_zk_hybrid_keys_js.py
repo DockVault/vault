@@ -464,6 +464,23 @@ def test_a_loss_too_long_for_one_request_is_not_sent(toy, what):
     assert over["said"].startswith(f"This {what} would lose more vaults than one confirmation can name. Nothing was")
 
 
+@pytest.mark.parametrize("what", ["restore", "change"])
+def test_a_loss_the_server_calls_too_long_ends_there(toy, what):
+    """It names no vaults then. Only that very answer says so; any other without vaults says nothing of the loss."""
+    said = toy["tooLong"][what]["said"]
+    assert said["said"] == toy["tooLong"][what]["over"]["said"]
+    assert (said["same"], said["asked"], said["questions"], said["rows"], said["left"]) == (
+        True, 0, [], ["1 active"], 0)
+    for name in ("both", "neither", "another"):
+        got = toy["tooLong"][what][name]
+        assert (got["failed"], got["same"], got["asked"], got["questions"]) == ("lossUnknown", True, 0, []), name
+
+
+def test_a_server_busy_with_other_losses_is_asked_again(toy):
+    got = toy["restore"]["the server is busy with other losses"]
+    assert got["got"]["gaveUp"] is True and got["ownTime"] is True
+
+
 def test_what_another_tab_stored_since_is_not_written_over(toy):
     """The earlier key is put back only where the server says that what is stored now is what it made of the write."""
     for name, got in toy["almost"]["writes"].items():

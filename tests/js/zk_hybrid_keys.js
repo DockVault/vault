@@ -55,6 +55,7 @@ class Server {
         const method = options.method || 'GET';
         this.log.push(`${method} ${route}`);
         if (options.signal) this.limited.push(route);
+        if (this.onLoss && route.includes('/loss?')) this.onLoss(options.signal);
         const fault = this.fault(this.log.length, method, route);
         if (fault === 'before') throw new TypeError('Failed to fetch');
         if (fault && fault !== 'after') throw fault;
@@ -746,20 +747,23 @@ const toy = {
         const work = { restore: p => p.restore(toyEnvelope(null, 'recovery'), 'recovery'),
             change: p => p.changePassphrase('old', async () => 'new') };
         for (const [name, go] of Object.entries(work)) {
-            const run = async (more) => {
+            const run = async (more, loss) => {
                 drawn = 1000;       // the numbers in the toy envelopes: as long each time
                 const server = toyServer({ last: 1, text: toyEnvelope(), rows: [toyRow(1, 'a', 'active')],
-                    loss: { vaults: [{ vault_id: `\u00e9${'v'.repeat(more)}`, whole: true, files: 1, epochs: [1] }],
-                        links_lost: 0 } });
+                    loss: loss || { vaults: [{ vault_id: `\u00e9${'v'.repeat(more)}`, whole: true, files: 1,
+                        epochs: [1] }], links_lost: 0 } });
                 const before = server.text;
-                const p = page(server, { ask: YES });
+                const questions = [];
+                const p = page(server, { ask: { ...YES, loss: async () => { questions.push('loss'); return true; } } });
                 const got = await settle(() => go(p));
                 return { gaveUp: got.gaveUp, failed: got.failed, said: got.said, same: server.text === before,
-                    bytes: server.body ? Buffer.byteLength(server.body) : null, rows: summary(server).rows,
+                    questions, bytes: server.body ? Buffer.byteLength(server.body) : null, rows: summary(server).rows,
                     left: summary(server, p.lib).left, asked: server.log.filter(l => l.startsWith('POST')).length };
             };
             const room = 1048576 - (await run(0)).bytes;
-            out[name] = { fits: await run(room), over: await run(room + 1) };
+            out[name] = { fits: await run(room), over: await run(room + 1), said: await run(0, { too_long: true }),
+                both: await run(0, { too_long: true, vaults: [], links_lost: 0 }),
+                neither: await run(0, { too_long: false }), another: await run(0, { too_long: 'yes' }) };
         }
         return out;
     },
@@ -1087,6 +1091,15 @@ const toy = {
         await noAnswer('no answer about the loss', 'before');
         await noAnswer('the answer about the loss takes too long', new DOMException('late', 'TimeoutError'));
         await noAnswer('the server cannot say', refusal(503, 'busy', 'Try again.', { retryAfterMs: 1 }));
+        // Busy once: asked again after the wait, with its whole time again.
+        const signals = [];
+        await from('the server is busy with other losses', early, { loss: LOSS, fault(n, m, r) {
+            if (!r.includes('/loss?') || this.once) return null;
+            this.once = true;
+            return refusal(503, 'busy', 'Try again.', { retryAfterMs: 1 });
+        }, onLoss: signal => signals.push(signal) });
+        out['the server is busy with other losses'].ownTime = signals.length > 1
+            && new Set(signals).size === signals.length && signals.every(s => s instanceof AbortSignal);
         await noAnswer('a server without the question', refusal(404, undefined, 'Not Found'));
         await from('an answer without vaults', early, { loss: { links_lost: 0 } });
         await from('an answer without links', early, { loss: { vaults: [] } });
