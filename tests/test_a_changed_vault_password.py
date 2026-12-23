@@ -396,7 +396,8 @@ def test_a_message_refused_for_a_vaults_password_asks_for_it_before_it_is_sent_a
 def test_every_request_into_a_vault_goes_where_a_refused_password_is_noticed():
     """A plain fetch to a vault's own address would keep a refused password unnoticed. Each one there is, is named."""
     known = {
-        "app.js": {"/download`": 3, "/vaults/${vaultId}`": 1},     # _downloadRefusal; the access check sends none
+        "app.js": {"/download`": 3, "/vaults/${vaultId}`": 2},     # _downloadRefusal; the access check and
+                                                                   # mayReplaceFilesIn (marked as one) send none
         "chat.js": {"/preview`": 1},                               # a small picture of a file, never with a password
     }
     for name, expected in known.items():

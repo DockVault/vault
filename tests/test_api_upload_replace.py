@@ -143,5 +143,80 @@ def test_an_upload_by_somebody_who_lost_the_right_to_write_is_refused_at_its_end
     # Allowed to write again, but not to delete: the name is taken, and no word gets the old file replaced.
     level("write")
     refused = temp_user_client.post(finish, json={"replaces": [old], "new_name": {"file_name": name}})
-    assert refused.status_code == 409 and "lack permission to replace it" in refused.json()["detail"], refused.text
+    assert refused.status_code == 409, refused.text
+    assert (refused.json()["reason"], refused.json()["can_replace"]) == ("name_taken", False), refused.text
     assert _the_file(admin, vid, name) == (old, b"the old one")
+
+
+def test_somebody_who_may_not_delete_is_told_before_a_byte_is_sent(admin, temp_vault, temp_user, temp_user_client):
+    """They name the file and mean it; only the right is missing. Said as the upload is opened, and again at its end
+    when the right goes meanwhile. Whoever does not say `replaces` keeps the answer there was."""
+    vid, name = temp_vault["id"], unique("plan") + ".txt"
+    assert _upload(admin, vid, name, b"the old one").status_code == 200
+    old, _ = _the_file(admin, vid, name)
+
+    def level(which):
+        given = admin.post(f"/vaults/{vid}/permissions", json={"user_id": temp_user["id"], "level": which})
+        assert given.status_code in (200, 201), given.text
+        assert temp_user_client.get(f"/vaults/{vid}").json()["can_replace_files"] is (which == "delete")
+
+    def refused_as_taken(answer):
+        assert answer.status_code == 409, answer.text
+        said = answer.json()
+        assert (said["reason"], said["can_replace"]) == ("name_taken", False), said
+        assert [f["id"] for f in said["standing"]] == [old], said
+        assert said["detail"].startswith("A file with that name is in this folder, and only somebody who may delete")
+        assert _the_file(admin, vid, name) == (old, b"the old one")
+
+    opening = {"file_name": name, "total_size": 6, "total_chunks": 1, "chunk_size": 6, "mime_type": "text/plain"}
+    level("write")
+    refused_as_taken(temp_user_client.post(f"/vaults/{vid}/uploads", json={**opening, "replaces": [old]}))
+    refused_as_taken(temp_user_client.post(f"/vaults/{vid}/files", params={"replaces": old},
+                                           files=[("files", (name, b"theirs", "text/plain"))]))
+    sid = _sent(temp_user_client, vid, name, b"theirs")
+    silent = temp_user_client.post(f"/vaults/{vid}/uploads/{sid}/complete", json={})
+    assert silent.status_code == 409 and "lack permission to replace it" in silent.json()["detail"], silent.text
+    assert "reason" not in silent.json(), silent.text
+    assert temp_user_client.delete(f"/vaults/{vid}/uploads/{sid}").status_code == 200
+    level("delete")
+    sid = _sent(temp_user_client, vid, name, b"theirs", replaces=[old])
+    level("write")
+    finish = f"/vaults/{vid}/uploads/{sid}/complete"
+    refused_as_taken(temp_user_client.post(finish, json={"replaces": [old]}))
+    level("read")               # nothing at all may be stored any more: said, and not that a file is in the way
+    may_not_write = temp_user_client.post(finish, json={"replaces": [old]})
+    assert (may_not_write.status_code, "reason" in may_not_write.json()) == (403, False), may_not_write.text
+    # Given again: the same words, and the bytes that were sent are enough.
+    level("delete")
+    assert temp_user_client.post(finish, json={"replaces": [old]}).status_code == 200
+    assert _the_file(admin, vid, name)[1] == b"theirs"
+
+
+def _shown_as_uploading(client, vid, name):
+    return [i.get("uploading_by") for i in _list(client, vid) if i["name"] == name and i.get("in_progress")]
+
+
+def test_an_upload_that_waits_for_its_person_is_not_shown_as_uploading_and_keeps_the_name_from_nobody(
+        admin, temp_vault, temp_user, temp_user_client):
+    vid, name = temp_vault["id"], unique("plan") + ".txt"
+    given = admin.post(f"/vaults/{vid}/permissions", json={"user_id": temp_user["id"], "level": "write"})
+    assert given.status_code in (200, 201), given.text
+    sid = _sent(temp_user_client, vid, name, b"theirs", replaces="none")
+    assert _shown_as_uploading(admin, vid, name) == [temp_user["_username"]]          # it is on its way
+    assert _upload(admin, vid, name, b"mine").status_code == 409                      # and has the name
+    aside = admin.post(f"/vaults/{vid}/folders", json={"name": unique("d")}).json()["folder"]["id"]
+    assert _upload(admin, vid, name, b"moved in", folder_id=aside).status_code == 200
+    moved = admin.post(f"/vaults/{vid}/files/{_list(admin, vid, aside)[0]['id']}/move",
+                       json={"dest_vault_id": vid, "dest_folder_id": None})
+    assert moved.status_code == 200, moved.text
+    finish = f"/vaults/{vid}/uploads/{sid}/complete"
+    refused = temp_user_client.post(finish, json={"replaces": "none"})
+    assert refused.status_code == 409 and refused.json()["reason"] == "name_taken", refused.text
+    # It waits: nobody is uploading, and the others go on with their work.
+    assert _shown_as_uploading(admin, vid, name) == []
+    assert _upload(admin, vid, name, b"mine").status_code == 200
+    # The next finish has the name again, under the one it is given.
+    other = unique("theirs") + ".txt"
+    assert temp_user_client.post(finish, json={"replaces": "none", "new_name": {"file_name": other}}).status_code == 200
+    assert _the_file(admin, vid, name)[1] == b"mine" and _the_file(admin, vid, other)[1] == b"theirs"
+    assert _shown_as_uploading(admin, vid, other) == []

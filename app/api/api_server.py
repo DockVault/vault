@@ -2153,6 +2153,9 @@ class VaultResponse(BaseModel):
     is_active: bool
     type: str = 'standard'               # confidentiality tier: 'standard' | 'zero_knowledge'
     my_permission: Optional[str] = None  # owner | delete | write | read | none — caller's effective level
+    # Whether an upload of the caller's may replace a file here (_principal_can_replace_file). Only in the answer about
+    # one vault; the web app asks it before it offers Replace.
+    can_replace_files: Optional[bool] = None
     is_favorite: bool = False            # starred by the caller
     # When the CALLER last opened this vault, or null if they never have. Personal to the
     # requester and never anyone else's activity — distinct from last_accessed above, which is
@@ -26228,6 +26231,7 @@ async def get_vault(
             'is_active': vault.is_active,
             'type': vault.type,
             'my_permission': _effective_vault_permission(vault, base_perms, current_user),
+            'can_replace_files': _principal_can_replace_file(db, current_user, vault.id),
             'is_favorite': _is_vault_favorite(db, current_user.id, vault.id),
             'last_viewed_at': _vault_view_times(db, current_user, vault.id).get(vault.id),
             # Here, never in VaultService.get_vault (which downloads, file operations and SFTP run too).
@@ -28599,27 +28603,38 @@ def _of_the_files_seen(db, user, vault_id, may_replace) -> Optional[frozenset]:
     return may_replace and frozenset(f.id for f in _files_seen(db, user, vault_id, may_replace))
 
 
+def _where_allowed(db, user, vault_id, may_replace) -> Optional[frozenset]:
+    """What a write said it may replace; nothing at all where ``user`` may not replace files, whatever was said: the
+    file with the name is then in the way, and the answer is the one to a taken name."""
+    return frozenset() if may_replace and not _principal_can_replace_file(db, user, vault_id) else may_replace
+
+
 def _name_taken(db, user, vault, standing, stored=()) -> RefusedWithMore:
     """The answer to a write whose name another file has (NameTakenError): each file as its folder's list shows it to
     ``user``, and none to somebody whom the list shows nothing. ``stored``: the files of the same request before it."""
     files = _files_seen(db, user, vault.id, standing)
+    allowed = _principal_can_replace_file(db, user, vault.id)
     member = _member_grade_principal(user, vault.id)
     names = _names_found(db, user, vault, {f.modified_by or f.uploaded_by for f in files}) if member else {}
     return RefusedWithMore(
-        status.HTTP_409_CONFLICT, detail="Another file with that name is in this folder now. " + (
+        status.HTTP_409_CONFLICT, detail=("Another file with that name is in this folder now. " if allowed else
+            "A file with that name is in this folder, and only somebody who may delete files here can replace it. ") + (
             "Nothing was stored." if not stored else "This one was not stored; the files before it were."),
-        more={"reason": "name_taken", **({"files": stored} if stored else {}), "can_replace": bool(files) and _principal_can_replace_file(db, user, vault.id),
+        more={"reason": "name_taken", **({"files": stored} if stored else {}), "can_replace": bool(files) and allowed,
               "standing": [{"id": str(f.id), "size": f.size_bytes, "modified": f.updated_at and f.updated_at.isoformat(),
                             "modified_by_name": names.get(f.modified_by or f.uploaded_by)} for f in files]})
 
 
 def _refuse_a_taken_name(db, user, vault, folder_id, may_replace, stored=(), **named) -> Optional[frozenset]:
     """Before any byte is written: the look finalize takes again under its lock. What the write may replace."""
-    may_replace = _of_the_files_seen(db, user, vault.id, may_replace)
+    may_replace = _where_allowed(db, user, vault.id, _of_the_files_seen(db, user, vault.id, may_replace))
     if may_replace is not None:
         standing = VaultService(db, PermissionService(db)).files_in_the_way(
             vault, vault.id, folder_id, may_replace, **named)
         if standing:
+            # Somebody who may not write here any more is told that, not that they can add files under another name.
+            if not PermissionService(db).can_access_vault(user, vault.id, VaultPermissionEnum.WRITE):
+                raise HTTPException(status_code=403, detail="You do not have write access to this vault.")
             raise _name_taken(db, user, vault, standing, stored)
     return may_replace
 
@@ -29280,7 +29295,7 @@ async def upload_file(
                         total_size=final_size,
                         checksum=final_checksum,
                         replace_same_name=_principal_can_replace_file(db, current_user, vault_id),
-                        may_replace=may_replace,
+                        may_replace=_where_allowed(db, current_user, vault_id, may_replace),
                     )
                 except BaseException:
                     # Refused, failed or stopped with the server: the file is whole on the disk, and without its row
@@ -30743,6 +30758,7 @@ async def complete_chunked_upload(
     The chunk writes before it are not admitted: each streams straight to disk and holds nothing.
     """
     transfer_slot = None
+    its_name = []                   # the folder and the name this finish is for, once the upload is known
 
     account = current_user.id       # read now: the body ends its transaction before it asks for the slot
 
@@ -30756,8 +30772,13 @@ async def complete_chunked_upload(
 
     try:
         return await _complete_chunked_upload(
-            vault_id, session_id, request, current_user, db, x_vault_password, admit)
+            vault_id, session_id, request, current_user, db, x_vault_password, admit, its_name)
     except HTTPException as refused:
+        # Refused, it waits for its person, for as long as they like. It is not uploading: nobody else's list shows it,
+        # and it keeps the name from nobody. The next finish takes the name again (_web_upload_name_lock). Busy (503)
+        # is no such answer: the web app asks again in a moment.
+        if its_name and refused.status_code != status.HTTP_503_SERVICE_UNAVAILABLE:
+            _release_web_upload_name(vault_id, [its_name[0]], its_name[1], session_id)
         # Refused once it had its slot, for what was in the file's way (its name taken, its id in use, no room left):
         # what another finish of this upload stored meanwhile? That file is the answer then.
         if transfer_slot is None or refused.status_code not in (409, 413):
@@ -30773,7 +30794,7 @@ async def complete_chunked_upload(
 
 
 async def _complete_chunked_upload(vault_id, session_id, request, current_user, db,
-                                   x_vault_password, admit):
+                                   x_vault_password, admit, its_name):
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
     audit_logger = AuditLogger(db)
@@ -30801,6 +30822,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         return _finished_upload(db, vault_id, current_user, session)
     if session.status != 'active':
         raise HTTPException(status_code=409, detail=f"Upload session is {session.status}")
+    its_name[:] = [session.folder_id, None if _is_zk_vault(vault) else session.filename]
     # Mirror upload_chunk's expiry guard. Without it an expired-but-still-'active' session
     # could be finalized while the periodic/operator sweep concurrently reclaims (rmtree's)
     # its now-expired chunk dir — racing a FileNotFoundError into the streaming assembly and
@@ -30834,11 +30856,13 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         raise HTTPException(status_code=409, detail=f"Upload session is {session.status}")
     if new_name is not None:
         _rename_the_upload(db, vault, session, new_name)
+        its_name[1] = None if _is_zk_vault(vault) else session.filename
 
     sdir = _upload_session_dir(vault_service, str(session.id))
     present = _received_chunk_indices(sdir)
     missing = [i for i in range(session.total_chunks) if i not in present]
     if missing:
+        its_name.clear()        # still uploading: it sends these next, and keeps its name
         raise HTTPException(
             status_code=409,
             detail={
@@ -31071,7 +31095,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
                 # Gated on the principal's real DELETE authority (cap + RBAC), not just the
                 # temp-cred cap — a write-but-no-delete member must not overwrite via upload.
                 replace_same_name=_principal_can_replace_file(db, current_user, vault_id),
-                may_replace=may_replace,
+                may_replace=_where_allowed(db, current_user, vault_id, may_replace),
                 # The upload ends with the file's row, in one transaction, its row locked and looked at again: of
                 # two finishes of one upload the second stores nothing, and neither does one whose upload was
                 # cancelled before this.

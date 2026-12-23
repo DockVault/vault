@@ -43,12 +43,13 @@ def _open(w, name="plan.txt", data=b"the new one", vault=None, **row):
     """An upload of ``data``, opened as ``name`` into the vault, with its one chunk staged. Its session id."""
     vault = vault or w.vault
     sid, now = uuid.uuid4(), datetime.utcnow()
-    held = dict(enc_name=encrypt_object_field(vault, sid, name, "name"), name_bi=name_blind_index(vault, name))
+    held = dict(enc_name=encrypt_object_field(vault, sid, name, "name"), name_bi=name_blind_index(vault, name),
+                user_id=w.owner, total_chunks=1)
     held.update(row)
     db = _session(w)
     try:
         db.add(m.ChunkedUploadSession(
-            id=sid, vault_id=vault, user_id=w.owner, total_size=len(data), total_chunks=1, chunks_received=1,
+            id=sid, vault_id=vault, total_size=len(data), chunks_received=1,
             bytes_received=len(data), created_at=now, last_chunk_at=now, expires_at=now + timedelta(hours=1),
             status="active", **held))
         db.commit()
@@ -63,7 +64,7 @@ def _open(w, name="plan.txt", data=b"the new one", vault=None, **row):
     return sid
 
 
-def _finish(w, sid, vault=None, **said):
+def _finish(w, sid, vault=None, who=None, **said):
     """Finish it, saying ``said`` in the request's body: the answer, or the refusal."""
     async def body():
         return json.loads(json.dumps(said))
@@ -71,7 +72,7 @@ def _finish(w, sid, vault=None, **said):
     db = _session(w)
     try:
         return run_coroutine(api._complete_chunked_upload(
-            vault or w.vault, sid, request, db.get(m.User, w.owner), db, None, _admit))
+            vault or w.vault, sid, request, db.get(m.User, who or w.owner), db, None, _admit, []))
     except api.HTTPException as refused:
         return refused
     finally:

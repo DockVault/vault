@@ -2774,6 +2774,8 @@ const _SSO_BACK_OF_A_SESSION = ['sso-linked', 'sso-test', 'sso-stepup'];
 // a page reloaded meanwhile cannot finish it (the code has left the address, and the tab's proof is spent), and its
 // sign-in screen says why it shows the form. Read, and forgotten, as the page loads.
 const SSO_FINISHING_KEY = 'dv_sso_finishing';
+// Which files an upload may replace, by its session (uploadManager._keepChoice): this tab's, until the sign-out.
+const UPLOAD_CHOICES_KEY = 'dv_upload_choices';
 
 // The page is going (pagehide: a reload, an address typed): a request it had under way is stopped with it, and what
 // would be shown about that is never seen; the page that follows says it (SSO_FINISHING_KEY).
@@ -5150,6 +5152,7 @@ function logout(how, reason) {
     state.rememberedVaults = {};
     try { sessionStorage.removeItem('dv_remembered'); } catch (_) {}
     try { sessionStorage.removeItem('dv_nav'); } catch (_) {}
+    try { sessionStorage.removeItem(UPLOAD_CHOICES_KEY); } catch (_) {}
 
     // Clear storage with helper (handles both localStorage and sessionStorage), but for a session that goes on in
     // this browser (above).
@@ -23614,8 +23617,10 @@ const uploadManager = {
                     && it.status !== 'uploading' && it.status !== 'completing') this.items.delete(id);
         }
         const toResume = [];
+        this._forgetChoices((id, kept) => kept.vault === vaultId && !serverIds.has(id) && !activeSessionIds.has(id));
         for (const s of sessions) {
             if (activeSessionIds.has(s.session_id)) continue; // already being uploaded here
+            const chosen = this._choiceKept(s.session_id);
 
             if (zk) {
                 // Zero-knowledge: resume only if we still hold the encrypted bytes locally.
@@ -23643,6 +23648,7 @@ const uploadManager = {
                         clientFileId: rec.clientFileId || null,
                         blobId: rec.blobId || null,
                         resumeCreatedAt: rec.createdAt || null,
+                        ...chosen,
                     });
                     continue;
                 }
@@ -23675,6 +23681,7 @@ const uploadManager = {
                         clientFileId: rec.clientFileId || null,
                         blobId: rec.blobId || null,
                         needsServerSync: true,  // re-sync received chunks from the server before replaying
+                        ...chosen,
                     });
                     toResume.push(id);  // auto-resume below: replay the remaining ciphertext chunks
                     continue;
@@ -23689,7 +23696,7 @@ const uploadManager = {
                     totalChunks: s.total_chunks, chunkSize: CHUNK_SIZE,
                     sessionId: s.session_id, received: new Set(),
                     status: 'needs-file', error: null, paused: true, cancelled: false,
-                    percent: s.percent || 0, isZk: true,
+                    percent: s.percent || 0, isZk: true, ...chosen,
                 });
                 continue;
             }
@@ -23703,7 +23710,7 @@ const uploadManager = {
                 totalChunks: s.total_chunks, chunkSize: CHUNK_SIZE,
                 sessionId: s.session_id, received: new Set(),
                 status: 'needs-file', error: null, paused: true, cancelled: false,
-                percent: s.percent || 0,
+                percent: s.percent || 0, ...chosen,
             });
         }
 
@@ -23807,6 +23814,7 @@ const uploadManager = {
         }
         it.received = new Set(data.received_chunks || []);
         if (data.chunk_size) it.chunkSize = data.chunk_size;
+        this._keepChoice(it);
 
         // Zero-knowledge: persist what a reload needs to continue this exact session. Done before
         // the first chunk goes out, so even an early reload is resumable. Fails soft if IndexedDB
@@ -24306,6 +24314,33 @@ const uploadManager = {
         return it.mayReplace && it.mayReplace.length ? it.mayReplace : 'none';
     },
 
+    // Which files the person was shown and chose to replace, kept in this tab by the upload's session: the row may be
+    // built again from the server's list (the vault opened again, the page loaded again), and the server does not know
+    // it. Ids alone, no name. A row with nothing kept (`unsure`) replaces nothing and asks.
+    _choices() {
+        try { return JSON.parse(sessionStorage.getItem(UPLOAD_CHOICES_KEY)) || {}; } catch (_) { return {}; }
+    },
+    _writeChoices(all) {
+        try {
+            if (Object.keys(all).length) sessionStorage.setItem(UPLOAD_CHOICES_KEY, JSON.stringify(all));
+            else sessionStorage.removeItem(UPLOAD_CHOICES_KEY);
+        } catch (_) { /* not kept: the row asks again */ }
+    },
+    _keepChoice(it) {
+        if (!it.sessionId || it.unsure || this._stale(it)) return;
+        this._writeChoices({ ...this._choices(), [it.sessionId]: { vault: it.vaultId, files: it.mayReplace || [] } });
+    },
+    _choiceKept(sessionId) {
+        const kept = this._choices()[sessionId];
+        return kept && Array.isArray(kept.files) ? { mayReplace: kept.files } : { mayReplace: [], unsure: true };
+    },
+    _forgetChoices(which) {
+        const all = this._choices(), gone = Object.keys(all).filter((id) => which(id, all[id]));
+        if (!gone.length) return;
+        gone.forEach((id) => { delete all[id]; });
+        this._writeChoices(all);
+    },
+
     // Its time ran out, perhaps while it waited for an answer, and the server has let go of its bytes: the next run
     // opens a new session and sends every one again. Answers the error that says so.
     async _overdue(it) {
@@ -24329,15 +24364,20 @@ const uploadManager = {
     // ---- A name that another file has after all --------------------------------------------------
     //
     // The server stored nothing and removed nothing: a file the person was not asked about has the name (a colleague
-    // stored it, or renamed one to it, meanwhile). What was sent stays on the server. The row says what is there now
-    // and asks again, with the same choices; the window opens by itself only where it interrupts nothing.
+    // stored it, or renamed one to it, meanwhile), or they may not replace the one they were asked about. What was sent
+    // stays on the server. The row says what is there now and asks again, with the choices they have now; the window
+    // opens by itself only where it interrupts nothing. "Another file has this name now" is said only when it is so.
     //
     // "Keep both" goes on to the next free name without asking, and so does a file a chat message waits for.
     _nameIsTaken(it, refusal) {
         if (it.paused) it.paused = false;                  // there is nothing left to pause: it waits for an answer
         it.standing = refusal.standing;
         it.canReplace = refusal.canReplace;
+        const shown = it.mayReplace || [];
+        it.wasThere = !!it.unsure || (it.standing.length > 0 && it.standing.every(f => shown.includes(f.id)));
         it.mayReplace = [];
+        it.unsure = false;
+        this._forgetChoices((id) => id === it.sessionId);  // built again from the server's list, it is not known
         it.status = 'asks';
         this.render();
         if (it.keepBoth || it.watch) { this._keepBoth(it); return; }
@@ -24372,6 +24412,9 @@ const uploadManager = {
                 if (!waits(it)) return null;
                 const shown = [it, ...[...this.items.values()].filter(o => o !== it && waits(o) && this._samePlace(o, it))]
                     .map(row => ({ row, standing: row.standing }));
+                // The right may have been given, or taken away, since the vault answered.
+                const may = await mayReplaceFilesIn(it.vaultId, null);
+                if (may !== null) shown.forEach(({ row }) => { row.canReplace = may && row.standing.length > 0; });
                 const others = [];
                 for (const { row } of shown.slice(1)) {
                     others.push({ name: await this._ownName(row), words: this._standingWords(row), canReplace: row.canReplace });
@@ -24379,7 +24422,8 @@ const uploadManager = {
                 const still = (s) => waits(s.row) && s.row.standing === s.standing;
                 if (!still(shown[0]) || (byItself && document.querySelector('.modal.active'))) return null;
                 const said = await resolveUploadConflict(name, this._freeName(it, name), 'taken',
-                    { words: this._standingWords(it), canReplace: it.canReplace, others });
+                    { words: this._standingWords(it), canReplace: it.canReplace, others,
+                      mayNot: !(may ?? it.canReplace), wasThere: it.wasThere });
                 if (said.closed || !still(shown[0])) return null;    // closed: the row goes on waiting
                 answered = (said.applyAll && said.action !== 'rename' ? shown : shown.slice(0, 1))
                     .filter(still).map(s => s.row);
@@ -24406,6 +24450,7 @@ const uploadManager = {
         } else if (answer.action === 'overwrite') {
             if (!it.canReplace) return;
             it.mayReplace = it.standing.map(f => f.id);
+            this._keepChoice(it);
             it.replaces = { known: this._knownFrom(this._sameNameRows(it)) };
             it.askedAt = ++this.seq;
             this._start(it);
@@ -25279,7 +25324,8 @@ const uploadManager = {
         if (it.status === 'asks') {
             const words = this._standingWords(it);
             sub.className = 'up-sub up-warn';
-            sub.replaceChildren(document.createTextNode('Another file with this name is in the folder now'
+            sub.replaceChildren(document.createTextNode((it.wasThere ? 'A file with this name is already in this folder'
+                : 'Another file with this name is in the folder now')
                 + (words ? ` (${words})` : '') + '. Nothing was replaced. Choose what happens with yours.'));
             return;
         }
@@ -25398,7 +25444,8 @@ function uniqueUploadName(name, existing) {
 // `heldBy`: 'file' when a committed file has the name, 'upload' when only an upload still in the
 // tray does. "Already exists" is not true of the second, and "replace the existing file" would be
 // an offer to replace something the user cannot find in the folder. 'taken' when a file took the name after the
-// first answer: `standing` says what it is ({ words, canReplace }).
+// first answer: `standing` says what it is ({ words, canReplace }), and `wasThere` that it may well have been there
+// before. `mayNot`: this person may not replace files here, so Replace is not offered, and the window says why.
 //
 // However the window goes away (Escape, a click beside it, its X, closed with every other), the question is answered:
 // skip this file, this one alone (`closed`: not by the button). Left open, the files after it were never uploaded and
@@ -25413,15 +25460,20 @@ function resolveUploadConflict(name, autoName, heldBy, standing) {
         document.getElementById('uc-name').textContent = name;
         const uploading = heldBy === 'upload', taken = heldBy === 'taken';
         const say = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
-        say('uc-title', uploading ? 'File is still uploading' : taken ? 'Another file has this name now'
-            : 'File already exists');
+        const wasThere = taken && standing.wasThere, words = taken && standing.words ? ` (${standing.words})` : '';
+        say('uc-title', uploading ? 'File is still uploading'
+            : wasThere ? 'A file with this name is already in this folder'
+            : taken ? 'Another file has this name now' : 'File already exists');
         say('uc-what', uploading ? 'is still being uploaded to this folder.' : !taken ? 'already exists in this folder.'
-            : `is in this folder now${standing.words ? ` (${standing.words})` : ''}, and you were not asked about that `
-              + 'one. Nothing was replaced, and yours is not stored yet.');
+            : (wasThere ? `is already in this folder${words}. `
+                : `is in this folder now${words}, and you were not asked about that one. `)
+              + 'Nothing was replaced, and yours is not stored yet.');
         say('uc-replace-label', uploading ? 'Replace the upload in progress' : taken ? 'Replace that file'
             : 'Replace the existing file');
         const replaceRow = document.getElementById('uc-replace-label').closest('label');
-        replaceRow.style.display = taken && !standing.canReplace ? 'none' : '';
+        const mayNot = !!(standing && standing.mayNot);
+        replaceRow.style.display = mayNot || (taken && !standing.canReplace) ? 'none' : '';
+        document.getElementById('uc-may-not').hidden = !mayNot;
         document.getElementById('uc-auto').textContent = autoName;
         const renameInput = document.getElementById('uc-rename');
         const applyAll = document.getElementById('uc-applyall');
@@ -25487,6 +25539,20 @@ function resolveUploadConflict(name, autoName, heldBy, standing) {
         if (window.Dialogs) window.Dialogs.own(modal, onClose);
         modal.classList.add('active');
     });
+}
+
+// Whether this person may replace files in the vault: asked as a question opens, for the right may have been given or
+// taken away since the vault was opened. No answer: `otherwise`, and the vault has the last word when the file comes.
+async function mayReplaceFilesIn(vaultId, otherwise) {
+    const stop = new AbortController(), end = setTimeout(() => stop.abort(), 5000);
+    try {
+        const r = await fetch(`${API_BASE}/vaults/${vaultId}`,
+            { headers: { ...authHeaders(authToken), 'X-Access-Check': '1' }, signal: stop.signal });
+        const said = r.ok ? (await r.json()).can_replace_files : null;
+        return typeof said === 'boolean' ? said : otherwise;
+    } catch (_) {
+        return otherwise;
+    } finally { clearTimeout(end); }
 }
 
 // One question in the window at a time, in the order they came: `ask` opens it when it is its turn.
@@ -25723,6 +25789,8 @@ async function prepareUploads(arr, _place, epoch, held) {
     const refused = new Set();   // entries refused per-file (over-threshold in a non-streaming context)
     const skipped = [];    // the names of the files skipped at the question: the tray says them
     let blanket = null;    // {action} once "apply to all" is chosen
+    let may = null;        // whether this person may replace files here, as of the last question about one
+    const _mayNow = () => mayReplaceFilesIn(_place.vaultId, true);
 
     for (const file of arr) {
         if (!held.wants(file)) continue;
@@ -25733,10 +25801,20 @@ async function prepareUploads(arr, _place, epoch, held) {
             continue;
         }
         const autoName = await _uniqueName(picked);
+        const by = _heldBy(file);
         let choice = blanket;
+        // "Replace" for all, said of an upload on its way, is not said of a file this person may not replace.
+        if (choice && choice.action === 'overwrite' && by === 'file') {
+            if (may === null) may = await _mayNow();
+            if (!may) choice = null;
+        }
         if (!choice) {
-            choice = await askInTurn(() => ((uploadManager._epoch || 0) !== epoch ? { action: 'skip' }
-                : resolveUploadConflict(picked, autoName, _heldBy(file))));
+            choice = await askInTurn(async () => {
+                if (by === 'file') may = await _mayNow();
+                const mayNot = by === 'file' && !may;
+                return (uploadManager._epoch || 0) !== epoch ? { action: 'skip' }
+                    : resolveUploadConflict(picked, autoName, by, { mayNot });
+            });
             if ((uploadManager._epoch || 0) !== epoch) return 0;   // the sign-out closed the question
             if (choice.applyAll && choice.action !== 'rename') blanket = { action: choice.action };
         }

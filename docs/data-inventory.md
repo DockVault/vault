@@ -529,6 +529,9 @@ keeps the vault's sentence for that refusal and the last 24 characters of the se
 in those seconds does not offer to stay signed in. After a session has ended, the tab's session storage keeps, for
 the page that shows the sign-in screen, the account's id, the session's id and where the tab was, as ids without any
 name, so that the tab can open there when the same person signs in again in any tab; it is read once and removed.
+While uploads are open, the tab's session storage keeps which files each of them may replace (`dv_upload_choices`: the
+ids of the upload, the vault and the files, no name), until the vault's list no longer has the upload or the person
+signs out.
 When the same person signs in over a running session, local storage keeps the ids of the sign-ins that one replaced
 (at most eight), until another sign-in. Signing out removes the cookie, the marker, the account details, that refusal
 and the unlock state. The browser keeps the cookie up to 24 hours after the session's end, where it

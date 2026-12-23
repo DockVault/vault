@@ -115,6 +115,8 @@ def test_whoever_may_not_delete_there_replaces_nothing(web, monkeypatch, act, wh
         refused = _ask(w, monkeypatch, act, mine, **him, **said)
         assert isinstance(refused, api.HTTPException) and refused.status_code == 409, (said, refused)
         assert not (getattr(refused, "more", None) or {}).get("can_replace"), said
+        if "replaces" in said:                      # it named the file: told which one is there, and that it may not
+            assert (refused.more["reason"], refused.more["can_replace"]) == ("name_taken", False), said
         assert _files(w, w.there) == {there: ("plan.txt", b"the old one")} and mine in _files(w), said
     # The same credential with the right does it: the refusals above were for the right alone.
     if "limited" in him:
@@ -185,6 +187,79 @@ def test_who_stands_in_the_way_is_told_as_the_folder_shows_it(web):
         assert api._of_the_files_seen(db, user, w.vault, frozenset([old])) == frozenset()
     finally:
         db.close()
+
+
+def _bob_may(w, delete):
+    with w.engine.begin() as c:
+        c.execute(m.vault_members.update().where(m.vault_members.c.vault_id == w.vault,
+                                                 m.vault_members.c.user_id == w.bob).values(delete_permission=delete))
+
+
+def test_the_right_to_replace_is_asked_again_as_the_file_is_stored(web, monkeypatch):
+    """Taken away while the bytes were written: the file stays, and the upload waits for its person. Mutation: only
+    the first look asks -> the old file is gone."""
+    w = web
+    old = _stored(w)
+    monkeypatch.setattr(api, "_admitted_again",
+                        lambda db, token, vid, *a, **k: (db.get(m.User, w.bob), db.get(m.Vault, vid)))
+    sid = _open(w, user_id=w.bob)
+    _once(monkeypatch, "upload_file_streaming", lambda: _bob_may(w, False))
+    told, store = [], vs.VaultService.finalize_streaming_upload
+    monkeypatch.setattr(vs.VaultService, "finalize_streaming_upload",
+                        lambda self, *a, **k: told.append(k["may_replace"]) or store(self, *a, **k))
+    for _ in range(2):                              # as it is stored, and when it is sent again: at the first look
+        refused = _finish(w, sid, who=w.bob, replaces=[old])
+        assert (refused.status_code, refused.more["reason"], refused.more["can_replace"]) == (409, "name_taken", False)
+    # The service is told that nothing may go: the rule for names in the database does not see every double name of a
+    # zero-knowledge vault.
+    assert told == [frozenset()], told
+    assert "only somebody who may delete files here can replace it" in refused.detail, refused.detail
+    assert _files(w) == {old: ("plan.txt", b"the old one")} and _state(w).sessions[sid] == "active"
+    # Nothing to replace is no matter of that right, and with it the same bytes are stored.
+    free = _finish(w, _open(w, "free.txt", user_id=w.bob), who=w.bob, replaces=[old])["id"]
+    _bob_may(w, True)
+    new = _finish(w, sid, who=w.bob, replaces=[old])["id"]
+    assert _files(w) == {free: ("free.txt", b"the new one"), new: ("plan.txt", b"the new one")}
+
+
+def test_a_refused_upload_gives_its_name_back_and_one_still_on_its_way_keeps_it(web, monkeypatch):
+    """Through the route. Mutations: not given back -> a colleague's list says "uploading" for as long as it waits;
+    given back when the vault was only busy, or a part was missing -> somebody else takes the name from under it."""
+    w, gave = web, []
+    monkeypatch.setattr(api, "_release_web_upload_name",
+                        lambda vault, folders, name, session: gave.append((vault, folders, name, session)))
+
+    def refused(sid, **said):
+        async def body():
+            return said
+        db = _session(w)
+        try:
+            with pytest.raises(api.HTTPException) as answer:
+                run_coroutine(inspect.unwrap(api.complete_chunked_upload)(
+                    w.vault, sid, SimpleNamespace(**{**vars(REQUEST), "json": body}), db.get(m.User, w.owner), db,
+                    None))
+            return answer.value.status_code
+        finally:
+            db.close()
+    old = _stored(w)
+    gave.clear()
+    sid = _open(w)
+    assert refused(sid, replaces="none") == 409 and gave == [(w.vault, [None], "plan.txt", sid)], gave
+    # Sent again under another name that is taken too: that name, not the first one's.
+    _stored(w, "second.txt")
+    gave.clear()
+    assert refused(sid, replaces="none", new_name={"file_name": "second.txt"}) == 409
+    assert gave[-1] == (w.vault, [None], "second.txt", sid), gave
+    gave.clear()
+    part = _open(w, "half.txt", total_chunks=2)
+    assert refused(part, replaces="none") == 409 and gave == [], gave
+    with monkeypatch.context() as busy:
+        def full(*args, **kwargs):
+            raise api.HTTPException(status_code=503, detail="busy")
+        busy.setattr(api, "_refuse_a_taken_name", full)
+        assert refused(sid, replaces=[old]) == 503 and gave == [], gave
+    # No upload of that id: there is no name to give back.
+    assert refused(uuid.uuid4()) == 404 and gave == []
 
 
 def test_a_new_name_leaves_the_first_one_free(web, monkeypatch):

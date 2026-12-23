@@ -68,6 +68,8 @@ let answer = { action: 'skip' };                  // the user's answer to a same
 const asked = [];
 let ask = async () => answer;
 let resolveUploadConflict = (name) => { asked.push(name); return ask(name); };
+let may = true, mayAsked = 0;                      // whether the person may replace files, and how often it was asked
+const mayReplaceFilesIn = async () => { mayAsked += 1; return may; };
 const noted = [];                                  // the skipped files the tray is told of, batch by batch
 let _questions = Promise.resolve(), listed = true, modalOpen = false;
 const listedHere = () => listed;
@@ -353,6 +355,29 @@ def test_one_answer_for_all_and_two_files_of_one_name_in_one_drop():
     """)
     assert out["all"] == [["a"], [["a", "id-a"], ["b", "id-b"], ["free", None], ["c", "id-c"]]], out
     assert len(set(out["names"])) == 2 and "a" not in out["names"], out["names"]
+
+
+def test_replace_is_not_offered_to_somebody_who_may_not_delete():
+    """The question knows it before a byte is sent. "Replace" for all, said of an upload of theirs that is on its way,
+    is not said of a file: that one is asked about, without it."""
+    out = _upload_files(ONE_EACH + """
+    const told = [];
+    resolveUploadConflict = async (name, free, by, more) => { told.push([name, by, !!(more && more.mayNot)]);
+        return by === 'upload' ? { action: 'overwrite', applyAll: true } : { action: 'autorename', name: free }; };
+    const go = async (names, right) => { may = right; mayAsked = 0; told.length = 0; enqueued.length = 0;
+        await uploadFiles(names.map((name) => file(name, 1))); return [told.slice(), went(), mayAsked]; };
+    out.may = await go(['a'], true); out.may_not = await go(['a', 'b'], false);
+    uploadManager.items.set('u', { id: 'u', fileName: 'u' });
+    out.after_all = await go(['u', 'a'], false); out.for_all = await go(['u', 'a', 'b', 'c'], true);
+    """)
+    assert out["may"][0] == [["a", "file", False]], out["may"]
+    assert out["may_not"][0] == [["a", "file", True], ["b", "file", True]], out["may_not"]
+    # (mutation: the answer for all counts for a file they may not replace -> asked once, and sent for nothing -> red.)
+    assert out["after_all"][0] == [["u", "upload", False], ["a", "file", True]], out["after_all"]
+    assert ["a", "id-a"] not in out["after_all"][1], out["after_all"]
+    # Allowed, the one answer is for all of them, and the vault is asked once, not for each file.
+    assert out["for_all"][0] == [["u", "upload", False]] and out["for_all"][2] == 1, out["for_all"]
+    assert out["for_all"][1][1:] == [["a", "id-a"], ["b", "id-b"], ["c", "id-c"]], out["for_all"]
 
 
 def test_a_drop_that_waited_looks_again_when_its_turn_comes():

@@ -263,7 +263,7 @@ def test_what_an_entry_replaces_travels_on_the_entry_and_names_no_upload():
     # (mutation: derive it after the conflict loop -> red.)
     assert code.index("for (const file of arr) _picked.set(file, await _indexOf(_named(file)));") \
         < code.index("const _nameIsHeld = (file) =>") \
-        < code.index("resolveUploadConflict(picked, autoName, _heldBy(file))")
+        < code.index("resolveUploadConflict(picked, autoName, by, { mayNot })")
 
 
 def test_who_an_upload_replaces_run_against_the_shipped_resolver():
@@ -405,6 +405,7 @@ const state = { currentVault: { id: 'V', zk: false }, currentFolderId: null, cur
 const showError = (m) => errors.push(m);
 const isZkVault = (v) => !!v.zk;
 let wander = null;                                         // where the user walks to while being asked
+const mayReplaceFilesIn = async () => true;
 const resolveUploadConflict = async (name, autoName, by) => { asked.push(name); offered.push(autoName); heldBy.push(by);
     if (wander) state.currentFolderId = wander; return { action: answer, name: autoName }; };
 const zkGetCurrentDekVersion = async () => 2, zkGetVaultDek = async () => 'dek';
@@ -822,7 +823,8 @@ const API_BASE = '';
 let reply;
 const fetch = async () => ({ ok: true, json: async () => reply });
 const um = { _vaultHeaders() { return {}; },
-""" + "".join(_uploader_method(js, n) for n in ("_serverMs", "async _init", "_stale", "_send", "_signedOutError", "_mayReplace")) + """
+""" + "".join(_uploader_method(js, n) for n in ("_serverMs", "async _init", "_stale", "_send", "_signedOutError",
+                                                   "_mayReplace", "_choices", "_writeChoices", "_keepChoice")) + """
 };
 const open = async (created_at) => { reply = { session_id: 'S', received_chunks: [], created_at };
     const it = { vaultId: 'V', isZk: false, fileName: 'X', file: { type: '' }, totalSize: 1, totalChunks: 1, chunkSize: 1, folderId: null };
@@ -893,9 +895,12 @@ const document = { getElementById: el }, window = {};
 """ + fn + """
 const ask = (by, there) => { resolveUploadConflict('X', 'X - 1', by, there);
     return [els['uc-title'].textContent, els['uc-what'].textContent, els['uc-replace-label'].textContent]
-        .concat(there ? [els.row.style.display] : []); };
+        .concat(there ? [els.row.style.display, els['uc-may-not'].hidden] : []); };
 process.stdout.write(JSON.stringify({ taken: ask('taken', { words: '20 B by olga', canReplace: true }),
-    mayNot: ask('taken', { words: '', canReplace: false }), upload: ask('upload'), row: els.row.style.display, file: ask('file'), unsaid: ask(undefined) }));
+    mayNot: ask('taken', { words: '', canReplace: false }),
+    noRight: ask('taken', { words: '20 B', canReplace: false, mayNot: true, wasThere: true }),
+    first: ask('file', { mayNot: true }),
+    upload: ask('upload'), row: els.row.style.display, file: ask('file'), unsaid: ask(undefined) }));
 """
     done = subprocess.run([node, "-"], input=with_it(harness), capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -907,15 +912,21 @@ process.stdout.write(JSON.stringify({ taken: ask('taken', { words: '20 B by olga
     # somebody who may.
     assert out["taken"] == [
         "Another file has this name now", "is in this folder now (20 B by olga), and you were not asked about "
-        "that one. Nothing was replaced, and yours is not stored yet.", "Replace that file", ""], out["taken"]
+        "that one. Nothing was replaced, and yours is not stored yet.", "Replace that file", "", True], out["taken"]
     assert out["mayNot"][1].startswith("is in this folder now, and you were not asked about that one. ")
     assert out["mayNot"][3] == "none" and out["row"] == ""
+    # Not another file: the one that was there. And not offered to somebody who may not, with the reason.
+    assert out["noRight"] == [
+        "A file with this name is already in this folder", "is already in this folder (20 B). Nothing was replaced, "
+        "and yours is not stored yet.", "Replace that file", "none", False], out["noRight"]
     existing = ["File already exists", "already exists in this folder.", "Replace the existing file"]
+    assert out["first"] == [*existing, "none", False], out["first"]
     assert out["file"] == existing and out["unsaid"] == existing      # and it is set back every time
     # The page has the three places the wording goes.
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
-    for anchor in ('id="uc-title"', 'id="uc-what"', 'id="uc-replace-label"'):
+    for anchor in ('id="uc-title"', 'id="uc-what"', 'id="uc-replace-label"', 'id="uc-may-not"'):
         assert html.count(anchor) == 1, anchor
+    assert "You can add files here, but only somebody who may delete them can replace one." in html
 
 
 def test_the_tray_as_the_shipped_producers_build_it():
@@ -928,6 +939,10 @@ def test_the_tray_as_the_shipped_producers_build_it():
 const API_BASE = '', CHUNK_SIZE = 10;
 const state = { currentVault: { id: 'V' }, currentFolderId: null };
 let zkVault = false, saved = null;
+// What was chosen for three uploads: one listed, one of this vault that is gone, and one of another vault.
+const UPLOAD_CHOICES_KEY = 'k', stored = { k: JSON.stringify({ older: { vault: 'V', files: ['F'] },
+    ended: { vault: 'V', files: ['E'] }, elsewhere: { vault: 'W', files: ['W'] } }) };
+const sessionStorage = { getItem: (k) => stored[k] || null, setItem: (k, v) => { stored[k] = v; } };
 const isZkVault = () => zkVault;
 const zkUploadStore = { get: async () => saved, allForVault: async () => [] };
 let listed = [], signOutDuringFetch = false;
@@ -941,7 +956,8 @@ const um = { items: new Map(), seq: 0, started: [], render() {}, _vaultHeaders()
     _newId() { return 'up_' + (++this.seq); },
     _epoch: 0, _aborts: new Set(),
 """ + "".join(_uploader_method(js, n) for n in (
-        "enqueueNamed", "_start", "_serverMs", "async _refreshResumableInner",
+        "_choices", "_writeChoices", "_choiceKept", "_forgetChoices", "enqueueNamed", "_start", "_serverMs",
+        "async _refreshResumableInner",
         # the one door every request goes through, and the throwaway run a non-run request uses
         "_stale", "_send", "_signedOutError", "_transientRun", "_endTransientRun")) + """
 };
@@ -960,7 +976,8 @@ const sess = (id, created_at) => ({ session_id: id, file_name: 'X', total_size: 
               sess('kept2', '2026-01-01T00:00:00')];
     await um._refreshResumableInner();
     const rows = [...um.items.values()].map(r => ({ id: r.id, sessionId: r.sessionId || null, order: r.order, restored: !!r.restored,
-        startedAt: r.startedAt || 0, status: r.status }));
+        startedAt: r.startedAt || 0, status: r.status, may: r.mayReplace, unsure: !!r.unsure }));
+    const choices = Object.keys(JSON.parse(stored.k));
     // A zero-knowledge session whose ciphertext IS saved here is resumed automatically. Its row is
     // built paused, and a run no longer un-pauses a row by itself -- so the automatic resume has to.
     um.started.length = 0; zkVault = true; saved = { blob: { size: 5 }, chunkSize: 5 };
@@ -974,7 +991,7 @@ const sess = (id, created_at) => ({ session_id: id, file_name: 'X', total_size: 
     listed = [sess('after-signout', '2026-01-04T00:00:00')];
     await um._refreshResumableInner();
     const afterSignOut = { rows: [...um.items.values()].length, aborts: um._aborts.size };
-    process.stdout.write(JSON.stringify({ rows, autoStarted, dropped, afterSignOut,
+    process.stdout.write(JSON.stringify({ rows, autoStarted, dropped, afterSignOut, choices,
         newer: Date.parse('2026-01-02T00:00:00Z'), older: Date.parse('2026-01-01T00:00:00Z') }));
 })().catch(e => { process.stderr.write(String(e && e.stack || e)); process.exit(1); });
 """
@@ -1007,6 +1024,11 @@ const sess = (id, created_at) => ({ session_id: id, file_name: 'X', total_size: 
     assert by_session["newer"]["startedAt"] == out["newer"] and by_session["older"]["startedAt"] == out["older"]
     assert by_session["newer"]["order"] < by_session["older"]["order"]
     assert by_session["newer"]["status"] == "needs-file"
+    # With what the person chose for it; one nobody knows of replaces nothing. What was chosen for an upload that is
+    # gone goes too, but not another vault's. (mutation: rebuilt without it -> red.)
+    assert (by_session["older"]["may"], by_session["older"]["unsure"]) == (["F"], False)
+    assert (by_session["newer"]["may"], by_session["newer"]["unsure"]) == ([], True)
+    assert out["choices"] == ["older", "elsewhere"], out["choices"]
     assert not any(r["sessionId"] == "kept" and r["id"] != "listedRestored" for r in out["rows"]), "a listed session was rebuilt twice"
 
 

@@ -172,6 +172,7 @@ def test_the_same_answer_for_all_is_for_the_files_the_window_names(admin, two):
         ada.wait_for_timeout(700)
     assert not ACTIVE.search(ada.locator(QUESTION).get_attribute("class"))
     ada.locator("#upload-tray").get_by_role("button", name="Choose what happens with this file").last.click()
+    expect(ada.locator(QUESTION)).to_have_class(ACTIVE, timeout=20000)
     expect(ada.locator("#uc-applyall-label")).to_have_text("Do the same with the other file that waits in this folder:")
     expect(ada.locator("#uc-others li")).to_have_count(1)
     expect(ada.locator("#uc-others")).to_contain_text("13 B")
@@ -267,6 +268,165 @@ def test_somebody_who_lost_the_right_to_write_meanwhile_stores_and_replaces_noth
     ada.click("#uc-confirm")
     expect(_row(ada, "plan.txt").locator(".up-error")).to_be_visible(timeout=20000)
     assert _listed(admin, vault) == {"a.txt": b"the old one", "plan.txt": b"from Bob"}
+
+
+MAY_NOT = "You can add files here, but only somebody who may delete them can replace one."
+REPLACE = f'{QUESTION} label:has(input[value="overwrite"])'
+
+
+def _level(admin, vault, person, level):
+    given = admin.post(f"/vaults/{vault}/permissions", json={"user_id": person["id"], "level": level})
+    assert given.status_code in (200, 201), given.text
+
+
+def _uploading(page, name):
+    return page.locator(ROWS).locator("tr", has_text=name).filter(has_text="Uploading…")
+
+
+def _open_again(page, vault):
+    """The page loaded again, and the vault opened in it."""
+    page.reload()
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=20000)
+    page.wait_for_load_state("networkidle")
+    page.evaluate("(id) => { openVault(id); }", vault)
+    expect(page.locator(ROWS).get_by_text("a.txt", exact=True)).to_be_visible(timeout=20000)
+
+
+def _pick_again(page, name, content):
+    """Resume, on the row the page built from the server's list: it asks for the file again."""
+    with page.expect_file_chooser() as chooser:
+        _row(page, name).get_by_role("button", name="Resume").click()
+    chooser.value.set_files(_file(name, content))
+
+
+def _listed_soon(page, client, vault, wanted):
+    """The vault's files, once an upload has come to its end. Not told by its row: one that the page built from the
+    server's list goes with the next look at that list."""
+    for _ in range(40):
+        if _listed(client, vault) == wanted:
+            break
+        page.wait_for_timeout(500)
+    assert _listed(client, vault) == wanted
+
+
+def test_somebody_who_may_not_delete_is_not_offered_replace_and_is_told_why(admin, two):
+    vault, (ada, ada_is), _ = two
+    _level(admin, vault, ada_is, "write")                            # her page is open, and stays so
+    _pick(ada, "a.txt", b"from Ada")
+    expect(ada.locator(QUESTION)).to_have_class(ACTIVE, timeout=20000)
+    expect(ada.locator("#uc-may-not")).to_have_text(MAY_NOT)
+    expect(ada.locator("#uc-may-not")).to_be_visible()
+    expect(ada.locator(REPLACE)).to_be_hidden()
+    _choose(ada, "autorename")
+    _done(ada, "a - 1.txt")
+    assert _listed(admin, vault) == {"a.txt": b"the old one", "a - 1.txt": b"from Ada"}
+    # Given the right, she is offered it at the next question, on the same page.
+    _level(admin, vault, ada_is, "delete")
+    _pick(ada, "a.txt", b"Ada's version")
+    expect(ada.locator(REPLACE)).to_be_visible(timeout=20000)
+    expect(ada.locator("#uc-may-not")).to_be_hidden()
+    _choose(ada, "overwrite")
+    _done(ada, "a.txt")
+    assert _listed(admin, vault) == {"a.txt": b"Ada's version", "a - 1.txt": b"from Ada"}
+
+
+@pytest.mark.parametrize("question", ["the first one", "the one after its name was taken"])
+def test_the_right_taken_away_while_the_question_is_open(admin, two, question):
+    """She answers "Replace" to a window that still offers it: nothing is replaced, and she is asked without it."""
+    vault, (ada, ada_is), (_, bob_is) = two
+    if question == "the first one":
+        name, stands = "a.txt", b"the old one"
+        _pick(ada, name, b"from Ada")
+    else:
+        name, stands = "plan.txt", b"from Bob"
+        ada.evaluate(HOLD)
+        _pick(ada, name, b"from Ada")
+        _held(ada)
+        _bob_takes(name, vault, bob_is, stands)
+        ada.evaluate("() => window.__go()")
+    expect(ada.locator(REPLACE)).to_be_visible(timeout=20000)
+    _level(admin, vault, ada_is, "write")
+    _choose(ada, "overwrite")
+    expect(ada.locator("#uc-may-not")).to_be_visible(timeout=20000)
+    expect(ada.locator(QUESTION)).to_have_class(ACTIVE)
+    expect(ada.locator("#uc-title")).to_have_text("A file with this name is already in this folder")
+    expect(ada.locator(REPLACE)).to_be_hidden()
+    assert _listed(admin, vault)[name] == stands
+    _choose(ada, "autorename")
+    kept = name.replace(".txt", " - 1.txt")
+    _done(ada, kept)
+    listed = _listed(admin, vault)
+    assert (listed[name], listed[kept]) == (stands, b"from Ada")
+
+
+def test_an_upload_refused_for_the_right_alone_waits_and_nobody_sees_it_uploading(admin, two):
+    vault, (ada, ada_is), (bob, _) = two
+    ada.evaluate(HOLD)
+    _pick(ada, "a.txt", b"from Ada")
+    _choose(ada, "overwrite")
+    _held(ada)
+    expect(_uploading(bob, "a.txt")).to_have_count(1, timeout=20000)  # every byte is there, and nothing stored yet
+    expect(_uploading(bob, "a.txt")).to_contain_text(ada_is["_username"])
+    _level(admin, vault, ada_is, "write")
+    ada.evaluate("() => window.__go()")
+    # Nobody has put another file there: it is the one she was shown, and she is not told anything else.
+    expect(ada.locator("#uc-title")).to_have_text("A file with this name is already in this folder", timeout=20000)
+    expect(ada.locator("#uc-what")).to_contain_text("is already in this folder (11 B")
+    expect(ada.locator("#uc-may-not")).to_be_visible()
+    expect(ada.locator(REPLACE)).to_be_hidden()
+    ada.locator(f"{QUESTION} .modal-close").click()
+    row = _row(ada, "a.txt")
+    expect(row.locator(".up-sub")).to_contain_text("A file with this name is already in this folder")
+    # It waits for her: Bob's list does not call it an upload, and he can put his own there.
+    expect(_uploading(bob, "a.txt")).to_have_count(0, timeout=20000)
+    # The right given meanwhile: her own button asks again, with Replace, on the same page.
+    _level(admin, vault, ada_is, "delete")
+    row.get_by_role("button", name="Choose what happens with this file").click()
+    expect(ada.locator(REPLACE)).to_be_visible(timeout=20000)
+    _choose(ada, "overwrite")
+    _done(ada, "a.txt")
+    assert _listed(admin, vault) == {"a.txt": b"from Ada"}
+
+
+def test_what_was_chosen_is_known_after_the_page_was_loaded_again(admin, two):
+    vault, (ada, _), _ = two
+    ada.evaluate(HOLD)
+    _pick(ada, "a.txt", b"from Ada")
+    _choose(ada, "overwrite")
+    _held(ada)
+    kept = ada.evaluate("() => sessionStorage.getItem('dv_upload_choices')")
+    assert kept and "a.txt" not in kept and _file_id(admin, vault, "a.txt") in kept, kept
+    _open_again(ada, vault)
+    _pick_again(ada, "a.txt", b"from Ada")
+    _listed_soon(ada, admin, vault, {"a.txt": b"from Ada"})          # chosen already: not asked a second time
+    assert not ACTIVE.search(ada.locator(QUESTION).get_attribute("class"))
+    # Nothing of it is left once the person has signed out.
+    ada.evaluate("() => { sessionStorage.setItem('dv_upload_choices', '{\"x\":{}}'); logout('asked'); }")
+    expect(ada.locator("#login-screen")).to_be_visible(timeout=20000)
+    assert ada.evaluate("() => sessionStorage.getItem('dv_upload_choices')") is None
+
+
+@pytest.mark.parametrize("how", ["nobody knows", "a colleague replaced it"])
+def test_a_file_they_were_not_shown_is_never_replaced_after_the_page_was_loaded_again(admin, two, how):
+    vault, (ada, _), (_, bob_is) = two
+    ada.evaluate(HOLD)
+    _pick(ada, "a.txt", b"from Ada")
+    _choose(ada, "overwrite")
+    _held(ada)
+    if how == "nobody knows":                                        # as in another browser, or a tab closed since
+        ada.evaluate("() => sessionStorage.removeItem('dv_upload_choices')")
+        title, stands = "A file with this name is already in this folder", b"the old one"
+    else:
+        gone = admin.post(f"/vaults/{vault}/files/{_file_id(admin, vault, 'a.txt')}/delete", json={})
+        assert gone.status_code in (200, 204), gone.text
+        _bob_takes("a.txt", vault, bob_is, b"Bob's version")
+        title, stands = "Another file has this name now", b"Bob's version"
+    _open_again(ada, vault)
+    _pick_again(ada, "a.txt", b"from Ada")
+    expect(ada.locator("#uc-title")).to_have_text(title, timeout=20000)
+    assert _listed(admin, vault) == {"a.txt": stands}
+    _choose(ada, "autorename")
+    _listed_soon(ada, admin, vault, {"a.txt": stands, "a - 1.txt": b"from Ada"})
 
 
 def test_an_upload_whose_time_ran_out_while_it_waited_can_be_sent_again(admin, two):

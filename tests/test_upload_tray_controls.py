@@ -177,6 +177,11 @@ const questions = [], noted = []; let answers = [], modalOpen = false;
 const document = { getElementById: () => null,
     querySelector: (sel) => (sel === '.modal.active' && modalOpen ? {} : null) };
 const resolveUploadConflict = async (...asked) => { questions.push(asked); return answers.shift(); };
+// Whether the person may replace files now: what the vault answered last, unless a test gives or takes the right.
+let mayNow = null; const mayReplaceFilesIn = async (vault, otherwise) => (mayNow === null ? otherwise : mayNow);
+const UPLOAD_CHOICES_KEY = 'dv_upload_choices', stored = new Map();
+const sessionStorage = { getItem: (k) => (stored.has(k) ? stored.get(k) : null), setItem: (k, v) => stored.set(k, v),
+    removeItem: (k) => stored.delete(k) };
 let _questions = Promise.resolve();
 ASK_IN_TURN
 const listedHere = () => true, formatBytes = (n) => n + ' B', parseServerTime = (t) => (t ? new Date(t) : null);
@@ -231,7 +236,8 @@ LIFTED = ("async _run(id) {", "async _serverHoldsAll(it) {", "async _fireReplace
           "async _persistResume(it) {", "_refusal(answer, sentence) {", "async _placeIsGone(it, reason) {",
           "_fileAtHand(it) {",
           # a name that another file has after all
-          "_mayReplace(it) {", "async _overdue(it) {", "_nameIsTaken(it, refusal) {", "_standingWords(it) {",
+          "_mayReplace(it) {", "_choices() {", "_writeChoices(all) {", "_keepChoice(it) {", "_choiceKept(sessionId) {",
+          "_forgetChoices(which) {", "async _overdue(it) {", "_nameIsTaken(it, refusal) {", "_standingWords(it) {",
           "async choose(id, byItself) {", "async _answered(it, answer) {", "_freeName(it, base) {",
           "async _keepBoth(it) {", "async _ownName(it) {", "async _giveName(it, name) {")
 
@@ -534,7 +540,8 @@ def test_a_name_taken_meanwhile_is_asked_about_and_nothing_is_sent_twice():
     r = out["replace"]
     assert r["log"] == [COMPLETE, COMPLETE] and r["status"] == "done", r
     assert r["told"] == [{"replaces": ["F"]}, {"replaces": ["G"]}], r
-    assert r["asked"] == [["X", "X - 2", "taken", {"words": "20 B by olga", "canReplace": True, "others": []}]], r
+    assert r["asked"] == [["X", "X - 2", "taken", {"words": "20 B by olga", "canReplace": True, "others": [],
+                                                   "mayNot": False, "wasThere": False}]], r
     # Taken once more: asked once more, never replaced unasked.
     again = out["again"]
     assert again["status"] == "asks" and len(again["asked"]) == 2 and again["may"] == [], again
@@ -582,6 +589,69 @@ def test_an_answer_for_all_counts_for_the_rows_that_wait_now():
     assert out["signedOut"] == [[], 0], out["signedOut"]
 
 
+def test_the_question_goes_by_the_right_the_person_has_as_it_opens():
+    """Refused for the right alone, the file is the one they were shown, not another; with a second one beside it, it
+    is. Given the right meanwhile, they are offered Replace without a reload; taken away, no longer."""
+    out = _serve(TAKEN + """
+    const refused = () => taken({ can_replace: false });
+    fresh(ours({ replaces: null, mayReplace: ['G'] })); server.completes = [refused()]; mayNow = false;
+    answers = [{ action: 'skip', closed: true }]; questions.length = 0;
+    await um._run('o'); out.may_not = { ...(await rest()), asked: questions.at(-1)[3] };
+    mayNow = true; answers = [{ action: 'overwrite', name: 'X' }];
+    await um.choose('o'); out.given = { ...(await rest()), asked: questions.at(-1)[3] };
+    fresh(ours({ replaces: null, mayReplace: ['G'] })); mayNow = false;
+    server.completes = [taken({ can_replace: false, standing: [standing[0], { ...standing[0], id: 'H' }] })];
+    answers = [{ action: 'skip', closed: true }]; await um._run('o');
+    out.a_second = { ...(await rest()), asked: questions.at(-1)[3] };
+    fresh(ours({ replaces: null, mayReplace: ['G'] })); server.completes = [refused()]; mayNow = null;
+    answers = [{ action: 'skip', closed: true }]; await um._run('o');           // no answer: the refusal's own word
+    out.no_answer = { ...(await rest()), asked: questions.at(-1)[3] };
+    fresh(ours({ replaces: null, mayReplace: [] })); server.completes = [taken()]; mayNow = false;
+    answers = [{ action: 'overwrite', name: 'X' }]; await um._run('o');
+    out.taken_away = { ...(await rest()), asked: questions.at(-1)[3] };
+    """)
+    asked = lambda key: [out[key]["asked"][k] for k in ("canReplace", "mayNot", "wasThere")]  # noqa: E731
+    # (mutations: the refusal's word kept -> given red; every refusal called another file -> may_not red.)
+    assert asked("a_second") == [False, True, False], out["a_second"]
+    assert asked("no_answer") == [False, True, True], out["no_answer"]
+    assert asked("may_not") == [False, True, True] and out["may_not"]["status"] == "asks", out["may_not"]
+    assert asked("given") == [True, False, True] and out["given"]["told"][1:] == [{"replaces": ["G"]}], out["given"]
+    assert asked("taken_away") == [False, True, False] and out["taken_away"]["status"] == "asks", out["taken_away"]
+    assert out["taken_away"]["told"] == [{"replaces": "none"}], "replaced without the right"
+
+
+def test_what_the_person_chose_is_kept_by_the_uploads_session_and_only_until_it_is_spent():
+    out = _serve(TAKEN + """
+    const kept = () => JSON.parse(stored.get(UPLOAD_CHOICES_KEY) || '{}');
+    um._keepChoice(ours({ mayReplace: ['F'] })); um._keepChoice(sent('n', 'free-sess', { mayReplace: [] }));
+    um._keepChoice(sent('u', 'unsure-sess', { unsure: true, mayReplace: [] }));
+    um._keepChoice(sent('p', null, { mayReplace: ['P'] }));
+    out.kept = kept();
+    out.rebuilt = ['new-sess', 'free-sess', 'unsure-sess', 'never-heard-of'].map((id) => um._choiceKept(id));
+    // The name was taken after all: the choice is spent, and a row built again asks as one that is not known.
+    fresh(ours({ replaces: null, mayReplace: ['F'] })); server.completes = [taken()];
+    answers = [{ action: 'skip', closed: true }]; await um._run('o'); await through(); out.spent = kept();
+    // ... chosen again, it is kept again.
+    answers = [{ action: 'overwrite', name: 'X' }]; server.completes = [taken()];
+    const upTo = um._start; um._start = () => {}; await um.choose('o'); um._start = upTo; out.again = kept();
+    // A row that is not known replaces nothing, and is asked about as a file that was there.
+    fresh(ours({ replaces: null, unsure: true, mayReplace: [] })); server.completes = [taken()];
+    answers = [{ action: 'skip', closed: true }]; questions.length = 0;
+    await um._run('o'); out.unsure = { ...(await rest()), asked: questions[0][3].wasThere };
+    um._forgetChoices((id, k) => k.vault === 'V'); out.empty = stored.has(UPLOAD_CHOICES_KEY);
+    stored.set(UPLOAD_CHOICES_KEY, 'not JSON'); out.broken = um._choiceKept('new-sess');
+    """)
+    # Ids alone: no name is kept.
+    first = {"new-sess": {"vault": "V", "files": ["F"]}, "free-sess": {"vault": "V", "files": []}}
+    assert out["kept"] == first, out["kept"]
+    unknown = {"mayReplace": [], "unsure": True}
+    assert out["rebuilt"] == [{"mayReplace": ["F"]}, {"mayReplace": []}, unknown, unknown], out["rebuilt"]
+    assert out["spent"] == {"free-sess": first["free-sess"]}, out["spent"]
+    assert out["again"]["new-sess"] == {"vault": "V", "files": ["G"]}, out["again"]
+    assert out["unsure"]["told"] == [{"replaces": "none"}] and out["unsure"]["asked"] is True, out["unsure"]
+    assert out["empty"] is False and out["broken"] == unknown
+
+
 def test_the_answer_for_all_counts_only_for_the_rows_the_window_shows():
     """The window lists the other rows that wait in the folder as it opens. One that begins to wait behind it, waits in
     another folder or vault, or has another file in its way by the time of the answer was not shown, and asks for
@@ -602,7 +672,8 @@ def test_the_answer_for_all_counts_only_for_the_rows_the_window_shows():
     # (mutations: every row that waits when the answer comes; those of every folder; the next question before the
     # answer is carried out -> red.)
     assert out["shown"] == [["o", "o - 1", "taken", {"words": "1 B", "canReplace": True, "others": [
-        {"name": "p", "words": "1 B", "canReplace": True}, {"name": "q", "words": "1 B", "canReplace": True}]}]], out
+        {"name": "p", "words": "1 B", "canReplace": True}, {"name": "q", "words": "1 B", "canReplace": True}],
+        "mayNot": False}]], out
     assert out["rows"] == {"o": ["done", ["of-o"]], "p": ["done", ["of-p"]], "folder": ["asks", []],
                            "vault": ["asks", []], "q": ["asks", []], "late": ["asks", []]}, out["rows"]
     assert out["once"] == [1, {"o": ["done", ["of-o"]], "p": ["done", ["of-p"]]}], out["once"]
