@@ -57,7 +57,7 @@ def envelope_version(value) -> Optional[int]:
         return None
     try:
         obj = json.loads(value)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     version = obj.get("v") if isinstance(obj, dict) else None
     return version if isinstance(version, int) and not isinstance(version, bool) else None

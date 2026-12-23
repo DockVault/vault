@@ -51,6 +51,10 @@ Some operations take a header you get from another one first. Their types name i
   commas between them.
 - `x-case-unlock`: receipts from `POST /compliance/cases/{case_id}/vaults/{vault_id}/unlock`, each as
   `<vault id>=<receipt>`, with commas between them.
+- `x-dv-crypto`: the newer key formats your app reads, as ids separated by single spaces (`0x0503` is the newer
+  private-key envelope). Send it only for the formats your app opens: the server serves a format only to a request
+  that lists it, records which apps read the envelope without it, and requires `replaces` on an envelope write
+  that lists `0x0503`.
 
 `X-DV-Client` and `X-DV-Session` belong to the vault's own page, which keeps its session in a cookie. Do not send them: a
 sign-in with `X-DV-Client: page` gets no token.

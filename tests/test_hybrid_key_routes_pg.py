@@ -442,3 +442,165 @@ def test_a_waiting_key_beaten_to_active_is_retired_and_nothing_else_changes(pg, 
     old, now = gone[waiting["component_id"]], made[waiting["component_id"]]
     assert {k for k in old if old[k] != now[k]} == {"status", "retired_at"}
     assert (old["status"], now["status"]) == ("pending-pop", "retired")
+
+
+# ------------------------------------------------------------------ the wait and the statements, looked at again
+
+def _waiting_person(pg) -> tuple:
+    """A person with a real classical key and an older-format envelope, whose 30 days have not passed."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    public = ec.generate_private_key(ec.SECP384R1()).public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    with pg.factory() as db:
+        user = m.User(id=uuid.uuid4(), username="w" + uuid.uuid4().hex[:8], password_hash="x",
+                      role=m.RoleEnum.USER, is_active=True)
+        db.add(user)
+        db.flush()
+        db.add(m.UserKeyPair(user_id=user.id, public_key=public, encrypted_private_key=ENVELOPE, fingerprint="f" * 64))
+        db.commit()
+        return user.id, public
+
+
+def _cross_at_the_next_lock(monkeypatch, pg, change, who):
+    """The next lock of the account row, once armed: another tab commits ``change`` first."""
+    real, armed, crossed = hybrid_keys.lock_account, [], []
+
+    def lock(db, user_id):
+        if armed and not crossed:
+            crossed.append(1)
+            _another_tab(pg, lambda other: change(other, who))
+        return real(db, user_id)
+    monkeypatch.setattr(hybrid_keys, "lock_account", lock)
+    return armed, crossed
+
+
+def _a_number_given(other, who):
+    other.add(m.UserKeyGeneration(user_id=who, key_suite_id=0x0102, last_generation=1))
+
+
+def _the_web_only_choice(other, who):
+    other.add(m.ZkWebOnlyChoice(user_id=who, first_fetch_at=NOW, web_only_chosen_at=NOW))
+
+
+@pytest.mark.parametrize("change", [_a_number_given, _the_web_only_choice], ids=["a number given", "web only"])
+def test_a_first_new_format_envelope_sees_what_another_tab_committed_before_the_lock(pg, monkeypatch, change):
+    """Whether the write is a first, and whether the wait is over, are looked at under the account row's lock: a
+    number given, or the web-only choice made, in another tab after the route's first look lets the write through.
+    Without the other tab's change the write is refused pq-key-waiting."""
+    from test_hybrid_key_routes import ENVELOPE_V2, _sha, refusal, replace
+    from test_hybrid_key_wait import READS
+    from app.api import api_server, ecc_router
+    monkeypatch.setattr(api_server, "_enforce_step_up", lambda *a, **k: None)
+    monkeypatch.setattr(ecc_router._rate_limiter, "check_rate_limit", lambda *a, **k: (True, 0, 0))
+    monkeypatch.setattr(hybrid_keys, "rewrap_setting", lambda: "on-unlock")
+    monkeypatch.setattr(hybrid_keys, "now", lambda: NOW)
+    world = SimpleNamespace(factory=pg.factory, gone=False, temp=False)
+    alone, public = _waiting_person(pg)
+    assert replace(world, alone, public, ENVELOPE_V2, headers=(READS,), replaces=_sha(ENVELOPE))[:3:2] == refusal(
+        "pq-key-waiting")
+    who, public = _waiting_person(pg)
+    armed, crossed = _cross_at_the_next_lock(monkeypatch, pg, change, who)
+    armed.append(1)
+    status, _h, answer = replace(world, who, public, ENVELOPE_V2, headers=(READS,), replaces=_sha(ENVELOPE))
+    assert crossed == [1]
+    assert (status, answer["envelope_sha256"]) == (200, _sha(ENVELOPE_V2))
+
+
+def _a_fetch_without_the_header(other, who):
+    other.add(m.ZkWebOnlyChoice(user_id=who, first_fetch_at=NOW))
+    other.add(m.ZkEnvelopeFetch(user_id=who, client_kind="token", client_ref="an older app", client_name="old",
+                                last_fetch_at=NOW, last_listed_v2=False, last_without_header_at=NOW))
+
+
+def test_a_web_only_statement_sees_a_fetch_another_tab_committed_before_the_lock(pg, monkeypatch):
+    """The statement's challenge is issued while every fetch read the new format; an older app fetches the envelope
+    before the statement takes the account row's lock; under the lock the choice is no longer offered."""
+    from test_hybrid_key_routes import refusal
+    from test_hybrid_key_wait import WEB_ONLY, _challenge, _mac, state
+    from app.api import ecc_router
+    monkeypatch.setattr(ecc_router._rate_limiter, "check_rate_limit", lambda *a, **k: (True, 0, 0))
+    monkeypatch.setattr(hybrid_keys, "now", lambda: NOW)
+    monkeypatch.setattr(hybrid_keys, "rewrap_setting", lambda: "on-unlock")
+    world = SimpleNamespace(factory=pg.factory, gone=False, temp=False)
+    who, public = _waiting_person(pg)
+    armed, crossed = _cross_at_the_next_lock(monkeypatch, pg, _a_fetch_without_the_header, who)
+    issued, server = _challenge(world, who)
+    armed.append(1)
+    status, _h, answer = state(world, who, WEB_ONLY, issued=issued, mac=_mac(issued, server, who, public, WEB_ONLY))
+    assert crossed == [1]
+    assert (status, answer) == refusal("web-only-not-offered")
+    with pg.engine.connect() as c:
+        assert c.execute(text("SELECT web_only_chosen_at FROM zk_web_only_choices WHERE user_id = :u"),
+                         {"u": str(who)}).scalar() is None
+
+
+def test_two_first_fetches_at_once_make_one_row_each(pg, monkeypatch):
+    """The first fetch of a client, in two transactions at once: the account row's lock orders them, and the second
+    finds the first's rows (one fetch row, one first-fetch row), never a duplicate key."""
+    who, _public = _waiting_person(pg)
+    first, second = pg.factory(), pg.factory()
+    try:
+        hybrid_keys.lock_account(first, who)
+        done = []
+        def later():
+            return hybrid_keys.record_fetch(second, who, "token", "r", "an app", True, True, NOW + timedelta(seconds=1))
+        thread = threading.Thread(target=lambda: done.append(deadlock_retry.run(second, later)), daemon=True)
+        thread.start()
+        time.sleep(0.5)
+        assert done == [], "the second waits for the account row"
+        hybrid_keys.record_fetch(first, who, "token", "r", "an app", False, True, NOW)
+        thread.join(timeout=20)
+        assert len(done) == 1
+    finally:
+        first.close()
+        second.close()
+    with pg.engine.connect() as c:
+        assert c.execute(text("SELECT count(*), bool_and(last_listed_v2), min(last_without_header_at) "
+                              "FROM zk_envelope_fetches WHERE user_id = :u"), {"u": str(who)}).one() == (1, True, NOW)
+        assert c.execute(text("SELECT first_fetch_at FROM zk_web_only_choices WHERE user_id = :u"),
+                         {"u": str(who)}).scalar() == NOW
+
+
+def test_a_registration_with_a_first_new_format_envelope_sees_what_another_tab_committed_before_the_lock(pg,
+                                                                                                    monkeypatch):
+    """POST /ecc/keys/register with an envelope of the new format: whether the wait is over is looked at under the
+    account row's lock, so a web-only choice another tab commits before it lets the registration through; without it
+    the registration is refused pq-key-waiting and stores nothing."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from test_hybrid_key_routes import ENVELOPE_V2, call, refusal
+    from test_hybrid_key_wait import READS
+    from app.api import ecc_router
+    monkeypatch.setattr(ecc_router._rate_limiter, "check_rate_limit", lambda *a, **k: (True, 0, 0))
+    monkeypatch.setattr(ecc_router, "_verify_registration_pop", lambda db, user, request: None)
+    monkeypatch.setattr(ecc_router.zk_notices, "key_registered", lambda db, user: None)
+    monkeypatch.setattr(hybrid_keys, "rewrap_setting", lambda: "on-unlock")
+    monkeypatch.setattr(hybrid_keys, "now", lambda: NOW)
+    world = SimpleNamespace(factory=pg.factory, gone=False, temp=False)
+
+    def newcomer():
+        with pg.factory() as db:
+            user = m.User(id=uuid.uuid4(), username="n" + uuid.uuid4().hex[:8], password_hash="x",
+                          role=m.RoleEnum.USER, is_active=True)
+            db.add(user)
+            db.commit()
+            return user.id
+
+    def register(who):
+        public = ec.generate_private_key(ec.SECP384R1()).public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+        return call(world, who, "POST", {"public_key": public, "encrypted_private_key": ENVELOPE_V2},
+                    path="/ecc/keys/register", headers=(READS,))
+
+    def stored(who):
+        with pg.engine.connect() as c:
+            return c.execute(text("SELECT encrypted_private_key FROM user_keypairs WHERE user_id = :u"),
+                             {"u": str(who)}).scalar()
+    alone = newcomer()
+    assert register(alone)[:3:2] == refusal("pq-key-waiting") and stored(alone) is None
+    who = newcomer()
+    armed, crossed = _cross_at_the_next_lock(monkeypatch, pg, _the_web_only_choice, who)
+    armed.append(1)
+    assert register(who)[0] == 201 and crossed == [1]
+    assert stored(who) == ENVELOPE_V2

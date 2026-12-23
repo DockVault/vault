@@ -100,7 +100,8 @@ def _wrap(db, vault, component, **values):
 
 # The tables that have a writer, and the one module that writes each: a person's post-quantum keys.
 WRITTEN_BY = {"UserKeyComponent(": "hybrid_keys.py", "UserKeyGeneration(": "hybrid_keys.py",
-              "ZkAccountChallenge(": "hybrid_keys.py"}
+              "ZkAccountChallenge(": "hybrid_keys.py", "ZkEnvelopeFetch(": "hybrid_keys.py",
+              "ZkWebOnlyChoice(": "hybrid_keys.py"}
 
 
 def test_the_new_tables_are_declared_and_only_their_writer_writes_them():

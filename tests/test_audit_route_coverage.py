@@ -63,6 +63,11 @@ NOT_RECORDED = {
     ("app/api/hybrid_key_routes.py", "POST /keys/hybrid/pop"):
         "the key made active is recorded by its after-commit handler, so a write run again after a deadlock "
         "records it once",
+    ("app/api/hybrid_key_routes.py", "POST /account/challenge"):
+        "issues a challenge; the statement that answers it is recorded when it is taken",
+    ("app/api/hybrid_key_routes.py", "POST /account/statements"):
+        "the statement is recorded by its after-commit handler, so a write run again after a deadlock records it "
+        "once",
     ("app/api/hybrid_key_routes.py", "POST /keys/hybrid"):
         "the registration is recorded by its after-commit handler, so a write run again after a deadlock records it "
         "once",

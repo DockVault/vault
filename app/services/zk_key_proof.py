@@ -147,14 +147,16 @@ class KeyProofRefusal(Exception):
     ``{"detail": <sentence>, "reason": <slug>}`` with the slug's status.
 
     `detail` defaults to the slug's sentence; only the malformed refusal takes a more specific one (the
-    shape problem, which a caller can act on and which says nothing about any key)."""
+    shape problem, which a caller can act on and which says nothing about any key). `extra` adds the fields the
+    contract names beside them (the hold refusal of the envelope read carries `envelope_sha256`)."""
 
-    def __init__(self, reason: str, detail: Optional[str] = None):
+    def __init__(self, reason: str, detail: Optional[str] = None, extra: Optional[dict] = None):
         status, sentence = REFUSALS[reason]
         super().__init__(reason)
         self.reason = reason
         self.status_code = status
         self.detail = detail if detail else sentence
+        self.extra = dict(extra or {})
 
 
 def malformed(message: str) -> KeyProofRefusal:
@@ -165,7 +167,8 @@ def malformed(message: str) -> KeyProofRefusal:
 async def refusal_handler(request, exc: KeyProofRefusal):
     """The application-level handler for :class:`KeyProofRefusal`."""
     from fastapi.responses import JSONResponse
-    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail, "reason": exc.reason})
+    extra = {k: v for k, v in getattr(exc, "extra", {}).items() if k not in ("detail", "reason")}
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail, "reason": exc.reason, **extra})
 
 
 @dataclass(frozen=True)

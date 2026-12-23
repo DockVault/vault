@@ -23,9 +23,10 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import struct
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from app.core import after_commit
@@ -44,6 +45,10 @@ FIRST_KEYS_SETTING = "on-unlock"
 # Each refusal of these routes that is not shared with other routes: its status and sentence, by its reason.
 REFUSALS = {
     "account-gone": (401, "Session has been terminated. Please login again."),
+    # The stored envelope is of the new format and the read did not list it in X-DV-Crypto.
+    "zk-envelope-client-too-old": (
+        428, "Your encryption key is saved in a newer format that this app cannot read. Reload the page. In DockVault "
+             "Desktop, use the web app until the app is updated."),
     "zk-temporary-credential": (
         403, "A temporary sign-in cannot change or read encryption keys. Sign in with your own account."),
     "key-malformed": (400, "This is not a valid post-quantum public key."),
@@ -71,6 +76,9 @@ REFUSALS = {
     "expired": (409, "This check took too long. Try again."),
     # A wrong answer and a failed identity proof alike.
     "key-check-failed": (403, "The check of your new key did not pass. Try again."),
+    # The account statements (POST /ecc/account/statements), key-proof design section 14.3.
+    "not-own-component": (403, "A key named here is not one of your active keys. Reload the page."),
+    "web-only-not-offered": (409, "This choice is not available for your account right now."),
 }
 # The sentence that signs a tab out, on purpose (an account deleted while the request ran is answered as an ended
 # session): the one refusal here allowed words the others must not hold.
@@ -168,6 +176,30 @@ def _write_audit(items) -> None:
 
 
 after_commit.handler(AUDIT, _write_audit)
+
+
+STATEMENT_AUDIT = "hybrid_key_statement_audit"
+
+
+def _write_statement_audit(items) -> None:
+    """The audit rows of the account statements that committed, each in its own session (after the commit)."""
+    from app.core import database
+    from app.services.audit_logger import AuditLogger
+    for item in items:
+        username = item["username"]  # the account's own name: the row names the account by its id too
+        session = database.SessionLocal()
+        try:
+            AuditLogger(session).log_action(
+                action="zk_account_statement", status="success", user_id=uuid.UUID(item["user_id"]),
+                username=username, resource_type="user", resource_id=item["user_id"],
+                details={"statement": item["statement"]})
+        except Exception:  # noqa: BLE001 -- an audit row never undoes the change it records
+            session.rollback()
+        finally:
+            session.close()
+
+
+after_commit.handler(STATEMENT_AUDIT, _write_statement_audit)
 
 
 def _audit_later(db, user_id, username, row, status: str) -> None:
@@ -494,3 +526,315 @@ def of_person(db, caller, user_id: str) -> dict:
                 .order_by(UserKeyComponent.generation.desc()).all())
     return {"user_id": user_id, "components": [{**_component_answer(row), "public_key": row.public_key}
                                                for row in rows]}
+
+
+# ------------------------------------------------------------------- the X-DV-Crypto header and the 30-day wait
+
+CRYPTO_HEADER = "X-DV-Crypto"
+# The id X-DV-Crypto gives the new envelope format.
+NEW_ENVELOPE = "0x0503"
+_CRYPTO_IDS = re.compile(r"0x[0-9a-f]{4}( 0x[0-9a-f]{4}){0,63}")
+_CRYPTO_MAX_CHARS = 512
+CLIENT_HEADER = "x-dv-client"
+CLIENT_NAME_CHARS = 256
+WEB_SESSION, TOKEN = "web-session", "token"
+# The states of the wait (GET /ecc/keys/envelope-wait). waiting and off both mean that no first post-quantum key and
+# no first envelope of the new format is taken for this person now.
+WAITING, READY, CONVERTED, OFF = "waiting", "ready", "converted", "off"
+
+
+def crypto_listed(value) -> frozenset:
+    """The ids X-DV-Crypto lists. A value that breaks the header's grammar is ignored as a whole, as if absent."""
+    if not isinstance(value, str) or len(value) > _CRYPTO_MAX_CHARS or _CRYPTO_IDS.fullmatch(value) is None:
+        return frozenset()
+    return frozenset(value.split(" "))
+
+
+def lists_new_envelope(headers) -> bool:
+    """Whether a request's X-DV-Crypto lists the new envelope format."""
+    return headers is not None and NEW_ENVELOPE in crypto_listed(headers.get(CRYPTO_HEADER))
+
+
+def record_fetch(db, user_id, kind: str, ref: str, name: Optional[str], listed_new: bool, counts: bool,
+                 at: datetime) -> None:
+    """One fetch of the person's envelope by a client (a web session or a token, ``ref`` its id), in a transaction
+    under the account row lock: the client's row, made at its first fetch, takes the name, the time and whether this
+    fetch listed the new format; a fetch without it that counts moves the time the wait starts again from. The
+    person's first fetch is written once, in a row of its own, which later fetches never move. A fetch that does not
+    count (one refused because the stored envelope is newer than the client) is recorded all the same."""
+    from app.core.models import ZkEnvelopeFetch, ZkWebOnlyChoice
+    lock_account(db, user_id)
+    row = (db.query(ZkEnvelopeFetch)
+           .filter(ZkEnvelopeFetch.user_id == user_id, ZkEnvelopeFetch.client_kind == kind,
+                   ZkEnvelopeFetch.client_ref == ref)
+           .with_for_update().first())
+    if row is None:
+        row = ZkEnvelopeFetch(id=uuid.uuid4(), user_id=user_id, client_kind=kind, client_ref=ref)
+        db.add(row)
+    row.client_name, row.last_fetch_at, row.last_listed_v2 = name, at, listed_new
+    if counts and not listed_new:
+        row.last_without_header_at = at
+    if db.query(ZkWebOnlyChoice).filter(ZkWebOnlyChoice.user_id == user_id).with_for_update().first() is None:
+        db.add(ZkWebOnlyChoice(user_id=user_id, first_fetch_at=at))
+    db.commit()
+
+
+def wait_state(db, user_id, stored: Optional[str], at: datetime) -> str:
+    """converted, judged first, whatever the setting; then off, while CRYPTO_REWRAP sets no first key up (the
+    administrator-run value included, which no run of this release starts); then ready or waiting."""
+    from app.core import pq_wrap_marker
+    if pq_wrap_marker.is_newer_envelope(stored):
+        return CONVERTED
+    if rewrap_setting() != FIRST_KEYS_SETTING:
+        return OFF
+    return READY if wait_has_passed(db, user_id, at) else WAITING
+
+
+def every_fetch_listed_new(db, user_id) -> bool:
+    """No fetch recorded, or every one listed the new format."""
+    from sqlalchemy import or_
+    from app.core.models import ZkEnvelopeFetch
+    return (db.query(ZkEnvelopeFetch.id)
+            .filter(ZkEnvelopeFetch.user_id == user_id,
+                    or_(ZkEnvelopeFetch.last_without_header_at.isnot(None), ZkEnvelopeFetch.last_listed_v2.is_(False)))
+            .first()) is None
+
+
+def envelope_wait(db, user_id, at: datetime) -> dict:
+    """The person's wait, as GET /ecc/keys/envelope-wait answers it."""
+    from app.core.models import UserKeyPair, ZkEnvelopeFetch, ZkWebOnlyChoice
+    pair = db.query(UserKeyPair).filter(UserKeyPair.user_id == user_id).first()
+    state = wait_state(db, user_id, pair.encrypted_private_key if pair is not None else None, at)
+    choice = db.get(ZkWebOnlyChoice, user_id)
+    fetches = (db.query(ZkEnvelopeFetch).filter(ZkEnvelopeFetch.user_id == user_id)
+               .order_by(ZkEnvelopeFetch.last_fetch_at.desc(), ZkEnvelopeFetch.id).all())
+    # The first fetch is said only while a fetch is recorded: the row is also made by a web-only statement.
+    first = choice.first_fetch_at if choice is not None and fetches else None
+    ends = None
+    if state == WAITING and first is not None:
+        ends = max([first] + [f.last_without_header_at for f in fetches if f.last_without_header_at is not None]) + WAIT
+    return {
+        "state": state,
+        "first_fetch_at": _iso(first),
+        "wait_ends_at": _iso(ends),
+        "web_only_offered": state == WAITING and every_fetch_listed_new(db, user_id),
+        "web_only_chosen_at": _iso(choice.web_only_chosen_at if choice is not None else None),
+        "clients": [{"client_id": str(f.id), "kind": f.client_kind, "name": f.client_name or "",
+                     "last_fetch_at": _iso(f.last_fetch_at), "reads_new_format": bool(f.last_listed_v2),
+                     "signed_out": f.signed_out_at is not None} for f in fetches],
+    }
+
+
+def never_given_a_number(db, user_id) -> bool:
+    """Whether the person was never given a post-quantum key number: no key listed, removed or retired."""
+    from app.core.models import UserKeyComponent, UserKeyGeneration
+    numbers = (db.query(UserKeyGeneration.last_generation)
+               .filter(UserKeyGeneration.user_id == user_id, UserKeyGeneration.key_suite_id == SUITE_ID).first())
+    if numbers is not None and numbers[0] > 0:
+        return False
+    return db.query(UserKeyComponent.id).filter(UserKeyComponent.user_id == user_id).first() is None
+
+
+def refuse_a_first_envelope(db, user_id, at: datetime, order) -> None:
+    """For a write of the new envelope format over an envelope that is not of it, under the account row lock: when it
+    is the account's first (conventions.first_envelope: never given a hybrid key number, and the write retires
+    nothing, which no caller of this release does), the refusals of ``order`` that hold, the first that holds
+    answering: pq-key-waiting while the person's 30 days have not passed, pq-key-writes-off while CRYPTO_REWRAP
+    makes no first keys. An envelope the server cannot read as a known form is not of the new format: it is taken
+    as before."""
+    if not never_given_a_number(db, user_id):
+        return
+    for reason in order:
+        if reason == "pq-key-waiting" and not wait_has_passed(db, user_id, at):
+            raise HybridKeyRefusal(reason)
+        if reason == "pq-key-writes-off" and rewrap_setting() != FIRST_KEYS_SETTING:
+            raise HybridKeyRefusal(reason)
+
+
+def register_first_envelope(db, user_id, envelope: Optional[str], at: datetime) -> None:
+    """POST /ecc/keys/register stores the account's first envelope: one of the new format waits, as any first one
+    does, for the person's 30 days and for the setting that makes first keys; looked at under the account row lock,
+    which the registration's insert then commits under. In the contract's order for that route: pq-key-writes-off,
+    then pq-key-waiting."""
+    from app.core import pq_wrap_marker
+    if not pq_wrap_marker.is_newer_envelope(envelope):
+        return
+    lock_account(db, user_id)
+    refuse_a_first_envelope(db, user_id, at, ("pq-key-writes-off", "pq-key-waiting"))
+
+
+# ------------------------------------------------------------------------------ the account's own statements
+
+OP_ACCOUNT_STATEMENT = 0x08
+OP_ENVELOPE_RETIRE = 0x0A
+ACCOUNT_OPS = {"account_statement": OP_ACCOUNT_STATEMENT, "envelope_retire": OP_ENVELOPE_RETIRE}
+# The second sentences of two key-proof refusals: for the account's own operations, which name no vault key.
+ACCOUNT_PROOF_FAILED = "The proof that you hold your account's key did not check out. Try again."
+ACCOUNT_PROOF_REQUIRED = (
+    "This change needs proof that you hold your account's key, which this version of the app cannot give. Reload the "
+    "page. In DockVault Desktop, use the web app until the app is updated.")
+WEB_ONLY, KIT_ACKNOWLEDGED, VERIFIED = "web-only", "kit-acknowledged", "verified"
+# The forms of a statement that this release does not take yet: refused as by a server without the route, before
+# any challenge is spent.
+NOT_TAKEN_YET = ("failed", "failure-closed", "link-wrap", "verified-link")
+
+
+def proof_failed():
+    from app.services.zk_key_proof import KeyProofRefusal
+    return KeyProofRefusal("zk-key-proof-failed", ACCOUNT_PROOF_FAILED)
+
+
+def issue_account_challenge(db, user_id, op: int, at: datetime) -> dict:
+    """A challenge for one of the account's own proofs (0x08 or 0x0A), stored in the account table, single use,
+    300 seconds: its server key sealed at rest, no challenge sealed to a key."""
+    from app.core.models import UserKeyPair, ZkAccountChallenge
+    from app.core.security import encrypt_secret
+    from app.services import zk_key_proof
+    lock_account(db, user_id)
+    if db.query(UserKeyPair).filter(UserKeyPair.user_id == user_id).first() is None:
+        raise HybridKeyRefusal("no-encryption-key")
+    server_private_pem, server_public_pem, nonce_b64 = _crypto(zk_key_proof.generate_challenge)
+    challenge_id = uuid.uuid4()
+    db.add(ZkAccountChallenge(id=challenge_id, user_id=user_id, op=op,
+                              server_private_key_sealed=encrypt_secret(server_private_pem), nonce=nonce_b64,
+                              expires_at=at + timedelta(seconds=CHALLENGE_LIFETIME), created_at=at))
+    db.commit()
+    return {"challenge_id": str(challenge_id), "server_ephemeral_public_key": server_public_pem, "nonce": nonce_b64,
+            "expires_in": CHALLENGE_LIFETIME}
+
+
+def consume_account_challenge(db, user_id, challenge_id: str, op: int, at: datetime) -> dict:
+    """Under the challenge row's lock: a live challenge of the caller's, issued for ``op``; then it is deleted, and
+    the deletion committed, before the proof is checked. No challenge, another person's, an expired one and one of
+    another operation are one refusal."""
+    from app.core.models import ZkAccountChallenge
+    from app.core.security import SecretPurpose, decrypt_secret_strict
+    row = (db.query(ZkAccountChallenge).filter(ZkAccountChallenge.id == uuid.UUID(challenge_id))
+           .with_for_update().first())
+    if row is None or row.user_id != user_id or at >= row.expires_at:
+        raise proof_failed()
+    if row.op != op:
+        raise proof_failed()
+    try:
+        captured = {"server_private_pem": decrypt_secret_strict(row.server_private_key_sealed,
+                                                                SecretPurpose.ACCOUNT_CHALLENGE_KEY, row=str(row.id))}
+    except ValueError:
+        captured = None
+    captured = captured and {**captured, "challenge_id": str(row.id), "nonce": row.nonce, "op": op}
+    db.delete(row)
+    db.commit()
+    if captured is None:
+        raise proof_failed()
+    return captured
+
+
+def account_transcript(*, op: int, challenge_id, nonce_b64: str, user_id, identity_public_key: str,
+                       body: bytes) -> bytes:
+    """T of 14.3 (and of 14.5 under 0x0A): SHA-256 over its fields joined by 0x00 bytes."""
+    from app.services import zk_key_proof
+    nonce = base64.b64decode(nonce_b64, validate=True)
+    return hashlib.sha256(b"\x00".join([
+        zk_key_proof.PROOF_LABEL, bytes([op]), str(challenge_id).encode("ascii"), nonce, str(user_id).encode("ascii"),
+        zk_key_proof.point_sha256(identity_public_key), hashlib.sha256(body).digest()])).digest()
+
+
+def check_identity(captured: dict, user_id, identity_public_key: str, raw: bytes, identity_mac: bytes) -> None:
+    """The identity MAC over the body exactly as it arrived; any failure is the one refusal."""
+    from app.services import zk_key_proof
+    try:
+        digest = _crypto(lambda: account_transcript(
+            op=captured["op"], challenge_id=captured["challenge_id"], nonce_b64=captured["nonce"], user_id=user_id,
+            identity_public_key=identity_public_key, body=raw))
+        expected = _crypto(lambda: zk_key_proof.expected_mac(zk_key_proof.ROLE_IDENTITY, captured["server_private_pem"],
+                                                             identity_public_key, digest))
+    except (ValueError, binascii.Error):
+        raise proof_failed() from None
+    if not hmac.compare_digest(expected, identity_mac):
+        raise proof_failed()
+
+
+def statement_form(value: dict) -> str:
+    """The statement's form, once its body passed the signed body check: its keys exactly the form's. A body that is
+    not one of the forms is malformed."""
+    from app.services.signed_bodies import is_uuid
+    from app.services.zk_key_proof import malformed
+    statement = value.get("statement")
+    if statement == WEB_ONLY and set(value) == {"statement"}:
+        return WEB_ONLY
+    if statement == KIT_ACKNOWLEDGED and set(value) == {"statement", "component_ids"}:
+        ids = value["component_ids"]
+        if ids and all(is_uuid(i) for i in ids) and len(set(ids)) == len(ids):
+            return KIT_ACKNOWLEDGED
+    elif statement in NOT_TAKEN_YET or statement == VERIFIED:
+        return statement
+    raise malformed("the body is not one of the forms of an account statement")
+
+
+def take_statement(db, user_id, username, form: str, value: dict, captured: dict, raw: bytes, identity_mac: bytes,
+                   at: datetime) -> dict:
+    """The statement's transaction, under the account row lock: the identity proof, then what the form may do."""
+    from app.core.models import UserKeyComponent, UserKeyPair, ZkWebOnlyChoice
+    lock_account(db, user_id)
+    pair = db.query(UserKeyPair).filter(UserKeyPair.user_id == user_id).first()
+    if pair is None:
+        raise proof_failed()
+    check_identity(captured, user_id, pair.public_key, raw, identity_mac)
+    if form == WEB_ONLY:
+        choice = db.query(ZkWebOnlyChoice).filter(ZkWebOnlyChoice.user_id == user_id).with_for_update().first()
+        if choice is None or choice.web_only_chosen_at is None:
+            # Offered only while the person waits and every recorded fetch said it reads the new format.
+            if wait_state(db, user_id, pair.encrypted_private_key, at) != WAITING \
+                    or not every_fetch_listed_new(db, user_id):
+                raise HybridKeyRefusal("web-only-not-offered")
+            if choice is None:
+                db.add(ZkWebOnlyChoice(user_id=user_id, first_fetch_at=at, web_only_chosen_at=at))
+            else:
+                choice.web_only_chosen_at = at
+    else:
+        named = [uuid.UUID(i) for i in value["component_ids"]]
+        rows = (db.query(UserKeyComponent).filter(UserKeyComponent.id.in_(named))
+                .order_by(UserKeyComponent.id).with_for_update().all())
+        if len(rows) != len(named) or any(row.user_id != user_id or row.status != ACTIVE for row in rows):
+            raise HybridKeyRefusal("not-own-component")
+        for row in rows:
+            if row.kit_acknowledged_at is None:
+                row.kit_acknowledged_at = at
+    after_commit.later(db, STATEMENT_AUDIT, {"user_id": str(user_id), "username": username, "statement": form})
+    db.commit()
+    return {"result": "accepted"}
+
+
+# ---------------------------------------------------------------------------------- the envelope's replacement
+
+def replace_envelope(db, user_id, envelope: str, replaces: Optional[str], keeps: list, at: datetime) -> dict:
+    """The replacement's transaction (PUT /ecc/keys/private, the replace form), once its proof passed: under the
+    account row lock, then the person's keys', the checks in the contract's order, every one on rows read under
+    those locks. ``replaces`` names the stored bytes the page read; an older form over an envelope of the new format
+    says the page is older than the data; every key in use or waiting is in ``keeps``; and an account's first
+    envelope of the new format (conventions.first_envelope: never given a key number, the stored envelope older,
+    nothing retired) waits for the person's 30 days and for the setting that makes first keys."""
+    from fastapi import HTTPException
+    from app.core import pq_wrap_marker
+    from app.core.models import UserKeyComponent, UserKeyPair
+    lock_account(db, user_id)
+    pair = db.query(UserKeyPair).populate_existing().filter(UserKeyPair.user_id == user_id).first()
+    if pair is None:
+        raise HTTPException(status_code=404, detail="No encryption key is set up for this account.")
+    stored = pair.encrypted_private_key
+    if replaces is not None and envelope_sha256(stored) != replaces:
+        raise HybridKeyRefusal("envelope-changed")
+    newer_stored, newer_written = pq_wrap_marker.is_newer_envelope(stored), pq_wrap_marker.is_newer_envelope(envelope)
+    if newer_stored and not newer_written:
+        raise HybridKeyRefusal("envelope-form-older")
+    held = (db.query(UserKeyComponent)
+            .filter(UserKeyComponent.user_id == user_id, UserKeyComponent.status.in_((PENDING, ACTIVE)))
+            .order_by(UserKeyComponent.id).with_for_update().all())
+    kept = set(keeps)
+    if any(row.id not in kept for row in held):
+        raise HybridKeyRefusal("components-not-kept")
+    if newer_written and not newer_stored:
+        refuse_a_first_envelope(db, user_id, at, ("pq-key-waiting", "pq-key-writes-off"))
+    pair.encrypted_private_key = envelope
+    pair.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"ok": True, "message": "Encryption passphrase updated.", "envelope_sha256": envelope_sha256(envelope)}

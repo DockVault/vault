@@ -147,12 +147,13 @@ purposes it opens, so a registration challenge's key does not open as a key-upda
 
 ### 2.9 `account-challenge-key`
 
-The server's one-time private key of an account challenge: a proof that a person holds a post-quantum key.
+The server's one-time private key of an account challenge: a proof that a person holds a post-quantum key, or a
+proof with the account's own identity key (an account statement, an envelope's retirement).
 
 - Stored in `zk_account_challenges.server_private_key_sealed`; the row is deleted when it is used or expires.
 - Row: the challenge's `zk_account_challenges.id`.
-- Sealed by `issue_challenge` in `app/services/hybrid_keys.py`.
-- Opened by `consume_challenge` in `app/services/hybrid_keys.py`.
+- Sealed by `issue_challenge` and `issue_account_challenge` in `app/services/hybrid_keys.py`.
+- Opened by `consume_challenge` and `consume_account_challenge` in `app/services/hybrid_keys.py`.
 
 ### 2.10 `account-challenge`
 

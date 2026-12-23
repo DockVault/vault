@@ -255,6 +255,8 @@ _IDENTIFIER_KEYS = (
     "proof_rows_deleted",
     # a person's post-quantum key: its key type, its number among their keys of that type, and its id
     "key_suite", "generation", "component_id",
+    # a person's statement about their own keys: its form (kit-acknowledged, web-only, ...), never what it names
+    "statement",
     # a person deleted with their data from the host: how many of their vaults' directories could not be removed;
     # and the pruner's pass over deleted vaults' directories: how many it left, and how many directories named as
     # vaults no vault and no recorded deletion explains (counts only, never a name)

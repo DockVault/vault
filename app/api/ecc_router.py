@@ -25,6 +25,7 @@ from app.core.models import VaultKeyProof, ZkKeyProofChallenge
 from app.core.security import SecretPurpose, decrypt_secret_strict, encrypt_secret
 from app.services import ecc_pop, ecc_update_pop
 from app.services import zk_key_proof
+from app.services.hybrid_keys import HybridKeyRefusal
 from app.core import fixed_step_up
 from app.core.second_factor_actions import OWNER_KEY_RESET
 from app.services import zk_notices
@@ -635,6 +636,10 @@ async def register_public_key(
         # public key (ECDH key-confirmation, via POST /keys/register/challenge), so a
         # substituted / not-held key can't be registered. Raises 400 on missing/invalid/expired.
         _verify_registration_pop(db, current_user, request)
+        # An envelope of the new format stored with the key is the account's first: it waits, as every first one
+        # does (the account row is locked from here to the commit).
+        from app.services import hybrid_keys
+        hybrid_keys.register_first_envelope(db, current_user.id, request.encrypted_private_key, hybrid_keys.now())
 
         # A key set up within 14 days after an administrator changed the account's sign-in details, or while its
         # password is one someone else chose, may be someone else's: whoever sets up the key first owns it.
@@ -681,8 +686,8 @@ async def register_public_key(
             key_id=f"key_{current_user.id}"
         )
 
-    except HTTPException:
-        # Don't let the 409 conflict get rewrapped below.
+    except (HTTPException, HybridKeyRefusal):
+        # Don't let the 409 conflict, or a first envelope's refusal, get rewrapped below.
         db.rollback()
         raise
     except IntegrityError:
@@ -752,7 +757,8 @@ async def get_public_key(
 @router.get("/keys/private")
 async def get_private_key(
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     """Return the CURRENT user's password-encrypted private-key blob so a new
     browser session can unlock it locally.
@@ -770,10 +776,42 @@ async def get_private_key(
         return {"has_keypair": False, "encrypted_private_key": None}
     # For a while after an administrator changed the account's sign-in details, the envelope goes only to a
     # session that entered a code sent by email (app/core/envelope_hold.py). Whoever made the change may be
-    # the one asking, and would otherwise take the envelope away to guess its passphrase.
+    # the one asking, and would otherwise take the envelope away to guess its passphrase. The refusal names the
+    # stored bytes by their SHA-256, never the bytes: what a restore from a recovery kit names in `replaces`, and
+    # what a page that wrote an envelope compares with what it wrote.
     if envelope_hold.held_until(db, current_user) is not None:
-        raise zk_key_proof.KeyProofRefusal("zk-envelope-hold")
-    return {"has_keypair": True, "encrypted_private_key": keypair.encrypted_private_key}
+        from app.services import hybrid_keys
+        raise zk_key_proof.KeyProofRefusal(
+            "zk-envelope-hold", extra={"envelope_sha256": hybrid_keys.envelope_sha256(keypair.encrypted_private_key)})
+    # Every fetch is recorded for the 30-day wait before a first post-quantum key, whatever the server's setting:
+    # by the client (a web session or a token), whether its X-DV-Crypto listed the new envelope format, and when.
+    # A client that does not list it gets no envelope of that format: that fetch is recorded and does not count.
+    from app.core import pq_wrap_marker
+    from app.services import hybrid_keys
+    stored = keypair.encrypted_private_key
+    listed_new = hybrid_keys.lists_new_envelope(http_request.headers if http_request is not None else None)
+    too_old = pq_wrap_marker.is_newer_envelope(stored) and not listed_new
+    await _record_envelope_fetch(db, current_user, http_request, listed_new, counts=not too_old)
+    if too_old:
+        raise hybrid_keys.HybridKeyRefusal("zk-envelope-client-too-old")
+    return {"has_keypair": True, "encrypted_private_key": stored,
+            "envelope_sha256": hybrid_keys.envelope_sha256(stored)}
+
+
+async def _record_envelope_fetch(db: Session, user: User, http_request: Optional[Request], listed_new: bool,
+                                 counts: bool) -> None:
+    """The fetch, in its own transaction off the event loop (it takes the account row lock). Only a request the app
+    serves has a session; a call from inside the app (no request) records nothing."""
+    from app.api.hybrid_key_routes import _write
+    from app.core import session_cookie
+    from app.services import hybrid_keys
+    ref = session_cookie.session_id(getattr(user, "_session_token", None))
+    if http_request is None or ref is None:
+        return
+    kind = hybrid_keys.WEB_SESSION if session_cookie.token_of(http_request)[1] else hybrid_keys.TOKEN
+    name = (http_request.headers.get(hybrid_keys.CLIENT_HEADER) or "").strip()[:hybrid_keys.CLIENT_NAME_CHARS] or None
+    user_id, at = user.id, hybrid_keys.now()
+    await _write(db, lambda: hybrid_keys.record_fetch(db, user_id, kind, ref, name, listed_new, counts, at))
 
 
 class EnvelopeReleaseRequest(BaseModel):
@@ -993,11 +1031,13 @@ async def update_private_key(
         cid = uuid.UUID(str(pop.challenge_id))
     except (ValueError, AttributeError, TypeError):
         raise HTTPException(status_code=400, detail="pop.challenge_id is not a valid challenge id")
-    # An envelope of version 2 is written only over the bytes its writer read: a write of that form without
-    # `replaces` is refused before anything is consumed.
+    # An envelope of version 2 is written only over the bytes its writer read, and so is any envelope a client writes
+    # that lists that format in X-DV-Crypto: such a write without `replaces` is refused before anything is consumed.
+    # Without the header, an older-format body over an older-format envelope is taken without it, as before.
     from app.core import pq_wrap_marker
     from app.services import hybrid_keys
-    if request.replaces is None and pq_wrap_marker.is_newer_envelope(request.encrypted_private_key):
+    listed_new = hybrid_keys.lists_new_envelope(http_request.headers if http_request is not None else None)
+    if request.replaces is None and (listed_new or pq_wrap_marker.is_newer_envelope(request.encrypted_private_key)):
         raise hybrid_keys.HybridKeyRefusal("replaces-required")
 
     # STEP 2 - claim and CONSUME the challenge before verifying. Consumption must not depend on
@@ -1041,39 +1081,16 @@ async def update_private_key(
                   details={"reason": "expired" if expired else "bad_proof"}, status="failure")
         raise HTTPException(status_code=400, detail=_UPDATE_POP_FAILED)
 
-    # STEP 4 - under the account row's lock, then the person's keys' (the house order), what the write replaces
-    # and keeps (envelope design, section 9): the stored bytes it names (`replaces`), no older form over a
-    # version-2 envelope, and every key, active or waiting, in `keeps`. This release retires no key through this
-    # route, so a key left out is refused.
-    hybrid_keys.lock_account(db, current_user.id)
-    keypair = (db.query(UserKeyPair).populate_existing()
-               .filter(UserKeyPair.user_id == current_user.id).first())
-    if keypair is None:
-        raise HTTPException(status_code=404, detail="No encryption key is set up for this account.")
-    stored = keypair.encrypted_private_key
-    if request.replaces is not None and hybrid_keys.envelope_sha256(stored) != request.replaces:
-        raise hybrid_keys.HybridKeyRefusal("envelope-changed")
-    # An older form over a version-2 envelope, with `replaces` or without, says the page is older than the data.
-    if pq_wrap_marker.is_newer_envelope(stored) and not pq_wrap_marker.is_newer_envelope(
-            request.encrypted_private_key):
-        raise hybrid_keys.HybridKeyRefusal("envelope-form-older")
-    # (A version-2 body without `replaces` was refused above, so none is written over a version-2 envelope.)
-    from app.core.models import UserKeyComponent
-    held = (db.query(UserKeyComponent)
-            .filter(UserKeyComponent.user_id == current_user.id,
-                    UserKeyComponent.status.in_((hybrid_keys.PENDING, hybrid_keys.ACTIVE)))
-            .order_by(UserKeyComponent.id).with_for_update().all())
-    kept = set(request.keeps or ())
-    if any(row.id not in kept for row in held):
-        raise hybrid_keys.HybridKeyRefusal("components-not-kept")
-
-    keypair.encrypted_private_key = request.encrypted_private_key
-    keypair.updated_at = datetime.now(timezone.utc)
-    db.commit()
+    # STEP 4 - in one transaction under the account row's lock, then the person's keys' (the house order), what
+    # the write replaces and keeps, and whether the server takes a first envelope of the new format now
+    # (hybrid_keys.replace_envelope). It runs off the event loop and again after a deadlock.
+    from app.api.hybrid_key_routes import _write
+    user_id, at = current_user.id, hybrid_keys.now()
+    answer = await _write(db, lambda: hybrid_keys.replace_envelope(
+        db, user_id, request.encrypted_private_key, request.replaces, list(request.keeps or ()), at))
     _audit_zk(db, current_user, "zk_passphrase_changed",
               resource_id=current_user.id, resource_type="user")
-    return {"ok": True, "message": "Encryption passphrase updated.",
-            "envelope_sha256": hybrid_keys.envelope_sha256(request.encrypted_private_key)}
+    return answer
 
 
 # NOTE: POST /ecc/vaults (create_vault_with_ecc) was REMOVED. It was a dead,

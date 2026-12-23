@@ -342,6 +342,9 @@ READS_ITS_BODY = {
     ("hybrid_key_routes.py", "hybrid_key_challenge"): ["POST /ecc/keys/hybrid/challenge"],
     # its body is the signed bytes of the proof, read as they came
     ("hybrid_key_routes.py", "hybrid_key_possession"): ["POST /ecc/keys/hybrid/pop"],
+    ("hybrid_key_routes.py", "account_challenge"): ["POST /ecc/account/challenge"],
+    # the signed bytes of an account statement, read as they came
+    ("hybrid_key_routes.py", "account_statement"): ["POST /ecc/account/statements"],
     # The bytes of a body the route also declares, for the proof over them.
     ("ecc_router.py", "_raw_body"): [
         "PUT /ecc/vaults/{vault_id}/index-key", "PUT /ecc/vaults/{vault_id}/key-proof",
@@ -465,7 +468,7 @@ def test_the_headers_a_route_reads_by_itself_are_in_the_types(api, headers):
 
     def naming(header):
         return {name for name, members in operations.items() if f'"{header}"?: string' in members}
-    assert naming("x-zk-key-proof") == {"POST /vaults", "POST /ecc/keys/hybrid/pop",
+    assert naming("x-zk-key-proof") == {"POST /vaults", "POST /ecc/keys/hybrid/pop", "POST /ecc/account/statements",
                                         *READS_ITS_BODY["ecc_router.py", "_raw_body"]}
     activity = {f"{one}{end}" for end in ("/events", "/export") for one in ("GET /activity", "POST /activity")}
     activity = (activity - {"POST /activity/events"}

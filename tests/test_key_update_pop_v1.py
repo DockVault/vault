@@ -10,6 +10,7 @@ document disagree, the document is the contract.
 
 import base64
 import hashlib
+import inspect
 import json
 from pathlib import Path
 import re
@@ -20,6 +21,7 @@ import pytest
 import crypto_reference_vectors as reference
 
 from app.services import ecc_update_pop as pop
+from app.services import hybrid_keys
 from app.services import ecc_pop as registration_pop
 
 
@@ -308,7 +310,9 @@ def test_the_update_route_validates_before_consuming_and_consumes_before_verifyi
     i_lookup = body.index("ECCKeyUpdateChallenge.id == cid")
     i_delete = body.index("db.delete(ch)")
     i_verify = body.index("ecc_update_pop.verify_pop")
-    i_write = body.index("keypair.encrypted_private_key = request.encrypted_private_key")
+    # The write is the replacement's transaction (hybrid_keys.replace_envelope), called once the proof passed.
+    i_write = body.index("hybrid_keys.replace_envelope(")
+    assert "pair.encrypted_private_key = envelope" in inspect.getsource(hybrid_keys.replace_envelope)
     assert i_size < i_lookup, "the size bound must precede any challenge lookup"
     assert i_lookup < i_delete < i_verify, "the challenge must be consumed before verification"
     assert i_verify < i_write, "the envelope must not be written before the proof verifies"

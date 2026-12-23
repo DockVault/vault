@@ -546,5 +546,7 @@ def test_the_routes_are_registered_with_their_methods():
     from app.api import hybrid_key_routes
     mine = {(r.path, tuple(sorted(r.methods))) for r in hybrid_key_routes.router.routes}
     assert mine == {("/keys/hybrid", ("POST",)), ("/keys/hybrid", ("GET",)), ("/keys/hybrid/challenge", ("POST",)),
-                    ("/keys/hybrid/pop", ("POST",)), ("/users/{user_id}/key-components", ("GET",))}
+                    ("/keys/hybrid/pop", ("POST",)), ("/users/{user_id}/key-components", ("GET",)),
+                    ("/keys/envelope-wait", ("GET",)), ("/account/challenge", ("POST",)),
+                    ("/account/statements", ("POST",))}
     assert not mine & paths

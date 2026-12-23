@@ -149,14 +149,17 @@ def last_generation(w, who):
 def _asgi(method, path, body, headers=()):
     sent = []
     raw = b"" if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
+    path, _, query = path.partition("?")
+    # A request that carries a cookie is the page's: it sends no bearer token.
+    bearer = [] if any(k.lower() == "cookie" for k, _v in headers) else [(b"authorization", b"Bearer t")]
 
     async def drive():
         scope = {"type": "http", "http_version": "1.1", "method": method, "path": path, "raw_path": path.encode(),
-                 "query_string": b"", "root_path": "", "client": ("192.0.2.10", 1234),
+                 "query_string": query.encode(), "root_path": "", "client": ("192.0.2.10", 1234),
                  "server": ("testserver", 80), "scheme": "https",
                  "headers": [(b"host", b"testserver"), (b"content-type", b"application/json"),
                              (b"content-length", str(len(raw)).encode()),
-                             (b"authorization", b"Bearer t"), (b"x-requested-with", b"XMLHttpRequest"),
+                             *bearer, (b"x-requested-with", b"XMLHttpRequest"),
                              *[(k.lower().encode(), v.encode()) for k, v in headers]]}
 
         async def receive():
@@ -185,6 +188,8 @@ def call(w, who, method="POST", body=None, path=PATH, headers=()):
         user = m.User(id=uuid.uuid4(), username="gone") if w.gone else db.get(m.User, who)
         if w.temp:
             user._is_temp_session = True
+        # The session the request came in, as the authentication dependency gives it.
+        user._session_token = getattr(w, "session", None) or f"the session of {who}"
         return user
     api.app.dependency_overrides[database.get_db] = db_dep
     api.app.dependency_overrides[ecc_router.get_current_user] = user_dep
@@ -608,7 +613,7 @@ def challenges(w, who):
         return db.query(m.ECCKeyUpdateChallenge).filter(m.ECCKeyUpdateChallenge.user_id == who).count()
 
 
-def replace(w, who, public, envelope, **fields):
+def replace(w, who, public, envelope, headers=(), **fields):
     """PUT /ecc/keys/private with a proof made for ``envelope`` from a fresh challenge, and ``fields``."""
     from app.core.security import SecretPurpose, decrypt_secret_strict
     from app.services import ecc_update_pop
@@ -621,7 +626,7 @@ def replace(w, who, public, envelope, **fields):
     mac = ecc_update_pop.expected_mac(server, public, issued["challenge_id"], issued["nonce"], str(who), envelope)
     body = {"encrypted_private_key": envelope,
             "pop": {"challenge_id": issued["challenge_id"], "mac": _b64(mac)}, **fields}
-    return call(w, who, "PUT", body, path=PRIVATE)
+    return call(w, who, "PUT", body, path=PRIVATE, headers=headers)
 
 
 def test_a_version_2_write_without_replaces_is_refused_before_its_challenge_is_spent(world, owner):
