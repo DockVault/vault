@@ -37,8 +37,9 @@ def _run(*names) -> dict:
     node = shutil.which("node")
     if node is None:
         pytest.fail("Node.js is required: this is the web app's own code")
+    # It ends by itself where something never ends, so it has no limit of its own beside every test's (pytest.ini).
     done = subprocess.run([node, str(ROOT / "tests/js/zk_hybrid_page.js")], input=json.dumps({"run": names}),
-                          capture_output=True, text=True, encoding="utf-8", timeout=300, cwd=ROOT)
+                          capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
     assert done.returncode == 0, done.stderr[-3000:]
     return json.loads(done.stdout)
 

@@ -21,6 +21,27 @@ const ZkHybridKeys = require(path.join(js, 'zk-hybrid-keys.js'));
 const USED = [...new Set(Array.from(fs.readFileSync(path.join(js, 'zk-hybrid-keys.js'), 'utf8')
     .matchAll(/\blib\.(\w+)\(/g), m => m[1]))].filter(name => !name.startsWith('forget'));
 
+/**
+ * No clock says here when something is over: on a busy computer any time is too short. Node says when nothing is left
+ * to do: no answer, no derivation and no pause on its way. Then come, one after the other as long as somebody waits
+ * for it: the person's answers to the open dialogs, the look at what a run left (settled), and the end of what waits
+ * for something that never comes (never).
+ */
+const standstill = { answer: [], settled: [], never: [] };
+const waitFor = which => new Promise((resolve) => { standstill[which].push(resolve); });
+const settled = () => waitFor('settled');
+const never = () => waitFor('never').then(() => 'never ends');
+let running = null;
+process.on('beforeExit', () => {
+    const next = Object.values(standstill).find(waiting => waiting.length);
+    if (next) {
+        setImmediate(() => next.splice(0).forEach(go => go()));
+    } else if (running) {
+        process.stderr.write(`${running}: never ends`);
+        process.exit(1);
+    }
+});
+
 /** A function of app.js, as it is shipped. */
 function shipped(name) {
     const at = app.search(new RegExp(`^(async )?function ${name}\\(`, 'm'));
@@ -115,15 +136,6 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
             stop();
         }
     };
-    // A person takes a moment, in which what was asked beside the question is answered, on a busy computer too. An
-    // answer that never comes is not waited for.
-    let open = 0;
-    const person = async () => {
-        for (let waited = 0, quiet = 0; quiet < 2 && waited < 200; waited += 1) {
-            await new Promise((resolve) => { setTimeout(resolve, 5); });
-            quiet = open ? 0 : quiet + 1;
-        }
-    };
     const dialog = (kind, message, title) => {
         shown.push([kind, title, message]);
         event(`${kind}: ${title}`);
@@ -132,7 +144,8 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
         if (given === undefined) return Promise.reject(new Error(`nobody answers: ${title}`));
         left[title] = left[title] || (Array.isArray(given) ? given.slice() : null);
         const one = left[title] ? left[title].shift() : given;
-        return person().then(() => (typeof one === 'function' ? one(p, server) : one));
+        // A person takes a moment, in which what was asked beside the question is answered, if it ever is.
+        return waitFor('answer').then(() => (typeof one === 'function' ? one(p, server) : one));
     };
     const env = {
         ECCCryptoLibrary: function none() {}, ZkHybridKeys: lacks === 'keys' ? undefined : ZkHybridKeys,
@@ -145,7 +158,6 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
             let status = 200;
             let body;
             let wait = null;
-            open += 1;
             try {
                 body = await server.request(url, options);
             } catch (e) {
@@ -153,8 +165,6 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
                 status = e.status;
                 body = { detail: e.detail || e.message, reason: e.reason, envelope_sha256: e.envelopeSha256 };
                 wait = e.retryAfterMs ? String(e.retryAfterMs / 1000) : null;
-            } finally {
-                open -= 1;
             }
             return { ok: status < 400, status, text: async () => JSON.stringify(body), headers: {
                 get: name => ({ 'content-type': 'application/json', 'Retry-After': wait }[name] || null) } };
@@ -207,13 +217,10 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
         warned: () => shown.filter(([kind]) => kind === 'warning').map(([, text]) => text) });
 }
 
-const settled = () => new Promise((resolve) => { setTimeout(resolve, 60); });
-
 /** What a run came to, as the page's callers would say it. */
 async function run(p, flow, work) {
     try {
-        await work();
-        return 'done';
+        return await Promise.race([work().then(() => 'done'), never()]);
     } catch (e) {
         return p.isCodedCryptoError(e) ? p.safeMessageForCode(e.code, flow) : e.message;
     }
@@ -347,10 +354,9 @@ const scenarios = {
             }
             const p = tab(server, says);
             if (first) await first(p);
-            const got = await run(p, 'unlock', () => Promise.race([p.zkEnsureUnlocked(),
-                ...(given.silent ? [new Promise((r, no) => { setTimeout(no, 20000, new Error('never')); })] : [])]));
+            const got = await run(p, 'unlock', () => p.zkEnsureUnlocked());
             const atOnce = !!p.zkState.privateKey;
-            await Promise.race([p.looked(), ...(given.silent ? [settled()] : [])]);
+            if (!given.silent) await p.looked();
             await settled();
             out[name] = { got, atOnce, unlocked: !!p.zkState.privateKey, warned: p.warned(), rows: rows(server),
                 writes: p.events.filter(e => /^(POST|PUT) /.test(e)),
@@ -514,8 +520,7 @@ const scenarios = {
             }
             p.state.allVaults.push({ id: 'one', name: 'Papers' }, { id: 'two', name: 'Photos' },
                 { id: 'x', name: null });
-            const got = await Promise.race([run(p, 'restore', () => p.zkRestoreFromRecoveryKey(files[file])),
-                ...(given.silent ? [new Promise((r) => { setTimeout(r, 20000, 'never ends'); })] : [])]);
+            const got = await run(p, 'restore', () => p.zkRestoreFromRecoveryKey(files[file]));
             server.request = request;
             server.heldBack = false;
             const again = tab(server, { 'Unlock encryption key': 'new' });
@@ -727,8 +732,7 @@ const scenarios = {
             }
             const before = server.text;
             const p = tab(server, says, how);
-            const got = await Promise.race([run(p, operation, () => work(p, kit)),
-                new Promise((resolve) => { setTimeout(resolve, 20000, 'never ends'); })]);
+            const got = await run(p, operation, () => work(p, kit));
             await settled();
             out[name] = { got, titles: p.titles(), warned: p.warned(), waits: p.waits, files: p.files.length,
                 left: p.left(), releases: server.releases, format: formatOf(server.text), rows: rows(server),
@@ -802,7 +806,7 @@ const scenarios = {
             setUp: [async () => ({ server: new Account(checks, { state: 'waiting', offered: true }) }),
                 { ...NEW_KEY, 'Do you use DockVault only in the browser?': true, ...SAVE_KIT },
                 p => p.zkRegisterNewKeypair()],
-            unlock: [account, UNLOCK, async (p) => { await p.zkEnsureUnlocked(); await settled(); }],
+            unlock: [account, UNLOCK, p => p.zkEnsureUnlocked()],
             finish: [() => account({ hybrid: false }), UNLOCK,
                 async (p) => { await p.zkEnsureUnlocked(); await p.looked(); }],
             change: [account, CHANGE, p => p.zkChangePassphrase()],
@@ -819,6 +823,7 @@ const scenarios = {
         const p = tab(whole.server, says);
         await work(p, whole.files);
         if (name === 'unlock') await p.looked();
+        await settled();
         const steps = p.events;
         const uses = p.calls.length;
         const went = [];
@@ -830,10 +835,8 @@ const scenarios = {
             work(one, files).then(() => { got = 'ended'; }, (e) => { got = `said: ${e.message}`; });
             await one.stopped;
             const then = one.events.length;
-            // A derivation on its way ends first; on a busy computer that takes a while.
-            for (let waited = 0; waited < 1500 || (one.left() && waited < 20000); waited += 100) {
-                await new Promise((resolve) => { setTimeout(resolve, 100); });
-            }
+            // A derivation on its way ends first.
+            await settled();
             went.push({ ...how, at: stopAt ? steps[stopAt - 1] : one.calls[how.stopIn - 1], got,
                 more: one.events.length - then, left: one.left(), key: !!one.zkState.privateKey,
                 warned: one.warned().length, files: one.files.length, saved: then });
@@ -878,8 +881,10 @@ const scenarios = {
     const out = { user: USER };
     for (const name of names) {
         const [scenario, of] = name.split(' ');
+        running = name;
         out[name] = await scenarios[scenario](of);
     }
+    running = null;
     process.stdout.write(JSON.stringify(out));
 })().catch((e) => {
     process.stderr.write(String(e && e.stack));
