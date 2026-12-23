@@ -104,9 +104,11 @@ def _delete_file(p, vault_id, file_id):
 
 
 def _delete_folder(p, vault_id, folder_id):
+    request = _request()
+    request.headers = {"authorization": f"Bearer {p.id}"}
     with p.w.factory() as db:
         return run_coroutine(_raw(api.delete_folder)(vault_id=uuid.UUID(str(vault_id)),
-                                                     folder_id=uuid.UUID(str(folder_id)), request=_request(),
+                                                     folder_id=uuid.UUID(str(folder_id)), request=request,
                                                      current_user=db.get(m.User, p.id), db=db, x_vault_password=None))
 
 

@@ -377,6 +377,8 @@ class _RevokeDB:
             def filter(self, *a, **k):
                 return self
 
+            populate_existing = with_for_update = filter        # the row is held before the change is judged
+
             def first(self):
                 return vault
 
