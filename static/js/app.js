@@ -867,11 +867,17 @@ function settleConfirmModal() {
     if (typeof cancel === 'function') cancel();
 }
 
+// What the dialog asks, and the word on its button. Every question is written here, so none keeps the word of the
+// one before it ("Delete for me" on New folder).
+function writeConfirmModal(title, message, act) {
+    document.getElementById('confirm-modal-title').textContent = title;
+    document.getElementById('confirm-modal-message').textContent = message;
+    document.getElementById('confirm-modal-confirm-btn').textContent = act || 'Confirm';
+}
+
 function showConfirm(message, title = 'Confirm Action', requireInput = null, confirmLabel = null) {
     return new Promise((resolve) => {
         const modal = document.getElementById('confirm-modal');
-        const titleEl = document.getElementById('confirm-modal-title');
-        const messageEl = document.getElementById('confirm-modal-message');
         const inputEl = document.getElementById('confirm-modal-input');
         const confirmBtn = document.getElementById('confirm-modal-confirm-btn');
         const cancelBtn = document.getElementById('confirm-modal-cancel-btn');
@@ -883,10 +889,7 @@ function showConfirm(message, title = 'Confirm Action', requireInput = null, con
         }
         settleConfirmModal();
         
-        // Set content
-        titleEl.textContent = title;
-        messageEl.textContent = message;
-        confirmBtn.textContent = confirmLabel || 'Confirm';
+        writeConfirmModal(title, message, confirmLabel);
         
         // Show/hide input
         if (requireInput) {
@@ -970,11 +973,9 @@ function showConfirm(message, title = 'Confirm Action', requireInput = null, con
 // Prompt the user for a value (reuses the confirm modal). Resolves to the entered
 // string, or null if cancelled. Unlike showConfirm, this RETURNS THE INPUT VALUE.
 function showPrompt(message, title = 'Enter value', options = {}) {
-    const { password = false, placeholder = '', defaultValue = '' } = options;
+    const { password = false, placeholder = '', defaultValue = '', confirmLabel = null } = options;
     return new Promise((resolve) => {
         const modal = document.getElementById('confirm-modal');
-        const titleEl = document.getElementById('confirm-modal-title');
-        const messageEl = document.getElementById('confirm-modal-message');
         const inputEl = document.getElementById('confirm-modal-input');
         const confirmBtn = document.getElementById('confirm-modal-confirm-btn');
         const cancelBtn = document.getElementById('confirm-modal-cancel-btn');
@@ -982,8 +983,7 @@ function showPrompt(message, title = 'Enter value', options = {}) {
         if (!modal) { resolve(null); return; }
         settleConfirmModal();
 
-        titleEl.textContent = title;
-        messageEl.textContent = message;
+        writeConfirmModal(title, message, confirmLabel);
         inputEl.style.display = 'block';
         inputEl.type = password ? 'password' : 'text';
         // This one <input> is reused for every prompt, including the ZK master passphrase. Mark a
@@ -996,7 +996,6 @@ function showPrompt(message, title = 'Enter value', options = {}) {
         inputEl.setAttribute('spellcheck', password ? 'false' : 'true');
         inputEl.placeholder = placeholder || '';
         inputEl.value = defaultValue || '';
-        confirmBtn.textContent = 'Confirm';     // not the word of the question before ("Delete", "Leave")
         confirmBtn.disabled = false;
 
         modal.classList.add('active');

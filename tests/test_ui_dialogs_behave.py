@@ -140,6 +140,38 @@ def test_a_form_with_edits_ignores_the_backdrop(page: Page, person):
     expect(page.locator(f"{CREATE}.active")).to_be_hidden()
 
 
+def test_a_question_never_keeps_the_button_of_the_one_before_it(page: Page, person):
+    """One dialog asks every question. "Delete for me", said by one that had been closed, stood on the button of the
+    next prompt: Encryption passphrase, New folder."""
+    _login(page, person)
+    title, button = page.locator("#confirm-modal-title"), page.locator("#confirm-modal-confirm-btn")
+    own = "showConfirm('Its messages go.', 'Delete chat for you?', null, 'Delete for me')"
+    for ask, asks, says in (
+            (own, "Delete chat for you?", "Delete for me"),
+            ("showPrompt('Name the folder', 'New folder')", "New folder", "Confirm"),
+            ("showPrompt('Name the folder', 'New folder', { confirmLabel: 'Create' })", "New folder", "Create"),
+            ("showConfirm('Remove it?', 'Remove')", "Remove", "Confirm"),
+            (own, "Delete chat for you?", "Delete for me"),
+            ("showPrompt('Your passphrase', 'Encryption passphrase', { password: true })", "Encryption passphrase",
+             "Confirm")):
+        page.evaluate("() => { " + ask + "; }")
+        expect(page.locator(f"{CONFIRM}.active")).to_be_visible()
+        expect(title).to_have_text(asks)
+        expect(button).to_have_text(says)
+        page.keyboard.press("Escape")
+        expect(page.locator(f"{CONFIRM}.active")).to_be_hidden()
+
+
+def test_the_field_of_a_prompt_is_named_by_what_it_asks(page: Page, person):
+    """A screen reader said "edit text" and no more: the question stood above the field, and nothing tied the two."""
+    _login(page, person)
+    page.evaluate("() => { showPrompt('Name the folder', 'New folder'); }")
+    expect(page.get_by_role("textbox", name="Name the folder", exact=True)).to_be_focused()
+    page.keyboard.press("Escape")
+    page.evaluate("() => { showConfirm('Type DELETE to go on.', 'Delete the vault', 'DELETE'); }")
+    expect(page.get_by_role("textbox", name="Type DELETE to go on.", exact=True)).to_be_focused()
+
+
 def test_a_prompt_closed_by_its_backdrop_is_answered_as_cancelled(page: Page, person):
     _login(page, person)
     page.evaluate("() => { window.__answer = 'pending'; showPrompt('Name the folder', 'New folder').then(v => { window.__answer = v; }); }")
