@@ -291,8 +291,8 @@ and only beside its generation's confirmed components. Holders and verifiers are
 under the vault's lock, at each check that asks whether a row counts, never remembered from the report: a
 second holder who exists by then ends the only-holder exception. The
 verifier must hold the generation both when they report and when the row is counted; a report by someone
-removed since does not count. Until then the vault stays `moving`, and its settings say "waiting for another key
-holder to check".
+removed since does not count while they are out, and counts again once they are added again. Until then the
+vault stays `moving`, and its settings say "waiting for another key holder to check".
 
 ### 7.2 People added after protection: the earlier-files grant
 

@@ -9,7 +9,8 @@ a starting vault, in every order of events, and checks in each state and on each
   confirmed while an honest person holds their generation;
 * an open failure report always belongs to someone who still holds the row's key;
 * no step makes an epoch, a generation or a name-index version unreadable for an honest person who holds it before
-  and after the step, and no step by someone who does not manage the vault makes a row unserved;
+  and after the step, and no step by someone who does not manage the vault makes a row unserved, but a person's
+  loss of their own component, which deletes the rows sealed to it;
 * once the vault is protected, a statement changes nothing but its record (a failure report raises the alert);
 * a name-index failure report holds up nobody but its recipient;
 * the vault is never stuck: the honest side can bring it to ``protected`` whatever the other side does, the other
@@ -24,14 +25,18 @@ the vault's keys away, or, once nothing uses an epoch that lost its version-2 wr
 that epoch and of every older one uploaded again or deleted, which the model does not hold). The other side is one
 dishonest person, who may make any statement with any answer and, when they manage the vault, write good or bad bytes
 and good or bad components; or, in the name-index worlds, recipients who report their own row and do nothing else.
+Where a world names them (``losers``), a person may also lose their component once while the vault moves, as a
+restore from an older recovery kit or a reset of the key does: it is retired, the rows sealed to it go, and a new
+one is active. That is bad luck, not a move of the honest side, so the game counts it with the other side.
 
 What it leaves out: the bytes and the cryptography (a wrap or a pair of components is good or bad, and an honest
 person's check tells which; a write's hybrid key is not parsed); proofs and challenges (every statement is made by
 its person, every write by its writer); the kit rule; the earlier-files grant and the re-grant after protection;
-team rotations other than the version-3-only rotation of retirement; switching one key row off and retiring a
-component (removal ends a holding in their place); an older image; the limit of failure reports. Rows are named by
-fixed ids, a write again keeps the row's id and gives new bytes, and a person added again gets new key row ids, so
-two states that differ only in old bytes, old ids or old component versions are the same state (``state_key``).
+team rotations other than the version-3-only rotation of retirement; switching one key row off on its own (removal
+ends a holding in its place); an older image; the limit of failure reports. Rows are named by fixed ids, a write
+again keeps the row's id and gives new bytes, and a person added again gets their key rows switched on again (the
+same ids, each ``activation_count`` raised by one), so two states that differ only in old bytes, old ids, old counts
+or old component versions are the same state (``state_key``).
 """
 
 from __future__ import annotations
@@ -69,6 +74,7 @@ NAMES = {MANAGER: "the manager", HOLDER: "the holder", CHEAT: "the dishonest hol
          SILENT: "the silent reporter", LEAVER: "the reporter who leaves", DELETED: "the deleted reporter"}
 VAULT = uid("vault")
 COMPONENT = {p: uid(f"component of {who}") for p, who in NAMES.items()}
+SECOND_COMPONENT = {p: uid(f"second component of {who}") for p, who in NAMES.items()}
 
 
 def _private(name: str) -> ec.EllipticCurvePrivateKey:
@@ -134,8 +140,9 @@ class WorldSpec:
     """A world: its name, its starting states, the honest people, the dishonest one (who manages the vault or not as
     the starting vault says), the silent reporters, which people the honest side may remove and add again, or whose
     account it may delete, and the goal of its game (``protected``, or ``others`` for ``others_ready``); whose right to
-    manage the vault's keys the honest manager may take away (``demotable``); and whether the honest manager may retire
-    old epochs once nothing uses an epoch that lost its version-2 wrap (``retire_version``)."""
+    manage the vault's keys the honest manager may take away (``demotable``); whether the honest manager may retire
+    old epochs once nothing uses an epoch that lost its version-2 wrap (``retire_version``); and who may lose their
+    component once while the vault moves (``losers``)."""
 
     name: str
     starts: tuple
@@ -147,6 +154,7 @@ class WorldSpec:
     goal: str = "protected"
     demotable: tuple = ()
     retire_version: bool = False
+    losers: tuple = ()
 
 
 def _fresh(node: Node, what: str) -> tuple:
@@ -542,7 +550,28 @@ def events(node: Node, world: WorldSpec) -> list:
         if _is_team(vault):
             out.extend(_component_writes(node, person, honest))
         out.extend(_row_writes(node, person, honest))
-    return out + _honest_side_events(node, world)
+    return out + _honest_side_events(node, world) + _losses(node, world)
+
+
+def _losses(node: Node, world: WorldSpec) -> list:
+    """A person of ``world.losers`` loses their component, once, while the vault moves (``_lose``)."""
+    vault = node.vault
+    return [Event("luck", f"{name(p)} loses their component (an older kit) and has a new one", False,
+                  lambda n, p=p: _lose(n, p), "loss")
+            for p in world.losers
+            if node.phase == "moving" and p in _people(vault) and pr._active_component(vault, p) == COMPONENT[p]]
+
+
+def _lose(node: Node, person: str):
+    """A person's component retired and a new one active (v3, 3.1; envelope design, section 10): the rows sealed to the
+    old one go with it (``pr.retire_component``)."""
+    vault = pr.retire_component(node.vault, COMPONENT[person])
+    people = {**pr._person_components(vault), SECOND_COMPONENT[person]: (person, "active")}
+    if _is_team(vault):
+        vault = replace(vault, keys=replace(vault.keys, person_components=people))
+    else:
+        vault = replace(vault, person_components=people)
+    return None, replace(node, vault=vault, sealed=tuple((i, s) for i, s in node.sealed if i in vault.rows))
 
 
 def _honest_side_events(node: Node, world: WorldSpec) -> list:
@@ -590,14 +619,16 @@ def _remove(node: Node, person: str):
 
 
 def _add_again(node: Node, person: str):
-    """A removed person added again, as a share adds them today: a new key row at the current team generation
-    (hierarchical) or the current epoch (direct), and a new name-index row at each version they held."""
+    """A removed person added again, as a share adds them today: their key row at the current team generation
+    (hierarchical) or the current epoch (direct), and their name-index row at each version they held, switched on
+    again (the same ids, each ``activation_count`` raised by one), or new rows where they had none."""
     vault = node.vault
     (entry,) = [e for e in node.away if e[0] == person]
     key_id, node = _fresh(node, f"key row of {person}")
     number = vault.team_epoch if _is_team(vault) else vault.dek_epoch
-    index = {n: f"{key_id.hex()} index {n}" for n in entry[2]}
-    after = pr.add_member(vault, person, {number: key_id.hex()}, manages=entry[1], index=index or None)
+    held = {number: vault.key_rows.get((person, "member", number), key_id.hex())}
+    index = {n: vault.key_rows.get((person, "index", n), f"{key_id.hex()} index {n}") for n in entry[2]}
+    after = pr.add_member(vault, person, held, manages=entry[1], index=index or None)
     return None, replace(node, vault=after, away=node.away - {entry})
 
 
@@ -620,10 +651,8 @@ def _retire_old_epochs(node: Node):
 
 
 def _retirement_answer(vault) -> str:
-    answer = pr.retirement_decision(vault)
-    if answer == pr.RETIREMENT_ALLOWED and not pr.retirement_rows_present(vault):
-        return "rows-missing"
-    return answer
+    """Retirement's answer: whether the rows allow it, the rows it needs present included."""
+    return pr.retirement_decision(vault)
 
 
 def _rotate(node: Node):
@@ -703,7 +732,7 @@ def check_step(before: Node, event: Event, after: Node, world: WorldSpec) -> Opt
         lost = (readable(before, person) & kept) - readable(after, person)
         if lost:
             return "unreadable", f"{name(person)} can no longer open {sorted(lost)}"
-    if event.actor not in _managers(before.vault):
+    if event.actor not in _managers(before.vault) and event.kind != "loss":
         for row_id, row in before.vault.rows.items():
             new = after.vault.rows.get(row_id)
             if pr.served(before.vault, row) and (new is None or not pr.served(after.vault, new)):

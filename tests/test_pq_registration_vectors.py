@@ -168,18 +168,19 @@ def test_the_cases_and_refusals_are_the_ones_made():
                                                             *["wrap-write"] * 2, "account-statement",
                                                             *["wrap-write"] * 3, *["account-statement"] * 2,
                                                             "wrap-write", *["account-statement"] * 3,
-                                                            "account-statement", "wrap-write", "wrap-write"]
+                                                            "account-statement", "wrap-write", "wrap-write",
+                                                            "wrap-write", "wrap-write", "envelope-retire"]
     names = [r["name"] for r in _load(REFUSALS)["cases"]]
-    assert len(names) == len(set(names)) == 215
+    assert len(names) == len(set(names)) == 271
     kinds = ("pop-check", "pop-open", "store-path", "wrap-epoch", "lineage", "lineage-rotation", "count",
              "account-statement", "wrap-write", "link-open", "second-holder", "components", "retirement",
-             "registration-body", "report-step", "replacement", "lost-epoch")
+             "registration-body", "report-step", "replacement", "lost-epoch", "envelope-retire")
     assert {r["kind"] for r in _load(REFUSALS)["cases"]} == set(kinds)
     counts = {k: len(_refusals(k)) for k in kinds}
     assert counts == {"pop-check": 19, "pop-open": 3, "store-path": 17, "wrap-epoch": 1, "lineage": 3,
-                      "lineage-rotation": 3, "count": 5, "account-statement": 46, "wrap-write": 42, "link-open": 1,
-                      "second-holder": 11, "components": 8, "retirement": 9, "registration-body": 5,
-                      "report-step": 18, "replacement": 18, "lost-epoch": 6}
+                      "lineage-rotation": 3, "count": 5, "account-statement": 58, "wrap-write": 56, "link-open": 1,
+                      "second-holder": 11, "components": 8, "retirement": 15, "registration-body": 5,
+                      "report-step": 25, "replacement": 25, "lost-epoch": 6, "envelope-retire": 10}
     assert len(_v2_stores()) == 7 and len(_v3_stores()) == 10
 
 
@@ -631,15 +632,15 @@ def _proof_state(entry: dict, base: dict | None = None) -> dict:
 def _run_proof_check(state: dict) -> str:
     challenge = _proof_challenge(state["challenge"])
     challenges, account = {challenge.challenge_id: challenge}, _proof_account(state["account"])
+    entries = ([state["vault"]] if state["vault"] is not None else []) + list(state.get("other_vaults", []))
+    vaults = {e["vault_id"]: _proof_vault(e) for e in entries}
     if state["route"] == pr.OP_ACCOUNT_STATEMENT:
-        entries = ([state["vault"]] if state["vault"] is not None else []) + list(state.get("other_vaults", []))
-        vaults = {e["vault_id"]: _proof_vault(e) for e in entries}
         return pr.check_account_statement(challenges=challenges, account=account, vaults=vaults,
                                           header=state["header"], body=state["body"], now=state["now"],
                                           links=_links(state.get("links")))
     return pr.check_vault_proof(route_op=state["route"], challenges=challenges, account=account,
                                 vault=_proof_vault(state["vault"]), header=state["header"], body=state["body"],
-                                now=state["now"])
+                                now=state["now"], vaults=vaults)
 
 
 def _role_mac(role: str, key: ec.EllipticCurvePrivateKey, server: ec.EllipticCurvePrivateKey,
@@ -911,6 +912,224 @@ def test_a_refusal_that_changes_only_the_vault_is_the_case_against_another_vault
     assert refusal["route"] == base["route"] and refusal["header"] == base["header"]
     assert refusal["vault"] != base["vault"]
     assert _run_proof_check({**_proof_state(refusal, base), "vault": base["vault"]}) == "accepted"
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Key proof, 14.5: operation 0x0A, an envelope replacement that retires a component
+# --------------------------------------------------------------------------------------------------------------
+
+(ENVELOPE_RETIRE,) = [c for c in _load(VECTORS)["cases"] if c["kind"] == "envelope-retire"]
+ENVELOPE_REFUSALS = _refusals("envelope-retire")
+
+
+def _envelope_check(entry: dict, base: dict) -> str:
+    challenge = _proof_challenge(entry.get("challenge", base["challenge"]))
+    return pr.check_envelope_retire(
+        challenges={challenge.challenge_id: challenge}, account=_proof_account(base["account"]),
+        header=".".join(entry["header"]), body=_bytes(entry.get("body", base["body"])), now=base["now"],
+        stored_envelope_sha256=_bytes(entry.get("stored_envelope_sha256", base["stored_envelope_sha256"])))
+
+
+def test_operation_0x0a_follows_section_14_5():
+    section = _doc_section(KEY_PROOF_DOC, "### 14.5 ")
+    assert re.search(r"^op\s+0x0A envelope_retire$", section, re.M)
+    line = re.search(r"T = SHA-256\( (.+?) \)", section).group(1)
+    assert line.split(" 0x00 ") == [name for name, _ in pr.ACCOUNT_STATEMENT_TRANSCRIPT_FIELDS]
+    body = re.search(r"```\n(\{\"encrypted_private_key\".+?)```", section, re.S).group(1)
+    assert re.findall(r'"([a-z_]+)":', body) == list(pr.ENVELOPE_RETIRE_BODY_KEYS)
+    flat = _flat(section)
+    assert "Roles: identity only; both other places of the header hold `-`." in flat
+    order = re.search(r"The server checks, in this order: (.+?) Which components", flat).group(1)
+    named = re.findall(r"\(`([a-z-]+)`\)", order)
+    assert named == ["malformed", "malformed", "no-challenge", "other-operation", "proof-failed", "envelope-changed"]
+    assert set(named) | {"accepted"} == set(pr.ENVELOPE_RETIRE_ANSWERS)
+    assert pr.OP_ENVELOPE_RETIRE == 0x0A
+    assert pr.OP_ENVELOPE_RETIRE not in kp.OPS.values()
+    assert len({pr.OP_HYBRID_KEY, pr.OP_ACCOUNT_STATEMENT, pr.OP_WRAP_WRITE, pr.OP_ENVELOPE_RETIRE}) == 4
+    intro = _flat(_doc_section(KEY_PROOF_DOC, "## 14. "))
+    assert "Operations `0x07` (14.1), `0x08` (14.3), `0x09` (14.4) and `0x0A` (14.5)" in intro
+
+
+def test_the_envelope_retirement_is_reproduced_byte_for_byte():
+    case = ENVELOPE_RETIRE
+    challenge, account, body = case["challenge"], case["account"], _bytes(case["body"])
+    assert (case["op"], case["route"], challenge["op"]) == ("0x0a", "0x0a", "0x0a")
+    assert "vault_id" not in challenge
+    value = json.loads(body)
+    assert list(value) == list(pr.ENVELOPE_RETIRE_BODY_KEYS)
+    assert body == json.dumps(value, separators=(",", ":")).encode("ascii")
+    assert value["replaces"] == _bytes(case["stored_envelope_sha256"]).hex() and value["retires"]
+    assert body == pr.envelope_retire_body(**{**value, "replaces": bytes.fromhex(value["replaces"])})
+    fields = _statement_fields(challenge, account, body, op=0x0A)
+    assert [_bytes(f["hex"]) for f in case["transcript_fields"]] == fields
+    # 14.3's transcript under another operation byte: the same fields but the operation.
+    as_statement = _statement_fields(challenge, account, body)
+    assert [i for i, (a, b) in enumerate(zip(fields, as_statement)) if a != b] == [1]
+    transcript = _digest(fields)
+    assert _bytes(case["transcript_sha256"]) == transcript
+    assert transcript == pr.envelope_retire_transcript(
+        challenge_id=challenge["challenge_id"], nonce_b64=challenge["nonce_b64"], user_id=account["person_id"],
+        identity_pem=kp.public_pem(_identity(account)), body=body)
+    mac = kp.b64url_decode(case["mac_identity_b64url"])
+    assert mac == _role_mac("identity", _identity(account), _server(challenge), transcript)
+    assert case["header"] == ["v1", challenge["challenge_id"], case["mac_identity_b64url"], "-", "-"]
+    assert _envelope_check(case, case) == case["answer"] == "accepted"
+
+
+@pytest.mark.parametrize("refusal", ENVELOPE_REFUSALS, ids=[r["name"] for r in ENVELOPE_REFUSALS])
+def test_each_refused_envelope_retirement_gives_its_answer(refusal):
+    assert refusal["case"] == ENVELOPE_RETIRE["name"] and refusal["route"] == "0x0a"
+    assert refusal["answer"] in pr.ENVELOPE_RETIRE_ANSWERS and refusal["answer"] != "accepted"
+    assert _envelope_check(refusal, ENVELOPE_RETIRE) == refusal["answer"]
+
+
+def test_the_envelope_retirement_refusals_are_each_refused_for_the_one_thing_they_change():
+    by_name = {r["name"]: r for r in ENVELOPE_REFUSALS}
+    assert {r["answer"] for r in ENVELOPE_REFUSALS} | {"accepted"} == set(pr.ENVELOPE_RETIRE_ANSWERS)
+    case = ENVELOPE_RETIRE
+    # A MAC genuine for operation 0x08 over the same body: the operation byte alone is refused.
+    refusal = by_name["an envelope replacement whose MAC was made with the operation byte of 0x08"]
+    assert refusal["challenge"]["op"] == "0x0a" and "body" not in refusal
+    fields = _statement_fields(refusal["challenge"], case["account"], _bytes(case["body"]), op=0x08)
+    assert kp.b64url_decode(refusal["header"][2]) == _role_mac("identity", _identity(case["account"]),
+                                                               _server(refusal["challenge"]), _digest(fields))
+    # A genuine 0x0A MAC over a challenge issued for 0x08.
+    refusal = by_name["an envelope replacement over a challenge issued for operation 0x08"]
+    assert refusal["challenge"]["op"] == "0x08"
+    fields = _statement_fields(refusal["challenge"], case["account"], _bytes(case["body"]), op=0x0A)
+    assert kp.b64url_decode(refusal["header"][2]) == _role_mac("identity", _identity(case["account"]),
+                                                               _server(refusal["challenge"]), _digest(fields))
+    # The stored envelope changed: the same request, against the envelope it named, is accepted.
+    refusal = by_name["an envelope replacement once the stored envelope has changed"]
+    assert refusal["header"] == case["header"] and set(refusal) - {"name", "kind", "case", "route", "header",
+                                                                   "answer"} == {"stored_envelope_sha256"}
+    assert _envelope_check({**refusal, "stored_envelope_sha256": case["stored_envelope_sha256"]}, case) == "accepted"
+    # Another spelling of the body: malformed before the challenge is looked up, whatever the challenge.
+    for name in ("an envelope replacement serialized with spaces", "an envelope replacement naming its hash in upper "
+                 "case", "an envelope replacement that retires no component", "an envelope replacement with the "
+                 "proof of possession of a new key"):
+        refusal = by_name[name]
+        assert refusal["answer"] == "malformed"
+        assert _envelope_check({**refusal, "challenge": {**refusal["challenge"], "expiry": 0}}, case) == "malformed"
+    # A MAC in a place the operation does not use.
+    refusal = by_name["an envelope replacement with a current-key MAC beside its identity MAC"]
+    assert refusal["header"][:3] == case["header"][:3] and refusal["header"][3] != "-"
+
+
+# --------------------------------------------------------------------------------------------------------------
+# The rules of this round: row ids, the body as signed, the header's MACs, the caller first, and retirement's order
+# --------------------------------------------------------------------------------------------------------------
+
+
+def test_a_body_in_any_other_spelling_is_malformed_and_spends_no_challenge():
+    """14.3 and 14.4: the server parses the body, writes it again as compact JSON and compares the bytes. Each
+    spelling is refused as malformed, and the same request over an expired challenge is malformed too: the body is
+    read before the challenge is looked up."""
+    names = ("a kit acknowledgement with its keys in another order",
+             "a kit acknowledgement with a letter of its statement escaped",
+             "a kit acknowledgement naming its component in upper case",
+             "a kit acknowledgement with its statement key repeated", "a back-fill with its vault id key repeated",
+             "a kit acknowledgement serialized again with spaces after its MAC was made",
+             "a re-grant serialized again with spaces after its MACs were made")
+    for name in names:
+        refusal = _proof_refusal(name)
+        assert refusal["answer"] == "malformed", name
+        base = _case(refusal["case"])
+        state = _proof_state(refusal, base)
+        value = json.loads(state["body"])
+        signed = _bytes(base["body"])
+        assert state["body"] != signed, name
+        assert json.dumps(value, separators=(",", ":")).encode("ascii") != state["body"] or \
+            list(value) != list(json.loads(signed)) or state["body"] != state["body"].lower() or \
+            len(re.findall(rb'"(?:statement|vault_id)":', state["body"])) == 2, name
+        expired = {**state, "challenge": {**state["challenge"], "expiry": 0}}
+        assert _run_proof_check(expired) == "malformed", name
+    assert pr.signed_body_value(_bytes(_case("an account statement: a kit acknowledgement")["body"])) is not None
+
+
+def test_a_mac_is_spelled_one_way_and_fills_only_the_places_its_operation_uses():
+    """14.3: a MAC is the one canonical spelling of its 32 bytes, and a place the operation does not use holds -."""
+    for name in ("a statement whose identity MAC is spelled with a non-zero unused bit",
+                 "a back-fill whose current-key MAC is spelled with a non-zero unused bit"):
+        refusal = _proof_refusal(name)
+        base = _case(refusal["case"])
+        changed = [i for i, (a, b) in enumerate(zip(refusal["header"], base["header"])) if a != b]
+        assert len(changed) == 1, name
+        (i,) = changed
+        assert kp.b64url_decode(refusal["header"][i]) == kp.b64url_decode(base["header"][i]), name
+        assert refusal["answer"] == "malformed"
+    for name in ("a statement with a current-key MAC beside its identity MAC",
+                 "a statement with a new-key MAC beside its identity MAC",
+                 "a back-fill with a new-key MAC beside its two MACs"):
+        refusal = _proof_refusal(name)
+        base = _case(refusal["case"])
+        assert [p for p in base["header"] if p == "-"] and refusal["answer"] == "malformed", name
+        assert sum(p == "-" for p in refusal["header"]) == sum(p == "-" for p in base["header"]) - 1, name
+
+
+def test_a_person_who_holds_no_key_of_the_vault_learns_nothing_of_its_rows():
+    """14.3: the caller is checked first. Rows as stored, with other bytes, and a row the vault does not hold all
+    give not-reportable to a person who holds no key of the vault."""
+    names = ("a failure report by a person who holds no key of the vault, of a row as it is stored",
+             "a failure report by a person who holds no key of the vault, naming other bytes for a row",
+             "a failure report by a person who holds no key of the vault, of a row the vault does not hold")
+    for name in names:
+        refusal = _proof_refusal(name)
+        assert refusal["answer"] == "not-reportable", name
+        state = _proof_state(refusal, _case(refusal["case"]))
+        holders = {h["person_id"] for h in state["vault"].get("holders", [])}
+        assert state["account"]["person_id"] not in holders, name
+    assert _proof_refusal("a link token's wrap for a link that does not exist")["answer"] == "not-link-owner"
+
+
+def test_a_row_id_is_the_stored_rows_or_one_no_row_holds():
+    """v3 section 10: an id another row holds is in use, a stored row is named by its own id, and one write names
+    a row once."""
+    answers = {name: _proof_refusal(name)["answer"] for name in (
+        "a back-fill whose new row takes the id of a row of another vault",
+        "a back-fill whose new row takes the id of another of the vault's rows",
+        "a back-fill that names two rows by one id", "a back-fill that names one row twice under two ids",
+        "a generation back-fill that names a stored row under a new id")}
+    assert answers == {
+        "a back-fill whose new row takes the id of a row of another vault": "row-id-in-use",
+        "a back-fill whose new row takes the id of another of the vault's rows": "row-id-in-use",
+        "a back-fill that names two rows by one id": "malformed",
+        "a back-fill that names one row twice under two ids": "malformed",
+        "a generation back-fill that names a stored row under a new id": "row-id-not-the-stored-rows"}
+    other = _proof_refusal("a back-fill whose new row takes the id of a row of another vault")
+    taken = {r["row_id"] for v in other["other_vaults"] for r in v["rows"]}
+    assert {r["row_id"] for r in json.loads(_bytes(other["body"]))["rows"]} & taken
+    section = _flat(_doc_section(V3_DOC, "## 10. "))
+    for words in ("(`row-id-in-use`)", "(`row-id-not-the-stored-rows`)", "one write names a row once"):
+        assert words in section, words
+
+
+def test_a_generations_components_are_not_written_once_the_vault_keeps_no_version_2_form():
+    """v3 3.2 and 10.1: a write of a generation's components is refused once no version-2 form of the four kinds is
+    left (``no-version-2-form-left``); the re-grant after protection writes none."""
+    case = _case("a wrap write: the generation back-fill")
+    vault = _proof_vault(case["vault"])
+    writer = case["account"]["person_id"]
+    assert pr.generation_components_decision(vault, writer, 2) == "accepted"
+    gone = replace(vault, version_2_team_keys={}, version_2_team_epochs=frozenset(), version_2_index=frozenset())
+    assert not pr.keeps_a_version_2_form(gone)
+    assert pr.generation_components_decision(gone, writer, 2) == "no-version-2-form-left"
+
+
+def test_retirement_answers_its_preconditions_in_the_order_of_section_16_1():
+    flat = _flat(_doc_section(V3_DOC, "### 16.1 "))
+    order = re.search(r"\*\*The order of the answers\.\*\* (.+?) The kit rule", flat).group(1)
+    words = ["open failure report", "does not count", "components missing or not confirmed",
+             "without an `active` component", "a direct", "a team data-key", "a team private-key", "a name-index"]
+    at = [order.index(w) for w in words]
+    assert at == sorted(at)
+    assert pr.RETIREMENT_ANSWERS == ("allowed", "open-failure-report", "row-not-verified", "components-not-confirmed",
+                                     "holder-without-active-component", "direct-row-missing",
+                                     "team-data-key-row-missing", "team-private-key-row-missing",
+                                     "name-index-row-missing")
+    for answer in pr.RETIREMENT_ANSWERS:
+        assert any(e["answer"] == answer for e in _refusals("retirement")), answer
+    assert "The kit rule and the legal hold are checked beside these" in flat
 
 
 REWRAP_DOC = ROOT / "docs" / "design" / "vault-pq-rewrap.md"
@@ -1516,7 +1735,11 @@ def test_a_failure_report_has_the_rows_of_a_verification_report():
         "a second failure report by the same person on a row they reported failed": "failure-report-open",
         "a failure report by a person who has their limit of open failure reports": "failure-report-limit",
         "a failure report by a person who no longer holds the row's generation": "not-reportable",
-        "a failure report of a row of another vault": "no-such-row",
+        "a failure report of a row of another vault": "not-reportable",
+        "a failure report by a person who holds no key of the vault, naming other bytes for a row": "not-reportable",
+        "a failure report by a person who holds no key of the vault, of a row as it is stored": "not-reportable",
+        "a failure report by a person who holds no key of the vault, of a row the vault does not hold":
+            "not-reportable",
         "a failure report that names another epoch for a row": "row-changed",
         "a failure report naming its vault with a row of a second vault": "no-such-row",
         "a verification report naming its vault with one of its rows and a row of a second vault": "no-such-row",
@@ -1599,6 +1822,13 @@ def _reported(vault, stored, **state):
     return pr.with_report_holdings(replace(vault, rows={stored.row_id: row})).rows[stored.row_id]
 
 
+def _keeps_a_version_2_form(vault: dict) -> bool:
+    """Whether a vault as a vector gives it still keeps a version-2 form of one of the four kinds of v3 section 16:
+    a direct epoch, a team key or team data-key epoch, or a name-index version."""
+    return any(vault.get(k) for k in ("version_2_epochs", "version_2_team_keys", "version_2_team_epochs",
+                                      "version_2_index"))
+
+
 def _retirement(name: str) -> dict:
     (entry,) = [r for r in _refusals("retirement") if r["name"] == name]
     return entry
@@ -1627,8 +1857,15 @@ def test_the_second_holder_vectors_are_the_rule_of_section_10_1():
     """The writer of each row and of both generations' components is the manager; a team data-key row verified by
     its writer counts only when they alone hold its generation, and a deleted verifier's report counts for nothing."""
     member = _member()
+    direct = {"a direct vault whose every member has a counted row of each epoch that keeps a version-2 form",
+              "the same direct vault without the person's row of epoch 3"}
+    assert direct <= {e["name"] for e in _refusals("retirement")}
     for entry in [*_refusals("second-holder"), *_refusals("components"), *_refusals("retirement")]:
         vault = entry["vault"]
+        if entry["name"] in direct:
+            assert vault["mode"] == "direct" and "component_writers" not in vault
+            assert all(r["kind"] == "direct" for r in vault["rows"])
+            continue
         writers = {w["generation"]: w["person_id"] for w in vault["component_writers"]}
         assert writers == {2: vault["managers"][0], 3: vault["managers"][0]}
         assert all(r["created_by"] == vault["managers"][0] for r in vault["rows"])
@@ -1851,8 +2088,14 @@ def test_the_key_proof_document_gives_the_bodies_the_vectors_hold():
     assert re.findall(r'"(\w+)"', kinds) == ["share", "note", "upload"]
     assert list(pr.LINK_KINDS) == ["share", "note", "upload"]
     flat = _flat(statement)
-    for text in ("The bodies are compact JSON, with the keys in this order and no others; an extra or repeated key, "
-                 "an empty list or a repeated id is refused as malformed:",
+    for text in ("The bodies are compact JSON, with the keys in this order and no others; an extra or repeated "
+                 "key, an empty list or a repeated id is refused as malformed. Every id is a lowercase UUID, "
+                 "written as such. The server reads the body as signed: it parses the bytes strictly, writes "
+                 "the value again as compact JSON (no whitespace, the keys in the order of its form, no escape "
+                 "that is not needed) and compares the result with the bytes received. Any difference is "
+                 "malformed, and nothing is consumed: the check comes before the challenge is looked up, so a "
+                 "body in another spelling, with spaces, another key order, an escaped letter or an id in upper"
+                 " case, is never accepted and spends no challenge, though its MAC is over exactly those bytes:",
                  "A `link-wrap` is accepted only from the link's owner and only sealed to the owner's own `active` "
                  "component; its link and kind must match a link that person owns.",
                  "A failure report has the row binding and the rules for who may report of a verification report.",
@@ -2002,6 +2245,10 @@ def _replay(entry: dict):
             vaults = {**vaults, main: pr.add_member(vaults[main], step["person_id"], held)}
         elif step["change"] == "switch-off":
             vaults = {**vaults, main: pr.switch_off_generation(vaults[main], step["person_id"], step["generation"])}
+        elif step["change"] == "switch-on":
+            vaults = {**vaults, main: pr.switch_on_generation(vaults[main], step["person_id"], step["generation"])}
+        elif step["change"] == "new-component":
+            vaults = {**vaults, main: pr.add_component(vaults[main], step["person_id"], step["component_id"])}
         elif step["change"] == "stop-managing":
             vaults = {**vaults, main: pr.stop_managing(vaults[main], step["person_id"])}
         else:
@@ -2069,8 +2316,10 @@ def test_a_failure_report_lapses_when_its_reporter_no_longer_holds_the_rows_key(
     longer lets a manager write the row again, and no longer stops a verification."""
     steps = _steps(f"a failure report that lapses when its reporter {how}")
     assert [s.get("answer") for s in steps] == ["accepted", None, "another-recipients-row-kept", "accepted"]
+    # A holder with no active component holds retirement back (16.1), before the rows are asked for.
+    last = "holder-without-active-component" if how == "has their component retired" else "allowed"
     assert [s["retirement"] for s in steps] == ["open-failure-report", "row-not-verified", "row-not-verified",
-                                                "allowed"]
+                                                last]
     reporter = steps[0]["person_id"]
     team = steps[0]["rows"][0]["row_id"]
     assert {r["row_id"]: r for r in steps[1]["rows_after"]}[team]["failed_by"] == [reporter]
@@ -2088,6 +2337,12 @@ def test_a_report_made_before_a_removal_stays_lapsed_when_its_reporter_is_added_
     reporter, team = steps[0]["person_id"], steps[0]["rows"][0]["row_id"]
     assert steps[2]["change"] == "add" and steps[2]["person_id"] == reporter
     assert {r["row_id"]: r for r in steps[3]["rows_after"]}[team]["failed_by"] == [reporter]
+    # Added again under the key row they had: the share switches that row on again and raises its count.
+    kept = _steps("a failure report whose reporter is added again under the key row they had stays lapsed")
+    adds = [s for s in kept if s.get("change") == "add"]
+    assert len(adds) == 2 and adds[0]["key_row_id"] == adds[1]["key_row_id"]
+    assert [s.get("answer") for s in kept][5:] == ["no-open-failure-report", "another-recipients-row-kept",
+                                                   "accepted"]
 
 
 def test_the_limits_count_open_and_recorded_reports_and_not_lapsed_ones():
@@ -2095,8 +2350,13 @@ def test_the_limits_count_open_and_recorded_reports_and_not_lapsed_ones():
         "accepted", "failure-report-limit", None, "accepted"]
     assert _answers("the limit of failure reports counts those recorded with no effect") == [
         "row-verified", "failure-report-limit"]
-    limited = [e for e in _refusals("report-step") if "limit" in e]
-    assert {e["limit"] for e in limited} == {1}
+    limited = {e["name"]: e["limit"] for e in _refusals("report-step") if "limit" in e}
+    assert limited == {
+        "the limit of failure reports, freed when a report lapses": 1,
+        "the limit of failure reports counts those recorded with no effect": 1,
+        "a report of two rows, one below the limit of failure reports": 2,
+        "a report of two rows by a person one below the limit through a report in another vault": 2,
+    }
 
 
 def test_a_manager_closes_a_failure_report_on_a_team_data_key_row_and_the_reporter_needs_new_bytes():
@@ -2187,7 +2447,10 @@ def test_the_replacement_vectors_cover_both_exceptions_and_protection():
         stored = {r["row_id"]: r for r in entry["vault"]["rows"]}[entry["row_id"]]
         own = stored["recipient_id"] == entry["writer"]
         if entry["answer"] == "accepted" and not own:
-            assert stored.get("failed_by") or entry["replaces_components"], name
+            assert stored.get("failed_by") or stored.get("recorded_by") or entry["replaces_components"], name
+            if not stored.get("failed_by") and not entry["replaces_components"]:
+                assert stored["recipient_id"] in stored["recorded_by"] and "verified_by" not in stored, name
+                assert stored["kind"] != "team" and not _keeps_a_version_2_form(entry["vault"]), name
     direct = [e for e in by_name.values() if e["vault"]["mode"] == "direct"]
     assert {(e["vault"]["version_2_epochs"] == [], e["answer"]) for e in direct} >= {
         (True, "another-recipients-row-kept"), (False, "accepted"), (False, "another-recipients-row-kept")}
@@ -2202,7 +2465,7 @@ def test_the_replacement_vectors_cover_both_exceptions_and_protection():
 def test_the_store_refuses_a_team_data_key_row_of_an_epoch_that_lost_its_version_2_wrap(entry):
     vault = _proof_vault(entry["vault"])
     assert pr.lost_epoch_decision(vault, entry["epoch"]) == entry["answer"]
-    assert entry["answer"] in ("accepted", "epoch-lost-its-version-2-wrap")
+    assert entry["answer"] in ("accepted", "epoch-lost-its-version-2-wrap", "no-version-2-form-left")
 
 
 def test_a_team_private_key_row_is_stored_only_once_its_generation_has_components():
@@ -2225,11 +2488,11 @@ def test_a_team_private_key_row_is_stored_only_once_its_generation_has_component
 
 def test_the_lost_epoch_vectors_leave_out_every_epoch_without_a_version_2_wrap_by_design():
     """Refused only for an epoch that keeps no version-2 team data-key wrap while its generation keeps its version-2
-    value; an epoch from the lower of ``retirement_epoch`` and ``v3_only_epoch`` on was born version-3 only, and
-    once no version-2 value is left nothing is refused."""
+    value; an epoch from the lower of ``retirement_epoch`` and ``v3_only_epoch`` on was born version-3 only; and
+    once no version-2 form of any kind is left, no team data-key row is taken at all."""
     by_name = {e["name"]: e for e in _refusals("lost-epoch")}
     answers = {n: e["answer"] for n, e in by_name.items()}
-    assert sorted(answers.values()) == ["accepted"] * 5 + ["epoch-lost-its-version-2-wrap"]
+    assert sorted(answers.values()) == ["accepted"] * 4 + ["epoch-lost-its-version-2-wrap", "no-version-2-form-left"]
     for name, entry in by_name.items():
         vault, epoch = entry["vault"], entry["epoch"]
         generation = {e["epoch"]: e["generation"] for e in vault["epoch_generations"]}[epoch]
@@ -2237,7 +2500,8 @@ def test_the_lost_epoch_vectors_leave_out_every_epoch_without_a_version_2_wrap_b
         marks = [vault[k] for k in ("retirement_epoch", "v3_only_epoch") if vault.get(k) is not None]
         by_design = bool(marks) and epoch >= min(marks)
         lost = kept and epoch not in vault["version_2_team_epochs"] and not by_design
-        assert entry["answer"] == ("epoch-lost-its-version-2-wrap" if lost else "accepted"), name
+        expected = "epoch-lost-its-version-2-wrap" if lost else "accepted"
+        assert entry["answer"] == (expected if _keeps_a_version_2_form(vault) else "no-version-2-form-left"), name
         assert not any(r["kind"] == "team" and r["epoch"] == epoch for r in vault["rows"]), name
     born = by_name["a team data-key row of an epoch born version-3 only, while its generation keeps its version-2 "
                    "value"]["vault"]
@@ -2343,7 +2607,8 @@ def test_a_write_replacing_components_replaces_only_team_rows_of_another_recipie
 
 def test_a_name_index_row_written_over_another_members_row_is_kept_but_under_an_exception():
     """A name-index row already stored for another member is replaced by a manager's write only while its version
-    keeps a version-2 form and that member's failure report on it is open."""
+    keeps a version-2 form and that member's failure report on it is open; after that only by the re-grant of 10.1,
+    when the row was never verified and that member's own report on it still stands."""
     case = _case(INDEX_WRITE)
     (written,) = json.loads(_bytes(case["body"]))["rows"]
     writer = case["account"]["person_id"]
@@ -2351,7 +2616,7 @@ def test_a_name_index_row_written_over_another_members_row_is_kept_but_under_an_
     assert all((r["kind"], r["epoch"], r["recipient_id"]) != ("index", written["epoch"], written["recipient_id"])
                for r in case["vault"]["rows"])
     assert _run_proof_check(_proof_state(case)) == "accepted"
-    row = {"row_id": "7d0c4a8e-3b1f-4c2d-9e6a-5f8b7c6d5e4f", "vault_id": case["vault"]["vault_id"], "kind": "index",
+    row = {"row_id": written["row_id"], "vault_id": case["vault"]["vault_id"], "kind": "index",
            "epoch": written["epoch"], "recipient_id": written["recipient_id"], "component": written["component"],
            "wrap_sha256": "ab" * 32, "created_by": writer}
 
@@ -2362,7 +2627,12 @@ def test_a_name_index_row_written_over_another_members_row_is_kept_but_under_an_
     reported = {**row, "failed_by": [written["recipient_id"]]}
     assert answer(row, [written["epoch"]]) == "another-recipients-row-kept"
     assert answer(reported, [written["epoch"]]) == "accepted"
-    assert answer(reported, []) == "another-recipients-row-kept"
+    assert answer(reported, []) == "accepted"
+    assert answer({**row, "failed_by": [writer]}, []) == "another-recipients-row-kept"
+    assert answer(row, []) == "another-recipients-row-kept"
+    # The write names the stored row by its own id; under another id it is refused before anything else.
+    assert answer({**reported, "row_id": "7d0c4a8e-3b1f-4c2d-9e6a-5f8b7c6d5e4f"}, [written["epoch"]]) == \
+        "row-id-not-the-stored-rows"
 
 
 def test_a_manager_closes_a_recorded_report_too_and_names_a_reporter_by_id():
@@ -2390,8 +2660,8 @@ def test_a_manager_closes_a_recorded_report_too_and_names_a_reporter_by_id():
 
 def test_a_re_grant_never_replaces_another_members_row_but_under_an_exception():
     for name in ("a re-grant over another member's stored row with no failure report open",
-                 "a re-grant over another member's row with their failure report open, once no version-2 value is "
-                 "left",
+                 "a re-grant over another member's once-verified row with their failure report open, once no "
+                 "version-2 value is left",
                  "a re-grant over another member's stored direct row of an earlier epoch, after protection",
                  "a re-grant over another member's stored direct row of the current epoch, after protection"):
         refusal = _proof_refusal(name)
@@ -2448,15 +2718,22 @@ PINS = {
     (V3_DOC, "### 3.2 "): [
         "While T keeps its version-2 value, every epoch of T keeps its version-2 team data-key wrap or has no "
         "`0x0213` row, and no row of T counts (10.1), another manager who holds T, not the one who wrote the "
-        "components, may replace the components together with their rows, in one transaction of the same shape.",
+        "components (`created_by`), may replace the components together with their rows, in one transaction of "
+        "the same shape. When T's seed reaches nobody, any manager who holds T may replace them, their writer "
+        "too, and a `0x0213` row of T that counts does not stop it: no `0x0223` row of T is served (3.3) "
+        "without an open failure report on it, so no holder can open T's team private key through the vault and"
+        " none can check a `0x0213` row of T either (a holder who lost their component, 10.1, or whose row was "
+        "withheld).",
         "A write of T's components, the first or a replacement, names again every `0x0213` and `0x0223` row of T the "
         "server holds, or it is refused, so no row is left sealed to components that are gone.",
         "An epoch born version-3 only (16.2) has no version-2 wrap, and its `0x0213` row could not be written again, "
         "so while it has that row its generation's components are never replaced.",
-        "An epoch whose version-2 wrap was lost and that has no `0x0213` row (after a restore from an old backup) "
-        "holds nothing the components could strand, and does not stop a replacement. That, and a row with an open "
-        "failure report (10.1), are the only cases in which another recipient's stored component or row is replaced; "
-        "after protection neither applies.",
+        "An epoch whose version-2 wrap was lost and that has no `0x0213` row (after a restore from an old "
+        "backup) holds nothing the components could strand, and does not stop a replacement. That, and a row "
+        "with an open failure report (10.1), are the only cases in which another recipient's stored component "
+        "or row is replaced while the vault keeps a version-2 form; after protection neither applies, and only "
+        "the re-grant of 10.1 replaces another recipient's row: one never verified, not a `0x0213` row, whose "
+        "own recipient's failure report on it still stands.",
         "No `0x0213` or `0x0223` row of T is stored before T's components: only while T's hybrid `wrap` component is "
         "`active`, stored already or written by the same request (`generation-components-not-active`), since a row "
         "sealed before them would seal a seed of components that do not exist, and the first write of the components "
@@ -2524,11 +2801,14 @@ PINS = {
         "newer release returns.",
     ],
     (V3_DOC, "## 10. "): [
-        "There are two exceptions, both only while the row keeps a version-2 form (10.1): a generation back-fill no "
-        "row of whose generation counts yet, which another manager who holds the generation may replace together with "
-        "its components (3.2); and a row with an open failure report, which a manager settles by writing it again "
-        "(10.1). After protection neither applies: no write replaces another recipient's row, and a re-grant goes to "
-        "a member's new component (10.1). A row that counts is never replaced, by anyone;",
+        "There are two exceptions, both only while the row keeps a version-2 form (10.1): a generation "
+        "back-fill no row of whose generation counts yet, which another manager who holds the generation may "
+        "replace together with its components (3.2); and a row with an open failure report, which a manager "
+        "settles by writing it again (10.1). After protection neither applies, and one narrower exception does:"
+        " a manager writes again a member's row that was never verified, not a `0x0213` row, while that "
+        "member's own failure report on it still stands (the re-grant of 10.1). A row that counts is never "
+        "replaced, by anyone, but a `0x0213` row of a generation whose seed reaches nobody, which a write of "
+        "the generation's components names again (3.2);",
         "and for a team private-key wrap, a recipient who holds no active team private-key row at its generation, or a "
         "generation whose hybrid `wrap` component is not `active`, stored or written by the same request (3.2);",
         "- for a team private-key (`0x0223`) wrap, its generation's hybrid `wrap` component is `active`, stored "
@@ -2552,8 +2832,9 @@ PINS = {
         "stored form.",
     ],
     (V3_DOC, "### 10.1 "): [
-        "- no row with the same unique key counts as verified now (below), and another recipient's row is replaced "
-        "only under the two exceptions of section 10. A row that counts is never replaced, by anyone; a row with an "
+        "- no row with the same unique key counts as verified now (below), and another recipient's row is "
+        "replaced only under the exceptions of section 10. A row that counts is never replaced, by anyone, but "
+        "a `0x0213` row of a generation whose seed reaches nobody, with its components (3.2); a row with an "
         "open failure report may be, while it keeps a version-2 form.",
         "Whether it keeps one is judged by its kind: a direct or team data-key (`0x0213`) row by its epoch (for a "
         "team data-key row, an entry of `vaults.team_key` at that epoch), a team private-key (`0x0223`) row by its "
@@ -2592,18 +2873,19 @@ PINS = {
         "report on it, and the report holds back only that row, until a new write or the recipient's removal ends it;",
         "- a report records the reporter's holding of the row's key when they make it: the id of their key row at the "
         "row's epoch or generation (for a name-index row, of their name-index row), that key row's `activation_count` "
-        "(`reporter_key_row_activation`; none for a name-index row, which keeps no count) and the id of the component "
-        "it reaches them through. It stands only while that same holding is active, and lapses when it ends: they are "
-        "removed from the vault, their key row is switched off, or their component is retired. Adding a removed "
-        "member again, or a new component, makes a new holding, so an old report of theirs stays lapsed; a new report "
-        "of theirs takes its place. A removed member added again gets the same key row switched on again, with one "
-        "more in its count: the count, not the row's id, tells the new holding from the old. A name-index row keeps "
-        "no count, so membership tells it: a removal deletes the member's `vault_members` row and adding them again "
-        "inserts a new one with a new `added_at`. Every report stands only while its reporter is the vault's owner, "
-        "or a member whose `added_at` is not later than the report's `reported_at` (a membership row with no "
-        "`added_at`, written before that column was filled, is taken as not later). A lapsed report is not open, "
-        "holds back nothing and no longer counts toward their limits. It is checked when it is read, under the vault "
-        "row lock, never remembered;",
+        "at that moment (`reporter_key_row_activation`; none for a name-index row, which keeps no count), and the id of"
+        " the component it reaches them through (for a `0x0213` row, their `active` component). It stands only while "
+        "that same key row is active with the same `activation_count` and the same component, and lapses when the "
+        "holding ends: they are removed from the vault, their key row is switched off, or their component is retired. "
+        "Adding a removed member again switches their key row on again, which raises its `activation_count`, or writes "
+        "a new one; either, or a new component, makes a new holding, so an old report of theirs stays lapsed; a new "
+        "report of theirs takes its place: the count, not the row's id, tells the new holding from the old. A "
+        "name-index row keeps no count, so membership tells it: a removal deletes the member's `vault_members` row and "
+        "adding them again inserts a new one with a new `added_at`. Every report stands only while its reporter is the "
+        "vault's owner, or a member whose `added_at` is not later than the report's `reported_at` (a membership row "
+        "with no `added_at`, written before that column was filled, is taken as not later). A lapsed report is not "
+        "open, holds back nothing and no longer counts toward their limits. It is checked when it is read, under the "
+        "vault row lock, never remembered;",
         "- reports are bounded: one failure report per row and reporter, open or recorded, and a limit of failure "
         "reports, open or recorded, per person, per vault and overall; lapsed and closed ones are not counted. The "
         "alert to the vault's managers and administrators names the reporter. One holder who reports every row can "
@@ -2613,11 +2895,12 @@ PINS = {
         "whose generation may still keep version-2 team private-key rows.",
         "- a `0x0213` row counts as verified only when a holder of its generation other than its writer "
         "(`created_by`) verified it, or when it was verified by its writer, who is the generation's only holder;",
-        "Holders and verifiers are read from the rows now, under the vault row lock, at each check that asks whether "
-        "a row counts (a failure report, a write, retirement, 16.1), never remembered from the time of the report: if "
-        "a second holder exists by then, the only-holder exception no longer applies. The verifier must hold the "
-        "generation actively both when they report and when the row is counted; a report by someone removed since "
-        "does not count.",
+        "Holders and verifiers are read from the rows now, under the vault row lock, at each check that asks "
+        "whether a row counts (a failure report, a write, retirement, 16.1), never remembered from the time of "
+        "the report: if a second holder exists by then, the only-holder exception no longer applies. The "
+        "verifier must hold the generation actively both when they report and when the row is counted: a "
+        "verification by someone removed since does not count while they are out, and counts again once they "
+        "are added again and hold the generation, since the row's bytes are the ones they checked.",
         "Verification is required only for rows that still keep a version-2 form, which is what retirement removes: "
         "by epoch (direct or team data-key row) or generation (team private-key row), or by version for a name-index "
         "row. An epoch born version-3 only (16.2) has none and needs none, though its generation may keep version-2 "
@@ -2645,13 +2928,24 @@ PINS = {
         "creation and rotation, and the retirement of old epochs keeps every entry from the data floor up, so any "
         "copy of a vault's row, a backup's included, holds its current epoch's entry, or a current epoch born "
         "version-3 only, which `v3_only_epoch` in the same row marks.",
-        "**A manager's seed withheld.** When a generation's components were written with no good `0x0223` row for a "
-        "manager, so that the seed reaches them through nothing they can open, the way out is that the manager makes "
-        "an honest holder of the generation a manager, who then writes the manager's `0x0223` row again. Where no such "
-        "holder exists and the components cannot be replaced, the generation stays on version 2, as above. This works "
-        "only once the person who withheld the seed no longer manages the vault's keys, removed or with that right "
-        "taken away: while they manage them, they write the manager's `0x0223` row again after each failure report "
-        "the manager makes, which ends the report that the promoted holder's write needs.",
+        "**A manager's seed withheld, or a component lost.** When a generation's components were written with "
+        "no good `0x0223` row for a manager, so that the seed reaches them through nothing they can open, the "
+        "way out is that the manager makes an honest holder of the generation a manager, who then writes the "
+        "manager's `0x0223` row again. This works only once the person who withheld the seed no longer manages "
+        "the vault's keys, removed or with that right taken away: while they manage them, they write the "
+        "manager's `0x0223` row again after each failure report the manager makes, which ends the report that "
+        "the promoted holder's write needs. When the seed reaches nobody, because no `0x0223` row of the "
+        "generation is served without an open failure report on it, any manager who holds the generation "
+        "replaces its components with their rows, their writer too, and a `0x0213` row of it that counts does "
+        "not stop that (3.2). That covers a person who loses their component, by a restore from an older "
+        "recovery kit or a reset of the key: the rows sealed to it go with it (3.1), and with them, in a vault "
+        "they alone hold, every way to the seed. Where the components still cannot be replaced, the generation "
+        "stays on version 2, as above. During `retiring` (16.2) one more thing holds the replacement back: the "
+        "epoch the rotation made, born version-3 only, has a `0x0213` row that cannot be written again, so a "
+        "loss then is not settled by a replacement. Its way out is the one for a generation left on version 2: "
+        "a team rotation makes a new generation, with components the person reaches through their new "
+        "component; the files of the older epochs, which still open through version 2, are uploaded again or "
+        "deleted; a manager retires the old epochs; and retirement runs again from its first transaction.",
     ],
     (KEY_PROOF_DOC, "### 14.4 "): [
         "A `team` row of an epoch that lost its version-2 wrap while its generation keeps its version-2 value is "
@@ -2678,17 +2972,24 @@ PINS = {
     (KEY_PROOF_DOC, "### 14.3 "): [
         "Seven statements change what counts, and one of them stores a value:",
         "A session without the identity key must not be able to make any of them.",
-        "It records the reporter's holding of the row's key when it is made, the id of their key row at the row's "
-        "epoch or generation (or name-index version) and the id of their component, and stands only while that same "
-        "holding is active: a report made before a removal stays lapsed once the person is added again.",
+        "It records the reporter's holding of the row's key when it is made, the id of their key row at the "
+        "row's epoch or generation (or name-index version), that key row's activation count at that moment, and"
+        " the id of their component, and stands only while that same key row is active with the same count and "
+        "that component: a report made before a removal stays lapsed once the person is added again, since "
+        "adding them again switches their key row on with its count raised.",
         "- a manager's close of one reporter's failure report on a `0x0213` team data-key row (`failure-closed`), "
         "made on the manager's own passing check of the row (v3 design, section 10.1);",
-        "A failure report is bounded, lapses, and is settled or closed as v3 design section 10.1 says. It records the "
-        "reporter's holding of the row's key when it is made, the id of their key row at the row's epoch or generation "
-        "(or name-index version) and the id of their component, and stands only while that same holding is active: a "
-        "report made before a removal stays lapsed once the person is added again. Every row a report or a close names "
-        "must be a row of the vault the statement names; any other row, a row of another vault included, is no such "
-        "row and refuses the whole statement.",
+        "A failure report is bounded, lapses, and is settled or closed as v3 design section 10.1 says. It "
+        "records the reporter's holding of the row's key when it is made, the id of their key row at the row's "
+        "epoch or generation (or name-index version), that key row's activation count at that moment, and the "
+        "id of their component, and stands only while that same key row is active with the same count and that "
+        "component: a report made before a removal stays lapsed once the person is added again, since adding "
+        "them again switches their key row on with its count raised. Every row a report or a close names must "
+        "be a row of the vault the statement names; any other row, a row of another vault included, is no such "
+        "row and refuses the whole statement. The caller is checked first: a person who holds no key of the "
+        "vault the statement names (no active key row, team private-key row or name-index row of it) gets "
+        "`not-reportable`, whatever the rows say, so a statement never tells someone outside the vault whether "
+        "a row id exists, whether its bytes changed or whether it was deleted.",
         "A close is accepted only from a person who may manage the vault's keys and holds the row's generation, only "
         "for `0x0213` team data-key rows, and only while the reporter it names has a failure report on each row, open "
         "or recorded, that has not lapsed, and who does not manage the vault's keys (such a reporter writes the row "
@@ -2712,10 +3013,11 @@ PINS = {
     (REWRAP_DOC, "### 7.1 "): [
         "It binds the vault id, and for each row its id, its epoch and the SHA-256 of its wrap, so a report cannot be "
         "reused for a row written in its place; every row it names must be a row of that vault.",
-        "Holders and verifiers are read from the rows now, under the vault's lock, at each check that asks whether a "
-        "row counts, never remembered from the report: a second holder who exists by then ends the only-holder "
-        "exception. The verifier must hold the generation both when they report and when the row is counted; a report "
-        "by someone removed since does not count.",
+        "Holders and verifiers are read from the rows now, under the vault's lock, at each check that asks "
+        "whether a row counts, never remembered from the report: a second holder who exists by then ends the "
+        "only-holder exception. The verifier must hold the generation both when they report and when the row is"
+        " counted; a report by someone removed since does not count while they are out, and counts again once "
+        "they are added again.",
     ],
 }
 

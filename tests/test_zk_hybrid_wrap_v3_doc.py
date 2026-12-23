@@ -317,3 +317,28 @@ def test_the_classical_form_is_checked_at_read_and_says_which_exporters_were_run
     assert "a writer never seals what an exporter gave it" in flat
     assert "and encodes the record in this form itself" in flat
     assert "both give" not in flat
+
+
+def test_the_drafts_are_named_by_revision_and_a_change_of_bytes_takes_new_suite_ids():
+    flat = _flat(_section("## 12. Registry entries"))
+    assert "`draft-irtf-cfrg-concrete-hybrid-kems` revision 04 and `draft-ietf-hpke-pq` revision 05" in flat
+    assert "A later revision that changes a byte of either construction gets new suite ids, never the old ones" in flat
+    assert "every release keeps reading them as long as any row names them" in flat
+    assert "If the server's library moves to a revision that changes the bytes" in flat
+
+
+def test_the_browsers_ml_kem_is_named_as_unaudited_and_no_more_is_claimed():
+    flat = _flat(_section("## 14. What this does not prevent"))
+    assert "has had no independent audit, and makes no promise to run in constant time" in flat
+    assert "Decapsulation runs in the person's own browser, on their own seed" in flat
+    assert "still holds if this code is wrong" not in _flat(_doc())
+
+
+def test_the_published_vectors_left_out_are_named_with_their_reason():
+    flat = _flat(_section("## 15. What was not settled, and what settled it"))
+    assert "pass every one it can take. Left out, and why:" in flat
+    for words in ("pyca loads an ML-KEM private key only from its seed, so the 45 ACVP cases",
+                  "of Wycheproof's 269 encapsulation cases only the taking of the public key is tested",
+                  "`exporter_secret`, its exports and its `ikmE` are not compared",
+                  "Wycheproof's semi-expanded decapsulation file (9 cases) and ACVP's `tr1` set are not pinned"):
+        assert words in flat, words

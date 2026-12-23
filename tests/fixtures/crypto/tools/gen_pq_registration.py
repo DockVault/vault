@@ -141,11 +141,25 @@ REFUSALS_DESCRIPTION = [
     "stored row counts as verified at retirement; components: whether a generation's two components",
     "are confirmed; retirement: retirement's check of the rows. Their vault names component_writers.",
     "report-step: one report or close applied to a vault in order, each with its answer and the",
-    "rows' state after it, or a change of who holds what (remove, add again with a new key row,",
+    "rows' state after it, or a change of who holds what (remove, add again with a key row,",
     "switch-off, retire-component, stop-managing). replacement: whether a write by writer may replace",
     "a stored row. lost-epoch: whether the store takes a team data-key row of the epoch given.",
     "registration-body: the server's reading of a 0x07 body against the SHA-256 of the stored",
-    "envelope, once the identity MAC has passed.",
+    "envelope, once the identity MAC has passed. envelope-retire: operation 0x0A, an envelope",
+    "replacement that retires components, checked against the SHA-256 of the stored envelope",
+    "(stored_envelope_sha256); its transcript is 0x08's under the operation byte 0x0A.",
+    "Notes. used (pop-check) is a row kept and marked used where the server deletes it, so that",
+    "a second answer can be shown. A vault's verified list (store-path, wrap-write, replacement) names",
+    "rows by kind, epoch, recipient and component that count as verified, whether or not they are among",
+    "the vault's rows: a row the same write would replace, or a row the vault is said to have counted.",
+    "A header without its identity MAC is malformed, as is a MAC in a place the operation does not use",
+    "and a MAC not spelled in its one canonical way. WRAP_INVALID for a row whose header and wire name",
+    "suites of different kinds is the answer of a build that reads all five version-3 suites; while",
+    "they are reserved the answer is WRAP_UNSUPPORTED. Retirement answers the first precondition that",
+    "fails, in the order of v3 section 16.1; the kit rule and the legal hold are not part of its answer.",
+    "A report-step change may also be switch-on (a key row switched on again, its activation count",
+    "raised) and new-component (a person's new active component after their earlier one was retired);",
+    "a report's holding is the reporter's key row with its activation count and their component.",
 ]
 
 
@@ -377,7 +391,8 @@ def rotation_case() -> dict:
 def cases() -> list:
     return [pop_case(), key_proof_case(), earlier_case(), lineage_case(V3_ONLY_CASE, None),
             lineage_case(DUAL_CASE, v2_team_wrap()), rotation_case(), *statement_cases(), *wrap_write_cases(),
-            *direct_cases(), *report_cases(), *amendment_cases(), *components_first_cases()]
+            *direct_cases(), *report_cases(), *amendment_cases(), *components_first_cases(), *foundation_cases(),
+            envelope_retire_case()]
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -950,7 +965,8 @@ def run_check(route: int, challenge: dict, account: dict, vault, header: str, bo
         return pr.check_account_statement(challenges=challenges, account=proof_account(account), vaults=vaults,
                                           header=header, body=body, now=now, links=proof_links(links))
     return pr.check_vault_proof(route_op=route, challenges=challenges, account=proof_account(account),
-                                vault=proof_vault(vault), header=header, body=body, now=now)
+                                vault=proof_vault(vault), header=header, body=body, now=now,
+                                vaults=_vaults(vault, other_vaults))
 
 
 def _report_rows(names: list, rows: list) -> list:
@@ -1055,8 +1071,10 @@ def wrap_write_case(name: str, write: str, body: bytes, sources: list, vault: di
 def wrap_write_cases() -> list:
     body, sources = backfill_write()
     regrant, regrant_sources = regrant_write()
-    return [wrap_write_case(BACKFILL_WRITE_CASE, "back-fill", body, sources, proof_vault_entry(team_components=(3,),
-                                                                                                rows=[])),
+    # The back-fill's vault keeps every version-2 form it had (generation 3's classical component is stored; the
+    # write adds generation 2's): a back-fill is taken only while one is left.
+    vault = proof_vault_entry(team_components=(3,), rows=[], classical={3: VERIFIER_KEY})
+    return [wrap_write_case(BACKFILL_WRITE_CASE, "back-fill", body, sources, vault),
             wrap_write_case(REGRANT_WRITE_CASE, "re-grant", regrant, regrant_sources, proof_vault_entry(rows=[]))]
 
 
@@ -1107,7 +1125,7 @@ def statement_refusals(cases_by_name: dict) -> list:
     out.append(proof_refusal("a kit acknowledgement sent with another body than its MAC was made over", kit,
                              pr.PROOF_FAILED, body=pr.statement_body("web-only"), header=".".join(kit["header"])))
     out.append(proof_refusal("a kit acknowledgement serialized again with spaces after its MAC was made", kit,
-                             pr.PROOF_FAILED, body=_spaced(kit_body), header=".".join(kit["header"])))
+                             pr.PROOF_MALFORMED, body=_spaced(kit_body), header=".".join(kit["header"])))
     name = "a report sent again after one of its rows was replaced"
     challenge, header = signed(name, own, own_body)
     replaced = {**own["vault"], "rows": stored_rows(LIST_V3_OTHER)}
@@ -1161,7 +1179,7 @@ def wrap_write_refusals(cases_by_name: dict) -> list:
     out.append(proof_refusal("a back-fill sent with another body than its MACs were made over", backfill,
                              pr.PROOF_FAILED, header=header))
     out.append(proof_refusal("a re-grant serialized again with spaces after its MACs were made", regrant,
-                             pr.PROOF_FAILED, body=_spaced(regrant_body), header=".".join(regrant["header"])))
+                             pr.PROOF_MALFORMED, body=_spaced(regrant_body), header=".".join(regrant["header"])))
     _, header = signed("", backfill, body, identity="current-key", challenge=backfill["challenge"])
     out.append(proof_refusal("a back-fill whose identity MAC is the current key's MAC", backfill, pr.PROOF_FAILED,
                              header=header))
@@ -1334,7 +1352,7 @@ def pairing_refusals(cases_by_name: dict) -> list:
     challenge, header = _signed_write(name, backfill, body)
     held = [stored_row_entry("epoch 5 team data key", "team", 5, 2, BACKFILL_TEAM)]
     out.append(proof_refusal(name, backfill, pr.ROWS_NOT_NAMED, challenge=challenge, body=body, header=header,
-                             vault=proof_vault_entry(team_components=(3,), rows=held)))
+                             vault=proof_vault_entry(team_components=(3,), rows=held, classical={3: VERIFIER_KEY})))
     lost = proof_vault_entry(team_components=(3,), rows=[], classical={3: CLASSICAL_KEYS[3]}, version_2=CLASSICAL_KEYS)
     lost["version_2_team_epochs"] = [e for e in lost["version_2_team_epochs"] if e != 5]
     out.append(proof_refusal("a generation back-fill with the team data-key row of an epoch that lost its version-2 "
@@ -1345,7 +1363,8 @@ def pairing_refusals(cases_by_name: dict) -> list:
                                                        *team_components(3, "team", "not the team")])
     challenge, header = _signed_write(name, backfill, body)
     out.append(proof_refusal(name, backfill, pr.CLASSICAL_NOT_TEAM_KEY, challenge=challenge,
-                             vault=proof_vault_entry(team_components=(), rows=[]), body=body, header=header))
+                             vault=proof_vault_entry(team_components=(), rows=[], classical={}), body=body,
+                             header=header))
     wrong = proof_vault_entry(classical={2: "not the team", 3: VERIFIER_KEY})
     for name, base in (("a report of own rows when generation 2's classical component is not its version-2 key", own),
                        ("a team data-key row report when generation 2's classical component is not its version-2 key",
@@ -1523,7 +1542,7 @@ def failure_refusals(by_name: dict) -> list:
     name = "a failure report of a row of another vault"
     body = pr.statement_body("failed", vault_id=DIRECT_VAULT, rows=json.loads(io.hexjoin(failed["body"]))["rows"])
     challenge, signed = _signed_statement(name, failed, body)
-    out.append(proof_refusal(name, failed, pr.NO_SUCH_ROW, challenge=challenge, body=body, header=signed))
+    out.append(proof_refusal(name, failed, pr.NOT_REPORTABLE, challenge=challenge, body=body, header=signed))
     failed_rows = json.loads(io.hexjoin(failed["body"]))["rows"]
     name = "a failure report that names another epoch for a row"
     body = pr.statement_body("failed", vault_id=VAULT,
@@ -1620,6 +1639,8 @@ def link_refusals(by_name: dict) -> list:
                       header=report_header),
         proof_refusal("a link token's report for a link of another person", report, pr.NOT_LINK_OWNER,
                       links=links(owner=OTHER_PERSON, wrap_sha256=_link_sha256()), header=report_header),
+        proof_refusal("a link token's wrap for a link that does not exist", wrap, pr.NOT_LINK_OWNER, links=[],
+                      header=header),
     ]
     name = "a link token's wrap whose blob is a name-index wrap"
     body = pr.statement_body("link-wrap", link_id=LINK_ID, link_kind="share", blob=io.hexjoin(index_wrap()["wrap"]))
@@ -1822,12 +1843,12 @@ def counting_refusals() -> list:
     verified_again = [r if r["kind"] != "team" else _with_state(r, verified_by=member) for r in again]
     out += [
         retirement("a vault whose every row counts and whose generations' components are confirmed",
-                   pr.RETIREMENT_ALLOWED, counted_vault()),
+                   pr.RETIREMENT_ALLOWED, every_row(counted_vault())),
         retirement("a vault with an open failure report on a row", pr.OPEN_FAILURE, opened),
         retirement("the same vault after a manager wrote that row again", pr.ROW_NOT_VERIFIED,
                    counted_vault(rows=again)),
         retirement("the same vault after a holder who did not write it verified the new row", pr.RETIREMENT_ALLOWED,
-                   counted_vault(rows=verified_again)),
+                   every_row(counted_vault(rows=verified_again))),
         retirement("a vault whose team data-key row was verified only by its writer while another holds it",
                    pr.ROW_NOT_VERIFIED, counted_vault(team5=writer_only_two)),
         retirement("a vault whose generations have no verified team private-key row", pr.COMPONENTS_NOT_CONFIRMED,
@@ -1838,8 +1859,46 @@ def counting_refusals() -> list:
     gone["version_2_team_keys"] = [k for k in gone["version_2_team_keys"] if k["generation"] != 3]
     gone["version_2_team_epochs"] = [e for e in gone["version_2_team_epochs"] if BACKFILL_EPOCHS[e] != 3]
     out.append(retirement("a vault whose unverified row is of a generation with no version-2 value left",
-                          pr.RETIREMENT_ALLOWED, gone))
-    return out
+                          pr.RETIREMENT_ALLOWED, every_row(gone)))
+    return out + rows_present_retirement()
+
+
+def rows_present_retirement() -> list:
+    """16.1: every row retirement needs exists. Each vault is the one that is allowed with one row, or one
+    holder's component, taken away, so a server that forgets one of these checks lets it through."""
+    member = backfill_member()
+    whole = every_row(counted_vault())
+
+    def without(kind, epoch, recipient):
+        return {**whole, "rows": [r for r in whole["rows"]
+                                  if (r["kind"], r["epoch"], r["recipient_id"]) != (kind, epoch, recipient)]}
+    no_component = every_row(counted_vault(holders=[{"person_id": PERSON, "generations": [2, 3]},
+                                                    {"person_id": member, "generations": [2, 3]},
+                                                    {"person_id": THIRD, "generations": [2, 3]}]))
+    index = {**whole, "index_holders": [{"person_id": member, "versions": [INDEX_VERSION]}],
+             "version_2_index": [INDEX_VERSION]}
+    direct = _direct_replacement_vault(earlier={"verified_by": GRANTEE})
+    rows = [_with_state({"row_id": named_uuid(f"row of the direct vault's epoch 3 for {who}"), "vault_id": DIRECT_VAULT,
+                         "kind": "direct", "epoch": 3, "recipient_id": person, "component": component,
+                         "wrap_sha256": _sha_of(f"the direct vault's epoch 3 for {who}")},
+                        created_by=PERSON, verified_by=person)
+            for person, component, who in ((PERSON, COMPONENT, "the person"),
+                                           (PENDING_PERSON, PENDING_NEW, "the pending person"))]
+    direct_whole = {**direct, "rows": direct["rows"] + rows}
+    return [
+        retirement("a direct vault whose every member has a counted row of each epoch that keeps a version-2 form",
+                   pr.RETIREMENT_ALLOWED, direct_whole),
+        retirement("the same direct vault without the person's row of epoch 3", pr.DIRECT_ROW_MISSING,
+                   {**direct_whole, "rows": direct["rows"] + rows[1:]}),
+        retirement("a vault without the team data-key row of epoch 7", pr.TEAM_ROW_MISSING,
+                   without("team", 7, VAULT)),
+        retirement("a vault without the back-fill writer's team private-key row of generation 3",
+                   pr.TEAM_PRIVATE_ROW_MISSING, without("teampriv", 3, PERSON)),
+        retirement("a vault with a holder of both generations who has no active component", pr.HOLDER_WITHOUT_COMPONENT,
+                   no_component),
+        retirement("a vault whose member holds a name-index key that keeps a version-2 form, without its row",
+                   pr.INDEX_ROW_MISSING, index),
+    ]
 
 
 # Reports in order. A third holder of both generations, a second vault the member also holds a key of, and a
@@ -1850,6 +1909,7 @@ THIRD_COMPONENT = named_uuid("third holder's component")
 SECOND_VAULT = named_uuid("second vault")
 GONE_PERSON = named_uuid("a person no longer in the vault")
 STEP_HOLDERS = [{"person_id": PERSON, "generations": [2, 3]}, {"person_id": THIRD, "generations": [2, 3]}]
+NAMES_OF = {PERSON: "the back-fill's writer", THIRD: "the third holder"}
 TEAM7 = "epoch 7 team data key"
 TEAM8 = "epoch 8 team data key, of an epoch born version-3 only"
 CLOSE_CASE = "an account statement: a manager's close of a failure report on a team data-key row"
@@ -1877,6 +1937,35 @@ def step_vault(*, holders=None, team7=None, **state) -> dict:
     entry["rows"].append(_with_state(_team_row(7, TEAM7), created_by=PERSON,
                                      **({"verified_by": member} if team7 is None else team7)))
     entry["person_components"].append({"component_id": THIRD_COMPONENT, "person_id": THIRD, "status": "active"})
+    return entry
+
+
+def every_row(entry: dict) -> dict:
+    """The vault with every row retirement needs (v3, 16.1) that it lacks: for each epoch among the version-2
+    entries whose generation has a holder, its team data-key row, verified by the member, and for each such
+    generation a team private-key row of each holder, sealed to their active component and verified by them; each
+    added row written by the back-fill's writer. A positive vector's vault holds what the rule needs."""
+    member = backfill_member()
+    entry = {**entry, "rows": list(entry["rows"])}
+    have = {(r["kind"], r["epoch"], r["recipient_id"]) for r in entry["rows"]}
+    gens = {e["epoch"]: e["generation"] for e in entry["epoch_generations"]}
+    holders = {h["person_id"]: set(h["generations"]) for h in entry["holders"]}
+    active = {c["person_id"]: c["component_id"] for c in entry["person_components"] if c["status"] == "active"}
+    kept = sorted({gens[e] for e in entry["version_2_team_epochs"] if any(gens[e] in g for g in holders.values())})
+    for epoch in sorted(entry["version_2_team_epochs"]):
+        if gens[epoch] in kept and ("team", epoch, VAULT) not in have:
+            label = {5: "epoch 5 team data key", 7: TEAM7}[epoch]
+            entry["rows"].append(_with_state(_team_row(epoch, label), created_by=PERSON, verified_by=member))
+    for generation in kept:
+        for person, held in sorted(holders.items()):
+            if generation not in held or person not in active or ("teampriv", generation, person) in have:
+                continue
+            label = OWN_LIST if (person, generation) == (PERSON, 2) else \
+                f"row generation {generation} list of {NAMES_OF.get(person, person)}"
+            entry["rows"].append(_with_state(
+                {"row_id": named_uuid(label), "vault_id": VAULT, "kind": "teampriv", "epoch": generation,
+                 "recipient_id": person, "component": active[person], "wrap_sha256": _sha_of(label)},
+                created_by=PERSON, verified_by=person))
     return entry
 
 
@@ -1934,6 +2023,10 @@ def run_step(vaults: dict, main: str, step: dict, limit: int) -> tuple:
         vault = pr.add_member(vault, step["person_id"], {g: step["key_row_id"] for g in step["generations"]})
     elif change == "switch-off":
         vault = pr.switch_off_generation(vault, step["person_id"], step["generation"])
+    elif change == "switch-on":
+        vault = pr.switch_on_generation(vault, step["person_id"], step["generation"])
+    elif change == "new-component":
+        vault = pr.add_component(vault, step["person_id"], step["component_id"])
     elif change == "stop-managing":
         vault = pr.stop_managing(vault, step["person_id"])
     else:
@@ -1942,7 +2035,9 @@ def run_step(vaults: dict, main: str, step: dict, limit: int) -> tuple:
 
 
 def report_steps(name: str, entry: dict, steps: list, *, other_vaults=(), limit=None) -> dict:
-    """A report-step vector: each step is (the step, its expected answer), checked here as it is made."""
+    """A report-step vector: each step is (the step, its expected answer), checked here as it is made. Its vault
+    holds every row retirement needs (``every_row``), so retirement's answer after each step is about the reports."""
+    entry = every_row(entry)
     vaults = {e["vault_id"]: proof_vault(e) for e in [entry, *other_vaults]}
     out = []
     for step, expected in steps:
@@ -2141,7 +2236,7 @@ def lost_epoch_vectors() -> list:
         lost_epoch("a team data-key row of the epoch retirement made, after a later version-3-only rotation",
                    later, 8, pr.BACKFILL_STORED),
         lost_epoch("a team data-key row of an epoch without its version-2 wrap, once no version-2 value is left",
-                   retired, 5, pr.BACKFILL_STORED),
+                   retired, 5, pr.NO_VERSION_2_LEFT),
         lost_epoch("a team data-key row of an epoch that keeps its version-2 wrap", step_vault(team5=None), 5,
                    pr.BACKFILL_STORED),
     ]
@@ -2183,6 +2278,13 @@ def _direct_replacement_vault(*, version_2=(3,), **state) -> dict:
     if version_2:
         entry["retirement_epoch"] = entry["v3_only_epoch"] = None
     return entry
+
+
+def _switched_off(entry: dict, person: str, epoch: int) -> dict:
+    """A direct vault entry with ``person``'s key row of ``epoch`` switched off: they no longer hold it."""
+    members = [{**m, "epochs": [e for e in m["epochs"] if e != epoch]} if m["person_id"] == person else m
+               for m in entry["members"]]
+    return {**entry, "members": members}
 
 
 def replacement_vectors() -> list:
@@ -2227,7 +2329,22 @@ def replacement_vectors() -> list:
                     PERSON, pr.BACKFILL_STORED),
         replacement("a manager's write over another member's direct row with their failure report open, after "
                     "protection", _direct_replacement_vault(version_2=(), earlier={"failed_by": [GRANTEE]}), earlier,
+                    PERSON, pr.BACKFILL_STORED),
+        replacement("a manager's write over another member's direct row with their failure report recorded, after "
+                    "protection", _direct_replacement_vault(version_2=(), earlier={"recorded_by": [GRANTEE]}),
+                    earlier, PERSON, pr.BACKFILL_STORED),
+        replacement("a manager's write over another member's once-verified direct row with their failure report "
+                    "open, after protection", _direct_replacement_vault(
+                        version_2=(), earlier={"failed_by": [GRANTEE], "verified_by": GRANTEE}), earlier,
                     PERSON, pr.ROW_KEPT),
+        replacement("a manager's write over another member's direct row with another person's failure report open, "
+                    "after protection", _direct_replacement_vault(version_2=(), earlier={"failed_by": [PERSON]}),
+                    earlier, PERSON, pr.ROW_KEPT),
+        replacement("a manager's write over another member's direct row whose failure report lapsed when their key "
+                    "row of the epoch was switched off, after protection",
+                    _switched_off(_direct_replacement_vault(version_2=(), earlier={"failed_by": [GRANTEE]}),
+                                  GRANTEE, 3),
+                    earlier, PERSON, pr.ROW_KEPT),
         replacement("a manager's write over another member's direct row of the current epoch, after protection",
                     _direct_replacement_vault(version_2=()), current, PERSON, pr.ROW_KEPT),
         replacement("a manager's write over a direct row its recipient verified",
@@ -2249,7 +2366,7 @@ def components_retirement() -> list:
                                                                                "generations": [3]}]}
     return [retirement("a vault whose generation 2 keeps its version-2 value and has a holder, but no components",
                        pr.COMPONENTS_NOT_CONFIRMED, entry),
-            retirement("the same vault once no one holds generation 2", pr.RETIREMENT_ALLOWED, unheld)]
+            retirement("the same vault once no one holds generation 2", pr.RETIREMENT_ALLOWED, every_row(unheld))]
 
 
 def amendment_cases() -> list:
@@ -2284,7 +2401,7 @@ def components_first_cases() -> list:
     components = team_components(2, "team generation 2", CLASSICAL_KEYS[2])
     body = pr.wrap_write_body(VAULT, backfill_rows()[:1], components)
     return [wrap_write_case(COMPONENTS_FIRST_CASE, "back-fill", body, [BACKFILL_LIST],
-                            proof_vault_entry(team_components=(3,), rows=[]))]
+                            proof_vault_entry(team_components=(3,), rows=[], classical={3: VERIFIER_KEY}))]
 
 
 def components_first_vectors(by_name: dict) -> list:
@@ -2394,13 +2511,13 @@ def amendment_refusals(by_name: dict) -> list:
     header = ".".join(regrant["header"])
     stored = [_with_state(r, created_by=PERSON) for r in stored_rows() if r["epoch"] == 3]
     keeps = proof_vault_entry(rows=stored, classical=CLASSICAL_KEYS)
-    after = proof_vault_entry(rows=[_with_state(r, failed_by=[member]) for r in stored], classical=CLASSICAL_KEYS,
-                              version_2={})
+    once = proof_vault_entry(rows=[_with_state(r, failed_by=[member], verified_by=member) for r in stored],
+                             classical=CLASSICAL_KEYS, version_2={})
     out += [
         proof_refusal("a re-grant over another member's stored row with no failure report open", regrant,
                       pr.ROW_KEPT, vault=keeps, header=header),
-        proof_refusal("a re-grant over another member's row with their failure report open, once no version-2 "
-                      "value is left", regrant, pr.ROW_KEPT, vault=after, header=header),
+        proof_refusal("a re-grant over another member's once-verified row with their failure report open, once no "
+                      "version-2 value is left", regrant, pr.ROW_KEPT, vault=once, header=header),
     ]
     # The direct vault, after protection: the re-grant's rows over the pending person's stored rows.
     direct = by_name[DIRECT_REGRANT_CASE]
@@ -2412,6 +2529,341 @@ def amendment_refusals(by_name: dict) -> list:
         vault = after_grant(rows=[*direct["vault"]["rows"], _with_state(row, created_by=PERSON)])
         out.append(proof_refusal(f"a re-grant over another member's stored direct row {when}, after protection",
                                  direct, pr.ROW_KEPT, vault=vault, header=header))
+    return out
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Row ids, the signed-body check, the header's MACs, and the rules of reports and replacement no other vector holds
+# --------------------------------------------------------------------------------------------------------------
+
+SEED_LOST_CASE = "a wrap write: a generation back-fill by the components' own writer, once the generation's seed " \
+                 "reaches nobody"
+REGRANT_AFTER_CASE = "a wrap write: a re-grant over a member's row never verified, with their own failure report " \
+                     "open, after protection"
+
+
+def foundation_cases() -> list:
+    """The components' own writer replaces them when no team private-key row of the generation is served without
+    an open failure report (v3, 3.2), a counted team data-key row of the generation not stopping it; and, after
+    protection, a manager writes again a member's row that was never verified and on which that member's own
+    failure report still stands (v3, 10.1)."""
+    member = backfill_member()
+    body, sources = backfill_write()
+    rows = [_with_state(r, failed_by=[member]) if r["kind"] == "teampriv" else _with_state(r, verified_by=member)
+            for r in replacing_vault()["rows"]]
+    lost = replacing_vault(rows=rows, component_writers=[{"generation": 2, "person_id": PERSON}])
+    regrant, regrant_sources = regrant_write()
+    stored = [_with_state(r, created_by=PERSON, failed_by=[member]) for r in stored_rows() if r["epoch"] == 3]
+    after = proof_vault_entry(rows=stored, classical=CLASSICAL_KEYS, version_2={})
+    return [wrap_write_case(SEED_LOST_CASE, "back-fill", body, sources, lost),
+            wrap_write_case(REGRANT_AFTER_CASE, "re-grant", regrant, regrant_sources, after)]
+
+
+def _non_canonical(mac_text: str) -> str:
+    """The same MAC spelled with a non-zero unused bit in its last base64url letter: it decodes to the same bytes."""
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    last = alphabet.index(mac_text[-1])
+    spelled = mac_text[:-1] + alphabet[last | 1]
+    assert kp.b64url_decode(spelled) == kp.b64url_decode(mac_text) and spelled != mac_text
+    return spelled
+
+
+def _write_body(rows: list, components: list = ()) -> bytes:
+    return pr.wrap_write_body(VAULT, rows, components)
+
+
+def foundation_refusals(by_name: dict) -> list:
+    kit, failed = by_name[KIT_CASE], by_name[FAILURE_CASE]
+    backfill, replacing, team = by_name[BACKFILL_WRITE_CASE], by_name[REPLACING_WRITE_CASE], by_name[TEAM_REPORT_CASE]
+    member = backfill_member()
+    out = []
+    # The header: a MAC spelled another way, and a MAC in a place the operation does not use.
+    parts = list(kit["header"])
+    out.append(proof_refusal("a statement whose identity MAC is spelled with a non-zero unused bit", kit,
+                             pr.PROOF_MALFORMED, header=".".join([*parts[:2], _non_canonical(parts[2]), *parts[3:]])))
+    out.append(proof_refusal("a statement with a current-key MAC beside its identity MAC", kit, pr.PROOF_MALFORMED,
+                             header=".".join([*parts[:3], parts[2], "-"])))
+    out.append(proof_refusal("a statement with a new-key MAC beside its identity MAC", kit, pr.PROOF_MALFORMED,
+                             header=".".join([*parts[:4], parts[2]])))
+    parts = list(backfill["header"])
+    out.append(proof_refusal("a back-fill whose current-key MAC is spelled with a non-zero unused bit", backfill,
+                             pr.PROOF_MALFORMED, header=".".join([*parts[:3], _non_canonical(parts[3]), "-"])))
+    out.append(proof_refusal("a back-fill with a new-key MAC beside its two MACs", backfill, pr.PROOF_MALFORMED,
+                             header=".".join([*parts[:4], parts[2]])))
+    # The signed body: any spelling but the one compact serialization is malformed, before the challenge is used.
+    kit_body = io.hexjoin(kit["body"])
+    value = json.loads(kit_body)
+    for name, body in (
+            ("a kit acknowledgement with its keys in another order",
+             json.dumps(dict(reversed(list(value.items()))), separators=(",", ":")).encode()),
+            ("a kit acknowledgement with a letter of its statement escaped", kit_body.replace(b"kit-", b"\\u006bit-")),
+            ("a kit acknowledgement naming its component in upper case", kit_body.replace(
+                COMPONENT.encode(), COMPONENT.upper().encode())),
+            ("a kit acknowledgement with its statement key repeated",
+             b'{"statement":"kit-acknowledged",' + kit_body[1:])):
+        assert body != kit_body
+        challenge, header = _signed_statement(name, kit, body)
+        out.append(proof_refusal(name, kit, pr.PROOF_MALFORMED, challenge=challenge, body=body, header=header))
+    body = io.hexjoin(backfill["body"])
+    name = "a back-fill with its vault id key repeated"
+    repeated = b'{"vault_id":"' + VAULT.encode() + b'",' + body[1:]
+    challenge, header = _signed_write(name, backfill, repeated)
+    out.append(proof_refusal(name, backfill, pr.PROOF_MALFORMED, challenge=challenge, body=repeated, header=header))
+    # The caller is checked first: a person who holds no key of the vault, whatever the rows they name.
+    outsider = account_entry(OTHER_PERSON, OTHER_PERSONS_COMPONENT)
+    rows = json.loads(io.hexjoin(failed["body"]))["rows"]
+    for name, named in (
+            ("a failure report by a person who holds no key of the vault, of a row as it is stored", rows),
+            ("a failure report by a person who holds no key of the vault, naming other bytes for a row",
+             [{**rows[0], "wrap_sha256": "00" * 32}, *rows[1:]]),
+            ("a failure report by a person who holds no key of the vault, of a row the vault does not hold",
+             [{**rows[0], "row_id": named_uuid("a row that was deleted")}, *rows[1:]])):
+        body = pr.statement_body("failed", vault_id=VAULT, rows=named)
+        challenge, header = _signed_statement(name, failed, body, account=outsider)
+        out.append(proof_refusal(name, failed, pr.NOT_REPORTABLE, challenge=challenge, account=outsider, body=body,
+                                 header=header))
+    # A team data-key row is checked with the generation's seed, which reaches its holder only through a team
+    # private-key row sealed to their active component: without one, they cannot report it.
+    retired = {**team["account"], "components": [{"component_id": MEMBER_COMPONENT, "status": "retired"}]}
+    vault = {**team["vault"], "person_components": [{**c, "status": "retired"} if c["person_id"] == member else c
+                                                    for c in team["vault"]["person_components"]]}
+    name = "a team data-key row reported by a holder of its generation who has no active component"
+    challenge, header = _signed_statement(name, team, io.hexjoin(team["body"]), account=retired)
+    out.append(proof_refusal(name, team, pr.NOT_REPORTABLE, challenge=challenge, account=retired, vault=vault,
+                             header=header))
+    # The state pin covers the team generation too, and a manager holds the current generation.
+    out.append(proof_refusal("a back-fill after the vault's team generation moved", backfill, pr.PROOF_STALE,
+                             vault={**backfill["vault"], "team_epoch": PROOF_TEAM_EPOCH + 1},
+                             header=".".join(backfill["header"])))
+    out.append(proof_refusal("a back-fill by a manager who does not hold the vault's current generation", backfill,
+                             pr.NOT_A_MANAGER,
+                             vault={**backfill["vault"], "holders": [{"person_id": PERSON, "generations": [2]},
+                                                                     {"person_id": member, "generations": [2, 3]}]},
+                             header=".".join(backfill["header"])))
+    # Row ids: drawn by the page, checked by the server.
+    list2, team5 = backfill_rows()
+    second = second_vault()
+    for name, rows, base, others in (
+            ("a back-fill whose new row takes the id of a row of another vault",
+             [{**list2, "row_id": second["rows"][0]["row_id"]}, team5], backfill, [second]),
+            ("a back-fill that names two rows by one id", [list2, {**team5, "row_id": list2["row_id"]}], backfill,
+             None),
+            ("a back-fill that names one row twice under two ids",
+             [list2, team5, {**list2, "row_id": named_uuid("a second id for one row")}], backfill, None),
+            ("a generation back-fill that names a stored row under a new id",
+             [{**list2, "row_id": named_uuid("a new id for a stored row")}, team5], replacing, None),
+            ("a generation back-fill that names the member's stored row with another component, under a new id",
+             [{**list2, "component": SECOND_COMPONENT, "row_id": named_uuid("a row with another component")},
+              team5], replacing, None)):
+        body = _write_body(rows, team_components(2, "team generation 2", CLASSICAL_KEYS[2]))
+        challenge, header = _signed_write(name, base, body)
+        answer = {"a back-fill whose new row takes the id of a row of another vault": pr.ROW_ID_IN_USE,
+                  "a generation back-fill that names a stored row under a new id": pr.ROW_ID_NOT_STORED_ROWS,
+                  "a generation back-fill that names the member's stored row with another component, under a new id":
+                      pr.ROWS_NOT_NAMED}.get(name, pr.PROOF_MALFORMED)
+        out.append(proof_refusal(name, base, answer, challenge=challenge, body=body, header=header,
+                                 other_vaults=others))
+    name = "a back-fill whose new row takes the id of another of the vault's rows"
+    held = [_with_state(r, created_by=PERSON) for r in stored_rows() if r["epoch"] == 3]
+    vault = {**backfill["vault"], "rows": held}
+    body = _write_body([list2, {**team5, "row_id": held[0]["row_id"]}],
+                       team_components(2, "team generation 2", CLASSICAL_KEYS[2]))
+    challenge, header = _signed_write(name, backfill, body)
+    out.append(proof_refusal(name, backfill, pr.ROW_ID_IN_USE, challenge=challenge, vault=vault, body=body,
+                             header=header))
+    # The withheld seed: the writer may not replace their components while their seed reaches a holder.
+    lost = by_name[SEED_LOST_CASE]
+    served = [_with_state({k: v for k, v in r.items() if k != "failed_by"}) if r["kind"] == "teampriv" else r
+              for r in lost["vault"]["rows"]]
+    out.append(proof_refusal("a generation back-fill by the components' own writer while a holder's team "
+                             "private-key row of it is served", lost, pr.COMPONENT_REFUSED,
+                             vault={**lost["vault"], "rows": served}, header=".".join(lost["header"])))
+    after = by_name[REGRANT_AFTER_CASE]
+    for name, state in (
+            ("a re-grant after protection over a member's row with another person's failure report open",
+             {"failed_by": [PERSON]}),
+            ("a re-grant after protection over a member's row once verified, with their failure report open",
+             {"failed_by": [member], "verified_by": member})):
+        rows = [_with_state({k: v for k, v in r.items() if k != "failed_by"}, **state)
+                for r in after["vault"]["rows"]]
+        out.append(proof_refusal(name, after, pr.ROW_KEPT, vault={**after["vault"], "rows": rows},
+                                 header=".".join(after["header"])))
+    return out
+
+
+def foundation_replacements() -> list:
+    """A recipient's own row that counts is kept like any other (the counted check comes first); a team data-key row
+    that counts is replaced with its generation's components once the generation's seed reaches nobody."""
+    member = backfill_member()
+    lost = step_vault(list2={"verified_by": member, "failed_by": [member]},
+                      list3={"verified_by": member})
+    return [
+        replacement("a member's write over their own team private-key row that counts",
+                    step_vault(own2={"verified_by": PERSON}), "own2", PERSON, pr.VERIFIED_ROW_KEPT),
+        replacement("a write over a counted team data-key row of a generation whose components it replaces, once "
+                    "the generation's seed reaches nobody", lost, "team5", PERSON, pr.BACKFILL_STORED,
+                    replaces_components=True),
+        replacement("a write over a counted team data-key row of a generation whose components it replaces, while "
+                    "a holder's team private-key row of it is served", step_vault(), "team5", PERSON,
+                    pr.VERIFIED_ROW_KEPT, replaces_components=True),
+    ]
+
+
+def foundation_steps() -> list:
+    """Reports and the holdings they are made through: the limits with several rows in one report, a new component
+    and a key row switched on again, each of which ends a report; and a verification by a person added again."""
+    member = backfill_member()
+    pending = step_vault(team5={}, team7={})
+    team5, team7 = named_uuid("row epoch 5 team data key"), named_uuid("row " + TEAM7)
+    list3 = named_uuid("row generation 3 list")
+    kept = named_uuid("third holder's key row, kept across a removal")
+    other = second_vault()
+    other["rows"] = [_with_state(r, failed_by=[member]) for r in other["rows"]]
+    return [
+        report_steps("a report of two rows, one below the limit of failure reports", pending, [
+            (_say(member, "failed", team5), pr.PROOF_ACCEPTED),
+            (_say(member, "failed", team7, list3), pr.FAILURE_REPORT_LIMIT),
+            (_say(member, "failed", team7), pr.PROOF_ACCEPTED)], limit=2),
+        report_steps("a report of two rows by a person one below the limit through a report in another vault",
+                     pending, [(_say(member, "failed", team5, team7), pr.FAILURE_REPORT_LIMIT),
+                               (_say(member, "failed", team5), pr.PROOF_ACCEPTED)], other_vaults=[other], limit=2),
+        report_steps("a failure report on a team data-key row that lapses when its reporter has a new component",
+                     pending, [
+                         (_say(THIRD, "failed", team5), pr.PROOF_ACCEPTED),
+                         ({"change": "retire-component", "component_id": THIRD_COMPONENT}, None),
+                         ({"change": "new-component", "person_id": THIRD,
+                           "component_id": named_uuid("third holder's new component")}, None),
+                         (_rewrite(team5, "the team data-key row of epoch 5, written once its report lapsed"),
+                          pr.ROW_KEPT),
+                         (_say(THIRD, "failed", team5), pr.PROOF_ACCEPTED)]),
+        report_steps("a failure report whose reporter is removed and whose key rows are switched on again stays "
+                     "lapsed", pending, [
+                         (_say(THIRD, "failed", team5), pr.PROOF_ACCEPTED),
+                         ({"change": "remove", "person_id": THIRD}, None),
+                         ({"change": "switch-on", "person_id": THIRD, "generation": 2}, None),
+                         ({"change": "switch-on", "person_id": THIRD, "generation": 3}, None),
+                         (_rewrite(team5, "the team data-key row of epoch 5, written once its report lapsed"),
+                          pr.ROW_KEPT),
+                         (_say(THIRD, "failed", team5), pr.PROOF_ACCEPTED)]),
+        report_steps("a failure report whose reporter's key row is switched off and on again stays lapsed", pending, [
+            (_say(THIRD, "failed", team5), pr.PROOF_ACCEPTED),
+            ({"change": "switch-off", "person_id": THIRD, "generation": 2}, None),
+            ({"change": "switch-on", "person_id": THIRD, "generation": 2}, None),
+            (_rewrite(team5, "the team data-key row of epoch 5, written once its report lapsed"), pr.ROW_KEPT)]),
+        report_steps("a failure report whose reporter is added again under the key row they had stays lapsed",
+                     pending, [
+                         ({"change": "remove", "person_id": THIRD}, None),
+                         ({"change": "add", "person_id": THIRD, "generations": [2, 3], "key_row_id": kept}, None),
+                         (_say(THIRD, "failed", team5), pr.PROOF_ACCEPTED),
+                         ({"change": "remove", "person_id": THIRD}, None),
+                         ({"change": "add", "person_id": THIRD, "generations": [2, 3], "key_row_id": kept}, None),
+                         (_say(PERSON, pr.CLOSE_STATEMENT, team5, reporter_id=THIRD), pr.NO_OPEN_REPORT),
+                         (_rewrite(team5, "the team data-key row of epoch 5, written once its report lapsed"),
+                          pr.ROW_KEPT),
+                         (_say(THIRD, "failed", team5), pr.PROOF_ACCEPTED)]),
+        report_steps("a verification by a holder removed and added again counts", pending, [
+            ({"change": "remove", "person_id": member}, None),
+            (_say(member, "verified", team5), pr.NOT_REPORTABLE),
+            ({"change": "switch-on", "person_id": member, "generation": 2}, None),
+            ({"change": "switch-on", "person_id": member, "generation": 3}, None),
+            (_say(member, "verified", team5), pr.PROOF_ACCEPTED)]),
+    ]
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Key proof, 14.5: operation 0x0A, an envelope replacement that retires components
+# --------------------------------------------------------------------------------------------------------------
+
+ENVELOPE_RETIRE_CASE = "an envelope replacement that retires a component"
+NEW_ENVELOPE = '{"v":2,"name":"the new envelope, with the kept seeds"}'
+RETIRED_COMPONENT = named_uuid("a component the new envelope leaves out")
+LOST_VAULT = named_uuid("a vault the person confirmed losing")
+
+
+def envelope_retire_values() -> dict:
+    return {"encrypted_private_key": NEW_ENVELOPE, "replaces": envelope_sha256(), "keeps": [COMPONENT],
+            "retires": [RETIRED_COMPONENT], "lost_vaults": [LOST_VAULT]}
+
+
+def envelope_retire_check(challenge: dict, account: dict, header: str, body: bytes, now: int, stored: bytes) -> str:
+    return pr.check_envelope_retire(challenges={challenge["challenge_id"]: proof_challenge(challenge)},
+                                    account=proof_account(account), header=header, body=body, now=now,
+                                    stored_envelope_sha256=stored)
+
+
+def envelope_retire_case() -> dict:
+    """Operation 0x0A: 14.3's transcript under the operation byte 0x0A, over the body that names the envelope it
+    replaces, the new one, the components kept and retired and the vaults lost; the identity MAC alone."""
+    challenge = proof_challenge_entry(ENVELOPE_RETIRE_CASE, pr.OP_ENVELOPE_RETIRE, PERSON, vault=False)
+    account = account_entry(PERSON)
+    body = pr.envelope_retire_body(**envelope_retire_values())
+    fields, transcript, mac = statement_proof(challenge, account, body, pr.OP_ENVELOPE_RETIRE)
+    header = kp.proof_header(challenge["challenge_id"], mac, None, None)
+    stored = envelope_sha256()
+    answer = envelope_retire_check(challenge, account, header, body, PROOF_NOW, stored)
+    assert answer == pr.PROOF_ACCEPTED, answer
+    return {"name": ENVELOPE_RETIRE_CASE, "kind": "envelope-retire", "op": "0x0a", "route": "0x0a",
+            "now": PROOF_NOW, "challenge": challenge, "account": account, "body": io.hexval(body),
+            "stored_envelope_sha256": io.hexval(stored),
+            "transcript_fields": [{"field": n, "hex": io.hexval(v)}
+                                  for (n, _), v in zip(pr.ACCOUNT_STATEMENT_TRANSCRIPT_FIELDS, fields)],
+            "transcript_sha256": io.hexval(transcript), "mac_identity_b64url": kp.b64url(mac),
+            "header": header.split("."), "answer": answer}
+
+
+def envelope_retire_refusals() -> list:
+    base = envelope_retire_case()
+    body = io.hexjoin(base["body"])
+    stored = io.hexjoin(base["stored_envelope_sha256"])
+
+    def refusal(name, answer, *, challenge=None, body_=None, header=None, stored_=None):
+        challenge = challenge or base["challenge"]
+        use_body = body if body_ is None else body_
+        use_stored = stored if stored_ is None else stored_
+        got = envelope_retire_check(challenge, base["account"], header, use_body, base["now"], use_stored)
+        assert got == answer, (name, got)
+        entry = {"name": name, "kind": "envelope-retire", "case": ENVELOPE_RETIRE_CASE, "route": "0x0a"}
+        if challenge is not base["challenge"]:
+            entry["challenge"] = challenge
+        if body_ is not None:
+            entry["body"] = io.hexval(body_)
+        if stored_ is not None:
+            entry["stored_envelope_sha256"] = io.hexval(stored_)
+        entry.update({"header": header.split("."), "answer": answer})
+        return entry
+
+    def signed(name, payload, *, op=pr.OP_ENVELOPE_RETIRE, issued=pr.OP_ENVELOPE_RETIRE):
+        challenge = proof_challenge_entry(name, issued, PERSON, vault=False)
+        mac = statement_proof(challenge, base["account"], payload, op)[2]
+        return challenge, kp.proof_header(challenge["challenge_id"], mac, None, None)
+
+    header = ".".join(base["header"])
+    value = json.loads(body)
+    out = [refusal("an envelope replacement once the stored envelope has changed", pr.ENVELOPE_CHANGED,
+                   header=header, stored_=envelope_sha256("another envelope")),
+           refusal("an envelope replacement sent with another body than its MAC was made over", pr.PROOF_FAILED,
+                   header=header, body_=pr.envelope_retire_body(**{**envelope_retire_values(),
+                                                                   "lost_vaults": []}))]
+    name = "an envelope replacement whose MAC was made with the operation byte of 0x08"
+    challenge, signed_header = signed(name, body, op=pr.OP_ACCOUNT_STATEMENT)
+    out.append(refusal(name, pr.PROOF_FAILED, challenge=challenge, header=signed_header))
+    name = "an envelope replacement over a challenge issued for operation 0x08"
+    challenge, signed_header = signed(name, body, issued=pr.OP_ACCOUNT_STATEMENT)
+    out.append(refusal(name, pr.OTHER_OPERATION, challenge=challenge, header=signed_header))
+    for name, payload in (
+            ("an envelope replacement serialized with spaces", _spaced(body)),
+            ("an envelope replacement that retires no component", json.dumps(
+                {**value, "retires": []}, separators=(",", ":")).encode()),
+            ("an envelope replacement with the proof of possession of a new key",
+             body[:-1] + b',"pop":"' + base64.b64encode(bytes(48)) + b'"}'),
+            ("an envelope replacement naming its hash in upper case",
+             body.replace(value["replaces"].encode(), value["replaces"].upper().encode()))):
+        challenge, signed_header = signed(name, payload)
+        out.append(refusal(name, pr.PROOF_MALFORMED, challenge=challenge, body_=payload, header=signed_header))
+    out.append(refusal("an envelope replacement with a current-key MAC beside its identity MAC", pr.PROOF_MALFORMED,
+                       header=".".join([*base["header"][:3], base["header"][2], "-"])))
+    out.append(refusal("an envelope replacement over an expired challenge", pr.NO_CHALLENGE,
+                       challenge={**base["challenge"], "expiry": PROOF_NOW}, header=header))
     return out
 
 
@@ -2450,12 +2902,13 @@ def registration_bodies() -> list:
 
 def later_refusals() -> list:
     by_name = {c["name"]: c for c in [*statement_cases(), *wrap_write_cases(), *direct_cases(), *report_cases(),
-                                      *amendment_cases(), *components_first_cases()]}
+                                      *amendment_cases(), *components_first_cases(), *foundation_cases()]}
     return [*later_stores(), *later_counts(), *kit_refusals(by_name), *failure_refusals(by_name),
             *protected_refusals(by_name), *index_refusals(by_name), *link_refusals(by_name), link_open(),
             *survivor_refusals(by_name), *counting_refusals(), *components_retirement(), *registration_bodies(),
             *amendment_refusals(by_name), *report_step_vectors(), *replacement_vectors(), *lost_epoch_vectors(),
-            *components_first_vectors(by_name), *v3_only_mark_vectors()]
+            *components_first_vectors(by_name), *v3_only_mark_vectors(), *foundation_refusals(by_name),
+            *foundation_replacements(), *foundation_steps(), *envelope_retire_refusals()]
 
 
 def proof_refusals() -> list:

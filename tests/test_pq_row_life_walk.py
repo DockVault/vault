@@ -90,6 +90,64 @@ def test_the_larger_worlds_keep_the_rules(key):
 
 
 # ----------------------------------------------------------------------------------------------------------------
+# A person who loses their component while the vault moves (an older recovery kit restored, or a reset of the key)
+# ----------------------------------------------------------------------------------------------------------------
+
+
+def _loss_world(people: tuple, managers: set, losers: tuple, *, cheat=None, removable=()) -> m.WorldSpec:
+    """A hierarchical vault of one generation held by ``people``; each of ``losers`` may lose their component once
+    while it moves. The loss is bad luck, so the game counts it with the other side: the honest side must win
+    whenever it comes."""
+    vault = m.team_vault({p: {1} for p in people}, managers, {1: 1})
+    names = " and ".join(m.name(p) for p in people)
+    return m.WorldSpec(f"team vault of {names}, {', '.join(m.name(p) for p in losers)} may lose a component",
+                       (m.Node(vault),), tuple(p for p in people if p != cheat), cheat, removable=removable,
+                       losers=losers)
+
+
+# Each world, with the depth it is walked to by default and with ``PQ_ROW_LIFE_DEEP=1`` (None: to the end).
+LOSS_WORLDS = {
+    "the manager alone": (lambda: _loss_world((m.MANAGER,), {m.MANAGER}, (m.MANAGER,)), None, None),
+    "the manager and a holder, either of whom may lose it":
+        (lambda: _loss_world((m.MANAGER, m.HOLDER), {m.MANAGER}, (m.MANAGER, m.HOLDER), removable=(m.HOLDER,)),
+         6, 8),
+    "the manager, who may lose it, and a dishonest managing operator":
+        (lambda: _loss_world((m.MANAGER, m.CHEAT), {m.MANAGER, m.CHEAT}, (m.MANAGER,), cheat=m.CHEAT,
+                             removable=(m.CHEAT,)), 7, 9),
+    "the manager, who may lose it, a holder and a dishonest managing operator":
+        (lambda: _loss_world((m.MANAGER, m.HOLDER, m.CHEAT), {m.MANAGER, m.CHEAT}, (m.MANAGER,), cheat=m.CHEAT,
+                             removable=(m.CHEAT,)), 5, 7),
+}
+
+
+@pytest.mark.timeout(3600)
+@pytest.mark.parametrize("key", sorted(LOSS_WORLDS))
+def test_a_lost_component_is_never_a_dead_end(key):
+    """v3 sections 3.2 and 10.1: once a generation's seed reaches nobody, any manager who holds it replaces its
+    components, their writer too. The one violation allowed is the loss itself: a row sealed to the lost component
+    goes with it."""
+    build, by_default, deep = LOSS_WORLDS[key]
+    depth = deep if DEEP else by_default
+    world = build()
+    assert any(e.kind == "loss" for e in m.events(world.starts[0], world)), key
+    result = m.walk(world, **({} if depth is None else {"max_depth": depth}))
+    if depth is None:
+        assert result.complete, m.summary(result)
+    assert not result.violations, "\n".join(str(v) for v in result.violations[:3])
+    stuck = m.stuck_states(result)
+    print(m.summary(result, stuck))
+    assert not stuck, f"{m.summary(result, stuck)}\n{_show(result, stuck)}"
+
+
+def test_mutant_a_lost_seed_whose_components_only_another_manager_may_replace(monkeypatch):
+    """Without the rule that any manager replaces a generation's components once its seed reaches nobody, the
+    manager who alone held it and lost their component is stuck."""
+    monkeypatch.setattr(pr, "seed_reaches_nobody", lambda vault, generation: False)
+    result = m.walk(LOSS_WORLDS["the manager alone"][0]())
+    assert m.stuck_states(result), m.summary(result)
+
+
+# ----------------------------------------------------------------------------------------------------------------
 # A vault restored from an old backup, one of whose epochs has lost its version-2 team data-key wrap
 # ----------------------------------------------------------------------------------------------------------------
 

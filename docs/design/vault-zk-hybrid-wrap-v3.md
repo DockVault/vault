@@ -233,8 +233,11 @@ the generation back-fill below allows:
 | `public_key`, `fingerprint` | as in 3.1 |
 | `status` | `active` or `retired` |
 | `created_at` | when |
+| `created_by` | the account that wrote the generation's components; NULL once it is deleted |
 
-Unique on (`vault_id`, `team_generation`, `role`, `key_suite_id`). A team-key rotation that adds the
+Unique on (`vault_id`, `team_generation`, `role`, `key_suite_id`). `created_by` names the components' writer, whom the
+second-holder rule (10.1) and the replacement below ask about; once it is NULL the components have no writer, so no
+manager is the writer and the second-holder rule asks for a holder's own verified row. A team-key rotation that adds the
 hybrid key makes **two** `wrap` components of the new generation: the hybrid key, whose seed travels only
 in version-3 team-private wraps, and a new P-384 key, whose private key travels in version-2 team-private
 wraps to members without a hybrid key and, as a record, inside every version-3 team-private wrap
@@ -278,8 +281,13 @@ team private-key row at T sends one request, which the server stores in one tran
 The request carries the wrap-write key proof (10.1). A second tab that sends the same back-fill gets 409,
 and uses the stored components. While T keeps its version-2 value, every epoch of T keeps its version-2
 team data-key wrap or has no `0x0213` row, and no row of T counts (10.1), another manager who holds T,
-not the one who wrote the components, may replace the components together with their rows, in one
-transaction of the same shape. A write of T's components, the first or a replacement, names again every
+not the one who wrote the components (`created_by`), may replace the components together with their rows, in
+one transaction of the same shape. When T's seed reaches nobody, any manager who holds T may replace them,
+their writer too, and a `0x0213` row of T that counts does not stop it: no `0x0223` row of T is served
+(3.3) without an open failure report on it, so no holder can open T's team private key through the vault and
+none can check a `0x0213` row of T either (a holder who lost their component, 10.1, or whose row was withheld).
+The rule for an epoch born version-3 only below still comes first. A write of T's components, the first or a
+replacement, names again every
 `0x0213` and `0x0223` row of T the server holds, or it is refused, so no row is left sealed to
 components that are gone. No `0x0213` or `0x0223` row of T is stored before T's components: only while
 T's hybrid `wrap` component is `active`, stored already or written by the same request
@@ -295,7 +303,9 @@ could not be written again, so while it has that row its generation's components
 epoch whose version-2 wrap was lost and that has no `0x0213` row (after a restore from an old backup)
 holds nothing the components could strand, and does not stop a replacement. That, and a row with an open
 failure report (10.1), are the only cases in which another recipient's stored component or row is
-replaced; after protection neither applies. Each row counts only once verified (10.1). T's two components count as
+replaced while the vault keeps a version-2 form; after protection neither applies, and only the re-grant of
+10.1 replaces another recipient's row: one never verified, not a `0x0213` row, whose own recipient's failure
+report on it still stands. Each row counts only once verified (10.1). T's two components count as
 confirmed only under the second-holder rule of 10.1: a holder of T other than the back-fill's writer has
 verified their own `0x0223` of T by rule 4, or the writer, who is T's only holder, has verified their own.
 
@@ -662,7 +672,9 @@ proof is account-scoped: it binds the person and the component, never a vault.
      is expired at its expiry);
    - the row is consumed: deleted, and the deletion committed in its own transaction before anything
      else is checked, as the key-proof challenges are consumed (`docs/design/vault-zk-key-proof-v1.md`,
-     section 6.1). An answer is therefore tried once, whatever follows, and a second answer finds no row;
+     section 6.1). An answer is therefore tried once, whatever follows, and a second answer finds no row.
+     The frozen vectors keep the consumed row, marked `used`, so that they can show the second answer: their
+     `used` is the server's row that is not there;
    - then, in one transaction under the account row lock: the identity key proof of the same request
      (`docs/design/vault-zk-key-proof-v1.md`, section 14.1); the answer, which the server computes from
      the values it captured from its own row (never from the request's) after opening `c`, and compares in
@@ -829,6 +841,13 @@ The server, when it stores a version-3 wrap:
   except a wrap of an earlier epoch under the rules of 10.1. It never stores a wrap under an epoch other
   than the one the writer bound;
 - stores a suite only if its own registry lists the suite as one it reads;
+- takes each row's id from the request: the page draws it, as it draws every other id it sends, and the
+  server checks it, under the vault row lock. An id that a stored row of any vault holds under another unique
+  key is refused (`row-id-in-use`); a row whose unique key is stored already names that stored row's own id,
+  or the write is refused (`row-id-not-the-stored-rows`); one write names a row once, so two rows with one id,
+  or with one unique key, make the request malformed. So the id a page sent is the id of the row once it is
+  written, a replacement included, and a page reports on that id (`docs/design/vault-zk-key-proof-v1.md`,
+  section 14.3);
 - never replaces an active row of another recipient (the same kind, subject, recipient, component,
   epoch and suite): only that recipient replaces their own. Otherwise the recipient could no longer open
   what was there, and what they uploaded next would be readable to whoever chose the key. The server
@@ -836,9 +855,11 @@ The server, when it stores a version-3 wrap:
   `vault_member_keys` today. There are two exceptions, both only while the row keeps a version-2 form
   (10.1): a generation back-fill no row of whose generation counts yet, which another manager who holds
   the generation may replace together with its components (3.2); and a row with an open failure report,
-  which a manager settles by writing it again (10.1). After protection neither applies: no write replaces
-  another recipient's row, and a re-grant goes to a member's new component (10.1). A row that counts is
-  never replaced, by anyone;
+  which a manager settles by writing it again (10.1). After protection neither applies, and one narrower
+  exception does: a manager writes again a member's row that was never verified, not a `0x0213` row, while
+  that member's own failure report on it still stands (the re-grant of 10.1). A row that counts is never
+  replaced, by anyone, but a `0x0213` row of a generation whose seed reaches nobody, which a write of the
+  generation's components names again (3.2);
 - never writes a version-3 wrap into a version-2 column, and its version-2 store paths refuse a header
   whose version is not 2, or whose purpose is not the path's, or whose two reserved bytes are not zero.
   That covers all five paths: direct, team data key, team private key, name-index key and link token.
@@ -868,6 +889,9 @@ only when all of these hold, checked under the vault row lock:
   of a share, with its body bound (`docs/design/vault-zk-key-proof-v1.md`, section 14.4); a temporary
   credential is refused;
 - the vault still keeps a version-2 form of one of the four kinds of section 16 (it may be `retiring`);
+  otherwise a write of a generation's components, or of a `0x0213` row, is refused
+  (`no-version-2-form-left`). The re-grant after protection (below) is the one write taken then, and it
+  writes neither;
 - the epoch or generation is one the vault had;
 - for a team data-key (`0x0213`) wrap, its epoch has not lost its version-2 wrap. An epoch that keeps no
   entry of `vaults.team_key` while its generation still keeps its version-2 value, and that was not born
@@ -883,8 +907,9 @@ only when all of these hold, checked under the vault row lock:
   already or written by the same request (`generation-components-not-active`, 3.2); a team data-key wrap
   needs it already as the component it is sealed to;
 - no row with the same unique key counts as verified now (below), and another recipient's row is
-  replaced only under the two exceptions of section 10. A row that counts is never replaced, by anyone; a
-  row with an open failure report may be, while it keeps a version-2 form.
+  replaced only under the exceptions of section 10. A row that counts is never replaced, by anyone, but a
+  `0x0213` row of a generation whose seed reaches nobody, with its components (3.2); a row with an open
+  failure report may be, while it keeps a version-2 form.
 
 The context binds the epoch (5.2, field 10), so a wrap of one epoch never opens as another.
 
@@ -892,7 +917,10 @@ The context binds the epoch (5.2, field 10), so a wrap of one epoch never opens 
 Whether it keeps one is judged by its kind: a direct or team data-key (`0x0213`) row by its epoch (for a
 team data-key row, an entry of `vaults.team_key` at that epoch), a team private-key (`0x0223`) row by its
 generation, a name-index row by its version. Its recipient (for a team data-key wrap, any member with an active team
-private-key row at the epoch's generation) opens it in their browser and checks the key it gives by the
+private-key row at the epoch's generation and an `active` component of their own: the generation's seed
+reaches them only through a `0x0223` row sealed to that component, so without an active component they cannot
+open the `0x0223` and cannot check a `0x0213`, and their report is `not-reportable`) opens it in their browser
+and checks the key it gives by the
 first rule that applies:
 
 1. the version-2 form of the same epoch or generation, which the recipient can open, while one exists;
@@ -959,17 +987,19 @@ row binding and the same rules for who may report:
   it;
 - a report records the reporter's holding of the row's key when they make it: the id of their key row at
   the row's epoch or generation (for a name-index row, of their name-index row), that key row's
-  `activation_count` (`reporter_key_row_activation`; none for a name-index row, which keeps no count) and
-  the id of the component it reaches them through. It stands only while that same holding is active, and
-  lapses when it ends: they are removed from the vault, their key row is switched off, or their component
-  is retired. Adding a removed member again, or a new component, makes a new holding, so an old report of
-  theirs stays lapsed; a new report of theirs takes its place. A removed member added again gets the same
-  key row switched on again, with one more in its count: the count, not the row's id, tells the new
-  holding from the old. A name-index row keeps no count, so membership tells it: a removal deletes the
-  member's `vault_members` row and adding them again inserts a new one with a new `added_at`. Every report
-  stands only while its reporter is the vault's owner, or a member whose `added_at` is not later than the
-  report's `reported_at` (a membership row with no `added_at`, written before that column was filled, is
-  taken as not later). A lapsed report is not open, holds back nothing and no longer counts
+  `activation_count` at that moment (`reporter_key_row_activation`; none for a name-index row, which keeps
+  no count), and the id of the component it reaches them through (for a `0x0213` row, their `active`
+  component). It stands only while that same key row is active with the same `activation_count` and the
+  same component, and lapses when the holding ends: they are removed from the vault, their key row is
+  switched off, or their component is retired. Adding a removed member again switches their key row on
+  again, which raises its `activation_count`, or writes a new one; either, or a new component, makes a new
+  holding, so an old report of theirs stays lapsed; a new report of theirs takes its place: the count, not
+  the row's id, tells the new holding from the old. A name-index row keeps no count, so membership tells
+  it: a removal deletes the member's `vault_members` row and adding them again inserts a new one with a new
+  `added_at`. Every report stands only while its reporter is the vault's owner, or a member whose
+  `added_at` is not later than the report's `reported_at` (a membership row with no `added_at`, written
+  before that column was filled, is taken as not later). A lapsed report is not open, holds back nothing
+  and no longer counts
   toward their limits. It is checked when it is read, under the vault row lock, never remembered;
 - reports are bounded: one failure report per row and reporter, open or recorded, and a limit of failure
   reports, open or recorded, per person, per vault and overall; lapsed and closed ones are not counted. The
@@ -998,8 +1028,9 @@ So:
 Holders and verifiers are read from the rows now, under the vault row lock, at each check that asks
 whether a row counts (a failure report, a write, retirement, 16.1), never remembered from the time of the
 report: if a second holder exists by then, the only-holder exception no longer applies. The verifier must
-hold the generation actively both when they report and when the row is counted; a report by someone
-removed since does not count. A vault waiting for this stays `moving`, and its
+hold the generation actively both when they report and when the row is counted: a verification by someone
+removed since does not count while they are out, and counts again once they are added again and hold the
+generation, since the row's bytes are the ones they checked. A vault waiting for this stays `moving`, and its
 settings say "waiting for another key holder to check". Nothing is a dead end: its version-2 forms simply
 stay.
 
@@ -1042,13 +1073,23 @@ offered, such as deleting only the lost epoch's row while an older epoch is stil
 is kept from its floor up, which the earlier-files grant and the re-grant read, and the start's deletion
 and the retirement of old epochs keep agreeing on what goes.
 
-**A manager's seed withheld.** When a generation's components were written with no good `0x0223` row for a
-manager, so that the seed reaches them through nothing they can open, the way out is that the manager makes
-an honest holder of the generation a manager, who then writes the manager's `0x0223` row again. Where no
-such holder exists and the components cannot be replaced, the generation stays on version 2, as above.
-This works only once the person who withheld the seed no longer manages the vault's keys, removed or with
-that right taken away: while they manage them, they write the manager's `0x0223` row again after each
-failure report the manager makes, which ends the report that the promoted holder's write needs.
+**A manager's seed withheld, or a component lost.** When a generation's components were written with no
+good `0x0223` row for a manager, so that the seed reaches them through nothing they can open, the way out is
+that the manager makes an honest holder of the generation a manager, who then writes the manager's `0x0223`
+row again. This works only once the person who withheld the seed no longer manages the vault's keys,
+removed or with that right taken away: while they manage them, they write the manager's `0x0223` row again
+after each failure report the manager makes, which ends the report that the promoted holder's write needs.
+When the seed reaches nobody, because no `0x0223` row of the generation is served without an open failure
+report on it, any manager who holds the generation replaces its components with their rows, their writer
+too, and a `0x0213` row of it that counts does not stop that (3.2). That covers a person who loses their
+component, by a restore from an older recovery kit or a reset of the key: the rows sealed to it go with it
+(3.1), and with them, in a vault they alone hold, every way to the seed. Where the components still cannot be
+replaced, the generation stays on version 2, as above. During `retiring` (16.2) one more thing holds the
+replacement back: the epoch the rotation made, born version-3 only, has a `0x0213` row that cannot be
+written again, so a loss then is not settled by a replacement. Its way out is the one for a generation
+left on version 2: a team rotation makes a new generation, with components the person reaches through their
+new component; the files of the older epochs, which still open through version 2, are uploaded again or
+deleted; a manager retires the old epochs; and retirement runs again from its first transaction.
 
 Verification is required only for rows that still keep a version-2 form, which is what retirement
 removes: by epoch (direct or team data-key row) or generation (team private-key row), or by version for a
@@ -1068,7 +1109,10 @@ component what that member already held, and nothing more:
   key.
 
 The rules above apply, with the wrap-write proof, except the one about version-2 forms. The member
-verifies a re-granted row by rules 2 to 4 above. A re-grant restores what the member held; it never
+verifies a re-granted row by rules 2 to 4 above. A re-grant replaces a stored row of the member only where
+they reported it failed: a row never verified, not a `0x0213` row, on which that member's own failure report,
+open or recorded, still stands (its holding is the same); a row once verified, or reported only by someone
+else, is kept. A re-grant restores what the member held; it never
 widens it. A person added to a direct vault after it is protected opens the earlier epochs only through
 the earlier-files grant, a manager's explicit and audited choice made with the share
 (`docs/design/vault-pq-rewrap.md`, section 7.2).
@@ -1168,9 +1212,13 @@ page asks an owner to share the vault again. Otherwise a member who replaced ano
 | Answer | When | What the page says |
 |---|---|---|
 | `WRAP_UNSUPPORTED` | a later version, or a suite this build does not implement | reload or update; the grant is fine |
-| `WRAP_INVALID` | not this wrap, or not the expected suite | ask an owner to share the vault again |
+| `WRAP_INVALID` | not this wrap, or not the expected suite (one this build reads) | ask an owner to share again |
 | `WRAP_FAILED` | it does not open, or holds the wrong team key | the vault-key grant is damaged |
 | `KEY_MISMATCH` | one's own seed does not give one's public key | this key belongs to a different account |
+
+A row whose header and wire name suites of different kinds is `WRAP_INVALID` only in a build that reads both
+suites: while the five are `reserved`, such a row names a suite the build does not implement and is
+`WRAP_UNSUPPORTED`. The frozen vectors are of a build that reads all five.
 
 ## 12. Registry entries
 
@@ -1186,6 +1234,15 @@ All six are `allowed`: the web app's library reads and writes them, and no vault
 | `0x0223` | `dv-wrap-teampriv-mlkem1024-p384-v3` | `wrap-teampriv` | `0x03` | `dv-w3-teampriv` | team generation |
 | `0x0232` | `dv-wrap-index-mlkem1024-p384-v3` | `wrap-index` | `0x05` | `dv-w3-index` | name-index key version |
 | `0x0242` | `dv-wrap-linktoken-mlkem1024-p384-v3` | `wrap-linktoken` | `0x06` | `dv-w3-link` | 0 |
+
+The hybrid KEM and the HPKE construction follow two drafts that may still change:
+`draft-irtf-cfrg-concrete-hybrid-kems` revision 04 and `draft-ietf-hpke-pq` revision 05, the revisions whose
+vectors section 15 pins; the registry's `spec` of the key suite must name them, in the file and the page's
+copy alike. A later revision that changes a byte of either construction gets new suite ids, never the old
+ones: the ids above stay those of these revisions, and every release keeps reading them as long as any row
+names them. If the server's library moves to a revision that changes the bytes, the tests of section 15, which
+pin the published vectors of these revisions, fail before it ships: the library is pinned until it offers
+these revisions' construction, or a new suite is added beside them.
 
 A suite is `reserved`, with no `label`, `params`, `body` or `source`, until its reader ships. The same change
 sets a wrap's `body` to `hpke` and its `params` to the version (3), the purpose, the label as `info_label`, and
@@ -1335,6 +1392,9 @@ Retiring a vault's version-2 wraps takes away what an older image reads: section
 - **The browser holding the seed as bytes** (section 2).
 - **The classical team key** in the team private-key list is a P-384 key; someone who can break P-384
   derives it from its public key anyway, so carrying it adds nothing to what they can reach.
+- **The browser's ML-KEM.** The page's ML-KEM-1024 (section 15) has had no independent audit, and makes no
+  promise to run in constant time. Decapsulation runs in the person's own browser, on their own seed, so a
+  timing difference is seen only by code that already runs on that page.
 
 What it gives: without the recipient's seed, a version-3 wrap opens only for someone who breaks both
 ML-KEM-1024 and P-384 (which says nothing of the version-2 wraps of the same key beside it); and a
@@ -1350,7 +1410,13 @@ how each was.
   `tests/fixtures/crypto/published-mlkem1024-p384/` (`scripts/pq_vectors.py`): `draft-ietf-hpke-pq`
   revision 05 (its MLKEM1024-P384 HPKE vector), `draft-irtf-cfrg-concrete-hybrid-kems` revision 04 (its
   MLKEM1024-P384 KEM vectors), NIST's ACVP ML-KEM-1024 sets and Wycheproof's ML-KEM-1024 sets. The server's
-  library (pyca/cryptography 50.0.0 and 51.0.1) and the browser's (below) pass every one.
+  library (pyca/cryptography 50.0.0 and 51.0.1) and the browser's (below) pass every one it can take. Left
+  out, and why: pyca loads an ML-KEM private key only from its seed, so the 45 ACVP cases that give the
+  expanded private key alone are not run on the server; of Wycheproof's 269 encapsulation cases only the
+  taking of the public key is tested, since their randomness cannot be given to either library; the HPKE
+  vector's `exporter_secret`, its exports and its `ikmE` are not compared, since nothing here uses the
+  exporter and the ephemeral is drawn inside the library; Wycheproof's semi-expanded decapsulation file (9
+  cases) and ACVP's `tr1` set are not pinned, since both give private keys in a form neither library loads.
 - **The browser's ML-KEM and SHA-3.** `@noble/post-quantum` 0.8.0 and `@noble/hashes` 2.5.0 (MIT), pinned
   by their published integrity values and vendored as one classic-script bundle,
   `static/js/vendor/noble/noble-pq.js` (`scripts/vendor_noble.py`; the record and the licences in
@@ -1436,6 +1502,12 @@ version-3-only creation is refused without it too. A removal, a demotion, an era
 a component that breaks it is never refused, because each is a security or a legal action. The vault is
 then marked "at risk: no saved recovery kit", which its remaining key holders and the administrators see.
 The same rule decides which holders are asked first, at their next unlock, to save a kit.
+
+**The order of the answers.** Where more than one precondition fails, the server answers the first in
+this order: a row with an open failure report; a row that does not count; a generation's components
+missing or not confirmed; then the rows that must be present: a needed holder without an `active` component,
+then a direct, a team data-key, a team private-key and a name-index row missing. The kit rule and the
+legal hold are checked beside these and answered by the settings page, not by this order.
 
 **Lock order.** The version-3-only writes, both transactions of 16.2 and a version-3-only creation take
 the vault row lock, then the members' component rows `FOR SHARE`, and only then read the preconditions. A

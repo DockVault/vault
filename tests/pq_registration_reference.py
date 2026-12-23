@@ -490,9 +490,11 @@ def registration_body(component_id: str, challenge_id: str, answer: bytes, envel
 
 
 def registration_body_decision(body: bytes, stored_envelope_sha256: bytes) -> str:
-    """The server's reading of that body, once the identity MAC has passed: these four keys and no others, ids that
-    are UUIDs, an answer of 48 bytes, a hash of 64 lowercase hex digits; then the hash must equal the SHA-256 of the
-    envelope the server stores (v3, 5.4, step 4). Any other hash leaves the component ``pending-pop``."""
+    """The server's reading of that body, once the identity MAC has passed: these four keys in this order and no
+    others, ids that are UUIDs in lower case, an answer of 48 bytes in canonical base64, a hash of 64 lowercase hex
+    digits, and the bytes exactly the compact JSON of that value (the signed-body check of key proof, 14: any
+    other spelling is malformed); then the hash must equal the SHA-256 of the envelope the server stores (v3, 5.4,
+    step 4). Any other hash leaves the component ``pending-pop``."""
     try:
         value = _strict_json(body)
     except ValueError:
@@ -503,10 +505,10 @@ def registration_body_decision(body: bytes, stored_envelope_sha256: bytes) -> st
             not re.fullmatch(r"[0-9a-f]{64}", value["envelope_sha256"]):
         return REGISTRATION_MALFORMED
     try:
-        answer = base64.b64decode(value["answer"], validate=True)
+        answer = _b64(value["answer"])
     except ValueError:
         return REGISTRATION_MALFORMED
-    if len(answer) != ANSWER_BYTES:
+    if len(answer) != ANSWER_BYTES or _compact(value) != body:
         return REGISTRATION_MALFORMED
     if not hmac.compare_digest(bytes.fromhex(value["envelope_sha256"]), stored_envelope_sha256):
         return ENVELOPE_DIFFERS
@@ -770,6 +772,7 @@ def generation_row_counts(vault: GenerationVault, kind: str, epoch: int, recipie
 OP_SHARE = kp.OPS["share"]
 OP_ACCOUNT_STATEMENT = 0x08
 OP_WRAP_WRITE = 0x09
+OP_ENVELOPE_RETIRE = 0x0A
 
 # The transcript's fields of 14.3, in order, with their widths: section 5.2's without a vault, mode, epoch or key.
 ACCOUNT_STATEMENT_TRANSCRIPT_FIELDS = (
@@ -908,13 +911,16 @@ FAILURE_REPORT_CLOSED = "failure-report-closed"
 RECIPIENT_DECIDES = "recipient-decides"
 NO_OPEN_REPORT = "no-open-failure-report"
 ROW_KEPT = "another-recipients-row-kept"
+ROW_ID_IN_USE = "row-id-in-use"
+ROW_ID_NOT_STORED_ROWS = "row-id-not-the-stored-rows"
+NO_VERSION_2_LEFT = "no-version-2-form-left"
 PROOF_ANSWERS = (PROOF_ACCEPTED, PROOF_MALFORMED, NO_CHALLENGE, OTHER_OPERATION, PROOF_STALE, NOT_A_MANAGER,
                  PROOF_FAILED, NOT_OWN_COMPONENT, NO_SUCH_ROW, ROW_CHANGED, NOT_REPORTABLE, COMPONENT_REFUSED,
                  REPORT_NOT_A_WRITE, COMPONENTS_NOT_PAIRED, CLASSICAL_NOT_TEAM_KEY, CLASSICAL_NOT_CONFIRMED,
                  GRANT_NOT_OFFERED, NOT_V3_ONLY, OUTSIDE_GRANT, GRANT_ROWS_DIFFER, FAILURE_RECORDED, ROW_VERIFIED,
                  FAILURE_REPORT_OPEN, FAILURE_REPORT_LIMIT, NOT_LINK_OWNER, VERIFY_FAILURE_OPEN,
                  FAILURE_REPORT_CLOSED, RECIPIENT_DECIDES, NO_OPEN_REPORT, ROW_KEPT, ROWS_NOT_NAMED,
-                 REPORTER_MANAGES, LOST_EPOCH_ROW)
+                 REPORTER_MANAGES, LOST_EPOCH_ROW, ROW_ID_IN_USE, ROW_ID_NOT_STORED_ROWS, NO_VERSION_2_LEFT)
 # The answers of a verification report, a failure report and a close (key proof, 14.3), besides ``accepted``.
 REPORT_ANSWERS = (PROOF_MALFORMED, NO_SUCH_ROW, ROW_CHANGED, NOT_REPORTABLE, CLASSICAL_NOT_CONFIRMED,
                   VERIFY_FAILURE_OPEN, FAILURE_REPORT_OPEN, FAILURE_REPORT_CLOSED, FAILURE_REPORT_LIMIT, ROW_VERIFIED,
@@ -1022,8 +1028,10 @@ class ProofVault:
     they hold an active name-index row; ``version_2_index`` holds the versions that still keep a version-2 form;
     ``component_writers`` gives a team generation the person who wrote its two components (None once that account
     is deleted). ``key_rows`` gives (person, ``member`` or ``index``, generation or name-index version) the id of
-    the person's active key row there, a team private-key or name-index row; one it does not name has no id
-    (None), as in a vector that never removes and adds the person again. ``retirement_epoch`` and
+    the person's key row there, a team private-key or name-index row, kept while it is switched off (whether it is
+    active is ``keys.holders`` or ``index_holders``); one it does not name has no id (None), as in a vector that
+    never removes and adds the person again. ``activations`` gives the same key the row's ``activation_count``,
+    which grows by one each time the row is switched on (1 when it does not name it). ``retirement_epoch`` and
     ``v3_only_epoch`` are the columns of v3 section 16.2 (None when unset): the epoch retirement's first
     transaction made, and the epoch the latest version-3-only rotation, creation or owner reset made."""
 
@@ -1042,6 +1050,7 @@ class ProofVault:
     key_rows: dict = field(default_factory=dict)
     retirement_epoch: Optional[int] = None
     v3_only_epoch: Optional[int] = None
+    activations: dict = field(default_factory=dict)
 
     @property
     def vault_id(self) -> str:
@@ -1059,8 +1068,8 @@ class DirectVault:
     current epoch when it was made). ``verified`` holds (kind, epoch, recipient id, component) of each row whose
     verification counts now, which no write replaces; ``version_2_epochs`` and ``version_2_index`` hold the epochs
     and name-index versions that still keep a version-2 form (none, once the vault is protected);
-    ``index_holders`` is as in ProofVault, and ``key_rows`` too, a ``member`` row being a ``vault_member_keys`` row
-    at an epoch."""
+    ``index_holders`` is as in ProofVault, and ``key_rows`` and ``activations`` too, a ``member`` row being a
+    ``vault_member_keys`` row at an epoch."""
 
     vault_id: str
     dek_epoch: int
@@ -1079,11 +1088,14 @@ class DirectVault:
     version_2_index: frozenset = frozenset()
     index_holders: dict = field(default_factory=dict)
     key_rows: dict = field(default_factory=dict)
+    activations: dict = field(default_factory=dict)
 
 
 def parse_proof_header(header: str) -> tuple:
     """``v1.<challenge id>.<identity>.<current or ->.<new or ->`` as (id, identity, current, new); a MAC is 32 bytes
-    of unpadded base64url, or None for ``-``. Anything else is malformed."""
+    of unpadded base64url in its one canonical spelling (43 characters whose last one carries no unused bit), or
+    None for ``-``. Anything else is malformed. Which MACs an operation carries is its own check's: a MAC in a place
+    its operation leaves empty is malformed too (14)."""
     parts = header.split(".")
     if len(parts) != 5 or parts[0] != kp.HEADER_VERSION:
         raise ValueError("not a proof header")
@@ -1095,7 +1107,10 @@ def parse_proof_header(header: str) -> tuple:
             continue
         if not re.fullmatch(r"[A-Za-z0-9_-]{43}", text):
             raise ValueError("a MAC is 32 bytes of unpadded base64url")
-        macs.append(kp.b64url_decode(text))
+        mac = kp.b64url_decode(text)
+        if kp.b64url(mac) != text:
+            raise ValueError("a MAC spelled other than its canonical base64url")
+        macs.append(mac)
     return (parts[1], *macs)
 
 
@@ -1124,11 +1139,91 @@ def _strict_json(body: bytes):
 
 
 def _is_uuid(value) -> bool:
+    """A UUID in its canonical form: 36 characters, lower case. An upper-case UUID in a signed body is malformed."""
     try:
         kp.uuid_bytes(value)
     except (TypeError, ValueError, AttributeError):
         return False
-    return isinstance(value, str)
+    return isinstance(value, str) and value == value.lower()
+
+
+def _b64(text) -> bytes:
+    """Base64 checked strictly: the standard alphabet with its padding, and canonical, so that the bytes give the
+    text back (a non-zero padding bit is refused). Raises ValueError otherwise."""
+    if not isinstance(text, str):
+        raise ValueError("not a string")
+    raw = base64.b64decode(text, validate=True)
+    if base64.b64encode(raw).decode("ascii") != text:
+        raise ValueError("base64 that is not canonical")
+    return raw
+
+
+# Every key a signed body of 0x08, 0x09 or 0x0A may hold, in the one order the browser writes them in: an
+# account statement's ``statement, component_ids | vault_id, reporter_id, rows | link_id, link_kind, blob |
+# link_id, wrap_sha256`` and a row's ``row_id, epoch, wrap_sha256``; a wrap write's ``vault_id, components | grant,
+# rows``, a component's ``generation, kind, public_key``, a row's ``row_id, kind, epoch, recipient_id, component,
+# blob`` and a grant's ``recipient_id, epochs``; an envelope retirement's ``encrypted_private_key, replaces, keeps,
+# retires, lost_vaults``. One order serves them all, since no two keys stand in opposite orders in two bodies.
+SIGNED_KEY_ORDER = ("statement", "component_ids", "encrypted_private_key", "replaces", "keeps", "retires",
+                    "lost_vaults", "vault_id", "grant", "reporter_id", "components", "rows", "link_id", "link_kind",
+                    "generation", "row_id", "kind", "epoch", "recipient_id", "epochs", "component", "public_key",
+                    "blob", "wrap_sha256")
+_UUID_KEYS = ("vault_id", "reporter_id", "row_id", "recipient_id", "link_id")
+_UUID_LIST_KEYS = ("component_ids", "keeps", "retires", "lost_vaults")
+_HEX_KEYS = ("wrap_sha256", "replaces")
+_B64_KEYS = ("blob", "public_key")
+_STRING_KEYS = ("statement", "link_kind", "kind", "encrypted_private_key")
+
+
+def _field_form(key: str, value) -> bool:
+    """The type and form of one member of a signed body, by its key."""
+    if key in _UUID_KEYS:
+        return _is_uuid(value)
+    if key in _UUID_LIST_KEYS:
+        return isinstance(value, list) and all(_is_uuid(v) for v in value)
+    if key in _HEX_KEYS:
+        return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+    if key in _B64_KEYS:
+        try:
+            _b64(value)
+        except ValueError:
+            return False
+        return True
+    if key in _STRING_KEYS:
+        return isinstance(value, str)
+    if key in ("epoch", "generation"):
+        return _whole_number(value)
+    if key == "component":
+        return _whole_number(value) or _is_uuid(value)
+    if key == "epochs":
+        return isinstance(value, list) and all(_whole_number(v) for v in value)
+    if key in ("rows", "components"):
+        return isinstance(value, list) and all(isinstance(v, dict) and _signed_form(v) for v in value)
+    if key == "grant":
+        return isinstance(value, dict) and _signed_form(value)
+    return False
+
+
+def _signed_form(value: dict) -> bool:
+    """Whether every member of a JSON object has the type and form of its key, in ``SIGNED_KEY_ORDER``."""
+    ranks = [SIGNED_KEY_ORDER.index(k) if k in SIGNED_KEY_ORDER else -1 for k in value]
+    return -1 not in ranks and ranks == sorted(ranks) and all(_field_form(k, v) for k, v in value.items())
+
+
+def signed_body_value(body: bytes) -> Optional[dict]:
+    """The server's check of a signed body of 0x08, 0x09 or 0x0A, by writing it again (key proof, 14): parse the
+    bytes, check every member's type and form and that the keys stand in the stated order, serialize the result as
+    compact JSON and compare that with the bytes received. Any difference is ``malformed``: another key order,
+    spaces, a character escaped that need not be, a repeated key, a byte-order mark, an upper-case UUID or hex digit,
+    1.0 or true where a whole number is due, base64 that is not canonical. The server makes this check before it
+    looks the challenge up, so a malformed body consumes nothing. Returns the value, or None."""
+    try:
+        value = _strict_json(body)
+    except ValueError:
+        return None
+    if not isinstance(value, dict) or not _signed_form(value) or _compact(value) != body:
+        return None
+    return value
 
 
 def _whole_number(value) -> bool:
@@ -1137,15 +1232,17 @@ def _whole_number(value) -> bool:
 
 def check_account_statement(*, challenges: dict, account: ProofAccount, vaults: dict, header: str, body: bytes,
                             now: int, links: Optional[dict] = None) -> str:
-    """The server's check of an account statement (14.3), in its order: the header; a live challenge of the
-    caller's, from the account table; issued for operation 0x08; the identity MAC over the transcript of the body
-    exactly as it arrived; then what the statement may name. ``vaults`` holds the vaults by id, ``links`` the
-    links by id."""
+    """The server's check of an account statement (14.3), in its order: the header, which carries the identity MAC
+    and no other; the signed body, written again (``signed_body_value``); a live challenge of the caller's, from
+    the account table; issued for operation 0x08; the identity MAC over the transcript of the body exactly as it
+    arrived; then what the statement may name. ``vaults`` holds the vaults by id, ``links`` the links by id."""
     try:
-        challenge_id, mac_identity, _, _ = parse_proof_header(header)
+        challenge_id, mac_identity, mac_current, mac_new = parse_proof_header(header)
     except ValueError:
         return PROOF_MALFORMED
-    if mac_identity is None:
+    if mac_identity is None or mac_current is not None or mac_new is not None:
+        return PROOF_MALFORMED
+    if signed_body_value(body) is None:
         return PROOF_MALFORMED
     row = _live_challenge(challenges, challenge_id, account.person_id, now, None)
     if row is None:
@@ -1160,6 +1257,62 @@ def check_account_statement(*, challenges: dict, account: ProofAccount, vaults: 
                                                            transcript)):
         return PROOF_FAILED
     return statement_decision(account, vaults, body, links)
+
+
+ENVELOPE_RETIRE_BODY_KEYS = ("encrypted_private_key", "replaces", "keeps", "retires", "lost_vaults")
+ENVELOPE_CHANGED = "envelope-changed"
+ENVELOPE_RETIRE_ANSWERS = (PROOF_ACCEPTED, PROOF_MALFORMED, NO_CHALLENGE, OTHER_OPERATION, PROOF_FAILED,
+                           ENVELOPE_CHANGED)
+
+
+def envelope_retire_body(encrypted_private_key: str, replaces: bytes, keeps: list, retires: list,
+                         lost_vaults: list) -> bytes:
+    """The body of operation 0x0A (key proof, 14.5): an envelope replacement that retires components by name, as the
+    browser serializes it once, in the order of ``ENVELOPE_RETIRE_BODY_KEYS``: the new envelope as the string it
+    stores, the SHA-256 of the stored envelope it replaces in lowercase hex, the ids of the components whose seeds
+    the new envelope keeps, of those it retires (never none), and of the vaults the person confirmed losing."""
+    if len(replaces) != 32 or not retires:
+        raise ValueError("an envelope hash is 32 bytes, and a retirement names a component")
+    return _compact({"encrypted_private_key": encrypted_private_key, "replaces": replaces.hex(), "keeps": list(keeps),
+                     "retires": list(retires), "lost_vaults": list(lost_vaults)})
+
+
+def envelope_retire_transcript(**values) -> bytes:
+    """T of 14.5: 14.3's transcript under the operation byte 0x0A. The body hash covers the envelope it replaces,
+    the new one, the components kept and retired and the vaults lost; the transcript adds the account and its
+    identity key."""
+    return account_statement_transcript(op=OP_ENVELOPE_RETIRE, **values)
+
+
+def check_envelope_retire(*, challenges: dict, account: ProofAccount, header: str, body: bytes, now: int,
+                          stored_envelope_sha256: bytes) -> str:
+    """The server's check of operation 0x0A (14.5), in its order: the header, with the identity MAC alone; the signed
+    body, written again, with exactly the five keys and a component to retire; a live challenge of the caller's from
+    the account table, issued for 0x0A; the identity MAC; then ``replaces`` against the SHA-256 of the envelope it
+    stores now (``envelope-changed``). It is the one proof of such a write: the envelope proof is absent. Which
+    components and vaults the write may name is decided after this, under the locks (not modelled)."""
+    try:
+        challenge_id, mac_identity, mac_current, mac_new = parse_proof_header(header)
+    except ValueError:
+        return PROOF_MALFORMED
+    if mac_identity is None or mac_current is not None or mac_new is not None:
+        return PROOF_MALFORMED
+    value = signed_body_value(body)
+    if value is None or tuple(value) != ENVELOPE_RETIRE_BODY_KEYS or not value["retires"]:
+        return PROOF_MALFORMED
+    row = _live_challenge(challenges, challenge_id, account.person_id, now, None)
+    if row is None:
+        return NO_CHALLENGE
+    if row.op != OP_ENVELOPE_RETIRE:
+        return OTHER_OPERATION
+    transcript = envelope_retire_transcript(challenge_id=row.challenge_id, nonce_b64=row.nonce_b64,
+                                            user_id=account.person_id, identity_pem=account.identity_pem, body=body)
+    if not hmac.compare_digest(mac_identity, _expected_mac("identity", row.server_scalar, account.identity_pem,
+                                                           transcript)):
+        return PROOF_FAILED
+    if not hmac.compare_digest(bytes.fromhex(value["replaces"]), stored_envelope_sha256):
+        return ENVELOPE_CHANGED
+    return PROOF_ACCEPTED
 
 
 def _person_components(vault) -> dict:
@@ -1205,6 +1358,16 @@ def served(vault, stored: StoredRow) -> bool:
     return holds_row_key(vault, stored.recipient_id, stored)
 
 
+def holds_a_key(vault, person: str) -> bool:
+    """Whether ``person`` holds any key of the vault now: an active key row at some epoch (direct) or generation
+    (hierarchical), or an active name-index row. The first check of a report or a close (key proof, 14.3)."""
+    if vault.index_holders.get(person):
+        return True
+    if isinstance(vault, DirectVault):
+        return bool(vault.members.get(person))
+    return bool(vault.keys.holders.get(person))
+
+
 def _reportable(vault, caller: str, account: ProofAccount, stored: StoredRow) -> bool:
     """A row a report may name (v3, 10.1; key proof, 14.3): a served row whose key the caller holds actively
     (``holds_row_key``): a team data-key row of a generation they hold, or any other row sealed to their own active
@@ -1238,9 +1401,11 @@ def _active_component(vault, person: str) -> Optional[str]:
 def report_holding(vault, person: str, stored: StoredRow) -> Optional[tuple]:
     """The holding through which ``person`` holds the key of ``stored`` now (v3, 10.1), or None when they do not hold
     it actively (``holds_row_key``): the id of their key row (``key_rows``) at the row's epoch (direct), generation
-    (team data-key row: its epoch's generation; team private-key row) or name-index version, and the id of the
-    component it reaches them through (the row's own, or for a team data-key row their ``active`` one). A person
-    removed and added again, or given a new component, holds the key through another holding."""
+    (team data-key row: its epoch's generation; team private-key row) or name-index version, that row's
+    ``activation_count`` now (``activations``), and the id of the component it reaches them through (the row's own,
+    or for a team data-key row their ``active`` one). A person removed and added again holds the key through another
+    holding, whether the share writes a new key row or switches the same one on again, which raises its count; so
+    does a person given a new component."""
     if not holds_row_key(vault, person, stored):
         return None
     if stored.kind == "index":
@@ -1250,14 +1415,16 @@ def report_holding(vault, person: str, stored: StoredRow) -> Optional[tuple]:
     else:
         scope, number = "member", stored.epoch
     component = _active_component(vault, person) if stored.kind == "team" else stored.component
-    return vault.key_rows.get((person, scope, number)), component
+    key = (person, scope, number)
+    return vault.key_rows.get(key), vault.activations.get(key, 1), component
 
 
 def report_held(vault, person: str, stored: StoredRow) -> bool:
     """Whether ``person``'s failure report on ``stored``, open or recorded, still stands: its reporter holds the row's
-    key now through the same holding they held it through when they made it (``holdings``). Otherwise it has lapsed,
-    for good: removing them, switching their key row off or retiring their component ends the holding, and adding
-    them again or giving them a new component makes another."""
+    key now through the same holding they held it through when they made it (``holdings``): the same key row, active
+    with the same ``activation_count``, and the same component. Otherwise it has lapsed, for good: removing them,
+    switching their key row off or retiring their component ends the holding, and adding them again (a new key row,
+    or the same one switched on again) or giving them a new component makes another."""
     holding = report_holding(vault, person, stored)
     return holding is not None and (person, holding) in stored.holdings
 
@@ -1357,17 +1524,18 @@ def statement_decision(account: ProofAccount, vaults: dict, body: bytes, links: 
                        limit: int = OPEN_FAILURE_REPORTS) -> str:
     """What an account statement may name, once its proof has passed.
 
-    A verification report, a failure report and a close name rows of one vault. Each row is found by its id among
-    the rows of every vault, and must be a row of the vault the statement names (its own ``vault_id`` is compared),
-    of the epoch and SHA-256 the statement gives; any other row refuses the whole statement. Then each row is
-    decided by ``report_row_decision`` or ``close_row_decision``. A failure report is refused when it would take the
-    reporter past ``limit`` reports, open or recorded, in this vault or overall; it is ``accepted`` when it takes
-    effect on a row (``failure_effect``), and otherwise answers why it was only recorded."""
-    try:
-        value = _strict_json(body)
-    except ValueError:
-        return PROOF_MALFORMED
-    if not isinstance(value, dict):
+    The body is first written again (``signed_body_value``). A verification report, a failure report and a close
+    name rows of one vault. The caller is checked first, before any row is looked up or compared: a person who holds
+    no key of the vault the statement names (or names a vault that does not exist) is ``not-reportable``, whatever
+    the rows, so a former member learns nothing of rows written since. Each row is then found by its id among the
+    rows of every vault, and must be a row of the vault the statement names (its own ``vault_id`` is compared), of
+    the epoch and SHA-256 the statement gives; any other row refuses the whole statement. Then each row is decided
+    by ``report_row_decision`` or ``close_row_decision``. A failure report is refused when it would take the
+    reporter past ``limit`` reports, open or recorded, in this vault or overall, every row it names counted; it is
+    ``accepted`` when it takes effect on a row (``failure_effect``), and otherwise answers why it was only
+    recorded."""
+    value = signed_body_value(body)
+    if value is None:
         return PROOF_MALFORMED
     statement = value.get("statement")
     if statement == "web-only":
@@ -1398,10 +1566,12 @@ def statement_decision(account: ProofAccount, vaults: dict, body: bytes, links: 
     if len({r["row_id"] for r in rows}) != len(rows):
         return PROOF_MALFORMED
     vault = vaults.get(value["vault_id"])
+    if vault is None or not holds_a_key(vault, account.person_id):
+        return NOT_REPORTABLE
     found = []
     for row in rows:
         stored = find_row(vaults, row["row_id"])
-        if vault is None or stored is None or stored.vault_id != value["vault_id"]:
+        if stored is None or stored.vault_id != value["vault_id"]:
             return NO_SUCH_ROW
         if stored.epoch != row["epoch"]:
             return ROW_CHANGED
@@ -1478,23 +1648,23 @@ def link_statement_decision(account: ProofAccount, links: dict, value: dict) -> 
     an ``active`` component, the one the server records the row as sealed to; its blob carries the header of
     ``0x0242`` and a length in the suite's bounds. The server cannot see which key a blob is sealed to: that it is
     the owner's own is the owner's read-back check, which must open it before a ``verified-link`` is sent. The
-    report is accepted only from the owner, naming the SHA-256 of the wrap the server stores."""
+    report is accepted only from the owner, naming the SHA-256 of the wrap the server stores. Who asks is checked
+    first: a person who does not own the link, or names a link that does not exist, is ``not-link-owner`` before
+    anything of the link is read."""
     statement = value["statement"]
     if statement == "link-wrap":
         if set(value) != {"statement", "link_id", "link_kind", "blob"} or not _is_uuid(value["link_id"]) or \
                 value["link_kind"] not in LINK_KINDS or not isinstance(value["blob"], str):
             return PROOF_MALFORMED
         try:
-            blob = base64.b64decode(value["blob"], validate=True)
+            blob = _b64(value["blob"])
         except ValueError:
             return PROOF_MALFORMED
     elif set(value) != {"statement", "link_id", "wrap_sha256"} or not _is_uuid(value["link_id"]) or \
             not isinstance(value["wrap_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["wrap_sha256"]):
         return PROOF_MALFORMED
     link = links.get(value["link_id"])
-    if link is None:
-        return NO_SUCH_ROW
-    if link.owner != account.person_id:
+    if link is None or link.owner != account.person_id:
         return NOT_LINK_OWNER
     if statement == "verified-link":
         if link.wrap_sha256 is None:
@@ -1522,18 +1692,21 @@ def _manages_with_current_key(vault, person: str) -> bool:
 
 
 def check_vault_proof(*, route_op: int, challenges: dict, account: ProofAccount, vault, header: str,
-                      body: bytes, now: int) -> str:
+                      body: bytes, now: int, vaults: Optional[dict] = None) -> str:
     """The server's check of a vault proof with the roles of ``share``, identity and current-key (14.4), on the
-    route of ``route_op`` (0x09, or share for the reverse case), in its order: the header with both MACs; a live
-    challenge of the caller's for this vault; issued for this route's operation; the state pin of section 6.1; the
-    caller manages the vault and holds its current key; both MACs over section 5.2's transcript under this route's
-    operation byte and the body as it arrived. Then, for a wrap write, what it writes. ``vault`` is a ProofVault
-    (hierarchical) or a DirectVault."""
+    route of ``route_op`` (0x09, or share for the reverse case), in its order: the header with both MACs (and, for
+    0x09, no new-key MAC); for 0x09 the signed body, written again (``signed_body_value``); a live challenge of the
+    caller's for this vault; issued for this route's operation; the state pin of section 6.1; the caller manages
+    the vault and holds its current key; both MACs over section 5.2's transcript under this route's operation byte
+    and the body as it arrived. Then, for a wrap write, what it writes. ``vault`` is a ProofVault (hierarchical) or
+    a DirectVault; ``vaults`` holds every vault by id, this one among them, for the row ids a write may use."""
     try:
-        challenge_id, mac_identity, mac_current, _ = parse_proof_header(header)
+        challenge_id, mac_identity, mac_current, mac_new = parse_proof_header(header)
     except ValueError:
         return PROOF_MALFORMED
     if mac_identity is None or mac_current is None:
+        return PROOF_MALFORMED
+    if route_op == OP_WRAP_WRITE and (mac_new is not None or signed_body_value(body) is None):
         return PROOF_MALFORMED
     row = _live_challenge(challenges, challenge_id, account.person_id, now, vault.vault_id)
     if row is None:
@@ -1557,30 +1730,31 @@ def check_vault_proof(*, route_op: int, challenges: dict, account: ProofAccount,
         return PROOF_FAILED
     if route_op != OP_WRAP_WRITE:
         return PROOF_ACCEPTED
-    return write_decision(vault, account.person_id, body)
+    return write_decision(vault, account.person_id, body, vaults)
 
 
-def write_decision(vault, writer: str, body: bytes) -> str:
-    """What a wrap write may write, once its proof has passed. A verification report is never a wrap write (14.4):
-    a body that is an account statement is refused, whoever sends it. A body with ``grant`` is the earlier-files
-    grant; any other is a back-fill or re-grant, decided by the vault's mode."""
-    try:
-        value = _strict_json(body)
-    except ValueError:
-        return PROOF_MALFORMED
-    if not isinstance(value, dict):
+def write_decision(vault, writer: str, body: bytes, vaults: Optional[dict] = None) -> str:
+    """What a wrap write may write, once its proof has passed. The body is first written again
+    (``signed_body_value``). A verification report is never a wrap write (14.4): a body that is an account statement
+    is refused, whoever sends it. A body with ``grant`` is the earlier-files grant; any other is a back-fill or
+    re-grant, decided by the vault's mode. ``vaults`` holds every vault by id (by default this one alone): a row id
+    is unique across all of them (``row_ids_decision``)."""
+    value = signed_body_value(body)
+    if value is None:
         return PROOF_MALFORMED
     if "statement" in value:
         return REPORT_NOT_A_WRITE
+    vaults = {vault.vault_id: vault} if vaults is None else vaults
     if "grant" in value:
-        return earlier_files_grant_decision(vault, writer, value)
+        return earlier_files_grant_decision(vault, writer, value, vaults)
     if isinstance(vault, DirectVault):
-        return direct_regrant_decision(vault, writer, value)
-    return wrap_write_decision(vault, writer, value)
+        return direct_regrant_decision(vault, writer, value, vaults)
+    return wrap_write_decision(vault, writer, value, vaults)
 
 
 def _row_values(rows, kinds) -> Optional[list]:
-    """The rows of a write as (row, blob), or None when one is malformed or two share an id."""
+    """The rows of a write as (row, blob), or None when one is malformed, two share an id, or two share a unique key
+    (kind, epoch, recipient, component): one write names a row once."""
     out = []
     for row in rows:
         if not isinstance(row, dict) or set(row) != {"row_id", "kind", "epoch", "recipient_id", "component", "blob"} \
@@ -1589,13 +1763,32 @@ def _row_values(rows, kinds) -> Optional[list]:
                 not (_whole_number(row["component"]) if row["kind"] == "team" else _is_uuid(row["component"])):
             return None
         try:
-            blob = base64.b64decode(row["blob"], validate=True)
-        except (ValueError, TypeError):
+            blob = _b64(row["blob"])
+        except ValueError:
             return None
         out.append((row, blob))
     if len({r["row_id"] for r, _ in out}) != len(out):
         return None
+    if len({(r["kind"], r["epoch"], r["recipient_id"], r["component"]) for r, _ in out}) != len(out):
+        return None
     return out
+
+
+def row_ids_decision(vaults: dict, vault, rows: list) -> str:
+    """The ids of a write's rows (v3, 10), each (row, blob). The page draws each new row's id; the server never draws
+    one, and checks it: an id that a stored row of any vault holds under another unique key is ``row-id-in-use``;
+    a row whose unique key is stored already names that stored row's own id, or the write is
+    ``row-id-not-the-stored-rows``. So the id a page sent is the id the row has once it is written, and a page
+    reports on that id after a replacement too (the stored row keeps its id)."""
+    for row, _ in rows:
+        stored = stored_at(vault, row["kind"], row["epoch"], row["recipient_id"], row["component"])
+        if stored is not None:
+            if stored.row_id != row["row_id"]:
+                return ROW_ID_NOT_STORED_ROWS
+            continue
+        if row["row_id"] in vault.rows or find_row(vaults, row["row_id"]) is not None:
+            return ROW_ID_IN_USE
+    return PROOF_ACCEPTED
 
 
 def _p384_point(raw: bytes) -> None:
@@ -1605,15 +1798,15 @@ def _p384_point(raw: bytes) -> None:
     ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP384R1(), raw)
 
 
-def wrap_write_decision(vault: ProofVault, writer: str, value: dict) -> str:
+def wrap_write_decision(vault: ProofVault, writer: str, value: dict, vaults: Optional[dict] = None) -> str:
     """A back-fill, generation back-fill or re-grant of a hierarchical vault (v3, 3.2 and 10.1). Each component is
     for a generation the vault had and that the writer holds, and is a usable key of its kind; a generation that
     has components already takes new ones only by the replacement of ``generation_replaceable``
     (``generation_components_decision``). A generation's two components come in the same write or not at all: one
     hybrid and one classical. The classical key of the current generation must be the vault's team public key
     (``classical_key_decision``); an older generation's is checked by its other holders when they report
-    (``_classical_confirmed``). Then every row is decided by ``rows_store_decision``. The first refusal refuses the
-    write."""
+    (``_classical_confirmed``). Then the rows' ids (``row_ids_decision``), and every row by ``rows_store_decision``.
+    The first refusal refuses the write."""
     keys = vault.keys
     if set(value) != {"vault_id", "components", "rows"} or value["vault_id"] != keys.vault_id or \
             not isinstance(value["components"], list) or not isinstance(value["rows"], list) or not value["rows"]:
@@ -1625,13 +1818,15 @@ def wrap_write_decision(vault: ProofVault, writer: str, value: dict) -> str:
                 not isinstance(comp["public_key"], str):
             return PROOF_MALFORMED
         try:
-            public_key = base64.b64decode(comp["public_key"], validate=True)
+            public_key = _b64(comp["public_key"])
         except ValueError:
             return PROOF_MALFORMED
         generation, kind = comp["generation"], comp["kind"]
-        if kind in added.get(generation, {}) or \
-                generation_components_decision(vault, writer, generation) != PROOF_ACCEPTED:
+        if kind in added.get(generation, {}):
             return COMPONENT_REFUSED
+        answer = generation_components_decision(vault, writer, generation)
+        if answer != PROOF_ACCEPTED:
+            return answer
         try:
             if kind == "hybrid":
                 v3.check_public_key(public_key)
@@ -1649,17 +1844,24 @@ def wrap_write_decision(vault: ProofVault, writer: str, value: dict) -> str:
     rows = _row_values(value["rows"], HIERARCHICAL_ROW_KINDS)
     if rows is None:
         return PROOF_MALFORMED
+    answer = row_ids_decision({vault.vault_id: vault} if vaults is None else vaults, vault, rows)
+    if answer != PROOF_ACCEPTED:
+        return answer
     return rows_store_decision(vault, writer, rows, frozenset(added))
 
 
 def generation_components_decision(vault: ProofVault, writer: str, generation: int) -> str:
     """Whether a write may add ``generation``'s two components (v3, 3.2): a generation the vault had, held by the
-    writer, and, when it has components stored already, only by the replacement of ``generation_replaceable``."""
+    writer, and, when it has components stored already, only by the replacement of ``generation_replaceable``; and
+    only while the vault keeps a version-2 form (``no-version-2-form-left``): the re-grant after protection writes
+    no component."""
     keys = vault.keys
     stored_component = generation in keys.team_components or generation in vault.classical_components
     if generation not in set(keys.epoch_generations.values()) or generation not in keys.holders.get(writer, ()) or \
             (stored_component and not generation_replaceable(vault, generation, writer)):
         return COMPONENT_REFUSED
+    if not keeps_a_version_2_form(vault):
+        return NO_VERSION_2_LEFT
     return PROOF_ACCEPTED
 
 
@@ -1747,7 +1949,7 @@ def _direct_row_decision(vault: DirectVault, recipient: str, row: dict, blob: by
     return BACKFILL_STORED
 
 
-def earlier_files_grant_decision(vault, writer: str, value: dict) -> str:
+def earlier_files_grant_decision(vault, writer: str, value: dict, vaults: Optional[dict] = None) -> str:
     """The earlier-files grant (rewrap design, 7.2), made with a share of a direct vault whose current epoch is
     version-3 only. The share has already given the person a key row at the current epoch; the grant names earlier
     epochs only, each one the manager holds. The server writes the person's active key rows at those epochs and
@@ -1765,6 +1967,9 @@ def earlier_files_grant_decision(vault, writer: str, value: dict) -> str:
         return PROOF_MALFORMED
     if not isinstance(vault, DirectVault):
         return GRANT_NOT_OFFERED
+    answer = row_ids_decision({vault.vault_id: vault} if vaults is None else vaults, vault, rows)
+    if answer != PROOF_ACCEPTED:
+        return answer
     if vault.v3_only_epoch is None or vault.v3_only_epoch != vault.dek_epoch:
         return NOT_V3_ONLY
     recipient, epochs = grant["recipient_id"], grant["epochs"]
@@ -1787,7 +1992,7 @@ def earlier_files_grant_decision(vault, writer: str, value: dict) -> str:
     return PROOF_ACCEPTED
 
 
-def direct_regrant_decision(vault: DirectVault, writer: str, value: dict) -> str:
+def direct_regrant_decision(vault: DirectVault, writer: str, value: dict, vaults: Optional[dict] = None) -> str:
     """A re-grant of a direct vault after protection (v3, 10.1): ``direct`` rows to a member's new ``active``
     component at epochs they hold. A person whose rows came from an earlier-files grant gets exactly the epochs its
     audit event named, and those of the share it was made with and after; a person removed since holds no row and
@@ -1802,6 +2007,9 @@ def direct_regrant_decision(vault: DirectVault, writer: str, value: dict) -> str
     rows = _row_values(value["rows"], DIRECT_ROW_KINDS)
     if rows is None:
         return PROOF_MALFORMED
+    answer = row_ids_decision({vault.vault_id: vault} if vaults is None else vaults, vault, rows)
+    if answer != PROOF_ACCEPTED:
+        return answer
     for row, blob in rows:
         if row["kind"] == "index":
             answer = index_store_decision(writer, vault.managers, vault.index_holders, vault.person_components,
@@ -1840,7 +2048,15 @@ RETIREMENT_ALLOWED = "allowed"
 OPEN_FAILURE = "open-failure-report"
 ROW_NOT_VERIFIED = "row-not-verified"
 COMPONENTS_NOT_CONFIRMED = "components-not-confirmed"
-RETIREMENT_ANSWERS = (RETIREMENT_ALLOWED, OPEN_FAILURE, ROW_NOT_VERIFIED, COMPONENTS_NOT_CONFIRMED)
+HOLDER_WITHOUT_COMPONENT = "holder-without-active-component"
+DIRECT_ROW_MISSING = "direct-row-missing"
+TEAM_ROW_MISSING = "team-data-key-row-missing"
+TEAM_PRIVATE_ROW_MISSING = "team-private-key-row-missing"
+INDEX_ROW_MISSING = "name-index-row-missing"
+# Retirement's answers, in the order it asks: what is open, what counts, then what must exist.
+RETIREMENT_ANSWERS = (RETIREMENT_ALLOWED, OPEN_FAILURE, ROW_NOT_VERIFIED, COMPONENTS_NOT_CONFIRMED,
+                      HOLDER_WITHOUT_COMPONENT, DIRECT_ROW_MISSING, TEAM_ROW_MISSING, TEAM_PRIVATE_ROW_MISSING,
+                      INDEX_ROW_MISSING)
 
 
 def _holders_of(keys: GenerationVault, generation: int) -> frozenset:
@@ -1900,12 +2116,14 @@ def counts_as_verified(vault, stored: StoredRow) -> bool:
 
 
 def retirement_decision(vault) -> str:
-    """Retirement's check of the vault's rows (v3, 16.1), under the vault row lock, in this order: no row has an
-    open failure report; every row that still keeps a version-2 form, judged by its own kind (``_keeps_version_2``),
-    counts as verified; and in a hierarchical vault every generation that has an epoch among the version-2
-    entries of ``vaults.team_key`` and an active holder has its two components, confirmed, whether or not they
-    were ever written. Which rows must exist is ``retirement_rows_present``'s; the kit rule and the other
-    preconditions are not decided here."""
+    """Retirement's check of the vault's rows (v3, 16.1), under the vault row lock, in this order, the first that
+    fails giving the answer: no row has an open failure report (``open-failure-report``); every row that still
+    keeps a version-2 form, judged by its own kind (``_keeps_version_2``), counts as verified
+    (``row-not-verified``); in a hierarchical vault every generation that has an epoch among the version-2 entries
+    of ``vaults.team_key`` and an active holder has its two components, confirmed, whether or not they were ever
+    written (``components-not-confirmed``); and every row retirement needs exists (``retirement_rows_missing``).
+    The kit rule, the legal hold and the other preconditions are not decided here: an ``allowed`` answer says only
+    that the rows allow it."""
     rows = list(vault.rows.values())
     if any(open_reporters(vault, row) for row in rows):
         return OPEN_FAILURE
@@ -1918,37 +2136,54 @@ def retirement_decision(vault) -> str:
         for generation in sorted(kept):
             if _holders_of(keys, generation) and not components_confirmed(vault, generation):
                 return COMPONENTS_NOT_CONFIRMED
-    return RETIREMENT_ALLOWED
+    return retirement_rows_missing(vault) or RETIREMENT_ALLOWED
+
+
+def retirement_rows_missing(vault) -> Optional[str]:
+    """The rows retirement needs to exist (v3, 16.1), or None when every one does: in a direct vault, for each
+    member and each epoch of theirs that keeps a version-2 form, a ``0x0204`` row sealed to their ``active``
+    component (``direct-row-missing``); in a hierarchical vault, for each epoch among the version-2 entries of
+    ``vaults.team_key`` whose generation has an active holder, the epoch's ``0x0213`` row
+    (``team-data-key-row-missing``) and a ``0x0223`` row of the generation for each of its holders, sealed to their
+    ``active`` component (``team-private-key-row-missing``); and for each member who holds a name-index key at a
+    version that keeps a version-2 form, a ``0x0232`` row (``name-index-row-missing``). A member who holds such a
+    key but has no ``active`` component holds retirement back before any of these
+    (``holder-without-active-component``): no row can be sealed to them. The generation's hybrid component is asked
+    for by the components' confirmation before this."""
+    needed = [(person, "index", n) for person, versions in sorted(vault.index_holders.items())
+              for n in sorted(versions) if n in vault.version_2_index]
+    team_rows = []
+    if isinstance(vault, DirectVault):
+        needed += [(person, "direct", e) for person, epochs in sorted(vault.members.items()) for e in sorted(epochs)
+                   if e in vault.version_2_epochs]
+    else:
+        keys = vault.keys
+        for epoch in sorted(vault.version_2_team_epochs):
+            generation = keys.epoch_generations.get(epoch)
+            holders = _holders_of(keys, generation)
+            if holders:
+                team_rows.append((epoch, generation))
+                needed += [(person, "teampriv", generation) for person in sorted(holders)]
+    if any(_active_component(vault, person) is None for person, _, _ in needed):
+        return HOLDER_WITHOUT_COMPONENT
+
+    def missing(kind):
+        return any(k == kind and stored_at(vault, kind, n, person, _active_component(vault, person)) is None
+                   for person, k, n in needed)
+    if missing("direct"):
+        return DIRECT_ROW_MISSING
+    if any(stored_at(vault, "team", epoch, vault.vault_id, generation) is None for epoch, generation in team_rows):
+        return TEAM_ROW_MISSING
+    if missing("teampriv"):
+        return TEAM_PRIVATE_ROW_MISSING
+    if missing("index"):
+        return INDEX_ROW_MISSING
+    return None
 
 
 def retirement_rows_present(vault) -> bool:
-    """The rows retirement needs to exist (v3, 16.1), checked beside ``retirement_decision``, which decides whether
-    they count: in a direct vault, for each member and each epoch of theirs that keeps a version-2 form, a
-    ``direct`` row sealed to their ``active`` component; in a hierarchical vault, for each epoch among the version-2
-    entries of ``vaults.team_key`` whose generation has an active holder, the generation's hybrid component, the
-    epoch's ``0x0213`` row and a ``0x0223`` row of the generation for each of its holders, sealed to their
-    ``active`` component; and for each member who holds a name-index key at a version that keeps a version-2 form, a
-    ``0x0232`` row. A member who holds a key but has no ``active`` component holds retirement back."""
-    def present(kind, number, person):
-        component = _active_component(vault, person)
-        return component is not None and stored_at(vault, kind, number, person, component) is not None
-    for person, versions in vault.index_holders.items():
-        if any(n in vault.version_2_index and not present("index", n, person) for n in versions):
-            return False
-    if isinstance(vault, DirectVault):
-        return all(present("direct", e, person) for person, epochs in vault.members.items() for e in epochs
-                   if e in vault.version_2_epochs)
-    keys = vault.keys
-    for epoch in sorted(vault.version_2_team_epochs):
-        generation = keys.epoch_generations.get(epoch)
-        holders = _holders_of(keys, generation)
-        if not holders:
-            continue
-        if keys.team_components.get(generation) != "active" or \
-                stored_at(vault, "team", epoch, vault.vault_id, generation) is None or \
-                not all(present("teampriv", generation, person) for person in holders):
-            return False
-    return True
+    """Whether every row retirement needs exists (``retirement_rows_missing``)."""
+    return retirement_rows_missing(vault) is None
 
 
 def stored_at(vault, kind: str, epoch: int, recipient_id: str, component) -> Optional[StoredRow]:
@@ -1978,11 +2213,26 @@ def epoch_lost_its_wrap(vault: ProofVault, epoch: int) -> bool:
         epoch not in vault.version_2_team_epochs and not born_version_3_only(vault, epoch)
 
 
+def keeps_a_version_2_form(vault) -> bool:
+    """Whether the vault still keeps a version-2 form of one of the four kinds of v3 section 16: a team private key
+    of some generation, a team data-key wrap of some epoch (a direct vault: a data key of some epoch), or a
+    name-index key. Once it keeps none, the vault is protected."""
+    if vault.version_2_index:
+        return True
+    if isinstance(vault, DirectVault):
+        return bool(vault.version_2_epochs)
+    return bool(vault.version_2_team_keys) or bool(vault.version_2_team_epochs)
+
+
 def lost_epoch_decision(vault: ProofVault, epoch: int) -> str:
-    """Whether the store takes a ``0x0213`` row of epoch ``epoch`` (v3, 10.1): not for an epoch that lost its
-    version-2 wrap (``epoch-lost-its-version-2-wrap``). No version-2 form of it is left to check the row against, so
-    a failure report on the row would only be recorded and the row could never be written again; once stored it
-    would be the epoch's only copy, which holds back every replacement of its generation's components."""
+    """Whether the store takes a ``0x0213`` row of epoch ``epoch`` in a wrap write (v3, 10.1): not once the vault
+    keeps no version-2 form of the four kinds (``no-version-2-form-left``): after protection only the re-grant is
+    taken, which writes no ``0x0213`` row; and not for an epoch that lost its version-2 wrap
+    (``epoch-lost-its-version-2-wrap``). No version-2 form of it is left to check the row against, so a failure
+    report on the row would only be recorded and the row could never be written again; once stored it would be the
+    epoch's only copy, which holds back every replacement of its generation's components."""
+    if not keeps_a_version_2_form(vault):
+        return NO_VERSION_2_LEFT
     return LOST_EPOCH_ROW if epoch_lost_its_wrap(vault, epoch) else BACKFILL_STORED
 
 
@@ -1996,18 +2246,33 @@ def epoch_holds_replacement_back(vault: ProofVault, epoch: int) -> bool:
         stored_at(vault, "team", epoch, vault.vault_id, generation) is not None
 
 
+def seed_reaches_nobody(vault: ProofVault, generation: int) -> bool:
+    """Whether generation ``generation``'s seed reaches no holder (v3, 3.2 and 10.1): no ``0x0223`` row of it is
+    served (3.3) without an open failure report on it. Then no holder can open the generation's team private key
+    through the vault, so none can check its ``0x0213`` rows either, and its components can be replaced whoever
+    wrote them."""
+    return not any(row.kind == "teampriv" and row.epoch == generation and served(vault, row) and
+                   not open_reporters(vault, row) for row in vault.rows.values())
+
+
 def generation_replaceable(vault: ProofVault, generation: int, writer: str) -> bool:
     """Whether a generation back-fill may replace generation ``generation``'s stored components, together with its
-    rows (v3, 3.2): the writer manages the vault's keys, holds the generation and is not the one who wrote them; the
-    generation keeps its version-2 value, and every epoch of it keeps its version-2 team data-key wrap or has no
-    team data-key row, so an epoch born version-3 only is never left sealed to a component that is gone (an epoch
-    whose version-2 wrap was lost and that has no such row holds nothing the components could strand); and no row
-    of the generation counts as verified yet."""
+    rows (v3, 3.2): the writer manages the vault's keys and holds the generation; the generation keeps its version-2
+    value, and every epoch of it keeps its version-2 team data-key wrap or has no team data-key row, so an epoch
+    born version-3 only is never left sealed to a component that is gone (an epoch whose version-2 wrap was lost and
+    that has no such row holds nothing the components could strand). Then: when the generation's seed reaches
+    nobody (``seed_reaches_nobody``), any such manager may, the components' own writer included, and a ``0x0213``
+    row that counts does not stop it; otherwise only a manager who did not write them, while no row of the
+    generation counts as verified yet."""
     keys = vault.keys
     if writer not in keys.managers or generation not in keys.holders.get(writer, ()) or \
-            vault.component_writers.get(generation) == writer or generation not in vault.version_2_team_keys:
+            generation not in vault.version_2_team_keys:
         return False
     if any(g == generation and epoch_holds_replacement_back(vault, e) for e, g in keys.epoch_generations.items()):
+        return False
+    if seed_reaches_nobody(vault, generation):
+        return True
+    if vault.component_writers.get(generation) == writer:
         return False
     return not any(counts_as_verified(vault, row) for row in vault.rows.values()
                    if row.kind in V3_STORE_PATHS and _generation_of(keys, row.kind, row.epoch) == generation)
@@ -2015,16 +2280,25 @@ def generation_replaceable(vault: ProofVault, generation: int, writer: str) -> b
 
 def replacement_decision(vault, stored: StoredRow, writer: str, *, replaces_components: bool = False) -> str:
     """Whether a write by ``writer`` may replace ``stored``, the row it would write over (v3, 10 and 10.1), read now
-    under the vault row lock. A row that counts as verified is never replaced, by anyone. A recipient replaces their
-    own row. Another recipient's row is kept, with two exceptions, both only while the row keeps a version-2 form
-    (``_keeps_version_2``): it has an open failure report, which a manager settles by writing it again; or it is a
-    team or team private-key row of a generation whose components the same write replaces
-    (``generation_replaceable``). After protection neither applies."""
-    if counts_as_verified(vault, stored):
+    under the vault row lock. A row that counts as verified is never replaced, by anyone, but a ``0x0213`` row of a
+    generation whose seed reaches nobody (``seed_reaches_nobody``), written again with the generation's components
+    by the same write. A recipient replaces their own row. Another recipient's row is kept, with two exceptions,
+    both only while the row keeps a version-2 form (``_keeps_version_2``): it has an open failure report, which a
+    manager settles by writing it again; or it is a team or team private-key row of a generation whose components
+    the same write replaces (``generation_replaceable``). After protection neither applies, and one narrower
+    exception does: a row that was never verified, not a ``0x0213`` row, whose own recipient has a failure report
+    on it that still stands (``report_held``) is written again by a manager, the re-grant of 10.1."""
+    if counts_as_verified(vault, stored) and not (
+            replaces_components and stored.kind == "team" and
+            seed_reaches_nobody(vault, _generation_of(vault.keys, stored.kind, stored.epoch))):
         return VERIFIED_ROW_KEPT
     if stored.recipient_id == writer:
         return BACKFILL_STORED
     if not _keeps_version_2(vault, stored):
+        if stored.kind != "team" and not stored.verified and \
+                stored.recipient_id in stored.failed_by | stored.recorded_by and \
+                report_held(vault, stored.recipient_id, stored):
+            return BACKFILL_STORED
         return ROW_KEPT
     if open_reporters(vault, stored) or (replaces_components and stored.kind in V3_STORE_PATHS):
         return BACKFILL_STORED
@@ -2085,16 +2359,16 @@ def _without_rows(vault, keep) -> dict:
 def remove_member(vault, person: str):
     """A person removed from the vault: they hold none of its keys and no longer manage it, their key rows are
     switched off, and their version-3 rows of the vault are deleted in the same transaction (v3, 3.3). Their
-    failure reports on other rows lapse, and stay lapsed if they are added again (``add_member``)."""
+    failure reports on other rows lapse, and stay lapsed if they are added again (``add_member``). Their key rows
+    stay, switched off (``key_rows`` keeps their ids), as the server keeps them."""
     index = {p: v for p, v in vault.index_holders.items() if p != person}
-    key_rows = {k: v for k, v in vault.key_rows.items() if k[0] != person}
     rows = _without_rows(vault, lambda r: r.kind == "team" or r.recipient_id != person)
     if isinstance(vault, DirectVault):
-        return replace(vault, managers=vault.managers - {person}, index_holders=index, rows=rows, key_rows=key_rows,
+        return replace(vault, managers=vault.managers - {person}, index_holders=index, rows=rows,
                        members={p: e for p, e in vault.members.items() if p != person})
     keys = replace(vault.keys, managers=vault.keys.managers - {person},
                    holders={p: g for p, g in vault.keys.holders.items() if p != person})
-    return replace(vault, keys=keys, index_holders=index, rows=rows, key_rows=key_rows)
+    return replace(vault, keys=keys, index_holders=index, rows=rows)
 
 
 def make_manager(vault, person: str):
@@ -2107,18 +2381,23 @@ def make_manager(vault, person: str):
 
 def add_member(vault, person: str, held: dict, *, manages: bool = False, index: Optional[dict] = None):
     """A person added to the vault, or added again after a removal: ``held`` gives each epoch (direct) or team
-    generation they now hold the id of their new key row there, and ``index`` each name-index version the id of
-    their new name-index row. New rows have new ids, so a report they made before a removal stays lapsed
+    generation they now hold the id of their key row there, and ``index`` each name-index version the id of their
+    name-index row. A new key row starts at ``activation_count`` 1; a share that switches the person's own key row
+    on again keeps its id and raises its count by one. Either way a report they made before a removal stays lapsed
     (``report_held``)."""
-    key_rows = {**vault.key_rows, **{(person, "member", n): i for n, i in held.items()},
-                **{(person, "index", n): i for n, i in (index or {}).items()}}
+    named = {**{(person, "member", n): i for n, i in held.items()},
+             **{(person, "index", n): i for n, i in (index or {}).items()}}
+    key_rows = {**vault.key_rows, **named}
+    activations = {**vault.activations, **{k: (vault.activations.get(k, 1) + 1 if vault.key_rows.get(k) == i else 1)
+                                           for k, i in named.items()}}
     index_holders = {**vault.index_holders, person: frozenset(index)} if index else dict(vault.index_holders)
     if isinstance(vault, DirectVault):
         return replace(vault, members={**vault.members, person: frozenset(held)}, key_rows=key_rows,
-                       managers=vault.managers | {person} if manages else vault.managers, index_holders=index_holders)
+                       activations=activations, index_holders=index_holders,
+                       managers=vault.managers | {person} if manages else vault.managers)
     keys = replace(vault.keys, holders={**vault.keys.holders, person: frozenset(held)},
                    managers=vault.keys.managers | {person} if manages else vault.keys.managers)
-    return replace(vault, keys=keys, key_rows=key_rows, index_holders=index_holders)
+    return replace(vault, keys=keys, key_rows=key_rows, activations=activations, index_holders=index_holders)
 
 
 def delete_account(vault, person: str):
@@ -2145,13 +2424,35 @@ def delete_account(vault, person: str):
 
 def switch_off_generation(vault: ProofVault, person: str, generation: int) -> ProofVault:
     """A person's key row of one team generation switched off: they no longer hold it, and their team private-key
-    row of it is deleted (v3, 3.3). Their failure reports on rows of that generation lapse."""
+    row of it is deleted (v3, 3.3). Their failure reports on rows of that generation lapse. The key row stays,
+    switched off; switching it on again (``add_member`` with its id) raises its ``activation_count``."""
     keys = vault.keys
     held = {p: (g - {generation} if p == person else g) for p, g in keys.holders.items()}
     rows = _without_rows(vault, lambda r: not (r.kind == "teampriv" and r.recipient_id == person and
                                                r.epoch == generation))
-    key_rows = {k: v for k, v in vault.key_rows.items() if k != (person, "member", generation)}
-    return replace(vault, keys=replace(keys, holders=held), rows=rows, key_rows=key_rows)
+    return replace(vault, keys=replace(keys, holders=held), rows=rows)
+
+
+def switch_on_generation(vault: ProofVault, person: str, generation: int) -> ProofVault:
+    """A person's key row of one team generation, switched off before (by a removal or on its own), switched on
+    again, as a share does for a person who had one: the same row, its ``activation_count`` raised by one. They hold
+    the generation again, but through another holding, so a report they made before stays lapsed. Their team
+    private-key row of it was deleted when the row was switched off and is written again by a re-grant."""
+    keys = vault.keys
+    key = (person, "member", generation)
+    held = {**keys.holders, person: keys.holders.get(person, frozenset()) | {generation}}
+    return replace(vault, keys=replace(keys, holders=held),
+                   activations={**vault.activations, key: vault.activations.get(key, 1) + 1})
+
+
+def add_component(vault, person: str, component_id: str):
+    """A new ``active`` component of a person (v3, 3.1), after their earlier one was retired: a restore from an
+    older recovery kit or a reset of the key. Rows are sealed to it only by later writes; a failure report made
+    through the earlier one stays lapsed (``report_held``)."""
+    people = {**_person_components(vault), component_id: (person, "active")}
+    if isinstance(vault, DirectVault):
+        return replace(vault, person_components=people)
+    return replace(vault, keys=replace(vault.keys, person_components=people))
 
 
 def retire_component(vault, component_id: str):
@@ -2278,7 +2579,8 @@ def retire_old_epochs(vault, lowest_in_use: Optional[int]):
         return replace(vault, rows=rows, members={p: frozenset(e for e in es if e >= data)
                                                   for p, es in vault.members.items()},
                        version_2_epochs=frozenset(e for e in vault.version_2_epochs if e >= data),
-                       key_rows={k: v for k, v in vault.key_rows.items() if k[1] != "member" or k[2] >= data})
+                       key_rows={k: v for k, v in vault.key_rows.items() if k[1] != "member" or k[2] >= data},
+                       activations={k: v for k, v in vault.activations.items() if k[1] != "member" or k[2] >= data})
     keys = vault.keys
     below = (lambda g: False) if team is None else (lambda g: g < team)
     keys = replace(keys, epoch_generations={e: g for e, g in keys.epoch_generations.items() if e >= data},
@@ -2289,4 +2591,5 @@ def retire_old_epochs(vault, lowest_in_use: Optional[int]):
                    classical_components={g: p for g, p in vault.classical_components.items() if not below(g)},
                    version_2_team_keys={g: p for g, p in vault.version_2_team_keys.items() if not below(g)},
                    component_writers={g: w for g, w in vault.component_writers.items() if not below(g)},
-                   key_rows={k: v for k, v in vault.key_rows.items() if k[1] != "member" or not below(k[2])})
+                   key_rows={k: v for k, v in vault.key_rows.items() if k[1] != "member" or not below(k[2])},
+                   activations={k: v for k, v in vault.activations.items() if k[1] != "member" or not below(k[2])})

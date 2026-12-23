@@ -908,8 +908,8 @@ envelope, so a rollback lifts the hold.
 ## 14. Hybrid keys (designed, not yet built)
 
 Status: **design only**, amended on 2026-12-22 for the release that ships post-quantum key wraps
-(`docs/design/vault-zk-hybrid-wrap-v3.md`). Operations `0x07` (14.1), `0x08` (14.3) and `0x09` (14.4) are
-not in §5.2's list of operations yet: the release that builds them adds them there, in the code's list of
+(`docs/design/vault-zk-hybrid-wrap-v3.md`). Operations `0x07` (14.1), `0x08` (14.3), `0x09` (14.4) and `0x0A`
+(14.5) are not in §5.2's list of operations yet: the release that builds them adds them there, in the code's list of
 operations and in their frozen vectors together.
 
 Every request this section names refuses a temporary credential before the rate budget is charged, as
@@ -1032,13 +1032,23 @@ no key; it only counts toward verification, under the second-holder rule of v3 d
 never of what their browser still holds from writing the row; the server compares it with the stored row.
 A failure report is bounded, lapses, and is settled or closed as v3 design section 10.1 says. It records the
 reporter's holding of the row's key when it is made, the id of their key row at the row's epoch or
-generation (or name-index version) and the id of their component, and stands only while that same holding
-is active: a report made before a removal stays lapsed once the person is added again. Every row a
+generation (or name-index version), that key row's activation count at that moment, and the id of their
+component, and stands only while that same key row is active with the same count and that component: a report
+made before a removal stays lapsed once the person is added again, since adding them again switches their key
+row on with its count raised. Every row a
 report or a close names must be a row of the vault the statement names; any other row, a row of another
-vault included, is no such row and refuses the whole statement.
+vault included, is no such row and refuses the whole statement. The caller is checked first: a person who
+holds no key of the vault the statement names (no active key row, team private-key row or name-index row
+of it) gets `not-reportable`, whatever the rows say, so a statement never tells someone outside the vault
+whether a row id exists, whether its bytes changed or whether it was deleted.
 
 The bodies are compact JSON, with the keys in this order and no others; an extra or repeated key, an
-empty list or a repeated id is refused as malformed:
+empty list or a repeated id is refused as malformed. Every id is a lowercase UUID, written as such. The
+server reads the body as signed: it parses the bytes strictly, writes the value again as compact JSON (no
+whitespace, the keys in the order of its form, no escape that is not needed) and compares the result with the
+bytes received. Any difference is malformed, and nothing is consumed: the check comes before the challenge
+is looked up, so a body in another spelling, with spaces, another key order, an escaped letter or an id in
+upper case, is never accepted and spends no challenge, though its MAC is over exactly those bytes:
 
 ```
 kit acknowledgement  {"statement":"kit-acknowledged","component_ids":[<uuid>, ...]}
@@ -1093,6 +1103,12 @@ nothing:
 | `no-open-failure-report` | a close names a reporter with no failure report on the row, or a lapsed one |
 | `reporter-manages` | a close names a reporter who manages the vault's keys |
 
+The header carries the identity MAC and `-` in both other places. A header without the identity MAC,
+with a MAC in a place the operation does not use, or with a MAC that is not the one spelling of its 32 bytes
+(43 base64url characters whose last one leaves its two unused bits zero) is malformed, before the challenge
+is looked up. The same holds for every operation of this section and of §5.4: a MAC is spelled one way, and
+a place is filled exactly when the operation uses that role.
+
 The challenge is account-scoped, from the same account-keyed table as operation `0x07`, issued for
 operation `0x08`: a server one-time P-384 key and a 32-byte nonce, with no sealed challenge, the same
 lifetime and the same rate budget. It is consumed as in 14.1. The operation is in the transcript and in
@@ -1121,7 +1137,12 @@ is the SHA-256 of the exact request body, which holds the rows written, so a pro
 those rows and no others. It never carries a verification report: a report offered under this operation
 is refused, whoever makes it.
 
-The bodies are compact JSON, with the keys in this order and no others:
+The bodies are compact JSON, with the keys in this order and no others, read as signed as 14.3 says
+(written again and compared byte for byte before the challenge is looked up; any difference is malformed).
+One write names a row once: two rows with one `row_id`, or with one kind, epoch, recipient and component,
+are malformed. A row's `row_id` is checked as v3 design section 10 says (`row-id-in-use`,
+`row-id-not-the-stored-rows`); a write that replaces a generation's components names each row of the
+generation it replaces by its stored id and component:
 
 ```
 back-fill, generation back-fill, re-grant
@@ -1152,3 +1173,42 @@ was issued for, so a challenge issued for `share` never serves a wrap write, nor
 operation keeps the two apart even though their roles are the same.
 
 Every verification report, a manager's included, is an account statement (14.3), not a wrap write.
+
+### 14.5 Envelope writes that retire a component: operation `0x0A`
+
+A replacement of a person's private-key envelope that leaves out one of their key components retires that
+component by name (`docs/design/vault-private-key-envelope-v2.md`, section 9). It deletes every wrap sealed
+to the component and may lose the person whole vaults, so a session without the identity key must not be
+able to make one. It carries this protocol's identity proof under its own operation:
+
+```
+op     0x0A envelope_retire
+```
+
+The transcript is 14.3's, field for field, with this operation byte:
+
+```
+T = SHA-256( L 0x00 op 0x00 cid 0x00 nonce 0x00 uid 0x00 h_id 0x00 h_body )
+```
+
+Roles: identity only; both other places of the header hold `-`. The body is compact JSON, read as signed
+as 14.3 says, with the keys in this order and no others:
+
+```
+{"encrypted_private_key":<the new envelope, as the string stored>,"replaces":<64 lowercase hex>,
+ "keeps":[<uuid>, ...],"retires":[<uuid>, ...],"lost_vaults":[<uuid>, ...]}
+```
+
+`replaces` is the SHA-256 of the stored envelope the writer read, `keeps` the components whose secrets the
+new envelope holds, `retires` the components it retires (never none: a write that retires nothing is not
+this operation) and `lost_vaults` the vaults the person confirmed losing (an empty list when none). So a
+proof authorizes one replacement of one envelope with one set of retirements and losses: a proof made
+before another tab wrote the envelope fails `replaces`, and a body that names other vaults fails the MAC.
+
+The challenge is account-scoped, from the same table as `0x07` and `0x08`, issued for operation `0x0A`,
+with the same lifetime and rate budget; it is consumed as in 14.1. The server checks, in this order: the
+header (`malformed`); the body (`malformed`); a live challenge of the caller's (`no-challenge`) issued for
+`0x0A` (`other-operation`); the identity MAC (`proof-failed`); then, under the account-row lock, `replaces`
+against the stored envelope (`envelope-changed`). Which components and vaults the write may name is decided
+after this, under the locks of the envelope design (section 10, step 4); the envelope's own proof of
+possession is not part of this write.
