@@ -28597,19 +28597,19 @@ def _name_taken(db, user, vault, standing, stored=()) -> RefusedWithMore:
     return RefusedWithMore(
         status.HTTP_409_CONFLICT, detail="Another file with that name is in this folder now. " + (
             "Nothing was stored." if not stored else "This one was not stored; the files before it were."),
-        more={"reason": "name_taken", **({"files": stored} if stored else {}), "can_replace": _principal_can_replace_file(db, user, vault.id),
+        more={"reason": "name_taken", **({"files": stored} if stored else {}), "can_replace": bool(files) and _principal_can_replace_file(db, user, vault.id),
               "standing": [{"id": str(f.id), "size": f.size_bytes, "modified": f.updated_at and f.updated_at.isoformat(),
                             "modified_by_name": names.get(f.modified_by or f.uploaded_by)} for f in files]})
 
 
-def _refuse_a_taken_name(db, user, vault, folder_id, may_replace, **named) -> Optional[frozenset]:
+def _refuse_a_taken_name(db, user, vault, folder_id, may_replace, stored=(), **named) -> Optional[frozenset]:
     """Before any byte is written: the look finalize takes again under its lock. What the write may replace."""
     may_replace = _of_the_files_seen(db, user, vault.id, may_replace)
     if may_replace is not None:
         standing = VaultService(db, PermissionService(db)).files_in_the_way(
             vault, vault.id, folder_id, may_replace, **named)
         if standing:
-            raise _name_taken(db, user, vault, standing)
+            raise _name_taken(db, user, vault, standing, stored)
     return may_replace
 
 
@@ -29053,7 +29053,7 @@ async def upload_file(
                         detail=f"'{upload_file.filename}' is currently being uploaded by {_who}")
                 _direct_locked = _held is None
 
-                may_replace = _refuse_a_taken_name(db, current_user, vault, folder_uuid, may_replace,
+                may_replace = _refuse_a_taken_name(db, current_user, vault, folder_uuid, may_replace, uploaded_files,
                                                    filename=upload_file.filename)
                 # Same-name policy = replace; reject up front if the uploader can't.
                 _reject_unreplaceable_upload(db, vault_id, folder_uuid, upload_file.filename, current_user)
@@ -31142,6 +31142,10 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         done = _finished_meanwhile()
         if done is not None:
             return done
+        if _is_lock_wait_ran_out(e):
+            # Another write held the vault for longer than this one waits. Nothing was stored and nothing is wrong with
+            # what was sent: it stays, and the finish is asked again in a moment (the web app does so by itself).
+            raise _busy_try_again() from e
         # Genuine finalize failure: fail the session and clear its plaintext name/MIME + staged
         # chunks now, rather than leaving the plaintext name + chunks on disk until the TTL sweep.
         await off_loop.run_to_end_on_session(db, fail_chunk_session, db, session, sdir, e)

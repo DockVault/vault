@@ -8,6 +8,7 @@ under another name. A write that says nothing replaces whatever has the name, as
 
 The finish, its storage and its stand-ins are those of test_chunked_finish_cancelled_pg.py.
 """
+import contextlib
 import gc
 import json
 import secrets
@@ -34,6 +35,7 @@ from app.core.authorization import PermissionService  # noqa: E402
 from app.core.security import encrypt_object_field, name_blind_index  # noqa: E402
 from app.core.upload_chunk_crypto import seal_stream_to_file  # noqa: E402
 from app.services import vault_service as vs  # noqa: E402
+from app.sftp import sftp_server as sftp  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
 
@@ -393,6 +395,73 @@ def test_a_replacement_whose_commit_was_not_answered_leaves_the_new_file_whole(s
     passed = retention.Pass(lambda: _session(w), batch_rows=100, budget_seconds=60)
     assert removal_notes.sweep(passed, root=w.storage) == 1
     assert _state(w).paths == _state(w).blobs and _files(w) == files
+
+
+def test_a_wait_that_ran_out_keeps_what_was_sent(signed_in, monkeypatch):
+    """Another write holds the vault for longer than the finish waits: busy, and the same finish asked again stores it.
+    Mutation: ended as any other failure -> every byte has to be sent again."""
+    w = signed_in
+    old = _stored(w)
+    sid = _open(w)
+    event.listen(w.engine, "begin", lambda c: c.exec_driver_sql("SET LOCAL lock_timeout = '300ms'"))
+    other = w.engine.connect()
+    _once(monkeypatch, "finalize_streaming_upload", lambda: (other.begin(), other.execute(
+        text("SELECT 1 FROM vaults WHERE id = :i FOR UPDATE"), {"i": w.vault})))
+    try:
+        busy = _finish(w, sid, replaces=[old])
+    finally:
+        other.close()
+    assert busy.status_code == 503 and busy.headers["Retry-After"], busy
+    assert _files(w) == {old: ("plan.txt", b"the old one")} and _state(w).paths == _state(w).blobs
+    assert _finish(w, sid, replaces=[old])["id"] in _files(w)
+    assert [content for _, content in _files(w).values()] == [b"the new one"]
+
+
+@pytest.mark.parametrize("way", ["streamed", "buffered"])
+def test_over_sftp_the_right_to_replace_is_asked_again_at_the_end(signed_in, monkeypatch, tmp_path, way):
+    """Bob may delete when he begins to write over the owner's file, and not any more when he ends."""
+    w = signed_in
+    old = _stored(w)
+    with w.engine.begin() as c:
+        bob = _person(c, "bob-" + secrets.token_hex(3))
+        c.execute(m.vault_members.insert().values(vault_id=w.vault, user_id=bob, read_permission=True,
+                                                  write_permission=True, delete_permission=True))
+
+    @contextlib.contextmanager
+    def session():
+        with contextlib.closing(_session(w)) as db:
+            yield db
+            db.commit()
+    monkeypatch.setattr(sftp, "get_db_context", session)
+    his = sftp.SFTPServerInterface.__new__(sftp.SFTPServerInterface)
+    his.server, his._session_over = SimpleNamespace(user_id=bob, user=None), False
+    his._check_session_valid, his._audit = lambda: True, lambda *a, **k: None
+    his._load_principal, his._vault_password_proven = lambda db: db.get(m.User, bob), lambda *a: True
+
+    def writes(content, meanwhile=lambda: None):
+        with session() as db:
+            may = his._may_replace_files(vs.VaultService(db, PermissionService(db)), db.get(m.User, bob), w.vault)
+        if way == "streamed":
+            handle = SimpleNamespace(_set_status_desc=lambda said: None)
+            put = sftp._StreamingUpload(handle, his, w.vault, None, "plan.txt", may, 10 * MIB, MIB)
+            put.write(0, content)
+            meanwhile()
+            put.close()
+        else:
+            sent = tmp_path / "sent"
+            sent.write_bytes(content)
+            meanwhile()
+            with contextlib.suppress(vs.DuplicateNameError):
+                his._make_upload_finalizer(w.vault, None, "plan.txt", may)(str(sent))
+
+    def taken_away():
+        with w.engine.begin() as c:
+            c.execute(m.vault_members.update().where(m.vault_members.c.user_id == bob).values(delete_permission=False))
+    writes(b"his first")                                    # with the right it goes through: this test can say something
+    [(his_first, (_, content))] = _files(w).items()
+    assert his_first != old and content == b"his first"
+    writes(b"his second", taken_away)
+    assert _files(w) == {his_first: ("plan.txt", b"his first")} and len(_state(w).paths) == 1
 
 
 def test_a_copy_and_a_move_say_it_too(signed_in):

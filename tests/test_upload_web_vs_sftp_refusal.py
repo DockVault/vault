@@ -886,9 +886,9 @@ def test_the_question_says_what_holds_the_name_run_against_the_shipped_dialog():
     harness = """
 const els = {};
 const el = (id) => els[id] || (els[id] = { id, textContent: '', value: '', checked: false, disabled: false,
-    addEventListener() {}, removeEventListener() {}, focus() {}, select() {},
+    addEventListener() {}, removeEventListener() {}, focus() {}, select() {}, replaceChildren() {},
     querySelectorAll: () => [], querySelector: () => null, classList: { add() {}, remove() {} },
-    closest: () => el('row'), style: {} });
+    closest: () => el(id === 'uc-applyall' ? 'all-row' : 'row'), style: {} });
 const document = { getElementById: el }, window = {};
 """ + fn + """
 const ask = (by, there) => { resolveUploadConflict('X', 'X - 1', by, there);
