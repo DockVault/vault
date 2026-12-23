@@ -256,6 +256,6 @@ def test_the_upload_link_completion_renames_inside_finalize():
 def test_the_receipt_names_the_file_as_sent_and_never_says_it_was_renamed():
     src = API.read_text(encoding="utf-8")
     body = _handler(src, "async def _receiver_finish(")
-    receipt = body[body.index("return {'id': str(file.id)"):]
+    receipt = body[body.index("return {'id': receipt['id']"):]
     assert "'name': fname" in receipt and "'reference'" in receipt
     assert "renamed" not in receipt and "sent_as" not in receipt and "file.original_name" not in receipt

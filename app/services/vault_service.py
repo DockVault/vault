@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, NamedTuple, Tuple, BinaryIO
+import functools
 import itertools
 import uuid
 import mimetypes
@@ -290,6 +291,37 @@ _GONE = {
     'either': "The folder this file was going into, or the account it was being stored for, was deleted "
               "before the file was stored. Nothing has been stored.",
 }
+
+
+def said_when_its_vault_went(db, vault_id):
+    """Decorates a step of an upload that writes the file, or its row, or reads either back: when it fails and the
+    vault is no longer there, that is why, and it is refused as finalize refuses it (DestinationGoneError). A vault's
+    deletion removes its directory, and the file being written in it, while nothing holds the vault: the step then
+    fails on a file or a row that is gone, wherever it stands, and the sender was told of an internal error."""
+    def decorated(step):
+        @functools.wraps(step)
+        def run(*args, **kwargs):
+            try:
+                return step(*args, **kwargs)
+            except DestinationGoneError:
+                raise
+            except Exception as failed:
+                if vault_is_gone(db, vault_id):
+                    raise DestinationGoneError(_GONE['vault']) from failed
+                raise
+        return run
+    return decorated
+
+
+def vault_is_gone(db, vault_id) -> bool:
+    """Whether the vault was deleted, asked after a step failed: the failed transaction is rolled back first. False
+    when that cannot be asked, so the failure is answered as the one it was."""
+    try:
+        db.rollback()
+        return db.query(Vault.id).filter(Vault.id == vault_id).first() is None
+    except Exception:  # noqa: BLE001 -- the database is out of reach, say
+        return False
+
 
 # PostgreSQL's code for an insert that names a row which does not exist.
 _FOREIGN_KEY_VIOLATION = "23503"

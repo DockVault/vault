@@ -92,6 +92,7 @@ from app.services.auth_service import SignInThroughProviderError
 from app.core.authorization import PermissionService, PermissionDeniedError, ResourceNotFoundError, AuthorizationError
 from app.services.vault_service import VaultService, PasswordRequiredError, InvalidPasswordError, FileTooLargeError, StorageLimitExceeded, RateLimitExceededError, FileNotFoundError, FileServiceError, VaultNotFoundError, FolderNotFoundError, DuplicateNameError, DestinationGoneError, _name_match_filter, is_refundable_serve_failure
 from app.services.vault_service import require_file_scope, require_folder_scope, require_item_scope, require_download_scope, require_preview_scope, folder_ancestry, filter_listing_for_scope, folder_is_navigable
+from app.services.vault_service import _GONE as _DESTINATION_GONE, said_when_its_vault_went, vault_is_gone
 from app.core import live_session
 from app.core.id_scope import id_in_scope
 from sqlalchemy.exc import IntegrityError
@@ -22482,6 +22483,9 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
         if resolved is None:
             raise HTTPException(status_code=404, detail="This upload is not available.")
         receiver, session, vault, owner = resolved
+        # Kept apart from their rows, which a deletion of the vault takes away while the file is written: what a
+        # failure gives back and removes below must not need them.
+        receiver_id, vault_id = receiver.id, vault.id
         sdir = _upload_session_dir(vault_service, str(session.id))
         present = _received_chunk_indices(sdir)
         missing = [i for i in range(session.total_chunks) if i not in present]
@@ -22497,6 +22501,7 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
 
         file_info = None
         recorded = []   # the file's row, once committed: from then on its file is never removed here
+        receipt = {}    # what the sender is told of the file, read as its row is committed
 
         async def _remove_orphan_blob():
             # Off the event loop: a file is overwritten before it is removed.
@@ -22509,6 +22514,7 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
 
         # The assembly and the row run off the event loop, each to its end (app/core/off_loop.py), as the
         # signed-in upload's do; a step that fails has its transaction rolled back before the error comes back.
+        @said_when_its_vault_went(db, vault_id)
         def _assemble():
             nonlocal file_info
             file_info, stream_ctx = vault_service.upload_file_streaming(
@@ -22557,6 +22563,7 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
                 raise HTTPException(status_code=409, detail="This upload has already ended.") from None
             db.flush()
 
+        @said_when_its_vault_went(db, vault_id)
         def _record(final_checksum, final_size):
             nonlocal keep
             if final_size != session.total_size:
@@ -22581,6 +22588,7 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
             except StorageLimitExceeded as refused:
                 raise _no_room(refused, "This upload would exceed the link's space.", anonymous=True) from None
             recorded.append(stored)
+            receipt.update(id=str(stored.id), size=stored.size_bytes)
             return stored
 
         # A finish that fails gives its reservation back with its binding (_receiver_refund_upload), and on any other
@@ -22593,7 +22601,7 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
             file = await off_loop.run_to_end_on_session(db, _record, final_checksum, final_size)
         except HTTPException:
             await _remove_orphan_blob()
-            await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver.id, session_id,
+            await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver_id, session_id,
                                                  declared)
             try:
                 db.delete(session); db.commit()
@@ -22603,7 +22611,7 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
             raise
         except (DuplicateNameError, DestinationGoneError) as e:
             await _remove_orphan_blob()
-            await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver.id, session_id,
+            await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver_id, session_id,
                                                  declared)
             try:
                 db.delete(session); db.commit()
@@ -22613,7 +22621,7 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
         except Exception as e:
             await _remove_orphan_blob()
-            await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver.id, session_id,
+            await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver_id, session_id,
                                                  declared)
             left = await off_loop.run_to_end_on_session(db, _upload_row, db, session_id)
             if left is None or left.status != 'active':
@@ -22662,8 +22670,8 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
         # the file by (the start of its id, as File info shows it). Not the stored name: whether the
         # file was renamed would tell an anonymous uploader which names the drop vault already holds.
         # The owner sees the stored name in the vault.
-        return {'id': str(file.id), 'name': fname, 'size': file.size_bytes,
-                'reference': str(file.id)[:8].upper(),
+        return {'id': receipt['id'], 'name': fname, 'size': receipt['size'],
+                'reference': receipt['id'][:8].upper(),
                 'received_at': datetime.utcnow().replace(microsecond=0).isoformat() + 'Z'}
     finally:
         receiver_transfer_admission.release(transfer_slot)
@@ -28632,6 +28640,9 @@ async def upload_file(
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
 
             except Exception as e:
+                if vault_is_gone(db, vault_id):
+                    # Deleted while the file was written, and its directory with it: not an error of the vault's.
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_DESTINATION_GONE['vault']) from e
                 # Logged by the 500 handler below (an id, the class and the place, never the message).
                 audit_logger.log_action(
                     action='file_upload',
@@ -30144,6 +30155,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
     # when _record fails, rolled back in the pool's thread (run_to_end_on_session). The error handling below
     # waits for the assembled file's removal, seconds per GiB: a lock still held then would stop every
     # request that opens the vault, each waiting for it on the loop until the lock timeout.
+    @said_when_its_vault_went(db, vault_id)
     def _assemble():
         nonlocal file_info
         file_info, stream_ctx = vault_service.upload_file_streaming(
@@ -30172,6 +30184,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
     def _end_the_upload():
         _end_upload_row(db, _lock_session)
 
+    @said_when_its_vault_went(db, vault_id)
     def _record(final_checksum, final_size):
         # A short delivery must not commit. Every other size check in this path is a one-sided
         # upper bound, so a session that declared N bytes and delivered fewer was assembled and
@@ -30354,6 +30367,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
     # would answer busy for an upload that is done.
     client_ip = get_client_ip(request)
 
+    @said_when_its_vault_went(db, vault_id)
     def _told():
         answer = {'id': str(file.id), 'name': file.original_name, 'size': file.size_bytes, 'mime_type': file.mime_type}
         who = current_user.username
