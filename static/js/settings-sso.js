@@ -1075,9 +1075,9 @@
             }
             return;
         }
-        // A later read draws the list (the list read again after a change, the page shown again): this answer
-        // draws nothing.
-        if (mine !== mappingReads) return;
+        // A later read draws the list (the list read again after a change, the page shown again), or another page of
+        // the dialog is on screen by now: this answer draws nothing.
+        if (mine !== mappingReads || byId('sso-group-mappings') !== list) return;
         drawMappings({ providerId, list, read: read || {}, locked: !!(read && read.locked) || lockedNow() });
         if (focus && byId('sso-group-mappings') === list) {          // the page is still the one on screen
             const to = byId('sso-group-name');
@@ -1146,9 +1146,11 @@
         list.appendChild(count);
         list.appendChild(addMapping(ctx, mappings, seen, limit));
         // The form's fields, drawn after the dialog opened, count as the dialog's: what is typed in them keeps a
-        // click beside it from closing it.
+        // click beside it from closing it. Only these: what was typed anywhere else in the dialog stays typed.
         const modal = byId('sso-provider-modal');
-        if (modal && window.Dialogs && typeof Dialogs.retake === 'function') Dialogs.retake(modal);
+        if (modal && window.Dialogs && typeof Dialogs.retake === 'function') {
+            Dialogs.retake(modal, list.querySelectorAll('input, select, textarea'));
+        }
     }
 
     function mappingRow(ctx, mapping) {

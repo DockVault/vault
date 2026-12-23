@@ -545,6 +545,34 @@ out({ before, after: rows().map((r) => r.group), count: byId('sso-groups-count')
     assert got == {"before": ["Vault Admins"], "after": ["Vault Admins"], "count": "1 of at most 200 mappings."}
 
 
+def test_the_groups_that_came_count_only_their_own_fields_as_the_dialogs():
+    """The fields drawn after the dialog opened are the dialog's own. What was typed anywhere else in it meanwhile
+    was counted with them, and a click beside the dialog then threw it away without a question."""
+    got = _node(r"""
+const taken = [];
+window.Dialogs = { retake: (dialog, some) => taken.push(
+    [dialog.id, some ? Array.from(some).map((el) => el.id) : 'all']) };
+const elsewhere = document.createElement('input'); elsewhere.id = 'typed-elsewhere';
+byId('sso-provider-modal').appendChild(elsewhere);
+answers[MAPS] = LISTING();
+await openGroups();
+const first = taken.splice(0);
+const own = byId('sso-group-mappings').querySelectorAll('input, select, textarea').map((el) => el.id);
+let release;                                          // read again; the person goes to the Access page meanwhile
+answers[MAPS] = () => new Promise((resolve) => { release = () => resolve(LISTING({ mappings: [] })); });
+byId('sso-tab-access').click(); await settle();
+byId('sso-tab-groups').click(); await settle();
+const late = byId('sso-group-mappings');
+byId('sso-tab-access').click(); await settle();
+taken.length = 0;
+release(); await settle();
+out({ first, own, taken, drawnUnseen: late.querySelectorAll('input').length, page: !!byId('sso-group-mappings') });
+""")
+    assert len(got["own"]) >= 3 and "typed-elsewhere" not in got["own"]
+    assert got["first"][-1] == ["sso-provider-modal", got["own"]]          # before it: the page drawn, and its tab
+    assert got["taken"] == [] and got["drawnUnseen"] == 0 and got["page"] is False
+
+
 ADMIN_GROUP_HELP = ("A sign-in never makes anyone an administrator. With this on, a person in a group mapped to the "
                     "administrator role (this provider's Groups page) raises a request another administrator decides "
                     "within 7 days. Off, such a mapping raises no request, a request it raised can no longer be "
