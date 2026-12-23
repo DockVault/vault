@@ -9699,7 +9699,7 @@ def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str]
         else:
             said.append(f"Your account has {keys}. This vault has SFTP turned off, so "
                         f"{'it signs' if kept == 1 else 'they sign'} nobody in now. A new password does "
-                        "not remove an SSH key: if you do not know of one, ask an administrator to remove it.")
+                        "not remove an SSH key. Look at them under Your account, and remove any you do not recognise.")
     if devices:
         some, sync = (("1 registered device", "It still syncs") if devices == 1 else
                       (f"{devices} registered devices", "They still sync"))
@@ -9708,8 +9708,7 @@ def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str]
                     "of one, ask an administrator to remove it.")
     what = " and ".join([*(["SSH keys"] if kept else []), *(["devices"] if devices else [])])
     return {"user_id": str(user.id), "title": f"Your account keeps its {what}", "body": " ".join(said),
-            "target": (account_targets.PROFILE if not kept else
-                       account_targets.SFTP if runs_sftp else account_targets.SIGN_IN)}
+            "target": account_targets.SFTP if kept else account_targets.PROFILE}
 
 
 def _send_ssh_key_reminder(notice: dict) -> None:

@@ -74,7 +74,8 @@ def test_where_the_vault_runs_no_sftp_the_kept_keys_are_said_to_sign_nobody_in(d
     api._remind_of_ssh_keys(db, alice)
     ((_ids, _ntype, _title, body, target),) = told
     assert "This vault has SFTP turned off, so it signs nobody in now." in body and "still signs" not in body
-    assert "ask an administrator to remove it" in body and target == "#profile/sign-in"
+    # The person removes them there themselves: the tab is shown to whoever still has a key.
+    assert "remove any you do not recognise" in body and "administrator" not in body and target == "#profile/sftp"
 
 
 def test_an_account_with_keys_is_told_they_are_kept(db, told):
