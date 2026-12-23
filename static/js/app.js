@@ -21781,7 +21781,7 @@ async function renameVaultItem(itemId, currentName, type) {
                 return;
             }
         } else {
-            body = { new_name: newName };
+            body = { new_name: newName.trim() };
         }
 
         await apiRequest(`/vaults/${state.currentVault.id}/files/${itemId}/rename`, {
@@ -24848,7 +24848,7 @@ async function createFolder() {
         'Enter a name for the new folder.',
         'New folder',
         { placeholder: 'Folder name' }
-    );
+    ).then((typed) => (typed || '').trim());
     if (!folderName) return;
 
     try {

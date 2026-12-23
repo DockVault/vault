@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.models import User, Vault, Folder, File, VaultPermissionEnum
 from app.core import durable_write, file_expiry
-from app.core import kept_tables
+from app.core import item_names, kept_tables
 from app.core import vault_access
 from app.core.safe_log import safe_event
 from app.core.security import (
@@ -1366,7 +1366,8 @@ class VaultService:
         # files). This mirrors rename's uniqueness check and is enforced at rest by the
         # (vault, parent, name_bi) unique index; the pre-check turns the common case into a
         # clean 409 instead of relying on the IntegrityError path below.
-        clash_name = zk_name_bi if is_zk else sanitize_filename(name)
+        name = None if is_zk else item_names.for_a_folder(name)
+        clash_name = zk_name_bi if is_zk else name
         # ZK: match every epoch's candidate so a folder created before a rotation (whose
         # index is at an old epoch) is still detected as a duplicate. Superset of the single
         # value; absent falls back to it. Standard: unchanged plaintext match.
@@ -1397,7 +1398,7 @@ class VaultService:
         folder = Folder(
             id=folder_id or uuid.uuid4(),
             # ZK: no plaintext name — store the browser-encrypted name + blind index + epoch.
-            name=None if is_zk else sanitize_filename(name),
+            name=name,
             vault_id=vault_id,
             parent_folder_id=parent_folder_id,
             password_hash=password_hash,
@@ -1431,7 +1432,7 @@ class VaultService:
         what the caller writes with it stands or falls with it, under whatever turn it holds (a person's main vault
         and its Shared folder, app/core/default_vault.py). The caller has checked that no folder there has the name,
         and makes its directory once it has committed (make_folder_directory). create_folder commits by itself."""
-        folder = Folder(id=uuid.uuid4(), name=sanitize_filename(name), vault_id=vault.id, created_by=user.id)
+        folder = Folder(id=uuid.uuid4(), name=item_names.for_a_folder(name), vault_id=vault.id, created_by=user.id)
         _seal_named_object(vault, folder, is_file=False)
         self.db.add(folder)
         self.db.flush()
@@ -1668,7 +1669,7 @@ class VaultService:
                                      filename: Optional[str] = None,
                                      name_bi: Optional[str] = None,
                                      name_bi_candidates: Optional[list] = None,
-                                     actor=None) -> List[str]:
+                                     actor=None, but_not: Optional[uuid.UUID] = None) -> List[str]:
         """Mark prior same-name File rows in (vault, folder) for deletion as part of the
         CALLER's open transaction (NO commit here) and return their on-disk blob paths,
         decrementing vault stats for each.
@@ -1679,7 +1680,8 @@ class VaultService:
         file fully intact (its blob is only removed from disk by _remove_blobs AFTER the
         commit succeeds). Zero-knowledge matches on the client blind index; Standard matches
         the per-vault blind index OR the plaintext column (un-backfilled legacy rows). Under a legal
-        hold the replaced row is kept as ``replaced`` by ``actor`` (app/core/kept_tables.py)."""
+        hold the replaced row is kept as ``replaced`` by ``actor`` (app/core/kept_tables.py).
+        ``but_not``: a row that stays whatever it is called (the file a rename puts in the others' place)."""
         candidate_vals = [c for c in dict.fromkeys(name_bi_candidates or []) if isinstance(c, str)]
         if candidate_vals:
             # Delete every prior row whose index is in the match set, not just the one at the
@@ -1704,6 +1706,7 @@ class VaultService:
             File.vault_id == vault_id,
             File.folder_id == folder_id,
             match,
+            *([File.id != but_not] if but_not is not None else []),
         ).with_for_update(of=File).all():
             if not paths:
                 kept_tables.mark_deletes(self.db, "replaced", actor)
@@ -2820,7 +2823,8 @@ class VaultService:
                     zk_enc_name: Optional[str] = None,
                     zk_name_bi: Optional[str] = None,
                     zk_name_bi_candidates: Optional[list] = None,
-                    zk_name_key_version: Optional[int] = None):
+                    zk_name_key_version: Optional[int] = None,
+                    replace_same_name: bool = False):
         """
         Rename a file or folder.
 
@@ -2832,10 +2836,14 @@ class VaultService:
                 name is encrypted IN THE BROWSER under the vault DEK; the server stores the
                 opaque blob + client blind index (+ epoch for folders) and the plaintext name
                 column stays NULL. The server never sees the new name.
+            replace_same_name: a file of a Standard vault takes the place of the one that has the
+                new name in its folder: that row is deleted in the transaction the rename commits
+                in, and its bytes only after, so the name always has one of the two files behind
+                it. The CALLER must have checked that the principal may delete it.
 
         Raises:
             FileNotFoundError: If file/folder doesn't exist
-            ValueError: If new name is invalid or already exists
+            ValueError: If the vault does not take the new name (app/core/item_names.py) or it already exists
         """
         # Resolve the target (file first, then folder) and the cross-vault guard up front,
         # so we can branch on vault type before any plaintext-name validation (which can't
@@ -2906,22 +2914,12 @@ class VaultService:
             return {'old_name': None, 'new_name': None, 'file_type': 'file'}
 
         # ---- Standard / legacy plaintext rename ----
-        # Validate new name
-        new_name = (new_name or '').strip()
-        # strip control chars (CR/LF etc.) so a renamed object's stored name can't
-        # corrupt logs or inject into the download Content-Disposition header — the
-        # invalid_chars list below omits them (the download-header sink is also defended).
-        new_name = ''.join(c for c in new_name if ord(c) >= 32 and ord(c) != 127)
-        if not new_name:
-            raise ValueError("File name cannot be empty")
-
-        if len(new_name) > 255:
-            raise ValueError("File name is too long (max 255 characters)")
-
-        # Check for invalid characters (path traversal prevention)
-        invalid_chars = ['/', '\\', '\0', '<', '>', ':', '"', '|', '?', '*']
-        if any(char in new_name for char in invalid_chars):
-            raise ValueError(f"File name contains invalid characters: {', '.join(invalid_chars)}")
+        # The rule every way a name comes in follows (app/core/item_names.py): whatever an upload takes, a
+        # rename takes, or a program that uploads under another name and renames would lose the file.
+        new_name = item_names.as_given(new_name)
+        refused = item_names.refusal(new_name)
+        if refused is not None:
+            raise ValueError(refused)
 
         # Renaming a folder (target resolved + access checked above).
         if not file:
@@ -2962,7 +2960,7 @@ class VaultService:
             )
         ).first()
 
-        if existing_file:
+        if existing_file and not replace_same_name:
             raise ValueError(f"A file or folder named '{new_name}' already exists in this location")
 
         # An in-flight upload has no committed File row yet, so the clash query above cannot see
@@ -2973,6 +2971,17 @@ class VaultService:
         from app.core import upload_marker as _um
         if isinstance(_um.holder(file.vault_id, file.folder_id, new_name), str):
             raise ValueError(f"A file named '{new_name}' is currently being uploaded in this location")
+
+        # The file that has the name goes in this transaction: vault row first, then the file rows, as every
+        # replacement and deletion locks them, and then this file's own row, which one of those may have deleted
+        # meanwhile. A failure from here on leaves both files as they were.
+        replaced_blobs: List[str] = []
+        if replace_same_name:
+            replaced_blobs = self._stage_same_name_replacement(
+                fvault, file.vault_id, file.folder_id, filename=new_name, actor=user, but_not=file_id)
+            if self.db.query(File.id).filter(File.id == file_id).with_for_update().first() is None:
+                self.db.rollback()
+                raise FileNotFoundError("File or folder not found. It may have been deleted.")
 
         # Capture the kind BEFORE sealing nulls the in-memory mime_type.
         is_folder_kind = (file.mime_type == 'folder')
@@ -2992,6 +3001,7 @@ class VaultService:
         # Re-encrypt name/MIME at rest (Standard vaults) for the new name.
         _seal_named_object(fvault, file, is_file=True)
         self.db.commit()
+        self._remove_blobs(replaced_blobs)       # after the commit, as at an upload that replaces
         self.db.refresh(file)
 
         return {

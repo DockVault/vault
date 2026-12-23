@@ -3,9 +3,10 @@
 Two complementary layers, both defence-in-depth against markup injection into operator/admin UIs
 (the audit log, the dashboard activity feed, group chips):
 
-1. Server-side: name fields (vault/user/group/file) reject angle brackets + control characters at
+1. Server-side: name fields (vault/user/group) reject angle brackets + control characters at
    the source, and group chip colours are constrained to a strict #hex or a named palette preset.
-   These run against the live instance.
+   A file keeps the name it had (app/core/item_names.py), so there the second layer is the one that
+   counts. These run against the live instance.
 2. Client-side: the render paths build their markup with DOM calls that set text (or pass a colour
    through a strict hex validator), and the login flow no longer logs the bearer token to the
    console. These are asserted against the shipped static/js source, need no stack, and are marked
@@ -51,9 +52,9 @@ def test_group_name_rejects_markup(admin):
     assert r.status_code == 422, r.text
 
 
-def test_file_rename_rejects_markup(admin):
-    # A plaintext file rename to an angle-bracket name is rejected before it can reach the audit log
-    # (control chars remain a separate concern, stripped by the sanitiser, not rejected here).
+def test_a_file_rename_takes_the_name_an_upload_takes(admin):
+    # An upload always took angle brackets, and a rename that refused them refused a file its own name. The name
+    # goes out as text wherever it is shown; what would leave the vault's file unreachable, a "/", is refused.
     v = admin.create_vault()
     try:
         up = admin.post(
@@ -66,8 +67,11 @@ def test_file_rename_rejects_markup(admin):
         fid = next(x["id"] for x in admin.get(f"/vaults/{v['id']}/files").json()["items"]
                    if x.get("type") == "file")
         r = admin.put(f"/vaults/{v['id']}/files/{fid}/rename",
-                      json={"new_name": "</pre><b>x</b>.txt"})
-        assert r.status_code == 422, r.text
+                      json={"new_name": "<b>x: 1.txt"})
+        assert r.status_code == 200, r.text
+        assert [x["name"] for x in admin.get(f"/vaults/{v['id']}/files").json()["items"]] == ["<b>x: 1.txt"]
+        r = admin.put(f"/vaults/{v['id']}/files/{fid}/rename", json={"new_name": "</pre>.txt"})
+        assert r.status_code == 400 and r.json()["detail"] == 'A name cannot contain "/".', r.text
     finally:
         admin.delete_vault(v["id"])
 

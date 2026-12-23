@@ -74,6 +74,7 @@ from app.core import settings_store
 from app.core import rooms as rooms_core
 from app.core import contacts
 from app.core import file_expiry
+from app.core import item_names
 from app.core.admin_power import acts_as_admin, acts_as_interactive_admin, holds_admin_role, is_admin_role
 from app.core.last_admin import LAST_ADMIN_DETAIL, removes_last_admin
 from app.core.email_identity import (
@@ -1233,12 +1234,14 @@ def _login_answer(request, access_token: str, user, is_temporary: bool = False, 
 
 
 # --- Name-field input hygiene (defence in depth) ---------------------------
-# Names entered by low-privilege users (vault/file/group/user names) surface in operator and admin
+# Names entered by low-privilege users (vault/group/user names) surface in operator and admin
 # UIs — the audit log, the dashboard activity feed, group chips. Every client render path escapes
 # them, but reject the HTML-markup characters ('<' and '>') at the source too so a hostile name can
 # never become markup in another user's DOM even if a sink is ever added without escaping. Angle
 # brackets are never legitimate in a display name. (Control characters are a separate concern,
 # already stripped at the file sinks by the sanitiser, so they are not rejected here.)
+# A file's or folder's name is not asked this: an upload keeps what the file was called, angle brackets
+# too, so refusing them at a rename alone kept no name out, and refused a file its own name.
 def _reject_markup_chars(value: Optional[str], field: str) -> Optional[str]:
     if value is not None and ('<' in value or '>' in value):
         raise ValueError(f"{field} may not contain '<' or '>'")
@@ -1991,12 +1994,6 @@ class FileRename(BaseModel):
     # For ZK FOLDER renames: the DEK epoch the name was encrypted under (folders carry their
     # own name epoch). Ignored for files (a file's name epoch follows its content epoch).
     name_key_version: Optional[int] = None
-
-    @field_validator('new_name')
-    @classmethod
-    def _clean_new_name(cls, v):
-        # Only the Standard plaintext path sets new_name; ZK renames use enc_name (untouched).
-        return _reject_markup_chars(v, 'new_name')
 
 
 class VaultResponse(BaseModel):
@@ -22165,7 +22162,7 @@ def _receiver_open_session(admitted: _AdmittedReceiver, db, filename: Optional[s
                             detail=f"Too few chunks for a {size}-byte upload.")
 
     # Filename + type allowlist (a receiver vault is Standard, so plaintext-name rules apply).
-    fname = ''.join(c for c in (filename or "") if ord(c) >= 32 and ord(c) != 127) or ""
+    fname = item_names.as_given(filename)
     if not fname:
         raise HTTPException(status_code=400, detail="A file name is required.")
     _allowed_exts, _deploy_max_file = _upload_policy(db)
@@ -28313,6 +28310,8 @@ async def upload_file(
             # already strip control bytes, incl. NUL, so this closes the one path that did not.)
             if '\x00' in upload_file.filename:
                 raise HTTPException(status_code=400, detail="Filename contains an invalid NUL byte.")
+            # Any other control character is taken out, as on every way a name comes in (app/core/item_names.py).
+            upload_file.filename = item_names.as_given(upload_file.filename) or "download"
 
             # Reject a disallowed file type up front (before any reservation/streaming work).
             _enforce_file_type(upload_file.filename, _allowed_exts)
@@ -29335,8 +29334,8 @@ async def init_chunked_upload(
             raise HTTPException(status_code=400, detail="file_name is required")
         # strip control chars (CR/LF etc.) from the stored name. The download-header
         # sink is also defended, but keeping the at-rest name clean avoids log/listing
-        # corruption from a crafted chunked-upload file_name (this path skips sanitize_filename).
-        body.file_name = ''.join(c for c in body.file_name if ord(c) >= 32 and ord(c) != 127) or "download"
+        # corruption from a crafted chunked-upload file_name. The one rule: app/core/item_names.py.
+        body.file_name = item_names.as_given(body.file_name) or "download"
         # Standard (non-ZK) uploads carry a plaintext name — enforce the admin file-type allowlist.
         # ZK names are browser-encrypted (server-invisible), so ZK vaults are exempt.
         _enforce_file_type(body.file_name, _allowed_exts)

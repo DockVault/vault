@@ -1,0 +1,374 @@
+"""One rule for every way a name comes in (app/core/item_names.py), offline on a real database (SQLite).
+
+A name an upload took and a rename refused lost files: rclone and other SFTP programs replace a file by writing a
+temporary one, removing the old one and renaming the new one onto its name. So:
+
+  * what the web, a pieced upload, an upload link, an SFTP write and a new folder take, a rename takes too;
+  * a rename over SFTP that is meant to replace (posix-rename@openssh.com, offered when the session opens) puts the
+    new file in the old one's place in one transaction, for whoever may delete the old one, and nobody else;
+  * a refusal says why.
+
+tests/test_api_item_names_live.py does the same through a running vault.
+"""
+import struct
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+import paramiko
+import pytest
+import sqlalchemy as sa
+from paramiko.message import Message
+from paramiko.sftp import CMD_VERSION
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_host_accounts import _person, world  # noqa: E402,F401
+
+from app.core import database, item_names, upload_marker  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core.authorization import PermissionService  # noqa: E402
+from app.services import vault_service as vs  # noqa: E402
+from app.sftp import sftp_server as sftp  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+# Names a file may have on Linux and macOS, and the web always took.
+ODD = ["Meeting 10:30.txt", "what?.txt", "a*b.txt", "x<y>z.txt", "one|two.txt", 'the "plan".txt', "back\\slash.txt",
+       ".profile", "trailing.", " spaces ", "Ωμέγα.txt"]
+
+
+# ------------------------------------------------------------------------------------------------ the rule itself
+
+@pytest.mark.parametrize("name", ODD + ["x" * 255])
+def test_a_name_is_kept_as_it_was_given(name):
+    assert item_names.as_given(name) == name
+    assert item_names.refusal(name) is None
+    assert item_names.for_a_folder(name) == name
+
+
+def test_control_characters_are_taken_out():
+    assert item_names.as_given("a\r\nb\x00c\x7f.txt") == "abc.txt"
+    assert item_names.as_given(None) == item_names.as_given("\n") == ""
+
+
+@pytest.mark.parametrize("name,words", [("", "empty"), ("   ", "empty"), (".", '".."'), ("..", '".."'),
+                                        ("a/b", '"/"'), ("x" * 256, "255")])
+def test_a_name_that_names_nothing_is_refused_in_words(name, words):
+    said = item_names.refusal(name)
+    assert said and words in said and said.endswith(".")
+    assert item_names.refusal(item_names.for_a_folder(name)) is None, "a new folder gets one that works, as before"
+
+
+# --------------------------------------------------------------------------------------------- a vault of one's own
+
+@pytest.fixture
+def place(world, monkeypatch):  # noqa: F811
+    w = world
+
+    @sa.event.listens_for(w.engine, "connect")
+    def _greatest(connection, _record):         # PostgreSQL's; SQLite has none
+        connection.create_function("greatest", -1, lambda *values: max(values))
+    w.engine.dispose()
+    monkeypatch.setattr(sftp, "get_db_context", database.get_db_context)
+    monkeypatch.setattr(upload_marker, "holder", lambda *a, **k: None)
+    w.ada, w.bob = _person(w, "ada"), _person(w, "bob")
+    with w.factory() as db:
+        vault = vs.VaultService(db, PermissionService(db)).create_vault(name="Papers", owner=db.get(m.User, w.ada))
+        w.vault = vault.id
+    return w
+
+
+def _put(w, name, data=b"old", folder=None):
+    """A file of the vault as an upload leaves it: its row with the name sealed, its bytes on the disk."""
+    with w.factory() as db:
+        vault, fid = db.get(m.Vault, w.vault), uuid.uuid4()
+        row = m.File(id=fid, vault_id=vault.id, folder_id=folder, original_name=name, size_bytes=len(data),
+                     mime_type="text/plain", storage_path=f"{vault.id}/{fid}", uploaded_by=w.ada)
+        blob = w.storage / row.storage_path
+        blob.parent.mkdir(parents=True, exist_ok=True)
+        blob.write_bytes(data)
+        vs._seal_named_object(vault, row, is_file=True)
+        vault.total_size_bytes = (vault.total_size_bytes or 0) + len(data)
+        vault.file_count = (vault.file_count or 0) + 1
+        db.add(row)
+        db.commit()
+        return fid
+
+
+def _files(w) -> dict:
+    """{name: (id, the bytes on the disk)} of the vault's files."""
+    with w.factory() as db:
+        return {f.original_name: (f.id, (w.storage / f.storage_path).read_bytes())
+                for f in db.query(m.File).filter(m.File.vault_id == w.vault)}
+
+
+def _counted(w):
+    with w.factory() as db:
+        vault = db.get(m.Vault, w.vault)
+        return vault.total_size_bytes, vault.file_count
+
+
+def _rename(w, fid, name, who=None, **how):
+    with w.factory() as db:
+        service = vs.VaultService(db, PermissionService(db))
+        return service.rename_file(fid, name, db.get(m.User, who or w.ada), vault_id=w.vault, **how)
+
+
+@pytest.mark.parametrize("name", ODD)
+def test_a_file_is_renamed_to_any_name_an_upload_takes_and_back(place, name):
+    """Mutation: the list of characters a rename refused back: caught."""
+    w = place
+    fid = _put(w, "plain.txt")
+    _rename(w, fid, name)
+    assert set(_files(w)) == {name}
+    _rename(w, fid, name)                       # its own name again is not a clash
+    _rename(w, fid, "plain.txt")
+    assert set(_files(w)) == {"plain.txt"}
+
+
+@pytest.mark.parametrize("name", ["", "  ", "..", "a/b", "x" * 256])
+def test_a_rename_to_nothing_leaves_the_file_as_it_was(place, name):
+    fid = _put(place, "plain.txt")
+    with pytest.raises(ValueError) as refused:
+        _rename(place, fid, name)
+    assert str(refused.value) == item_names.refusal(name)
+    assert set(_files(place)) == {"plain.txt"}
+
+
+@pytest.mark.parametrize("name", ODD)
+def test_a_new_folder_keeps_its_name(place, name):
+    """Mutation: the names of new folders cleaned as before (.conf became conf): caught. A program that made
+    ``.conf`` over SFTP did not find it again and could put nothing into it."""
+    w = place
+    with w.factory() as db:
+        folder = vs.VaultService(db, PermissionService(db)).create_folder(w.vault, name, db.get(m.User, w.ada))
+        fid = folder.id
+    with w.factory() as db:
+        assert db.get(m.Folder, fid).name == name
+
+
+def test_a_folder_added_with_somebody_elses_change_keeps_its_name_too(place):
+    """add_root_folder, the other place that makes one. Mutation: its name cleaned as before: caught."""
+    w = place
+    with w.factory() as db:
+        service = vs.VaultService(db, PermissionService(db))
+        fid = service.add_root_folder(db.get(m.Vault, w.vault), ".conf", db.get(m.User, w.ada)).id
+        db.commit()
+    with w.factory() as db:
+        assert db.get(m.Folder, fid).name == ".conf"
+
+
+# ------------------------------------------------------------------------------------- one file in another's place
+
+def test_a_replacement_is_one_change_and_the_old_bytes_go_after_it(place, monkeypatch):
+    """Mutations: the counters left alone; the old bytes removed before the commit: caught."""
+    w = place
+    old, new = _put(w, "Meeting 10:30.txt", b"the old text"), _put(w, "Meeting 10:30.txt.partial", b"new")
+    blob = w.storage / f"{w.vault}/{old}"
+    at_removal = []
+    remove = vs.VaultService._remove_blobs
+
+    def watched(self, paths):
+        at_removal.append((sorted(_files(w)), [str(p) for p in paths], blob.exists()))
+        remove(self, paths)
+    monkeypatch.setattr(vs.VaultService, "_remove_blobs", watched)
+    _rename(w, new, "Meeting 10:30.txt", replace_same_name=True)
+    assert _files(w) == {"Meeting 10:30.txt": (new, b"new")}
+    assert _counted(w) == (3, 1)
+    assert at_removal == [(["Meeting 10:30.txt"], [f"{w.vault}/{old}"], True)], "the new row stands before a byte goes"
+    assert not blob.exists()
+
+
+def test_a_replacement_that_fails_leaves_both_files(place, monkeypatch):
+    """Mutation: the old file's deletion committed by itself: caught."""
+    w = place
+    old, new = _put(w, "a:b.txt", b"the old text"), _put(w, "a:b.txt.partial", b"new")
+    seal = vs._seal_named_object
+
+    def fails(vault, obj, is_file):
+        seal(vault, obj, is_file)
+        raise RuntimeError("the database went away")
+    monkeypatch.setattr(vs, "_seal_named_object", fails)
+    with pytest.raises(RuntimeError):
+        _rename(w, new, "a:b.txt", replace_same_name=True)
+    assert _files(w) == {"a:b.txt": (old, b"the old text"), "a:b.txt.partial": (new, b"new")}
+    assert _counted(w) == (15, 2)
+
+
+def test_a_file_that_has_the_name_already_by_then_stays(place):
+    """Renamed so by somebody else between the look and the locks. Mutation: the file itself among the ones that make
+    way: refused as gone, caught."""
+    w = place
+    fid = _put(w, "a:b.txt", b"kept")
+    _rename(w, fid, "a:b.txt", replace_same_name=True)
+    assert _files(w) == {"a:b.txt": (fid, b"kept")} and _counted(w) == (4, 1)
+
+
+def test_without_asking_to_replace_a_taken_name_is_refused(place):
+    """Mutation: the refusal of a taken name gone: caught."""
+    w = place
+    old, new = _put(w, "a:b.txt", b"the old text"), _put(w, "other.txt", b"new")
+    with pytest.raises(ValueError, match="already exists in this location"):
+        _rename(w, new, "a:b.txt")
+    assert set(_files(w)) == {"a:b.txt", "other.txt"}
+
+
+def test_a_file_that_went_meanwhile_replaces_nothing(place, monkeypatch):
+    """The temporary file deleted (by its own upload's clean-up, or on the web) between the look and the locks.
+    Mutation: its row not looked for again: the old file is deleted for nothing, caught."""
+    w = place
+    old, new = _put(w, "a:b.txt", b"the old text"), _put(w, "a:b.txt.partial", b"new")
+    staged = vs.VaultService._stage_same_name_replacement
+
+    def then_gone(self, *a, **k):
+        paths = staged(self, *a, **k)
+        self.db.query(m.File).filter(m.File.id == new).delete(synchronize_session=False)
+        return paths
+    monkeypatch.setattr(vs.VaultService, "_stage_same_name_replacement", then_gone)
+    with pytest.raises(vs.FileNotFoundError):
+        _rename(w, new, "a:b.txt", replace_same_name=True)
+    monkeypatch.undo()
+    assert _files(w)["a:b.txt"] == (old, b"the old text")
+
+
+# ----------------------------------------------------------------------------------------------------- over SFTP
+
+class _Answered:
+    """What stands for the channel's side of the session: the words given with a refusal."""
+    _pending_status_desc = None
+
+
+def _session(w, who, monkeypatch):
+    s = sftp.SFTPServerInterface(server=SimpleNamespace(user_id=who, user=None, session_token="t",
+                                                        client_address="192.0.2.7"))
+    s._sftp_server = _Answered()
+    monkeypatch.setattr(s, "_check_session_valid", lambda: True)
+    s.audited = []
+    monkeypatch.setattr(s, "_audit", lambda user, action, rid, details, status="success":
+                        s.audited.append((action, rid, details)))
+    return s
+
+
+def _member(w, who, **rights):
+    with w.factory() as db:
+        db.execute(m.vault_members.insert().values(vault_id=w.vault, user_id=who, read_permission=True, **rights))
+        db.commit()
+
+
+def test_a_program_replaces_a_file_in_one_step(place, monkeypatch):
+    """Mutation: posix_rename not asking to replace: refused, caught."""
+    w = place
+    old, new = _put(w, "Meeting 10:30.txt", b"the old text"), _put(w, "Meeting 10:30.txt.partial", b"new")
+    s = _session(w, w.ada, monkeypatch)
+    assert s.posix_rename("/Papers/Meeting 10:30.txt.partial", "/Papers/Meeting 10:30.txt") == paramiko.SFTP_OK
+    assert _files(w) == {"Meeting 10:30.txt": (new, b"new")}
+    assert s.audited == [("file_rename", str(new), {"vault_id": str(w.vault), "via": "sftp", "replaced": str(old)})]
+
+
+def test_onto_its_own_name_nothing_happens(place, monkeypatch):
+    """Mutation: a file that is its own target treated as another one: it would delete itself, caught."""
+    fid = _put(place, "a:b.txt", b"kept")
+    s = _session(place, place.ada, monkeypatch)
+    assert s.posix_rename("/Papers/a:b.txt", "/Papers/a:b.txt") == paramiko.SFTP_OK
+    assert _files(place) == {"a:b.txt": (fid, b"kept")} and s.audited == []
+
+
+def test_a_plain_rename_onto_a_taken_name_is_refused_and_says_why(place, monkeypatch):
+    """The protocol's own rename never replaces. Mutation: the words not given: caught."""
+    w = place
+    _put(w, "a:b.txt", b"the old text")
+    _put(w, "a:b.txt.partial", b"new")
+    s = _session(w, w.ada, monkeypatch)
+    assert s.rename("/Papers/a:b.txt.partial", "/Papers/a:b.txt") == paramiko.SFTP_FAILURE
+    assert "already exists in this location" in s._sftp_server._pending_status_desc
+    assert set(_files(w)) == {"a:b.txt", "a:b.txt.partial"}
+
+
+@pytest.mark.parametrize("name", ODD[:7])
+def test_the_older_way_of_removing_first_ends_with_a_file_too(place, monkeypatch, name):
+    """Remove, then rename: what a program does that was not offered the one step. Mutation: the list of characters
+    a rename refused back: neither file is under the name afterwards, caught."""
+    w = place
+    _put(w, name, b"the old text")
+    new = _put(w, "tmp.partial", b"new")
+    s = _session(w, w.ada, monkeypatch)
+    assert s.remove(f"/Papers/{name}") == paramiko.SFTP_OK
+    assert s.rename("/Papers/tmp.partial", f"/Papers/{name}") == paramiko.SFTP_OK
+    assert _files(w) == {name: (new, b"new")}
+
+
+def test_who_may_not_delete_replaces_nothing(place, monkeypatch):
+    """Mutation: the right to delete not asked: a member who may only write destroys a file, caught."""
+    w = place
+    old, new = _put(w, "a:b.txt", b"the old text"), _put(w, "a:b.txt.partial", b"new")
+    _member(w, w.bob, write_permission=True, delete_permission=False)
+    s = _session(w, w.bob, monkeypatch)
+    assert s.posix_rename("/Papers/a:b.txt.partial", "/Papers/a:b.txt") == paramiko.SFTP_PERMISSION_DENIED
+    assert _files(w) == {"a:b.txt": (old, b"the old text"), "a:b.txt.partial": (new, b"new")}
+    assert s.posix_rename("/Papers/a:b.txt.partial", "/Papers/free:name.txt") == paramiko.SFTP_OK, "a free name is"
+
+
+def test_a_file_outside_a_credentials_scope_is_not_replaced(place, monkeypatch):
+    """Mutation: the scope of the file that has the name not asked: caught."""
+    w = place
+    old, new = _put(w, "a:b.txt", b"the old text"), _put(w, "a:b.txt.partial", b"new")
+    s = _session(w, w.ada, monkeypatch)
+    monkeypatch.setattr(s, "_scope_ok_file", lambda db, user, vault_id, file_id: file_id != old)
+    assert s.posix_rename("/Papers/a:b.txt.partial", "/Papers/a:b.txt") == paramiko.SFTP_PERMISSION_DENIED
+    assert _files(w)["a:b.txt"] == (old, b"the old text") and _files(w)["a:b.txt.partial"][0] == new
+
+
+def test_a_name_whose_upload_is_under_way_is_not_taken(place, monkeypatch):
+    w = place
+    old = _put(w, "a:b.txt", b"the old text")
+    _put(w, "a:b.txt.partial", b"new")
+    monkeypatch.setattr(upload_marker, "holder", lambda *a, **k: "somebody")
+    s = _session(w, w.ada, monkeypatch)
+    assert s.posix_rename("/Papers/a:b.txt.partial", "/Papers/a:b.txt") == paramiko.SFTP_FAILURE
+    assert "currently being uploaded" in s._sftp_server._pending_status_desc
+    assert _files(w)["a:b.txt"] == (old, b"the old text")
+
+
+def test_the_session_says_at_its_opening_that_it_replaces_in_one_step(monkeypatch):
+    """Paramiko answers the request but does not offer it, and a program that is not offered it removes the old file
+    first. Mutation: the two lines that offer it gone: caught."""
+    sent = []
+    server = sftp._MessageSFTPServer.__new__(sftp._MessageSFTPServer)
+    monkeypatch.setattr(server, "_read_packet", lambda: (paramiko.sftp.CMD_INIT, struct.pack(">I", 3)))
+    monkeypatch.setattr(paramiko.sftp.BaseSFTP, "_send_packet", lambda self, t, packet: sent.append((t, packet)))
+    server._send_server_version()
+    (kind, packet), = sent
+    said = Message(packet.asbytes())
+    assert kind == CMD_VERSION and said.get_int() == 3
+    pairs = {}
+    while said.get_remainder():
+        name = said.get_text()
+        pairs[name] = said.get_text()
+    assert pairs["posix-rename@openssh.com"] == "1" and "check-file" in pairs
+
+
+# -------------------------------------------------------------------------------------------------- the web's doors
+
+def test_every_door_of_the_web_asks_the_one_rule():
+    """The multipart upload, the first request of a pieced one and of an upload link. Mutation: one of them with a rule
+    of its own: caught."""
+    source = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
+    for door in ("async def upload_file(", "async def init_chunked_upload(", "def _receiver_open_session("):
+        start = source.index(door)
+        body = source[start:source.index("\n\n\n", start)] if door.startswith("def") else \
+            source[start:source.index("\n@app.", start)]
+        assert "item_names.as_given(" in body, door
+
+
+def test_the_page_takes_away_the_spaces_a_person_typed_around_a_name():
+    """The server keeps them, for programs whose files are called so; in a field on the page they are a slip.
+    Mutation: the name of a new folder or a rename sent as typed: caught."""
+    page = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    rename = page[page.index("async function renameVaultItem("):]
+    assert "body = { new_name: newName.trim() };" in rename[:rename.index("\n}\n")]
+    folder = page[page.index("async function createFolder("):]
+    assert ".then((typed) => (typed || '').trim());" in folder[:folder.index("\n}\n")]

@@ -487,7 +487,8 @@ note-link page, its `HEAD` answer among them). Then:
    - **`total_size` and the name.** `total_size` is bounded by
      `min(receiver.max_file_bytes, upload_policy.effective_max_file_bytes(...))` and by the vault's
      remaining `size_limit`; the extension by `upload_policy.file_type_allowed` (deployment policy) and
-     the receiver's own allowlist; the filename by `sanitize_filename`.
+     the receiver's own allowlist; the filename is kept as sent, without its control characters
+     (`app/core/item_names.py`).
 3. `PUT /receivers/{token}/uploads/{sid}/chunks/{i}` — `seal_stream_to_file` (sealed staging, bounded
    memory, unchanged).
 4. `POST /receivers/{token}/uploads/{sid}/complete` — under a `transfer_admission` slot: the sha256
@@ -710,7 +711,7 @@ an envelope, plus an honest label.
 | Flooding one receiver | `max_uploads` consumed atomically; per-`(ip, token)` and per-IP rate limits; per-receiver and per-IP open-session caps; `transfer_admission` | `/redeem`, every upload route |
 | Starving the owner's own uploads | receiver sessions excluded from the owner's 25-session cap (§3.2) | session open |
 | Token enumeration | base62 tokens with the tag floor (`min_token_len` ≥ 6, secure tiers 20+) and the per-IP 600/min bound, as for note links | `/redeem` |
-| Oversized or forbidden files | `total_size` ≤ `min(receiver, deployment)`; `allowed_file_types` (deployment) ∩ receiver allowlist; `sanitize_filename` | session open |
+| Oversized or forbidden files | `total_size` ≤ `min(receiver, deployment)`; `allowed_file_types` (deployment) ∩ receiver allowlist; control characters taken out of the name | session open |
 | Filename oracle / name squatting | no 409 to an anonymous caller; server-side suffixing | `/complete` |
 | Malware | the scan hook (§5.3); `confidential` uploads are unscannable and can be forbidden deployment-wide | `/complete` |
 | Using the deployment to serve content | no anonymous read path, ever (§3.2) | by construction |

@@ -45,6 +45,7 @@ import tempfile
 import mimetypes
 import time
 import paramiko
+from paramiko.sftp import CMD_VERSION
 from pathlib import Path
 from typing import Optional, Dict, List
 import uuid
@@ -85,6 +86,7 @@ from app.core.temp_scope import is_scoped, effective_vault_caps, scope_ids
 from app.core.security import name_blind_index
 from app.core import upload_marker
 from app.core import file_expiry
+from app.core import item_names
 from app.core import admin_access
 from app.core import run_admins
 from app.core import hash_slots
@@ -296,17 +298,6 @@ def _staging_capped_max(eff_max_bytes: int, tmpfs_mb: int) -> int:
 # container, but be defensive if os lacks the constant).
 _O_ACCMODE = getattr(os, "O_ACCMODE", 0o3)
 _O_CREAT = getattr(os, "O_CREAT", 0o100)
-
-
-def _strip_ctrl(name: str) -> str:
-    """Drop C0 control characters (incl. CR/LF) and DEL from an SFTP-supplied filename.
-
-    An SFTP path segment may hold any byte except '/', so a client can put/rename to a name
-    with embedded control chars; persisted verbatim into File.original_name, they later inject
-    into a web download's Content-Disposition header (that download sink is also hardened — this
-    is the SFTP source guard). Mirrors security.sanitize_filename's control-char rule but keeps
-    everything else, so a legitimate name (spaces, unicode) is preserved for display/download."""
-    return ''.join(c for c in (name or '') if ord(c) >= 32 and ord(c) != 127)
 
 
 class _PolicyUnreadable(Exception):
@@ -1811,9 +1802,24 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             handle.attrs = self._file_attr(name, size=reader.size, mtime=self._ts(f.created_at))
             return handle
 
+    def _may_replace_files(self, vault_service, user, vault_id) -> bool:
+        """Whether what ``user`` puts under a name may take the place of the file that has it.
+
+        Replacing an existing file deletes it, so it requires real DELETE authority: the file.delete
+        temp-cred capability AND vault DELETE permission (RBAC). _has_cap alone is True for every
+        non-scoped user (scope layer only), so without the RBAC check a write-but-no-delete member
+        could destroy files via an SFTP put or rename — mirror the web _principal_can_replace_file gate."""
+        from app.core.models import VaultPermissionEnum
+        return (self._has_cap(user, vault_id, "file.delete")
+                and vault_service.permission_service.can_access_vault(user, vault_id, VaultPermissionEnum.DELETE))
+
     def _open_write(self, segments: List[str]):
-        # Strip control chars at the write sink so they never reach File.original_name.
-        filename = _strip_ctrl(segments[-1])
+        # The rule every way a name comes in follows (app/core/item_names.py): without control characters,
+        # otherwise as given.
+        filename = item_names.as_given(segments[-1])
+        if not filename:
+            self._set_pending_status(item_names.refusal(filename))
+            return paramiko.SFTP_FAILURE
         with get_db_context() as db:
             user = self._load_principal(db)
             if user is None:
@@ -1852,15 +1858,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             if not self._scope_ok_folder(db, user, vault.id, folder_id):
                 return paramiko.SFTP_NO_SUCH_FILE
             vault_id = vault.id
-            # Replacing an existing file deletes it, so overwrite requires real DELETE
-            # authority: the file.delete temp-cred capability AND vault DELETE permission
-            # (RBAC). _has_cap alone is True for every non-scoped user (scope layer only), so
-            # without the RBAC check a write-but-no-delete member could destroy files via an
-            # SFTP put — mirror the web _principal_can_replace_file gate.
-            from app.core.models import VaultPermissionEnum
-            can_overwrite = (self._has_cap(user, vault_id, "file.delete")
-                             and vault_service.permission_service.can_access_vault(
-                                 user, vault_id, VaultPermissionEnum.DELETE))
+            can_overwrite = self._may_replace_files(vault_service, user, vault_id)
             # No-clobber: a principal lacking DELETE may CREATE files but may not replace an
             # existing one. Reject at open() (a visible error) rather than silently inserting
             # a hidden duplicate that shadows the original. (Normal members with DELETE
@@ -2188,7 +2186,13 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                 pass
             return paramiko.SFTP_OK
 
-    def rename(self, oldpath: str, newpath: str):
+    def posix_rename(self, oldpath: str, newpath: str):
+        """posix-rename@openssh.com: a file takes the place of the one that has the new name, in one
+        transaction, so the name always has a file behind it. A client that is not offered this removes
+        the old file first and then renames, and loses it when the rename does not come to an end."""
+        return self.rename(oldpath, newpath, replacing=True)
+
+    def rename(self, oldpath: str, newpath: str, replacing: bool = False):
         if not self._check_session_valid():
             return paramiko.SFTP_PERMISSION_DENIED
         old_seg = self._segments(self._normalize_path(oldpath))
@@ -2231,6 +2235,19 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             # parent — so the item's own scope covers both source and destination); else non-existent.
             if not self._scope_ok_item(db, user, vault.id, target_id):
                 return paramiko.SFTP_NO_SUCH_FILE
+            new_name = item_names.as_given(new_seg[-1])
+            replaced_id = None
+            if replacing and f is not None:
+                # The file that has the name is deleted: as at a write over it, that needs the authority to
+                # delete, and for a scoped credential the file must be within its scope.
+                there = self._resolve_file(db, vault.id, folder_id, new_name)
+                if there is not None and there.id == target_id:
+                    return paramiko.SFTP_OK            # onto itself: nothing to do
+                if there is not None:
+                    if not (self._may_replace_files(vault_service, user, vault.id)
+                            and self._scope_ok_file(db, user, vault.id, there.id)):
+                        return paramiko.SFTP_PERMISSION_DENIED
+                    replaced_id = there.id
             # Renaming a FILE enforces the admin file-type allowlist on the new name (SFTP serves
             # only standard vaults, so the extension is visible); folders have no file-type. Parity
             # with the web rename + the upload sinks.
@@ -2238,18 +2255,19 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                 from app.core import settings_store
                 from app.core import upload_policy as _up
                 _sblob2 = settings_store.global_settings(db)
-                if not _up.file_type_allowed(_strip_ctrl(new_seg[-1]), _up.parse_allowed_exts(_sblob2.get("allowed_file_types"))):
+                if not _up.file_type_allowed(new_name, _up.parse_allowed_exts(_sblob2.get("allowed_file_types"))):
                     return paramiko.SFTP_PERMISSION_DENIED
             try:
                 # vault_id pins the rename to the resolved vault (cross-vault guard).
-                # Strip control chars at the rename sink (parity with the upload sink) so a
-                # CRLF-laden new name can't be persisted into original_name.
-                vault_service.rename_file(target_id, _strip_ctrl(new_seg[-1]), user, vault_id=vault.id)
+                vault_service.rename_file(target_id, new_name, user, vault_id=vault.id,
+                                          replace_same_name=replaced_id is not None)
             except PermissionDeniedError:
                 return paramiko.SFTP_PERMISSION_DENIED
             except (VaultFileNotFoundError, FileNotFoundError):
                 return paramiko.SFTP_NO_SUCH_FILE
-            except ValueError:
+            except ValueError as refused:
+                # A name the vault does not take, or one a file has already: said, not a bare "Failure".
+                self._set_pending_status(str(refused))
                 return paramiko.SFTP_FAILURE
             except Exception as e:  # noqa: BLE001
                 safe_event('rename.failed', e, vault=vault.id)
@@ -2260,7 +2278,8 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             # audit trail exists to cover. Names are omitted, matching the sibling SFTP audits (the
             # logger redacts old_name/new_name from stored details anyway).
             self._audit(user, "file_rename" if f is not None else "folder_rename",
-                        str(target_id), {"vault_id": str(vault.id), "via": "sftp"})
+                        str(target_id), {"vault_id": str(vault.id), "via": "sftp",
+                                         **({"replaced": str(replaced_id)} if replaced_id else {})})
             return paramiko.SFTP_OK
 
     # -- mkdir / rmdir ------------------------------------------------------
@@ -2461,8 +2480,8 @@ class _MessageSFTPServer(paramiko.SFTPServer):
     turns into its default word for that code ("Failure"). When an upload is refused in-stream for a
     reason the operator can act on (over the SFTP size limit, or a full staging buffer), the handle
     records a description via _set_status_desc; this override sends it in place of the default. Only
-    small methods are overridden (_send_status, and _process and finish_subsystem, which each wrap
-    paramiko's own whole), so it is robust across paramiko point releases.
+    small methods are overridden (_send_status and _send_packet, and _process and finish_subsystem,
+    which each wrap paramiko's own whole), so it is robust across paramiko point releases.
 
     Paramiko processes one request at a time per connection, so a description set inside a handle
     method is consumed by exactly the status that method's return produces; it is cleared on every
@@ -2490,6 +2509,14 @@ class _MessageSFTPServer(paramiko.SFTPServer):
         if desc is None and pending:
             desc = pending
         return super()._send_status(request_number, code, desc)
+
+    def _send_packet(self, t, packet):
+        """Paramiko answers posix-rename@openssh.com but does not say so when the session opens, and a client
+        that is not told removes the old file before it renames the new one onto its name (see posix_rename)."""
+        if t == CMD_VERSION:
+            packet.add_string("posix-rename@openssh.com")
+            packet.add_string("1")
+        return super()._send_packet(t, packet)
 
     def _peer(self):
         """The address the connection came from (SFTPServer.client_address), or None."""
