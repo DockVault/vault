@@ -1293,6 +1293,31 @@ def _released_when_refused(route):
     return wrapper
 
 
+def _busy_when_a_deadlock_ends_it(route):
+    """A route whose transaction the database ended to break a deadlock (40P01) answers busy, 503 with the wait, as a
+    statement whose wait for a lock ran out is answered (app/api/api_server.py, _lock_wait_ran_out_handler): the
+    transaction wrote nothing, and the next try is answered as the vault then stands. A share to someone whose
+    account is being deleted can close such a ring: the share holds the vault's row and waits for the person's,
+    which the deletion holds while it waits for the vault's. Rolled back first (the session may not be used again
+    until it is). Any other error of the database is the error it was."""
+    import functools
+    from sqlalchemy.exc import OperationalError
+
+    @functools.wraps(route)
+    async def wrapper(*args, **kwargs):
+        try:
+            return await route(*args, **kwargs)
+        except OperationalError as failed:
+            from app.api import api_server
+            if getattr(getattr(failed, "orig", None), "pgcode", None) != api_server.DEADLOCK_DETECTED:
+                raise
+            db = kwargs.get("db")
+            if db is not None:
+                db.rollback()
+            raise api_server._busy_try_again() from None
+    return wrapper
+
+
 @router.put("/vaults/{vault_id}/index-key")
 @require_endpoint_permission("VAULT_PERMISSIONS")
 @require_vault_cap("vault.change_permissions")
@@ -2217,6 +2242,7 @@ class GrantMemberKeyRequest(BaseModel):
 @router.post("/vaults/{vault_id}/members")
 @require_endpoint_permission("VAULT_PERMISSIONS")
 @require_vault_cap("vault.change_permissions")
+@_busy_when_a_deadlock_ends_it
 @_released_when_refused
 async def grant_member_key(
     vault_id: str,
