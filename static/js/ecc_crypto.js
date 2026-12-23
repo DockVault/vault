@@ -5322,6 +5322,7 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
 
     // The hybrid key type and the wraps of version 3. The reader answers each step itself. A writer that fails has
     // made no wrap, so its answer is never one about a wrap.
+    readyForHybridKey: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     checkHybridPublicKey: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
     sealWrapV3: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     sealAndOpenWrapV3: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,

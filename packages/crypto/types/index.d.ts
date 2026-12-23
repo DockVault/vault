@@ -174,6 +174,8 @@ export class ECCCryptoLibrary {
     personFingerprint(components: PublicKeyComponent[]): Promise<{ fingerprint: string; shown: string }>;
 
     // The hybrid key type, and the key wraps of version 3 sealed to it. docs/design/vault-zk-hybrid-wrap-v3.md
+    /** Throws unless every step from a new hybrid key to its use can be taken here. Ask before storing anything. */
+    readyForHybridKey(): Promise<void>;
     /** One's own key from its 32-byte seed. `storedPublicKey` is null only for a key that is stored nowhere yet. */
     hybridKeyFromSeed(seed: Uint8Array, storedPublicKey: Uint8Array | null): Promise<HybridPrivateKey>;
     hybridPublicKey(privateKey: HybridPrivateKey): Promise<Uint8Array>;

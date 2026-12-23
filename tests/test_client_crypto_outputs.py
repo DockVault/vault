@@ -59,8 +59,8 @@ INTENDED = {
     ),
 }
 
-# Public methods that never reach a primitive: they parse, or refuse on a header alone.
-NO_PRIMITIVE = {"parsePrivateEnvelope", "parseRecoveryKitFile", "refuseNewerContent"}
+# Public methods that make no output of a primitive: they parse, refuse on a header alone, or only ask what is there.
+NO_PRIMITIVE = {"parsePrivateEnvelope", "parseRecoveryKitFile", "refuseNewerContent", "readyForHybridKey"}
 # Operations that came after the capture and have frozen vectors of their own, held by the harness named.
 HELD_BY_VECTORS = {
     "hybrid_wrap_v3.js": {"hybridKeyFromSeed", "hybridPublicKey", "forgetHybridKey", "openWrapV3", "sameVaultKey",
