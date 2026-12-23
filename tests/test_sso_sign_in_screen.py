@@ -397,7 +397,7 @@ out({ none, refused, sent: sent.filter((s) => s.method === 'POST').length, toast
 
 
 NOT_CHECKED = ("The page could not check your session as it came back from your organisation's sign-in, so nothing "
-               "was linked, tested or confirmed. Sign in and start again.")
+               "was linked, tested or confirmed. Start again once you are signed in.")
 BUSY = "The vault is busy with this right now. Try again in a moment."
 
 

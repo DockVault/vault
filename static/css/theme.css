@@ -337,6 +337,10 @@ html[data-sign-in-hold] #signup-form { display: none !important; }
 html[data-sign-in-hold="back"] .sign-in-hold-out,
 html[data-sign-in-hold="out"] .sign-in-hold-back { display: none; }
 
+/* The vault did not answer as the page started: said above the fields, with its two buttons (session-tabs.js). */
+#login-still { display: block; }
+#login-still[hidden] { display: none; }
+
 /* ============================================================================
    CONTINUED IN NEXT MESSAGE...
    ============================================================================ */

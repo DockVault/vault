@@ -132,6 +132,7 @@ def test_a_tab_whose_person_signed_out_opens_no_session_that_was_there_already(a
 @pytest.mark.parametrize("stored, same", [
     ("mark('ana', 'two')", True), ("mark('ben', 'two')", False), ("mark('ana', 'two', { exp: later(-5) })", False),
     ("mark('ana', 'two', { is_temporary: true })", False), ("null", False),
+    ("mark('ana', 'two', { username: 'ben' })", False),
 ])
 def test_whether_the_stored_session_is_the_same_person_s(stored, same):
     assert _run("out(SessionTabs.samePersonRunning(mark('ana', 'one'), %s));" % stored) is same
@@ -172,8 +173,9 @@ def test_a_sign_in_made_over_a_running_one_carries_it_on(first, then, follows):
         SessionTabs.signedIn(one); %s SessionTabs.signedIn(two); const next = SessionTabs.follows(c(one), c(two));
         SessionTabs.signedIn(three);
         out([next, SessionTabs.follows(c(one), c(three)), SessionTabs.follows(c(two), c(three)),
-             SessionTabs.follows(c(three), c(two)), SessionTabs.follows(c(two), c(mark('ben', 'three')))]);"""
-    assert _run(body % (first, then)) == [follows, follows, True, False, False]
+             SessionTabs.follows(c(three), c(two)), SessionTabs.follows(c(two), c(mark('ben', 'three'))),
+             SessionTabs.follows(c(two), c(mark('ana', 'four')))]);"""       # which nobody told of
+    assert _run(body % (first, then)) == [follows, follows, True, False, False, False]
 
 
 def test_what_a_sign_in_replaced_is_forgotten_at_the_next_one_that_replaced_nothing():
@@ -225,3 +227,125 @@ def test_a_tab_that_opens_by_itself_says_that_a_half_written_message_was_not_sen
                + "heard.visibilitychange(); out([first, said]);")
     assert got[0] == said
     assert got[1] == (said or (["not sent"] if before == UNSENT and who == "ana" else []))
+
+
+# --------------------------------------------------------------------------- the vault did not answer at the start
+
+# The sign-in screen's block, and a clock of its own for the long waits: due() lists them, strike() ends the next one.
+STILL = """
+const real = setTimeout, stop = clearTimeout, waits = new Map(), press = {}, typed = [], asks = [], outs = [];
+let count = 0, focused = 0, gives = async () => ({ ok: true, status: 200, headers: { get: () => null } });
+const says = (status, retry) => async () => ({ ok: status === 200, status, headers: { get: () => retry || null } });
+globalThis.setTimeout = (fn, ms) => { if (ms < 1000) return real(fn, ms);
+    waits.set(++count, { fn, ms }); return count; };
+globalThis.clearTimeout = (n) => { if (!waits.delete(n)) stop(n); };
+const due = () => [...waits.values()].map((w) => w.ms);
+const strike = async () => { const [n, w] = [...waits][0]; waits.delete(n); w.fn(); await soon(); };
+const part = (id) => ({ hidden: true, textContent: '', style: {}, disabled: false, focus: () => { focused += 1; },
+    addEventListener: (type, fn) => { press[id] = fn; } });
+for (const id of ['login-still', 'login-still-text', 'login-still-again', 'login-still-out', 'login-form'])
+    forms[id] = part(id);
+Object.assign(globalThis, { API_BASE: '/api', authHeaders: (t) => ({ marker: t }),
+    _refusesTheSession: async (r) => r.status === 401, _retryAfterMs: (h) => (h ? Number(h) * 1000 : null),
+    _signOutWhatIsHeld: (t) => outs.push(t),
+    fetch: async (url, init) => { asks.push(url + ' ' + (init.headers.marker === storage.getItem('authToken')));
+        const r = await gives(); if (!r) throw new TypeError('Failed to fetch'); return r; } });
+load();
+const box = () => (forms['login-still'].hidden ? null : forms['login-still-text'].textContent);
+const own = mark('ana', 'one');
+storage.setItem('authToken', own); authToken = own; SessionTabs.sessionEnded(own); authToken = null;
+"""
+
+
+def _still(body: str):
+    return _run(STILL + body)
+
+
+@pytest.mark.parametrize("answer, said, shown, first", [
+    ("null", "undefined", "The vault did not answer. This browser is still signed in.", 3000),
+    ("await says(502)()", "undefined", "The vault did not answer. This browser is still signed in.", 3000),
+    ("await says(429, 20)()", "undefined", "The vault did not answer. This browser is still signed in.", 20000),
+    ("await says(503, 5)()", "'The vault is busy.'", "This browser is still signed in.", 5000),
+])
+def test_the_sign_in_screen_says_that_the_browser_is_still_signed_in(answer, said, shown, first):
+    """After a check that got no answer, or one that says nothing of the session. The vault's own sentence is on the
+    screen already."""
+    assert _still(f"SessionTabs.unanswered({answer}, {said}); out([box(), due()]);") == [shown, [first]]
+
+
+def test_it_asks_again_by_itself_less_and_less_often_and_opens_once_the_vault_answers():
+    got = _still("""SessionTabs.unanswered(null); gives = says(502); const seen = [];
+        for (let i = 0; i < 6; i += 1) { seen.push(due()[0]); await strike(); }
+        seen.push(opened, box()); gives = async () => null; await strike(); seen.push(opened, due()[0]);
+        gives = says(200); await strike(); out([...seen, opened, due(), new Set(asks).size, asks[0]]);""")
+    text = "The vault did not answer. This browser is still signed in."
+    assert got == [3000, 6000, 12000, 24000, 30000, 30000, 0, text, 0, 30000, 1, [], 1, "/api/users/me true"]
+
+
+def test_a_session_the_vault_refuses_by_then_opens_the_page_again_too():
+    """The new page asks for itself, and says that the session has ended."""
+    assert _still("SessionTabs.unanswered(null); gives = says(401); await strike(); out([opened, due()]);") == [1, []]
+
+
+@pytest.mark.parametrize("event", ["visibilitychange", "focus", "pageshow", "online"])
+def test_it_asks_at_once_when_the_tab_is_shown_or_the_network_is_back(event):
+    assert _still(f"SessionTabs.unanswered(null); heard['{event}'](); await soon();"
+                  "out([asks.length, opened]);") == [1, 1]
+
+
+def test_it_asks_no_earlier_than_the_vault_said_unless_somebody_presses_try_again():
+    assert _still("""SessionTabs.unanswered(await says(429, 20)()); heard.focus(); await soon();
+        const seen = asks.length; press['login-still-again'](); await soon();
+        out([seen, asks.length, opened]);""") == [0, 1, 1]
+
+
+def test_try_again_rests_while_it_asks_and_says_what_came_of_it():
+    got = _still("""SessionTabs.unanswered(null); let give; gives = () => new Promise((done) => { give = done; });
+        const again = forms['login-still-again']; press['login-still-again'](); press['login-still-again']();
+        const seen = [again.disabled, asks.length]; give(null); await soon();
+        out([...seen, again.disabled, box(), opened, due()]);""")
+    assert got == [True, 1, False, "The vault still does not answer. This browser is still signed in.", 0, [6000]]
+
+
+@pytest.mark.parametrize("meanwhile", [
+    pytest.param("storage.removeItem('authToken');", id="signed out in another tab"),
+    pytest.param("storage.setItem('authToken', mark('ben', 'two'));", id="another person signed in"),
+])
+@pytest.mark.parametrize("when", ["before it asks", "while it asks"])
+def test_what_the_browser_no_longer_holds_is_neither_said_nor_opened(meanwhile, when):
+    first, then = (meanwhile, "") if when == "before it asks" else ("", meanwhile)
+    assert _still(f"""SessionTabs.unanswered(null); let give; gives = () => new Promise((done) => {{ give = done; }});
+        {first} await strike(); {then} if (give) give(await says(200)()); await soon();
+        out([box(), opened, due(), !!give]);""") == [None, 0, [], when == "while it asks"]
+
+
+def test_a_newer_session_of_the_same_person_is_opened_instead():
+    assert _still("""SessionTabs.unanswered(null); storage.setItem('authToken', mark('ana', 'two')); heard.storage({});
+        await soon(); out([box(), opened, asks.length]);""") == [None, 1, 0]
+
+
+@pytest.mark.parametrize("busy, opens", [
+    pytest.param("_signingIn = true;", 0, id="a sign-in under way"),
+    pytest.param("forms['forgot-form'] = { style: {} };", 0, id="a link asked for"),
+    pytest.param("press['login-form']({ target: { tagName: 'INPUT' } });", 0, id="somebody types a name"),
+    pytest.param("SessionTabs.byHand();", 0, id="something else to read there"),
+    pytest.param("press['login-form']({ target: { tagName: 'BUTTON' } });", 1, id="a key on one of its buttons"),
+])
+def test_the_page_does_not_go_under_somebody_s_hands(busy, opens):
+    got = _still(f"SessionTabs.unanswered(null); {busy} heard.focus(); await soon();"
+                 "if (due().length) await strike(); out([opened, box() !== null]);")
+    assert got == [opens, True]
+
+
+def test_try_again_opens_the_page_though_somebody_has_typed_there():
+    assert _still("""SessionTabs.unanswered(null); press['login-form']({ target: { tagName: 'INPUT' } });
+        press['login-still-again'](); await soon(); out(opened);""") == 1
+
+
+def test_sign_out_there_ends_the_session_the_browser_holds():
+    assert _still("""SessionTabs.unanswered(null); press['login-still-out'](); await soon();
+        out([outs.length, outs[0] === own, box(), due(), opened]);""") == [1, True, None, [], 0]
+
+
+def test_nothing_is_said_where_the_browser_holds_no_session():
+    assert _still("storage.removeItem('authToken'); SessionTabs.unanswered(null); out([box(), due()]);") == [None, []]

@@ -2768,7 +2768,7 @@ const SSO_BACK_SIGNED_OUT = 'Your session ended while you were at your organisat
 // The same, where the session check at the load was answered busy or not at all: this tab is signed out, but the
 // session did not end. Said after what the sign-out showed (the server's sentence, when it gave one).
 const SSO_BACK_NOT_CHECKED = 'The page could not check your session as it came back from your organisation\'s '
-    + 'sign-in, so nothing was linked, tested or confirmed. Sign in and start again.';
+    + 'sign-in, so nothing was linked, tested or confirmed. Start again once you are signed in.';
 const _SSO_BACK_OF_A_SESSION = ['sso-linked', 'sso-test', 'sso-stepup'];
 
 // A provider's answer being turned into the session is noted for this tab while it is under way (_ssoOnSignInScreen):
@@ -2884,6 +2884,7 @@ async function _ssoResume(back, fell) {
                 const shown = document.getElementById('login-error');
                 const before = shown && shown.style.display !== 'none' ? String(shown.textContent || '').trim() : '';
                 _showReasonNote((before ? before + ' ' : '') + SSO_BACK_NOT_CHECKED);
+                if (window.SessionTabs) SessionTabs.byHand();          // the page does not go before that is read
             } else {
                 _showReasonNote(SSO_BACK_SIGNED_OUT);
             }
@@ -5176,6 +5177,16 @@ function logout(how, reason) {
         _replacePageAfterSignOut(signOutOver, said, mode === SIGN_OUT_TOLD, asked, unsent, stopped, unsaved);
     }
     _showReasonNote(_withWhatWasLost(said, unsent, stopped, unsaved));
+}
+
+// "Sign out" on the sign-in screen of a page that could not ask about its session (static/js/session-tabs.js): the
+// session the browser still holds ends as the Sign out of its own page ends it, the notices turned on here and the
+// provider's logout included.
+function _signOutWhatIsHeld(marker) {
+    authToken = marker;
+    try { currentUser = JSON.parse(storage.getItem('currentUser') || 'null'); } catch (_) { currentUser = null; }
+    _appShown = true;         // by a press, so the page is replaced after it as after any other
+    logout(SIGN_OUT_ASKED);
 }
 
 // Load Dashboard Statistics
@@ -29617,7 +29628,8 @@ async function enterAuthedSession() {
             // -> login, no dashboard flash. Only a refusal of the session ends it on the server and signs out the
             // other tabs; a check that could not be answered signs out this tab alone, as it always did, and leaves
             // the session to the tabs still using it. A busy vault says so in a sentence (a proxy's page while the
-            // vault restarts says nothing): the sign-in screen shows it, and nothing is sent again by itself.
+            // vault restarts says nothing): the sign-in screen shows it. That screen also says that this browser is
+            // still signed in, and asks again (static/js/session-tabs.js, unanswered).
             if (resp.status === 503) {
                 let said;
                 try {
@@ -29626,10 +29638,12 @@ async function enterAuthedSession() {
                 } catch (_) { said = undefined; }
                 if (asked !== _sessionsEnded) return;
                 logout(SIGN_OUT_THIS_TAB, said);
+                if (window.SessionTabs) SessionTabs.unanswered(resp, said);
                 return 'unanswered';
             }
             const refused = await _refusesTheSession(resp);
             logout(refused ? undefined : SIGN_OUT_THIS_TAB);
+            if (!refused && window.SessionTabs) SessionTabs.unanswered(resp);
             return refused ? 'refused' : 'unanswered';
         }
         const user = await resp.json();
@@ -29644,6 +29658,7 @@ async function enterAuthedSession() {
         // half-loaded app on a dead/expired session. That is no refusal of the session: this tab only.
         console.error('Session verification failed:', errorKind(e));
         logout(SIGN_OUT_THIS_TAB);
+        if (window.SessionTabs) SessionTabs.unanswered(null);
         return 'unanswered';
     }
 

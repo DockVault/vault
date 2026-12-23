@@ -495,11 +495,13 @@ def test_a_sign_in_check_at_load_that_could_not_be_answered_signs_out_that_tab_a
     token = tab_session(page)
     sent = []
     page.context.on("request", lambda r: _is_sign_out(r) and sent.append(r))
+    assert page.evaluate(SAVE_AN_UPLOAD) == {"ok": True}
     mark_old(page)
     second = page.context.new_page()
     _load_check_answered(second, answer)
     second.goto("/")
     expect(second.locator("#login-screen")).to_be_visible(timeout=15000)
+    expect(second.locator("#login-still-text")).to_contain_text("This browser is still signed in.")
     assert second.evaluate("() => authToken") is None
     page.wait_for_timeout(1500)                   # a moment in which a call or another tab's message would come
     assert sent == [], "the session was ended on the server"
@@ -507,6 +509,19 @@ def test_a_sign_in_check_at_load_that_could_not_be_answered_signs_out_that_tab_a
     expect(page.locator("#dashboard-screen")).to_be_visible()
     assert still_old(page), "the other tab of the session was replaced"
     assert _refused(token) == 200 and session_row(token.token) == "t|f"
+    # What the browser keeps for the session stays with it.
+    assert second.evaluate("() => localStorage.getItem('authToken')") == token.marker
+    assert page.evaluate(SAVED_SINCE) is True, "the saved uploads of a session that goes on were wiped"
+
+
+def test_a_tab_told_of_a_sign_out_leaves_nothing_of_the_session_in_the_browser(page: Page, ana):
+    """Whatever became of the tab that signed out: closed, or stopped, before it had cleared what the browser keeps."""
+    sign_in_on_the_tab(page, ana)
+    assert page.evaluate(SAVE_AN_UPLOAD) == {"ok": True}
+    with replaced(page):
+        page.evaluate("() => logout(SIGN_OUT_TOLD)")
+    assert page.evaluate("() => localStorage.getItem('authToken')") is None
+    _until(page, lambda: page.evaluate(SAVED_SINCE) is False, "the saved uploads were left behind")
 
 
 @pytest.mark.parametrize("refusal", [

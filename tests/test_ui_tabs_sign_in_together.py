@@ -4,6 +4,7 @@ A session that ends leaves every tab on the sign-in screen. The person signs in 
 themselves as that person, each where it was, with nothing asked. A tab that is signed in when the same person signs in
 again elsewhere carries on, its upload included. Another account, or a temporary credential, opens nobody else's tab.
 
+A page that could not ask the vault about its session as it started says so on the sign-in screen, and asks again.
 "Sign out" in a tab that slept through all that ends its own session, and says that the person is still signed in.
 """
 import contextlib
@@ -248,9 +249,16 @@ def test_the_same_person_s_second_sign_in_takes_no_tab_and_no_upload_away(page: 
     assert errors == []
 
 
-def _load_unanswered(tab: Page):
-    tab.route("**/users/me", lambda route: route.fulfill(status=502, content_type="text/html", body="Bad gateway"),
-              times=1)
+ASKS_THE_SESSION = "**/users/me"
+STILL = "This browser is still signed in."
+
+
+def _load_unanswered(tab: Page, status=502, headers=None):
+    """What the page asks of its session gets no answer of the vault until the route is taken away."""
+    tab.route(ASKS_THE_SESSION, lambda route: route.abort("connectionreset") if status is None else route.fulfill(
+        status=status, headers={"Content-Type": "text/html", **(headers or {})}, body="Bad gateway"))
+    tab.goto("/")
+    _out(tab)
 
 
 def test_a_tab_that_could_not_check_its_sign_in_takes_nothing_from_the_others(page: Page, admin, ana, errors):
@@ -264,10 +272,9 @@ def test_a_tab_that_could_not_check_its_sign_in_takes_nothing_from_the_others(pa
     before = _marker(page)
     page.evaluate("() => { window.__same = true; }")
     tab = page.context.new_page()
-    _load_unanswered(tab)
-    tab.goto("/")
-    _out(tab)
+    _load_unanswered(tab, headers={"Retry-After": "120"})
     assert tab.evaluate("() => localStorage.getItem('authToken')") == before
+    tab.unroute(ASKS_THE_SESSION)
     _submit(tab, ana)
     _in(tab, ana)
     page.wait_for_function("(old) => authToken && authToken !== old", arg=before, timeout=15000)
@@ -279,17 +286,61 @@ def test_a_tab_that_could_not_check_its_sign_in_takes_nothing_from_the_others(pa
     assert errors == []
 
 
-def test_a_tab_that_could_not_check_its_sign_in_opens_again_when_it_is_reloaded(page: Page, ana, errors):
+@pytest.mark.parametrize("status", [429, 500, 502, 503, None],
+                         ids=["429", "500", "502", "a-proxys-503", "no-connection"])
+def test_a_tab_that_could_not_check_its_sign_in_says_so_and_opens_once_the_vault_answers(page: Page, ana, errors,
+                                                                                          status):
+    """Nobody has signed out, and a sign-in screen without a word would look as if somebody had."""
     _sign_in(page, ana)
     tab = page.context.new_page()
-    _load_unanswered(tab)
-    tab.goto("/")
+    _load_unanswered(tab, status)
+    expect(tab.locator("#login-still-text")).to_have_text("The vault did not answer. " + STILL)
+    expect(tab.get_by_role("button", name="Try again")).to_be_visible()
+    expect(tab.locator("#login-form").get_by_role("button", name="Sign out")).to_be_visible()
+    tab.wait_for_timeout(4000)                                 # it has asked again by now, and got no answer
+    expect(tab.locator("#login-still-text")).to_have_text("The vault did not answer. " + STILL)
     _out(tab)
-    tab.wait_for_timeout(1500)
-    _out(tab)                                                  # and not by itself
-    tab.reload()
-    _in(tab, ana)
+    tab.unroute(ASKS_THE_SESSION)
+    _in(tab, ana)                                              # by itself
     _in(page, ana)
+    assert errors == []
+
+
+def test_try_again_on_that_screen_asks_at_once_and_says_what_came_of_it(page: Page, ana, errors):
+    _sign_in(page, ana)
+    tab = page.context.new_page()
+    _load_unanswered(tab, headers={"Retry-After": "120"})      # so it asks nothing by itself for now
+    tab.click("#login-still-again")
+    expect(tab.locator("#login-still-text")).to_have_text("The vault still does not answer. " + STILL)
+    tab.unroute(ASKS_THE_SESSION)
+    tab.click("#login-still-again")
+    _in(tab, ana)
+    assert errors == []
+
+
+def _until_ended(tab: Page, session):
+    for _ in range(50):
+        if session.answer() == 401:
+            return
+        tab.wait_for_timeout(200)
+    raise AssertionError("the session was not ended on the server")
+
+
+def test_sign_out_on_that_screen_ends_the_session_in_every_tab(page: Page, ana, errors):
+    _sign_in(page, ana)
+    held = tab_session(page)
+    assert held.answer() == 200
+    tab = page.context.new_page()
+    _load_unanswered(tab, headers={"Retry-After": "120"})
+    tab.click("#login-still-out")
+    expect(tab.locator("#login-still")).to_be_hidden()
+    _settled(page)                                             # the other tab is told
+    _until_ended(tab, held)
+    _settled(tab)
+    assert tab.evaluate("() => localStorage.getItem('authToken')") is None
+    tab.reload()
+    _out(tab)
+    expect(tab.locator("#login-still")).to_be_hidden()
     assert errors == []
 
 

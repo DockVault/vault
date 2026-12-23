@@ -209,6 +209,34 @@ def test_a_refusal_keeps_the_window_that_was_waiting_open(page: Page, opened, sa
     expect(page.locator(ASKS)).to_be_visible()
 
 
+def test_a_refusal_keeps_the_waiting_window_open_when_nothing_is_typed_too(page: Page, opened):
+    page.route("**/people/*/photo/*", lambda route: route.fulfill(status=404, json={"detail": "none"}))
+    page.route("**/account/photo", lambda route: route.fulfill(
+        json={"enabled": True, "photo": 7, "size": 256, "max_bytes": 65536}))
+    page.evaluate("() => ProfilePhoto.sessionKnown({})")
+    page.evaluate("(rule) => hold(...rule)", ["DELETE", "/account/photo$", BUSY])
+    page.click("#us-photo-remove", timeout=10000)
+    page.click("#us-close")
+    expect(page.locator("#us-saving")).to_contain_text("This window closes then.")
+    _release(page)
+    expect(page.locator(WINDOW)).to_contain_text("The vault is busy. Try again.", timeout=10000)
+    expect(page.locator(WINDOW)).to_be_visible()
+    page.click("#us-close")                                    # there is nothing to ask about
+    expect(page.locator(WINDOW)).to_be_hidden()
+
+
+def test_somebody_who_goes_on_in_the_waiting_window_keeps_it(page: Page, opened):
+    _send(page, opened, "details")
+    page.click("#us-close")
+    expect(page.locator("#us-saving")).to_contain_text("This window closes then.")
+    show_tab(page, "preferences")
+    expect(page.locator("#us-saving")).to_be_hidden()
+    _release(page)
+    _toast(page, "Details saved")
+    page.wait_for_timeout(500)
+    expect(page.locator(WINDOW)).to_be_visible()
+
+
 def test_the_question_names_what_is_typed_and_not_what_is_on_its_way(page: Page, opened):
     _send(page, opened, "details")
     change_password_form(page)
@@ -486,6 +514,57 @@ def test_opened_again_while_it_is_saved_the_form_is_as_it_was_sent(page: Page, o
     _toast(page, "Details saved")
     expect(page.locator("#us-full-name")).to_be_enabled()
     expect(page.locator("#us-saving")).to_be_hidden()
+    assert _dots(page) == []
+
+
+def _asked_before(page, account):
+    """Your account is opened, and what it asks of the account is answered by ``account``, once the test says so."""
+    waiting = []
+    page.route("**/users/me", lambda route: waiting.append(route) if route.request.method == "GET"
+               else route.fallback())
+    open_account(page, "profile")
+    for _ in range(50):
+        if waiting:
+            break
+        page.wait_for_timeout(100)
+    assert waiting, "it asked nothing of the account"
+
+    def answer():
+        page.unroute("**/users/me")
+        for route in waiting:
+            route.fulfill(json=account)
+    return answer
+
+
+def test_details_saved_while_the_window_asked_for_them_are_drawn_as_saved(page: Page, opened, admin):
+    before = admin.get(f"/users/{opened['id']}").json()
+    _send(page, opened, "details")
+    page.click("#us-close")
+    page.click("#us-close")
+    answer = _asked_before(page, before)
+    _release(page)
+    _toast(page, "Details saved")
+    answer()
+    expect(page.locator("#us-full-name")).to_be_enabled(timeout=10000)
+    expect(page.locator("#us-full-name")).to_have_value("Ada Lovelace")
+    assert _dots(page) == []
+
+
+@pytest.mark.skipif(personal(), reason="A personal deployment runs no SFTP")
+def test_an_answer_from_before_does_not_undo_a_save_on_its_way(page: Page, opened, admin):
+    before = admin.get(f"/users/{opened['id']}").json()
+    assert before["sftp_enabled"] is True
+    _send(page, opened, "sftp")
+    page.click("#us-close")
+    page.click("#us-close")
+    answer = _asked_before(page, before)
+    answer()
+    expect(page.locator("#us-full-name")).to_be_enabled(timeout=10000)
+    show_tab(page, "sftp")
+    expect(page.locator("#us-sftp-enabled")).not_to_be_checked()
+    _release(page)
+    _toast(page, "SFTP options saved")
+    expect(page.locator("#us-sftp-enabled")).not_to_be_checked()
     assert _dots(page) == []
 
 
@@ -955,6 +1034,9 @@ def test_after_three_wrong_codes_the_page_says_to_send_a_new_one(page: Page, ope
     page.click("#us-email-save")
     expect(code).to_be_focused(timeout=10000)
     assert [each["new_email"] for each in sent] == ["ada.new@example.com"] * 2
+    page.fill("#us-email-code", "Abcdef012345")                # the new code has its own three tries
+    page.click("#us-email-confirm-btn")
+    _wrong(page, "us-email-code", "That code is invalid or has expired.")
 
 
 # --------------------------------------------------------------------------- where the vault runs no SFTP

@@ -11,7 +11,7 @@
     <link rel="apple-touch-icon" href="/static/assets/logo.png?v=1">
     <!-- What a phone shows when the vault is added to its Home Screen, with the brand's name (app/routers/info.py). -->
     <link rel="manifest" href="/manifest.webmanifest">
-    <link rel="stylesheet" href="/static/css/theme.css?v=20261213a" integrity="sha384-JU/N24TlXQK0Ae1h+AtB+bA5pnTxSLNupvmfxHg7fBMesY0p38Ak2GoYdrXBEskl">
+    <link rel="stylesheet" href="/static/css/theme.css?v=20261213a" integrity="sha384-F0tnvO75SBCcn+g/ST7mGogq2g6FZKAYY7lGFYCztLTaBM6oc6rCeHKgkyXMUEqS">
     <link rel="stylesheet" href="/static/css/components.css?v=20261222a" integrity="sha384-/KQwcif34T8E9xI420ONlKxCVTi+lq5hEpxoVxOcgdv5LpFt2t6Nh1BcDjBbxaq6">
     <link rel="stylesheet" href="/static/css/utilities.css?v=20261117a" integrity="sha384-2NkF9P/agT2PgPmYfUVMC+NdrAfRnyIgVXPRrqUgtCgX2bzqsTmPd0IXsgB4oQsD">
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2" crossorigin>
@@ -173,6 +173,15 @@
                     </div>
 
                     <form id="login-form" method="post">
+                        <!-- Shown by session-tabs.js when the page could not ask the vault about the session this
+                             browser holds: nobody has signed out. In the form, so it goes where the form goes. -->
+                        <div id="login-still" class="alert alert-info text-left mb-md" hidden>
+                            <p id="login-still-text" class="mb-sm" role="status"></p>
+                            <div class="flex flex-wrap gap-sm">
+                                <button type="button" id="login-still-again" class="btn btn-primary btn-sm">Try again</button>
+                                <button type="button" id="login-still-out" class="btn btn-secondary btn-sm">Sign out</button>
+                            </div>
+                        </div>
                         <div class="form-group">
                             <label for="username" id="username-label">Username</label>
                             <input type="text" id="username" name="username" class="form-control" required autocomplete="username">
@@ -4939,11 +4948,11 @@
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-8u2MF4qfz0OvTGbjE+Gh95eraNER5hcaAASoeXGhRElQwqPg2K+HuGfNYPhRsB93"></script>
     <script src="/static/js/client_task_admin.js?v=20261222a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-Zyw5rt39+SAHiNeC0RnabrZobm/hJ1KlNAwJ800n+Q3bJK3zelUX3PRL3gOy2DsY"></script>
-    <script src="/static/js/app.js?v=20261223b" integrity="sha384-CGx8quUfsUXHd419rmMDMsXy9f8kBFBrcK42bAszFubpurQVQwaaZ/v68hOLEpnF"></script>
+    <script src="/static/js/app.js?v=20261223b" integrity="sha384-FRfZml89Yv7cKYMc/BrYclAkYTRbeb4kKsFVuJw25v7I5JM2TXujfKTjp2pyHdfW"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-CEs8fRPNuuttnnOG63Pw4+LeGD/xNJyrKvTkYkZ81XTlLsIbTLfIHxto5StLPuWh"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-0kTPsd76Xg7rtCOf4O54yqiwgkQBf3dcA0US4y4XZdZhLA2tmh0Jgfcbn49mgXvZ"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-7z1Fya9bSTWRpQzLqNGuVjfl/oBsK3nnLGyWnsa8xW/4Ow2wmx4fY7h7iUMufdYU"></script>
-    <script src="/static/js/session-tabs.js?v=20261222a" integrity="sha384-MJcBT0J160JjVuAsRnZnOdUAgVRbp8H05xKPNQXxKfEBJEWxa1yDSkInmnKlquZ5"></script>
+    <script src="/static/js/session-tabs.js?v=20261222a" integrity="sha384-Di/twMMV+vU5oRt6yM+aTXNV+QS3WOa24VbjtN+5z8dGOkFQOEsD31tdLhxKi/2+"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
     <script src="/static/js/activity.js?v=20261222a" integrity="sha384-qpPx0jjCxQfDIG7ztyC4ALDTQEEufv7Qgk4UD9bPWWH+T+4t6WoxVG0gh3MSFdYQ"></script>
     <script src="/static/js/audit-integrity.js?v=20261217a" integrity="sha384-8HWOiXMdxcpLe0OCBRvonGhTkhjmV0JrxFgwRcSg7lZiSSU86zQyZVEjClnYE/EK"></script>

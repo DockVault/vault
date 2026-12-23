@@ -11,6 +11,10 @@
 //   replaced, and says so in storage (OVER_KEY), so that the tab can tell it from a sign-in made after a sign-out,
 //   which this tab has to learn of as a sign-out (follows, asked by static/js/session-watch.js).
 //
+// - a page that could not ask the vault about its session as it started (a restart, a lost network) is on the sign-in
+//   screen though nobody signed out. The screen says so, with "Try again" and "Sign out", and the page asks again by
+//   itself (unanswered).
+//
 // Only ever as the same person. A tab whose session was another account's keeps its sign-in screen and its words, and
 // so does one of a temporary credential: that is another person than the account it was made from, both ways.
 //
@@ -120,6 +124,10 @@
     // screen stays, and the tab looks again: in a moment, when it is shown, and when the network is back.
     async function look() {
         const stored = readMarker();
+        if (still) {
+            if (heldStill()) { check(); return; }
+            over();                           // signed out in another tab, or another session by now
+        }
         if (!stored) { _dropReasonNote(STILL_SIGNED_IN_ELSEWHERE); return; }
         if (authToken) {
             if (stored !== authToken && window.SessionWatch) SessionWatch.takeToldRenewal(stored);
@@ -144,6 +152,105 @@
         write();
         _signingIn = true;                    // a replacement put off by the sign-out does not come between
         _replaceAfterSignIn();
+    }
+
+    // ---- the vault did not answer as the page started ---------------------------------------------------------------
+
+    const CHECK_FIRST_MS = 3000;
+    const CHECK_MOST_MS = 30000;
+    const CHECK_TAKES_MS = 8000;
+    let still = null;                         // { wait, before, timer, byHand, pressed } while the screen says so
+    let checking = false;
+    const byId = (id) => document.getElementById(id);
+
+    // The session this page left without an answer, when the browser still holds it: its marker, else null.
+    function heldStill() {
+        const stored = readMarker();
+        const claims = claimsOf(stored);
+        return still && !authToken && ended && running(claims) && claims.sid === ended.sid ? stored : null;
+    }
+
+    function over() {
+        if (still) clearTimeout(still.timer);
+        still = null;
+        const box = byId('login-still');
+        if (box) box.hidden = true;
+    }
+
+    // From the page's start (app.js, enterAuthedSession), after this tab alone was signed out. `resp`: an answer that
+    // says nothing of the session, if there was one; `said`: the vault's own sentence in it, which the screen shows.
+    function unanswered(resp, said) {
+        still = { wait: CHECK_FIRST_MS / 2, before: 0, timer: null, byHand: false, pressed: false };
+        if (!heldStill()) { still = null; return; }
+        const box = byId('login-still');
+        if (box) {
+            box.hidden = false;
+            sayStill(said ? '' : 'The vault did not answer. ');
+        }
+        checkLater(resp);
+    }
+
+    function sayStill(first) { byId('login-still-text').textContent = first + 'This browser is still signed in.'; }
+
+    // After twice as long as the last time, and not before the vault said (Retry-After).
+    function checkLater(resp) {
+        const asks = (resp && _retryAfterMs(resp.headers.get('Retry-After'))) || 0;
+        still.wait = Math.min(still.wait * 2, CHECK_MOST_MS);
+        still.before = Date.now() + asks;
+        clearTimeout(still.timer);
+        if (!still.byHand) still.timer = setTimeout(check, Math.max(still.wait, asks));
+    }
+
+    // Something else is to be read on that screen first, or somebody is typing there, perhaps to sign in as another
+    // person: the page does not go under their hands. It asks only when "Try again" is pressed.
+    function byHand() {
+        if (!still) return;
+        still.byHand = true;
+        clearTimeout(still.timer);
+    }
+
+    // The page opens again once the vault has answered, whatever it says: the new page shows the vault, or that the
+    // session has ended.
+    async function check(pressed) {
+        const marker = heldStill();
+        if (!marker) { over(); look(); return; }
+        const button = byId('login-still-again');
+        if (pressed === true) {
+            still.pressed = true;
+            button.disabled = true;
+        } else if (still.byHand || Date.now() < still.before) {
+            return;
+        }
+        if (checking) return;
+        checking = true;
+        clearTimeout(still.timer);
+        const stop = new AbortController();
+        const timer = setTimeout(() => stop.abort(), CHECK_TAKES_MS);
+        let resp = null;
+        let answered = false;
+        try {
+            resp = await fetch(`${API_BASE}/users/me`, { headers: { ...authHeaders(marker) }, cache: 'no-store',
+                signal: stop.signal });
+            answered = resp.ok || await _refusesTheSession(resp);
+        } catch (_) { resp = null; }
+        clearTimeout(timer);
+        checking = false;
+        if (button) button.disabled = false;
+        const now = heldStill();
+        if (!now) { over(); look(); return; }
+        if (answered && !occupied()) { open(now); return; }
+        if (still.pressed && !answered) {
+            sayStill('The vault still does not answer. ');
+            if (document.activeElement === document.body) button.focus();
+        }
+        still.pressed = false;
+        checkLater(resp);
+    }
+
+    function signOutStill() {
+        const marker = heldStill();
+        over();
+        if (marker) _signOutWhatIsHeld(marker);
     }
 
     // Now, or once the tab is looked at: what is said in a tab at the back is gone before anybody reads it.
@@ -236,8 +343,17 @@
             && kept.over.includes(mine.sign_in_id);
     }
 
-    window.SessionTabs = { sessionEnded, write, atLoad, look, sending, underWay, signedIn, follows, samePersonRunning };
+    window.SessionTabs = { sessionEnded, write, atLoad, look, sending, underWay, signedIn, follows, samePersonRunning,
+        unanswered, byHand };
 
+    const wire = () => {
+        if (!byId('login-still')) return;
+        byId('login-still-again').addEventListener('click', () => { check(true); });
+        byId('login-still-out').addEventListener('click', signOutStill);
+        byId('login-form').addEventListener('keydown', (e) => { if (e.target.tagName === 'INPUT') byHand(); });
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire);
+    else wire();
     window.addEventListener('storage', (event) => { if (!event.key || event.key === 'authToken') look(); });
     window.addEventListener('online', look);
     window.addEventListener('focus', look);
