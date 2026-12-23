@@ -40,7 +40,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from test_chat_core import _db, _direct, _group, _me, _page, _status, room  # noqa: E402,F401
+from test_chat_core import _db, _direct, _group, _me, _page, _rows, _say, _status, room  # noqa: E402,F401
 from test_host_accounts import world  # noqa: E402,F401
 
 from app.core import calls  # noqa: E402
@@ -284,6 +284,82 @@ def _seen(w, call_id):
     with _db(w) as db:
         c = db.get(m.ChatCall, call_id)
         return c.caller_seen_at, c.callee_seen_at
+
+
+def _new(w, who):
+    with _db(w) as db:
+        (listed,) = [c for c in chat.list_for(db, _me(db, who)) if c["id"] == str(w.cid)]
+        assert chat.unread_total(db, _me(db, who)) == (0 if listed["muted"] else listed["unread"])
+        return listed["unread"], listed["missed_calls"]
+
+
+def _read(w, who):
+    with _db(w) as db:
+        chat.mark_read(db, _me(db, who), w.cid, 10 ** 9)
+        db.commit()
+
+
+def _marks(w):
+    return [r["client_id"] for r in _rows(w, "chat_messages", kind="system") if r["client_id"]]
+
+
+def test_a_missed_call_counts_as_unread_for_the_person_rung_until_the_chat_is_read(phone):
+    """Unanswered, hung up before an answer, or busy: one each, beside the messages; never for the caller; muted, it is
+    in no sum. Mutations: the caller counted; an outcome left out: caught."""
+    w = phone
+    _say(w, w.ada, w.cid, "hello")
+    assert _new(w, w.bob) == (1, 0)
+    for n, outcome in enumerate((calls.MISSED, calls.CANCELLED), 1):
+        call_id, _, _ = _start(w, w.ada, w.cid)
+        if outcome == calls.MISSED:
+            with _db(w) as db:
+                assert calls.end_unanswered(db, call_id, datetime.utcnow() + timedelta(seconds=calls.RING_SECONDS + 1))
+                db.commit()
+        else:
+            _do(w, calls.end, w.ada, call_id, TAB_A)
+        assert _row(w, call_id)["outcome"] == outcome and _new(w, w.bob) == (1 + n, n)
+    other, _ = _direct(w, w.bob, w.cy)
+    _start(w, w.bob, other, device=TAB_B)
+    assert _start(w, w.ada, w.cid)[2] == calls.BUSY and _new(w, w.bob) == (4, 3)
+    assert _new(w, w.ada) == (0, 0)
+    with _db(w) as db:
+        chat.set_muted(db, _me(db, w.bob), w.cid, True)
+        db.commit()
+    assert _new(w, w.bob) == (4, 3)
+    _read(w, w.bob)
+    assert _new(w, w.bob) == (0, 0)
+
+
+@pytest.mark.parametrize("how", ["answered", "declined", "failed"])
+def test_a_call_answered_declined_or_never_begun_is_not_a_missed_one(phone, how):
+    w = phone
+    call_id, _, _ = _start(w, w.ada, w.cid)
+    if how == "answered":
+        _do(w, calls.answer, w.bob, call_id, TAB_B)
+        _do(w, calls.end, w.ada, call_id, TAB_A)
+    elif how == "declined":
+        _do(w, calls.decline, w.bob, call_id)
+    else:
+        _do(w, calls.end, w.ada, call_id, TAB_A, failed=True)
+    assert _row(w, call_id)["outcome"] == how and len(_call_lines(w, w.bob, w.cid)) == 1
+    assert _new(w, w.bob) == _new(w, w.ada) == (0, 0) and _marks(w) == []
+
+
+def test_a_missed_calls_line_has_its_call_for_a_name_and_no_other_line_has_one(phone):
+    """What chat_messages.client_id holds of a line the vault writes: "missed:" and the call's id, on a missed call's
+    line only. The count goes by it, so nothing else may be kept there; a line of an earlier release has none and is
+    never counted; no sender can give a message such a name; and nobody is told it."""
+    w = phone
+    call_id, _, _ = _start(w, w.ada, w.cid)
+    _do(w, calls.end, w.ada, call_id, TAB_A)
+    assert _marks(w) == [f"missed:{call_id.hex}"] == [chat.MISSED_CALL + call_id.hex]
+    assert not chat.CLIENT_ID.fullmatch(chat.MISSED_CALL + call_id.hex)
+    for who in (w.ada, w.bob):
+        assert [x["client_id"] for x in _page(w, who, w.cid)["messages"]] == [None]
+    with w.engine.begin() as c:                          # the same line as an earlier release wrote it
+        t = w.md.tables["chat_messages"]
+        c.execute(t.update().where(t.c.kind == "system").values(client_id=None))
+    assert _new(w, w.bob) == (0, 0) and [x["outcome"] for x in _call_lines(w, w.bob, w.cid)] == ["cancelled"]
 
 
 def test_alive_from_the_tab_in_the_call_keeps_it_going_and_one_side_alone_does_not(phone):

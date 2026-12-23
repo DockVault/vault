@@ -2227,8 +2227,9 @@ class ChatMessage(Base):
     name in the routes. The text is sealed at rest in ``enc_body`` (security.encrypt_chat_field, bound to ``id``);
     deleting a message for everyone empties it and sets ``deleted_at``, so the others see that a message was deleted
     and nothing of it. ``client_id``: the sender's own name for the message, so a send retried after a lost answer
-    finds the message already written instead of writing a second. ``kind`` ``system`` is a line the server writes
-    (someone joined, left, renamed the group), its body a sealed JSON object naming the accounts by id. Deleted with
+    finds the message already written instead of writing a second; on the line of a call that somebody missed, its mark
+    (app/core/chat.py MISSED_CALL). ``kind`` ``system`` is a line the server writes (someone joined, left, renamed the
+    group, a call), its body a sealed JSON object naming the accounts by id. Deleted with
     the conversation, with its sender's account, and by the retention job (chat_retention_days)."""
     __tablename__ = 'chat_messages'
 

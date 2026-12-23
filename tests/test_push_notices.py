@@ -484,7 +484,7 @@ def test_each_call_notifies_each_person_once_and_its_missed_notice_replaces_its_
     assert (ring["body"], ring["ring"], missed["body"], missed["ring"]) == ("Incoming video call", True,
                                                                             "Missed call", False)
     assert ring["tag"] == missed["tag"] == f"call-{call}"
-    assert [(t, u) for _e, _n, t, u in w.sent] == [(pn.TTL_RING, "high"), (pn.TTL_MISSED, "normal")]
+    assert [(t, u) for _e, _n, t, u in w.sent] == [(pn.TTL_RING, "high"), (pn.TTL_MISSED, "high")]
 
 
 def test_without_the_cache_nobody_counts_as_in_front_and_a_burst_is_still_held(push, monkeypatch):

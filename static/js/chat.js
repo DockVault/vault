@@ -233,9 +233,10 @@
             // Up to which message it is read: to its end when nothing in it is new.
             c.read_to = Math.max((c.unread ? c.last_read_seq : c.last_seq) || 0, (was && was.last_read_seq) || 0);
             // The conversation in view shows nothing new, nor one read here since this answer was asked for.
-            if (readIn(c.id)) c.unread = 0;
+            if (readIn(c.id)) { c.unread = 0; c.missed_calls = 0; }
             else if (was && (was.last_read_seq || 0) > (c.last_read_seq || 0)) {
                 c.unread = was.unread;
+                c.missed_calls = was.missed_calls;
                 c.last_read_seq = was.last_read_seq;
             }
         });
@@ -264,21 +265,28 @@
         if (!window.Live) return;
         before.forEach((c, id) => { if (!S.byId.has(id)) window.Live.seen(`chat:${id}`); });      // no longer in it
         let grown = 0;
+        let calls = 0;
         const which = [];
         S.conversations.forEach((c) => {
             if (c.muted) { window.Live.seen(`chat:${c.id}`); return; }
             if (c.unread && visibleIn(c.id)) return;                 // being opened: it is there in a moment
             if (!c.unread) { window.Live.seen(`chat:${c.id}`, c.read_to); return; }      // here or elsewhere
-            const more = c.unread - ((before.get(c.id) || {}).unread || 0);
-            if (more > 0) { grown += more; which.push(c); }
+            const was = before.get(c.id) || {};
+            const more = c.unread - (was.unread || 0);
+            if (more > 0) {
+                grown += more;
+                calls += Math.min(more, Math.max(0, (c.missed_calls || 0) - (was.missed_calls || 0)));
+                which.push(c);
+            }
         });
         if (!grown) return;
-        if (away) { window.Live.away('chats', grown, () => navigateToSection('chats')); return; }
+        if (away) { window.Live.away('chats', grown, calls, () => navigateToSection('chats')); return; }
         which.forEach((c) => {
             const who = (c.kind === 'group' && c.last_message && c.last_message.sender_name) || c.title || 'someone';
-            let text = c.unread === 1 ? 'New message' : `${c.unread} new messages`;
+            let text = window.Live.oneNew(c.unread, c.missed_calls || 0);
             if (c.kind === 'group') text += ` in ${c.title}`;
-            if (c.kind !== 'group' || c.unread === 1) text += ` from ${who}`;
+            // The line of a group's call is nobody's (its sender is not named).
+            if (c.kind !== 'group' || (c.unread === 1 && !c.missed_calls)) text += ` from ${who}`;
             window.Live.news({ key: `chat:${c.id}`, title: 'Chats', text,
                                open: () => { want(c.id); navigateToSection('chats'); } });
         });
@@ -306,6 +314,7 @@
             S.conversations[at] = Object.assign({}, was, c, {
                 last_message: c.last_message || was.last_message || null,
                 unread: was.unread || 0,
+                missed_calls: was.missed_calls || 0,
             });
         } else S.conversations.unshift(c);
         S.byId.set(c.id, S.conversations[at >= 0 ? at : 0]);
@@ -565,11 +574,12 @@
         if (window.Live) window.Live.seen(`chat:${id}`, seq, true);
         if (S.channels.has(String(id)) && window.Rooms && window.Rooms.channelRead) window.Rooms.channelRead(id);
         if (!seq || seq <= (c.last_read_seq || 0)) {
-            if (c.unread) { c.unread = 0; updateBadge(); renderList(); }
+            if (c.unread) { c.unread = 0; c.missed_calls = 0; updateBadge(); renderList(); }
             return;
         }
         c.last_read_seq = seq;
         c.unread = 0;
+        c.missed_calls = 0;
         updateBadge();
         renderList();
         try {

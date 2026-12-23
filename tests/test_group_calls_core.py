@@ -1505,6 +1505,35 @@ def test_start_checks_membership_again_under_the_lock(team, monkeypatch):
         assert db.query(m.ChatGroupCall).filter(m.ChatGroupCall.conversation_id == w.gid).count() == 0
 
 
+def _new(w, who, cid=None):
+    with _db(w) as db:
+        got = chat._unread_counts(db, _me(db, who), [cid or w.gid]).get(cid or w.gid, chat.NOTHING_NEW)
+        return tuple(got)
+
+
+def test_a_group_call_that_ended_without_them_is_new_to_the_members_who_never_joined(team):
+    """Not while it goes on; not to whoever joined, however shortly, nor to whoever started it; not to someone from
+    outside the vault, who takes no part in calls; not to a member added after it. Mutations: who joined counted;
+    everybody's joining taken for one's own: caught."""
+    w = team
+    with _db(w) as db:
+        db.add(m.ChatMember(conversation_id=w.gid, user_id=w.eve))
+        db.commit()
+    first, _, _ = _start(w, w.ada, w.gid)
+    _join(w, w.bob, first)
+    _leave(w, w.bob, first)
+    assert _new(w, w.cy) == (0, 0)
+    _leave(w, w.ada, first)
+    assert [_new(w, p) for p in (w.cy, w.dee, w.bob, w.ada, w.eve)] == [(1, 1), (1, 1), (0, 0), (0, 0), (0, 0)]
+    second, _, _ = _start(w, w.bob, w.gid)
+    _leave(w, w.bob, second)
+    assert [_new(w, p) for p in (w.cy, w.bob, w.ada)] == [(2, 2), (0, 0), (1, 1)]
+    with _db(w) as db:
+        chat.mark_read(db, _me(db, w.cy), w.gid, 10 ** 9)
+        db.commit()
+    assert _new(w, w.cy) == (0, 0)
+
+
 def test_guests_and_suspended_members_are_told_nothing_of_a_group_call(team, monkeypatch):
     from app.api import chat_router
     w = team

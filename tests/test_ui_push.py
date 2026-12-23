@@ -289,8 +289,8 @@ def test_a_push_to_the_vaults_worker_shows_the_notice_the_server_sent(tab, perso
     shown = _until(lambda: _notices(page, "({ title: n.title, body: n.body, tag: n.tag, data: n.data })"),
                    "the worker showed no notice")
     assert shown == [{"title": "ada", "body": "Missed call", "tag": f"call-{cid}",
-                      "data": {"url": f"/#chat={cid}", "ring": False, "at": 1790000000000, "seq": None,
-                               "missed": True}}]
+                      "data": {"url": f"/#chat={cid}", "ring": False, "two": False, "at": 1790000000000,
+                               "seq": None, "missed": True}}]
     # A ring answered on another device: the notice under the call's tag is replaced, without a sound.
     cdp.send("ServiceWorker.deliverPushMessage", {"origin": BASE_URL, "registrationId": reg["registrationId"],
                                                    "data": json.dumps(dict(sent, kind="answered",
@@ -301,6 +301,39 @@ def test_a_push_to_the_vaults_worker_shows_the_notice_the_server_sent(tab, perso
                                                    "data": "not json"})
     _until(lambda: len(_notices(page, "n.tag")) == 2, "a push it could not read showed nothing")
     assert ["notice", "New notice", "Open the vault to see it."] in _notices(page, "[n.tag, n.title, n.body]")
+
+
+def test_a_ring_becomes_a_missed_call_that_alerts_once_and_a_late_ring_does_not_ring(tab, person):
+    page = tab
+    cdp = page.context.new_cdp_session(page)
+    found = []
+    cdp.on("ServiceWorker.workerRegistrationUpdated",
+           lambda e: found.extend(r for r in e["registrations"] if not r.get("isDeleted")))
+    cdp.send("ServiceWorker.enable")
+    sign_in_on_the_tab(page, person)
+    _worker_registered(page)
+    _until(lambda: found, "the worker's registration was not listed")
+    (reg,) = {r["registrationId"]: r for r in found if r["scopeURL"] == BASE_URL + "/"}.values()
+    how = "[n.tag, n.body, n.renotify, n.requireInteraction, n.silent === true]"
+
+    def sent(call, kind, body):
+        cdp.send("ServiceWorker.deliverPushMessage", {
+            "origin": BASE_URL, "registrationId": reg["registrationId"],
+            "data": json.dumps({"v": 1, "kind": kind, "title": "ada", "body": body, "tag": f"call-{call}",
+                                "url": f"/#chat={call}", "ring": kind == "ring", "at": 1790000000000})})
+    first, late = str(uuid.uuid4()), str(uuid.uuid4())
+    sent(first, "ring", "Incoming call")
+    _until(lambda: _notices(page, how) == [[f"call-{first}", "Incoming call", True, True, False]], "it did not ring")
+    sent(first, "missed", "Missed call")
+    _until(lambda: _notices(page, how) == [[f"call-{first}", "Missed call", True, False, False]],
+           "the ring did not become a missed call that alerts")
+    # The phone was out of reach: the end of the other call comes before its ring.
+    sent(late, "missed", "Missed call")
+    _until(lambda: len(_notices(page, "n.tag")) == 2, "the second missed call was not shown")
+    sent(late, "ring", "Incoming call")
+    _until(lambda: [f"call-{late}", "Missed call", False, False, True] in _notices(page, how),
+           "a ring that came after the end was not shown as the end, quietly")
+    assert not [n for n in _notices(page, how) if n[1] == "Incoming call"]
 
 
 def _listed_worker(page, cdp_found):

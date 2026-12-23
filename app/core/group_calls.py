@@ -291,7 +291,8 @@ def _end(db, call, at) -> None:
     db.flush()
     people = db.query(func.count(distinct(P.user_id))).filter(P.call_id == call.id).scalar() or 0
     starter = db.get(User, call.started_by) if call.started_by is not None else None
-    chat._system(db, conv, starter, LINE_EVENT, sent_by_actor=False,
+    # Missed by every member who never joined it (chat._unread_counts).
+    chat._system(db, conv, starter, LINE_EVENT, sent_by_actor=False, missed=True,
                  call=dict(summary(call), people=int(people), started_at=chat._iso(call.created_at)))
 
 

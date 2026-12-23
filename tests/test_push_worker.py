@@ -158,10 +158,69 @@ const out = {};
     out.about_odd = (await push({ v: 1, kind: 'message', title: 'ada', body: 'New message', tag: 'chat-' + CID,
                                   url: chat(CID), ring: false, at: 'now', seq: '56' })).options.data;
     out.missed = {};
-    for (const kind of ['message', 'ring', 'missed', 'group_started', 'group_missed', 'answered', 'declined']) {
-        out.missed[kind] = (await push({ v: 1, kind, title: 'ada', body: 'x', tag: 'call-' + CID,
+    const kinds = ['message', 'ring', 'missed', 'group_started', 'group_missed', 'answered', 'declined'];
+    for (const kind of kinds) {
+        out.missed[kind] = (await push({ v: 1, kind, title: 'ada', body: 'x',
+                                         tag: 'call-' + CID.replace('1b4e', '9b4' + kinds.indexOf(kind)),
                                          url: chat(CID) })).options.data.missed;
     }
+
+    // The ring and the end of one call, in each order; what stands on the screen follows what was shown.
+    const call = async (id, steps) => {
+        const tag = 'call-' + CID.replace('1b4e', id);
+        screen = [];
+        const got = [];
+        for (const step of steps) {
+            if (step === 'swept away') { screen = []; continue; }
+            const kind = step === 'called off' ? 'missed' : step;
+            const n = await push({ v: 1, kind, title: 'ada', body: kind, tag, url: chat(CID) });
+            screen = [{ tag: n.options.tag, title: n.title, body: n.options.body, data: n.options.data,
+                        timestamp: Date.now(), close: () => {} }];
+            got.push([n.options.body, n.options.renotify, n.options.requireInteraction, n.options.silent,
+                      n.options.data.missed]);
+        }
+        return got;
+    };
+    out.ring_then_missed = await call('3b4e', ['ring', 'missed']);
+    out.ring_swept_then_missed = await call('4b4e', ['ring', 'swept away', 'missed']);
+    out.missed_then_ring = await call('5b4e', ['missed', 'ring']);
+    out.missed_swept_then_ring = await call('6b4e', ['missed', 'swept away', 'ring']);
+    out.declined_then_ring = await call('7b4e', ['declined', 'ring']);
+    out.two_rings = await call('8b4e', ['ring', 'ring']);
+    // What stands there was shown before the browser started this worker anew: only the notice says it.
+    screen = [{ tag: 'call-' + CID.replace('1b4e', 'bb4e'), title: 'ada', body: 'before', timestamp: Date.now(),
+                data: { url: chat(CID), ring: false, missed: true }, close: () => {} }];
+    let n = await push({ v: 1, kind: 'ring', title: 'ada', body: 'ring', tag: screen[0].tag, url: chat(CID) });
+    out.after_a_new_start = [n.options.body, n.options.renotify, n.options.silent, n.options.data.missed];
+    // It keeps the end of the last fifty calls, nothing of those before.
+    screen = [];
+    const nth = (i) => 'call-' + CID.replace('1b4e', 'c' + String(i).padStart(3, '0'));
+    for (let i = 0; i < 51; i += 1) {
+        await push({ v: 1, kind: 'missed', title: 'ada', body: 'missed', tag: nth(i), url: chat(CID) });
+    }
+    out.kept = [];
+    for (const i of [0, 1, 50]) {
+        n = await push({ v: 1, kind: 'ring', title: 'ada', body: 'ring', tag: nth(i), url: chat(CID) });
+        out.kept.push(n.options.body);
+    }
+    // A secure room's notices share their tags: a message, or an earlier missed call, says nothing about this call.
+    screen = [];
+    const room = async (kind, tag) => {
+        const n = await push({ v: 1, kind, title: 'Team Vault', body: kind, tag, url: '/#rooms' });
+        screen = [{ tag: n.options.tag, title: n.title, body: n.options.body, data: n.options.data,
+                    timestamp: Date.now(), close: () => {} }];
+        return [n.options.body, n.options.renotify, n.options.silent];
+    };
+    out.in_a_room = [await room('message', 'room-message'), await room('group_started', 'room-message'),
+                     await room('group_missed', 'room-call'), await room('group_started', 'room-call')];
+    screen = [];
+    const closed = [];
+    const old = (name, data, age) => ({ tag: name, data, timestamp: Date.now() - age, close: () => closed.push(name) });
+    screen = [old('old ring', { ring: true, two: true }, 61000), old('ring', { ring: true, two: true }, 20000),
+              old('group call', { ring: true, two: false }, 61000),
+              old('missed', { ring: false, missed: true }, 61000)];
+    await push({ v: 1, kind: 'ring', title: 'ada', body: 'x', tag: 'call-' + CID.replace('1b4e', 'ab4e'), url: '/' });
+    out.old_rings = closed;
 
     const answers = [];
     listeners.message({ data: { type: 'dv-notices-close' }, ports: [{ postMessage: (m) => answers.push(m) }] });
@@ -189,14 +248,14 @@ def _options(n):
 def test_a_message_is_shown_as_the_server_sent_it_and_replaces_the_last_quietly(seen):
     assert seen["message"]["title"] == "ada"
     assert _options(seen["message"]) == {"body": "New message", "tag": f"chat-{CID}",
-                                         "data": {"url": f"/#chat={CID}", "ring": False, "missed": False},
+                                         "data": {"url": f"/#chat={CID}", "ring": False, "two": False, "missed": False},
                                          "renotify": False, "requireInteraction": False, "silent": False}
     assert seen["message"]["options"]["icon"] == "/static/assets/logo-small.png"
 
 
 def test_a_call_asks_to_be_seen_and_rings_again_under_its_tag(seen):
     assert _options(seen["ring"]) == {"body": "Incoming call", "tag": f"call-{CID}",
-                                      "data": {"url": f"/#chat={CID}", "ring": True, "missed": False},
+                                      "data": {"url": f"/#chat={CID}", "ring": True, "two": True, "missed": False},
                                       "renotify": True, "requireInteraction": True, "silent": False}
 
 
@@ -204,7 +263,7 @@ def test_a_call_asks_to_be_seen_and_rings_again_under_its_tag(seen):
                                         ("declined", "Declined on another device")])
 def test_a_ring_answered_or_declined_elsewhere_replaces_its_notice_without_a_sound(seen, kind, body):
     assert _options(seen[kind]) == {"body": body, "tag": f"call-{CID}",
-                                    "data": {"url": f"/#chat={CID}", "ring": False, "missed": False},
+                                    "data": {"url": f"/#chat={CID}", "ring": False, "two": False, "missed": False},
                                     "renotify": False, "requireInteraction": False, "silent": True}
 
 
@@ -213,27 +272,66 @@ def test_a_notice_to_a_device_whose_sign_in_ended_keeps_a_tag_for_each_call_and_
     (a missed call still replaces its ring, another call's replace neither), every message's one tag (they collapse
     into one). A tag of any other shape is shown under the general one."""
     assert _options(seen["ended_ring"]) == {"body": "Incoming call", "tag": "ended-call-0123456789abcdef",
-                                            "data": {"url": "/", "ring": True, "missed": False},
+                                            "data": {"url": "/", "ring": True, "two": True, "missed": False},
                                             "renotify": True, "requireInteraction": True, "silent": False}
     assert seen["ended_tags"] == ["notice"] * 6
     assert _options(seen["ended_message"]) == {"body": "New message", "tag": "ended-chat",
-                                               "data": {"url": "/", "ring": False, "missed": False},
+                                               "data": {"url": "/", "ring": False, "two": False, "missed": False},
                                                "renotify": False, "requireInteraction": False, "silent": False}
 
 
 def test_a_secure_rooms_notice_names_nothing_and_opens_the_front_page(seen):
     assert seen["room"]["title"] == "Team Vault"
     assert _options(seen["room"]) == {"body": "Missed call in a secure room", "tag": "room-call",
-                                      "data": {"url": "/", "ring": False, "missed": True},
-                                      "renotify": False, "requireInteraction": False,
+                                      "data": {"url": "/", "ring": False, "two": False, "missed": True},
+                                      "renotify": True, "requireInteraction": False,
                                       "silent": False}
+
+
+RINGS = ["ring", True, True, False, False]
+MISSED = ["missed", True, False, False, True]
+STILL_MISSED = ["missed", False, False, True, True]
+
+
+@pytest.mark.parametrize("case", ["ring_then_missed", "ring_swept_then_missed"])
+def test_a_missed_call_is_heard_once_more_than_its_ring(seen, case):
+    """It takes the place of the ring's notice, with a sound (renotify), and does not stand there until it is pressed
+    (requireInteraction)."""
+    assert seen[case] == [RINGS, MISSED]
+
+
+def test_a_ring_that_comes_after_its_end_does_not_ring(seen):
+    """The end stands there already, or stood there and was swept away: it is shown again, quietly. Mutations: OVER not
+    kept; the notice there not looked for."""
+    assert seen["missed_then_ring"] == [MISSED, STILL_MISSED]
+    assert seen["missed_swept_then_ring"] == [MISSED, STILL_MISSED]
+    assert seen["declined_then_ring"] == [["declined", False, False, True, False]] * 2
+    assert seen["two_rings"] == [RINGS, RINGS], "a ring of a call that is not over rings"
+
+
+def test_a_worker_started_anew_reads_the_end_of_a_call_from_its_notice(seen):
+    assert seen["after_a_new_start"] == ["before", False, True, True]
+
+
+def test_the_worker_keeps_the_end_of_the_last_fifty_calls(seen):
+    assert seen["kept"] == ["ring", "missed", "missed"]
+
+
+def test_a_call_in_a_secure_room_sounds_whatever_notice_of_the_room_stands_there(seen):
+    """Its notices name no call, so none of them says that this one is over. Mutation: any tag taken for one call's."""
+    assert seen["in_a_room"] == [["message", False, False], ["group_started", True, False],
+                                 ["group_missed", True, False], ["group_started", True, False]]
+
+
+def test_a_ring_that_nothing_replaced_goes_with_the_next_one(seen):
+    assert seen["old_rings"] == ["old ring"]
 
 
 @pytest.mark.parametrize("case", ["empty", "not_json", "unknown_kind", "wrong_version", "no_words"])
 def test_a_push_it_cannot_read_still_shows_a_notice_in_general_words(seen, case):
     assert seen[case]["title"] == "New notice"
     assert _options(seen[case]) == {"body": "Open the vault to see it.", "tag": "notice",
-                                    "data": {"url": "/", "ring": False, "missed": False},
+                                    "data": {"url": "/", "ring": False, "two": False, "missed": False},
                                     "renotify": False, "requireInteraction": False,
                                     "silent": False}
 
@@ -242,7 +340,8 @@ def test_no_control_or_direction_characters_no_long_words_and_only_the_servers_s
     n = seen["hostile"]
     assert n["title"] == "ada" + "x" * 77 and len(n["title"]) == 80
     assert n["options"]["body"] == ("New message" + "y" * 300)[:120]
-    assert n["options"]["tag"] == "notice" and n["options"]["data"] == {"url": "/", "ring": False, "missed": False}
+    assert n["options"]["tag"] == "notice" and n["options"]["data"] == {"url": "/", "ring": False, "two": False,
+                                                                                  "missed": False}
 
 
 def test_a_click_focuses_a_tab_of_the_vault_and_tells_it_which_conversation(seen):
@@ -270,8 +369,9 @@ def test_what_was_read_on_another_device_closes_its_notices_and_shows_nothing(se
 
 def test_a_notice_keeps_which_message_it_is_of_and_whether_a_call_was_missed(seen):
     """So a page that has read up to an earlier message leaves it (static/js/push.js isRead)."""
-    assert seen["about"] == {"url": f"/#chat={CID}", "ring": False, "at": 1234, "seq": 56, "missed": False}
-    assert seen["about_odd"] == {"url": f"/#chat={CID}", "ring": False, "missed": False}
+    assert seen["about"] == {"url": f"/#chat={CID}", "ring": False, "two": False, "at": 1234, "seq": 56,
+                             "missed": False}
+    assert seen["about_odd"] == {"url": f"/#chat={CID}", "ring": False, "two": False, "missed": False}
     assert seen["missed"] == {"message": False, "ring": False, "missed": True, "group_started": False,
                               "group_missed": True, "answered": False, "declined": False}
 

@@ -195,7 +195,7 @@ function noticeText(value, most) {
 
 function readNotice(data) {
     const shown = { title: 'New notice', body: 'Open the vault to see it.', tag: 'notice', url: '/', ring: false,
-        missed: false, quiet: false };
+        two: false, missed: false, quiet: false };
     if (!data || typeof data !== 'object' || data.v !== 1 || !NOTICE_KINDS.has(data.kind)) return shown;
     const title = noticeText(data.title, 80);
     const body = noticeText(data.body, 120);
@@ -207,10 +207,53 @@ function readNotice(data) {
     if (Number.isFinite(data.at)) shown.at = data.at;
     if (Number.isFinite(data.seq)) shown.seq = data.seq;
     shown.ring = data.kind === 'ring' || data.kind === 'group_started';
+    shown.two = data.kind === 'ring';
     shown.missed = data.kind === 'missed' || data.kind === 'group_missed';
     // A ring answered or declined on another device: its notice is replaced without a sound.
     shown.quiet = data.kind === 'answered' || data.kind === 'declined';
     return shown;
+}
+
+// The calls this worker was told the end of, by their notices' tags: what was shown then. A phone that was out of reach
+// can be given the ring after the end, and must not ring for a call that is over.
+const OVER = new Map();
+const OVER_MOST = 50;
+// A tag that names one call. A secure room's notices share theirs, whichever call or message they are of: nothing there
+// says that this call is over.
+const ONE_CALL = /^(?:ended-)?call-/;
+// A call between two people rings for less than a minute.
+const RING_MOST_MS = 60 * 1000;
+
+// What to show for a ring of a call whose end this device was told of already: that end again, quietly (a browser wants
+// something shown for every push). Null for a ring of a call that is not known to be over.
+function overAlready(tag, shown) {
+    const there = shown.find(n => n.tag === tag && n.data && n.data.ring === false);
+    if (there) return { title: there.title, body: there.body, data: there.data };
+    return OVER.get(tag) || null;
+}
+
+async function showNotice(notice, options) {
+    const ofACall = ONE_CALL.test(notice.tag);
+    if (ofACall && !notice.ring) {
+        OVER.delete(notice.tag);
+        OVER.set(notice.tag, { title: notice.title, body: notice.body, data: options.data });
+        if (OVER.size > OVER_MOST) OVER.delete(OVER.keys().next().value);
+    }
+    if (notice.ring) {
+        let shown = [];
+        try { shown = await self.registration.getNotifications(); } catch (_) { shown = []; }
+        // A ring that nothing replaced (static/js/push.js closeOldRings) goes with the next one.
+        for (const n of shown) {
+            if (n.tag !== notice.tag && n.data && n.data.two && Date.now() - n.timestamp > RING_MOST_MS) n.close();
+        }
+        const end = ofACall ? overAlready(notice.tag, shown) : null;
+        if (end) {
+            await self.registration.showNotification(end.title, Object.assign({}, options, {
+                body: end.body, data: end.data, renotify: false, requireInteraction: false, silent: true }));
+            return;
+        }
+    }
+    await self.registration.showNotification(notice.title, options);
 }
 
 // One at a time at the browser's notices: this worker, and every open page of the vault (static/js/push.js). Chromium
@@ -262,15 +305,18 @@ self.addEventListener('push', event => {
         badge: NOTICE_ICON,
         // Whether it rings (an incoming call, a group call's start): a page that takes the call closes it
         // (static/js/push.js closeCall), and leaves a missed call's notice under the same tag.
-        // ``at``: when the vault made it, for closeRead. ``seq`` and ``missed``: which message it tells of, and
-        // whether it is a missed call, for push.js (isRead).
-        data: { url: notice.url, ring: notice.ring, at: notice.at, seq: notice.seq, missed: notice.missed },
-        // A call rings again under the same tag; a message replaces the one before it quietly.
-        renotify: notice.ring,
+        // ``two``: a call between two people, which rings for less than a minute. ``at``: when the vault made it, for
+        // closeRead. ``seq`` and ``missed``: which message it tells of, and whether it is a missed call, for push.js
+        // (isRead).
+        data: { url: notice.url, ring: notice.ring, two: notice.two, at: notice.at, seq: notice.seq,
+            missed: notice.missed },
+        // A call rings again under the same tag, and once more when it was missed: the ring's notice is replaced by one
+        // that says so, which nobody would notice without a sound. A message replaces the one before it quietly.
+        renotify: notice.ring || notice.missed,
         requireInteraction: notice.ring,
         silent: notice.quiet,
     };
-    event.waitUntil(inTurn(() => self.registration.showNotification(notice.title, options)));
+    event.waitUntil(inTurn(() => showNotice(notice, options)));
 });
 
 self.addEventListener('notificationclick', event => {

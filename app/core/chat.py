@@ -52,6 +52,11 @@ PAGE_LIMIT = 50
 MAX_PAGE = 200
 TITLE_MAX = 80
 CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
+# What ``client_id`` holds on the line of a call that somebody missed: this and the call's id (32 hex characters). It
+# is what makes the line count as unread (_unread_counts), as how a call ended is sealed in the line's body. No sender
+# can give a message such a name (CLIENT_ID has no colon). The line of any other call, and every line written before
+# there were such marks, has none.
+MISSED_CALL = "missed:"
 
 # Rate limits, per account: (limit, window seconds, prefix).
 SEND_LIMIT = (60, 60, "chat_send")
@@ -106,6 +111,15 @@ class ChatError(Exception):
 
 
 # --------------------------------------------------------------------------- who may use the chat
+
+class Unread(NamedTuple):
+    """What is new in a conversation for one person: all of it, and how many of that are calls they missed."""
+    total: int
+    calls: int = 0
+
+
+NOTHING_NEW = Unread(0)
+
 
 def refusal(user) -> Optional[str]:
     """Why ``user`` may not use the chat now, or None."""
@@ -654,14 +668,16 @@ def _usernames(db, ids) -> dict:
 
 
 def _system(db, conv, actor, event: str, *, targets: Iterable = (), title: Optional[str] = None,
-            call: Optional[dict] = None, sent_by_actor: bool = True, since: Optional[int] = None):
+            call: Optional[dict] = None, sent_by_actor: bool = True, since: Optional[int] = None,
+            missed: bool = False):
     """A line the server writes in the conversation (someone created it, joined, left, was removed, renamed it; a
     call and how it ended, ``call`` from app/core/calls.py summary; a group call that ended, from
     app/core/group_calls.py, whose ``actor`` is None when the account that started it has gone). With
     ``sent_by_actor`` False the line is the server's alone: the actor is named only in its body, so writing it locks
     no row of the actor's account (the group call's line, which a request of someone else writes). ``since`` is the
     message after which the one person a line takes out read, for a case on their chats (app/core/case_chats.py
-    _stints): no line may say when they came. The page is not given it."""
+    _stints): no line may say when they came. The page is not given it. ``missed``: the call was one that somebody
+    may have missed, and the line counts as unread for them (MISSED_CALL)."""
     from app.core.models import ChatMessage
     # Ids only: the names are looked up when the line is read (_system_out), so an erased person's name is not kept
     # in the lines others wrote about them.
@@ -674,7 +690,8 @@ def _system(db, conv, actor, event: str, *, targets: Iterable = (), title: Optio
     if since is not None:
         body["since"] = int(since)
     msg = ChatMessage(id=uuid.uuid4(), conversation_id=conv.id,
-                      sender_id=actor.id if actor is not None and sent_by_actor else None, kind="system")
+                      sender_id=actor.id if actor is not None and sent_by_actor else None, kind="system",
+                      client_id=MISSED_CALL + uuid.UUID(call["id"]).hex if missed else None)
     msg.enc_body = seal(msg.id, json.dumps(body), "body")
     _stamp(db, conv, msg)
     return msg
@@ -882,7 +899,7 @@ def _floor(member) -> int:
     return max(int(member.cleared_seq or 0), int(member.joined_seq or 0))
 
 
-def conversation_dict(db, me, conv, member, *, members=None, last=None, unread: int = 0, shown=None,
+def conversation_dict(db, me, conv, member, *, members=None, last=None, unread=NOTHING_NEW, shown=None,
                       invited=None, photos=None) -> dict:
     """The conversation as ``me``'s page reads it, its people with their names and the version of each one's photo
     (app/core/profile_photos.py). ``shown``: whose read marks ``me`` sees among its members, as ids
@@ -932,7 +949,7 @@ def conversation_dict(db, me, conv, member, *, members=None, last=None, unread: 
     return {"id": str(conv.id), "kind": conv.kind, "title": title, "members": people, **asked,
             "role": role, "muted": bool(member.muted),
             "last_seq": int(conv.last_seq or 0), "last_read_seq": int(member.last_read_seq or 0),
-            "floor_seq": _floor(member), "unread": int(unread),
+            "floor_seq": _floor(member), "unread": unread.total, "missed_calls": unread.calls,
             "last_message_at": _iso(conv.last_message_at), "created_at": _iso(conv.created_at),
             "last_message": last, "room_id": str(conv.room_id) if conv.room_id else None,
             "channel": conv.channel, "internal_only": bool(conv.internal_only)}
@@ -985,7 +1002,8 @@ def list_for(db, me, *, room_id=None) -> list:
         if msg is not None:
             preview = _preview(msg, names, counts.get(msg.id, 0))
         out.append(conversation_dict(db, me, conv, member, members=members.get(conv.id, []), last=preview,
-                                     unread=unread.get(conv.id, 0), shown=shown, invited=invited, photos=photos))
+                                     unread=unread.get(conv.id, NOTHING_NEW), shown=shown, invited=invited,
+                                     photos=photos))
     return out
 
 
@@ -1101,35 +1119,43 @@ def unread_in_rooms(db, me, room_ids) -> dict:
             .order_by(ChatConversation.created_at, ChatConversation.id).all())
     counts = _unread_counts(db, me, [r[0] for r in rows])
     for channel, room, muted in rows:
-        out[room].append((channel, counts.get(channel, 0), bool(muted)))
+        out[room].append((channel, counts.get(channel, NOTHING_NEW), bool(muted)))
     return out
 
 
 def _unread_counts(db, me, ids) -> dict:
-    """How many text messages from others ``me`` has not read in each of the conversations ``ids``: {id: count}."""
-    from sqlalchemy import and_, func, or_
-    from app.core.models import ChatMember, ChatMessage, ChatMessageHide
+    """What is new for ``me`` in each of the conversations ``ids``: {id: Unread}. New are the messages others wrote and
+    the calls ``me`` missed (MISSED_CALL), after the last one read. A two-person call's line is its caller's, so it is
+    new to the other person alone; a group call's is new to whoever never joined it, unless they take no part in the
+    vault's calls (an account from outside it)."""
+    from sqlalchemy import String, and_, case, cast, exists, func, literal, or_
+    from app.core.models import ChatGroupCallParticipant, ChatMember, ChatMessage, ChatMessageHide
     if not ids:
         return {}
+    call = and_(ChatMessage.kind == "system", ChatMessage.client_id.like(MISSED_CALL + "%"))
+    joined = exists().where(ChatGroupCallParticipant.user_id == me.id, ChatMessage.client_id == literal(MISSED_CALL)
+                            + func.replace(cast(ChatGroupCallParticipant.call_id, String), "-", ""))
+    missed = and_(call, ChatMessage.sender_id.isnot(None) if refusal(me) else ~joined)
     floor = _greater(ChatMember.cleared_seq, ChatMember.joined_seq)
     hidden = db.query(ChatMessageHide.message_id).filter(ChatMessageHide.user_id == me.id)
-    rows = (db.query(ChatMessage.conversation_id, func.count(ChatMessage.seq))
+    rows = (db.query(ChatMessage.conversation_id, func.count(ChatMessage.seq),
+                     func.sum(case((ChatMessage.kind == "text", 0), else_=1)))
             .join(ChatMember, and_(ChatMember.conversation_id == ChatMessage.conversation_id,
                                    ChatMember.user_id == me.id))
             .filter(ChatMessage.conversation_id.in_(ids),
                     ChatMessage.seq > _greater(ChatMember.last_read_seq, floor),
                     or_(ChatMessage.sender_id.is_(None), ChatMessage.sender_id != me.id),
-                    ChatMessage.kind == "text", ChatMessage.deleted_at.is_(None),
+                    or_(ChatMessage.kind == "text", missed), ChatMessage.deleted_at.is_(None),
                     ~ChatMessage.id.in_(hidden))
             .group_by(ChatMessage.conversation_id).all())
-    return {r[0]: int(r[1]) for r in rows}
+    return {r[0]: Unread(int(r[1]), int(r[2])) for r in rows}
 
 
 def unread_total(db, me) -> int:
-    """The Chats list's unread count, without its previews: the same conversations (list_for's), muted ones left
-    out, and no message opened."""
+    """The Chats list's unread count (messages and missed calls), without its previews: the same conversations
+    (list_for's), muted ones left out, and no message opened."""
     ids = [conv.id for conv, member in _listed(db, me) if not member.muted]
-    return sum(_unread_counts(db, me, ids).values())
+    return sum(new.total for new in _unread_counts(db, me, ids).values())
 
 
 # --------------------------------------------------------------------------- messages
@@ -1210,7 +1236,7 @@ def message_dict(m, names: dict, files: list) -> dict:
             "sender_name": names.get(str(m.sender_id)) if m.sender_id else None,
             "text": text, "system": _system_out(_system_body(m), names) if m.kind == "system" else None,
             "created_at": _iso(m.created_at), "edited_at": _iso(m.edited_at), "deleted": deleted,
-            "client_id": m.client_id, "files": [] if deleted else files}
+            "client_id": m.client_id if m.kind == "text" else None, "files": [] if deleted else files}
 
 
 def get_message(db, me, message_id):

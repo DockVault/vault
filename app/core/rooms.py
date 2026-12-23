@@ -541,14 +541,16 @@ def my_rooms(db, me) -> list:
 
 
 def unread(db, me) -> dict:
-    """``me``'s unread messages: {"total", "rooms": [{"id", "unread", "channels": [{"id", "unread", "muted"}]}]}. A
-    muted channel keeps its own number and is in neither the room's nor the total. A room that asks for a second factor
-    this sign-in did not use is left out, as its card shows no number."""
+    """``me``'s unread messages and missed calls: {"total", "rooms": [{"id", "unread", "channels": [{"id", "unread",
+    "missed_calls", "muted"}]}]}, ``missed_calls`` being how many of ``unread`` are calls. A muted channel keeps its own
+    number and is in neither the room's nor the total. A room that asks for a second factor this sign-in did not use is
+    left out, as its card shows no number."""
     from app.core import chat
     ids = [r.id for r, _ in my_rooms(db, me) if not second_factor_refusal(r, me)]
     found = chat.unread_in_rooms(db, me, ids)
-    out = [{"id": str(rid), "unread": sum(n for _, n, muted in found[rid] if not muted),
-            "channels": [{"id": str(c), "unread": n, "muted": muted} for c, n, muted in found[rid]]} for rid in ids]
+    out = [{"id": str(rid), "unread": sum(n.total for _, n, muted in found[rid] if not muted),
+            "channels": [{"id": str(c), "unread": n.total, "missed_calls": n.calls, "muted": muted}
+                         for c, n, muted in found[rid]]} for rid in ids]
     return {"total": sum(r["unread"] for r in out), "rooms": out}
 
 

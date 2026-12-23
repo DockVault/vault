@@ -289,17 +289,32 @@
         if (!lines.size) { clearInterval(ticking); ticking = null; }
     }
 
+    // How many new messages and missed calls, in words. ``n``: both together, ``calls``: how many of them are calls.
+    function newWords(n, calls) {
+        const messages = n - calls;
+        const parts = [];
+        if (messages) parts.push(messages === 1 ? '1 new message' : `${written(messages)} new messages`);
+        if (calls) parts.push(calls === 1 ? '1 missed call' : `${written(calls)} missed calls`);
+        return parts.join(' and ');
+    }
+
+    // The same for one conversation, where a single one needs no number.
+    function oneNew(n, calls) {
+        if (n !== 1) return newWords(n, calls);
+        return calls ? 'Missed call' : 'New message';
+    }
+
     // What came while the live connection was gone: one line for all of it, chats and rooms together. ``open`` leads to
     // the page that told the most.
     let missed = null;
-    function away(section, n, open) {
+    function away(section, n, calls, open) {
         if (!lines.has('away')) missed = new Map();
-        missed.set(section, { n, open });
+        missed.set(section, { n, calls, open });
         let sum = 0;
+        let called = 0;
         let most = null;
-        missed.forEach((m) => { sum += m.n; if (!most || m.n > most.n) most = m; });
-        news({ key: 'away', title: 'While you were away', open: most.open,
-               text: sum === 1 ? '1 new message' : `${written(sum)} new messages` });
+        missed.forEach((m) => { sum += m.n; called += m.calls; if (!most || m.n > most.n) most = m; });
+        news({ key: 'away', title: 'While you were away', open: most.open, text: newWords(sum, called) });
     }
 
     // ------------------------------------------------------------------ the sound of something new
@@ -445,7 +460,8 @@
     window.addEventListener('pagehide', () => { hold(FRONT, false); });
 
     window.Live = {
-        setCount, mark, named, badge, inFront, there, nobody, point, pointing: () => pointed, news, seen, away, flash,
+        setCount, mark, named, badge, inFront, there, nobody, point, pointing: () => pointed, news, seen, away, oneNew,
+        flash,
         reset, chime, inCall, ring, soundOn, setSound,
     };
 })();

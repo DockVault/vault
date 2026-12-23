@@ -43,6 +43,7 @@
         declined: new Map(),   // the calls declined here, the same way
         asks: 0,               // how often the vault was asked which calls there are (catchUp), and the last of the
         told: 0,               // questions whose answer was taken
+        entering: null,        // while a page opened by a call's notice is not ready to take one (askFirst)
         early: [],             // call frames that came before this tab learnt its new call's id
         root: null,
         gen: 0,                // counts sign-outs: work begun for one person is dropped for the next
@@ -169,7 +170,10 @@
 
     async function loadConfig(fresh) {
         if (!fresh && C.config && Date.now() - C.config._at < 10 * 60 * 1000) return C.config;
-        const cfg = await ask('/chat/calls/config');
+        return takeConfig(await ask('/chat/calls/config'));
+    }
+
+    function takeConfig(cfg) {
         cfg._at = Date.now();
         C.config = cfg;
         window.Sounds.vaultDefault(cfg.sounds);
@@ -859,10 +863,10 @@
         return e.message || words;
     }
 
-    async function showIncoming(info) {
+    async function showIncoming(info, known) {
         if (C.incoming.has(info.id)) return;
         const gen = C.gen;
-        const conv = await conversation(info.conversation_id);
+        const conv = known || await conversation(info.conversation_id);
         const peer = otherOf(conv);
         if (C.incoming.has(info.id) || gen !== C.gen) return;
         // Answered, declined or given up while its card was made: it never shows and never rings.
@@ -1014,6 +1018,12 @@
             toast('The call could not be set up on this browser.', 'error');
             sayNo(id);
             return;
+        }
+        if (C.entering) {
+            // Answered while the page still opens (askFirst): the other side sets the connection up through the app's
+            // socket, which has to be there.
+            await C.entering;
+            if (C.call !== call) { stopStream(call.local); return; }
         }
         try {
             const out = await press(`/chat/calls/${encodeURIComponent(id)}/answer`, { device: DEVICE });
@@ -1940,6 +1950,39 @@
         }
     }
 
+    // A page opened on a conversation (a call's notice opens one) asks for a call that rings there together with who is
+    // signed in, before the preferences, the permissions, the chats and the vaults: on a phone those take a second and
+    // more, one after another. Returns what shows the call, for app.js once the account is known, and null on any other
+    // page. A refusal or no answer shows nothing here; catchUp asks again once the page is open.
+    function askFirst() {
+        const link = /^#chat=([0-9a-f-]{36})$/i.exec(location.hash);
+        if (!link) return null;
+        C.asks += 1;
+        const n = C.asks;
+        const get = (path) => fetch(`${API_BASE}${path}`, { headers: { ...authHeaders(authToken) } })
+            .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+        const asked = Promise.all([get('/chat/calls/config'), get('/chat/calls/live'),
+            get(`/chat/conversations/${link[1].toLowerCase()}`)]);
+        C.entering = new Promise((entered) => {
+            const opened = (e) => { if (e.detail && e.detail.state === 'open') entered(); };
+            window.addEventListener('dockvault:socket', opened);
+            window.addEventListener('dockvault:signed-in', () => { setTimeout(entered, 3000); }, { once: true });
+            C.leaving = () => window.removeEventListener('dockvault:socket', opened);
+        }).then(() => { C.leaving(); C.entering = null; });
+        return async function show() {
+            const gen = C.gen;
+            const [cfg, out, conv] = await asked;
+            if (gen !== C.gen || !me() || !cfg || !cfg.available || !out || !conv || n < C.told) return;
+            C.told = n;
+            takeConfig(cfg);
+            const there = conv.conversation || conv;
+            (out.calls || []).filter((c) => c.state === 'ringing' && c.you === 'callee'
+                && String(c.conversation_id) === String(there.id)).forEach((c) => {
+                showIncoming({ id: c.id, conversation_id: c.conversation_id, kind: c.kind, asked: n }, there);
+            });
+        };
+    }
+
     window.addEventListener('dockvault:signed-in', () => { catchUp(); });
     // A ring sent between the sign-in and the socket's subscription would be lost: once the socket opens (and has
     // had a moment to subscribe), the calls ringing now are asked again. Not on a line that was only late.
@@ -1970,6 +2013,7 @@
     window.Calls = {
         start,
         reset,
+        askFirst,
         // Ends the call this tab is in, and nothing else (static/js/session-watch.js, just before a session whose
         // renewal was refused ends); the end's request, or null with no call.
         end: () => (C.call ? hangUp('ended') : null),

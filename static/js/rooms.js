@@ -22,7 +22,8 @@
         picked: false,       // on a phone: a channel was picked from the list, so the channel shows, not the list
         members: [],
         // The new messages in one's rooms, as the server last counted them (GET /rooms/unread): by channel,
-        // {room, unread, muted}; null until the first answer after a sign-in, which is where counting starts.
+        // {room, unread, calls (how many of them are missed calls), muted}; null until the first answer after a
+        // sign-in, which is where counting starts.
         counts: null,
         countTimer: null,
         counting: false,
@@ -367,7 +368,8 @@
             const late = read !== undefined && R.countedAt < read + READ_SETTLES_MS;
             if (late && c.unread) R.countAgain = true;       // counted before that reading arrived
             const unread = readHere(c.id) || late ? 0 : c.unread;
-            now.set(String(c.id), { room: String(room.id), unread, muted: !!c.muted });
+            now.set(String(c.id), { room: String(room.id), unread, calls: unread ? c.missed_calls || 0 : 0,
+                                    muted: !!c.muted });
         }));
         R.counts = now;
         lookedLost(out.rooms || [], before, now);
@@ -386,15 +388,20 @@
         });
         tellAdded(before, now, away, byMe);
         let grown = 0;
+        let calls = 0;
         const which = [];
         now.forEach((c, id) => {
             if (!c.unread || c.muted) window.Live.seen(`chat:${id}`);        // read or muted, here or elsewhere
             const was = before.get(id);
             const more = was && !c.muted ? c.unread - was.unread : 0;
-            if (more > 0) { grown += more; which.push(id); }
+            if (more > 0) {
+                grown += more;
+                calls += Math.min(more, Math.max(0, c.calls - was.calls));
+                which.push(id);
+            }
         });
         if (!grown) return;
-        if (away) window.Live.away('rooms', grown, () => navigateToSection('rooms'));
+        if (away) window.Live.away('rooms', grown, calls, () => navigateToSection('rooms'));
         else which.forEach(tellNew);
     }
 
@@ -470,7 +477,7 @@
         const where = name ? `in ${name.text}` : 'in a secure room';
         window.Live.news({
             key: `chat:${id}`, title: 'Secure rooms',
-            text: c.unread === 1 ? `New message ${where}` : `${c.unread} new messages ${where}`,
+            text: `${window.Live.oneNew(c.unread, c.calls)} ${where}`,
             open: () => { want(room, id); navigateToSection('rooms'); },
         });
         window.Live.chime({ noticed: true });
@@ -996,6 +1003,7 @@
         R.readAt.set(String(channelId), Date.now());        // for a count that is on its way, too
         if (!c || !c.unread) return;
         c.unread = 0;
+        c.calls = 0;
         drawCounts();
     }
 

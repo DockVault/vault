@@ -37,6 +37,7 @@
     // The start of the tag of a call's notices to a device whose sign-in had ended (app/core/push_notices.py
     // ended_call_tag); 16 hex characters of a keyed hash of this device and that call follow it.
     const ENDED_CALL_PREFIX = 'ended-call-';
+    const RING_MOST_MS = 60 * 1000;     // a call between two people rings for less than a minute
     const CLOSE_READ_MS = 300;          // what is read in a moment is closed in one go
     const WORKER_ANSWERS_MS = 2000;
     // The turn at the browser's notices, one for all pages and the worker (static/js/download-sw.js), and the longest
@@ -212,6 +213,17 @@
         } catch (_) { /* nothing shown, or nothing that can be closed */ }
     }
 
+    // A call between two people rings for less than a minute. Its notice that still says so later was never replaced
+    // (the vault stopped meanwhile, say, or the browser's push service lost the end of it): it goes when the vault is
+    // opened. The missed call itself is counted in the vault.
+    async function closeOldRings() {
+        if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+        try {
+            await closeWhere(await navigator.serviceWorker.getRegistration('/'),
+                (n) => !!(n.data && n.data.two) && Date.now() - n.timestamp > RING_MOST_MS);
+        } catch (_) { /* nothing shown, or nothing that can be closed */ }
+    }
+
     function closeRing(reg, tag) {
         return closeWhere(reg, (n) => n.tag === tag && n.data && n.data.ring === true, { tag });
     }
@@ -267,14 +279,15 @@
         if (m) closeSoon([['chat-' + m[1], upTo]], looked ? [['/#chat=' + m[1], true]] : []);
     }
 
-    // The Chats list as the server answered it (static/js/chat.js): each conversation with no new message, up to where
-    // it was read (read_to); read to its end, also that a call there was taken or declined elsewhere.
+    // The Chats list as the server answered it (static/js/chat.js): each conversation with no new message (a missed
+    // call has a notice of its own), up to where it was read (read_to); read to its end, also that a call there was
+    // taken or declined elsewhere.
     function listed(conversations) {
         const tags = [], urls = [];
         (conversations || []).forEach((c) => {
-            if (c.unread) return;
+            if (c.unread > (c.missed_calls || 0)) return;
             tags.push(['chat-' + c.id, c.read_to || 0]);
-            if ((c.last_read_seq || 0) >= (c.last_seq || 0)) urls.push(['/#chat=' + c.id, false]);
+            if (!c.unread && (c.last_read_seq || 0) >= (c.last_seq || 0)) urls.push(['/#chat=' + c.id, false]);
         });
         if (tags.length) closeSoon(tags, urls);
     }
@@ -369,6 +382,7 @@
             } catch (_) { /* tried again at the next sign-in */ }
         }
         watchHere();
+        closeOldRings();
     }
 
     // ------------------------------------------------------------------ turning notices on and off
@@ -531,7 +545,8 @@
     // What the push service learns (app/core/push_settings.py says the same to the administrator).
     const PRIVACY = 'Each notice goes from the vault through this browser\'s push service (Google, Mozilla, Apple or '
         + 'Microsoft), encrypted: the service cannot read it. It sees that this vault (its address) sent a notice to '
-        + 'this browser, when, and how urgent it was (an incoming call is urgent and kept only while it rings).';
+        + 'this browser, when, and how urgent it was (an incoming call is urgent and kept only while it rings; '
+        + 'a missed call is urgent too).';
 
     // How long a device gets notices: up to its sign-in's renewal limit, which the server words (``kept_for``), and
     // without names once the sign-in has ended (app/core/push_notices.py).

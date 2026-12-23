@@ -30141,6 +30141,8 @@ async function enterAuthedSession() {
     // A session ended while this waited (a sign-out in another tab, a refusal): its answers write nothing back.
     const asked = _sessionsEnded;
     if (window.SessionWatch && authToken) SessionWatch.armFromToken(authToken);
+    // Opened by a call's notice: that call is asked for now and shown as soon as it is known whose page this is.
+    const callFirst = (window.Calls && Calls.askFirst) ? Calls.askFirst() : null;
     try {
         const resp = await fetch(`${API_BASE}/users/me`, {
             headers: { ...authHeaders(authToken) }
@@ -30174,6 +30176,7 @@ async function enterAuthedSession() {
         if (asked !== _sessionsEnded) return;
         currentUser = actingAccount(user);
         try { storage.setItem('currentUser', _accountToKeep(currentUser)); } catch (_) {}
+        if (callFirst) callFirst().catch(() => {});
     } catch (e) {
         if (asked !== _sessionsEnded) return;
         // Couldn't reach the server to verify — fail safe to login rather than a

@@ -221,7 +221,9 @@ def _finish(db, call, outcome: str, *, now=None) -> None:
     conv = chat._lock(db, call.conversation_id) or db.get(ChatConversation, call.conversation_id)
     caller = db.get(User, call.caller_id)
     if conv is not None and caller is not None:
-        chat._system(db, conv, caller, "call", targets=[call.callee_id], call=summary(call))
+        # Missed by the person rung: nobody answered, the caller hung up first, or they were in another call.
+        chat._system(db, conv, caller, "call", targets=[call.callee_id], call=summary(call),
+                     missed=outcome in (MISSED, CANCELLED, BUSY))
 
 
 def summary(call) -> dict:

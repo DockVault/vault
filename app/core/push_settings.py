@@ -29,7 +29,8 @@ registry.register(registry.SettingSpec(
           "Each notice goes from this server to the push service of the person's browser (Google, Mozilla, Apple "
           "or Microsoft), encrypted so that the service cannot read it: it sees that this vault (its address) sent a "
           "notice to that browser, when, and how urgent it was (an incoming call is urgent and kept only while it "
-          "rings). A notice names who wrote or called, never what was written; a secure room's names nothing. "
+          "rings; a missed call is urgent too). A notice names who wrote or called, never what was written; a secure "
+          "room's names nothing. "
           "Off: no device can turn notices on, this server contacts no push service, and every device's "
           "permission is deleted."),
     step_up=STEP_UP))

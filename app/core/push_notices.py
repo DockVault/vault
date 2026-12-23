@@ -16,7 +16,7 @@ conversation the chat nudges, the people a call rings), and never to the person 
   their devices, the notice is replaced quietly on the others it reached ("Joined on another device");
 - a missed call: a two-person call that ended unanswered (the caller hung up, or nobody answered), to the person
   rung (whatever the mute, as the ring), and a group call that ended, to the members who never joined it and have not
-  muted the group;
+  muted the group; as urgent as the ring, whose notice it replaces, with a sound;
 - a new message, to the conversation's members who have not muted it, while none of their pages is in front of them,
   at most one per conversation per person in RATE_SECONDS; the notice replaces the one before it on the device.
 
@@ -594,8 +594,8 @@ def _forget_marks(device_ids) -> None:
 
 def _read_since(db, uid: str, told: dict) -> list:
     """Which of the conversations ``told`` (_told) the person has read: up to the message the device was told of, and
-    with nothing of others left unread (a line of the vault's own, somebody joined or left, is nothing to read); or is
-    no longer in."""
+    with no message of others left unread (a line of the vault's own, somebody joined or left, is nothing to read, and
+    a missed call has a notice of its own); or is no longer in."""
     from types import SimpleNamespace
     from app.core import chat
     from app.core.models import ChatMember
@@ -605,7 +605,7 @@ def _read_since(db, uid: str, told: dict) -> list:
                     ChatMember.conversation_id.in_([i for i in ids.values() if i is not None])).all())
     upto = {str(conv): int(read or 0) for conv, read in rows}      # clearing a chat reads it too (chat.clear_for_me)
     left = chat._unread_counts(db, SimpleNamespace(id=_uuid(uid)), [conv for conv, _read in rows])
-    new = {str(conv) for conv, n in left.items() if n}
+    new = {str(conv) for conv, n in left.items() if n.total > n.calls}
     return [field for field, seq in told.items()
             if upto.get(str(ids[field]), seq) >= seq and str(ids[field]) not in new]
 
@@ -765,9 +765,10 @@ def notice(kind: str, *, conversation_id: str, call_id: Optional[str], room: boo
 
 def _ttl_and_urgency(kind: str) -> tuple:
     # An answer or a decline elsewhere replaces a ring still on the screen: as urgent as the ring, and no longer
-    # worth delivering than it.
-    return {RING: (TTL_RING, "high"), GROUP_STARTED: (TTL_GROUP_START, "high"), MISSED: (TTL_MISSED, "normal"),
-            GROUP_MISSED: (TTL_MISSED, "normal"), ANSWERED: (TTL_RING, "high"),
+    # worth delivering than it. A missed call replaces it too, and a phone at rest is given only what is urgent: with
+    # less it would go on saying "Incoming call" until it is next picked up. It is worth telling for a day.
+    return {RING: (TTL_RING, "high"), GROUP_STARTED: (TTL_GROUP_START, "high"), MISSED: (TTL_MISSED, "high"),
+            GROUP_MISSED: (TTL_MISSED, "high"), ANSWERED: (TTL_RING, "high"),
             DECLINED: (TTL_RING, "high")}.get(kind, (TTL_MESSAGE, "normal"))
 
 

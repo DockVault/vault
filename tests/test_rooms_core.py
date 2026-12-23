@@ -3020,6 +3020,31 @@ def test_unread_counts_each_channel_of_each_room_by_id(deal):
     assert _unread(w, w.bob)[1][rid][1][gid] == (0, False)
 
 
+def test_a_missed_call_of_a_channel_is_in_its_number_and_the_rooms(deal):
+    """Beside the messages, with how many of the number are calls; not where the channel is muted, and not to who
+    started it, whose seat says they were in it. Mutations: the calls left out of the room's sum: caught."""
+    w = deal
+    call = uuid.uuid4()
+    _say(w, w.general, w.ada)
+    with w.factory() as db:
+        conv = db.get(m.ChatConversation, w.general)
+        db.add(m.ChatGroupCall(id=call, conversation_id=w.general, kind="audio", state="ended", started_by=w.ada))
+        db.flush()
+        db.add(m.ChatGroupCallParticipant(call_id=call, user_id=w.ada, device="deviceAAAAAAAA"))
+        chat._system(db, conv, db.get(m.User, w.ada), "group_call", sent_by_actor=False, missed=True,
+                     call={"id": str(call), "kind": "audio", "outcome": "ended", "seconds": 3})
+        db.commit()
+        channel = {c["id"]: c for r in R.unread(db, _me(db, w.bob))["rooms"] for c in r["channels"]}[str(w.general)]
+    assert (channel["unread"], channel["missed_calls"]) == (2, 1)
+    rid = str(w.rid)
+    assert _unread(w, w.bob)[0] == 2 and _unread(w, w.bob)[1][rid][0] == 2 and _unread(w, w.ada)[0] == 0
+    with w.factory() as db:
+        for c in db.query(m.ChatMember).filter_by(user_id=w.bob, conversation_id=w.general):
+            c.muted = True
+        db.commit()
+    assert _unread(w, w.bob)[0] == 0
+
+
 def test_unread_leaves_out_a_room_whose_second_factor_the_sign_in_lacks_and_refuses_a_temporary_credential(deal):
     """Mutations: the second factor not asked; a temporary credential let in: caught."""
     w = deal
