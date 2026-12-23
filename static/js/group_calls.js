@@ -1409,6 +1409,8 @@
     // Tried enough, the tile says so.
     function startOver(call, peer) {
         if (peer.pc.signalingState === 'closed') return;        // about to be made again (reconnect)
+        // One of an encrypted call that has been up: its other side replaces it, and counts (group_call_crypto.js).
+        if (call.mesh && peer.met) { call.mesh.moved(peer); return; }
         const wait = renewalsOf(call, peer.userId).due(performance.now());
         if (!wait) { reconnect(call, peer.userId); return; }
         if (!isFinite(wait)) {
@@ -1431,7 +1433,11 @@
     // This side starts the pair over with a new connection, which offers (the other side takes it in place of its own,
     // given up or not).
     function reconnect(call, userId) {
-        if (G.call === call && call.mesh) { call.mesh.tryAgain(userId); return; }
+        if (G.call === call && call.mesh) {
+            renewalsOf(call, userId).made(performance.now());
+            call.mesh.tryAgain(userId);
+            return;
+        }
         const old = call.people.get(userId);
         if (G.call !== call || !old) return;
         renewalsOf(call, userId).made(performance.now());
@@ -1659,6 +1665,7 @@
             back: () => {
                 if (G.call !== call) return;
                 call.line.back(performance.now());
+                if (call.mesh) call.mesh.networkBack();
                 all((peer) => {
                     renewalsOf(call, peer.userId).again();        // it is known why the last ones ended
                     peer.anewAt = 0;

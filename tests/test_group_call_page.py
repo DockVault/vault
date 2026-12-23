@@ -172,7 +172,8 @@ vault.change = (tab, ev) => (away && ev.call_event === 'signal' && [tab.id, ev.a
 
 @pytest.mark.parametrize("offers", [True, False], ids=["offers", "asks"])
 def test_somebody_nothing_comes_from_is_asked_again_until_an_answer_comes(offers):
-    """The same connection with the same keys, however often: each offer again has a number of its own."""
+    """The same connection with the same keys, however often: each offer again has a number of its own. The app's
+    socket is opened anew once, also while somebody else is heard: it may only look open."""
     come = ["await join('ben', 'tom');", "const ada = await page(vault, 'ada');", "await ada.joins();"]
     got = run(LOST + "\n".join(come if offers else [*come[1:], come[0]]) + f"""
 await until(() => vault.complete);
@@ -194,7 +195,7 @@ out([asked.length >= 3, new Set(asked.map(([, body]) => body.data.half || '')).s
      ada.to('ben') === peer, peer.link.secret === secret, vault.complete, sockets]);""")
     tries = got.pop(2)
     assert tries == ([*range(1, len(tries) + 1)] if offers else [0] * len(tries))
-    assert got == [True, 1, 0, 1 if offers else 0, True, True, True, 0]
+    assert got == [True, 1, 0, 1 if offers else 0, True, True, True, 1]
 
 
 def test_with_nobody_else_in_the_call_the_socket_is_opened_anew_once_and_asked_through_again():
@@ -237,6 +238,49 @@ away = null;
 const done = await until(() => vault.complete, 1000);
 out([old.signalingState, lost.slice(0, 3), done, ada.made.length - made]);""")
     assert got == ["closed", [0, 1, 2], True, 1]
+
+
+@pytest.mark.parametrize("comes", [True, False])
+def test_a_pair_whose_own_encryption_ended_before_it_was_ever_up_is_made_anew_but_not_without_end(comes):
+    """``comes``: the third one comes up. Else ten are made, ever later, and the tile says that they are not reached."""
+    got = run(LOST.replace("fast(10)", "fast(100)") + f"""
+const real = Object.getPrototypeOf(window.RTCPeerConnection.prototype);
+const {{ meets }} = real;
+real.meets = () => {{}};
+await join('ben');
+const ada = await page(vault, 'ada');
+await ada.joins();
+let times = 0;
+for (; times < 20; times += 1) {{
+    const answered = () => ada.to('ben') && ada.to('ben').theirs && ada.to('ben').pc.signalingState === 'stable';
+    if (!await until(answered)) break;
+    const {{ pc }} = ada.to('ben');
+    if ({str(comes).lower()} && times === 2) {{ real.meets = meets; pc.meets(); break; }}
+    pc.goes('failed', 'failed');
+    if (!await until(() => ada.to('ben') && ada.to('ben').pc !== pc, 600)) break;       // a minute
+}}
+out([times, await until(() => vault.complete, 300), !!ada.to('ben').unreachable]);""")
+    assert got == ([2, True, False] if comes else [10, False, True]), got
+
+
+def test_another_network_makes_a_connection_that_ended_at_once_also_just_after_the_last_one():
+    """Else four seconds are waited between two."""
+    got = run(LOST + """await join('ben', 'tom');
+const ada = await page(vault, 'ada');
+await ada.joins();
+await until(() => vault.complete);
+await rest(300);
+const begun = ada.made.length;
+ada.to('ben').pc.goes('failed', 'failed');
+await until(() => ada.made.length === begun + 1 && vault.complete);
+ada.to('ben').pc.goes('failed', 'failed');
+await rest(50);
+const waits = ada.made.length - begun;
+window.dispatchEvent({ type: 'offline' });
+window.dispatchEvent({ type: 'online' });
+const done = await until(() => ada.made.length === begun + 2, 180);
+out([waits, done]);""")
+    assert got == [1, True], got
 
 
 def test_nothing_is_offered_into_a_network_that_is_gone_and_at_once_when_the_socket_opens():
@@ -338,7 +382,8 @@ const state = () => ada.call.stage.querySelector('.group-call-seal').dataset;
 const before = state().state;
 id('group-call-check').click();
 await until(() => state().check === 'numbers');
-const number = (tile) => tile.querySelector('.call-check-number').textContent;
+const number = (tile) => (tile.querySelector('.call-check-number') || {}).textContent;
+await until(() => number(ada.tile('ben')) && number(ben.tile(ada.id)));         // ben's page shows them a moment later
 const same = [number(ada.tile('ben')) === number(ben.tile(ben.id)),
     number(ben.tile(ada.id)) === number(ada.tile('ada'))];
 const press = ada.tile('ben').querySelector('.group-call-check-same');

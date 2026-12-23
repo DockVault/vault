@@ -57,7 +57,8 @@
 
     /** What this tab has with one other tab on the list. ``wrong``: null, 'cannot-hear', 'no-keys' or 'changed';
      *  ``late``: they offered nothing for NO_OFFER_MS. ``met``: a connection to them has been up. ``replaced``: how
-     *  many offers of this side ended unanswered, so how many answers may still be on their way that no longer open. */
+     *  many offers of this side, each time one was said, ended unanswered, so how many answers may still be on their
+     *  way that no longer open. */
     function withThem(entry, pair, broke) {
         return {
             ...entry, pair, peer: null, wrong: null, late: false, met: false, anew: 0, replaced: 0,
@@ -209,7 +210,7 @@
         closes(one) {
             const { peer } = one;
             Object.assign(one, { peer: null, held: [] });
-            if (peer && peer.offerer && peer.spokeAt && !peer.theirs) one.replaced += 1;
+            if (peer) one.replaced += peer.asks;
             if (peer) this.page.drop(one.person, peer);
             return one.pair ? one.pair.close() : null;
         }
@@ -296,7 +297,7 @@
             // ``theirs``: the number they gave this connection; ``peer.gen`` is this side's. ``waits``: candidates go
             // once the message with the number has gone.
             Object.assign(peer, {
-                link: this.seal.link(peer.pc), fingerprint, theirs: 0, tried: 0, waits: true, shows: {},
+                link: this.seal.link(peer.pc), fingerprint, theirs: 0, tried: 0, asks: 0, waits: true, shows: {},
             });
             one.peer = peer;
             this.puts(peer);
@@ -329,6 +330,7 @@
             if (!half) { this.ends(one, 'changed'); return; }
             peer.gen = half.number;
             peer.spokeAt = performance.now();
+            peer.asks += 1;
             this.page.send(peer, { type: 'offer', sdp, key: this.tab.publicKey, half: half.half });
             this.said(peer);
             this.page.offered(peer);
@@ -347,6 +349,7 @@
                 await peer.pc.setLocalDescription(await peer.pc.createOffer({ iceRestart: true }));
                 if (!this.on(one, peer)) return;
                 peer.spokeAt = performance.now();
+                peer.asks += 1;
                 this.page.send(peer, {
                     type: 'offer', sdp: this.ownText(peer), key: this.tab.publicKey, half: half.half, try: n,
                 });
@@ -385,10 +388,26 @@
                     STEP_MS - (now - one.begunAt));
                 return null;
             }
+            this.calms(one, 'anew');
             one.begunAt = now;
             one.anew += 1;
             if (one.anew > MOST_ANEW) { this.ends(one, 'changed'); return null; }
             return this.offers(one);
+        }
+
+        /** This device's network came back, or is another one: it is known why the last connections ended. */
+        networkBack() {
+            this.ones.forEach((one) => { Object.assign(one, { anew: 0, begunAt: -Infinity }); });
+        }
+
+        /** With each beat: a connection that stood for a while was no failure, also when nobody has a microphone and so
+         *  nothing comes that could open. One of which nothing opens stays one. */
+        stood(one, now) {
+            const { peer } = one;
+            const stands = peer.pc.connectionState === 'connected' && peer.link.flows && one.wrong !== 'cannot-hear';
+            if (!stands) peer.since = 0;
+            else if (!peer.since) peer.since = now;
+            else if (now - peer.since >= STEP_MS) one.anew = 0;
         }
 
         /** The person pressed Try again on a tile. */
@@ -496,8 +515,8 @@
             const { peer } = one;
             const heard = await one.pair.answered({ number: data.gen, half: data.half, sdp: data.sdp });
             if (!this.on(one, peer) || heard.result === 'old') return;
-            if (heard.why === 'not opened' && one.replaced > 0) {
-                // Made for the offer before this one, on a slow network. Nobody changed anything.
+            if (['not opened', 'number'].includes(heard.why) && one.replaced > 0) {
+                // Made for an offer of the connection before this one, on a slow network. Nobody changed anything.
                 one.replaced -= 1;
                 return;
             }
@@ -509,6 +528,7 @@
                 return;
             }
             this.accepted(one);
+            peer.asks = Math.max(0, peer.asks - 1);
             peer.theirs = data.gen;
             if (heard.secret && !await peer.link.unlock(heard.secret, one.name)) {
                 this.unlockFailed(one, peer);
@@ -628,6 +648,7 @@
                 const { peer } = one;
                 if (!peer) return;
                 this.moved(peer);
+                this.stood(one, now);
                 const waits = one.met && !peer.met && peer.offerer && peer.pc.signalingState === 'have-local-offer';
                 if (waits && now - peer.spokeAt >= UNANSWERED_MS) this.page.again(peer);
             });

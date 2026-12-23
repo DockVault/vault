@@ -445,6 +445,41 @@ out([waits, twice, await until(() => vault.complete)]);""")
     assert got == [[{"ada": "waits"}, 0], {"ada": "changed"}, True]
 
 
+@pytest.mark.parametrize("times", [1, 2])
+def test_an_answer_said_twice_that_comes_after_a_new_offer_is_nobodys_doing(times):
+    """The offer was made again, for no answer came at first, and so it was answered twice. The second answer comes
+    when this side has offered a new connection, and the answer to that one takes long. One more than there were offers
+    is somebody's doing."""
+    got = run(f"""
+fast(20);
+const [ada, ben] = await join('ada', 'ben');
+let holds = true;
+const kept = [];
+vault.change = (tab, ev) => {{
+    const answer = tab.who === 'ada' && ev.signal && ev.signal.type === 'answer';
+    if (!answer || !holds || ev.let) return ev;
+    kept.push(ev);
+    return null;
+}};
+const comes = (ev) => vault.gives(ada, {{ ...ev, let: true }});
+const {{ made }} = ada;
+ada.mesh.tryAgain(ben.id);
+await until(() => ada.made > made && kept.length === 1);
+ada.mesh.offersAgain(ada.to('ben'), ada.to('ben').tries += 1);
+await until(() => kept.length === 2);
+const [first, second] = kept;
+comes(first);
+await until(() => ada.to('ben').theirs);
+ada.mesh.tryAgain(ben.id);
+await until(() => kept.length === 3);
+for (let n = 0; n < {times}; n += 1) comes(second);
+await rest(400);                                            // eight seconds
+const then = stands(ada).ben;
+holds = false;
+out([then, {times} > 1 || await until(() => vault.complete)]);""")
+    assert got == ["waits" if times == 1 else "changed", True], got
+
+
 def test_a_new_try_has_its_own_time_for_something_right_to_come():
     got = run("""
 fast(20);
@@ -761,6 +796,59 @@ const given_up = [stands(ada), ada.made - made, ada.to('ben')];
 ada.mesh.tryAgain(ben.id);
 out([given_up, await until(() => vault.complete)]);""")
     assert got == [[{"ben": "changed", "tom": "connected"}, 5, None], True]
+
+
+@pytest.mark.parametrize("why,given_up", [("stood", False), ("network", False), ("neither", True), ("unheard", True),
+                                           ("a moment", True), ("two moments", True)])
+def test_only_connections_that_did_not_work_count_towards_giving_one_up(why, given_up):
+    """Eight times the connection's own encryption ends. Nobody here has a microphone, so no frame ever opens. Each time
+    the connection had stood for a while, or this device had another network: nothing is wrong there. It counts when it
+    ends within moments, or when frames come and none opens."""
+    got = run(f"""
+fast(50);
+const [ada, ben] = await join('ada', 'ben');
+let times = 0;
+for (; times < 8 && stands(ada).ben !== 'changed'; times += 1) {{
+    const before = ada.made;
+    const peer = ada.to('ben');
+    if ('{why}' === 'stood') await rest(200);                    // ten seconds
+    if ('{why}' === 'network') ada.mesh.networkBack();
+    if ('{why}'.endsWith('moment')) await rest(40);              // two seconds
+    if ('{why}' === 'two moments') {{
+        await rest(60);                                         // three, away for two, and three
+        peer.pc.goes('disconnected');
+        await rest(40);
+        peer.pc.goes('connected');
+        await rest(60);
+    }}
+    if ('{why}' === 'unheard') {{
+        const until_then = performance.now() + 10000;
+        while (performance.now() < until_then) {{ ada.mesh.seal.on.deaf(peer.link, 1); await rest(5); }}
+    }}
+    peer.pc.goes('failed', 'failed');
+    await until(() => (ada.made > before && vault.complete) || stands(ada).ben === 'changed');
+}}
+out([times, stands(ada).ben]);""")
+    assert got == ([6, "changed"] if given_up else [8, "connected"]), got
+
+
+def test_another_network_does_not_wait_for_the_time_between_two_connections_and_makes_one():
+    got = run("""
+fast(5);
+const [ada, ben] = await join('ada', 'ben');
+const { made } = ada;
+ada.to('ben').pc.goes('failed', 'failed');
+await until(() => ada.made === made + 1 && vault.complete);
+ada.to('ben').pc.goes('failed', 'failed');                  // too soon: it waits
+await vault.quiet();
+const waits = ada.made - made;
+ada.mesh.networkBack();
+ada.mesh.moved(ada.to('ben'));
+await until(() => vault.complete && ada.made === made + 2, 300);
+const at_once = ada.made - made;
+await rest(1200);                                           // when the one that waited would have been made
+out([waits, at_once, ada.made - made, stands(ada).ben]);""")
+    assert got == [1, 2, 2, "connected"], got
 
 
 def test_a_worker_that_does_not_take_a_secret_ends_the_call_here():

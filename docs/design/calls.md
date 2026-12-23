@@ -731,7 +731,9 @@ it, one name twice) ends the call on this device.
 stands; if it has not come 2 s later, it is made again. On another network the connection goes on with the same keys;
 where the browser says that the connection's own encryption has ended there (5c), that side offers a new one, whoever
 offered before, and offers it again every three seconds while no answer comes, as an offer may be lost with the network.
-A page looks for that once a second itself, should the browser not say it. When nothing comes from one person, new
+A page looks for that once a second itself, should the browser not say it. How often is bounded as in 5c, for each
+person apart, and only the connection to them ends; a pair that was never up is made anew as in a call without keys,
+ever later and ten times at most. When nothing comes from one person, new
 addresses are offered or asked for in the same way: at once, and again every three seconds until an answer comes. If
 nobody at all is heard, the page's own socket may only look open, on the network that went: it is opened anew once for
 each such silence. A text that was changed, a half that is missing or something that does not open ends or renews only
