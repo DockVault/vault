@@ -389,10 +389,13 @@ def test_a_file_that_makes_way_counts_as_deleted(place, monkeypatch):
     assert s.remove("/Papers/free too.txt") == paramiko.SFTP_OK and counted == one * 2
 
 
-@pytest.mark.parametrize("name, words", [("\x01\r", "empty"), ("x" * 256, "at most 255 characters")])
+@pytest.mark.parametrize("name, words", [
+    ("\x01\r", "empty"), (" ", "empty"), (".\x01.", 'cannot be "." or ".."'), ("\x01.", 'cannot be "." or ".."'),
+    ("x" * 256, "at most 255 characters")])
 def test_a_write_under_no_name_or_too_long_a_one_is_refused_at_its_opening(place, monkeypatch, name, words):
     """The long one was stored, and could then not be renamed: a program that puts a file under a name of its own and
-    renames it at the end was left with that. Mutations: either not asked: caught."""
+    renames it at the end was left with that. So was one that is ".." without its control character, which no program
+    can ask for by that name again. Mutations: any of them not asked: caught."""
     s = _session(place, place.ada, monkeypatch)
     opened = s.open(f"/Papers/{name}", os.O_WRONLY | os.O_CREAT, paramiko.SFTPAttributes())
     assert opened == paramiko.SFTP_FAILURE and words in s._sftp_server._pending_status_desc

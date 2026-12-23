@@ -131,6 +131,20 @@ def test_folders_are_told_apart_in_the_same_way(place, monkeypatch):  # noqa: F8
     assert _files(w)["odd.txt"][0] == inside
 
 
+def test_a_folder_made_under_such_a_name_is_found_by_it(place, monkeypatch):  # noqa: F811
+    """A program that made ``Plans<CR>``, which is kept as ``Plans``, goes on in it by the name it gave. Mutations: a
+    folder on the way, or one that is renamed, looked for only as it was asked: not found, caught."""
+    w = place
+    s = _session(w, w.ada, monkeypatch)
+    assert s.mkdir("/Papers/Plans\r", None) == OK
+    plans = _folders(w)["Plans"]
+    _put(w, "one.txt", b"1", folder=plans)
+    assert [a.filename for a in s.list_folder("/Papers/Plans\r")] == ["one.txt"]
+    assert s.stat("/Papers/Plans\r/one.txt").st_size == 1
+    assert s.rename("/Papers/Plans\r", "/Papers/Later") == OK
+    assert _folders(w) == {"Later": plans}
+
+
 def test_a_file_asked_for_is_not_taken_for_a_folder_nor_a_folder_for_a_file(place, monkeypatch):  # noqa: F811
     """``rm`` in some programs tries a file first and a folder second. Mutations: only the files, or only the folders,
     looked at for the name as asked: the file ``ab`` removed for the folder, the folder shown for the file: caught."""
@@ -163,11 +177,25 @@ def test_a_write_over_it_and_a_rename_onto_it_replace_that_one(place, both, monk
     def opened(**how):
         written.append(how["filename"])
         raise RuntimeError("far enough")
+    opened.RECORD_SIZE = 1
     monkeypatch.setattr(sftp, "_StreamingUpload", opened)
     monkeypatch.setattr(upload_marker, "place", lambda *a, **k: (upload_marker.SKIPPED, None))
     for name in ("a\tb.txt", "ab.txt", "n\tew.txt"):
         s.open(f"/Papers/{name}", os.O_WRONLY | os.O_CREAT, paramiko.SFTPAttributes())
     assert written == ["a\tb.txt", "ab.txt", "new.txt"], "and a new name still loses the character"
+
+
+def test_a_rename_onto_the_name_a_file_was_put_under_replaces_it(place, monkeypatch):  # noqa: F811
+    """No other file is meant: a Mac's ``Icon<CR>`` is kept as ``Icon``, and is saved anew under the name it was given.
+    One that leaves nothing, or "..", replaces nothing. Mutation: the target looked for only as asked: caught."""
+    w = place
+    _put(w, "Icon", b"old")
+    new = _put(w, "Icon.tmp", b"new")
+    s = _session(w, w.ada, monkeypatch)
+    assert s.posix_rename("/Papers/Icon.tmp", "/Papers/Icon\r") == OK and _files(w) == {"Icon": (new, b"new")}
+    for name in (".\x01.", "\x01", " \x01"):
+        assert s.posix_rename("/Papers/Icon", f"/Papers/{name}") == paramiko.SFTP_FAILURE
+    assert _files(w) == {"Icon": (new, b"new")}
 
 
 # --------------------------------------------------------------------------------------------------------- on the web
@@ -186,8 +214,8 @@ def test_a_rename_on_the_web_to_a_name_that_is_there_is_refused(place, both):  #
 
 @pytest.mark.parametrize("door", ["multipart", "resumable"])
 def test_an_upload_of_it_again_replaces_that_one(place, both, monkeypatch, door):  # noqa: F811
-    """A program that keeps a folder in step sends the file again under the name it has. The direct upload replaced it in
-    0.40.0; the one in pieces replaced the other file. Mutation: either door without the look: caught."""
+    """A program that keeps a folder in step sends the file again under the name it has. The direct upload replaced it
+    in 0.40.0; the one in pieces replaced the other file. Mutation: either door without the look: caught."""
     w = place
     plain_id, odd_id = both("ab.txt", "a\tb.txt")
     if door == "multipart":

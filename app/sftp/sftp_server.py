@@ -1850,9 +1850,9 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
 
     def _open_write(self, segments: List[str]):
         # The rule every way a name comes in follows (app/core/item_names.py): without control characters,
-        # otherwise as given.
+        # otherwise as given. What is left of one may be ".." or nothing: refused, as a rename to it is.
         filename = item_names.as_given(segments[-1])
-        refused = item_names.refusal(filename) if not filename else item_names.too_long(filename)
+        refused = item_names.refusal(filename)
         if refused is not None:
             self._set_pending_status(refused)
             return paramiko.SFTP_FAILURE

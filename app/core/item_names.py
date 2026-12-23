@@ -10,9 +10,10 @@ Two rules would lose files. Programs that replace a file over SFTP write a tempo
 and rename the new one onto its name: a name an upload took and a rename refused left the vault without the file.
 
 Control characters are taken out, on every way in: they would break log lines and headers. What is left is refused
-only when it names nothing or cannot be reached as a path does (:func:`refusal`). Of an upload only the length is asked
-(:func:`too_long`): a program that sent the rest to the web's address before still can, and a person can rename the
-file. A file that has a longer name already, from before the length was asked, keeps it, and so does its copy.
+only when it names nothing or cannot be reached as a path does (:func:`refusal`). Of an upload on the web only the
+length is asked (:func:`too_long`): a program that sent the rest to its address before still can, and a person can
+rename the file. A file that has a longer name already, from before the length was asked, keeps it, and so does its
+copy.
 """
 from typing import Optional
 
