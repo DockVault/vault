@@ -13,16 +13,21 @@ from its source has no copies and sends the plain files.
 - A copy that is not of the plain file beside it is never sent. At start (load) each copy is unpacked and compared with
   its plain file byte for byte, about a tenth of a second for all of them. After that the size, the times and the
   inode of both must still be what they were: a file changed in a running container is sent as it is from then on.
-- Each form has an ETag of its own, and every answer that could have been the other form says Vary: Accept-Encoding.
-  The copy's tag does not end in "-gzip": Caddy and Apache put that ending on what they compress themselves and take it
-  off an If-None-Match, which would then never match.
+- Browsers keep the scripts and styles and ask at every load whether they are still the same (Cache-Control in
+  app/api/api_server.py), so "the same" rests on what a file holds and on nothing else. The ETag is the hash of the very
+  bytes that are sent, one for each form, and there is no Last-Modified: files of two releases can have the same time
+  and size, and an old script under a new page does not run, for the page names the hash of each.
+- The hashes are taken at start, and again for a file that is no longer what it was.
+- Every answer that could have been the other form says Vary: Accept-Encoding.
 - A request for a range is answered from the plain file.
 
 gzip only: every browser and the tools that check a release (dockvault.py verify-web) read it, and it needs no package.
 """
 from __future__ import annotations
 
+import contextlib
 import gzip
+import hashlib
 import logging
 import os
 import re
@@ -52,14 +57,31 @@ class Copy(NamedTuple):
     path: str          # the compressed file
     stamp: Stamp       # of the compressed file, as it was compared
     plain: Stamp       # of the plain file, as it was compared
+    tag: str           # of what the compressed file holds
 
 
 # The plain file's real path -> its copy, for the copies found right at start.
 _copies: Dict[str, Copy] = {}
+# A plain file's real path -> what it was when it was read, and the tag of what it held.
+_tags: Dict[str, Tuple[Stamp, str]] = {}
 
 
 def _stamp(found: os.stat_result) -> Stamp:
     return found.st_size, found.st_mtime_ns, found.st_ctime_ns, found.st_ino
+
+
+def _tag_of(data: bytes) -> str:
+    return f'"{hashlib.sha256(data).hexdigest()[:32]}"'
+
+
+def _plain_tag(path: str, found: os.stat_result) -> str:
+    """The tag of what the plain file holds. Read again only when the file is not what it was: `found` is from before
+    the reading, so a file that changes meanwhile is read once more at the next request."""
+    real, stamp = os.path.realpath(path), _stamp(found)
+    known = _tags.get(real)
+    if known is None or known[0] != stamp:
+        known = _tags[real] = stamp, _tag_of(Path(real).read_bytes())
+    return known[1]
 
 
 def _files(folder: Path) -> Iterable[Path]:
@@ -95,19 +117,24 @@ def _is_copy_of(small: bytes, data: bytes) -> bool:
 
 
 def load(plain: Path = PLAIN, packed: Path = PACKED) -> int:
-    """Compare the copies with the plain files and remember the right ones; how many there are."""
+    """Take the hashes of the plain files, compare the copies with them and remember the right ones; how many."""
     _copies.clear()
+    for file in _files(plain):
+        if file.suffix in KINDS:
+            with contextlib.suppress(OSError):          # one that cannot be read fails when it is asked for
+                _plain_tag(str(file), os.stat(file))
     others = []
     for copy in _files(packed):
         name = copy.relative_to(packed).with_suffix("")
         file = plain / name
         try:
             stamps = _stamp(os.stat(copy)), _stamp(os.stat(file))
-            right = copy.suffix == ".gz" and _is_copy_of(copy.read_bytes(), file.read_bytes())
+            small = copy.read_bytes()
+            right = copy.suffix == ".gz" and _is_copy_of(small, file.read_bytes())
         except OSError:
             right = False
         if right:
-            _copies[os.path.realpath(file)] = Copy(str(copy), *stamps)
+            _copies[os.path.realpath(file)] = Copy(str(copy), *stamps, _tag_of(small))
         else:
             others.append(name.as_posix())
     if others:
@@ -149,25 +176,35 @@ def _copy_for(path: str, found: os.stat_result) -> Optional[Tuple[Copy, os.stat_
     return (copy, now) if _stamp(now) == copy.stamp else None
 
 
+class _PageFile(FileResponse):
+    """One of the page's files, known by its tag alone."""
+
+    def __init__(self, path: str, tag: str, **kwargs) -> None:
+        super().__init__(path, **kwargs)
+        self.headers["etag"], self.headers["vary"] = tag, "Accept-Encoding"
+        del self.headers["last-modified"]
+
+    def _should_use_range(self, http_if_range: str) -> bool:
+        return http_if_range == self.headers["etag"]          # Starlette's own looks for Last-Modified as well
+
+
 def answer(path, headers: Headers, *, found: Optional[os.stat_result] = None, status_code: int = 200,
            media_type: Optional[str] = None) -> FileResponse:
     """The answer with one of the page's files, compressed where the request takes it and there is a right copy. Only
     for a file of ``static/``: any other is sent as it is, for it has no copy."""
     path = str(path)
     found = found if found is not None else os.stat(path)
-    plain = FileResponse(path, status_code=status_code, media_type=media_type, stat_result=found)
     if os.path.splitext(path)[1] not in KINDS:
-        return plain
-    plain.headers["vary"] = "Accept-Encoding"
+        return FileResponse(path, status_code=status_code, media_type=media_type, stat_result=found)
+    plain = _PageFile(path, _plain_tag(path, found), status_code=status_code, media_type=media_type,
+                      stat_result=found)
     if "range" in headers or not takes_gzip(headers.getlist("accept-encoding")):
         return plain
     copy = _copy_for(path, found)
     if copy is None:
         return plain
-    packed = FileResponse(copy[0].path, status_code=status_code, media_type=plain.media_type, stat_result=copy[1],
-                          headers={"content-encoding": "gzip", "vary": "Accept-Encoding",
-                                   "last-modified": plain.headers["last-modified"],
-                                   "etag": '"gz-' + plain.headers["etag"].strip('"') + '"'})
+    packed = _PageFile(copy[0].path, copy[0].tag, status_code=status_code,
+                       media_type=plain.media_type, stat_result=copy[1], headers={"content-encoding": "gzip"})
     del packed.headers["accept-ranges"]           # a range is taken from the plain file, whose tag is another
     return packed
 

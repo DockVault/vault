@@ -5,7 +5,7 @@ import gzip
 import os
 import re
 import shutil
-from email.utils import parsedate_to_datetime
+from email.utils import formatdate
 from pathlib import Path
 
 import pytest
@@ -93,13 +93,10 @@ def test_which_requests_are_answered_compressed(site, asked, compressed):
 def test_both_forms_say_the_same_of_the_file_and_each_has_its_own_tag(site):
     _, plain, _ = site()
     _, packed, _ = site(accept_encoding="gzip")
-    for name in ("content-type", "last-modified", "vary"):
+    for name in ("content-type", "vary"):
         assert packed[name] == plain[name], name
     assert plain["vary"] == "Accept-Encoding" and "javascript" in plain["content-type"]
-    assert parsedate_to_datetime(plain["last-modified"])
     assert packed["etag"] != plain["etag"] and re.fullmatch(r'"[\w-]+"', packed["etag"])
-    # Caddy and Apache end the tag of what they compress so, and take that ending off what the browser sends back.
-    assert not re.search(r'-(gzip|gz|br|zstd)"$', packed["etag"])
     assert plain["accept-ranges"] == "bytes" and "accept-ranges" not in packed
 
 
@@ -145,6 +142,86 @@ def test_a_missing_file_is_not_found_and_a_copy_has_no_address(site):
         with pytest.raises(Exception) as refused:
             site(path, accept_encoding="gzip")
         assert refused.value.status_code == 404
+
+
+# --------------------------------------------------------------------------- what a browser keeps
+
+FORMS = pytest.mark.parametrize("form", [{}, {"accept_encoding": "gzip"}], ids=["plain", "compressed"])
+
+
+@FORMS
+@pytest.mark.parametrize("name", ["js/a.js", "tiny.css"])
+def test_the_next_release_is_never_taken_for_this_one_by_its_time_and_size(site, form, name):
+    """The files of two images can have the same time and size. With such a tag the browser would keep the old script,
+    and the new page, which names the hash of the new one, would not run it."""
+    old = site("/" + name, **form)[1]["etag"]
+    file = site.plain / name
+    other = file.read_bytes().replace(b"a", b"b")
+    _write_over(file, other)
+    pf.pack(site.plain, site.packed)
+    site.again()
+    status, headers, body = site("/" + name, if_none_match=old, **form)
+    assert status == 200 and headers["etag"] != old
+    assert (gzip.decompress(body) if "content-encoding" in headers else body) == other
+
+
+@FORMS
+def test_the_same_file_of_another_build_is_not_sent_again(site, form):
+    tag = site(**form)[1]["etag"]
+    for file in (site.plain / "js" / "a.js", site.packed / "js" / "a.js.gz"):
+        os.utime(file, (1, 1))
+    site.again()
+    assert site(if_none_match=tag, **form)[0] == 304
+
+
+@FORMS
+def test_a_file_changed_while_the_vault_runs_has_another_tag_at_once(site, form):
+    tag = site(**form)[1]["etag"]
+    (site.plain / "js" / "a.js").write_bytes(TEXT.replace(b"everybody", b"everyb0dy"))
+    status, headers, body = site(if_none_match=tag, **form)
+    assert status == 200 and b"everyb0dy" in body and headers["etag"] != tag
+    assert site(if_none_match=headers["etag"], **form)[0] == 304
+
+
+@FORMS
+def test_a_time_answers_nothing(site, form):
+    """No Last-Modified, from which a browser may guess how long to keep a file, and none taken from the browser."""
+    later = formatdate(4_000_000_000, usegmt=True)
+    status, headers, _ = site(if_modified_since=later, **form)
+    assert status == 200 and "last-modified" not in headers
+    status, headers, body = site(range="bytes=0-9", if_range=later, **form)
+    assert (status, body) == (200, TEXT) and "content-range" not in headers
+
+
+def test_a_file_is_read_for_its_tag_once(site, monkeypatch):
+    read, real = [], Path.read_bytes
+
+    def reading(self):
+        if site.plain in self.parents or site.packed in self.parents:         # not what Python reads for itself
+            read.append(self.name)
+        return real(self)
+    monkeypatch.setattr(Path, "read_bytes", reading)
+    site.again()
+    del read[:]
+    for _ in range(3):
+        site(), site(accept_encoding="gzip"), site("/tiny.css")
+    assert read == []
+    os.utime(site.plain / "js" / "a.js", (5, 5))
+    for _ in range(3):
+        site()
+    assert read == ["a.js"]
+
+
+def test_a_file_that_cannot_be_read_does_not_stop_the_start(site, monkeypatch):
+    real = Path.read_bytes
+
+    def read(self):
+        if self.name == "a.js":
+            raise PermissionError(self)
+        return real(self)
+    monkeypatch.setattr(Path, "read_bytes", read)
+    (site.plain / "js" / "a.js").touch()
+    assert site.again() == 1 and site("/page.html", accept_encoding="gzip")[0] == 200
 
 
 # --------------------------------------------------------------------------- a copy that is not of the file
@@ -245,8 +322,31 @@ def test_every_address_of_a_page_file_sends_both_forms(vault, path):
     assert {k: packed.get(k) for k in same} == {k: plain[k] for k in same}      # the cache, the policies, the type
     assert "Accept-Encoding" in plain["vary"]
     worker = path == "/download-sw.js"
+    # What the route's own handler says goes out with the file.
+    assert plain.get("service-worker-allowed") == ("/" if worker else None)
+    assert ("noindex" in plain.get("x-robots-tag", "")) is path.endswith("/a-token")
     assert plain["content-type"].partition(";")[0] == ("application/javascript" if worker else "text/javascript"
                                                        if path.endswith(".js") else "text/html")
+
+
+def test_the_browser_keeps_scripts_and_styles_and_asks_each_time(vault):
+    """`private`: no proxy in front keeps one. `no-cache`: the browser asks at every load."""
+    for path in ("/static/js/app.js", "/static/css/tokens.css", "/static/js/vendor/noble/noble-pq.js"):
+        for form in ({}, {"accept_encoding": "gzip"}):
+            tag = vault(path, **form)[1]["etag"]
+            for status, more in ((200, {}), (304, {"if_none_match": tag}), (206, {"range": "bytes=0-9"})):
+                got, headers, _ = vault(path, **form, **more)
+                assert (got, headers["cache-control"]) == (status, "private, no-cache"), (path, form, status)
+                assert not {"pragma", "expires", "last-modified"} & set(headers)
+                assert "Accept-Encoding" in headers["vary"]
+
+
+@pytest.mark.parametrize("path", ["/", "/l/a-token", "/p/a-token", "/u/a-token", "/recording", "/static/index.html",
+                                  "/download-sw.js", "/static/js/none.js", "/static/none.css", "/api/none.js",
+                                  "/users/me", "/health"])
+def test_pages_answers_and_refusals_are_kept_nowhere(vault, path):
+    headers = vault(path)[1]
+    assert "no-store" in headers["cache-control"] and headers["pragma"] == "no-cache", path
 
 
 def test_only_the_pages_files_are_ever_compressed(vault):

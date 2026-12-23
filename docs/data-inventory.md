@@ -571,6 +571,10 @@ removed or photos are turned off, and the page then asks for them no more. The c
 browser drops them or they are cleared. A photo chosen under "My photo" is cut to its
 square in the browser: only the finished 256 by 256 picture is sent, never the file chosen.
 
+**New in 0.41.0:** the browser also keeps the web app's own scripts and styles in its cache, and asks the vault at every
+load whether each is still the same. They are the same for everybody and hold nothing about the person. The pages
+themselves are still kept nowhere.
+
 **New in 0.41.0:** a person who can use zero-knowledge vaults and has no encryption key sees a line that says so.
 "Not now" keeps `dv_key_line_hidden` in local storage, the id of that sign-in, which hides the line until the next
 one. Signing out removes it. Which of a person's own groups are folded on the Vaults page is kept in

@@ -831,8 +831,14 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Cache control for sensitive responses
         path = request.url.path
         
-        # Prevent caching of JS, CSS, HTML files (cache busting)
-        if any(path.endswith(ext) for ext in ['.js', '.css', '.html']):
+        # The web app's scripts and styles: the browser keeps them and asks at every load whether they are still the
+        # same, which their hash answers (app/core/page_files.py). Nothing between the browser and the vault keeps any.
+        if (path.startswith('/static/') and path.endswith(('.js', '.css'))
+                and response.status_code in (200, 206, 304)):
+            response.headers['Cache-Control'] = 'private, no-cache'
+
+        # Never kept: the pages, the service worker, and a refusal at a script's address.
+        elif any(path.endswith(ext) for ext in ['.js', '.css', '.html']):
             response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
             response.headers['Pragma'] = 'no-cache'
             response.headers['Expires'] = '0'

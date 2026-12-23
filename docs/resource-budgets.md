@@ -580,8 +580,8 @@ trace; Docker starts the container again (`restart: unless-stopped`) and its res
 ## The page itself
 
 The web app is 5.5 MB of pages, scripts and styles, and nearly all of it is loaded with the sign-in page. The image
-holds a gzip copy of each such file, made when the image is built, and a browser that takes gzip is sent the copy: 114 files,
-5.52 MB plain and 1.41 MB as copies. The copies make the image 1.4 MB larger to download.
+holds a gzip copy of each such file, made when the image is built, and a browser that takes gzip is sent the copy: 114
+files, 5.52 MB plain and 1.41 MB as copies. The copies make the image 1.4 MB larger to download.
 
 A first visit over a line of 1 Mbit/s with 200 ms there and back, two rounds in each browser:
 
@@ -592,10 +592,15 @@ A first visit over a line of 1 Mbit/s with 200 ms there and back, two rounds in 
 
 Signing in after that took about 2 s and 0.1 MB either way.
 
+On a reload the browser asks for each of the 96 scripts and styles it has kept, and is told that it is still the same.
+On that line this takes 4 s and 0.13 MB, most of it the page itself and the headers. Before, everything was loaded again
+at every visit.
+
 - **Nothing is compressed while a request waits.** A copy is sent as a file is, so it costs the processor and the memory
   no more than the plain file does, and there is less of it to send.
-- **The start compares every copy with its file**, which takes about 0.1 s. A copy that does not hold exactly what its file
-  holds is not used, and the log names it. A file that changed since the start is sent plain.
+- **The start takes the hash of every file and compares every copy with its file**, which takes about 0.1 s. A copy that
+  does not hold exactly what its file holds is not used, and the log names it. A file that changed since the start is
+  sent plain, with a new hash.
 - **A vault run from its source has no copies** and sends the plain files.
 - **Answers that hold anybody's data are never compressed**, whatever their size.
 
