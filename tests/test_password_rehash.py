@@ -503,3 +503,37 @@ def test_a_password_change_stores_the_new_password_only(account_api, hashed, mon
     account_api.change(gina, current_password=PASSWORD, new_password="Another-Passw0rd!123")
     new = _stored_now(db, gina.id)
     assert hashed == ["Another-Passw0rd!123"] and PasswordHasher().verify(new, "Another-Passw0rd!123")
+
+
+# --------------------------------------------------------------------------- an account whose password nobody knows
+
+@pytest.mark.parametrize("settings", [dict(time_cost=4, memory_cost=65536, parallelism=4, hash_len=32, salt_len=16),
+                                      dict(time_cost=3, memory_cost=131072, parallelism=2, hash_len=48, salt_len=24)])
+def test_what_is_stored_for_a_password_nobody_knows_follows_the_hashers_settings(monkeypatch, settings):
+    """A change of the settings that this text did not follow would leave each account made after it without a password
+    known by its stored hash's cost, that is by how long a sign-in takes. Mutation: any of the settings written out."""
+    monkeypatch.setattr(security, "password_hasher", hasher := PasswordHasher(**settings))
+    unknown, known = security.hash_nobody_knows(), hasher.hash(PASSWORD)
+    assert extract_parameters(unknown) == extract_parameters(known) and len(unknown) == len(known)
+    assert not hasher.check_needs_rehash(unknown)
+
+
+@pytest.mark.parametrize("sso_only", [False, True])
+@pytest.mark.parametrize("channel", ["web", "sftp"])
+def test_a_sign_in_does_not_tell_an_account_without_a_password_from_one_with(Session, monkeypatch, channel, sso_only):
+    """The same answer and one check of the same cost: a wrong password is refused as one, with one or without."""
+    checked, real = [], security.password_matches
+
+    def counting(password, stored):
+        checked.append(extract_parameters(stored))
+        return real(password, stored)
+    monkeypatch.setattr(security, "password_matches", counting)
+    _account(Session, security.hash_password(PASSWORD))
+    door = A.WEB_CHANNEL if channel == "web" else channel
+    with_one = _sign_in(Session, "not it", door)
+    s = Session()
+    s.query(User).update({"password_hash": security.hash_nobody_knows(), "sso_only": sso_only})
+    s.commit()
+    s.close()
+    assert _sign_in(Session, "not it", door) == with_one == ["InvalidCredentialsError", "Invalid username or password"]
+    assert len(checked) == 2 and checked[0] == checked[1]
