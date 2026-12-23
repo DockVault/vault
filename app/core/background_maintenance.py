@@ -17,15 +17,20 @@ Every start runs each step in STEPS, in order, and these rules make that safe to
 - Each step looks first and is idempotent: a valid index is left alone, a drop of an absent index does
   nothing, a statement whose effect is already in place is not run again.
 - An interrupted build (a stopped container, a full disk, a lock timeout) leaves an INVALID index behind,
-  which Postgres keeps updating on every write and never reads. It is dropped, concurrently, and built
-  again.
-- One process runs a step at a time, by a session advisory lock per step. An invalid index may be another
-  process's build in progress, and dropping that would be wrong; the process holding the lock is the only
-  one working on the step, so an invalid index it finds is a leftover. A process that cannot take the lock
-  leaves the step to the one that has it.
-- A step that fails is tried again RETRIES times, RETRY_SECONDS apart, and then at the next start. A
-  failure is logged by its type alone (a driver's message can carry values). Nothing here is a schema
-  step: the schema is complete without it, and /health never calls it incomplete over a step.
+  which Postgres keeps updating on every write and never reads. A build that fails drops it at once where that
+  can be done, and so does the next try, which then builds again.
+- A build must wait for every transaction that is older than it. Beside one that has been open for long already (a
+  backup), it is not begun: it would give up waiting, and leave the index for every write to update until the backup
+  ends. It is tried again later.
+- One step runs at a time in the whole database, by one session advisory lock: two that build at the same time, in two
+  processes, each wait for the other's transaction, and Postgres ends one of them. An invalid index may also be another
+  process's build in progress, and dropping that would be wrong; the process holding the lock is the only one at work,
+  so an invalid index it finds is a leftover. A process that cannot take the lock looks again later, and mostly finds
+  the step done.
+- A step that is not done is tried again RETRY_SECONDS later, then after twice that and so on, at most
+  RETRY_AT_MOST_SECONDS apart, for as long as the process runs. A failure is logged by its type alone (a driver's
+  message can carry values). Nothing here is a schema step: the schema is complete without it, and /health never calls
+  it incomplete over a step.
 
 Steps are made with create_index(), drop_index() and statement() and added to STEPS.
 """
@@ -44,9 +49,10 @@ _LOCK_CLASS = 0x6978
 # How long any statement here waits for a lock, including a concurrent build's wait for older
 # transactions, before it gives up; the step is tried again later.
 LOCK_TIMEOUT_MS = 30000
-# A failed step is tried this many more times in the same process, this far apart.
-RETRIES = 2
+# A step that is not done is tried again after this long, and then after twice as long as before each time, up to the
+# most: a backup may take hours, and a disk may be full for days.
 RETRY_SECONDS = 300.0
+RETRY_AT_MOST_SECONDS = 3600.0
 
 CREATE_INDEX = "create_index"
 DROP_INDEX = "drop_index"
@@ -157,8 +163,14 @@ _STATE_SQL = text(
     "JOIN pg_namespace n ON n.oid = c.relnamespace "
     "WHERE c.relname = :name AND n.nspname = current_schema()"
 )
-_LOCK_SQL = text("SELECT pg_try_advisory_lock(:cls, hashtext(:name))")
-_UNLOCK_SQL = text("SELECT pg_advisory_unlock(:cls, hashtext(:name))")
+_LOCK_SQL = text("SELECT pg_try_advisory_lock(:cls, 1)")
+_UNLOCK_SQL = text("SELECT pg_advisory_unlock(:cls, 1)")
+# A transaction that has been open for as long as a build waits for one, and still reads as the database was then.
+_OLD_READER_SQL = text(
+    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() "
+    "AND pid <> pg_backend_pid() AND backend_type = 'client backend' AND backend_xmin IS NOT NULL "
+    "AND xact_start < clock_timestamp() - :ms * interval '1 millisecond')"
+)
 
 
 def index_state(conn, name: str) -> str:
@@ -172,10 +184,10 @@ def index_state(conn, name: str) -> str:
 def run_step(conn, step: Step, announce=None) -> str:
     """Run one step on an AUTOCOMMIT connection. Returns ``present`` (nothing to do), ``built``,
     ``rebuilt`` (an invalid leftover was dropped first), ``dropped``, ``absent`` (nothing to drop),
-    ``applied``, ``busy`` (another process holds the step's lock) or ``failed`` (it ran and did not take
-    effect). Raises what the database raises; the caller logs it. ``announce(step)`` is called just before
-    the step changes anything."""
-    params = {"cls": _LOCK_CLASS, "name": step.name}
+    ``applied``, ``busy`` (another process is at work), ``waiting`` (a build, beside a transaction open for long) or
+    ``failed`` (it ran and did not take effect). Raises what the database raises; the caller logs it.
+    ``announce(step)`` is called just before the step changes anything."""
+    params = {"cls": _LOCK_CLASS}
     # Before anything that could wait: the advisory lock itself never waits (pg_try_advisory_lock).
     conn.execute(text(f"SET lock_timeout = {int(LOCK_TIMEOUT_MS)}"))
     if not conn.execute(_LOCK_SQL, params).scalar():
@@ -185,11 +197,21 @@ def run_step(conn, step: Step, announce=None) -> str:
             state = index_state(conn, step.name)
             if state == "valid":
                 return "present"
+            if conn.execute(_OLD_READER_SQL, {"ms": LOCK_TIMEOUT_MS}).scalar():
+                return "waiting"
             if announce is not None:
                 announce(step)
+            leftover = text(f"DROP INDEX CONCURRENTLY IF EXISTS {step.name}")
             if state == "invalid":
-                conn.execute(text(f"DROP INDEX CONCURRENTLY IF EXISTS {step.name}"))
-            conn.execute(text(step.sql))
+                conn.execute(leftover)
+            try:
+                conn.execute(text(step.sql))
+            except Exception:
+                try:
+                    conn.execute(leftover)
+                except Exception:  # noqa: BLE001 - the next try drops it; the build's own failure is the one to tell
+                    pass
+                raise
             if index_state(conn, step.name) != "valid":
                 return "failed"
             return "rebuilt" if state == "invalid" else "built"
@@ -256,21 +278,22 @@ def run_steps(engine, steps: Optional[list] = None) -> dict:
                     pass
         if outcomes[step.name] in ("built", "rebuilt", "dropped", "applied"):
             _say(f"[OK] Background maintenance: {step.name} {outcomes[step.name]}")
+        elif outcomes[step.name] == "waiting":
+            _say(f"Background maintenance: {step.name} waits for a transaction that has been open for long (a "
+                 "backup?); it is tried again later")
         elif outcomes[step.name] == "failed":
             _say(f"Warning: background maintenance step {step.name} did not complete ({why}); it is tried "
                  "again later")
     return outcomes
 
 
-def start_background(get_engine, steps: Optional[list] = None, *, retries: Optional[int] = None,
-                     retry_seconds: Optional[float] = None, stop: Optional[threading.Event] = None
-                     ) -> threading.Thread:
-    """Run the steps on a daemon thread and return at once, so startup never waits for them. A step that
-    failed is tried again, up to ``retries`` more times, ``retry_seconds`` apart; a stop during a step ends
-    the thread with the process, and the next start picks up what is left."""
+def start_background(get_engine, steps: Optional[list] = None, *, retry_seconds: Optional[float] = None,
+                     stop: Optional[threading.Event] = None) -> threading.Thread:
+    """Run the steps on a daemon thread and return at once, so startup never waits for them. A step that is
+    not done is tried again, first after ``retry_seconds``; a stop during a step ends the thread with the
+    process, and the next start picks up what is left."""
     todo = list(STEPS if steps is None else steps)
-    retries = RETRIES if retries is None else retries
-    retry_seconds = RETRY_SECONDS if retry_seconds is None else retry_seconds
+    wait = RETRY_SECONDS if retry_seconds is None else retry_seconds
     stop = stop or threading.Event()
 
     def _run():
@@ -280,14 +303,13 @@ def start_background(get_engine, steps: Optional[list] = None, *, retries: Optio
             _say(f"Warning: background maintenance did not run ({type(exc).__name__}); the next start "
                  "tries again")
             return
-        pending = todo
-        for attempt in range(retries + 1):
-            if not pending:
-                return
-            if attempt and stop.wait(retry_seconds):
-                return
+        pending, again = todo, wait
+        while True:
             outcomes = run_steps(engine, pending)
-            pending = [step for step in pending if outcomes.get(step.name) == "failed"]
+            pending = [step for step in pending if outcomes.get(step.name) in ("failed", "waiting", "busy")]
+            if not pending or stop.wait(again):
+                return
+            again = min(2 * again, RETRY_AT_MOST_SECONDS)
 
     thread = threading.Thread(target=_run, name="background-maintenance", daemon=True)
     thread.start()

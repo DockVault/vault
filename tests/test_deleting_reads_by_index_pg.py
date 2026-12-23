@@ -233,3 +233,100 @@ def test_a_database_from_before_the_indexes_gets_them_after_the_start(engine):
     assert _indexes(engine) == new
     assert not any([*_deleting_items(engine).values(), *_deleting_an_account(engine).values()])
     assert bm.run_steps(engine, steps) == dict.fromkeys(TARGETS, "present"), "the next start has nothing to do"
+
+
+# ------------------------------------------------------------------- building them beside others, and other processes
+
+def _drop_the_indexes(engine):
+    with engine.begin() as c:
+        for name in TARGETS:
+            c.execute(text(f"DROP INDEX IF EXISTS {name}"))
+
+
+def _leftovers(engine) -> list:
+    """The indexes that no query reads and every write updates."""
+    with engine.connect() as c:
+        return [r[0] for r in c.execute(text("SELECT i.indexrelid::regclass::text FROM pg_index i "
+                                             "WHERE NOT i.indisvalid"))]
+
+
+class _Backup:
+    """A transaction that reads the database as it is now, for long, as pg_dump does."""
+
+    def __init__(self, engine):
+        self.engine = create_engine(engine.url, isolation_level="REPEATABLE READ")
+
+    def __enter__(self):
+        self.reading = self.engine.connect()
+        for table in set(TARGETS.values()):
+            self.reading.execute(text(f"SELECT count(*) FROM {table}"))
+        return self
+
+    def __exit__(self, *_):
+        self.reading.close()
+        self.engine.dispose()
+
+
+def _until(true, seconds=60):
+    end = time.monotonic() + seconds
+    while not true():
+        assert time.monotonic() < end, "waited too long"
+        time.sleep(0.1)
+
+
+@pytest.mark.docker
+def test_a_long_backup_leaves_no_index_behind_and_they_are_built_after_it(engine, monkeypatch, capsys):
+    """Mutation: a build begun beside the backup: caught."""
+    monkeypatch.setattr(bm, "LOCK_TIMEOUT_MS", 500)
+    _drop_the_indexes(engine)
+    steps = [s for s in bm.STEPS if s.name in TARGETS]
+    with _Backup(engine):
+        time.sleep(0.6)                 # open for longer than a build waits
+        thread = bm.start_background(lambda: engine, steps, retry_seconds=0.5)
+        _until(lambda: capsys.readouterr().out.count("waits for a transaction") >= 1)
+        time.sleep(3)
+        assert thread.is_alive() and _indexes(engine) == {} and _leftovers(engine) == []
+    thread.join(60)
+    assert not thread.is_alive() and set(_indexes(engine)) == set(TARGETS), "built without a restart"
+    assert _leftovers(engine) == []
+
+
+@pytest.mark.docker
+def test_what_a_build_leaves_beside_a_backup_begun_after_it_is_dropped_before_the_next(engine, monkeypatch, capsys):
+    """Mutations: tried only at the next start; the leftover kept: caught."""
+    monkeypatch.setattr(bm, "LOCK_TIMEOUT_MS", 500)
+    _drop_the_indexes(engine)
+    steps = [s for s in bm.STEPS if s.name == "idx_file_uploaded_by"]
+    asked = bm._OLD_READER_SQL
+    with _Backup(engine):
+        monkeypatch.setattr(bm, "_OLD_READER_SQL", text("SELECT :ms < 0"))      # it begins right after the look
+        assert bm.run_steps(engine, steps) == {"idx_file_uploaded_by": "failed"}
+        assert _leftovers(engine) == ["idx_file_uploaded_by"], "nothing can drop it while the backup reads the table"
+        monkeypatch.setattr(bm, "_OLD_READER_SQL", asked)
+        thread = bm.start_background(lambda: engine, steps, retry_seconds=0.5)
+        time.sleep(1.5)
+        assert thread.is_alive()
+    thread.join(60)
+    assert not thread.is_alive() and set(_indexes(engine)) == {"idx_file_uploaded_by"} and _leftovers(engine) == []
+    assert "idx_file_uploaded_by rebuilt" in capsys.readouterr().out
+    _drop_the_indexes(engine)
+
+
+@pytest.mark.docker
+def test_three_processes_that_start_at_once_build_each_index_once(engine, capsys):
+    """Each step has a connection of its own, so three threads are to the database what three processes are. Mutation: a
+    lock for each step, so that two builds wait for each other: caught."""
+    for _ in range(3):
+        _drop_the_indexes(engine)
+        engines = [create_engine(engine.url) for _ in range(3)]
+        threads = [bm.start_background(lambda own=own: own, [s for s in bm.STEPS if s.name in TARGETS],
+                                       retry_seconds=0.2) for own in engines]
+        for thread in threads:
+            thread.join(120)
+            assert not thread.is_alive()
+        for own in engines:
+            own.dispose()
+        assert set(_indexes(engine)) == set(TARGETS) and _leftovers(engine) == []
+        out = capsys.readouterr().out
+        assert "did not complete" not in out, out
+        assert [out.count(f"{name} built") for name in sorted(TARGETS)] == [1] * len(TARGETS), out

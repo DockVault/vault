@@ -155,26 +155,26 @@ def test_an_index_is_built_concurrently_while_audit_writes_carry_on():
             _end_holders(holder)
 
 
-def test_a_build_that_times_out_leaves_an_invalid_index_that_the_next_start_rebuilds():
+def test_a_build_is_not_begun_beside_a_transaction_open_for_long_and_is_done_after_it():
     holder = _holder(_WRITER.format(s=40))
     try:
         _wait(lambda: _psql("SELECT count(*) FROM pg_stat_activity WHERE query LIKE '%maint-probe-holder%' "
                             "AND state = 'active' AND pid <> pg_backend_pid()") == "1", 20, "the open writer")
         t0 = time.monotonic()
-        # Nothing waits without a lock timeout: with 2 seconds, the build gives up long before the writer ends.
-        assert _run(2000, IDX, CREATE, "create") == "failed"
+        # What a build beside it leaves: tests/test_deleting_reads_by_index_pg.py.
+        time.sleep(1)
+        assert _run(1000, IDX, CREATE, "create") == "waiting"
         assert time.monotonic() - t0 < 30
-        assert _state() == "invalid"
+        assert _state() == "absent"
     finally:
         _end_holders(holder)
-    # The next start: the leftover is dropped and the index built again.
-    assert _run(30000, IDX, CREATE, "create") == "rebuilt"
+    assert _run(30000, IDX, CREATE, "create") == "built"
     assert _state() == "valid"
     assert _run(30000, IDX, CREATE, "create") == "present"
 
 
-def test_a_second_process_leaves_the_step_to_the_one_holding_its_lock():
-    holder = _holder(f"SELECT pg_advisory_lock({_LOCK_CLASS}, hashtext('{IDX}')), pg_sleep(60); "
+def test_a_second_process_waits_for_the_one_that_is_at_work():
+    holder = _holder(f"SELECT pg_advisory_lock({_LOCK_CLASS}, 1), pg_sleep(60); "
                      "-- maint-probe-holder")
     try:
         _wait(lambda: _psql("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
