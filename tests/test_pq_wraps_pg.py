@@ -15,7 +15,9 @@ PostgreSQL shows.
 - two commits, one ending a vault's hold and one starting another's, in either order: the second row as every
   vault says;
 - the first row: written in the transaction of the first write, seen by nobody before its commit, and never after a
-  rollback; it ends with its state; a release before 0.41.0 refuses to start on it and starts with the escape.
+  rollback; it ends with its state; a release before 0.41.0 refuses to start on it and starts with the escape;
+- whether a failure report stands, asked under the vault row lock: judged on the rows as another transaction left
+  them after the request first read them, and on the request's own changes not yet flushed, which its commit keeps.
 
 tests/test_pq_wraps_schema.py and tests/test_pq_markers.py hold the rest offline.
 """
@@ -40,6 +42,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from _throwaway_pg import reclaim_stale  # noqa: E402
+import test_key_wrap_report_stands as standing  # noqa: E402  (whether a report stands, under the lock)
 import test_pq_wraps_schema as kinds  # noqa: E402  (the rows of each kind, refused and taken)
 
 from app.api import api_server as api  # noqa: E402
@@ -1237,3 +1240,20 @@ def test_deleting_a_vault_leaves_nothing_of_it_in_the_new_tables(pg):
     assert _count(pg, "user_key_components") == 2
     assert _count(pg, "key_wraps", "id = :i", i=w.wraps[3]) == 1
     assert _count(pg, "key_wrap_reports") == 1
+
+
+# --------------------------------------------------------------------------- a failure report under the vault lock
+
+@pytest.mark.parametrize("change, kind, expected", standing.MEANWHILE, ids=[c[0] for c in standing.MEANWHILE])
+def test_a_report_is_judged_on_the_rows_as_they_are_under_the_vault_lock(pg, change, kind, expected):
+    """tests/test_key_wrap_report_stands.py, on PostgreSQL: a row another transaction changed after the request read
+    it, the report closed or deleted meanwhile, judged as a new session judges them. Mutations: a row read without
+    populate_existing, or the report not read again: caught."""
+    standing.answer_under_the_lock_is_the_databases(pg.factory, change, kind, expected)
+
+
+@pytest.mark.parametrize("what", ["key row", "report"])
+def test_a_report_is_judged_on_the_requests_own_unflushed_change_and_the_change_is_kept(pg, what):
+    """Mutation: no flush before the rows are read again (the answer is True, and the commit writes the old row
+    back): caught."""
+    standing.own_unflushed_change_is_judged_and_kept(pg.factory, what)
