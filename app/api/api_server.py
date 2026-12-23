@@ -24021,9 +24021,10 @@ def _nudge_notified(user_ids, ntype: str, target: Optional[str]) -> None:
         print(f"Error broadcasting event: {e}")
 
 
-def _bell_changed(user) -> None:
-    """The person read or dismissed notifications: their other sessions read the bell's number again."""
-    _fire_offloop(_nudge_notified, [str(user.id)], "bell_changed", None)
+def _bell_changed(user_id) -> None:
+    """The person read or dismissed notifications, or one was taken back: their sessions read the bell's number
+    again."""
+    _fire_offloop(_nudge_notified, [str(user_id)], "bell_changed", None)
 
 
 def _notification_dict(n) -> dict:
@@ -24103,7 +24104,7 @@ async def mark_notification_read(
         n.is_read = True
         n.read_at = datetime.utcnow()
         db.commit()
-        _bell_changed(current_user)
+        _bell_changed(current_user.id)
     return {"ok": True}
 
 
@@ -24121,7 +24122,7 @@ async def mark_all_notifications_read(
                        synchronize_session=False))
     db.commit()
     if updated:
-        _bell_changed(current_user)
+        _bell_changed(current_user.id)
     return {"ok": True, "updated": updated}
 
 
@@ -24143,7 +24144,7 @@ async def dismiss_notification(
     db.delete(n)
     db.commit()
     if unread:
-        _bell_changed(current_user)
+        _bell_changed(current_user.id)
     return {"ok": True}
 
 
@@ -25002,6 +25003,8 @@ def _forget_notices(notices) -> None:
                 s.query(Notification).filter(Notification.user_id.in_([uid for uid, _key in some]),
                                              Notification.dedup_key.in_([key for _uid, key in some])) \
                     .delete(synchronize_session=False)
+        for uid in dict.fromkeys(str(uid) for uid, _key in notices):
+            _bell_changed(uid)              # their open pages read the bell again: the notice is gone from it
     except Exception as exc:  # noqa: BLE001 -- the answer stands; the notice stays until dismissed
         print(f"⚠ a contact notice was not removed: {type(exc).__name__}")
 

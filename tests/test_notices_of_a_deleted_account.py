@@ -106,6 +106,21 @@ def test_a_deletion_that_does_not_happen_takes_no_notice_back(bells, monkeypatch
     assert len(_bell(w, w.bob)) == 3 and len(_bell(w, w.dee)) == 1
 
 
+def test_every_notice_taken_back_leaves_and_its_bell_is_told_once(bells, monkeypatch):
+    """However many there are, and an open page reads the bell's number again: it kept the old one, and the entry, for
+    up to a minute. Mutations: only the first 500 taken back; nobody told: caught."""
+    w = bells
+    keys = [f"contact_request:{i}:{w.bob}" for i in range(501)]
+    for key in [*keys, "another"]:
+        _insert(w, "notifications", user_id=w.bob, type="note", title=key, is_read=False, created_at=datetime.utcnow(),
+                dedup_key=key)
+    told_ = []
+    monkeypatch.setattr(api, "_bell_changed", told_.append)
+    api._forget_notices([(w.bob, key) for key in keys] + [(w.dee, f"contact_request:0:{w.dee}")])
+    assert _bell(w, w.bob) == [("note", "another")]
+    assert told_ == [str(w.bob), str(w.dee)]
+
+
 def test_an_invitation_goes_with_its_group(bells):
     """The group deleted by the last person leaving it takes its invitations, and their notices, along."""
     w = bells
