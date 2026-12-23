@@ -4763,7 +4763,7 @@ def test_the_vaults_own_delete_route_never_deletes_a_room_vault(monkeypatch):
     route = src[src.index("async def delete_vault("):]
     route = route[:route.index("\n@app.")]
     assert route.index("if not _is_vault_owner_or_admin(vault, current_user):") < route.index(
-        "vault_service.delete_vault_rows(vault_id, current_user)")
+        "vault_service.delete_vault_rows(vault_id, current_user, ")
     # A room vault is refused with its own words, before anything else is asked of it (a legal hold's record).
     refusal = route.index('detail="A secure room\'s vault is deleted from its room."')
     assert route.index('if getattr(vault, "room_id", None) is not None:') < refusal < route.index(

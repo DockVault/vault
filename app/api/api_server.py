@@ -26507,7 +26507,8 @@ async def delete_vault(
         # owner-or-admin and deletes the DB rows, committed, in a few statements whatever the vault
         # holds (VaultService.delete_vaults_rows_at_once, the database's cascades): through the ORM's
         # cascades, a file at a time, a large vault's rows held the event loop for seconds.
-        vault_service.delete_vault_rows(vault_id, current_user)
+        vault_service.delete_vault_rows(vault_id, current_user, opened_with=opened_with)
+        opened_with = vault.password_hash
 
         # Recorded as soon as the rows are gone: what follows waits for the disk, and a request stopped while
         # it waits still has its deletion recorded.

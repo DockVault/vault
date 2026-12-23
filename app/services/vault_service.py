@@ -1321,10 +1321,11 @@ class VaultService:
         self.delete_vault_rows(vault_id, user)
         self._destroy_vault_dir(vault_id)
 
-    def delete_vault_rows(self, vault_id: uuid.UUID, user: User) -> None:
+    def delete_vault_rows(self, vault_id: uuid.UUID, user: User, *, opened_with=...) -> None:
         """delete_vault's rows: the vault and everything it holds, in a few statements
         (delete_vaults_rows_at_once), committed. The vault's directory stays for the caller to remove
-        through the gate, after the commit."""
+        through the gate, after the commit. ``opened_with``: the hash of the password the vault was opened with (None:
+        it had none), when the caller asked for it; a vault whose password is another by now is not deleted."""
         # Read under its lock, which every deletion of a vault takes, and an owner's change: one that ended while this
         # waited for it leaves no vault here, or another's, and nothing to delete or to record a second time.
         vault = self.db.query(Vault).filter(Vault.id == vault_id).with_for_update().populate_existing().first()
@@ -1348,6 +1349,9 @@ class VaultService:
         
         # Commit the DB delete (cascade) BEFORE removing the physical dir: a rmtree sequenced before a
         # FAILED commit would zombify the whole vault (rows survive, files gone). After a successful
+        if opened_with is not ... and vault.password_hash != opened_with:
+            raise InvalidPasswordError("Invalid vault password")
+
         # commit the dir is safely orphaned and best-effort removed. The database refuses to delete a
         # vault a legal hold keeps anything of (app/core/kept_tables.py); the directory's removal
         # checks it again. In a few statements, not through the ORM's cascades, which load and delete

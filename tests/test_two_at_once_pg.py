@@ -497,12 +497,12 @@ def test_an_administrator_taken_out_with_their_address_as_another_takes_their_ow
     assert _at_once(sessions, engine, turn, clear, take_out) == ["cleared", "taken out"]
 
 
-@pytest.mark.parametrize("meanwhile", ["deleted", "given to someone else"])
+@pytest.mark.parametrize("meanwhile", ["deleted", "given to someone else", "given a password"])
 def test_a_vaults_deletion_that_waited_looks_at_the_vault_again(sessions, engine, person, tmp_path, monkeypatch,
                                                                 meanwhile):
     """Two deletions of one vault, or its ownership given away while one waits. Mutation: the vault not read under its
     lock (delete_vault_rows): both answer that they deleted it and the log holds two rows of one deletion, or the
-    person who no longer owns it deletes it."""
+    person who no longer owns it deletes it. Another: ``opened_with`` left out of the route."""
     monkeypatch.setattr(settings, "file_storage_path", str(tmp_path))
     monkeypatch.setattr(vault_access, "_due", lambda *a: False)
     vault, other = uuid.uuid4(), _person(sessions)
@@ -519,8 +519,9 @@ def test_a_vaults_deletion_that_waited_looks_at_the_vault_again(sessions, engine
     if meanwhile == "deleted":
         assert sorted(map(str, _at_once(sessions, engine, held, delete, delete))) == ["404", "deleted"]
     else:
-        give = text(f"UPDATE vaults SET owner_id = '{other}' WHERE id = '{vault}'")
-        assert _at_once(sessions, engine, held, delete, then=lambda on: on.execute(give)) == [403]
+        what, answer = (f"owner_id = '{other}'", 403) if "someone" in meanwhile else ("password_hash = 'x'", 401)
+        change = text(f"UPDATE vaults SET {what} WHERE id = '{vault}'")
+        assert _at_once(sessions, engine, held, delete, then=lambda on: on.execute(change)) == [answer]
     with sessions() as db:
         assert db.query(m.Vault.id).filter_by(id=vault).count() == (meanwhile != "deleted")
         assert db.query(m.AuditLog).filter_by(action="vault_deleted", resource_id=str(vault)).count() == \
