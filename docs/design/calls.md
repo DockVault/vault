@@ -619,7 +619,7 @@ newest only, or none would arrive in time then.
 
 **Between the browsers.** Without a media server (today: always) the same list is numbered, with no keeper, and each
 newcomer's public key goes round with the change. `group_calls.fall_back` turns a call from one way to the other, as
-one change for everyone and for good; section 5c says when, and what asks.
+one change for everyone and for good; section 5e says when, and what asks.
 
 **The check that nobody is in the middle.** The vault numbers its rounds and passes the steps on; it keeps no result.
 A press while a round runs (10 s) joins it, unless the page says that this round is over there (`after`), and a round
@@ -843,7 +843,7 @@ to leave that server. The media server that comes with the vault logs errors onl
 
 - **Group calls beyond six in the pages, and with less upload**: a mesh sends each picture once to each other person, so
   it stays small (320x180, 15 frames a second; a screen at most 1280 wide, 5 frames a second); larger calls need a
-  media server. The vault's part of that is there (section 5c); the pages' part is not yet. While a deployment's media
+  media server. The vault's part of that is there (section 5e); the pages' part is not yet. While a deployment's media
   server is down, calls of up to six go between the browsers, and larger ones cannot be held until it is back.
 - **Post-quantum protection of the call's media.** WebRTC's keys are agreed by the browsers in DTLS. Post-quantum key
   agreement there needs DTLS 1.3 with ML-KEM in both browsers; browsers are adding it, but it is not yet on by
