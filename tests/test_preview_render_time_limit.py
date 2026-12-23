@@ -469,8 +469,60 @@ def test_an_ordinary_render_gives_its_place_back(monkeypatch):
     _assert_place_given_back(places)
 
 
+def _set_turns(monkeypatch, count):
+    """Password hashes run ``count`` at once for this test, counted by this process alone."""
+    from app.core import hash_slots
+    turns = hash_slots._Turns(count, None)
+    monkeypatch.setattr(hash_slots, "_turns", turns)
+    return turns
+
+
+def test_a_render_runs_on_a_turn_of_the_password_hashes_and_gives_it_back(monkeypatch):
+    """A render beside a hash was more than a small vault's memory held: on one turn they run one after the other."""
+    places, turns = _set_places(monkeypatch, 1), _set_turns(monkeypatch, 1)
+    real, free_meanwhile = pr._render_in_a_process_of_its_own, []
+
+    def rendering(*args):
+        free_meanwhile.append(turns.try_take())
+        return real(*args)
+
+    monkeypatch.setattr(pr, "_render_in_a_process_of_its_own", rendering)
+    pr.render_preview_document_within_limit("# heading", "a.md", time_limit=ORDINARY_LIMIT)
+    assert free_meanwhile == [None], "a hash could run beside the render"
+    index = turns.try_take()
+    assert index is not None, "the render kept its turn"
+    turns.give_back(index)
+    _assert_place_given_back(places)
+
+
+def test_a_render_that_gets_no_turn_answers_not_available_without_a_process(monkeypatch, caplog):
+    places, turns = _set_places(monkeypatch, 1), _set_turns(monkeypatch, 1)
+    started = _record_processes(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger=pr.__name__)
+    index = turns.try_take()                                      # a hash runs
+    try:
+        with pytest.raises(pr.PreviewNotAvailable):
+            pr.render_preview_document_within_limit("# secret heading", "secret-name.md", wait_limit=0.3)
+    finally:
+        turns.give_back(index)
+    assert started == []
+    messages = [record.getMessage() for record in caplog.records if record.name == pr.__name__]
+    assert len(messages) == 1 and "no free turn" in messages[0] and "secret" not in messages[0], messages
+    _assert_place_given_back(places)
+
+
+def test_there_are_never_more_renders_at_once_than_turns(monkeypatch):
+    """So that a person who signs in on a vault with one turn waits for one render at most, not for one per CPU."""
+    monkeypatch.setattr(pr, "_places", None)
+    monkeypatch.setattr(pr, "render_places", lambda cgroup_root=None: 8)
+    _set_turns(monkeypatch, 1)
+    places = pr._render_places()
+    assert places.acquire(timeout=0) and not places.acquire(timeout=0)
+
+
 def test_the_places_are_made_once_at_the_first_render_from_the_cpus_the_server_may_use(monkeypatch):
     monkeypatch.setattr(pr, "_places", None)
+    _set_turns(monkeypatch, 8)
     monkeypatch.setattr(pr, "render_places", lambda cgroup_root=None: 3)
     places = pr._render_places()
     assert pr._render_places() is places

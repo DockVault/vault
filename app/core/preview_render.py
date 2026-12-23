@@ -20,8 +20,9 @@ any one is not sufficient on its own:
 
 Only the file BODY is untrusted and sanitized; the surrounding document (the ``<meta>`` CSP and the
 ``<style>`` block, including the Pygments stylesheet) is generated here and appended AFTER
-sanitization, so it is trusted by construction. The module depends only on ``nh3``, ``markdown``,
-``Pygments`` and the standard library, so its unit tests run with no application or database imports.
+sanitization, so it is trusted by construction. What renders depends only on ``nh3``, ``markdown``,
+``Pygments`` and the standard library, so it runs with no application or database imports; the server's half
+takes a turn among the password hashes (below), and imports those as it does.
 
 A render has a time limit (:func:`render_preview_document_within_limit`). Some files within the size cap take
 the parsers minutes (many links or images in one Markdown file, for one), and a thread cannot be stopped in
@@ -31,6 +32,11 @@ not available. The process also ends itself a little after the limit, so none ou
 At most one render runs for each CPU the server may use (:func:`render_places`), so a render's time limit measures
 its own work, not its share of CPUs that many renders compete for; more renders wait for a place, at most
 :data:`PREVIEW_RENDER_WAIT_LIMIT_SECONDS`, and then answer the same.
+
+A render's process takes 36 MiB, and so it takes one of the turns of the password hashes (app/core/hash_slots.py),
+which are counted from the memory the vault may use: on a vault of 448 MiB with an office at work, a render beside a
+hash got the web server ended by the system. There are never more renders at once than turns, so on a vault with one
+turn a person who signs in waits for one render at most before each hash.
 """
 
 from __future__ import annotations
@@ -43,6 +49,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from typing import Optional, Tuple
 
 import nh3
@@ -393,6 +400,11 @@ def render_places(cgroup_root: Optional[str] = None) -> int:
     return max(1, count)
 
 
+def _hash_turns():
+    from app.core import hash_slots      # not at the top: the render's process starts from this file, without the app
+    return hash_slots
+
+
 #: The places among the renders that run at once (:func:`render_places`), made at the first render.
 _places: Optional[threading.BoundedSemaphore] = None
 _places_lock = threading.Lock()
@@ -403,7 +415,7 @@ def _render_places() -> threading.BoundedSemaphore:
     if _places is None:
         with _places_lock:
             if _places is None:
-                _places = threading.BoundedSemaphore(render_places())
+                _places = threading.BoundedSemaphore(min(render_places(), _hash_turns().turns().count))
     return _places
 
 
@@ -416,10 +428,11 @@ def render_preview_document_within_limit(
     Returns what :func:`render_preview_document` returns for the same arguments, byte for byte. Raises
     :class:`PreviewNotAvailable` when the render does not finish within ``time_limit`` seconds
     (:data:`PREVIEW_RENDER_TIME_LIMIT_SECONDS` when not given), when it finds no place among the renders that run
-    at once within ``wait_limit`` seconds (:data:`PREVIEW_RENDER_WAIT_LIMIT_SECONDS` when not given), or when its
-    process cannot start or fails; that is logged once, without the file's content or its name. It holds the calling
-    thread until the answer or the limits, whichever is first, waiting (not computing): an async caller runs it in a
-    worker thread, and that thread is free again within the wait limit and the time limit.
+    at once and then no turn among the password hashes within ``wait_limit`` seconds together
+    (:data:`PREVIEW_RENDER_WAIT_LIMIT_SECONDS` when not given), or when its process cannot start or fails; that is
+    logged once, without the file's content or its name. It holds the calling thread until the answer or the limits,
+    whichever is first, waiting (not computing): an async caller runs it in a worker thread, and that thread is
+    free again within the wait limit and the time limit.
     """
     limit = PREVIEW_RENDER_TIME_LIMIT_SECONDS if time_limit is None else float(time_limit)
     wait = PREVIEW_RENDER_WAIT_LIMIT_SECONDS if wait_limit is None else float(wait_limit)
@@ -428,13 +441,18 @@ def render_preview_document_within_limit(
     # One character past the cap is all the render process needs to truncate exactly as a render here would, and
     # it keeps the rest of a larger file off the pipe.
     request = json.dumps({"text": text[:MAX_PREVIEW_CHARS + 1], "filename": filename, "kind": kind})
-    places = _render_places()
+    places, hashes, give_up = _render_places(), _hash_turns(), time.monotonic() + wait
     if not places.acquire(timeout=wait):
         _log.warning("A preview render found no free place within %g s: the %s preview was answered as not "
                      "available", wait, resolved)
         raise PreviewNotAvailable()
     try:
-        return _render_in_a_process_of_its_own(request, limit, resolved, len(text))
+        with hashes.turn(max(0.0, give_up - time.monotonic())):
+            return _render_in_a_process_of_its_own(request, limit, resolved, len(text))
+    except hashes.Busy:
+        _log.warning("A preview render found no free turn among the password hashes within %g s: the %s preview was "
+                     "answered as not available", wait, resolved)
+        raise PreviewNotAvailable() from None
     finally:
         places.release()
 

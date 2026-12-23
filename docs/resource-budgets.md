@@ -469,6 +469,10 @@ containers of their own and would each count the same free memory of the host, s
 a time unless its container's own limit, at most the host's memory, counts more; in the one-container vault it then
 takes only the first of the web server's turns, which the web server takes last.
 
+- A rendered preview (a Markdown, HTML or source file) takes a turn as well: it runs in a process of its own, of about
+  36 MiB. In 448 MiB with the SFTP server, an hour of heavy work by 25 people got the web server ended once, by a
+  preview beside a sign-in over SFTP. There are never more previews rendered at once than turns, so with one turn
+  a sign-in waits for one preview at most before each check, at most 5 seconds and mostly well under one.
 - A route that always hashes takes its turn before anything else of the request, before a database connection:
   waiting for one holds no connection, no transaction and no thread, at most 10 seconds. These are a sign-in, a
   device's credential, a temporary credential, the step-up, a change of one's own password or address, the start of a
