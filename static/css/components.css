@@ -1264,12 +1264,13 @@ body.settings-mode .sidebar > .sidebar-nav:not(.sidebar-settings-nav) { display:
     gap: var(--space-xs);
 }
 /* What's new, at the foot of the rail and always in view: where the menu is longer than the window, it goes on under the
-   foot. The rail's own lower padding (--space-lg in both skins and in the phone's drawer) is taken back, so that the
-   foot does not move as the menu is scrolled, and what is scrolled to is not left behind it. */
+   foot. The rail's own lower padding (--space-lg in both skins and in the phone's drawer) counts for a sticky element
+   and at the end of the scrolling; it is taken back for both, so that the foot stands at the very edge and does not move
+   as the menu is scrolled. What is scrolled to does not stay behind it. */
 .sidebar { scroll-padding-bottom: 4.5rem; }
 .sidebar-nav.sidebar-foot {
-    position: sticky; bottom: 0; z-index: 1; flex: none;
-    margin: auto 0 calc(-1 * var(--space-lg)); padding: var(--space-sm) 0;
+    position: sticky; bottom: calc(-1 * var(--space-lg)); z-index: 1; flex: none;
+    margin-top: auto; margin-bottom: calc(-1 * var(--space-lg)); padding-top: var(--space-sm); padding-bottom: var(--space-sm);
     border-top: 1px solid var(--surface-3); background: var(--rail-bg, color-mix(in srgb, var(--surface-0) 35%, var(--surface-1)));
 }
 
