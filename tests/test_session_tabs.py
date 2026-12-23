@@ -29,6 +29,8 @@ Object.assign(globalThis, {
     dvHistoryState: (s) => s, getNavState: () => nav, saveNavState: (n) => { nav = n; },
     navPathForStorage: (path, bare) => path.map((f) => (bare ? { id: f.id } : f)),
     _tokenClaims: (t) => JSON.parse(Buffer.from(t.split('.')[1], 'base64url')),
+    REPLACE_RETRY_MS: 20, answers: true, asked: 0,
+    _serverAnswers: async () => { asked += 1; const a = answers; return typeof a === 'function' ? a() : a; },
     _replaceAfterSignIn: () => { opened += 1; }, showToast: (text) => said.push(text),
     addEventListener: (type, fn) => { heard[type] = fn; },
     document: { visibilityState: 'visible', addEventListener: (type, fn) => { heard[type] = fn; },
@@ -42,6 +44,7 @@ const load = () => vm.runInThisContext(fs.readFileSync('static/js/session-tabs.j
     { filename: 'session-tabs.js' });
 const say = (word) => channels.forEach((fn) => fn({ data: { type: word } }));
 const out = (v) => console.log(JSON.stringify(v));
+const soon = (ms) => new Promise((done) => setTimeout(done, ms || 5));
 load();
 """
 
@@ -49,14 +52,15 @@ load();
 def _run(body: str):
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
-    done = subprocess.run([node, "-"], input=PAGE + body, capture_output=True, text=True, encoding="utf-8", timeout=60,
+    script = PAGE + "(async () => {\n" + body + "\n})();"
+    done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60,
                           cwd=str(ROOT))
     assert done.returncode == 0, done.stdout + done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
 ENDED = "authToken = mark('ana', 'one'); SessionTabs.sessionEnded(authToken); authToken = null;\n"
-STORED = "storage.setItem('authToken', %s); heard.storage({ key: 'authToken' }); out(opened);"
+STORED = "storage.setItem('authToken', %s); heard.storage({ key: 'authToken' }); await soon(); out(opened);"
 
 
 @pytest.mark.parametrize("before, stored, opens", [
@@ -81,10 +85,53 @@ def test_which_sign_in_screen_opens(before, stored, opens):
     assert _run(before + STORED % stored) == opens
 
 
-@pytest.mark.parametrize("event", ["visibilitychange", "focus", "pageshow"])
+@pytest.mark.parametrize("event", ["visibilitychange", "focus", "pageshow", "online"])
 def test_a_tab_that_heard_nothing_looks_when_it_is_shown(event):
     assert _run(ENDED + "storage.setItem('authToken', mark('ana', 'two'));"
-                f"const before = opened; heard['{event}'](); out([before, opened]);") == [0, 1]
+                f"const before = opened; heard['{event}'](); await soon(); out([before, opened]);") == [0, 1]
+
+
+def test_a_tab_replaces_itself_only_once_the_server_answers():
+    """A tab that wakes before the network is back stays on the sign-in screen, not on the browser's error page."""
+    got = _run(ENDED + """answers = false; storage.setItem('authToken', mark('ana', 'two')); heard.focus();
+        await soon(); const seen = [opened, asked, _signingIn]; heard.online(); await soon(); seen.push(opened);
+        answers = true; await soon(60); seen.push(opened, _signingIn); await soon(60); out([...seen, opened]);""")
+    assert got == [0, 1, False, 0, 1, True, 1]
+
+
+@pytest.mark.parametrize("meanwhile", [
+    pytest.param("_signInsSending = 1;", id="a sign-in sent here"),
+    pytest.param("storage.setItem('authToken', mark('ben', 'three'));", id="another account signed in"),
+    pytest.param("storage.removeItem('authToken');", id="signed out again"),
+])
+def test_what_happened_while_the_server_was_asked_counts(meanwhile):
+    assert _run(ENDED + "let say; answers = () => new Promise((done) => { say = done; });"
+                "storage.setItem('authToken', mark('ana', 'two')); heard.focus(); heard.focus(); await soon();"
+                + meanwhile + "say(true); await soon(); out([opened, asked]);") == [0, 1]
+
+
+@pytest.mark.parametrize("asked, stored, later, opens", [
+    pytest.param("true", "two", "two", 0, id="the one stored when Sign out was pressed"),
+    pytest.param("true", "two", "two', { sid: 's-renewed' }, '", 0, id="and its renewal"),
+    pytest.param("true", "two", "three", 1, id="one made since"),
+    pytest.param("false", "two", "two", 1, id="signed out by a refusal"),
+])
+@pytest.mark.parametrize("page", ["this page", "the page that replaces it"])
+def test_a_tab_whose_person_signed_out_opens_no_session_that_was_there_already(asked, stored, later, opens, page):
+    """A tab that slept through a sign-out and a sign-in wakes on "Sign out": it stays signed out."""
+    replaced = "SessionTabs.write(); load(); SessionTabs.atLoad(true, false);" if page != "this page" else ""
+    assert _run("authToken = mark('ana', 'one'); storage.setItem('authToken', mark('ana', '%s'));"
+                "SessionTabs.sessionEnded(authToken, %s); authToken = null; %s" % (stored, asked, replaced)
+                + "storage.setItem('authToken', mark('ana', '%s')); heard.focus(); await soon(); out(opened);"
+                  % later) == opens
+
+
+@pytest.mark.parametrize("stored, same", [
+    ("mark('ana', 'two')", True), ("mark('ben', 'two')", False), ("mark('ana', 'two', { exp: later(-5) })", False),
+    ("mark('ana', 'two', { is_temporary: true })", False), ("null", False),
+])
+def test_whether_the_stored_session_is_the_same_person_s(stored, same):
+    assert _run("out(SessionTabs.samePersonRunning(mark('ana', 'one'), %s));" % stored) is same
 
 
 def test_a_signed_in_tab_hands_a_newer_marker_to_the_session_s_module():
@@ -160,7 +207,7 @@ UNSENT = ENDED + "_endedUnsent = true; SessionTabs.write(); _endedUnsent = false
 def test_a_tab_that_opens_by_itself_says_that_a_half_written_message_was_not_sent(before, who, seen, said, by):
     """The sign-in screen says it, and the tab may leave that screen before anybody has read it."""
     screen = ("SessionTabs.atLoad(true, false); storage.setItem('authToken', mark('%s', 'two')); "
-              "heard.storage({ key: 'authToken' });" % who) if by == "from the sign-in screen" else ""
+              "heard.storage({ key: 'authToken' }); await soon();" % who) if by == "from the sign-in screen" else ""
     got = _run(before + screen + "document.visibilityState = '%s'; authToken = mark('%s', 'two');" % (seen, who)
                + "SessionTabs.atLoad(%s, false); const first = said.slice(); document.visibilityState = 'visible';"
                  % ("false" if screen else "true")

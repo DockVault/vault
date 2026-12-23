@@ -4172,7 +4172,8 @@ function _buildStepUpBody(action, methods, said) {
 // Two sign-outs are this tab's alone, and neither ends the session nor tells another tab:
 // - SIGN_OUT_THIS_TAB: the sign-in check at load could not be answered (no answer at all, a server error such as a
 //   proxy's 502 or 503 while the vault restarts, a rate limit). That says nothing about the session, which other
-//   tabs may still be using: this tab goes to the sign-in screen, as it always did, and nothing else changes.
+//   tabs may still be using: this tab goes to the sign-in screen, as it always did, and nothing else changes. What
+//   the browser stores for the session stays, so a reload of this tab opens it again.
 // - SIGN_OUT_TOLD: another tab has just ended this session and said so. That tab has sent the call; this one sends
 //   nothing, tells nobody, and does not ask for the sign-in screen's policy again until it is next shown. Every tab
 //   of a session is told at once: a call from each would only meet the sign-out's own limit, and each tab's request
@@ -4796,7 +4797,7 @@ function _signOutAskedFor(how) {
 // shown on the sign-in screen of the page that replaces this one.
 function logout(how, reason) {
     const asked = _signOutAskedFor(how);
-    if (window.SessionTabs) SessionTabs.sessionEnded(authToken);    // whose it was and where, before it is cleared
+    if (window.SessionTabs) SessionTabs.sessionEnded(authToken, asked);  // whose it was and where, before it is cleared
     _sessionsEnded += 1;      // answers to calls made until now are dropped (apiRequest)
     // The next person's sign-in on this page holds its token here until the page goes (the wait for /users/me after
     // a second factor, the moment before the replacement unloads it): no tail of this session may sign it out.
@@ -4814,6 +4815,10 @@ function logout(how, reason) {
     // poll on its way at the sign-out, a tab never told), which signs out in full.
     const storedToken = storage.getItem('authToken');
     const anotherSessionStored = !!storedToken && _sessionOf(storedToken) !== _sessionOf(endingToken);
+    // What the browser keeps for the session stays when the session does: another's (above), or this one, which a
+    // sign-out of this tab alone leaves to the other tabs. Without its marker the next sign-in here would not be known
+    // to follow it (static/js/session-tabs.js, signedIn), and would end those tabs' session under them.
+    const leaveStored = anotherSessionStored || mode === SIGN_OUT_THIS_TAB;
     // The Activity page first, while the session still holds its token: a page size or range chosen in
     // the last second, which the page saves to the account a second after the last change, is saved now.
     // It also forgets everything it held, so none of it carries over to the next person on this tab.
@@ -4842,7 +4847,9 @@ function logout(how, reason) {
     // The page waits for it (at most PUSH_RESET_WAIT_MS) before it is replaced, so the notices shown are closed.
     let pushReset = null;
     if (window.Push && typeof window.Push.reset === 'function') {
-        try { pushReset = window.Push.reset(mode, asked); } catch (_) {}
+        const stillHere = anotherSessionStored && !!window.SessionTabs
+            && SessionTabs.samePersonRunning(endingToken, storedToken);
+        try { pushReset = window.Push.reset(mode, asked, stillHere); } catch (_) {}
     }
     // A person's card, and every one kept on the page (static/js/person-card.js).
     if (window.PersonCard && typeof window.PersonCard.reset === 'function') { try { window.PersonCard.reset(); } catch (_) {} }
@@ -4904,9 +4911,9 @@ function logout(how, reason) {
     ['encryption-key-setup-btn', 'encryption-key-change-passphrase-btn', 'encryption-key-export-recovery-btn']
         .forEach((id) => { const btn = document.getElementById(id); if (btn) btn.disabled = false; });
     // Wipe any saved zero-knowledge upload ciphertext too — on a shared machine it must
-    // not outlive the session (it's opaque without the DEK, but matches the scrub above). Not when another
-    // session is stored for this browser since (above): what is saved now is that session's.
-    if (!anotherSessionStored) { try { zkUploadStore.clear(); } catch (_) {} }
+    // not outlive the session (it's opaque without the DEK, but matches the scrub above). Not when a session goes on
+    // in this browser (above): what is saved is that session's.
+    if (!leaveStored) { try { zkUploadStore.clear(); } catch (_) {} }
     // Re-arm the once-per-session pending-invite prompt so a DIFFERENT keyless user who
     // logs in on this same tab (no page refresh) is still prompted to set up a key.
     _zkInvitePrompted = false;
@@ -5022,9 +5029,9 @@ function logout(how, reason) {
     try { sessionStorage.removeItem('dv_remembered'); } catch (_) {}
     try { sessionStorage.removeItem('dv_nav'); } catch (_) {}
 
-    // Clear storage with helper (handles both localStorage and sessionStorage), but for a session stored since by
-    // another tab (above).
-    if (!anotherSessionStored) {
+    // Clear storage with helper (handles both localStorage and sessionStorage), but for a session that goes on in
+    // this browser (above).
+    if (!leaveStored) {
         storage.removeItem('authToken');
         storage.removeItem('authTokenAt');
         storage.removeItem('authRenewalRefused');

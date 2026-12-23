@@ -179,7 +179,7 @@ const out = {};
                                  closed: calls(p.log, 'close').length };
     }
 
-    for (const [name, opts, mode, asked] of [
+    for (const [name, opts, mode, asked, stillHere] of [
         ['end_mine', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'end', true],
         ['end_mine_slow', { owner: 'u1', sub: { endpoint: OLD, key: KEY }, hang: true }, 'end', true],
         ['end_not_mine', { owner: 'someone-else', sub: { endpoint: OLD, key: KEY } }, 'end', true],
@@ -187,10 +187,11 @@ const out = {};
         ['refused', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'end', undefined],
         ['another_tab', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'tab', false],
         ['another_tab_asked', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'tab', true],
+        ['signed_in_again_elsewhere', { owner: 'u1', sub: { endpoint: OLD, key: KEY } }, 'end', true, true],
     ]) {
         const p = page(opts);
         let settled = false;
-        const answer = p.Push.reset(mode, asked);
+        const answer = p.Push.reset(mode, asked, stillHere);
         if (answer && typeof answer.then === 'function') answer.then(() => { settled = true; });
         for (let i = 0; i < 5; i += 1) await tick();
         out['reset_' + name] = { unsubscribed: calls(p.log, 'unsubscribe').length, owner: p.owned(),
@@ -465,7 +466,8 @@ def test_the_page_says_it_is_in_front_only_while_somebody_uses_it(seen):
         "closed": [[True, False], [False, True]]}
 
 
-@pytest.mark.parametrize("case", ["ran_out", "refused", "another_tab", "another_tab_asked"])
+@pytest.mark.parametrize("case", ["ran_out", "refused", "another_tab", "another_tab_asked",
+                                  "signed_in_again_elsewhere"])
 def test_a_session_that_ran_out_or_was_refused_keeps_the_subscription_for_the_same_persons_next_sign_in(seen, case):
     """A session that ran out (the warning unanswered) or that the server refused signs out without being asked:
     the browser keeps its subscription and its owner, and start() gives it again at that person's next sign-in. A tab
@@ -478,7 +480,7 @@ def test_the_page_tells_push_whether_the_person_asked_to_sign_out():
     unanswered session warning call logout() without it."""
     app = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
     assert "const asked = _signOutAskedFor(how);" in app
-    assert "pushReset = window.Push.reset(mode, asked)" in app
+    assert "pushReset = window.Push.reset(mode, asked, stillHere)" in app
     # The page is replaced once that is done, or after a short while at most.
     assert "signOutOver = Promise.all([signOutOver, pushDone])" in app
     assert re.search(r"const PUSH_RESET_WAIT_MS = (\d+);", app) and 500 <= int(

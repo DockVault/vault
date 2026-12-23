@@ -241,6 +241,70 @@ def test_the_same_person_s_second_sign_in_takes_no_tab_and_no_upload_away(page: 
     assert errors == []
 
 
+def _load_unanswered(tab: Page):
+    tab.route("**/users/me", lambda route: route.fulfill(status=502, content_type="text/html", body="Bad gateway"),
+              times=1)
+
+
+def test_a_tab_that_could_not_check_its_sign_in_takes_nothing_from_the_others(page: Page, admin, ana, errors):
+    """Opened while the vault restarts, a tab shows the sign-in screen. Signing in there carries the session on, as it
+    does on any tab beside a signed-in one: the other tab stays the page it was, its upload included."""
+    client = admin.clone_anonymous()
+    client.login(ana["_username"], ana["_password"])
+    vault = client.create_vault(name=unique("upload"))
+    _sign_in(page, ana)
+    _slow_upload(page, vault)
+    before = _marker(page)
+    page.evaluate("() => { window.__same = true; }")
+    tab = page.context.new_page()
+    _load_unanswered(tab)
+    tab.goto("/")
+    _out(tab)
+    assert tab.evaluate("() => localStorage.getItem('authToken')") == before
+    _submit(tab, ana)
+    _in(tab, ana)
+    page.wait_for_function("(old) => authToken && authToken !== old", arg=before, timeout=15000)
+    page.wait_for_function("() => { const all = [...uploadManager.items.values()]; "
+                           "return !all.length || all.every((it) => it.status === 'done'); }", timeout=60000)
+    assert page.evaluate("() => window.__same") is True, "the other tab was replaced"
+    _in(page, ana)
+    assert _marker(page) == _marker(tab)
+    assert errors == []
+
+
+def test_a_tab_that_could_not_check_its_sign_in_opens_again_when_it_is_reloaded(page: Page, ana, errors):
+    _sign_in(page, ana)
+    tab = page.context.new_page()
+    _load_unanswered(tab)
+    tab.goto("/")
+    _out(tab)
+    tab.wait_for_timeout(1500)
+    _out(tab)                                                  # and not by itself
+    tab.reload()
+    _in(tab, ana)
+    _in(page, ana)
+    assert errors == []
+
+
+def test_a_tab_that_wakes_before_the_network_is_back_waits_for_it(page: Page, ana, errors):
+    _sign_in(page, ana)
+    tab = _another(page)
+    _in(tab, ana)
+    _sign_out(page)
+    _settled(page)
+    _settled(tab)
+    tab.route("**/*", lambda route: route.abort("internetdisconnected"))      # this tab's own way out
+    tab.evaluate("() => { window.__same = true; }")
+    _submit(page, ana)
+    _in(page, ana)
+    tab.wait_for_timeout(4000)                                 # longer than it waits before it asks again
+    assert tab.evaluate("() => window.__same") is True, "the tab left the sign-in screen without the network"
+    _out(tab)
+    tab.unroute("**/*")
+    _in(tab, ana)
+    assert errors == []
+
+
 def test_a_provider_s_sign_in_opens_the_other_tabs_too(page: Page, base_url, ana, errors):
     _sign_in(page, ana)
     tab = _another(page)

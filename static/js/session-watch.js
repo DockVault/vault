@@ -706,6 +706,19 @@
             // The renewed session is in the cookie the answer set; the answer carries its marker.
             if (!body || !body.session) throw new Error('no session');
             if (authToken !== sent) { endUnwantedSession(body.session); return; }
+            // Another tab signed in while the answer was on its way: its session is the browser's now, and this one is
+            // ended instead of being written over it. The same person's is taken over; another person's signs this tab
+            // out. A store that is empty, or holds one that has run out, names nobody else.
+            let stored = null;
+            try { stored = storage.getItem('authToken'); } catch (_) {}
+            const theirs = stored && stored !== sent ? claimsOf(stored) : null;
+            if (theirs && theirs.exp && theirs.exp * 1000 > Date.now()) {
+                endUnwantedSession(body.session);
+                if (!renewsSignIn(claimsOf(sent), theirs)) { signOutWithNote(ENDED, sent); return; }
+                adopt(stored);                     // hides the dialog and arms for that session
+                if (renewing) renewing.renewed = stored;
+                return;
+            }
             authToken = body.session;
             if (renewing) renewing.renewed = authToken;
             try { storage.setItem('authToken', authToken); } catch (_) {}

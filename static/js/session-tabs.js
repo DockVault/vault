@@ -29,7 +29,9 @@
     const UNDER_WAY_MS = 15000;               // a sign-in said to be on its way is waited for this long at most
     const STORING_MS = 1000;                  // and this long once it is answered, for its tab to store the marker
 
-    let ended = null;                         // { who, sid, place, unsent } of the session that ended in this tab
+    // Of the session that ended in this tab: { who, sid, place, unsent, passed }. `passed` is the sign-in that was
+    // stored when the person pressed Sign out here: not one to open by itself.
+    let ended = null;
     let onSignInScreen = false;               // this page is, or was left by its session on, the sign-in screen
     let unknown = false;                      // a session ended in this tab and whose is not known any more
 
@@ -37,6 +39,18 @@
     const running = (claims) => !!(claims && claims.exp && claims.exp * 1000 > Date.now());
     const samePerson = (a, b) => !!a && !!b && !!a.sub && a.sub === b.sub && a.username === b.username
         && !a.is_temporary && !b.is_temporary;
+
+    const signInOf = (claims) => claims.sign_in_id || claims.sid || null;
+
+    // Whether the session of `stored` is running and of the same person as that of `marker`.
+    const samePersonRunning = (marker, stored) => {
+        const theirs = claimsOf(stored);
+        return running(theirs) && samePerson(claimsOf(marker), theirs);
+    };
+
+    function readMarker() {
+        try { return storage.getItem('authToken'); } catch (_) { return null; }
+    }
 
     function read(area, key) {
         try { return JSON.parse(area().getItem(key) || 'null'); } catch (_) { return null; }
@@ -56,12 +70,14 @@
         return { nav: nav || null, hash };
     }
 
-    // The session of `marker` is ending in this tab (logout, before it clears anything).
-    function sessionEnded(marker) {
+    // The session of `marker` is ending in this tab (logout, before it clears anything); `asked`: the person signs out.
+    function sessionEnded(marker, asked) {
         onSignInScreen = true;
         const claims = claimsOf(marker);
         if (!claims) return;
         ended = { who: claims.is_temporary ? null : (claims.sub || null), sid: claims.sid || null, place: place() };
+        const stored = asked ? claimsOf(readMarker()) : null;
+        if (stored && stored.sid !== ended.sid) ended.passed = signInOf(stored);
     }
 
     // For the page that replaces this one (_writeSignedOutKeys: a refusal may clear the tab's storage in between).
@@ -76,12 +92,14 @@
 
     // Whether this tab may open the session `marker` names by itself: a person's own, running, and the person whose
     // session ended here last, if one did. Not the very session this tab has left (a check that went unanswered
-    // signs out one tab alone and leaves the session to the others).
+    // signs out one tab alone and leaves the session to the others), nor one that was there already when the person
+    // pressed Sign out here: a tab that slept through a sign-out and a sign-in opens nothing against that.
     function mayOpen(marker) {
         const claims = claimsOf(marker);
         if (!running(claims) || claims.is_temporary || !claims.sub) return false;
         if (!ended) return !unknown;
-        return !!ended.who && ended.who === claims.sub && ended.sid !== claims.sid;
+        return !!ended.who && ended.who === claims.sub && ended.sid !== claims.sid
+            && !(ended.passed && ended.passed === signInOf(claims));
     }
 
     const shown = (id) => { const e = document.getElementById(id); return !!e && e.style.display !== 'none'; };
@@ -92,15 +110,32 @@
         return _signingIn || _signInsSending > 0 || shown('signup-form') || shown('forgot-form');
     }
 
-    function look() {
-        let stored = null;
-        try { stored = storage.getItem('authToken'); } catch (_) {}
+    const opensNow = (stored) => !!stored && !authToken && onSignInScreen && !occupied() && mayOpen(stored);
+    let asking = false;                       // the server is being asked before this page is replaced
+    let again = null;                         // the next look, when it did not answer
+
+    // The page is replaced only once the server answers, as after a sign-out (app.js, _replacePageAfterSignOut): a tab
+    // that wakes before the network is back would be left on the browser's own error page. Until then the sign-in
+    // screen stays, and the tab looks again: in a moment, when it is shown, and when the network is back.
+    async function look() {
+        const stored = readMarker();
         if (!stored) return;
         if (authToken) {
             if (stored !== authToken && window.SessionWatch) SessionWatch.takeToldRenewal(stored);
             return;
         }
-        if (!onSignInScreen || occupied() || !mayOpen(stored)) return;
+        if (asking || !opensNow(stored)) return;
+        if (again) { clearTimeout(again); again = null; }
+        asking = true;
+        let answers = false;
+        try { answers = await _serverAnswers(); } finally { asking = false; }
+        const now = readMarker();             // what is stored and typed by now: a sign-in may have begun here
+        if (!opensNow(now)) return;
+        if (!answers) { again = setTimeout(() => { again = null; look(); }, REPLACE_RETRY_MS); return; }
+        open(now);
+    }
+
+    function open(stored) {
         const to = ended ? ended.place : place();
         if (_hashForSignIn) to.hash = _hashForSignIn;
         ended = { who: claimsOf(stored).sub, sid: null, place: to, unsent: !!(ended && ended.unsent) };
@@ -198,9 +233,10 @@
             && kept.over.includes(mine.sign_in_id);
     }
 
-    window.SessionTabs = { sessionEnded, write, atLoad, look, sending, underWay, signedIn, follows };
+    window.SessionTabs = { sessionEnded, write, atLoad, look, sending, underWay, signedIn, follows, samePersonRunning };
 
     window.addEventListener('storage', (event) => { if (!event.key || event.key === 'authToken') look(); });
+    window.addEventListener('online', look);
     window.addEventListener('focus', look);
     window.addEventListener('pageshow', look);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') look(); });

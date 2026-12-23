@@ -231,6 +231,50 @@ out({ held: authToken, ended: ended.map((s) => s.bearer === 'Bearer ' + renewed)
     assert out == {"held": None, "ended": [True]}
 
 
+LATE = """
+const own = token({ ...person, sign_in_id: 's-1' }, 'own');
+const again = token({ ...person, sign_in_id: 's-1', iat: NOW, exp: NOW + 3600 }, 'again');
+authToken = own;
+store.set('authToken', own);
+let release;
+route = (url) => url.endsWith('/auth/session/extend')
+    ? new Promise((r) => { release = () => r(answer(200, { session: again })); })
+    : Promise.resolve(answer(200, {}));
+const pressed = stay();
+%s
+release();
+await pressed; await settle();
+const ended = sent.filter((s) => s.url.endsWith('/auth/sign-out')).map((s) => s.bearer === 'Bearer ' + again);
+out({ held: authToken === again ? 'renewed' : authToken === own ? 'own' : authToken && 'theirs', logouts, ended,
+      note: note(), stored: store.get('authToken') === again ? 'renewed' : store.get('authToken') ? 'theirs' : null });
+"""
+
+
+@pytest.mark.parametrize("theirs", ["{ ...person, sub: '8', username: 'ben', sign_in_id: 's-2' }",
+                                    "{ ...person, is_temporary: true, username: 'tmp-1', sign_in_id: 's-2' }",
+                                    "{ ...person, sign_in_id: 's-2' }"])       # theirs after a sign-out in between
+def test_a_renewal_answered_late_is_not_written_over_another_sign_in(theirs):
+    """Somebody else signed in in another tab while "Stay signed in" was on its way: the browser keeps their session,
+    this tab signs out, and the session just renewed is ended."""
+    got = _node(LATE % f"store.set('authToken', token({theirs}, 'theirs'));")
+    assert got == {"held": None, "logouts": 1, "ended": [True], "note": ENDED, "stored": "theirs"}
+
+
+def test_a_renewal_answered_late_gives_way_to_the_same_person_s_newer_session():
+    got = _node(LATE % ("window.SessionTabs = { follows: () => true, underWay: () => false };"
+                        "store.set('authToken', token({ ...person, sign_in_id: 's-2' }, 'theirs'));"))
+    assert got == {"held": "theirs", "logouts": 0, "ended": [True], "note": "", "stored": "theirs"}
+
+
+@pytest.mark.parametrize("meanwhile", ["store.delete('authToken');",
+                                       "store.set('authToken', token({ ...person, sub: '8', exp: NOW - 5 }, 'old'));",
+                                       ""])
+def test_a_store_that_names_nobody_is_written_by_a_late_renewal(meanwhile):
+    """Emptied meanwhile (site data cleared), or holding a session that has run out."""
+    got = _node(LATE % meanwhile)
+    assert got == {"held": "renewed", "logouts": 0, "ended": [], "note": "", "stored": "renewed"}
+
+
 @pytest.mark.parametrize("detail,ending,said", [
     ("Invalid authentication credentials", True, RAN_OUT),        # the token ran out at the end of its count
     ("", True, RAN_OUT),
