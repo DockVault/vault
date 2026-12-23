@@ -115,6 +115,7 @@ async def seal_stream_to_file(stream, dest_path: Path, limit: int, session_id, c
     digest = hashlib.sha256()
     plaintext_total = 0
     state = {'record_index': 0}
+    out = None
     buf = bytearray()
 
     def _emit(handle, block: bytes):
@@ -125,6 +126,7 @@ async def seal_stream_to_file(stream, dest_path: Path, limit: int, session_id, c
 
     try:
         with open(dest_path, 'wb') as handle:
+            out = durable_write.WriteOut(handle)            # a client may send a large file as one part
             handle.write(_MAGIC + b'\x00' * _LEN_FIELD)     # placeholder length, back-filled on clean close
             async for piece in stream:
                 if not piece:
@@ -137,6 +139,8 @@ async def seal_stream_to_file(stream, dest_path: Path, limit: int, session_id, c
                 while len(buf) >= _FLUSH:
                     _emit(handle, bytes(buf[:_FLUSH]))
                     del buf[:_FLUSH]
+                    if out.due(_FLUSH):
+                        await off_loop.run_to_end(out.write_out)
             if buf:
                 _emit(handle, bytes(buf))
             if not plaintext_total:
@@ -157,6 +161,9 @@ async def seal_stream_to_file(stream, dest_path: Path, limit: int, session_id, c
         except OSError:
             pass
         raise
+    finally:
+        if out is not None:
+            out.close()
     return plaintext_total, digest.hexdigest()
 
 

@@ -84,6 +84,7 @@ class StreamingUploadContext:
         # when the storage volume is down to the free space it keeps. The error removes the file (__exit__).
         self.guard = guard
         self.file_handle = None
+        self.write_out = None
         self.total_bytes = 0
         self.hasher = hashlib.sha256()
         self.chunks_written = 0
@@ -91,6 +92,7 @@ class StreamingUploadContext:
     def __enter__(self):
         """Open file for writing encrypted chunks and emit the format header."""
         self.file_handle = open(self.storage_path, 'wb')
+        self.write_out = durable_write.WriteOut(self.file_handle)
         header = self.codec.header()
         if header:
             self.file_handle.write(header)
@@ -130,6 +132,7 @@ class StreamingUploadContext:
                 failed = e
             finally:
                 handle.close()
+                self.write_out.close()
             if exc_type is None and failed is None:
                 try:
                     durable_write.sync_directory(self.storage_path.parent)
@@ -179,6 +182,7 @@ class StreamingUploadContext:
 
         # Write to file
         self.file_handle.write(encrypted_chunk)
+        self.write_out.wrote(len(encrypted_chunk))
 
         # Update counters
         chunk_size = len(chunk)

@@ -85,6 +85,7 @@ from app.core.session_hash_utils import hash_session_token
 from app.core.safe_log import safe_event
 from app.core.temp_scope import is_scoped, effective_vault_caps, scope_ids
 from app.core.security import name_blind_index
+from app.core import durable_write
 from app.core import upload_marker
 from app.core import file_expiry
 from app.core import item_names
@@ -463,6 +464,7 @@ class VaultSFTPHandle(paramiko.SFTPHandle):
         # write mode
         self.writepath: Optional[str] = None
         self.writefile = None
+        self._write_out = None          # the buffer's WriteOut, where it is on a disk
         self.finalizer = None  # callable(temp_path) -> None
         # Streaming write mode (SFTP_STREAMING_UPLOAD): a _StreamingUpload that encrypts + persists
         # records as they arrive instead of buffering to `writefile`. Mutually exclusive with the
@@ -624,6 +626,8 @@ class VaultSFTPHandle(paramiko.SFTPHandle):
         try:
             self.writefile.seek(offset)
             self.writefile.write(data)
+            if self._write_out is not None:
+                self._write_out.wrote(len(data))
             self._progress_bytes += len(data)          # accepted: this is what progress means
             self._progress_total += len(data)
             return paramiko.SFTP_OK
@@ -729,6 +733,8 @@ class VaultSFTPHandle(paramiko.SFTPHandle):
                 self.writefile.close()
             except Exception:  # noqa: BLE001
                 pass
+            if self._write_out is not None:
+                self._write_out.close()
             self.writefile = None
             if self.overlimit:
                 # The upload exceeded the per-file max mid-stream: discard it (don't persist),
@@ -1986,6 +1992,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         handle = VaultSFTPHandle(flags=os.O_WRONLY)
         handle.writepath = tmp_path
         handle.writefile = wf
+        handle._write_out = durable_write.WriteOut(wf)
         # Bound the buffered plaintext in-stream at the configured per-file max, so the write
         # can't fill the shared .sftp_tmp volume before the close-time size check runs.
         handle.max_bytes = _eff_max
