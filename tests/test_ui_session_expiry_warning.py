@@ -8,6 +8,7 @@ device's own clock, and offers a temporary credential no renewal.
 """
 import base64
 import json
+import re
 from email.utils import parsedate_to_datetime
 
 import pytest
@@ -75,8 +76,8 @@ def test_the_warning_focuses_nothing_can_be_dismissed_and_stay_renews_the_token(
     with page.expect_request(lambda r: r.url.endswith("/auth/session/extend") and r.method == "POST"):
         page.click("#session-stay")
     expect(modal).to_be_hidden(timeout=10000)
-    expect(page.locator("#toast-container")).to_contain_text("You stay signed in")
-    new = _stored_token(page)
+    new = _new_token(page, old)
+    assert not page.locator("#toast-container .toast").count(), "a renewal says nothing: the person goes on"
     assert new and new != old
     renewed = tab_session(page)                          # the session as the browser holds it now: its cookie too
     # Closing the warning with Escape counts as staying too: a person who dismisses it is present.
@@ -93,6 +94,49 @@ def test_the_warning_focuses_nothing_can_be_dismissed_and_stay_renews_the_token(
     # The page still works on the new token.
     page.click('.sidebar-item[data-section="vaults"]')
     expect(page.locator("#vaults-section")).to_be_visible()
+
+
+def test_only_the_person_closing_the_warning_counts_as_staying(page: Page, person):
+    """The page closes every dialog when a save has its answer, and nobody need be there for that: the session is not
+    renewed, and the count stays in sight. The x and a click beside it are the person's."""
+    _login(page, person)
+    asked = []
+    page.on("request", lambda r: asked.append(r.url) if r.url.endswith("/auth/session/extend") else None)
+    modal = page.locator("#session-expiry-modal.active")
+    first = _stored_token(page)
+    held = []
+    page.route(re.compile(r"/vaults$"),
+               lambda route: held.append(route) if route.request.method == "POST" else route.fallback())
+    page.click('.sidebar-item[data-section="vaults"]')
+    page.evaluate("() => openModal('create-vault-modal')")
+    page.fill("#vault-name", "made while the count ran")
+    page.evaluate("() => document.getElementById('create-vault-form').requestSubmit()")
+    for _ in range(100):
+        if held:
+            break
+        page.wait_for_timeout(100)
+    assert held, "the vault's request never left"
+    page.evaluate("() => SessionWatch.armAt(Date.now() + 61000)")
+    expect(modal).to_be_visible(timeout=10000)
+    held[0].continue_()
+    expect(page.locator("#create-vault-modal.active")).to_be_hidden(timeout=20000)     # every dialog was closed
+    page.wait_for_timeout(1500)
+    expect(modal).to_be_visible()
+    seconds = int(page.locator("#session-expiry-seconds").inner_text())
+    page.wait_for_timeout(1600)
+    assert int(page.locator("#session-expiry-seconds").inner_text()) < seconds, "the count stood still"
+    assert asked == [] and _stored_token(page) == first, "somebody else's closing kept the session alive"
+    # The person's own ways to close it, each a renewal.
+    held_token = first
+    for close in (lambda: page.locator("#session-expiry-modal .modal-close").click(),
+                  lambda: page.mouse.click(5, 5)):
+        page.evaluate("() => SessionWatch.armAt(Date.now() + 61000)")
+        expect(modal).to_be_visible(timeout=10000)
+        close()
+        expect(modal).to_be_hidden(timeout=10000)
+        held_token = _new_token(page, held_token)
+    assert len(asked) == 2
+    assert not page.locator("#toast-container", has_text="signed in").count()
 
 
 def test_doing_nothing_signs_out_and_the_sign_in_screen_says_why(page: Page, admin, admin_creds, person):

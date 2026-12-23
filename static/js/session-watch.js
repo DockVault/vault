@@ -15,7 +15,8 @@
 // differ, so the device never ends a session on its own: when the count reaches zero the page asks the
 // server, and signs out only when the server refuses the token. Sixty seconds before the end, a dialog
 // with a count-down ring opens above everything else. It does not focus a button, so a key pressed by accident (Enter, Space) chooses nothing. Closing it with
-// Escape, the x or a click beside it counts as "stay": a person who dismisses the warning is present.
+// Escape, the x or a click beside it counts as "stay": a person who dismisses the warning is present. Closed by
+// anything else it opens again, and the count goes on: that says nothing about anybody being there.
 // "Stay signed in" asks the server for a new token (POST /auth/session/extend); the server ends the old
 // session at once, so the request cannot be replayed, and the page stores the new token and arms itself
 // again. A refusal (the sign-in's renewal limit reached, a second factor now required, a temporary
@@ -43,7 +44,7 @@
     let quietTries = 0;              // renewals in a call tried again after a failure, this warning (callFailed)
     let endTimer = null;             // the session's end, kept apart from the warning's timer (armEnd)
     let hangUpTimer = null;          // after a refusal in a call: ends the call just before the session (callRefused)
-    let closingOurselves = false;    // the dialog is being hidden by this module, not by the person
+    let counting = false;            // the dialog is meant to be open: only this module and the person close it
     let armedFor = null;             // the token whose own arming is in force (its tail); null once anything
                                      // else armed: a correction from the server applies only while it is
     const askedFor = new Set();      // tokens (tails) whose arrival this load has asked the server about
@@ -452,17 +453,15 @@
         if (!modal) return;
         wire();
         draw();
+        counting = true;
         modal.classList.add('active');
         if (!ticker) ticker = setInterval(tick, 250);
     }
 
     function hide() {
+        counting = false;
         const modal = el('session-expiry-modal');
-        if (!modal || !modal.classList.contains('active')) return;
-        closingOurselves = true;
-        modal.classList.remove('active');
-        // The class change is observed after this call returns: the flag outlives it by a tick.
-        setTimeout(() => { closingOurselves = false; }, 0);
+        if (modal) modal.classList.remove('active');
     }
 
     function draw() {
@@ -734,7 +733,6 @@
             // The other tabs of this browser hold the old token, which is dead now: told which token replaced it,
             // they take that one from the shared storage and carry on (static/js/app.js, the sign-out channel).
             if (typeof _tellOtherTabsRenewed === 'function') _tellOtherTabsRenewed(sent, authToken);
-            if (!quiet && typeof showSuccess === 'function') showSuccess('You stay signed in.');
         } catch (e) {
             if (quiet) { callFailed(''); return; }
             if (typeof showError === 'function') showError('Could not extend the session right now. Try again, or sign in again when it ends.');
@@ -798,8 +796,8 @@
     // The dialog closed by the person (Escape, the x, a click beside it) while the count still ran: they
     // are present, so that is "stay". A temporary credential's dialog closes and its count goes on.
     function closedByPerson() {
-        if (closingOurselves || !deadline || temporary) return;
-        stay();
+        hide();
+        if (deadline && !temporary) stay();
     }
 
     let wired = false;
@@ -817,11 +815,20 @@
         if (x) {
             const own = x.cloneNode(true);
             x.replaceWith(own);
-            own.addEventListener('click', (e) => { e.preventDefault(); e.stopImmediatePropagation(); hide(); closedByPerson(); });
+            own.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                closedByPerson();
+            });
         }
+        // Escape and a click beside it, which static/js/dialogs.js answers for every dialog: here they close it as the
+        // x does.
+        if (modal && window.Dialogs) window.Dialogs.guard(modal, () => { closedByPerson(); return true; });
+        // The page closes every dialog when something else is through (closeModal), in a tab nobody looks at too. That
+        // is nobody's answer: it neither renews the session nor takes the count out of sight.
         if (modal && typeof MutationObserver === 'function') {
             new MutationObserver(() => {
-                if (!modal.classList.contains('active')) closedByPerson();
+                if (counting && !modal.classList.contains('active')) modal.classList.add('active');
             }).observe(modal, { attributes: true, attributeFilter: ['class'] });
         }
         // A tab that slept past the warning draws the truth when it wakes.
