@@ -613,7 +613,8 @@ already, an upload with a file stored already, an upload whose parts are gone. A
 the request that waits; the web server answers everybody else meanwhile (`app/core/lock_wait.py`). Each request that
 waits holds a database connection, so at most a third of the web server's connections wait so at once (12 of the 38 at
 the default `MAX_CONCURRENT_TRANSFERS`), and fewer when transfers and sign-ins hold most of them: five are left for
-the others. One more is answered `503` at once.
+the others. One more is given up after 50 ms and answered `503`: "try again". A request that has saved something is
+never given up, however many wait, because it would end half done.
 
 `PAUSE_ON_LOCK_WAIT=false` in `.env`, and a new start of the web container, turns the pause off. Try it only to find out
 whether the pause is behind a problem you see, and report it if it is: without it, one request that waits for a lock

@@ -19,6 +19,7 @@ Only a transaction that may hold a lock is ended here; one that only read is lef
 ``may_lock`` says which statements may: everything but a plain read. Some that it takes for one can lock too (SELECT ...
 INTO, lo_unlink, a second statement after a semicolon, SET CONSTRAINTS); the vault sends none of them."""
 import re
+import weakref
 from contextvars import ContextVar
 from functools import lru_cache
 
@@ -29,6 +30,8 @@ from sqlalchemy.orm import Session
 _sessions: ContextVar = ContextVar("sessions_of_the_request", default=None)
 _ON = "transaction_on"          # in Session.info: the connection of the session's transaction
 _LOCKS = "may_hold_a_lock"      # in Connection.info: a statement that may lock ran in the open transaction
+_WHOSE = "session"              # there too: a weak reference to the session of the transaction
+_KEPT = "committed_a_write"     # in Session.info
 
 _READS = re.compile(r"\s*(SELECT|SHOW|SET|SAVEPOINT|RELEASE|ROLLBACK)\b", re.IGNORECASE)
 _LOCKING_READ = re.compile(r"\bFOR\s+(NO\s+KEY\s+)?(UPDATE|(KEY\s+)?SHARE)\b|\bpg_(try_)?advisory", re.IGNORECASE)
@@ -45,16 +48,24 @@ def _note_a_lock(conn, cursor, statement, parameters, context, executemany):
         conn.info[_LOCKS] = True
 
 
-@event.listens_for(Engine, "commit")
 @event.listens_for(Engine, "rollback")
 def _forget_the_locks(conn):
     if not conn.invalidated:            # a lost connection took its notes with it, and asking for them raises
         conn.info.pop(_LOCKS, None)
 
 
+@event.listens_for(Engine, "commit")
+def _note_what_is_kept(conn):
+    if not conn.invalidated and conn.info.pop(_LOCKS, None):
+        session = conn.info.get(_WHOSE, lambda: None)()
+        if session is not None:
+            session.info[_KEPT] = True
+
+
 @event.listens_for(Session, "after_begin")
 def _note_the_connection(session, transaction, connection):
     session.info[_ON] = connection
+    connection.info[_WHOSE] = weakref.ref(session)
 
 
 def begin():
@@ -78,6 +89,11 @@ def holds_a_lock(db) -> bool:
 def noted() -> list:
     """The sessions of the request being answered, and those it still opens."""
     return _sessions.get() or []
+
+
+def has_kept_something() -> bool:
+    """Whether the request being answered has committed something, on the loop or in a thread."""
+    return any(_KEPT in db.info for db in noted())
 
 
 def let_go(sessions=None) -> None:

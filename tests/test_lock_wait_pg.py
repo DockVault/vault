@@ -20,7 +20,7 @@ set_bare_api_env()
 
 from _async_run import run_coroutine  # noqa: E402
 from _throwaway_pg import reclaim_stale  # noqa: E402
-from app.core import hash_slots, lock_wait  # noqa: E402
+from app.core import lock_wait  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
 
@@ -142,8 +142,9 @@ def test_the_statement_of_a_refused_request_is_ended_and_its_connection_goes_on(
     async def route():
         with Session(engine) as db:
             began = time.monotonic()
-            with pytest.raises(hash_slots.Busy):
+            with pytest.raises(OperationalError) as refused:
                 db.execute(ROW)
+            assert refused.value.orig.pgcode == "55P03", "as a wait that ran out, for whoever asks why it failed"
             kept.append(time.monotonic() - began)
             db.rollback()
             return db.execute(text("SELECT 1")).scalar()

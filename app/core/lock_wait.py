@@ -21,7 +21,12 @@ out of the statement would have SQLAlchemy throw the connection away, and a ``fi
 Each request that waits holds a connection, and the others need theirs. So at most ``paused_at_most()`` wait at once, a
 third of the connections the pool may open, and none that would leave fewer than KEPT_FREE of them: with every transfer
 and sign-in running, LOOP_RESERVE connections are left for everything else (app/core/database.py), and the waits take
-at most the other half of those. One more is answered busy, instead of holding everybody up.
+at most the other half of those. One more has LAST_PATIENCE_SECONDS and is then given up: its statement fails as one
+does whose wait ran out (LockWaitGivenUp), and the request is answered busy.
+
+A request that has committed something is never given up, however many wait: it would end half done, with the password
+changed and no record of it, say, and its person told that it failed. It holds a connection already, and waits as long
+as it did before.
 
 PAUSE_ON_LOCK_WAIT=false turns it off: a route then runs, and waits, as it did before."""
 import asyncio
@@ -29,10 +34,11 @@ import functools
 from concurrent.futures import ThreadPoolExecutor, wait
 
 import greenlet
+import psycopg2.errors
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
-from app.core import hash_slots, request_end
+from app.core import request_end
 from app.core.config import settings
 from app.core.database import LOOP_RESERVE, LoopSafeQueuePool, pool_capacity
 from app.core.off_loop import its_end as _its_end
@@ -40,7 +46,15 @@ from app.core.off_loop import its_end as _its_end
 PATIENCE_SECONDS = 0.01
 LAST_PATIENCE_SECONDS = 0.04    # more, before a statement is refused: it may only be slow
 KEPT_FREE = LOOP_RESERVE // 2
-_paused = 0         # changed on the loop only
+GIVEN_UP_AT_ONCE = 8            # so many wait out their last patience at a time without the loop
+_paused = 0                     # both changed on the loop only
+_given_up = 0
+
+
+class LockWaitGivenUp(psycopg2.errors.LockNotAvailable):
+    """What a statement raises that waited while too many others did: to its route the lock was held for longer than a
+    request waits (SQLAlchemy hands it on as an OperationalError, as it does the database's own)."""
+    pgcode = "55P03"            # PostgreSQL's lock_not_available
 
 
 @functools.cache
@@ -50,8 +64,10 @@ def paused_at_most() -> int:
 
 @functools.cache
 def _threads() -> ThreadPoolExecutor:
-    """A thread for each request that may be paused, and one for the request the loop stands still for."""
-    return ThreadPoolExecutor(max_workers=paused_at_most() + 1, thread_name_prefix="lock-wait")
+    """A thread for every connection, each of which may have a statement that waits, and one for each request that is
+    given up: a statement never waits for a thread. They are started as they are needed."""
+    return ThreadPoolExecutor(max_workers=pool_capacity(settings.max_concurrent_transfers) + GIVEN_UP_AT_ONCE,
+                              thread_name_prefix="lock-wait")
 
 
 class _Route(greenlet.greenlet):
@@ -98,6 +114,8 @@ class _Alone:
                         error = failed
                     elif isinstance(failed, asyncio.CancelledError):
                         cancelled = failed          # the statement's own error is read from ``sent``
+                    elif isinstance(failed, GeneratorExit):
+                        return route.throw(failed)  # nobody drives this request any more: its route ends here
                 out = route.switch((value, error))
             return out
         finally:
@@ -115,36 +133,56 @@ def _in_time(sent, seconds=PATIENCE_SECONDS) -> bool:
     return bool(wait((sent,), seconds).done)
 
 
-def _no_room(pool) -> bool:
+def _short(pool) -> bool:
     """Whether one more waiting request would take a connection the others need."""
-    return _paused >= paused_at_most() or isinstance(pool, LoopSafeQueuePool) and pool.left() < KEPT_FREE
+    return isinstance(pool, LoopSafeQueuePool) and pool.left() < KEPT_FREE
 
 
-def _give_up(cursor) -> None:
+def _cancel(cursor) -> None:
     """End the statement the database still works on for ``cursor``."""
     cursor.connection.cancel()
 
 
+def _last_patience(sent, cursor) -> None:
+    """Wait for the statement ``sent`` a little longer, then end it. In a thread, or with the loop standing still."""
+    if not _in_time(sent, LAST_PATIENCE_SECONDS):
+        _cancel(cursor)
+        wait((sent,))
+
+
+def _was_ended(error) -> bool:
+    return getattr(error, "pgcode", None) == "57014"        # PostgreSQL's query_canceled
+
+
 def _send(run, statement, parameters, pool) -> bool:
     """Whether ``run(statement, parameters)`` was run here, off the loop: in a route on the loop, for a statement that
-    may lock. Raises what it raised."""
-    global _paused
+    may lock. Raises what it raised, or LockWaitGivenUp."""
+    global _paused, _given_up
     route = greenlet.getcurrent()
     if not isinstance(route, _Route) or not request_end.may_lock(statement):
         return False
     sent = _threads().submit(run, statement, parameters)
-    if not _in_time(sent):
-        if not _no_room(pool):
-            _paused += 1
+    if _in_time(sent):
+        sent.result()
+    elif request_end.has_kept_something() or _paused < paused_at_most() and not _short(pool):
+        _paused += 1
+        try:
+            route.parent.switch((sent, None))
+        finally:
+            _paused -= 1
+        sent.result()
+    else:
+        if _given_up < GIVEN_UP_AT_ONCE and not _short(pool):
+            _given_up += 1
             try:
-                route.parent.switch((sent, None))
+                route.parent.switch((_threads().submit(_last_patience, sent, run.__self__), None))
             finally:
-                _paused -= 1
-        elif not _in_time(sent, LAST_PATIENCE_SECONDS):
-            _give_up(run.__self__)
-            wait((sent,))
-            raise hash_slots.Busy(f"{_paused} requests wait for a lock already")
-    sent.result()
+                _given_up -= 1
+        else:
+            _last_patience(sent, run.__self__)
+        if _was_ended(sent.exception()):
+            raise LockWaitGivenUp("too many requests wait for a lock already")
+        sent.result()               # it got its lock just before it was to end, or failed by itself
     return True
 
 

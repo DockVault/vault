@@ -5,6 +5,7 @@ import contextvars
 import pathlib
 import re
 import threading
+import time
 
 import greenlet
 import pytest
@@ -23,13 +24,22 @@ class Lock:
     """What SLOW waits for: ``asked`` is set once it waits, and it goes on when ``free`` is set, or gives up."""
     def __init__(self):
         self.asked, self.free, self.wait = threading.Event(), threading.Event(), 10
+        self.ended = self.waited = False
 
     def slow(self, name):
         self.asked.set()
         came = self.free.wait(self.wait)
-        if name == "broken":
+        if self.ended:
+            time.sleep(0.3)         # the database takes a moment to end it
+        self.waited = True
+        if name == "broken" or self.ended:
             raise ValueError("no")
         return "freed" if came else "nobody came"
+
+    def end(self, cursor):
+        """The database is told to end the statement."""
+        self.ended = True
+        self.free.set()
 
     async def freed_by_the_loop(self):
         while not self.asked.is_set():
@@ -203,24 +213,111 @@ def test_a_plain_read_and_a_statement_outside_a_route_stay_where_they_were(engin
         assert on.execute(text("SELECT count(*) FROM things")).scalar() == 7
 
 
-def test_one_route_too_many_is_refused_and_not_left_to_hold_the_loop(engine, lock, monkeypatch):
-    """Mutation: the limit not asked: the second waits too."""
-    from app.core.hash_slots import Busy
+@pytest.fixture
+def one_too_many(monkeypatch, lock):
+    """No request may wait for a lock any more, and the database ends a statement when it is told to."""
     monkeypatch.setattr(lock_wait, "paused_at_most", lambda: 0)
-    given_up = []
-    monkeypatch.setattr(lock_wait, "_give_up", lambda cursor: (given_up.append(cursor), lock.free.set()))
+    monkeypatch.setattr(lock_wait, "_was_ended", lambda error: error is not None)
+    monkeypatch.setattr(lock_wait, "_cancel", lock.end)
+
+
+async def _slow(engine):
+    with engine.begin() as on:
+        return on.execute(text(SLOW)).rowcount
+
+
+@pytest.mark.parametrize("at_once, stands_still", [(8, False), (0, True)])
+def test_one_route_too_many_is_given_up_and_the_loop_goes_on(engine, lock, one_too_many, monkeypatch, at_once,
+                                                             stands_still):
+    """Its statement has ended by then: nothing may use the connection beside it. Where too many are given up at once
+    the loop waits for it, a moment. Mutations: the limit not asked; the end of the statement waited for on the loop,
+    or not at all."""
+    monkeypatch.setattr(lock_wait, "GIVEN_UP_AT_ONCE", at_once)
+    ticks = []
+
+    async def tick():
+        while True:
+            ticks.append(time.monotonic())
+            await asyncio.sleep(0.01)
+
+    async def go():
+        other = asyncio.create_task(tick())
+        await asyncio.sleep(0.05)
+        with pytest.raises(lock_wait.LockWaitGivenUp):
+            await lock_wait.alone(_slow(engine))
+        assert lock.waited
+        await asyncio.sleep(0.05)
+        other.cancel()
+    run_coroutine(go())
+    longest = max(b - a for a, b in zip(ticks, ticks[1:]))
+    assert (longest > 0.3) == stands_still and lock_wait._paused == lock_wait._given_up == 0
+
+
+def test_a_request_that_has_kept_something_is_never_given_up(engine, lock, one_too_many):
+    """It would end half done. Mutations: given up as any other; what it only read, or took back, taken for something
+    kept."""
+    from sqlalchemy.orm import Session
+    from app.core import request_end
+
+    async def route(first):
+        with Session(engine) as db:
+            request_end.begin()
+            request_end.of_the_request(db)
+            first(db)
+            lock.free.clear()
+            threading.Timer(5 * lock_wait.LAST_PATIENCE_SECONDS, lock.free.set).start()
+            return db.execute(text(SLOW)).rowcount
+
+    def add(db):
+        db.execute(text("INSERT INTO things VALUES ('two')"))
+    assert run_coroutine(lock_wait.alone(route(lambda db: (add(db), db.commit())))) == 2
+    for nothing_kept in (lambda db: (add(db), db.rollback()), lambda db: (db.execute(select(1)), db.commit())):
+        lock.ended = False
+        with pytest.raises(lock_wait.LockWaitGivenUp):
+            run_coroutine(lock_wait.alone(route(nothing_kept)))
+
+
+def test_a_statement_that_got_its_lock_as_it_was_given_up_counts(engine, lock, one_too_many, monkeypatch):
+    """It did what it says: told "try again", the request would do it twice. Mutation: refused whatever became of
+    it."""
+    monkeypatch.setattr(lock_wait, "_cancel", lambda cursor: lock.free.set())
+    assert run_coroutine(lock_wait.alone(_slow(engine))) == 1
+
+
+def test_a_given_up_wait_is_a_lock_wait_that_ran_out():
+    """So a route that has done something already gives it back, or says that it is done in part, as it does for the
+    database's own refusal (tests/test_busy_or_done_in_part.py), and none says "try again" for it. Mutation: an answer
+    of its own (an HTTPException), which passes every one of those places."""
+    from _bare_api_env import set_bare_api_env
+    set_bare_api_env()
+    import app.api.api_server as api
+    given_up = lock_wait.LockWaitGivenUp("too many")
+    assert isinstance(given_up, create_engine("postgresql+psycopg2://x").dialect.loaded_dbapi.OperationalError)
+    assert api._is_lock_wait_ran_out(OperationalError("UPDATE", {}, given_up))
+
+
+def test_a_route_that_nobody_drives_any_more_ends(engine, lock):
+    """The server stopped while the statement waited. Mutation: the end passed over: the route went on."""
+    went_on, ended = [], []
 
     async def route():
-        with engine.connect() as on:
-            on.execute(text(SLOW))
-    with pytest.raises(Busy):
-        run_coroutine(lock_wait.alone(route()))
-    assert len(given_up) == 1 and lock_wait._paused == 0
+        try:
+            await _slow(engine)
+            went_on.append(True)
+        finally:
+            ended.append(True)
+
+    async def go():
+        asked = lock_wait.alone(route())
+        asked.send(None)
+        threading.Timer(0.05, lock.free.set).start()
+        asked.close()
+    run_coroutine(go())
+    assert ended == [True] and went_on == [] and lock_wait._paused == 0
 
 
-def test_a_statement_that_is_only_slow_is_not_refused(engine, lock, monkeypatch):
+def test_a_statement_that_is_only_slow_is_not_refused(engine, lock, one_too_many, monkeypatch):
     """Mutation: refused after PATIENCE_SECONDS."""
-    monkeypatch.setattr(lock_wait, "paused_at_most", lambda: 0)
     monkeypatch.setattr(lock_wait, "LAST_PATIENCE_SECONDS", 5)
     lock.wait = 3 * lock_wait.PATIENCE_SECONDS
 
@@ -234,28 +331,24 @@ def test_a_statement_that_is_only_slow_is_not_refused(engine, lock, monkeypatch)
 def test_requests_that_wait_leave_the_last_connections_to_the_others(tmp_path, lock, monkeypatch, taken, waits):
     """The pool has KEPT_FREE + 2 connections, and the route's is one of them. Mutation: only their number counted."""
     from app.core.database import LoopSafeQueuePool
-    from app.core.hash_slots import Busy
     made = create_engine(f"sqlite:///{tmp_path}/vault.db", poolclass=LoopSafeQueuePool, pool_size=2,
                          max_overflow=lock_wait.KEPT_FREE, connect_args={"check_same_thread": False})
     event.listen(made, "connect", lambda on, _: on.create_function("slow", 1, lock.slow))
     with made.begin() as on:
         on.execute(text("CREATE TABLE things (name TEXT)"))
         on.execute(text("INSERT INTO things VALUES ('one')"))
-    monkeypatch.setattr(lock_wait, "_give_up", lambda cursor: lock.free.set())
-
-    async def route():
-        with made.begin() as on:
-            return on.execute(text(SLOW)).rowcount
+    monkeypatch.setattr(lock_wait, "_was_ended", lambda error: error is not None)
+    monkeypatch.setattr(lock_wait, "_cancel", lock.end)
 
     async def both():
-        return (await asyncio.gather(lock_wait.alone(route()), lock.freed_by_the_loop()))[0]
+        return (await asyncio.gather(lock_wait.alone(_slow(made)), lock.freed_by_the_loop()))[0]
     others = [made.connect() for _ in range(taken)]
     try:
         if waits:
             assert run_coroutine(both()) == 1
         else:
-            with pytest.raises(Busy):
-                run_coroutine(lock_wait.alone(route()))
+            with pytest.raises(lock_wait.LockWaitGivenUp):
+                run_coroutine(lock_wait.alone(_slow(made)))
     finally:
         for on in others:
             on.close()

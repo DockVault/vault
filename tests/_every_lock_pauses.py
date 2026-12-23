@@ -25,6 +25,6 @@ def turn_on(put=setattr, *, longest=0.02):
         finally:
             await asyncio.sleep(random.uniform(0, longest))
     put(lock_wait, "_in_time", lambda sent, seconds=0: False)
-    put(lock_wait, "_no_room", lambda pool: False)
+    put(lock_wait, "_short", lambda pool: False)
     put(lock_wait, "_its_end", and_a_pause)
     put(lock_wait, "paused_at_most", lambda: 1000)
