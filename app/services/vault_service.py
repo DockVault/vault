@@ -2783,6 +2783,8 @@ class VaultService:
             handle.close()
             raise
 
+        if isinstance(file, File):           # not one a legal hold keeps, whose row is in the kept tables
+            download.tell_a_deletion_from_damage(functools.partial(self._row_went, file.id, file.storage_path))
         if not whole:
             return download
 
@@ -2799,6 +2801,16 @@ class VaultService:
                 # of the try that used to catch them.
                 raise FileServiceError(f"Failed to decrypt file: {e}")
         return content, download.name, download.mime_type
+
+    def _row_went(self, file_id, storage_path) -> bool:
+        """Whether no row names this stored file any more. Asked in a session of its own, for this one question: the
+        caller's has let go of its connection by the time bytes are sent, or is closed. Not to be asked: no."""
+        try:
+            with Session(bind=self.db.get_bind()) as db:
+                return db.query(File.id).filter(File.id == file_id, File.storage_path == storage_path).first() is None
+        except Exception as e:  # noqa: BLE001 -- then it is said as what it looks like: damage
+            safe_event('download.row-check.failed', e)
+            return False
 
     def _reader_for(self, handle, storage_path, file, is_zk: bool, mime: str):
         """Auto-detect the at-rest format and return a reader for it.

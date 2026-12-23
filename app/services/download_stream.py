@@ -112,10 +112,39 @@ class BoundedDownload:
         self.content_mac = content_mac
         self.length_is_authenticated = length_is_authenticated
         self.read_range = read_range
+        self._row_went = None
+
+    def tell_a_deletion_from_damage(self, row_went):
+        """From here on, what does not authenticate or match its checksum is said as ObjectChangedDuringRead when
+        ``row_went()`` says that the file's row is gone. A deleted file is overwritten in place, by another thread or
+        process and for seconds when it is large, and only then unlinked: until that the reader's own sign (no name
+        points at the open file any more) says nothing, and a deletion would be recorded as damage."""
+        self._row_went, read_range = row_went, self.read_range
+        if read_range is not None:
+            def told_apart(offset: int, length: int) -> bytes:
+                try:
+                    return read_range(offset, length)
+                except Exception as damaged:
+                    self._raise_if_it_went(damaged)
+                    raise
+            self.read_range = told_apart
+
+    def _raise_if_it_went(self, damaged):
+        from app.core.security import EncryptionError, ObjectChangedDuringRead
+        if (self._row_went is not None and isinstance(damaged, (ChecksumMismatch, EncryptionError))
+                and not isinstance(damaged, ObjectChangedDuringRead) and self._row_went()):
+            raise ObjectChangedDuringRead("The stored file was deleted while it was being read") from damaged
+
+    def _told_apart(self, pieces):
+        try:
+            yield from pieces
+        except Exception as damaged:
+            self._raise_if_it_went(damaged)
+            raise
 
     def chunks(self):
         """The plaintext, one piece at a time, with the checksum enforced before the last one."""
-        return verified_stream(self._chunks, self.checksum)
+        return self._told_apart(verified_stream(self._chunks, self.checksum))
 
     def pieces(self):
         """The plaintext, one piece at a time, WITHOUT the checksum check.
