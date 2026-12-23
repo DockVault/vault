@@ -40,7 +40,7 @@ def _sleep(tab: Page):
     held = []
     asks = "**/*"
     tab.wait_for_load_state("networkidle")
-    tab.route(asks, held.append)
+    tab.route(asks, lambda route: held.append(route))
     tab.evaluate("() => { window.__asleep = true; }")
 
     def wake():
