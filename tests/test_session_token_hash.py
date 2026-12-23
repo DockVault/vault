@@ -230,17 +230,48 @@ def test_the_rehash_runs_at_boot():
         "the boot rehash must be CALLED inside lifespan, not merely defined")
 
 
+# Where the hash itself is handed from one function to the next: a session is followed by it through its renewals, and
+# the plaintext of the later ones is known to nobody there. The module, and the one name that holds it.
+HANDED_ON_AS_THE_HASH = {"app/core/live_session.py": "stored", "app/core/session_end.py": "stored_token"}
+
+
 def test_no_plaintext_session_token_comparison_survives():
     """Every ActiveSession.session_token comparison, in ANY app module, must go through
     hash_session_token — globbed rather than a fixed file list so a new module can't reintroduce a
-    plaintext comparison unguarded. (\\s* spans newlines, so a wrapped right-hand side is caught.)"""
+    plaintext comparison unguarded. (\\s* spans newlines, so a wrapped right-hand side is caught.)
+    Or be with the hash that was handed on (HANDED_ON_AS_THE_HASH); the test below follows that one."""
     scanned = 0
     for path in sorted((ROOT / "app").glob("**/*.py")):
         src = path.read_text(encoding="utf-8")
         for m in re.finditer(r"\.session_token ==\s*([^\n]+)", src):
             scanned += 1
             rhs = m.group(1)
-            assert "hash_session_token" in rhs, (
+            handed_on = HANDED_ON_AS_THE_HASH.get(path.relative_to(ROOT).as_posix())
+            assert "hash_session_token" in rhs or (handed_on and re.match(handed_on + r"\W", rhs)), (
                 "%s compares session_token against a non-hashed value: %s"
                 % (path.relative_to(ROOT), rhs.strip()))
     assert scanned >= 8, "expected the known session_token comparison sites to be scanned, got %d" % scanned
+
+
+def test_what_is_handed_on_as_the_hash_was_hashed_or_read_from_a_row():
+    """Each value of ``stored`` in app/core/live_session.py is the hash of a token or what a session's row says took its
+    place, which is a hash as well; and whoever calls in from another module hashes first, or hands on what is one.
+    Mutations: the plain token handed on, at the start of a download or by a caller; the plain token of the new session
+    written in the row; why a session ended asked with the plain token."""
+    path = "app/core/live_session.py"
+    src = _read(path)
+    given = re.findall(r"^ *(?:self\._)?stored = (.+)$", src, re.M)
+    assert len(given) >= 4 and all(
+        "hash_session_token(" in value or value in ("row.renewed_as", "goes_on_with") for value in given), given
+    assert "goes_on_with = (self._ask or _ask_for_a_download)(self._claims, self._stored)" in src
+    calls = []
+    for module in sorted((ROOT / "app").glob("**/*.py")):
+        if module != ROOT / path:
+            calls += re.findall(r"live_session\.(?:stands_as|running_stands_as|note_use)\(([^\n]+)",
+                                module.read_text(encoding="utf-8"))
+    assert calls and all("hash_session_token(" in call for call in calls), calls
+    assert "    return reason_of_stored(db, hash_session_token(session_token))\n" in _read("app/core/session_end.py")
+    asked = re.findall(r"session_end\.(?:by_an_administrator|reason_of_stored)\(db, (.+)\)", "".join(
+        module.read_text(encoding="utf-8") for module in sorted((ROOT / "app").glob("**/*.py"))))
+    assert asked == ["self._stored"], asked
+    assert re.findall(r"\.renewed_as = (.+)", _read("app/services/sign_in.py")) == ["hash_session_token(new_session)"]
