@@ -51,7 +51,7 @@ def mia(people, monkeypatch):  # noqa: F811 -- the fixture imported above
     monkeypatch.setattr(api, "_user_for_token",
                         lambda token, db, let_in_before: db.get(m.User, uuid.UUID(token)))
 
-    async def _no_wait(db, *, account=None):
+    async def _no_wait(db, *_whose, **_what):
         db.rollback()
         return None
     # The transfer slot of a move to another vault is the admission's own business

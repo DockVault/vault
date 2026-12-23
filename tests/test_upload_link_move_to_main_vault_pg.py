@@ -91,7 +91,7 @@ def link(pg_url, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(api, "_user_for_token",
                         lambda token, db, let_in_before: db.get(m.User, uuid.UUID(token)))
 
-    async def _no_wait(db, *, account=None):
+    async def _no_wait(db, *_whose, **_what):
         db.rollback()
         return None
     # The transfer slot is the admission's own business (tests/test_copies_admitted_on_the_transfer_ceiling.py);

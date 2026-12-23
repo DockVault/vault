@@ -22,6 +22,7 @@ pytestmark = pytest.mark.unit
 def _api():
     set_bare_api_env()
     import app.api.api_server as S
+    S._busy_logged.clear()         # one line of a kind in ten seconds, and another test's may be the one
     return S
 
 
