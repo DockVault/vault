@@ -34,6 +34,7 @@ Object.assign(globalThis, {
     REPLACE_RETRY_MS: 20, answers: true, asked: 0,
     _serverAnswers: async () => { asked += 1; const a = answers; return typeof a === 'function' ? a() : a; },
     _replaceAfterSignIn: () => { opened += 1; }, showToast: (text) => said.push(text),
+    STILL_SIGNED_IN_ELSEWHERE: 'in another tab', dropped: [], _dropReasonNote: (text) => dropped.push(text),
     addEventListener: (type, fn) => { heard[type] = fn; },
     document: { visibilityState: 'visible', addEventListener: (type, fn) => { heard[type] = fn; },
         getElementById: (id) => forms[id] || null, removeEventListener: () => {} },
@@ -189,6 +190,12 @@ def test_a_tab_waits_for_a_sign_in_another_tab_has_sent_and_not_for_long():
         now += 1100; seen.push(SessionTabs.underWay());
         say('signing-in'); say('signed-in'); seen.push(SessionTabs.underWay()); out(seen);""") == [
             False, True, True, False, True, False, False]
+
+
+def test_that_the_person_is_signed_in_in_another_tab_is_said_no_longer_than_it_is_so():
+    assert _run(ENDED + "storage.setItem('authToken', mark('ana', 'two')); heard.storage({ key: 'authToken' });"
+                "const running = dropped.length; storage.removeItem('authToken'); heard.storage({ key: 'authToken' });"
+                "out([running, dropped]);") == [0, ["in another tab"]]
 
 
 def test_a_tab_says_when_it_signs_in():

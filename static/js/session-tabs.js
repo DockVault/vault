@@ -120,7 +120,7 @@
     // screen stays, and the tab looks again: in a moment, when it is shown, and when the network is back.
     async function look() {
         const stored = readMarker();
-        if (!stored) return;
+        if (!stored) { _dropReasonNote(STILL_SIGNED_IN_ELSEWHERE); return; }
         if (authToken) {
             if (stored !== authToken && window.SessionWatch) SessionWatch.takeToldRenewal(stored);
             return;

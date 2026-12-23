@@ -3,6 +3,8 @@
 A session that ends leaves every tab on the sign-in screen. The person signs in in one of them, and the others open by
 themselves as that person, each where it was, with nothing asked. A tab that is signed in when the same person signs in
 again elsewhere carries on, its upload included. Another account, or a temporary credential, opens nobody else's tab.
+
+"Sign out" in a tab that slept through all that ends its own session, and says that the person is still signed in.
 """
 import contextlib
 
@@ -10,6 +12,7 @@ import pytest
 from playwright.sync_api import Error, Page, expect
 
 from _sf_helpers import enroll_totp
+from _sign_out_helpers import tab_session
 from conftest import page_sign_in, personal, unique
 from test_ui_passkeys import NO_OFFER, _add_first_passkey, _close_account, authenticator  # noqa: F401 -- a fixture
 from test_ui_second_factor import _totp_next
@@ -35,6 +38,10 @@ WAKE = """() => { window.__asleep = false; document.dispatchEvent(new Event('vis
     if (authToken) apiRequest('/users/me').catch(() => {}); }"""       # signed in, the next thing it asks tells it
 
 
+# The person's first press in a tab that wakes, before it has heard of anything.
+WAKE_ON_SIGN_OUT = """() => { window.__asleep = false; document.getElementById('dropdown-logout-btn').click(); }"""
+
+
 def _sleep(tab: Page):
     """The tab hears nothing and asks nothing, as one a phone has put aside. Returns what wakes it."""
     held = []
@@ -43,9 +50,9 @@ def _sleep(tab: Page):
     tab.route(asks, lambda route: held.append(route))
     tab.evaluate("() => { window.__asleep = true; }")
 
-    def wake():
+    def wake(how=WAKE):
         assert tab.evaluate("() => window.__asleep") is True       # it is the page it was
-        tab.evaluate(WAKE)
+        tab.evaluate(how)
         for route in held:
             with contextlib.suppress(Error):                        # of a page that is being replaced by now
                 route.continue_()
@@ -284,6 +291,47 @@ def test_a_tab_that_could_not_check_its_sign_in_opens_again_when_it_is_reloaded(
     _in(tab, ana)
     _in(page, ana)
     assert errors == []
+
+
+@pytest.mark.parametrize("whose", ["their own", "another person's"])
+def test_sign_out_in_a_tab_that_slept_says_who_is_still_signed_in(page: Page, admin, ana, errors, whose):
+    """The tab missed a sign-out and a sign-in in another tab, and "Sign out" in it leaves the newer session: the
+    sign-in screen says so to the same person, or a reload would open the vault against what they think. Nothing is
+    said of another person's, and nothing once it has ended. The notices turned on here go with a session that goes on
+    as the same person's, and are turned off at another's."""
+    then = ana if whose == "their own" else admin.create_user(role="user")
+    try:
+        _sign_in(page, ana)
+        tab = _another(page, SLEEPER)
+        _in(tab, ana)
+        wake = _sleep(tab)
+        _sign_out(page)
+        _settled(page)
+        _submit(page, then)
+        _in(page, then)
+        newer = tab_session(page)
+        page.evaluate("(id) => localStorage.setItem('dockvault.push.owner', id)", ana["id"])     # turned on by then
+        wake(WAKE_ON_SIGN_OUT)
+        _settled(tab)
+        kept = ana["id"] if then is ana else None
+        assert tab.evaluate("() => localStorage.getItem('dockvault.push.owner')") == kept
+        said = tab.locator("#login-error")
+        if then is ana:
+            expect(said).to_have_text("You are still signed in in another tab.")
+            expect(said).to_be_visible()
+        tab.wait_for_timeout(1500)                             # in which a call would come, or a message
+        _in(page, then)
+        assert newer.answer() == 200
+        assert tab.evaluate("() => localStorage.getItem('authToken')") == newer.marker
+        _out(tab)
+        if then is ana:
+            expect(said).to_be_visible()
+            _sign_out(page)
+        expect(said).to_be_hidden()
+        assert errors == []
+    finally:
+        if then is not ana:
+            admin.delete_user(then["id"])
 
 
 def test_a_tab_that_wakes_before_the_network_is_back_waits_for_it(page: Page, ana, errors):

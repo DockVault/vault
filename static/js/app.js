@@ -4738,6 +4738,8 @@ const MESSAGE_NOT_SENT = 'The message you were writing was not sent.';
 const DOWNLOAD_STOPPED = 'Your download was stopped.';
 // Nor what was being saved under Your account, whose answer had not come: nobody can tell whether the vault took it.
 const MAYBE_NOT_SAVED = 'What you were saving under Your account may not be saved.';
+// "Sign out" in a tab that slept while the same person signed in again in another one ends its own session alone.
+const STILL_SIGNED_IN_ELSEWHERE = 'You are still signed in in another tab.';
 function _withWhatWasLost(reason, unsent, stopped, unsaved) {
     return [reason, unsent && MESSAGE_NOT_SENT, stopped && DOWNLOAD_STOPPED, unsaved && MAYBE_NOT_SAVED]
         .filter(Boolean).join(' ');
@@ -4861,6 +4863,12 @@ function _showReasonNote(reason) {
     note.style.display = 'block';
 }
 
+// The sentence is no longer so (static/js/session-tabs.js, look): it goes, and nothing else that stands there does.
+function _dropReasonNote(reason) {
+    const note = document.getElementById('login-error');
+    if (note && note.textContent === reason) { note.textContent = ''; note.style.display = 'none'; }
+}
+
 // Whether the last session of this tab ended on the page this one replaces, with its reason ('' for none); null when
 // it did not. One-shot: the key is deleted whatever the page then shows (the invitation and reset pages too).
 function _takeSignedOutNote() {
@@ -4903,6 +4911,9 @@ function logout(how, reason) {
     // poll on its way at the sign-out, a tab never told), which signs out in full.
     const storedToken = storage.getItem('authToken');
     const anotherSessionStored = !!storedToken && _sessionOf(storedToken) !== _sessionOf(endingToken);
+    // And it is the same person's: "Sign out" here leaves them signed in there, which the sign-in screen says.
+    const stillHere = anotherSessionStored && !!window.SessionTabs
+        && SessionTabs.samePersonRunning(endingToken, storedToken);
     // What the browser keeps for the session stays when the session does: another's (above), or this one, which a
     // sign-out of this tab alone leaves to the other tabs. Without its marker the next sign-in here would not be known
     // to follow it (static/js/session-tabs.js, signedIn), and would end those tabs' session under them.
@@ -4939,8 +4950,6 @@ function logout(how, reason) {
     // The page waits for it (at most PUSH_RESET_WAIT_MS) before it is replaced, so the notices shown are closed.
     let pushReset = null;
     if (window.Push && typeof window.Push.reset === 'function') {
-        const stillHere = anotherSessionStored && !!window.SessionTabs
-            && SessionTabs.samePersonRunning(endingToken, storedToken);
         try { pushReset = window.Push.reset(mode, asked, stillHere); } catch (_) {}
     }
     // A person's card, and every one kept on the page (static/js/person-card.js).
@@ -5162,7 +5171,7 @@ function logout(how, reason) {
     // was, and the page goes in the microtask after them. Nothing is painted in between.
     _pageEnded = true;
     queueMicrotask(_removeSignedInPage);
-    const said = typeof reason === 'string' ? reason : '';
+    const said = typeof reason === 'string' ? reason : (asked && stillHere ? STILL_SIGNED_IN_ELSEWHERE : '');
     if (replaceAfter) {
         _replacePageAfterSignOut(signOutOver, said, mode === SIGN_OUT_TOLD, asked, unsent, stopped, unsaved);
     }
