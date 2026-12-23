@@ -1696,9 +1696,9 @@ async function applyLoginPolicyLabel() {
 // shown or focused, as the told tab itself would have: many tabs told at once must not spend the request budget the
 // sign-in that follows needs. Any other page asks at once.
 // The note in the tab's name (SIGNED_OUT_NAME, written by _writeSignedOutKeys), read once as the page loads and the
-// name emptied at once. Any page can name a tab, so only a reason code from the app's own list and two flags (told;
-// a message was not sent) are taken from it; anything else is ignored, and the note never drops or hides a session
-// (_nameNoteReason).
+// name emptied at once. Any page can name a tab, so only a reason code from the app's own list and three flags (told;
+// a message was not sent; a download was stopped) are taken from it; anything else is ignored, and the note never
+// drops or hides a session (_nameNoteReason).
 var _nameNote = (function () {
     let note = null;
     try {
@@ -1708,7 +1708,7 @@ var _nameNote = (function () {
             const said = JSON.parse(name.slice('dv-signed-out:'.length));
             if (said && typeof said === 'object') {
                 const code = typeof said.c === 'string' ? said.c : '';
-                note = { code, told: said.t === true, unsent: said.u === true };
+                note = { code, told: said.t === true, unsent: said.u === true, stopped: said.d === true };
             }
         }
     } catch (_) { /* not the app's own note */ }
@@ -4662,26 +4662,32 @@ function _knownReason(code) {
 // A message half written when the session ended by itself is not kept in the browser: on a shared computer the next
 // person could read it. The sign-in screen says that it was not sent.
 const MESSAGE_NOT_SENT = 'The message you were writing was not sent.';
-function _withUnsent(reason, unsent) { return unsent ? `${reason} ${MESSAGE_NOT_SENT}`.trim() : reason; }
+// Nor is a download that was under way: it stopped with the session, and nothing else on the page is left to say so.
+const DOWNLOAD_STOPPED = 'Your download was stopped.';
+function _withWhatWasLost(reason, unsent, stopped) {
+    return [reason, unsent && MESSAGE_NOT_SENT, stopped && DOWNLOAD_STOPPED].filter(Boolean).join(' ');
+}
 
 // The reason the tab's name carries, as the app's own sentence; null when it carries none.
 function _nameNoteReason() {
     if (!_nameNote) return null;
-    return _withUnsent(_knownReason(_nameNote.code), _nameNote.unsent) || null;
+    return _withWhatWasLost(_knownReason(_nameNote.code), _nameNote.unsent, _nameNote.stopped) || null;
 }
 let _endedReason = '';
 let _endedTold = false;
 let _endedUnsent = false;
+let _endedDownload = false;
 
 function _writeSignedOutKeys() {
     try {
-        sessionStorage.setItem(SIGNED_OUT_REASON_KEY, _withUnsent(_endedReason, _endedUnsent));
+        sessionStorage.setItem(SIGNED_OUT_REASON_KEY, _withWhatWasLost(_endedReason, _endedUnsent, _endedDownload));
         if (_endedTold) sessionStorage.setItem(SIGNED_OUT_TOLD_KEY, '1');
         else sessionStorage.removeItem(SIGNED_OUT_TOLD_KEY);
     } catch (_) {}
     if (window.SessionTabs) SessionTabs.write();
     const note = { c: _reasonCode(_endedReason), t: _endedTold };
     if (_endedUnsent) note.u = true;
+    if (_endedDownload) note.d = true;
     try { window.name = SIGNED_OUT_NAME + JSON.stringify(note); } catch (_) {}
 }
 
@@ -4689,12 +4695,13 @@ function _writeSignedOutKeys() {
 // (static/js/push.js reset) before the page is replaced: a push service slow to answer never holds the page longer.
 const PUSH_RESET_WAIT_MS = 1500;
 
-function _replacePageAfterSignOut(signOutOver, reason, told, asked, unsent) {
+function _replacePageAfterSignOut(signOutOver, reason, told, asked, unsent, stopped) {
     if (_replacing) return;
     _replacing = true;
     _endedReason = reason ? String(reason) : '';
     _endedTold = !!told;
     _endedUnsent = !!unsent;
+    _endedDownload = !!stopped;
     _writeSignedOutKeys();
     let asking = false;
     let again = null;
@@ -4738,7 +4745,7 @@ function _signInEnded(message) {
     _signingIn = false;
     if (window.SessionTabs) setTimeout(() => SessionTabs.look(), 0);   // another tab may have signed in meanwhile
     if (!_replaceAttempt) return;
-    if (message) { _endedReason = String(message); _endedUnsent = false; }
+    if (message) { _endedReason = String(message); _endedUnsent = false; _endedDownload = false; }
     if (!_replaceWhenSignInEnds) return;
     _replaceWhenSignInEnds = false;
     _replaceAttempt();
@@ -4802,6 +4809,7 @@ function logout(how, reason) {
     // The next person's sign-in on this page holds its token here until the page goes (the wait for /users/me after
     // a second factor, the moment before the replacement unloads it): no tail of this session may sign it out.
     _renewedAway.clear();
+    const stopped = !asked && _downloadsOfThisSession.size > 0;    // the sign-in screen says so (DOWNLOAD_STOPPED)
     _downloadsOfThisSession.forEach((ctl) => { try { ctl.abort(); } catch (_) {} });
     _downloadsOfThisSession.clear();
     const replaceAfter = _appShown;
@@ -5071,8 +5079,8 @@ function logout(how, reason) {
     _pageEnded = true;
     queueMicrotask(_removeSignedInPage);
     const said = typeof reason === 'string' ? reason : '';
-    if (replaceAfter) _replacePageAfterSignOut(signOutOver, said, mode === SIGN_OUT_TOLD, asked, unsent);
-    _showReasonNote(_withUnsent(said, unsent));
+    if (replaceAfter) _replacePageAfterSignOut(signOutOver, said, mode === SIGN_OUT_TOLD, asked, unsent, stopped);
+    _showReasonNote(_withWhatWasLost(said, unsent, stopped));
 }
 
 // Load Dashboard Statistics
