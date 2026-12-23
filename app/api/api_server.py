@@ -2160,13 +2160,15 @@ class DevicePrincipal:
     secret). `in_grace` is True when the device authenticated with its PREVIOUS secret inside the
     rotation grace window — i.e. it has not caught up to the latest rotation. It is surfaced to the
     client in the refresh response so the client knows to ensure it holds the current secret; it
-    grants no extra authority, and no route gates on it."""
+    grants no extra authority. `secret_hash` is the stored form of the secret the request came with:
+    the refresh route asks under the device's lock whether it is the device's still."""
 
-    def __init__(self, device, in_grace: bool = False):
+    def __init__(self, device, in_grace: bool = False, secret_hash: Optional[str] = None):
         self.device = device
         self.device_id = device.id
         self.user_id = device.user_id
         self.in_grace = in_grace
+        self.secret_hash = secret_hash
 
 
 def _device_auth_401(reason: str) -> HTTPException:
@@ -2287,7 +2289,7 @@ async def get_current_device_principal(
     if owner is None or not owner.is_active or admin_locked(owner) or run_admins.is_one(owner):
         raise _device_auth_401("account-inactive")
 
-    return DevicePrincipal(device, in_grace=in_grace)
+    return DevicePrincipal(device, in_grace=in_grace, secret_hash=token_hash)
 
 
 def _not_signed_in() -> HTTPException:
@@ -10496,6 +10498,11 @@ async def refresh_device_secret_endpoint(
         raise _device_auth_401("device-suspended")
     if device.expires_at is not None and device.expires_at <= datetime.utcnow():
         raise _device_auth_401("device-expired")
+    # The secret again, too: a refresh with the same one, or the owner's restore, committed while this waited for the
+    # row has put another in its place, and the secret this request came with is the previous one now (as in_grace
+    # above). Without it one secret was exchanged twice, each answer with a new secret.
+    if device.secret_hash != principal.secret_hash:
+        raise _device_auth_401("device-secret-stale")
 
     new_secret = generate_device_secret()
     new_epoch = (device.epoch or 1) + 1

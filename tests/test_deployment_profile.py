@@ -656,7 +656,8 @@ def test_no_route_mints_a_temporary_credential_and_none_signs_in(deployment, tow
         return db.get(m.User, root)
 
     def device_dep(db=Depends(api.get_db)):
-        return api.DevicePrincipal(db.get(m.Device, device_id))
+        device = db.get(m.Device, device_id)
+        return api.DevicePrincipal(device, secret_hash=device.secret_hash)
     deployment.profile(P.PERSONAL)
     surfaces.serve_as(surfaces.ADMIN)
     api.app.dependency_overrides[uma.get_current_user] = admin_dep
@@ -1890,7 +1891,8 @@ def walk(deployment, town, monkeypatch):
         device_id = device.id
 
     def device_dep(db=Depends(api.get_db)):
-        return api.DevicePrincipal(db.get(m.Device, device_id))
+        device = db.get(m.Device, device_id)
+        return api.DevicePrincipal(device, secret_hash=device.secret_hash)
     overrides = {api.get_current_device_principal: device_dep, **_given_session.answers()}
     for name in SIGN_IN_MODULES:
         overrides[importlib.import_module(name).get_current_user] = user_dep
