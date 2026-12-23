@@ -14,8 +14,9 @@ What it reads:
   the same order, the same objects. A body of more than ON_LOOP_BYTES is read in a worker thread, not on the event
   loop.
 - A response that is not held, read as it passes: one that declares no length (a stream, such as the Activity page's
-  export), one that declares more than the cap, and one whose application sends more than the cap (what was
-  held is read, then the rest as it comes). Each piece is read after the end of the pieces before it (each decoy's
+  export), one that declares more than the cap, one that comes while HELD_TOGETHER is held for others (each until
+  its reader has taken it), and one whose application sends more than the cap (what was held is read, then the rest
+  as it comes). Each piece is read after the end of the pieces before it (each decoy's
   tail, the longest of its needles less one byte), so a value cut between two pieces is found, and then goes on as it
   came. A piece of more than ON_LOOP_BYTES is read in a worker thread. Each is counted in STREAMED by why.
 - A WebSocket: each frame the server sends, text or bytes, is read the same way, the frames of one socket as one
@@ -683,8 +684,12 @@ _INIT, _HOLDING, _PASSING, _SENT = "init", "holding", "passing", "sent"
 # Read as it passes, not held.
 _STREAMING = "streaming"
 # Why a response is read as it passes rather than held: it declares no length (or one that is no number), or more
-# than the cap.
-READ_PASSING = frozenset({"stream", "over_cap"})
+# than the cap, or too much is held for others at that moment.
+READ_PASSING = frozenset({"stream", "over_cap", "together"})
+# What is held for all responses together, past the first of them: a held one stays in memory until its reader has
+# taken it, and a reader may take nothing.
+HELD_TOGETHER = 8 * MiB
+_held_together = 0
 
 
 def _header(headers: Iterable, name: bytes) -> Optional[bytes]:
@@ -702,6 +707,9 @@ class _Reading:
         self.get_scanner = get_scanner
         self.faults: List[Tuple[str, str]] = []
         self.unusable = False      # the scanner could not be had: nothing more is read
+
+    def let_go(self) -> None:
+        """Nothing is held any more (a WebSocket's frames never are)."""
 
     def _scanner(self) -> Optional[Scanner]:
         if self.unusable:
@@ -736,6 +744,7 @@ class _Cycle(_Reading):
         self.response_mode, self.presented_mode, self.cap = response_mode, presented_mode, cap
         self.state = _INIT
         self.held: List[dict] = []
+        self.counted = 0           # of _held_together
         self.size = 0
         self.status: Optional[int] = None
         self.found: Dict[str, str] = {}
@@ -773,7 +782,18 @@ class _Cycle(_Reading):
             return "stream"
         if length < 0 or length > self.cap:
             return "over_cap"
+        global _held_together
+        if _held_together and _held_together + length > HELD_TOGETHER:
+            return "together"
+        self.counted = length
+        _held_together += length
         return None
+
+    def let_go(self) -> None:
+        """Nothing is held for this response any more."""
+        global _held_together
+        _held_together -= self.counted
+        self.counted = 0
 
     async def send(self, message):
         kind = message.get("type")
@@ -887,9 +907,9 @@ class _Cycle(_Reading):
 
     async def release(self) -> None:
         """Let out every message held, in order, as it came."""
-        held, self.held = self.held, []
-        for message in held:
-            await self._send(message)
+        held, self.held = self.held[::-1], []
+        while held:
+            await self._send(held.pop())
 
     async def release_quietly(self) -> None:
         """Let out what is held when the application failed: its error is the one that goes on."""
@@ -1112,9 +1132,12 @@ class ResponseTripwireMiddleware:
             try:
                 await cycle.release_quietly()
             finally:
+                cycle.let_go()
                 _settle_quietly(cycle)
             raise
         try:
             await cycle.finish()
         except Exception as exc:  # noqa: BLE001 - the response has gone out; nothing of this reaches it
             _note_fault("report", exc, [])
+        finally:
+            cycle.let_go()

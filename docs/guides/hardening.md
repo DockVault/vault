@@ -579,7 +579,8 @@ what the product does; you add your purposes, your legal basis, your people and 
 The response filter reads each response of the web server, and each WebSocket frame it sends, for the decoys'
 values before it goes out (`app/core/response_tripwire.py` says exactly what it reads and what it does not). It is on
 by default (`RESPONSE_TRIPWIRE`), and `RESPONSE_TRIPWIRE_MAX_BODY_MB` (4 by default) is the largest answer it holds
-whole before it lets it out; a larger one, or one with no declared length, is read piece by piece as it goes out.
+whole before it lets it out; a larger one, or one with no declared length, is read piece by piece as it goes out. So
+is one that comes while 8 MiB are held for others already, since each stays in memory until its reader has taken it.
 
 It does not read a stored file's own bytes: a download, a preview and a rendered preview, a public link's download, a
 file shown in a compliance case and its rendered preview, and a compliance case's export (an archive of the case's

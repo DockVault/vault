@@ -53,7 +53,7 @@
             other: 'something sent after the body', unfinished: 'ended before its body was whole',
             fault: 'a fault of the filter' },
         streamed: { stream: 'no length given', over_cap: 'larger than the filter holds',
-            overflow: 'grew past what the filter holds' },
+            overflow: 'grew past what the filter holds', together: 'too much was held for others at that moment' },
     };
 
     function el(tag, cls, text) {

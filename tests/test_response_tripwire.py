@@ -13,6 +13,7 @@ import inspect
 import json
 import re
 from collections import Counter
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -467,6 +468,47 @@ def test_a_body_at_the_cap_is_held_and_one_past_it_is_read_as_it_passes(state):
     assert found(state) == {(HIT, "database-row", "response.stream")}
     assert rt.STREAMED == Counter({"over_cap": 1}) and not rt.UNREAD
     assert len(sent) == len(messages) and all(a is b for a, b in zip(sent, messages))
+
+
+def test_what_is_held_for_readers_that_take_nothing_has_a_bound_together(state, monkeypatch):
+    """Past it a response is read as it passes, its decoy found all the same; the first is held whatever its size, and
+    what was held is given back when the response ends, whichever way. Mutations: no bound; the bound without the
+    first; not given back when the application fails or the client goes: caught."""
+    monkeypatch.setattr(rt, "HELD_TOGETHER", 300 * 1024)
+    body = b"x" * (200 * 1024 - len(ROW)) + ROW.encode()
+
+    async def go():
+        wait, sent = asyncio.Event(), Counter()
+
+        async def reads_nothing(name, message):
+            sent[name] += len(message.get("body") or b"")
+            if sent[name]:
+                await wait.wait()
+                if name == "goes":
+                    raise OSError("gone")
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        def begin(name):
+            app = rt.ResponseTripwireMiddleware(_stand_in(_response(body, pieces=4)), scanner=scanner)
+            return asyncio.ensure_future(app({"type": "http", "method": "GET", "path": "/x", "headers": []}, receive,
+                                             partial(reads_nothing, name)))
+        first = begin("goes")
+        await asyncio.sleep(0.05)
+        assert rt._held_together == len(body) and not rt.STREAMED
+        others = [begin(str(k)) for k in range(5)]
+        await asyncio.sleep(0.05)
+        assert rt._held_together == len(body) and rt.STREAMED == Counter({"together": 5})
+        wait.set()
+        await asyncio.gather(first, *others, return_exceptions=True)
+        assert rt._held_together == 0
+    run_coroutine(go())
+    assert found(state) == {(HIT, "database-row", "response.stream"), (HIT, "database-row", "response.body")}
+    rt.STREAMED.clear()
+    monkeypatch.setattr(rt, "HELD_TOGETHER", 10)
+    _run(_stand_in(_response(body, pieces=4)))
+    assert not rt.STREAMED and rt._held_together == 0
 
 
 @pytest.mark.parametrize("pieces", [
