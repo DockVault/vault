@@ -53,7 +53,7 @@ const state = { currentVault: { id: 'V', zk: true }, currentFolderId: null, curr
 const isZkVault = (v) => !!(v && v.zk);
 const zkGetCurrentDekVersion = async () => 1;
 const zkGetVaultDek = async () => 'dek';
-const zkGetWriteDek = async () => 'dek';
+let zkGetWriteDek = async () => 'dek';
 const zkNewObjId = () => 'obj-' + (zkNewObjId.n = (zkNewObjId.n || 0) + 1);
 const zkUploadNameCandidates = async () => ['bi'];
 const isCodedCryptoError = () => false, safeMessageForCode = () => '';
@@ -69,8 +69,16 @@ const asked = [];
 let ask = async () => answer;
 const resolveUploadConflict = (name) => { asked.push(name); return ask(name); };
 const noted = [];                                  // the skipped files the tray is told of, batch by batch
-const uploadManager = { items: new Map(), _samePlace: () => true, _holdsName: () => true, _epoch: 0, preparing: null,
+let _questions = Promise.resolve(), listed = true, modalOpen = false;
+const listedHere = () => listed;
+const document = { querySelector: () => (modalOpen ? {} : null) };
+const held = [];                                   // the rows the tray was asked to show meanwhile, and what they said
+const uploadManager = { items: new Map(), _samePlace: () => true, _holdsName: () => true, _epoch: 0, preparing: new Map(),
     noteSkipped(names, place) { if (names.length) noted.push([names, place.folderId]); },
+    holdPlaces(files, place, why) {
+        const h = { names: files.map((f) => f.name), said: [why], dropped: new Set(), over: false };
+        held.push(h);
+        return { say: (t) => h.said.push(t), wants: (f) => !h.dropped.has(f.name), end: () => { h.over = true; } }; },
     _sameNameRows: () => [], _knownFrom: (rows) => ({ rows }),
     enqueueNamed(list, place) { enqueued.push(...list.map(e => ({ name: e.name, size: e.file.size,
         sealedFrameByFrame: !!e.zkPlain, refusedButQueued: !e.zkPlain, replaces: e.replaces || null }))); } };
@@ -96,7 +104,8 @@ const drop = async (files, setup) => {
 def _upload_files(scenarios: str) -> dict:
     js = _js()
     lifted = "".join(_function(js, h) for h in (
-        "async function uploadFiles(files) {", "async function prepareUploads(arr, _place, epoch) {",
+        "async function uploadFiles(files) {", "async function prepareUploads(arr, _place, epoch, held) {",
+        "function askInTurn(ask) {", "function nameAsStored(name) {", "function withAnEnd(step) {",
         "function zkUploadDecision(size, sink, threshold) {",
         "function uniqueUploadName(name, existing) {"))
     return _node(UPLOAD_FILES % (lifted, scenarios))
@@ -127,9 +136,9 @@ def test_a_file_the_uploaders_context_could_never_download_is_refused_before_any
 
 def test_a_refused_entry_leaves_the_batch_with_the_destructive_step_it_carried():
     out = _upload_files("""
-    // 'big.bin' already exists as file F; the user answers "replace". The entry carries the delete
-    // of F. It is then refused (over the threshold in a buffered context) -- and must leave WITH
-    // that delete, or the uploader would remove F for a file that will never replace it.
+    // 'big.bin' already exists as file F; the user answers "replace". The entry carries F's id.
+    // It is then refused (over the threshold in a buffered context) -- and must leave WITH what it
+    // replaces, or the uploader would cancel an upload for a file that will never take its place.
     out.refusedOverwrite = await drop([file('big.bin', 1000), file('small.bin', 50)], () => {
         state.currentFiles = [{ id: 'F', name: 'big.bin', type: 'file' }];
         answer = { action: 'overwrite' };
@@ -143,12 +152,12 @@ def test_a_refused_entry_leaves_the_batch_with_the_destructive_step_it_carried()
     """)
     r = out["refusedOverwrite"]
     # (mutation: `if (false)` on the line above the filter -> the refused entry is enqueued,
-    # unsealed, with `replaces.deleteId === 'F'` -> red.)
+    # unsealed, with `replaces.files` naming F -> red.)
     assert [e["name"] for e in r["enqueued"]] == ["small.bin"], r
     assert all(e["replaces"] is None for e in r["enqueued"]), r
     assert not any(e["refusedButQueued"] for e in r["enqueued"]), r
     k = out["keptOverwrite"]
-    assert len(k["enqueued"]) == 1 and k["enqueued"][0]["replaces"]["deleteId"] == "F", k
+    assert len(k["enqueued"]) == 1 and k["enqueued"][0]["replaces"]["files"] == ["F"], k
 
 
 # ---- _run: each frame's MAC is persisted BEFORE its chunk is sent ------------------------------------
@@ -303,7 +312,7 @@ ONE_EACH = """
     // Every name but 'free' is taken, and the vault is not a zero-knowledge one: only the question matters here.
     state.currentVault = { id: 'V' };
     state.currentFiles = ['a', 'b', 'c'].map((name) => ({ id: 'id-' + name, name, type: 'file' }));
-    const went = () => enqueued.map((e) => [e.name, e.replaces && e.replaces.deleteId]);
+    const went = () => enqueued.map((e) => [e.name, e.replaces && e.replaces.files[0]]);
     const rest = async () => { for (let i = 0; i < 30; i++) await null; };
 """
 
@@ -332,11 +341,11 @@ def test_a_second_drop_waits_for_the_question_about_the_first():
     out.then = open.map(([name]) => name); out.meanwhile = went();
     open[1][1]({ action: 'overwrite' });
     out.counts = [await first, await second, await third];
-    Object.assign(out, { went: went(), noted, idle: uploadManager.preparing });""")
+    Object.assign(out, { went: went(), noted, idle: uploadManager.preparing.size });""")
     assert out["atOnce"] == ["a"], "a second question was asked beside an open one"
     assert out["then"] == ["a", "b"] and out["meanwhile"] == []
     assert out["went"] == [["b", "id-b"], ["free", None]] and out["noted"] == [[["a"], None]]
-    assert out["counts"] == [0, 1, 1] and out["idle"] is None
+    assert out["counts"] == [0, 1, 1] and out["idle"] == 0
 
 
 def test_a_third_drop_waits_for_the_second_when_the_first_is_through():
@@ -361,7 +370,7 @@ const said = [], heard = {};
 const part = (id) => heard[id] = heard[id] || { id, on: new Set(), classes: new Set(), value: '', textContent: '',
     classList: { add: (c) => heard[id].classes.add(c), remove: (c) => heard[id].classes.delete(c) },
     addEventListener: (_, fn) => heard[id].on.add(fn), removeEventListener: (_, fn) => heard[id].on.delete(fn),
-    focus() {}, select() {}, click: () => [...heard[id].on].forEach((fn) => fn()) };
+    focus() {}, select() {}, closest: () => part('replace-row'), style: {}, click: () => [...heard[id].on].forEach((fn) => fn()) };
 const radios = ['autorename', 'overwrite', 'rename'].map((value) => Object.assign(part('radio-' + value), { value }));
 const modal = Object.assign(part('upload-conflict-modal'), { querySelectorAll: () => radios,
     querySelector: () => radios.find((r) => r.checked) || null });
@@ -381,6 +390,18 @@ const window = { Dialogs: { own: (dialog, close) => { closeIt = close; } } };
     heard['uc-confirm'].click(); await rest(); out.second = [open(), answers.slice(1)];
     put('c'); heard['uc-skip'].click(); put('d'); heard['uc-close'].click(); await rest();
     out.rest = [open(), answers.slice(2)];
+    // Another name is held to Rename's rules, in the window itself.
+    out.names = [];
+    for (const typed of ['..', 'a/b', 'x'.repeat(256), 'tab\there.txt', ' ']) {
+        const before = answers.length; put('e'); radios.forEach((r) => { r.checked = r.value === 'rename'; });
+        heard['uc-rename'].value = typed; heard['uc-confirm'].click(); await rest();
+        out.names.push(open() ? heard['uc-error'].textContent : answers[before][1].name);
+        if (open()) { heard['uc-rename'].value = 'good'; heard['uc-confirm'].click(); await rest(); }
+    }
+    // "Skip this file" for all of them; closing the window is for this one alone.
+    put('f'); heard['uc-applyall'].checked = true; heard['uc-skip'].click();
+    put('g'); heard['uc-applyall'].checked = true; heard['uc-close'].click(); await rest();
+    out.all = answers.slice(-2).map(([, a]) => a);
     out.left = ['uc-confirm', 'uc-skip', 'uc-close', 'radio-rename'].map((id) => heard[id].on.size);
     process.stdout.write(JSON.stringify(out));
 })().catch(e => { process.stderr.write(String(e && e.stack || e)); process.exit(1); });
@@ -388,15 +409,22 @@ const window = { Dialogs: { own: (dialog, close) => { closeIt = close; } } };
 
 
 def test_every_way_of_closing_the_question_answers_it_once():
-    out = _node(QUESTION % _function(_js(), "function resolveUploadConflict(name, autoName, heldBy) {"))
-    skip = {"action": "skip"}
+    out = _node(QUESTION % "".join(_function(_js(), head) for head in (
+        "function nameAsStored(name) {", "function nameRefusal(name) {",
+        "function resolveUploadConflict(name, autoName, heldBy, standing) {")))
+    skip, closed = {"action": "skip", "applyAll": False}, {"action": "skip", "closed": True}
     assert out["asks"] == [True, "a"]
     # Escape or a click beside the window: this file is skipped, and the files behind it go on.
-    assert out["closed"] == [False, [["a", skip]]]
+    assert out["closed"] == [False, [["a", closed]]]
     # An answer that comes twice neither closes the next question nor answers it.
     assert out["late"] == [True, 1]
     assert out["second"] == [False, [["b", {"action": "overwrite", "name": "b", "applyAll": False}]]]
-    assert out["rest"] == [False, [["c", skip], ["d", skip]]]
+    assert out["rest"] == [False, [["c", skip], ["d", closed]]]
+    # (mutation: the typed name taken as it is -> a name the server refuses after the whole upload -> red.)
+    assert out["names"] == ['A name cannot be "." or "..".', 'A name cannot contain "/".',
+                            "A name can have at most 255 characters.", "tabhere.txt", "e - 1"], out["names"]
+    # (mutation: the button without "Apply to all" -> the next file is asked about again -> red.)
+    assert out["all"] == [{"action": "skip", "applyAll": True}, closed]
     assert out["left"] == [0, 0, 0, 0], "a button of the window still answers for an earlier file"
 
 
@@ -423,11 +451,69 @@ def test_a_sign_out_during_the_question_ends_every_batch():
     ask = (name) => new Promise((resolve) => open.push([name, resolve]));
     const first = uploadFiles([file('a', 1), file('free', 1)]), second = uploadFiles([file('free', 1)]);
     await rest();
-    uploadManager._epoch = 1; uploadManager.preparing = null;                        // as reset() leaves it
+    uploadManager._epoch = 1; uploadManager.preparing.clear();                    // as reset() leaves it
     open[0][1]({ action: 'skip' });                                                  // the closed window answers this
     out.counts = [await first, await second];
     Object.assign(out, { went: went(), noted, said });""")
     assert out == {"counts": [0, 0], "went": [], "noted": [], "said": []}
+
+
+def test_a_drop_while_the_folder_is_still_being_opened_is_refused_with_a_word():
+    # The open folder was already the new one while the page still showed the last one's files: a drop went into a
+    # folder nobody saw, asked about the wrong names, and "Replace" removed a file of the folder left behind.
+    out = _upload_files(ONE_EACH + """
+    ask = async () => ({ action: 'overwrite' });
+    listed = false; out.count = await uploadFiles([file('a', 1)]);
+    Object.assign(out, { went: went(), asked: asked.slice(), said: said.slice(), idle: uploadManager.preparing.size });
+    listed = true; out.then = await uploadFiles([file('a', 1)]);""")
+    assert (out["count"], out["went"], out["asked"], out["idle"]) == (0, [], [], 0), out
+    assert len(out["said"]) == 1 and "still being opened" in out["said"][0], out["said"]
+    assert out["then"] == 1
+
+
+def test_files_that_wait_are_in_the_tray_and_only_those_of_the_same_folder_wait():
+    out = _upload_files(ONE_EACH + """
+    const open = [];
+    ask = (name) => new Promise((resolve) => open.push([name, resolve]));
+    const first = uploadFiles([file('a', 1)]), second = uploadFiles([file('free', 1), file('b', 1)]);
+    await rest();
+    out.rows = held.map((h) => [h.names, h.said.slice(), h.over]);
+    state.currentFolderId = 'other';                                   // files for another folder do not wait
+    out.elsewhere = await uploadFiles([file('new', 1)]); out.wentAtOnce = went();
+    state.currentFolderId = null;
+    held[0].dropped.add('b');                                          // one that waits is taken out of the tray
+    open[0][1]({ action: 'skip' }); await first; out.second = await second;
+    Object.assign(out, { asked: asked.slice(), went: went(), after: held.map((h) => [h.said, h.over]) });""")
+    assert out["rows"] == [[["free", "b"], ["Waiting for the files before them"], False]], out["rows"]
+    assert out["elsewhere"] == 1 and out["wentAtOnce"] == [["new", None]], out
+    # (mutation: a file whose row was taken away uploaded all the same -> asked about -> red.)
+    assert out["asked"] == ["a"] and out["second"] == 1 and out["went"][-1] == ["free", None], out
+    assert out["after"][0][1] is True, "its placeholder stays beside the real row"
+
+
+def test_a_preparation_the_server_never_answers_ends_with_a_sentence():
+    out = _upload_files("""
+    const realInterval = setInterval; globalThis.setInterval = (fn) => realInterval(fn, 1);
+    zkGetWriteDek = () => new Promise(() => {});                       // the answer is lost
+    modalOpen = true;                                                  // a window asks for the passphrase meanwhile
+    const never = uploadFiles([file('a', 1)]);
+    out.whileOpen = await Promise.race([never, new Promise((r) => setTimeout(() => r('waits'), 200))]);
+    modalOpen = false;
+    out.count = await never; out.said = said.slice();
+    zkGetWriteDek = async () => 'dek';
+    out.next = await uploadFiles([file('a', 1)]);""")
+    assert out["whileOpen"] == "waits" and out["count"] == 0
+    assert len(out["said"]) == 1 and "did not arrive in time" in out["said"][0], out["said"]
+    assert out["next"] == 1, "the files after it wait for ever"
+
+
+def test_a_name_is_compared_as_the_server_stores_it():
+    out = _upload_files(ONE_EACH + """
+    ask = async () => ({ action: 'overwrite' });
+    out.count = await uploadFiles([file('a\\n', 1), file('\\t', 1)]);
+    Object.assign(out, { asked: asked.slice(), went: went() });""")
+    # (mutation: the name as the computer has it -> no question, and the server stores it over "a" unasked -> red.)
+    assert out["asked"] == ["a"] and out["went"] == [["a", "id-a"], ["download", None]], out
 
 
 # ---- the smoke alarms: the shape, on code with every comment gone ------------------------------------
@@ -437,9 +523,9 @@ def test_the_four_guarded_lines_are_where_they_were_on_comment_free_code():
     # block and trailing comments gone too -- so a line commented out at the end of another cannot
     # satisfy it. It is a smoke alarm beside the driven tests, never the guard.
     js = _js()
-    up = strip_comments(_function(js, "async function prepareUploads(arr, _place, epoch) {"))
+    up = strip_comments(_function(js, "async function prepareUploads(arr, _place, epoch, held) {"))
     assert up.count("if (zkUploadDecision(entry.file.size, state.downloadSink, MAX_BUFFERED_DOWNLOAD_BYTES) === 'refuse') {") == 1
-    assert up.count("if (refused.size) toUpload = toUpload.filter(e => !refused.has(e));") == 1
+    assert up.count("toUpload = toUpload.filter(e => !refused.has(e) && held.wants(e.file));") == 1
     run = strip_comments(_method(js, "async _run(id) {"))
     assert run.count("await this._persistResume(it);") == 1
     assert run.index("buf = await this._sealUploadChunk(it, i);") < run.index("await this._persistResume(it);") \

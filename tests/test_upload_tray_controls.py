@@ -125,7 +125,8 @@ const ZK_RESUME_MAX_FRAMES = 16384;
 const state = { currentVault: null };
 const log = [];                                  // requests AND toasts, in the order they happened
 const server = { refuse: new Set(), stored: new Set(), conflict: new Set(), unreachable: new Set(), stalled: new Set(), onGet: null,
-    park: new Set(), parked: new Map(), puts: [], held: null, onInit: null, completes: [] };
+    park: new Set(), parked: new Map(), puts: [], held: null, onInit: null, completes: [],
+    told: [] };                                  // what each finish was told
 const calls = () => log.filter(e => !e.startsWith('toast'));
 const toasts = () => log.filter(e => e.startsWith('toast'));
 const signals = [];                              // the signal each request was sent with, in order
@@ -159,11 +160,10 @@ const _fetch = async (url, opts) => {
     if (method === 'PUT') {
         return server.puts.shift() || { ok: true, status: 200, json: async () => ({ complete: true, bytes_received: 10 }) };
     }
-    if (url.endsWith('/delete')) {
-        if (server.park.has('file')) return new Promise(res => server.parked.set('file', res));
-        return server.refuse.has('file') ? { ok: false, status: 500 } : { ok: true, status: 200 };
+    if (url.endsWith('/complete')) {
+        server.told.push(JSON.parse(opts.body));
+        if (server.completes.length) return server.completes.shift();
     }
-    if (url.endsWith('/complete') && server.completes.length) return server.completes.shift();
     return { ok: true, status: 200, json: async () => ({}) };
 };
 const timers = [];                               // the fire point's wait, released by hand
@@ -172,16 +172,24 @@ const flush = () => { while (timers.length) timers.shift()(); };
 const settle = () => new Promise(r => setImmediate(r));
 const records = [];
 const zkUploadStore = { delete: async (id) => { records.push(id); }, put: async (rec) => { records.push('put ' + rec.sessionId); return { ok: true }; } };
-const document = { getElementById: () => null };
+// The question about a name: what it was asked, the answers to come, and whether another window is open.
+const questions = [], noted = []; let answers = [], modalOpen = false;
+const document = { getElementById: () => null,
+    querySelector: (sel) => (sel === '.modal.active' && modalOpen ? {} : null) };
+const resolveUploadConflict = async (...asked) => { questions.push(asked); return answers.shift(); };
+let _questions = Promise.resolve();
+ASK_IN_TURN
+const listedHere = () => true, formatBytes = (n) => n + ' B', parseServerTime = (t) => (t ? new Date(t) : null);
 const showError = (m) => log.push('toast error ' + m);
 const showInfo = (m) => log.push('toast info ' + m);
 const showWarning = (m) => log.push('toast warning ' + m);
 const loadVaultFiles = async () => {};
 const um = {
-    items: new Map(), _landed: [], _aborts: new Set(), seq: 100, _vaultHeaders() { return {}; }, render() {},
+    items: new Map(), _landed: [], _aborts: new Set(), preparing: new Map(), seq: 100, _vaultHeaders() { return {}; }, render() {},
     run(id) { return (this.lastRun = this._run(id)); },
     async _init(it) { log.push('init'); if (server.onInit) await server.onInit(it); it.sessionId = it.sessionId || 'renewed-sess'; },
     _reselect(id) { log.push('reselect ' + id); },
+    noteSkipped(names, place) { noted.push([names, place]); },
 %s
 };
 // An upload with every chunk already on the server: the next thing its run does is the fire point.
@@ -192,12 +200,12 @@ const sent = (id, sessionId, extra) => ({ id, order: 50, vaultId: 'V', folderId:
 const victim = (extra) => sent('v', 'old-sess', { order: 1, ...extra });
 // What the tray SHOWED the user when they chose to replace: only these may be cancelled for ours.
 const SHOWN = { sessions: ['old-sess', 'a-sess', 'w-sess', 's1', 's2', 's3'], items: ['v', 'q'] };
-const chose = (deleteId) => ({ deleteId: deleteId || null, known: SHOWN });
+const chose = () => ({ known: SHOWN });
 const ours = (extra) => sent('o', 'new-sess', { order: 2, replaces: chose(), ...extra });
 const fresh = (...its) => { log.length = 0; records.length = 0; timers.length = 0; um._landed = []; um._aborts = new Set(); um.seq = 100;
     server.refuse = new Set(); server.stored = new Set(); server.conflict = new Set(); server.unreachable = new Set(); server.stalled = new Set(); server.onGet = null;
     server.park = new Set(); server.parked = new Map(); server.puts = []; server.held = null;
-    server.onInit = null; server.completes = []; server.onRequest = null; signals.length = 0; server.getFails = false;
+    server.onInit = null; server.completes = []; server.told = []; noted.length = 0; server.onRequest = null; signals.length = 0; server.getFails = false;
     um.items = new Map(its.map(it => [it.id, it])); };
 const row = (id) => { const it = um.items.get(id);
     return it ? { status: it.status, cancelled: it.cancelled, error: it.error || null } : null; };
@@ -221,7 +229,11 @@ LIFTED = ("async _run(id) {", "async _serverHoldsAll(it) {", "async _fireReplace
           # the run's account: every request and every toast on the run's path asks it
           "_stale(it) {", "_send(it, url, opts, onBehalfOf, wanted) {", "_signedOutError() {", "_signedOut(err, it) {", "_say(it, fn) {",
           "async _persistResume(it) {", "_refusal(answer, sentence) {", "async _placeIsGone(it, reason) {",
-          "_fileAtHand(it) {")
+          "_fileAtHand(it) {",
+          # a name that another file has after all
+          "_mayReplace(it) {", "async _overdue(it) {", "_nameIsTaken(it, refusal) {", "_standingWords(it) {",
+          "async choose(id, byItself) {", "async _answered(it, answer) {", "_freeName(it, base) {",
+          "async _keepBoth(it) {", "async _ownName(it) {", "async _giveName(it, name) {")
 
 DEL_OLD, DEL_NEW = "DELETE /vaults/V/uploads/old-sess", "DELETE /vaults/V/uploads/new-sess"
 COMPLETE = "POST /vaults/V/uploads/new-sess/complete"
@@ -230,7 +242,7 @@ DROPPED = 'toast error Could not cancel the earlier upload of "X"; the new copy 
 REPLACED = 'toast info The earlier upload of "X" was replaced by this one.'
 REPLACED_2 = 'toast info 2 earlier uploads of "X" were replaced by this one.'
 CANCELLED_2 = 'toast info 2 earlier uploads of "X" were cancelled.'
-WARN_OTHER = 'toast warning Another upload of "X" is still in progress and may replace this copy when it finishes.'
+WARN_OTHER = 'toast warning Another upload of "X" is still in progress. When it is through, it asks you what to do with it.'
 REFUSED_ROW = "Could not cancel this upload — the server did not confirm it. Try again."
 # ... and when it was a newer upload asking, not the user, the row does not report a cancel they never made.
 REPLACER_REFUSED_ROW = ("A newer upload of this name tried to replace this one, but the server did not "
@@ -240,16 +252,23 @@ STRANDED_ROW = ("Not uploaded, but its data could not be removed from the server
 DROPPED_ANOTHER = ('toast error Another earlier upload of "X" could not be cancelled and is still in progress, '
                    'so the new copy was not uploaded.')
 REMOVING_ROW = "Not uploaded — removing its data from the server…"
-DEL_FILE = "POST /vaults/V/files/F/delete"
 CANCELLED_ONLY = 'toast info The earlier upload of "X" was cancelled.'
-NOT_REPLACED = ('toast error Could not replace "X": the existing file could not be removed, so it is '
-                'unchanged and the new copy was not uploaded.')
+
+
+def _server(methods: str, scenarios: str) -> str:
+    js = APP_JS.read_text(encoding="utf-8")
+    own = "".join(js[js.index(head):js.index("\n}\n", js.index(head)) + 3]
+                  for head in ("function askInTurn(ask) {", "function uniqueUploadName(name, existing) {"))
+    return SERVER.replace("ASK_IN_TURN\n", own) % (methods, scenarios)
 
 
 def _serve(scenarios: str, extra=()) -> dict:
-    """Run `scenarios` against the shipped methods in LIFTED (plus any `extra` heads)."""
+    """Run `scenarios` against the shipped methods in LIFTED (plus any `extra` heads). Whatever happens in them, the
+    uploader asks for no file's deletion: the server replaces a file in the step that stores the new one."""
     js = APP_JS.read_text(encoding="utf-8")
-    return _node(SERVER % ("".join(_method(js, h) for h in LIFTED + tuple(extra)), scenarios))
+    out = _node(_server("".join(_method(js, h) for h in LIFTED + tuple(extra)), scenarios))
+    assert "/files/" not in json.dumps(out), out
+    return out
 
 
 def test_a_cancel_the_server_refused_drops_the_replacement_by_name_and_never_commits():
@@ -285,7 +304,7 @@ def test_a_cancel_the_server_refused_drops_the_replacement_by_name_and_never_com
 
 def test_already_gone_is_gone():
     js = APP_JS.read_text(encoding="utf-8")
-    harness = (SERVER % ("".join(_method(js, h) for h in LIFTED), """
+    harness = (_server("".join(_method(js, h) for h in LIFTED), """
     fresh(victim(), ours()); await um._run('o'); out.gone = snap();
     """)).replace("server.refuse.has(sess) ? { ok: false, status: 500 }",
                   "sess === 'old-sess' ? { ok: false, status: 404 }")
@@ -361,7 +380,7 @@ def test_which_victims_are_cancelled_and_which_are_passed_over():
     fresh(victim({ status: 'done' })); um.items.set('o', ours({ order: ++um.seq }));
     um._noteLanded(um.items.get('v')); await um._run('o'); out.landedRightAfterOurDrop = snap();
     // ... but one that landed BEFORE ours was dropped is the committed file the user chose to replace.
-    fresh(victim({ status: 'done' }), ours({ order: 900, replaces: chose('F') }));
+    fresh(victim({ status: 'done' }), ours({ order: 900, replaces: chose() }));
     um._noteLanded(um.items.get('v')); await um._run('o'); out.landedBeforeOurDrop = snap();
     fresh(victim({ status: 'paused', paused: true }), ours()); await um._run('o'); out.paused = snap();
     fresh(victim({ status: 'needs-file', file: null, restored: true, order: 7000 }), ours()); await um._run('o'); out.waiting = snap();
@@ -385,7 +404,7 @@ def test_which_victims_are_cancelled_and_which_are_passed_over():
     right_after = out["landedRightAfterOurDrop"]
     assert COMPLETE not in right_after["log"] and right_after["log"][1:] == [DEL_NEW], right_after
     assert right_after["log"][0].startswith('toast error "X" was already uploaded by the earlier transfer')
-    assert out["landedBeforeOurDrop"]["log"] == [DEL_FILE, COMPLETE], out["landedBeforeOurDrop"]
+    assert out["landedBeforeOurDrop"]["log"] == [COMPLETE], out["landedBeforeOurDrop"]
     # Paused, or waiting for its file (rebuilt from the server, so its `order` says nothing): live.
     for key in ("paused", "waiting"):
         assert out[key]["log"] == [DEL_OLD, CANCELLED_ONLY, COMPLETE, REPLACED] and out[key]["v"] is None, out[key]
@@ -407,11 +426,10 @@ def test_a_replacement_the_user_cancelled_fires_nothing_on_its_way_out():
         flush(); await running;
         out[key] = snap();
     }
-    // ... and the other destructive step, an original file to delete: withdrawn while the run was
-    // still confirming what the server holds.
-    fresh(ours({ lastPut: null, replaces: chose('F') }));
+    // ... and withdrawn while the run was still confirming what the server holds.
+    fresh(victim(), ours({ lastPut: null }));
     server.onGet = () => { um.items.get('o').cancelled = true; };
-    await um._run('o'); out.beforeDelete = snap();
+    await um._run('o'); out.whileConfirming = snap();
     """)
     for key in ("cancelled", "cancelRefused"):
         r = out[key]
@@ -422,8 +440,8 @@ def test_a_replacement_the_user_cancelled_fires_nothing_on_its_way_out():
         assert r["v"] == {"status": "uploading", "cancelled": False, "error": None}, r
     assert out["cancelled"]["o"] is None
     assert out["cancelRefused"]["o"]["status"] == "error"
-    b = out["beforeDelete"]
-    assert b["log"] == ["GET /vaults/V/uploads/new-sess"], b     # no file delete, no commit
+    b = out["whileConfirming"]
+    assert b["log"] == ["GET /vaults/V/uploads/new-sess"], b     # no cancel, no commit
 
 
 def test_a_row_rebuilt_under_a_new_id_is_still_cancelled():
@@ -457,25 +475,135 @@ def test_a_row_rebuilt_under_a_new_id_is_still_cancelled():
     assert out["duringWaitRows"] == ["o"]
 
 
-def test_a_committed_file_and_an_upload_in_flight_are_both_dealt_with_uploads_first():
-    # One name, held twice: a committed file AND an upload still in flight. The entry used to name
-    # the file alone, so the upload in flight was nobody's victim and whichever finished last won.
-    # And the ORDER matters now that both steps can apply: the earlier upload first, the file after.
+def test_a_stored_file_is_left_to_the_server_and_named_in_the_finish():
+    # One name, held twice: a stored file AND an upload still in flight. The upload is cancelled from here; the file is
+    # replaced by the server, in the step that stores the new one. Deleted from here first, it was gone when that step
+    # was then refused, or never answered.
+    # (mutations: the page deletes the file again -> _serve is red; "replaces" left out of the finish -> red.)
     out = _serve("""
-    const both = () => fresh(victim(), ours({ replaces: chose('F') }));
-    both(); await um._run('o'); out.ok = snap();
+    const both = (extra) => fresh(victim(), ours({ mayReplace: ['F'], ...extra }));
+    const told = () => server.told.slice();
+    both(); await um._run('o'); out.ok = { ...snap(), told: told() };
     both(); server.refuse.add('old-sess'); await um._run('o'); out.cancelRefused = snap();
-    both(); server.refuse.add('file'); await um._run('o'); out.deleteRefused = snap();
+    both(); server.completes = [{ ok: false, status: 507, json: async () => ({ detail: 'no room' }) }];
+    await um._run('o'); out.refused = snap();
+    fresh(ours({ replaces: null })); await um._run('o'); out.nothingChosen = told();
     """)
-    assert out["ok"]["log"] == [DEL_OLD, DEL_FILE, CANCELLED_ONLY, COMPLETE, REPLACED], out["ok"]
-    # A refused cancel costs NOTHING: no delete request was ever made, so the original stands.
-    # (mutation: delete the file first again -> the delete is in this log -> red.)
-    assert out["cancelRefused"]["log"] == [DEL_OLD, DROPPED, DEL_NEW], out["cancelRefused"]
-    # A refused delete: "the existing file is unchanged" is true, and the cancel that did happen
-    # is said too -- nothing is left for the user to find out later.
-    assert out["deleteRefused"]["log"] == [DEL_OLD, DEL_FILE, CANCELLED_ONLY, NOT_REPLACED, DEL_NEW], out["deleteRefused"]
-    for key in ("cancelRefused", "deleteRefused"):
-        assert COMPLETE not in out[key]["log"] and out[key]["o"] is None
+    assert out["ok"]["log"] == [DEL_OLD, CANCELLED_ONLY, COMPLETE, REPLACED], out["ok"]
+    assert out["ok"]["told"] == [{"replaces": ["F"]}]
+    # Nobody was asked about a file: the finish says that none may be replaced.
+    assert out["nothingChosen"] == [{"replaces": "none"}]
+    assert out["cancelRefused"]["log"] == [DEL_OLD, DROPPED, DEL_NEW] and out["cancelRefused"]["o"] is None
+    assert out["refused"]["o"] == {"status": "error", "cancelled": False, "error": "no room"}, out["refused"]
+
+
+TAKEN = """
+    const standing = [{ id: 'G', size: 20, modified: null, modified_by_name: 'olga' }];
+    const taken = (how) => ({ ok: false, status: 409, json: async () => ({ detail: 'Another file with that name is in '
+        + 'this folder now.', reason: 'name_taken', can_replace: true, standing, ...how }) });
+    const shows = () => { const it = um.items.get('o'); return it && { name: it.fileName, status: it.status,
+        may: it.mayReplace, session: it.sessionId, renamed: !!it.renamed }; };
+    const through = async () => { for (let k = 0; k < 8; k++) await settle(); await um.lastRun; };
+    const rest = async () => { await through(); return { ...shows(), log: log.slice(), told: server.told.slice() }; };
+    state.currentVault = { id: 'V' }; state.currentFolderId = null;
+    state.currentFiles = [{ id: 'G', name: 'X', type: 'file' }, { id: 'H', name: 'X - 1', type: 'file' }];
+"""
+
+
+def test_a_name_taken_meanwhile_is_asked_about_and_nothing_is_sent_twice():
+    out = _serve(TAKEN + """
+    const say = async (answer, refused, extra) => {
+        fresh(ours({ replaces: null, mayReplace: ['F'], ...extra })); server.completes = [].concat(refused || taken());
+        answers = [].concat(answer); questions.length = 0;
+        await um._run('o'); const r = await rest(); return { ...r, asked: questions.slice() }; };
+    out.replace = await say({ action: 'overwrite', name: 'X' });
+    out.again = await say([{ action: 'overwrite', name: 'X' }, { action: 'skip', closed: true }], [taken(), taken()]);
+    out.rename = await say({ action: 'rename', name: 'Y' });
+    out.both = await say({ action: 'autorename', name: 'whatever' }, [taken(), taken(), taken()]);
+    out.skip = await say({ action: 'skip' }); out.skipped = noted.slice();
+    out.closed = await say({ action: 'skip', closed: true });
+    out.mayNot = await say({ action: 'overwrite', name: 'X' }, taken({ can_replace: false, standing: [] }));
+    out.busy = await (async () => { modalOpen = true; const r = await say({ action: 'overwrite', name: 'X' });
+        modalOpen = false; answers = [{ action: 'overwrite', name: 'X' }]; await um.choose('o'); return [r, await rest()]; })();
+    out.elsewhere = await (async () => { state.currentVault = { id: 'W' }; const r = await say({ action: 'overwrite' });
+        state.currentVault = { id: 'V' }; return r; })();
+    out.chat = await say([], taken(), { watch: () => {} });
+    """)
+    # Replaced after the second question: exactly the file it was about, in the session that is there.
+    # (mutations: the first answer's ids sent again; the session opened anew -> red.)
+    r = out["replace"]
+    assert r["log"] == [COMPLETE, COMPLETE] and r["status"] == "done", r
+    assert r["told"] == [{"replaces": ["F"]}, {"replaces": ["G"]}], r
+    assert r["asked"] == [["X", "X - 2", "taken", {"words": "20 B by olga", "canReplace": True}]], r
+    # Taken once more: asked once more, never replaced unasked.
+    again = out["again"]
+    assert again["status"] == "asks" and len(again["asked"]) == 2 and again["may"] == [], again
+    # Another name: the finish carries it, and what may be replaced is nothing again.
+    assert out["rename"]["told"][1] == {"replaces": "none", "new_name": {"file_name": "Y"}}, out["rename"]
+    assert out["rename"]["name"] == "Y" and out["rename"]["status"] == "done"
+    # "Keep both" goes on to the next free name by itself. (mutation: ask each time -> three questions -> red.)
+    both = out["both"]
+    assert [t.get("new_name") for t in both["told"]] == [
+        None, {"file_name": "X - 2"}, {"file_name": "X - 3"}, {"file_name": "X - 4"}], both
+    assert len(both["asked"]) == 1 and both["name"] == "X - 4" and both["status"] == "done", both
+    # "Skip" takes the upload back; closing the window does not: the row waits, with its bytes on the server.
+    assert out["skip"]["log"] == [COMPLETE, DEL_NEW] and out["skipped"] == [[["X"], {"vaultId": "V", "folderId": None}]]
+    assert out["closed"]["log"] == [COMPLETE] and out["closed"]["session"] == "new-sess", out["closed"]
+    assert out["closed"]["status"] == "asks"
+    # Somebody who may not replace, or not see, what stands there: the choice does nothing.
+    assert out["mayNot"]["log"] == [COMPLETE] and out["mayNot"]["status"] == "asks", out["mayNot"]
+    # Another window is open, or another vault: the row waits for its own button.
+    first, then = out["busy"]
+    assert first["asked"] == [] and first["status"] == "asks" and then["status"] == "done", out["busy"]
+    assert out["elsewhere"]["asked"] == [] and out["elsewhere"]["status"] == "asks"
+    # A file for a chat message: never asked about, never replaces.
+    assert out["chat"]["asked"] == [] and out["chat"]["name"] == "X - 2" and out["chat"]["status"] == "done", out["chat"]
+
+
+def test_an_answer_for_all_counts_for_the_rows_that_wait_now():
+    out = _serve(TAKEN + """
+    const waits = (id, extra) => sent(id, id + '-sess', { status: 'asks', standing: [{ id: 'of-' + id, size: 1 }],
+        canReplace: true, mayReplace: [], ...extra });
+    const all = async (answer) => { answers = [answer]; questions.length = 0; await um.choose('o'); await through();
+        return { asked: questions.length, rows: [...um.items.values()].map((it) => [it.id, it.status, it.mayReplace]) }; };
+    fresh(waits('o'), waits('p'), waits('q', { canReplace: false }), sent('r', 'r-sess', { status: 'error' }));
+    out.replace = await all({ action: 'overwrite', applyAll: true });
+    fresh(waits('o'), waits('p')); out.one = await all({ action: 'overwrite', applyAll: false });
+    fresh(waits('o'), waits('p')); out.skip = await all({ action: 'skip', applyAll: true });
+    fresh(waits('o'), waits('p')); out.signedOut = await (async () => {
+        answers = [{ then: (done) => { um.reset(); done({ action: 'overwrite' }); } }]; await um.choose('o');
+        return [log.slice(), um.items.size]; })();
+    """)
+    # (mutation: "all" also for a row that may not replace, or that does not wait -> red.)
+    assert out["replace"] == {"asked": 1, "rows": [["o", "done", ["of-o"]], ["p", "done", ["of-p"]], ["q", "asks", []],
+                                                   ["r", "error", None]]}, out["replace"]
+    assert [r[1] for r in out["one"]["rows"]] == ["done", "asks"], out["one"]
+    assert out["skip"] == {"asked": 1, "rows": []}, out["skip"]
+    assert out["signedOut"] == [[], 0], out["signedOut"]
+
+
+def test_an_upload_that_waited_too_long_says_so_and_can_be_sent_again():
+    out = _serve(TAKEN + """
+    const gone = (status, detail) => ({ ok: false, status, json: async () => ({ detail }) });
+    const late = async (answer, extra) => { fresh(ours({ replaces: null, ...extra })); server.completes = [answer];
+        await um._run('o'); const it = um.items.get('o');
+        const r = { row: row('o'), sig: um._controlSig(it), session: it.sessionId, held: it.received.size, records: records.slice() };
+        it.chunkSize = 10; it.file = { size: 10, slice: () => ({ arrayBuffer: async () => new ArrayBuffer(10) }) };
+        log.length = 0; um.resume('o'); await um.lastRun; return { ...r, log: log.slice(), after: row('o').status }; };
+    out.expired = await late(gone(410, 'Upload session expired'));
+    out.gone = await late(gone(404, 'Upload session not found'), { isZk: true, clientFileId: 'obj' });
+    fresh(ours({ replaces: null })); server.completes = [gone(404, 'Vault not found')];
+    await um._run('o'); out.other = { error: row('o').error, session: um.items.get('o').sessionId };
+    """)
+    for key in ("expired", "gone"):
+        r = out[key]
+        assert r["row"]["status"] == "error" and "waited too long" in r["row"]["error"], r
+        assert "Nothing was stored or replaced" in r["row"]["error"] and "again" in r["sig"], r
+        # (mutation: the dead session kept -> the retry asks it again and fails for ever -> red.)
+        assert r["session"] is None and r["held"] == 0, r
+        assert r["log"][:2] == ["init", "PUT /vaults/V/uploads/renewed-sess/chunks/0"] and r["after"] == "done", r
+    assert out["gone"]["records"][0] == "new-sess"
+    assert out["other"] == {"error": "Vault not found", "session": "new-sess"}
 
 
 def test_an_earlier_upload_whose_own_cancel_is_in_flight_is_not_taken_for_gone():
@@ -526,7 +654,7 @@ def test_after_a_reload_the_newer_of_two_rows_of_one_name_still_cancels_the_olde
     fresh(sent('o', 'new-sess', { lastPut: null })); await um._run('o'); out.alone = snap();
     """)
     # (mutation: do not adopt at the user's Resume -> the older row survives the pair -> red.)
-    assert out["adopted"] == {"deleteId": None, "known": {"sessions": ["old-sess"], "items": ["v"]}}, out["adopted"]
+    assert out["adopted"] == {"known": {"sessions": ["old-sess"], "items": ["v"]}}, out["adopted"]
     assert out["newerContinued"]["log"] == ["reselect o", DEL_OLD, CANCELLED_ONLY, COMPLETE, REPLACED], out["newerContinued"]
     assert out["newerContinued"]["v"] is None
     # The older one is nobody's replacement: it commits, the newer row stays, and continuing THAT
@@ -551,10 +679,10 @@ def test_only_a_row_the_tray_showed_the_user_is_ever_cancelled():
     fresh(ours({ startedAt: 1000 })); um.items.set('x', late(2000)); await um._run('o'); out.laterElsewhere = snap(); out.xLater = row('x');
     // Known by ROW where it had no session yet when the question was answered -- and it still
     // matches once its session exists.
-    fresh(sent('q', 'q-sess', { order: 1 }), ours({ replaces: { deleteId: null, known: { sessions: [], items: ['q'] } } }));
+    fresh(sent('q', 'q-sess', { order: 1 }), ours({ replaces: { known: { sessions: [], items: ['q'] } } }));
     await um._run('o'); out.knownByRow = snap();
     // Our OWN session, rebuilt as a second row by a refresh that ran while it was being opened.
-    fresh(ours({ replaces: { deleteId: null, known: { sessions: ['new-sess'], items: [] } } }),
+    fresh(ours({ replaces: { known: { sessions: ['new-sess'], items: [] } } }),
           sent('twin', 'new-sess', { status: 'needs-file', file: null, restored: true, order: 900 }));
     await um._run('o'); out.ownTwin = snap();
     """)
@@ -609,27 +737,15 @@ def test_a_cancel_clicked_during_the_last_destructive_request_is_not_answered_wi
     await um.cancel('o');                                       // the user cancels OURS meanwhile
     server.parked.get('old-sess')({ ok: true, status: 204 }); await running;
     out.duringRivalCancel = snap();
-    // ... and during the LAST one there is: the delete of the committed file. No turn of the loop
-    // follows it, so nothing reads the withdrawal again unless it is read there on purpose.
-    fresh(ours({ replaces: chose('F') })); server.park.add('file');
-    const last = um._run('o'); await settle();
-    await um.cancel('o');
-    server.parked.get('file')({ ok: true, status: 200 }); await last;
-    out.duringFileDelete = snap();
     """)
     # Held by the read at the top of the next turn.
     r = out["duringRivalCancel"]
     assert r["log"] == [DEL_OLD, DEL_NEW, CANCELLED_ONLY] and r["o"] is None, r
-    # (mutation: drop BOTH re-reads -- the one after the last step and the one before the commit --
-    # and the commit is in this log. Either alone still holds it, so each has its source pin below.)
-    f = out["duringFileDelete"]
-    assert f["log"] == [DEL_FILE, DEL_NEW] and f["o"] is None, f
 
 
-def test_a_cancel_or_a_pause_while_the_server_is_busy_is_not_answered_with_a_commit_or_a_delete():
+def test_a_cancel_or_a_pause_while_the_server_is_busy_is_not_answered_with_a_commit():
     """A busy answer (503 with Retry-After) is waited out and the request sent again; not one the user took back
-    meanwhile: the commit, and the delete of the file the upload replaces. Mutations: either one's ``wanted`` left
-    out: caught (it is in the log twice)."""
+    meanwhile. Mutation: ``wanted`` left out: caught (the commit is in the log twice)."""
     out = _serve("""
     const busy = () => ({ ok: false, status: 503, headers: { get: () => '1' }, json: async () => ({ detail: 'busy' }) });
     const meanwhile = async (its, act) => {                    // act while the page waits for the busy server
@@ -641,20 +757,11 @@ def test_a_cancel_or_a_pause_while_the_server_is_busy_is_not_answered_with_a_com
     await meanwhile([ours({ replaces: null })], () => um.cancel('o')); out.cancelled = snap();
     await meanwhile([ours({ replaces: null })], pause); out.paused = snap();
     log.length = 0; um.resume('o'); await um.lastRun; out.resumed = snap();
-    const deleting = async (act) => { let n = 0;
-        fresh(ours({ replaces: chose('F') })); server.park.add('file');
-        const running = um._run('o'); for (let k = 0; k < 6; k++) await settle();
-        server.park.delete('file'); server.parked.get('file')(busy()); for (let k = 0; k < 6; k++) await settle();
-        await act(); flush(); for (let k = 0; k < 6; k++) { await settle(); flush(); } await running; };
-    await deleting(() => um.cancel('o')); out.deleteCancelled = snap();
-    await deleting(pause); out.deletePaused = snap();
     """)
     assert out["waited"]["log"] == [COMPLETE, COMPLETE] and out["waited"]["o"] is None, out["waited"]
     assert out["cancelled"]["log"] == [COMPLETE, DEL_NEW] and out["cancelled"]["o"] is None, out["cancelled"]
     assert out["paused"]["log"] == [COMPLETE] and out["paused"]["o"]["status"] == "paused", out["paused"]
     assert out["resumed"]["log"][-1] == COMPLETE and out["resumed"]["o"]["status"] == "done", out["resumed"]
-    assert out["deleteCancelled"]["log"] == [DEL_FILE, DEL_NEW], out["deleteCancelled"]
-    assert out["deletePaused"]["log"] == [DEL_FILE] and out["deletePaused"]["o"]["status"] == "paused", out["deletePaused"]
 
 
 def test_an_upload_the_server_had_already_stored_is_finished_by_a_resume_and_sent_again_by_none():
@@ -663,13 +770,13 @@ def test_an_upload_the_server_had_already_stored_is_finished_by_a_resume_and_sen
     session's "completed" not read at the fire point, or after a reload (the chunk is sent again): caught."""
     out = _serve("""
     const stored = { status: 'completed', received_chunks: [], bytes_received: 10 };
-    fresh(ours({ lastPut: null, replaces: chose('F') })); server.held = stored;
+    fresh(ours({ lastPut: null, replaces: chose() })); server.held = stored;
     await um._run('o'); out.replacing = snap();
     fresh(ours({ received: new Set(), replaces: null, needsServerSync: true, chunkSize: 10,
         file: { size: 10, slice: () => ({ arrayBuffer: async () => new ArrayBuffer(10) }) } })); server.held = stored;
     await um._run('o'); out.reloaded = snap();
     """)
-    assert out["replacing"]["log"][-2:] == [DEL_FILE, COMPLETE] and out["replacing"]["o"]["status"] == "done", out
+    assert out["replacing"]["log"][-1] == COMPLETE and out["replacing"]["o"]["status"] == "done", out
     log = out["reloaded"]["log"]
     assert log[-1] == COMPLETE and not any(r.startswith("PUT") for r in log), log
     assert out["reloaded"]["o"]["status"] == "done", out["reloaded"]
@@ -752,7 +859,7 @@ def test_an_upload_whose_vault_is_gone_while_its_parts_go_offers_no_resume():
 
 def test_an_upload_that_may_not_begin_because_its_folder_is_gone_says_so_and_offers_the_open_one():
     js = APP_JS.read_text(encoding="utf-8")
-    out = _node(SERVER % ("".join(_method(js, h) for h in LIFTED + DRAWN + ("async _init(it) {",)), """
+    out = _node(_server("".join(_method(js, h) for h in LIFTED + DRAWN + ("async _init(it) {",)), """
     const authHeaders = () => ({}), authToken = null;
     """ + MINI_DOM + """
     const answer = (body) => ({ ok: false, status: 409, json: async () => body });
@@ -769,7 +876,7 @@ def test_an_upload_that_may_not_begin_because_its_folder_is_gone_says_so_and_off
 def test_a_skipped_file_stays_in_the_list_until_it_is_cleared_and_holds_no_name():
     js = APP_JS.read_text(encoding="utf-8")
     more = ("noteSkipped(names, place) {", "_newId() {", "_clearFinished() {")
-    out = _node(SERVER % ("".join(_method(js, h) for h in LIFTED + DRAWN + more), MINI_DOM + """
+    out = _node(_server("".join(_method(js, h) for h in LIFTED + DRAWN + more), MINI_DOM + """
     const place = { vaultId: 'V', folderId: null }, rows = () => [...um.items.values()];
     const names = () => tray._body.children.map((r) => seen(r.attrs['data-up-row']));
     fresh(); um.noteSkipped([], place); out.none = um.items.size;
@@ -790,16 +897,13 @@ def test_a_skipped_file_stays_in_the_list_until_it_is_cleared_and_holds_no_name(
 def test_the_fire_point_under_the_conditions_nothing_else_exercised():
     out = _serve("""
     // A session the server had expired: restarted under a new one, and the step still fires whole.
-    fresh(victim(), ours({ received: new Set(), lastPut: null, chunkSize: 10, replaces: chose('F'),
+    fresh(victim(), ours({ received: new Set(), lastPut: null, chunkSize: 10, replaces: chose(),
         file: { size: 10, slice: () => ({ arrayBuffer: async () => new ArrayBuffer(10) }) } }));
     server.puts = [{ ok: false, status: 410 }];
     await um._run('o'); out.expiredOnce = snap();
     // The server does NOT hold everything: nothing is fired, nothing is committed.
     fresh(victim(), ours({ lastPut: null })); server.held = { received_chunks: [], bytes_received: 0 };
     await um._run('o'); out.notAllHeld = snap();
-    // A committed file alone: removed, then the commit; refused, and nothing is uploaded.
-    fresh(ours({ replaces: chose('F') })); await um._run('o'); out.fileRemoved = snap();
-    fresh(ours({ replaces: chose('F') })); server.refuse.add('file'); await um._run('o'); out.fileRefused = snap();
     // A PAUSE is not a withdrawal -- nothing is said, nothing of ours is dropped -- but it is
     // honoured: no destructive step after it, the row waits as 'paused', and Resume finishes.
     fresh(victim({ status: 'completing' }), ours());
@@ -807,13 +911,8 @@ def test_the_fire_point_under_the_conditions_nothing_else_exercised():
     Object.assign(um.items.get('o'), { paused: true, status: 'pausing' });
     um.items.get('v').status = 'uploading'; flush(); await running; out.pausedMeanwhile = snap();
     log.length = 0; um.resume('o'); await um.lastRun; out.pausedThenResumed = snap();
-    // Paused while the LAST destructive request is out: that request is not undone, but no commit.
-    fresh(victim(), ours({ replaces: chose('F') })); server.park.add('file');
-    const last = um._run('o'); await settle(); await settle();
-    Object.assign(um.items.get('o'), { paused: true, status: 'pausing' });
-    server.parked.get('file')({ ok: true, status: 200 }); await last; out.pausedDuringDelete = snap();
     // NO LATCH ACROSS RUNS: the commit fails; Resume resolves everything again and commits.
-    fresh(ours({ lastPut: null, replaces: chose('F') }));
+    fresh(ours({ lastPut: null, replaces: chose() }));
     server.completes = [{ ok: false, status: 503, headers: { get: () => null }, json: async () => ({ detail: 'try later' }) }];
     await um._run('o'); out.commitFailed = snap();
     log.length = 0; um.resume('o'); await um.lastRun; out.thenResumed = snap();
@@ -842,32 +941,25 @@ def test_the_fire_point_under_the_conditions_nothing_else_exercised():
     server.puts = [{ ok: true, status: 200, json: async () => { await um.cancel('o'); return { complete: true, bytes_received: 10 }; } }];
     await um._run('o'); out.cancelledInLastPut = snap();
     """)
-    # (mutation: the restart drops what the upload replaces -> the file delete is missing -> red.)
+    # (mutation: the restart drops what the upload replaces -> the cancel is missing -> red.)
     assert out["expiredOnce"]["log"] == [
         "PUT /vaults/V/uploads/new-sess/chunks/0", "init", "PUT /vaults/V/uploads/renewed-sess/chunks/0",
-        DEL_OLD, DEL_FILE, CANCELLED_ONLY, "POST /vaults/V/uploads/renewed-sess/complete", REPLACED], out["expiredOnce"]
+        DEL_OLD, CANCELLED_ONLY, "POST /vaults/V/uploads/renewed-sess/complete", REPLACED], out["expiredOnce"]
     # (mutation: go on when the server does not hold everything -> the DELETE is in this log -> red.)
     held = out["notAllHeld"]
     assert held["log"] == ["GET /vaults/V/uploads/new-sess"], held
     assert held["o"]["status"] == "error" and held["o"]["error"].startswith("Could not confirm that the whole upload arrived")
     assert held["v"]["status"] == "uploading"
-    assert out["fileRemoved"]["log"] == [DEL_FILE, COMPLETE], out["fileRemoved"]
-    assert out["fileRefused"]["log"] == [DEL_FILE, NOT_REPLACED, DEL_NEW], out["fileRefused"]
     # (mutation: stop reading the pause at the fire point -> the DELETE and the commit are in the
     # first log -> red.)
     paused = out["pausedMeanwhile"]
     assert paused["log"] == [] and paused["o"]["status"] == "paused" and paused["v"]["status"] == "uploading", paused
     assert out["pausedThenResumed"]["log"] == [DEL_OLD, CANCELLED_ONLY, COMPLETE, REPLACED], out["pausedThenResumed"]
-    # The cancel that happened is said; nothing is committed and nothing is claimed as replaced.
-    # (mutation: stop reading the pause after the last destructive request -> the commit -> red.)
-    assert out["pausedDuringDelete"]["log"] == [DEL_OLD, DEL_FILE, CANCELLED_ONLY], out["pausedDuringDelete"]
-    assert out["pausedDuringDelete"]["o"]["status"] == "paused"
     failed = out["commitFailed"]
-    assert failed["log"] == ["GET /vaults/V/uploads/new-sess", DEL_FILE, COMPLETE], failed
+    assert failed["log"] == ["GET /vaults/V/uploads/new-sess", COMPLETE], failed
     assert failed["o"] == {"status": "error", "cancelled": False, "error": "try later"}, failed
-    # (mutation: a latch that remembers the step has fired -> the second pass skips the GET and the
-    # delete -> red.) The file is already gone by then; "gone" is an answer, not a failure.
-    assert out["thenResumed"]["log"] == ["GET /vaults/V/uploads/new-sess", DEL_FILE, COMPLETE], out["thenResumed"]
+    # (mutation: a latch that remembers the step has fired -> the second pass skips the GET -> red.)
+    assert out["thenResumed"]["log"] == ["GET /vaults/V/uploads/new-sess", COMPLETE], out["thenResumed"]
     assert out["thenResumed"]["o"]["status"] == "done"
     # (mutation: remove the in-flight mark -> the second entry does not return, and sends a GET of
     # its own -> red here, and two commits below.)
@@ -924,7 +1016,7 @@ def test_a_rival_cancelled_while_its_session_is_being_opened_leaves_no_orphan_se
     const holdInit = () => { server.onInit = (it) => it.id === 'q'
         ? new Promise(res => { opened = () => { it.sessionId = 'q-sess'; res(); }; }) : null; };
     fresh(sent('q', null, { order: 1, status: 'queued', received: new Set(), lastPut: null }),
-          ours({ replaces: { deleteId: null, known: { sessions: [], items: ['q'] } } }));
+          ours({ replaces: { known: { sessions: [], items: ['q'] } } }));
     holdInit();
     const rival = um._run('q'); await settle();
     const running = um._run('o'); await settle(); out.parked = timers.length;       // ours waits: nothing to delete yet
@@ -947,7 +1039,7 @@ def test_a_rival_cancelled_while_its_session_is_being_opened_leaves_no_orphan_se
     // A rival whose session NEVER finishes opening: past the wait it is not "cancelled" by taking
     // its row away -- nothing was deleted, and the session will exist a moment later.
     fresh(sent('q', null, { order: 1, status: 'queued', received: new Set(), lastPut: null }),
-          ours({ replaces: { deleteId: null, known: { sessions: [], items: ['q'] } } }));
+          ours({ replaces: { known: { sessions: [], items: ['q'] } } }));
     holdInit(); um._run('q'); await settle();
     const stuck = um._run('o');
     for (let k = 0; k < 220; k++) { await settle(); flush(); }
@@ -985,9 +1077,9 @@ def test_what_landed_is_forgotten_at_sign_out_but_never_while_an_answer_is_owed(
     // With no replacement waiting on them, old landings are bounded.
     fresh(); for (let k = 0; k < 260; k++) um._noteLanded({ vaultId: 'V', folderId: null, fileName: 'other-' + k });
     out.bounded = um._landed.length;
-    um.items.set('z', sent('z', 'z-sess')); um.preparing = new Promise(() => {});
+    um.items.set('z', sent('z', 'z-sess')); um.preparing.set('V/', new Promise(() => {}));
     um.reset();
-    out.afterReset = { landed: um._landed.length, items: um.items.size, seq: um.seq > 100, waits: !!um.preparing };
+    out.afterReset = { landed: um._landed.length, items: um.items.size, seq: um.seq > 100, waits: um.preparing.size > 0 };
     """)
     # (mutation: a flat shift at 200 -> the landing our replacement still has to ask about is
     # evicted, and it commits past the file that landed first -> red.)
@@ -1006,7 +1098,7 @@ def test_two_resume_clicks_behind_a_full_gate_are_one_run_and_a_landed_row_is_ne
     # row for a file that was safely there.
     js = APP_JS.read_text(encoding="utf-8")
     shipped_run = _method(js, "async run(id) {").replace("    async run(id) {", "    async shippedRun(id) {", 1)
-    out = _node(SERVER % ("".join(_method(js, h) for h in LIFTED) + shipped_run, """
+    out = _node(_server("".join(_method(js, h) for h in LIFTED) + shipped_run, """
     globalThis.transferGate = { q: [], run(fn) { return new Promise(res => this.q.push(() => fn().then(res))); } };
     um.run = um.shippedRun;
     fresh(ours({ status: 'paused', paused: true, lastPut: null }));
@@ -1068,7 +1160,7 @@ def test_a_row_whose_cancel_is_out_is_DRAWN_that_way_at_once():
     # button that did nothing, for as long as the request hung. The model was already pinned; this
     # reads the tray as the shipped render() draws it.
     js = APP_JS.read_text(encoding="utf-8")
-    out = _node(SERVER % ("".join(_method(js, h) for h in LIFTED + DRAWN), MINI_DOM + """
+    out = _node(_server("".join(_method(js, h) for h in LIFTED + DRAWN), MINI_DOM + """
     fresh(sent('w', 'wait-sess', { status: 'needs-file', file: null, paused: true }));
     um.render(); out.before = seen('w');
     server.park.add('wait-sess');
@@ -1113,7 +1205,7 @@ def test_an_earlier_upload_stays_known_when_its_session_is_re_opened():
     # committed straight past a live earlier upload of the name -- the one thing this step is for.
     out = _serve("""
     const pairKnownAsTheProductRecordsIt = () => { fresh(victim(), ours());
-        um.items.get('o').replaces = { deleteId: null, known: um._knownFrom([um.items.get('v')]) }; };
+        um.items.get('o').replaces = { known: um._knownFrom([um.items.get('v')]) }; };
     pairKnownAsTheProductRecordsIt(); out.recorded = um.items.get('o').replaces.known;
     const a = um.items.get('v'); a.sessionId = null; await um._init(a);        // as the 410 restart does
     out.stillToCancel = um._rivalsToCancel(um.items.get('o')).map(r => r.id);
@@ -1129,7 +1221,7 @@ def _gated(js: str, scenarios: str, extra=()) -> dict:
     # The SHIPPED run() and pause(), so the transfer gate is really in the path.
     shipped = _method(js, "async run(id) {").replace("    async run(id) {", "    async shippedRun(id) {", 1)
     methods = "".join(_method(js, h) for h in LIFTED + ("pause(id) {",) + tuple(extra)) + shipped
-    return _node(SERVER % (methods, "    um.run = um.shippedRun;\n" + scenarios))
+    return _node(_server(methods, "    um.run = um.shippedRun;\n" + scenarios))
 
 
 def test_a_commit_that_reports_parts_missing_is_retried_in_the_slot_it_holds_and_not_for_ever():
@@ -1200,7 +1292,7 @@ def test_a_picked_file_goes_to_the_row_that_holds_the_session_now():
     # handed to the row the chooser was opened for -- by then an object in no list -- and nothing
     # happened, silently.
     js = APP_JS.read_text(encoding="utf-8")
-    out = _node(SERVER % ("".join(_method(js, h) for h in LIFTED + ("_reselect(id) {", "async _continueWith(it, file) {", "async _continueWithInner(it, file) {")), """
+    out = _node(_server("".join(_method(js, h) for h in LIFTED + ("_reselect(id) {", "async _continueWith(it, file) {", "async _continueWithInner(it, file) {")), """
     const input = { style: {}, value: '', click() {} };
     Object.assign(document, { getElementById: (id) => (id === 'upload-reselect-input' ? input : null) });
     globalThis.isZkVault = () => false;
@@ -1303,8 +1395,8 @@ def test_two_files_of_one_name_in_one_drop_end_as_one_file_whichever_gets_there_
     # other. One direction is enough, because the second cannot LAND while the first is alive --
     # every order below ends with exactly one commit, and says which.
     out = _serve("""
-    const E1 = () => sent('e1', 'e1-sess', { order: 1, replaces: chose('F') });
-    const E2 = () => sent('e2', 'e2-sess', { order: 2, replaces: { deleteId: 'F', known: { sessions: [], items: ['e1'] } } });
+    const E1 = () => sent('e1', 'e1-sess', { order: 1, replaces: chose() });
+    const E2 = () => sent('e2', 'e2-sess', { order: 2, replaces: { known: { sessions: [], items: ['e1'] } } });
     const commits = () => log.filter(e => e.endsWith('/complete'));
     fresh(E1(), E2()); await um._run('e2'); await um._run('e1'); out.secondFirst = { log: log.slice(), commits: commits() };
     fresh(E1(), E2()); await um._run('e1'); await um._run('e2'); out.firstFirst = { log: log.slice(), commits: commits() };
@@ -1317,7 +1409,6 @@ def test_two_files_of_one_name_in_one_drop_end_as_one_file_whichever_gets_there_
     assert out["secondFirst"]["commits"] == [C2] and out["secondFirst"]["log"][0] == "DELETE /vaults/V/uploads/e1-sess"
     overtaken = 'toast error "X" was already uploaded by the earlier transfer, which finished first; the new copy was not uploaded.'
     assert out["firstFirst"]["commits"] == [C1] and overtaken in out["firstFirst"]["log"], out["firstFirst"]
-    assert out["firstFirst"]["log"].count(DEL_FILE) == 1                       # the original is deleted once
     assert out["parked"] == 1 and out["together"]["commits"] == [] and overtaken in out["together"]["log"], out["together"]
 
 
@@ -1394,30 +1485,27 @@ def test_the_source_half_on_code_only():
     # The WIDER list is read once, at the very end, and only to SAY that an earlier upload which was
     # not ours to cancel is still there -- never to decide what is cancelled.
     assert fire.count("this._liveRivals(it)") == 1
-    assert fire.index("this._liveRivals(it)") > fire.index("/delete`") and "showWarning(" in fire
+    assert "/delete" not in fire and "deleteId" not in js
     assert fire.count("|| !(await this.cancel(rival.id, it))) {") == 1
     assert fire.count("(rival.sessionId && rival.sessionId === it.sessionId)") == 1
     assert "replacesFired" not in js
     # Withdrawn is read at the top of EVERY turn -- so before each cancel, after each wait, and,
-    # on the turn that finds no rival left, before the file delete, with no await in between.
+    # on the turn that finds no rival left, with nothing awaited after it.
     # ... and a sign-out counts as withdrawn: the account the step would act for is gone.
     assert fire.count("const withdrawn = () => it.cancelled || it.status === 'error' || this._stale(it);") == 1
-    # ... once per turn, and once more after the last destructive request.
+    # ... once per turn; nothing is awaited between the last turn's read and the way out of the step.
     W, H = "if (withdrawn()) { sayCancelled(); return false; }", "if (held()) { sayCancelled(); return false; }"
     # Nothing in this step claims a REPLACEMENT: the commit comes after it and can still fail.
     assert "replaced by this one" not in fire and fire.count("return { cancelled };") == 1
-    assert fire.count(W) == 2 and fire.count(H) == 2
-    assert fire.rindex(W) > fire.index("/delete`") and fire.rindex(H) > fire.rindex(W)
-    assert fire.rindex(H) < fire.index("return { cancelled };")
+    assert fire.count(W) == 1 and fire.count(H) == 1
     loop = fire.index("for (let turn = 0; ; turn++) {")
     assert loop < fire.index(W) < fire.index(H) < fire.index("if (this._landedSince(it)) {") \
         < fire.index("const rival = this._rivalsToCancel(it)[0];") < fire.index("if (!rival) break;") \
-        < fire.index("await this.cancel(rival.id, it)") < fire.index("if (r.deleteId) {")
-    # `break` is the ONLY way out of the loop that goes on, and nothing is awaited between the
-    # loop's end and the delete request -- so the read at the top of that last turn still holds.
+        < fire.index("await this.cancel(rival.id, it)") < fire.index("this._liveRivals(it)")
+    # `break` is the ONLY way out of the loop that goes on, and nothing is awaited after the
+    # loop's end -- so the read at the top of that last turn still holds.
     assert fire.count("break;") == 1
-    after_loop = fire[fire.index("            cancelled++;\n        }\n"):fire.index("/delete`")]
-    assert after_loop.count("await ") == 1 and "await this._send(it, " in after_loop
+    assert "await " not in fire[fire.index("            cancelled++;\n        }\n"):]
     drop = _code(js, "async _dropReplacement(it, message) {")
     assert drop.index("showError(message);") < drop.index("it.status = 'error';") \
         < drop.index("if (!(await this.cancel(it.id))) {")
@@ -1459,7 +1547,8 @@ def test_the_source_half_on_code_only():
     assert "this.run(id)" not in run
     retry = run.index("return await this._run(id);")
     assert run.rindex("it._running = false;", 0, retry) > run.index("missing_chunks")
-    assert run.count("} finally {\n            this._aborts.delete(it._abort);\n            it._running = false;\n        }") == 1
+    assert run.count("} finally {\n            this._aborts.delete(it._abort);\n            it._running = false;\n"
+                     "            if (taken) this._nameIsTaken(it, taken);\n        }") == 1
     # The refusal is decided on the row as it is THEN; no snapshot of it is taken at entry.
     assert "waitingForFile" not in cancel and cancel.count("if (it.status === 'needs-file') {") == 1
     assert cancel.index("it.cancelled = false;") < cancel.index("if (it.status === 'needs-file') {")

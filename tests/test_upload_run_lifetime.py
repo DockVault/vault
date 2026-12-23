@@ -21,16 +21,16 @@ import pytest
 pytestmark = pytest.mark.unit
 
 from test_upload_tray_controls import (  # noqa: E402
-    _serve, COMPLETE, DEL_OLD, DEL_NEW, DEL_FILE, CANCELLED_ONLY, REPLACED,
+    _serve, COMPLETE, DEL_OLD, DEL_NEW, CANCELLED_ONLY, REPLACED,
 )
 
 
 def test_a_sign_out_before_the_fire_point_lets_no_delete_leave_and_says_nothing():
     # The earlier upload is finalising, so the fire point waits on a timer before cancelling it.
     # The account signs out during that wait. On the next turn nothing leaves: not the DELETE of
-    # the earlier upload, not the delete of the original, not the commit -- and no toast.
+    # the earlier upload, not the commit -- and no toast.
     out = _serve("""
-    fresh(victim({ status: 'completing' }), ours({ replaces: chose('F') }));
+    fresh(victim({ status: 'completing' }), ours({ replaces: chose() }));
     const run = um._run('o'); await settle();
     out.beforeSignOut = snap();
     um.reset();                                   // the account signs out mid-wait
@@ -41,7 +41,7 @@ def test_a_sign_out_before_the_fire_point_lets_no_delete_leave_and_says_nothing(
     b = out["beforeSignOut"]
     assert b["log"] == [], b                                  # still waiting: nothing has left yet
     a = out["after"]
-    # (mutation: `withdrawn` no longer reads the epoch -> DEL_OLD, DEL_FILE and COMPLETE leave under
+    # (mutation: `withdrawn` no longer reads the epoch -> DEL_OLD and COMPLETE leave under
     #  the next account's token -> red.)
     assert a["log"] == [], "a signed-out run went on: %r" % a["log"]
     assert a["records"] == []
@@ -57,7 +57,7 @@ def test_a_stale_run_at_the_fire_point_does_not_touch_the_next_accounts_rows():
     # request refused, a cancel marks the row cancelled and then errored -- the next account's
     # upload wrecked by a run that was never theirs. It stops at the top of its turn instead.
     out = _serve("""
-    fresh(victim({ status: 'completing' }), ours({ replaces: chose('F') }));
+    fresh(victim({ status: 'completing' }), ours({ replaces: chose() }));
     const run = um._run('o'); await settle();
     um.reset();                                   // the first account signs out mid-wait
     // The next account's upload of the same name, in the same place, dropped BEFORE ours in its
@@ -83,7 +83,7 @@ def test_a_delete_already_on_the_wire_at_sign_out_is_aborted_and_its_answer_is_n
     # nothing that follows it leaves.
     out = _serve("""
     // Layer 1: the request on the wire is torn down.
-    fresh(victim(), ours({ replaces: chose('F') })); server.park.add('old-sess');
+    fresh(victim(), ours({ replaces: chose() })); server.park.add('old-sess');
     let run = um._run('o'); await settle();
     out.left = log.slice();
     um.reset(); await settle();
@@ -93,8 +93,8 @@ def test_a_delete_already_on_the_wire_at_sign_out_is_aborted_and_its_answer_is_n
     out.torn = snap();
 
     // Layer 2: the answer arrives (this fetch does not honour the signal) -- the next request is
-    // refused by the epoch, so the original is not deleted and nothing is committed.
-    fresh(victim(), ours({ replaces: chose('F') })); server.park.add('old-sess');
+    // refused by the epoch, so nothing is committed.
+    fresh(victim(), ours({ replaces: chose() })); server.park.add('old-sess');
     run = um._run('o'); await settle();
     const answer = server.parked.get('old-sess');
     um._aborts.forEach(c => { c.abort = () => {}; });        // as if the abort had no effect
@@ -110,9 +110,9 @@ def test_a_delete_already_on_the_wire_at_sign_out_is_aborted_and_its_answer_is_n
     t = out["torn"]
     assert t["log"] == [DEL_OLD], t                                   # nothing after it
     a = out["answered"]
-    # (mutation: no epoch check in front of the file delete -> DEL_FILE leaves -> red.)
+    # (mutation: no epoch check in front of the commit -> COMPLETE leaves -> red.)
     assert a["log"] == [DEL_OLD], "after the answer, something left: %r" % a["log"]
-    assert DEL_FILE not in a["log"] and COMPLETE not in a["log"] and DEL_NEW not in a["log"]
+    assert COMPLETE not in a["log"] and DEL_NEW not in a["log"]
     assert not any(e.startswith("toast") for e in a["log"])
 
 
@@ -122,14 +122,14 @@ def test_no_toast_after_sign_out_on_any_way_out_of_the_fire_point():
     # each of them, with the sign-out landing just before the sentence.
     out = _serve("""
     // "The earlier upload was cancelled": the cancel is confirmed, the sign-out lands before
-    // the file delete that follows it.
-    fresh(victim(), ours({ replaces: chose('F') }));
+    // the commit that follows it.
+    fresh(victim(), ours({ replaces: chose() }));
     server.onRequest = async (m, url) => { if (m === 'DELETE' && url.endsWith('old-sess')) um.reset(); };
     let run = um._run('o'); await settle(); await run;
     out.cancelled = snap();
 
     // "Could not cancel the earlier upload": the refusal comes back after the sign-out.
-    fresh(victim(), ours({ replaces: chose('F') })); server.park.add('old-sess');
+    fresh(victim(), ours({ replaces: chose() })); server.park.add('old-sess');
     run = um._run('o'); await settle();
     const refuse = server.parked.get('old-sess');
     um._aborts.forEach(c => { c.abort = () => {}; });
@@ -138,10 +138,11 @@ def test_no_toast_after_sign_out_on_any_way_out_of_the_fire_point():
     await settle(); await run;
     out.refused = snap();
 
-    // "Another upload is still in progress": no rival to cancel, one that is not ours to cancel,
-    // the sign-out lands during the delete of the original.
-    fresh(sent('x', 'x-sess', { order: 1, replaces: null }), ours({ replaces: { deleteId: 'F', known: { sessions: [], items: [] } } }));
-    server.onRequest = async (m, url) => { if (url.endsWith('/delete')) um.reset(); };
+    // "Another upload is still in progress": one that is not ours to cancel; the sign-out lands
+    // while the run asks what the server holds.
+    fresh(sent('x', 'x-sess', { order: 1, replaces: null }),
+          ours({ lastPut: null, replaces: { known: { sessions: [], items: [] } } }));
+    server.onRequest = async (m) => { if (m === 'GET') um.reset(); };
     run = um._run('o'); await settle(); await run;
     out.warned = snap();
     """)
@@ -203,7 +204,7 @@ def test_the_next_account_uploads_normally_and_the_first_accounts_run_is_gone():
     um.reset(); await settle(); await stale;
     // The next account signs in and uploads the same name, replacing an earlier upload of its own.
     um.items = new Map([['v2', victim({ id: 'v2', sessionId: 'old-sess-2' })],
-        ['o2', ours({ id: 'o2', sessionId: 'new-sess-2', replaces: { deleteId: null, known: { sessions: ['old-sess-2'], items: ['v2'] } } })]]);
+        ['o2', ours({ id: 'o2', sessionId: 'new-sess-2', replaces: { known: { sessions: ['old-sess-2'], items: ['v2'] } } })]]);
     log.length = 0;
     await um._run('o2');
     out.next = snap(); out.nextStatus = um.items.get('o2') && um.items.get('o2').status;

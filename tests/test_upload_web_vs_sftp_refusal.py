@@ -93,6 +93,12 @@ def _zk_upload_decision_src(js: str) -> str:
     return m.group(0)
 
 
+def _helpers_src(js: str) -> str:
+    """What the staging path calls that touches nothing but its arguments and the page's open windows."""
+    return "".join(js[js.index(head):js.index("\n}\n", js.index(head)) + 3]
+                   for head in ("function askInTurn(ask) {", "function nameAsStored(name) {", "function withAnEnd(step) {"))
+
+
 def _upload_files_src(js: str) -> str:
     start = js.index("async function uploadFiles(files) {")
     return js[start:js.index("function setupFileDragDrop(", start)]
@@ -207,7 +213,7 @@ def test_upload_files_does_nothing_destructive_and_drops_a_refused_entry_before_
     # The refusal record is enacted ONCE, after the loop and before the single enqueue, by entry
     # identity; the loop never splices the array it walks. (mutation: drop the filter, or move it
     # below the enqueue -> red; splice inside the loop -> red.)
-    drop = "if (refused.size) toUpload = toUpload.filter(e => !refused.has(e));"
+    drop = "toUpload = toUpload.filter(e => !refused.has(e) && held.wants(e.file));"
     assert code.count(drop) == 1, "refused entries are not removed from the batch exactly once"
     assert code.count("uploadManager.enqueueNamed(toUpload, _place)") == 1 and code.count("enqueueNamed(") == 1
     assert code.index(drop) < code.index("uploadManager.enqueueNamed(toUpload, _place)")
@@ -239,7 +245,8 @@ def test_what_an_entry_replaces_travels_on_the_entry_and_names_no_upload():
     code = _strip_line_comments(_upload_files_src(APPJS.read_text(encoding="utf-8")))
     # ... and WHICH uploads may be cancelled for it is fixed at the user's answer: the rows the tray
     # holds under that name at that moment, and no others.
-    assert code.count("entry.replaces = { deleteId: id || null, known: uploadManager._knownFrom(_holders(file)) };") == 1
+    assert code.count("known: uploadManager._knownFrom(_holders(file)) };") == 1
+    assert code.count("entry.replaces = { files: idsByName.get(picked) || [], ") == 1
     for gone in ("cancelItemIds", "inFlightName", ".map(it => it.id)", "_pendingUpload"):
         assert gone not in code, f"uploadFiles notes uploads by id again: {gone}"
     # One question decides whether a picked name is taken, and it asks the uploader's resolver.
@@ -247,16 +254,16 @@ def test_what_an_entry_replaces_travels_on_the_entry_and_names_no_upload():
     # ... twice over: the question itself, and the "keep both" name, which has to be free among the
     # rows that can only be told by index as well.
     assert code.count("uploadManager._sameNameRows({") == 2
-    assert code.count("const autoName = await _uniqueName(file.name);") == 1
+    assert code.count("const autoName = await _uniqueName(picked);") == 1
     assert code.count("name = await _uniqueName(name);") == 1
     assert "= uniqueUploadName(file.name, existing)" not in code
     assert "if (!existing.has(file.name)) {" not in code
     # Zero-knowledge: each picked name's blind index exists BEFORE the question is asked, or a row
     # restored after a reload (placeholder name, index only) could not be recognised.
     # (mutation: derive it after the conflict loop -> red.)
-    assert code.index("for (const file of arr) _picked.set(file, await _indexOf(file.name));") \
+    assert code.index("for (const file of arr) _picked.set(file, await _indexOf(_named(file)));") \
         < code.index("const _nameIsHeld = (file) =>") \
-        < code.index("await resolveUploadConflict(file.name, autoName, _heldBy(file))")
+        < code.index("resolveUploadConflict(picked, autoName, _heldBy(file))")
 
 
 def test_who_an_upload_replaces_run_against_the_shipped_resolver():
@@ -276,8 +283,8 @@ const rows = [
     mk('paused', 3, { status: 'paused' }), mk('failed', 4, { status: 'error' }),
     mk('finalising', 5, { status: 'completing' }),
     mk('midCancel', 6, { cancelled: true }),                                  // its own DELETE still out
-    mk('ME', 10, { replaces: { deleteId: null } }),
-    mk('twin', 11, { replaces: { deleteId: null } }),                         // same drop, same name
+    mk('ME', 10, { replaces: {} }),
+    mk('twin', 11, { replaces: {} }),                         // same drop, same name
     mk('bystander', 12),                                                      // dropped AFTER us
     mk('waiting', 9000, { status: 'needs-file', restored: true }),            // re-keyed: order is new
     mk('unordered', undefined),                                               // put in the tray by hand
@@ -327,7 +334,7 @@ out.inTab = { first: ids(um._liveRivals(um.items.get('first'))), second: ids(um.
 um.items = new Map([mk('shownBySession', 1), mk('shownByRow', 2, { sessionId: null }), mk('neverShown', 3),
                     mk('ME', 10)].map(r => [r.id, r]));
 const me = um.items.get('ME');
-me.replaces = { deleteId: null, known: um._knownFrom([um.items.get('shownBySession'), um.items.get('shownByRow')]) };
+me.replaces = { known: um._knownFrom([um.items.get('shownBySession'), um.items.get('shownByRow')]) };
 um.items.get('shownByRow').sessionId = 's-late';            // it gains its session afterwards
 out.known = { recorded: me.replaces.known, toCancel: ids(um._rivalsToCancel(me)), live: ids(um._liveRivals(me)) };
 me.replaces = null; out.known.withoutAChoice = ids(um._rivalsToCancel(me));
@@ -405,15 +412,19 @@ const zkGetWriteDek = async () => 'dek';
 const eccLib = () => ({ nameBlindIndex: async (n) => { derived++; return 'bi:' + n; },
                         encryptName: async () => 'sealed' });
 const zkUploadNameCandidates = async (lib, n) => ['bi-old:' + n, 'bi:' + n];
+let _questions = Promise.resolve();
+const document = { querySelector: () => null }, listedHere = () => true;
+const uploadManagerRows = { wants: () => true, say() {}, end() {} };
 const zkNewObjId = () => 'obj', zkUploadDecision = () => 'seal', MAX_BUFFERED_DOWNLOAD_BYTES = 1, formatBytes = null;
 const isCodedCryptoError = () => false, safeMessageForCode = () => '';
 const zkWriteFailureMessage = (e) => (e && e.zkKeyMismatch) ? e.message
     : (isCodedCryptoError(e) ? safeMessageForCode(e.code, 'unlock') : 'Zero-knowledge encryption failed.');
 const uploadManager = { items: new Map(), enqueueNamed(entries, place) { enqueued.push(...entries); placed.push(place); },
+    preparing: new Map(), holdPlaces: () => uploadManagerRows,
     noteSkipped() {},
 """ + _resolver_src(js) + """
 };
-""" + unique + _upload_files_src(js) + """
+""" + unique + _helpers_src(js) + _upload_files_src(js) + """
 const row = (extra) => Object.assign({ id: 'r', order: 1, vaultId: 'V', folderId: null, fileName: 'X',
     status: 'uploading', cancelled: false, sessionId: 's' }, extra);
 const pick = async (rowExtra, zk, fileNames) => {
@@ -486,7 +497,7 @@ const pick = async (rowExtra, zk, fileNames) => {
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
     assert out["errors"] == []
-    held = {"asked": ["X"], "replaces": [{"deleteId": None, "known": {"sessions": ["s"], "items": ["r"]}}], "names": ["X"]}
+    held = {"asked": ["X"], "replaces": [{"files": [], "known": {"sessions": ["s"], "items": ["r"]}}], "names": ["X"]}
     free = {"asked": [], "replaces": [None], "names": ["X"]}
     assert out["free"] == free
     # (mutation: leave 'error' out of the held names again -> no question, nothing replaced -> red.)
@@ -498,20 +509,20 @@ const pick = async (rowExtra, zk, fileNames) => {
     assert out["place"] == {"vaultId": "V", "folderId": None}
     shown = {"sessions": ["s"], "items": ["r"]}
     # The SECOND of two picked files is the one held, by index: only it is asked about.
-    assert out["secondHeldByIndex"] == {"asked": ["b"], "replaces": [None, {"deleteId": None, "known": shown}],
+    assert out["secondHeldByIndex"] == {"asked": ["b"], "replaces": [None, {"files": [], "known": shown}],
                                         "names": ["a", "b"]}, out["secondHeldByIndex"]
     # Two files of one name: the first takes the name, so the second is asked.
     two = out["twoOfOneName"]
-    assert two["asked"] == ["X"] and two["replaces"] == [None, {"deleteId": None, "known": {"sessions": [], "items": []}}], two
+    assert two["asked"] == ["X"] and two["replaces"] == [None, {"files": [], "known": {"sessions": [], "items": []}}], two
     # (mutation: derive an index for every pick on a zero-knowledge vault -> 4 -> red.)
     assert out["derivedEmptyTray"] == 2 and out["derivedInTabRowOnly"] == 2, out
     assert out["derivedWithRestoredRow"] == 4
     # (mutation: always say 'file' -> red.)
     assert out["heldByUpload"] == ["upload"] and out["heldByFile"] == ["file"]
-    assert out["committed"]["replaces"] == [{"deleteId": "F", "known": {"sessions": [], "items": []}}]
-    # (mutation: count in-progress rows in idByName again -> deleteId 'upload:abc', held by 'file' -> red.)
+    assert out["committed"]["replaces"] == [{"files": ["F"], "known": {"sessions": [], "items": []}}]
+    # (mutation: count in-progress rows in idsByName again -> files ['upload:abc'], held by 'file' -> red.)
     assert out["othersInFlight"] == {"asked": ["X"], "names": ["X"],
-                                     "replaces": [{"deleteId": None, "known": {"sessions": [], "items": []}}]}, \
+                                     "replaces": [{"files": [], "known": {"sessions": [], "items": []}}]}, \
         out["othersInFlight"]
     assert out["heldByOthersInFlight"] == ["upload"]
     # (mutation: choose the "keep both" name against the names in the clear only -> 'report - 1.pdf',
@@ -560,10 +571,10 @@ def test_a_dropped_replacement_names_the_file_and_says_what_did_not_happen():
     runs = re.findall(r"(?:`[^`]*`\s*\+\s*)*`[^`]*`", fire)
     messages = ["".join(re.findall(r"`([^`]*)`", r)) for r in runs]
     messages = [m for m in messages if "not uploaded" in m]
-    # Five ways: the old file could not be removed; an earlier upload finished first; for an OLDER
+    # Four ways: an earlier upload finished first; for an OLDER
     # row the user continued, a NEWER upload of the name had already finished; the earlier upload
     # could not be cancelled; and -- after one that WAS cancelled -- ANOTHER could not be.
-    assert len(messages) == 5, messages
+    assert len(messages) == 4, messages
     assert sum(m.startswith("A newer upload of") for m in messages) == 1
     assert sum(m.startswith("Another earlier upload of") for m in messages) == 1
     for msg in messages:
@@ -579,7 +590,7 @@ def test_a_dropped_replacement_names_the_file_and_says_what_did_not_happen():
     assert 'cancelled === 1 ? `The earlier upload of "${name}" was cancelled.`' in fire
     assert '`${cancelled} earlier uploads of "${name}" were cancelled.`' in fire
     # ... and ONLY the cancels: what was replaced is said after the commit, by the run, never here.
-    assert fire.count("sayCancelled();") == 9 and "replaced by this one" not in fire
+    assert fire.count("sayCancelled();") == 5 and "replaced by this one" not in fire
 
 
 def test_a_file_sealed_as_it_uploads_has_no_raw_file_to_send_and_one_session_per_transfer():
@@ -778,22 +789,24 @@ const um = { items: new Map(), seq: 0, started: [], run(id) { this.started.push(
 };
 const shown = { sessions: ['s-old'], items: [] };
 um.enqueueNamed([
-    { file: { size: 5 }, name: 'X', replaces: { deleteId: 'F', known: shown } },
-    { file: { size: 5 }, name: 'Y' },
-    { file: { size: 5 }, name: 'X', replaces: { deleteId: 'F', known: shown } },
+    { file: { size: 5 }, name: 'X', replaces: { files: ['F'], known: shown } },
+    { file: { size: 5 }, name: 'Y', keepBoth: { base: 'Z', tried: [] } },
+    { file: { size: 5 }, name: 'X', replaces: { files: ['F'], known: shown } },
 ], { vaultId: 'V', folderId: 'F1' });
 const rows = [...um.items.values()];
 process.stdout.write(JSON.stringify({ replaces: rows.map(r => r.replaces), orders: rows.map(r => r.order),
-    places: rows.map(r => [r.vaultId, r.folderId]), shownUntouched: shown }));
+    places: rows.map(r => [r.vaultId, r.folderId]), may: rows.map(r => r.mayReplace), both: rows.map(r => r.keepBoth), shownUntouched: shown }));
 """
     done = subprocess.run([node, "-"], input=with_it(harness), capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
     first, other, second = out["replaces"]
-    assert first == {"deleteId": "F", "known": {"sessions": ["s-old"], "items": []}}
+    # What it may replace is on the row, by id; what nobody was asked about may replace nothing.
+    assert out["may"] == [["F"], [], ["F"]] and out["both"] == [None, {"base": "Z", "tried": []}, None], out
+    assert first == {"known": {"sessions": ["s-old"], "items": []}}
     assert other is None
     # (mutation: do not add the earlier entry of the same batch -> the twin is never cancelled -> red.)
-    assert second == {"deleteId": "F", "known": {"sessions": ["s-old"], "items": ["up_1"]}}, second
+    assert second == {"known": {"sessions": ["s-old"], "items": ["up_1"]}}, second
     assert out["shownUntouched"] == {"sessions": ["s-old"], "items": []}      # each row its own copy
     assert out["orders"] == [1, 2, 3]
     # (mutation: read the place from `state` again -> red.)
@@ -809,7 +822,7 @@ const API_BASE = '';
 let reply;
 const fetch = async () => ({ ok: true, json: async () => reply });
 const um = { _vaultHeaders() { return {}; },
-""" + "".join(_uploader_method(js, n) for n in ("_serverMs", "async _init", "_stale", "_send", "_signedOutError")) + """
+""" + "".join(_uploader_method(js, n) for n in ("_serverMs", "async _init", "_stale", "_send", "_signedOutError", "_mayReplace")) + """
 };
 const open = async (created_at) => { reply = { session_id: 'S', received_chunks: [], created_at };
     const it = { vaultId: 'V', isZk: false, fileName: 'X', file: { type: '' }, totalSize: 1, totalChunks: 1, chunkSize: 1, folderId: null };
@@ -869,17 +882,20 @@ def test_the_question_says_what_holds_the_name_run_against_the_shipped_dialog():
     node = shutil.which("node")
     assert node, "Node is required"
     js = APPJS.read_text(encoding="utf-8")
-    fn = js[js.index("function resolveUploadConflict(name, autoName, heldBy) {"):js.index("async function uploadFiles(files) {")]
+    fn = js[js.index("function resolveUploadConflict(name, autoName, heldBy, standing) {"):js.index("async function uploadFiles(files) {")]
     harness = """
 const els = {};
 const el = (id) => els[id] || (els[id] = { id, textContent: '', value: '', checked: false, disabled: false,
     addEventListener() {}, removeEventListener() {}, focus() {}, select() {},
-    querySelectorAll: () => [], querySelector: () => null, classList: { add() {}, remove() {} } });
+    querySelectorAll: () => [], querySelector: () => null, classList: { add() {}, remove() {} },
+    closest: () => el('row'), style: {} });
 const document = { getElementById: el }, window = {};
 """ + fn + """
-const ask = (by) => { resolveUploadConflict('X', 'X - 1', by);
-    return [els['uc-title'].textContent, els['uc-what'].textContent, els['uc-replace-label'].textContent]; };
-process.stdout.write(JSON.stringify({ upload: ask('upload'), file: ask('file'), unsaid: ask(undefined) }));
+const ask = (by, there) => { resolveUploadConflict('X', 'X - 1', by, there);
+    return [els['uc-title'].textContent, els['uc-what'].textContent, els['uc-replace-label'].textContent]
+        .concat(there ? [els.row.style.display] : []); };
+process.stdout.write(JSON.stringify({ taken: ask('taken', { words: '20 B by olga', canReplace: true }),
+    mayNot: ask('taken', { words: '', canReplace: false }), upload: ask('upload'), row: els.row.style.display, file: ask('file'), unsaid: ask(undefined) }));
 """
     done = subprocess.run([node, "-"], input=with_it(harness), capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -887,6 +903,13 @@ process.stdout.write(JSON.stringify({ upload: ask('upload'), file: ask('file'), 
     # (mutation: ignore what holds the name -> "already exists" for a file nobody can find -> red.)
     assert out["upload"] == ["File is still uploading", "is still being uploaded to this folder.",
                              "Replace the upload in progress"], out["upload"]
+    # A file that took the name after the first answer: what it is, where that may be seen, and "Replace" only for
+    # somebody who may.
+    assert out["taken"] == [
+        "Another file has this name now", "was put into the folder while yours was on its way (20 B by olga). "
+        "Nothing was replaced, and yours is not stored yet.", "Replace that file", ""], out["taken"]
+    assert out["mayNot"][1].startswith("was put into the folder while yours was on its way. ")
+    assert out["mayNot"][3] == "none" and out["row"] == ""
     existing = ["File already exists", "already exists in this folder.", "Replace the existing file"]
     assert out["file"] == existing and out["unsaid"] == existing      # and it is set back every time
     # The page has the three places the wording goes.

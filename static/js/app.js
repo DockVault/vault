@@ -16721,6 +16721,11 @@ async function loadVaultFiles(how = {}) {
     }
     const vault = state.currentVault;
     const folder = state.currentFolderId;
+    // An answer is drawn only while its folder is the open one, and never over a later answer.
+    const turn = state.listTurn = (state.listTurn || 0) + 1;
+    const wanted = () => !!state.currentVault && state.currentVault.id === vault.id
+        && (state.currentFolderId || null) === (folder || null)
+        && !(state.listed && state.listed.turn > turn && listedHere());
 
     try {
         console.log('Loading files for vault:', state.currentVault.id, 'folder:', state.currentFolderId);
@@ -16740,6 +16745,7 @@ async function loadVaultFiles(how = {}) {
         
         const shown = state.unlockedVaultId === vault.id;   // a refusal of what is on screen is put in words below
         const data = await apiRequest(url, { headers, silent: !!how.refused || shown });
+        if (!wanted()) return true;
         if (how.password && state.currentVault === vault) state.setVaultPassword(how.password);
         if (folder) goneLineOver();    // the line said the person is back at the top
 
@@ -16754,6 +16760,7 @@ async function loadVaultFiles(how = {}) {
         // legacy plaintext rows still at rest.
         if (isZkVault(state.currentVault)) {
             await zkDecryptListingNames(data.items || [], state.currentVault);
+            if (!wanted()) return true;
             zkSealLegacyNames(state.currentVault, data.items || []);  // fire-and-forget
         }
 
@@ -16768,6 +16775,8 @@ async function loadVaultFiles(how = {}) {
             return a.name.localeCompare(b.name);
         });
         state.currentFiles = items;
+        state.listed = { vaultId: vault.id, folderId: folder || null, path: [...(state.currentPath || [])],
+            files: items, turn };
         // Find in this folder belongs to the folder it was typed in: another folder or vault starts clear.
         const listingKey = `${state.currentVault.id}/${state.currentFolderId || ''}`;
         if (state._filesFilterKey !== listingKey) {
@@ -16797,15 +16806,21 @@ async function loadVaultFiles(how = {}) {
         }
 
         if (how.refused && how.refused(error)) return false;
+        if (!wanted()) return false;      // another folder is open by now, or this one is listed already
 
         // The vault itself was deleted, or taken from this person, while it is open here.
         if ((error.status === 403 || error.status === 404) && state.unlockedVaultId === vault.id
                 && await leaveVaultIfGone(vault.id)) return false;
 
+        // The page still shows the folder that was open before: that one is the open one again, or what is done next
+        // would be done in a folder nobody sees.
+        const stayed = backToTheListed(vault);
+
         // 2. Asked too often (429): in the server's words. Many a limit answers this, and few of them are about a
         // password. Said already where the request was not a silent one.
         if (error.status === 429) {
             if (!error.shown) showWarning(error.message);
+            if (stayed) showInfo(stayed);
             return false;
         }
 
@@ -16817,9 +16832,27 @@ async function loadVaultFiles(how = {}) {
         }
 
         // 4. Other errors
-        showError('Failed to load files: ' + error.message);
+        showError((stayed ? stayed + ' ' : '') + 'Failed to load files: ' + error.message);
         return false;
     }
+}
+
+// Is the list on the screen the open folder's? Not while a folder is being opened, nor before the first list.
+function listedHere() {
+    const l = state.listed;
+    return !!l && !!state.currentVault && l.vaultId === state.currentVault.id
+        && l.folderId === (state.currentFolderId || null) && l.files === state.currentFiles;
+}
+
+// A folder of `vault` could not be listed: the one the page shows is the open one again. Answers the sentence that says
+// so, or '' where nothing had to change.
+function backToTheListed(vault) {
+    const l = state.listed;
+    if (!l || l.vaultId !== vault.id || l.files !== state.currentFiles || listedHere()) return '';
+    state.currentFolderId = l.folderId;
+    state.currentPath = [...l.path];
+    updateBreadcrumb();
+    return 'The folder could not be opened, so you are still in the one before.';
 }
 
 // Get file icon based on extension (returns inline SVG markup from the sprite)
@@ -23253,6 +23286,8 @@ const uploadManager = {
     // This can.
     _landed: [],
     seq: 0,
+    // The batch being prepared for each folder (uploadFiles): "vault/folder" -> a promise, kept when it is in the tray.
+    preparing: new Map(),
     // One controller per run in flight; reset() aborts them all. See _send.
     _aborts: new Set(),
 
@@ -23262,8 +23297,8 @@ const uploadManager = {
     // takes the "nothing in flight" branch; then remove the body-level tray element outright.
     reset() {
         // The account is gone; the runs are not. Every request a run makes carries the LIVE token,
-        // so a run that outlives the sign-out would go on -- and, at its fire point, delete the
-        // last account's original UNDER THE NEXT ACCOUNT'S TOKEN, audited as them. Two things stop
+        // so a run that outlives the sign-out would go on -- and commit the last account's file
+        // UNDER THE NEXT ACCOUNT'S TOKEN, audited as them. Two things stop
         // it, because one covers only half: the epoch below refuses every request a run has not
         // yet made (checked in _send, in front of EACH one), and this abort tears down the ones
         // already on the wire, so the answer to a request that has left is never acted on either.
@@ -23271,7 +23306,7 @@ const uploadManager = {
         for (const ctl of this._aborts) { try { ctl.abort(); } catch (_) {} }
         this._aborts.clear();
         try { this.items.clear(); } catch (_) {}
-        this.preparing = null;     // the next person's files wait for nobody else's (uploadFiles)
+        this.preparing.clear();     // the next person's files wait for nobody else's (uploadFiles)
         // What landed names files of the account that just signed out. `seq` is NOT reset: it
         // only ever has to keep counting upwards.
         this._landed = [];
@@ -23374,12 +23409,12 @@ const uploadManager = {
         const folderId = place ? (place.folderId || null) : (state.currentFolderId || null);
         const minted = [];   // { name, id } of this batch, in order
         for (const { file, name, keyVersion, encName, encMime, nameBi, nameBiCandidates, clientFileId, blobId,
-                      zkPlain, replaces: chosen, watch }
+                      zkPlain, replaces: chosen, keepBoth, watch }
                 of entries) {
             const id = this._newId();
             // Two files of one name in one drop: the first is not in the tray yet when the question
             // is answered for the second, so it is added HERE to what the second replaces.
-            const replaces = chosen ? { ...chosen, known: {
+            const replaces = chosen ? { known: {
                 sessions: [...((chosen.known && chosen.known.sessions) || [])],
                 items: [...((chosen.known && chosen.known.items) || []),
                         ...minted.filter(m => m.name === (name || file.name)).map(m => m.id)] } } : null;
@@ -23399,8 +23434,13 @@ const uploadManager = {
                 // `zkPlain`, which only the writer session ever reads.
                 file: zkPlain ? null : file,
                 zkPlain: zkPlain || null, zkPipelined: !!zkPlain, zkStream: null, frameMacs: null,
-                // What this upload replaces, fired for THIS item once the server holds all of it.
+                // The earlier uploads this one takes the place of, cancelled once the server holds all of it.
                 replaces: replaces || null,
+                // The files it may replace, by id: the ones the person was shown when they said so. The server removes
+                // them in the one step that stores this file, and stores nothing when another file has the name.
+                mayReplace: (chosen && chosen.files) || [],
+                // "Keep both": the name it was picked under, to find the next free one from.
+                keepBoth: keepBoth || null,
                 // Who else waits for this file (the chat's message box): told the committed file when it lands,
                 // and why when it fails or is cancelled. Never persisted: after a reload nobody is waiting.
                 watch: watch || null,
@@ -23441,6 +23481,34 @@ const uploadManager = {
             totalSize: 0, totalChunks: 0, received: new Set(), sessionId: null,
             status: 'skipped', error: null, paused: false, cancelled: true });
         this.render();
+    },
+
+    // The files of a batch that is not in the tray yet, a row each, so that nobody has to wonder where they are:
+    // `why` is what they wait for. A row taken away takes its file out of the batch (`wants`).
+    holdPlaces(files, place, why) {
+        const rows = new Map();
+        for (const file of files) {
+            const id = this._newId();
+            rows.set(file, id);
+            this.items.set(id, { id, order: this.seq, vaultId: place.vaultId, folderId: place.folderId,
+                fileName: file.name, totalSize: file.size || 0, totalChunks: 0,
+                received: new Set(), sessionId: null, status: 'waiting', why,
+                error: null, paused: false, cancelled: false });
+        }
+        this.render();
+        return {
+            say: (text) => {
+                for (const id of rows.values()) { const it = this.items.get(id); if (it) it.why = text; }
+                this.render();
+            },
+            wants: (file) => !rows.has(file) || this.items.has(rows.get(file)),
+            end: () => {
+                let any = false;
+                for (const id of rows.values()) any = this.items.delete(id) || any;
+                rows.clear();
+                if (any) this.render();
+            },
+        };
     },
 
     // Rebuild the tray from the server's resumable sessions. Standard uploads need the
@@ -23624,6 +23692,10 @@ const uploadManager = {
     _refusal(answer, sentence) {
         const err = new Error(sentence);
         if (answer && typeof answer.reason === 'string') err.reason = answer.reason;
+        if (err.reason === 'name_taken') {
+            err.standing = Array.isArray(answer.standing) ? answer.standing : [];
+            err.canReplace = !!answer.can_replace && err.standing.length > 0;
+        }
         return err;
     },
 
@@ -23654,6 +23726,8 @@ const uploadManager = {
                 // Which encryption attempt these bytes are from. The server compares it and refuses
                 // to hand this attempt the chunks of a different one.
                 blob_id: it.isZk && it.blobId ? it.blobId : null,
+                // Asked before the bytes are sent; the finish asks again.
+                replaces: this._mayReplace(it),
             }),
         });
         if (!r.ok) {
@@ -23671,6 +23745,7 @@ const uploadManager = {
         }
         const data = await r.json();
         it.sessionId = data.session_id;
+        it.sendAgain = false;
         // When the SERVER says this session was opened: the one clock a row rebuilt from the
         // server's list shares with a row dropped here (see _earlier). 0 means unknown.
         // Kept from the FIRST session this row opened: re-opening one the server expired does not
@@ -23837,6 +23912,7 @@ const uploadManager = {
     },
 
     async _run(id) {
+        let taken = null;                                  // its name has another file after all: asked once it is over
         const it = this.items.get(id);
         if (!it || !(it.file || it.zkPlain)) return;
         // Never drive two uploaders against the same server session at once (a duplicate
@@ -24000,12 +24076,13 @@ const uploadManager = {
                 this.render();
             }
 
-            // THE FIRE POINT. What this upload replaces -- an original to delete, an in-flight
-            // upload to cancel -- is touched only now: the server holds EVERY chunk and exactly the
-            // declared number of bytes, and the next request commits. Not when the transfer starts
-            // (one that died halfway would already have cost the original), and not after the
-            // commit (a name rule could then refuse the finalize while the original still stood in
-            // the way). Per entry: this item's step, for this item's bytes.
+            // THE FIRE POINT. An earlier upload in flight that this one takes the place of is cancelled
+            // only now: the server holds EVERY chunk and exactly the declared number of bytes, and the
+            // next request commits. Not when the transfer starts: one that died halfway would already
+            // have cost the earlier upload. Per entry: this item's step, for this item's bytes.
+            //
+            // A stored FILE is never touched from here. The server replaces it in the one step that stores
+            // the new one, so whatever goes wrong -- refused, no room, the connection gone -- it is there.
             //
             // Only for an upload that REPLACES: one the user answered "replace" for, or a restored
             // row the user continued while the tray showed an earlier upload of its name. Every time
@@ -24031,8 +24108,8 @@ const uploadManager = {
                 // is said here, for every upload that reaches its commit. This whole step used to be
                 // gated on "replaces OR has live rivals"; narrowing it to `replaces` was right for the
                 // cancel and took the warning with it.
-                this._say(it, () => showWarning(`Another upload of "${it.fileName}" is still in progress and may replace this copy `
-                                             + `when it finishes.`));
+                this._say(it, () => showWarning(`Another upload of "${it.fileName}" is still in progress. When it is through, `
+                    + `it asks you what to do with it.`));
             }
             // Cancelled while the last request of that step was still out: its row may already
             // be gone, and an upload the user withdrew is not committed behind their back. Paused:
@@ -24057,10 +24134,15 @@ const uploadManager = {
             const wanted = () => !(takenBack = !!(it.cancelled || it.paused));
             const c = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}/complete`, {
                 method: 'POST',
-                headers: zkComplete
-                    ? { ...this._vaultHeaders(it.vaultId), 'Content-Type': 'application/json' }
-                    : this._vaultHeaders(it.vaultId),
-                body: zkComplete ? JSON.stringify({ file_id: it.clientFileId }) : undefined,
+                headers: { ...this._vaultHeaders(it.vaultId), 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    ...(zkComplete ? { file_id: it.clientFileId } : {}),
+                    replaces: this._mayReplace(it),
+                    // Given another name after the upload was opened (_giveName): the session has the first one.
+                    ...(it.renamed ? { new_name: it.isZk
+                        ? { enc_name: it.encName, name_bi: it.nameBi, name_bi_candidates: it.nameBiCandidates || null }
+                        : { file_name: it.fileName } } : {}),
+                }),
             }, undefined, wanted);
             if (takenBack) {                               // not committed, by the rule above
                 if (it.cancelled || it.status === 'error') return;
@@ -24104,6 +24186,9 @@ const uploadManager = {
                     return;
                 }
                 const d = e.detail;
+                if (typeof d === 'string' && /^Upload session (is expired|expired|not found)/.test(d)) {
+                    throw await this._overdue(it);
+                }
                 throw this._refusal(e, typeof d === 'string' ? d : (d && d.message) || 'Finalising failed');
             }
             if (it.isZk && it.sessionId) await zkUploadStore.delete(it.sessionId);  // committed — drop the saved record
@@ -24134,6 +24219,7 @@ const uploadManager = {
             // tray it would write into is the next account's.
             if (this._signedOut(err, it)) return;
             if (it.cancelled) return;
+            if (err.reason === 'name_taken') { taken = err; return; }
             it.status = 'error';
             it.error = err.message || String(err);
             if (err.reason === 'folder_gone' || err.reason === 'vault_gone') await this._placeIsGone(it, err.reason);
@@ -24148,7 +24234,157 @@ const uploadManager = {
         } finally {
             this._aborts.delete(it._abort);
             it._running = false;
+            if (taken) this._nameIsTaken(it, taken);
         }
+    },
+
+    // What the finish is told it may replace.
+    _mayReplace(it) {
+        return it.mayReplace && it.mayReplace.length ? it.mayReplace : 'none';
+    },
+
+    // Its time ran out, perhaps while it waited for an answer, and the server has let go of its bytes: the next run
+    // opens a new session and sends every one again. Answers the error that says so.
+    async _overdue(it) {
+        if (it.isZk && it.sessionId) await zkUploadStore.delete(it.sessionId);
+        it.sessionId = null;
+        it.received = new Set();
+        it.lastPut = null;
+        it.zkStream = null;
+        it.frameMacs = null;
+        it.renamed = false;                                // the new session is opened under the name it has now
+        it.sendAgain = true;
+        return Object.assign(new Error('This upload waited too long and the server removed what it had of it. Nothing '
+            + 'was stored or replaced. Press Send again to upload the file from the start.'), { overdue: true });
+    },
+
+    // ---- A name that another file has after all --------------------------------------------------
+    //
+    // The server stored nothing and removed nothing: a file the person was not asked about has the name (a colleague
+    // stored it, or renamed one to it, meanwhile). What was sent stays on the server. The row says what is there now
+    // and asks again, with the same choices; the window opens by itself only where it interrupts nothing.
+    //
+    // "Keep both" goes on to the next free name without asking, and so does a file a chat message waits for.
+    _nameIsTaken(it, refusal) {
+        if (it.paused) it.paused = false;                  // there is nothing left to pause: it waits for an answer
+        it.standing = refusal.standing;
+        it.canReplace = refusal.canReplace;
+        it.mayReplace = [];
+        it.status = 'asks';
+        this.render();
+        if (it.keepBoth || it.watch) { this._keepBoth(it); return; }
+        if (state.currentVault && String(state.currentVault.id) === String(it.vaultId)) this.choose(it.id, true);
+    },
+
+    // What stands in the way, in words.
+    _standingWords(it) {
+        const f = (it.standing || [])[0];
+        if (!f) return '';
+        const at = parseServerTime(f.modified);
+        const when = at ? `, changed ${at.toLocaleString()}` : '';
+        return formatBytes(f.size || 0) + when + (f.modified_by_name ? ` by ${f.modified_by_name}` : '');
+    },
+
+    // The question about a row that waits for its answer. `byItself`: not asked for by a click, so it gives way to
+    // whatever else is open, and the row's own button asks instead.
+    async choose(id, byItself) {
+        const it = this.items.get(id);
+        if (!it || it.status !== 'asks' || it.choosing) return;
+        it.choosing = true;
+        const epoch = this._epoch || 0;
+        const waits = (row) => (this._epoch || 0) === epoch && this.items.get(row.id) === row && row.status === 'asks';
+        try {
+            const name = await this._ownName(it);
+            const answer = await askInTurn(() => {
+                if (!waits(it) || (byItself && document.querySelector('.modal.active'))) return null;
+                return resolveUploadConflict(name, this._freeName(it, name), 'taken',
+                    { words: this._standingWords(it), canReplace: it.canReplace });
+            });
+            if (!answer || answer.closed || !waits(it)) return;      // closed: the row goes on waiting
+            // "Apply to all" is for the rows that wait for an answer now: the person sees what is in the way of each.
+            const rows = answer.applyAll && answer.action !== 'rename'
+                ? [...this.items.values()].filter(o => o.status === 'asks') : [it];
+            for (const row of rows) if (waits(row)) await this._answered(row, answer);
+        } finally {
+            it.choosing = false;
+        }
+    },
+
+    async _answered(it, answer) {
+        if (answer.action === 'skip') {
+            const place = { vaultId: it.vaultId, folderId: it.folderId };
+            if (await this.cancel(it.id)) this.noteSkipped([it.fileName], place);
+        } else if (answer.action === 'overwrite') {
+            if (!it.canReplace) return;
+            it.mayReplace = it.standing.map(f => f.id);
+            it.replaces = { known: this._knownFrom(this._sameNameRows(it)) };
+            it.askedAt = ++this.seq;
+            this._start(it);
+        } else if (answer.action === 'rename') {
+            if (await this._giveName(it, answer.name)) this._start(it);
+        } else {
+            await this._keepBoth(it);
+        }
+    },
+
+    // The first name like "a - 1.txt" that neither the open list, nor the tray, nor an earlier try has.
+    _freeName(it, base) {
+        const taken = new Set([base, ...((it.keepBoth && it.keepBoth.tried) || [])]);
+        if (listedHere() && this._samePlace(it, { vaultId: state.currentVault.id, folderId: state.currentFolderId })) {
+            state.currentFiles.forEach(i => { if (i.type !== 'folder') taken.add(i.name); });
+        }
+        for (const o of this.items.values()) {
+            if (o !== it && this._samePlace(o, it) && this._holdsName(o) && o.fileName) taken.add(o.fileName);
+        }
+        return uniqueUploadName(base, taken);
+    },
+
+    // Store it beside the file that is there. The server says when the next name is taken too, and this comes back
+    // here; not for ever: then the row asks.
+    async _keepBoth(it) {
+        const k = it.keepBoth || (it.keepBoth = { base: await this._ownName(it), tried: [] });
+        if (!k.tried.includes(it.fileName)) k.tried.push(it.fileName);
+        const name = this._freeName(it, k.base);
+        if (k.tried.length > 100) { it.keepBoth = null; this.render(); return; }
+        k.tried.push(name);
+        if (await this._giveName(it, name)) this._start(it);
+    },
+
+    // The name a row was picked under. One rebuilt from the server in a zero-knowledge vault shows a placeholder: its
+    // own is in the sealed one it kept.
+    async _ownName(it) {
+        if (!it.isZk || !it.restored) return it.fileName;
+        try {
+            const dek = await zkGetVaultDek(it.vaultId, it.zkKeyVersion);
+            return await eccLib().decryptName(it.encName, dek, it.vaultId, 'name', it.zkKeyVersion, it.clientFileId);
+        } catch (_) {
+            return (it.zkPlain && it.zkPlain.file && it.zkPlain.file.name) || it.fileName;
+        }
+    },
+
+    // Give it another name. The bytes that were sent stay: the finish carries the new name.
+    async _giveName(it, name) {
+        if (it.isZk) {
+            try {
+                const lib = eccLib();
+                const dek = await zkGetWriteDek(it.vaultId, it.zkKeyVersion, 'uploaded');
+                it.encName = await lib.encryptName(name, dek, it.vaultId, 'name', it.zkKeyVersion, it.clientFileId);
+                it.nameBi = await lib.nameBlindIndex(name, dek, it.vaultId, it.zkKeyVersion);
+                it.nameBiCandidates = await zkUploadNameCandidates(lib, name, it.vaultId, it.zkKeyVersion, dek);
+            } catch (e) {
+                this._say(it, () => showError(zkWriteFailureMessage(e)));
+                this.render();
+                return false;
+            }
+        }
+        it.fileName = name;
+        it.renamed = !!it.sessionId;
+        it.replaces = null;                                // that was about the name it had
+        it.mayReplace = [];
+        if (it.isZk && it.sessionId) await this._persistResume(it);
+        const row = document.querySelector(`#upload-tray .up-row[data-up-row="${it.id}"] .up-name`);
+        if (row) { row.textContent = name; row.title = name; }
+        return !it.cancelled && this.items.get(it.id) === it;
     },
 
     // The folder this upload was going into was deleted or moved to another vault, or its vault was deleted. Nothing
@@ -24277,12 +24513,17 @@ const uploadManager = {
             try {
                 const r = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}`,
                     { headers: this._vaultHeaders(it.vaultId) });
+                if (r.status === 404 || r.status === 410) throw await this._overdue(it);
                 if (!r.ok) return false;
                 const d = await r.json();
+                if (d.status === 'expired') throw await this._overdue(it);
                 if (d.status === 'completed') return true;   // stored already, its answer lost on the way
                 s = { complete: (d.received_chunks || []).length >= it.totalChunks,
                       bytes_received: d.bytes_received };
-            } catch (_) { return false; }
+            } catch (e) {
+                if (e && e.overdue) throw e;
+                return false;
+            }
         }
         return !!s.complete && s.bytes_received === it.totalSize;
     },
@@ -24322,7 +24563,7 @@ const uploadManager = {
     // gone: cancelled, with no server session left. Paused, failed, waiting for its file,
     // finalising, even with a cancel of its own still in flight -- every one of those can finish.
     _holdsName(o) {
-        return o.status !== 'done' && !(o.cancelled && !o.sessionId);
+        return o.status !== 'done' && o.status !== 'waiting' && !(o.cancelled && !o.sessionId);
     },
     _sameNameRows(probe) {
         // Never a second row for the SAME session: a refresh that runs while a row's session is
@@ -24385,7 +24626,7 @@ const uploadManager = {
         if (it.replaces) return;
         const rivals = this._liveRivals(it);
         if (rivals.length || (it.restored && this._landedSince(it))) {
-            it.replaces = { deleteId: null, known: this._knownFrom(rivals) };
+            it.replaces = { known: this._knownFrom(rivals) };
         }
     },
     _liveRivals(it) {
@@ -24417,7 +24658,9 @@ const uploadManager = {
     // place in that count (it is rebuilt, and renumbered, on every refresh), so for one of those the
     // question is put in time: has an upload of the name that BEGAN LATER than this one landed?
     _landedSince(it) {
-        const since = (l) => (it.restored ? (!!l.startedAt && !!it.startedAt && l.startedAt > it.startedAt)
+        // One that was answered for since: only what landed after that answer.
+        const since = (l) => (it.askedAt ? l.at > it.askedAt
+            : it.restored ? (!!l.startedAt && !!it.startedAt && l.startedAt > it.startedAt)
                                           : l.at > it.order);
         return this._landed.some(l => since(l) && this._samePlace(l, it) && this._sameName(l, it));
     },
@@ -24428,11 +24671,10 @@ const uploadManager = {
     // it while this step was waiting, and then NOTHING it replaces is touched.
     async _fireReplacement(it) {
         const name = it.fileName;
-        const r = it.replaces || {};
         // Cancelled by the user since this step began. Its row keeps Pause and Cancel throughout
         // (the status only becomes 'completing' after this step), and the wait below can last many
         // seconds, so this is read again before EVERY destructive step: an upload the user has
-        // withdrawn must not delete a file or cancel another upload on its way out. A cancel the
+        // withdrawn must not cancel another upload on its way out. A cancel the
         // server refused clears `cancelled` and leaves 'error' -- and this run began as 'uploading',
         // so 'error' here can only mean that.
         const withdrawn = () => it.cancelled || it.status === 'error' || this._stale(it);
@@ -24455,10 +24697,6 @@ const uploadManager = {
             this._say(it, () => showInfo(cancelled === 1 ? `The earlier upload of "${name}" was cancelled.`
                                                           : `${cancelled} earlier uploads of "${name}" were cancelled.`));
         };
-        // THE EARLIER UPLOADS FIRST, the committed original after them. A cancel that is refused
-        // then costs nothing -- the original is still there -- where the other order would have
-        // deleted the original and then uploaded nothing in its place.
-        //
         // The rivals are resolved AGAIN on every turn, never held across an await: a row waiting
         // for its file is rebuilt under a new id whenever the tray refreshes, and one noted before
         // a wait would look "gone" after it while its server session was as alive as ever.
@@ -24515,34 +24753,13 @@ const uploadManager = {
             }
             cancelled++;
         }
-        if (r.deleteId) {
-            let gone = false;
-            try {
-                const d = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/files/${r.deleteId}/delete`,
-                    { method: 'POST', headers: this._vaultHeaders(it.vaultId) }, undefined,
-                    () => !it.cancelled && !it.paused);
-                gone = d.ok || d.status === 404;   // already gone is gone
-            } catch (_) { gone = false; }
-            // Withdrawn or paused while the server was busy: the original was left alone.
-            if (!gone && (withdrawn() || held())) { sayCancelled(); return false; }
-            if (!gone) {
-                sayCancelled();
-                await this._dropReplacement(it, `Could not replace "${name}": the existing file could `
-                    + `not be removed, so it is unchanged and the new copy was not uploaded.`);
-                return false;
-            }
-        }
-        // ... and once more AFTER the last destructive request: a Cancel clicked while that
-        // request was out must not be answered with a commit, nor a Pause.
-        if (withdrawn()) { sayCancelled(); return false; }
-        if (held()) { sayCancelled(); return false; }
         sayCancelled();
         // An earlier upload of the name that was NOT ours to cancel -- the user was never shown it
         // -- is still there. Leaving it alone is right; leaving it unmentioned is not: it can finish
         // later and replace the copy that is about to be committed.
         if (this._liveRivals(it).length) {
-            this._say(it, () => showWarning(`Another upload of "${name}" is still in progress and may replace this copy `
-                                         + `when it finishes.`));
+            this._say(it, () => showWarning(`Another upload of "${name}" is still in progress. When it is through, `
+                + `it asks you what to do with it.`));
         }
         return { cancelled };
     },
@@ -24885,7 +25102,7 @@ const uploadManager = {
     _statusLabel(status) {
         return { queued: 'Queued', uploading: 'Uploading', pausing: 'Pausing…', paused: 'Paused',
                  completing: 'Finalising…', done: 'Done', error: 'Failed', 'needs-file': 'Resumable',
-                 skipped: 'Skipped' }[status] || status;
+                 skipped: 'Skipped', waiting: 'Waiting', asks: 'Waiting for your answer' }[status] || status;
     },
     // Which control buttons a row should show, as a stable signature. The buttons are rebuilt ONLY
     // when this changes (a status transition) -- never per progress tick -- so a persisting Resume
@@ -24910,6 +25127,8 @@ const uploadManager = {
         if (!it.cancelled && (it.status === 'uploading' || it.status === 'queued' || it.status === 'completing' || it.status === 'pausing')) s.push('pause');
         if ((it.status === 'paused' || it.status === 'error') && !it.cancelled && !it.placeGone) s.push('resume');
         if (it.canGoElsewhere) s.push('here');
+        if (it.status === 'asks' && !it.cancelled) s.push('choose');
+        if (it.sendAgain && it.status === 'error') s.push('again');
         if (this._canRepick(it)) s.push('resume-text');
         if (it.status !== 'done') s.push('cancel');
         return s.join(',');
@@ -24927,6 +25146,7 @@ const uploadManager = {
                 if (action === 'pause') this.pause(it.id);
                 else if (action === 'resume') this.resume(it.id);
                 else if (action === 'here') this.uploadHere(it.id);
+                else if (action === 'choose') this.choose(it.id);
                 else if (action === 'cancel') this.cancel(it.id);
             });
             el.appendChild(b);
@@ -24935,7 +25155,12 @@ const uploadManager = {
         if (!it.cancelled && (st === 'uploading' || st === 'queued' || st === 'completing' || st === 'pausing')) add('pause', 'pause', 'Pause');
         // Not while its own cancel is out: there is nothing a Resume could do for it.
         // Nor where the folder or the vault is gone: the same answer would come again.
-        if ((st === 'paused' || st === 'error') && !it.cancelled && !it.placeGone) add('resume', 'play', 'Resume');
+        if ((st === 'paused' || st === 'error') && !it.cancelled && !it.placeGone) {
+            if (it.sendAgain && st === 'error') {
+                add('resume', null, 'Upload the file again from the start', 'Send again');
+            } else add('resume', 'play', 'Resume');
+        }
+        if (st === 'asks' && !it.cancelled) add('choose', null, 'Choose what happens with this file', 'Choose…');
         if (it.canGoElsewhere) add('here', null, 'Upload here, to the folder that is open', 'Upload here');
         // Anything that can be continued by re-selecting the file gets the button that does it; a
         // zero-knowledge item sealed up front, with no local ciphertext, offers only Cancel (+ the
@@ -24959,6 +25184,14 @@ const uploadManager = {
         if (it.status === 'skipped') {
             sub.replaceChildren(document.createTextNode(it.skipped.length === 1 ? 'Skipped, not uploaded'
                 : `Skipped, not uploaded: ${it.skipped.join(', ')}`));
+            return;
+        }
+        if (it.status === 'waiting') { sub.replaceChildren(document.createTextNode(it.why)); return; }
+        if (it.status === 'asks') {
+            const words = this._standingWords(it);
+            sub.className = 'up-sub up-warn';
+            sub.replaceChildren(document.createTextNode('Another file with this name is in the folder now'
+                + (words ? ` (${words})` : '') + '. Nothing was replaced. Choose what happens with yours.'));
             return;
         }
         if (it.status === 'needs-file') {
@@ -25006,7 +25239,7 @@ const uploadManager = {
     },
     _patchRow(row, it) {
         const pct = this._percent(it);
-        row._bar.hidden = it.status === 'skipped';   // nothing is on its way
+        row._bar.hidden = it.status === 'skipped' || it.status === 'waiting';   // nothing is on its way
         row._fill.style.width = pct + '%';
         row._fill.className = 'up-bar-fill' + (it.status === 'error' ? ' error' : it.status === 'done' ? ' done' : '');
         this._renderSub(row._sub, it);
@@ -25045,7 +25278,7 @@ const uploadManager = {
             tray._label = label; tray._body = body;
         }
         // A failed or skipped item is finished, not active.
-        const active = items.filter(i => !['done', 'needs-file', 'error', 'skipped'].includes(i.status)).length;
+        const active = items.filter(i => !['done', 'needs-file', 'error', 'skipped', 'asks'].includes(i.status)).length;
         tray._label.textContent = active ? `Uploads · ${active} active` : 'Uploads';
         const body = tray._body;
         const esc = (window.CSS && CSS.escape) ? (s) => CSS.escape(s) : (s) => s;
@@ -25075,23 +25308,31 @@ function uniqueUploadName(name, existing) {
 // {action: 'autorename'|'overwrite'|'rename'|'skip', name, applyAll}.
 // `heldBy`: 'file' when a committed file has the name, 'upload' when only an upload still in the
 // tray does. "Already exists" is not true of the second, and "replace the existing file" would be
-// an offer to replace something the user cannot find in the folder.
+// an offer to replace something the user cannot find in the folder. 'taken' when a file took the name after the
+// first answer: `standing` says what it is ({ words, canReplace }).
 //
 // However the window goes away (Escape, a click beside it, its X, closed with every other), the question is answered:
-// skip this file. Left open, the files after it were never uploaded and nobody was told, and its buttons still
-// answered for it when the next question came: one "Replace" then replaced both files.
+// skip this file, this one alone (`closed`: not by the button). Left open, the files after it were never uploaded and
+// nobody was told, and its buttons still answered for it when the next question came: one "Replace" then replaced
+// both files.
 //
-// One question at a time: uploadFiles prepares one batch after the other.
-function resolveUploadConflict(name, autoName, heldBy) {
+// One question at a time (askInTurn).
+function resolveUploadConflict(name, autoName, heldBy, standing) {
     return new Promise((resolve) => {
         const modal = document.getElementById('upload-conflict-modal');
         if (!modal) { resolve({ action: 'autorename', name: autoName }); return; }
         document.getElementById('uc-name').textContent = name;
-        const uploading = heldBy === 'upload';
+        const uploading = heldBy === 'upload', taken = heldBy === 'taken';
         const say = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
-        say('uc-title', uploading ? 'File is still uploading' : 'File already exists');
-        say('uc-what', uploading ? 'is still being uploaded to this folder.' : 'already exists in this folder.');
-        say('uc-replace-label', uploading ? 'Replace the upload in progress' : 'Replace the existing file');
+        say('uc-title', uploading ? 'File is still uploading' : taken ? 'Another file has this name now'
+            : 'File already exists');
+        say('uc-what', uploading ? 'is still being uploaded to this folder.' : !taken ? 'already exists in this folder.'
+            : `was put into the folder while yours was on its way${standing.words ? ` (${standing.words})` : ''}. `
+              + 'Nothing was replaced, and yours is not stored yet.');
+        say('uc-replace-label', uploading ? 'Replace the upload in progress' : taken ? 'Replace that file'
+            : 'Replace the existing file');
+        const replaceRow = document.getElementById('uc-replace-label').closest('label');
+        replaceRow.style.display = taken && !standing.canReplace ? 'none' : '';
         document.getElementById('uc-auto').textContent = autoName;
         const renameInput = document.getElementById('uc-rename');
         const applyAll = document.getElementById('uc-applyall');
@@ -25099,6 +25340,8 @@ function resolveUploadConflict(name, autoName, heldBy) {
         radios.forEach(r => { r.checked = (r.value === 'autorename'); });
         renameInput.value = autoName; renameInput.disabled = true;
         applyAll.checked = false;
+        const problem = document.getElementById('uc-error');
+        problem.hidden = true;
 
         const confirmBtn = document.getElementById('uc-confirm');
         const skipBtn = document.getElementById('uc-skip');
@@ -25106,6 +25349,7 @@ function resolveUploadConflict(name, autoName, heldBy) {
         const onRadio = () => {
             const v = modal.querySelector('input[name="uc-action"]:checked')?.value;
             renameInput.disabled = v !== 'rename';
+            problem.hidden = true;
             if (v === 'rename') { renameInput.focus(); renameInput.select(); }
         };
         let answered = false;
@@ -25116,24 +25360,65 @@ function resolveUploadConflict(name, autoName, heldBy) {
             radios.forEach(r => r.removeEventListener('change', onRadio));
             confirmBtn.removeEventListener('click', onConfirm);
             skipBtn.removeEventListener('click', onSkip);
-            closeBtn.removeEventListener('click', onSkip);
+            closeBtn.removeEventListener('click', onClose);
             resolve(answer);
         };
         const onConfirm = () => {
             const action = modal.querySelector('input[name="uc-action"]:checked')?.value || 'autorename';
             let chosen = name;
             if (action === 'autorename') chosen = autoName;
-            else if (action === 'rename') chosen = (renameInput.value || '').trim() || autoName;
+            else if (action === 'rename') {
+                chosen = nameAsStored(renameInput.value).trim() || autoName;
+                const why = nameRefusal(chosen);           // as Rename answers it
+                if (why) { problem.textContent = why; problem.hidden = false; renameInput.focus(); return; }
+            }
             settle({ action, name: chosen, applyAll: applyAll.checked });
         };
-        const onSkip = () => settle({ action: 'skip' });
+        const onSkip = () => settle({ action: 'skip', applyAll: applyAll.checked });
+        const onClose = () => settle({ action: 'skip', closed: true });
         radios.forEach(r => r.addEventListener('change', onRadio));
         confirmBtn.addEventListener('click', onConfirm);
         skipBtn.addEventListener('click', onSkip);
-        closeBtn.addEventListener('click', onSkip);
-        if (window.Dialogs) window.Dialogs.own(modal, onSkip);
+        closeBtn.addEventListener('click', onClose);
+        if (window.Dialogs) window.Dialogs.own(modal, onClose);
         modal.classList.add('active');
     });
+}
+
+// One question in the window at a time, in the order they came: `ask` opens it when it is its turn.
+let _questions = Promise.resolve();
+function askInTurn(ask) {
+    const mine = _questions.then(ask);
+    _questions = mine.catch(() => {});
+    return mine;
+}
+
+// A file's name as the server stores it: without control characters, a tab and a line break among them
+// (app/core/item_names.py). Two names that differ by one are one name there.
+function nameAsStored(name) {
+    return Array.from(String(name || '')).filter(c => c.charCodeAt(0) >= 32 && c.charCodeAt(0) !== 127).join('');
+}
+
+// Why a file cannot be given this name, in the words Rename uses (item_names.refusal), or ''.
+function nameRefusal(name) {
+    if (!name.trim()) return 'A name cannot be empty.';
+    if (name === '.' || name === '..') return 'A name cannot be "." or "..".';
+    if (name.includes('/')) return 'A name cannot contain "/".';
+    return Array.from(name).length > 255 ? 'A name can have at most 255 characters.' : '';
+}
+
+// `step`, with an end: refused (`noAnswer`) after half a minute in which nothing came. The time a window stands open
+// does not count: the vault's passphrase may be asked for on the way.
+function withAnEnd(step) {
+    let left = 30, clock;
+    const end = new Promise((_, refuse) => {
+        clock = setInterval(() => {
+            if (document.querySelector('.modal.active') || --left > 0) return;
+            refuse(Object.assign(new Error("The vault's keys did not arrive in time, so nothing was uploaded. "
+                + 'Check the connection and drop the files again.'), { noAnswer: true }));
+        }, 1000);
+    });
+    return Promise.race([step, end]).finally(() => clearInterval(clock));
 }
 
 // The per-file decision for a zero-knowledge upload, pure and argument-only so it is unit-tested
@@ -25179,33 +25464,57 @@ function zkUploadChunkFrames(index, totalFrames, framesPerChunk) {
 // Public entry point for the callers that hold files (the button, a drop, "Upload here"). Answers how many of them
 // went into the tray.
 //
-// One batch is prepared at a time: files dropped while a question about the ones before them is open wait for their
-// turn. Two at once asked through one window, and a name the first had just taken was offered to the second too.
+// One batch of a folder is prepared at a time: files dropped while a question about the ones before them is open wait
+// for their turn, each in a row of the tray. Two at once asked through one window, and a name the first had just taken
+// was offered to the second too. Files for another folder wait for nothing but the window.
 async function uploadFiles(files) {
     const arr = Array.from(files || []);
     if (!arr.length) return 0;
     if (!state.currentVault) { showError('Open a vault before uploading.'); return 0; }
     if (state.canWriteCurrentVault === false) { showError('You have read-only access to this vault.'); return 0; }
+    // They go into the folder on the screen. While another one is being opened, that is not the open one.
+    if (!listedHere()) {
+        showError('The folder is still being opened. Drop the files again when you see what is in it.');
+        return 0;
+    }
     // Where they were dropped, not where the person is when their turn comes.
     const place = { vaultId: state.currentVault.id, folderId: state.currentFolderId || null };
     const epoch = uploadManager._epoch || 0;
-    const before = uploadManager.preparing;
+    const lane = `${place.vaultId}/${place.folderId || ''}`;
+    const lanes = uploadManager.preparing;
+    const before = lanes.get(lane);
     let done;
     const mine = new Promise((resolve) => { done = resolve; });
-    uploadManager.preparing = mine;
+    lanes.set(lane, mine);
+    const ready = 'Getting ready to upload';
+    let held = before ? uploadManager.holdPlaces(arr, place, 'Waiting for the files before them') : null;
+    let soon = null;
     try {
-        if (before) await before;
-        if ((uploadManager._epoch || 0) !== epoch) return 0;      // signed out meanwhile
-        return await prepareUploads(arr, place, epoch);
+        if (before) {
+            await before;
+            if ((uploadManager._epoch || 0) !== epoch) return 0;      // signed out meanwhile
+            held.say(ready);
+        } else {
+            soon = setTimeout(() => {                                 // most are in the tray before that
+                if ((uploadManager._epoch || 0) === epoch) held = uploadManager.holdPlaces(arr, place, ready);
+            }, 700);
+        }
+        return await prepareUploads(arr, place, epoch, {
+            wants: (file) => !held || held.wants(file),
+            end: () => { clearTimeout(soon); if (held) held.end(); held = null; },
+        });
     } finally {
-        if (uploadManager.preparing === mine) uploadManager.preparing = null;
+        clearTimeout(soon);
+        if (held) held.end();
+        if (lanes.get(lane) === mine) lanes.delete(lane);
         done();
     }
 }
 
 // Resolves any filename collisions in the folder the files were dropped into, seals them for a zero-knowledge vault,
-// and puts them in the tray. `_place` is that folder. Answers how many went in.
-async function prepareUploads(arr, _place, epoch) {
+// and puts them in the tray. `_place` is that folder. `held`: the rows the files have in the tray meanwhile; one that
+// was taken away there is not uploaded. Answers how many went in.
+async function prepareUploads(arr, _place, epoch, held) {
     // The names are checked against the folder that is open, and would land in the one the files were dropped into:
     // a batch whose folder is not open any more is refused rather than moved, here and again before it goes.
     const _movedAway = () => {
@@ -25217,14 +25526,21 @@ async function prepareUploads(arr, _place, epoch) {
         return true;
     };
     if (_movedAway()) return 0;
+    if (!listedHere()) {
+        showError('The folder is being opened again. Drop the files once more when you see what is in it.');
+        return 0;
+    }
 
     const existing = new Set((state.currentFiles || []).filter(i => i.type !== 'folder').map(i => i.name));
     // A row the listing shows as IN PROGRESS is someone else's upload of that name -- it is taken
     // (so `existing` has it and the question is asked), but it is not a file: it has no id to
-    // delete, and "replace" must never aim at it. The server refuses the name while that upload is
-    // live, and says who holds it.
-    const idByName = new Map((state.currentFiles || []).filter(i => i.type !== 'folder' && !i.in_progress)
-        .map(i => [i.name, i.id]));
+    // replace. The server refuses the name while that upload is live, and says who holds it. A name can
+    // have more than one id: files sealed under different keys of a zero-knowledge vault.
+    const idsByName = new Map();
+    for (const i of (state.currentFiles || [])) {
+        if (i.type === 'folder' || i.in_progress) continue;
+        idsByName.set(i.name, [...(idsByName.get(i.name) || []), i.id]);
+    }
     // A name that an upload into THIS folder still HOLDS is taken too. Without this, a second pick
     // of the same file races the first and both land (the reported "uploaded twice"), and a single
     // re-pick while the first is still in flight wouldn't prompt because the name isn't in the file
@@ -25250,6 +25566,7 @@ async function prepareUploads(arr, _place, epoch) {
     // Only when it can matter: a row dropped in this tab has its name in the clear, so an index is
     // needed only if the tray holds a RESTORED zero-knowledge row in this folder.
     const _zkVault = isZkVault(state.currentVault);
+    const _named = (file) => nameAsStored(file.name) || 'download';
     const _picked = new Map();   // picked file -> { nameBi, nameBiCandidates }
     let _indexOf = null;         // name -> { nameBi, nameBiCandidates }, once the key is at hand
     const _byIndexOnly = [...uploadManager.items.values()].some(it => it.isZk && it.restored
@@ -25257,27 +25574,27 @@ async function prepareUploads(arr, _place, epoch) {
     if (_zkVault && _byIndexOnly) {
         try {
             const vid = state.currentVault.id;
-            const keyVersion = await zkGetCurrentDekVersion(vid);
-            const dek = await zkGetVaultDek(vid, keyVersion);
+            const keyVersion = await withAnEnd(zkGetCurrentDekVersion(vid));
+            const dek = await withAnEnd(zkGetVaultDek(vid, keyVersion));
             const lib = eccLib();
             _indexOf = async (name) => ({
                 nameBi: await lib.nameBlindIndex(name, dek, vid, keyVersion),
-                nameBiCandidates: await zkUploadNameCandidates(lib, name, vid, keyVersion, dek),
+                nameBiCandidates: await withAnEnd(zkUploadNameCandidates(lib, name, vid, keyVersion, dek)),
             });
-            for (const file of arr) _picked.set(file, await _indexOf(file.name));
+            for (const file of arr) _picked.set(file, await _indexOf(_named(file)));
         } catch (e) {
-            showError(isCodedCryptoError(e)
+            showError(e && e.noAnswer ? e.message : isCodedCryptoError(e)
                 ? safeMessageForCode(e.code, 'unlock')
                 : 'Zero-knowledge encryption failed.');
             return 0;
         }
     }
     const _holders = (file) => uploadManager._sameNameRows({
-        id: null, ..._place, isZk: _zkVault, fileName: file.name, ...(_picked.get(file) || {}),
+        id: null, ..._place, isZk: _zkVault, fileName: _named(file), ...(_picked.get(file) || {}),
     });
-    const _nameIsHeld = (file) => existing.has(file.name) || _holders(file).length > 0;
+    const _nameIsHeld = (file) => existing.has(_named(file)) || _holders(file).length > 0;
     // WHAT holds it, for the wording of the question: a committed file, or only an upload.
-    const _heldBy = (file) => idByName.has(file.name) ? 'file' : 'upload';
+    const _heldBy = (file) => idsByName.has(_named(file)) ? 'file' : 'upload';
     // "Keep both": a name free among the names in the clear AND among the restored rows that can
     // only be told by index -- or the offered name could be one such a row already holds, and the
     // two would meet at the server, which replaces by index.
@@ -25304,40 +25621,43 @@ async function prepareUploads(arr, _place, epoch) {
     let blanket = null;    // {action} once "apply to all" is chosen
 
     for (const file of arr) {
+        if (!held.wants(file)) continue;
+        const picked = _named(file);
         if (!_nameIsHeld(file)) {
-            toUpload.push({ file, name: file.name });
-            existing.add(file.name);
+            toUpload.push({ file, name: picked });
+            existing.add(picked);
             continue;
         }
-        const autoName = await _uniqueName(file.name);
+        const autoName = await _uniqueName(picked);
         let choice = blanket;
         if (!choice) {
-            choice = await resolveUploadConflict(file.name, autoName, _heldBy(file));
+            choice = await askInTurn(() => ((uploadManager._epoch || 0) !== epoch ? { action: 'skip' }
+                : resolveUploadConflict(picked, autoName, _heldBy(file))));
             if ((uploadManager._epoch || 0) !== epoch) return 0;   // the sign-out closed the question
             if (choice.applyAll && choice.action !== 'rename') blanket = { action: choice.action };
         }
-        if (choice.action === 'skip') { skipped.push(file.name); continue; }
+        if (choice.action === 'skip') { skipped.push(picked); continue; }
         if (choice.action === 'overwrite') {
-            const id = idByName.get(file.name);
             // What this entry replaces is recorded ON the entry, so it is tied to this entry object
             // and not merely to its name: one drop can carry two files of the same name (both reach
             // this branch over one committed original), and anything keyed by name would make them
-            // share a fate -- one refused, and the other's original is left in place while it still
-            // uploads: two rows under one name in a vault whose names the server cannot see.
-            const entry = { file, name: file.name };
-            // A committed row of the name, if there is one, is removed. The UPLOADS that hold the
-            // name are not listed here at all: the uploader resolves them itself at its fire point,
-            // from the tray as it is then -- so a committed file AND an upload in flight beside it
-            // are both dealt with, where naming one or the other here lost the second.
+            // share a fate.
+            const entry = { file, name: picked };
+            // `files`: the ids of the files the person was asked about. The server replaces those and no
+            // other, in the step that stores the new one; when another has the name by then it says so and
+            // the person is asked again. The UPLOADS that hold the name are not listed here at all: the
+            // uploader resolves them itself at its fire point, from the tray as it is then -- so a
+            // committed file AND an upload in flight beside it are both dealt with, where naming one or
+            // the other here lost the second.
             //
             // WHICH uploads may be cancelled for it is fixed here, at the user's answer: the rows
             // the tray holds under this name NOW. One that appears later was never shown.
-            entry.replaces = { deleteId: id || null, known: uploadManager._knownFrom(_holders(file)) };
+            entry.replaces = { files: idsByName.get(picked) || [], known: uploadManager._knownFrom(_holders(file)) };
             toUpload.push(entry);
         } else {
             let name = (choice.action === 'rename' && choice.name) ? choice.name : autoName;
             name = await _uniqueName(name);
-            toUpload.push({ file, name });
+            toUpload.push({ file, name, keepBoth: choice.action === 'rename' ? null : { base: picked, tried: [] } });
             existing.add(name);
         }
     }
@@ -25354,8 +25674,8 @@ async function prepareUploads(arr, _place, epoch) {
                 // name never leaves the browser in the clear — only enc_name/enc_mime + a
                 // client blind index (name_bi) are sent.
                 const vid = state.currentVault.id;
-                const keyVersion = await zkGetCurrentDekVersion(vid);
-                const dek = await zkGetWriteDek(vid, keyVersion, 'uploaded');
+                const keyVersion = await withAnEnd(zkGetCurrentDekVersion(vid));
+                const dek = await withAnEnd(zkGetWriteDek(vid, keyVersion, 'uploaded'));
                 const lib = eccLib();
                 for (const entry of toUpload) {
                     const mime = entry.file.type || '';
@@ -25416,31 +25736,30 @@ async function prepareUploads(arr, _place, epoch) {
                     // never block the upload -- fall back to the single current value, which is the
                     // single-value behaviour. The current epoch's DEK is already `dek`; older ones come
                     // from the per-epoch cache.
-                    entry.nameBiCandidates = await zkUploadNameCandidates(
-                        lib, entry.name, vid, keyVersion, dek);
+                    entry.nameBiCandidates = await withAnEnd(zkUploadNameCandidates(
+                        lib, entry.name, vid, keyVersion, dek));
                     entry.encMime = mime ? await lib.encryptName(mime, dek, vid, 'mime', keyVersion, clientFileId) : null;
                 }
             } catch (e) {
-                showError(zkWriteFailureMessage(e));
+                showError(e && e.noAnswer ? e.message : zkWriteFailureMessage(e));
                 return 0;
             }
         }
 
         // Per-entry refusal recorded refusals during the loop (it never touched the walked array).
         // Enact them ONCE now: a refused entry leaves the batch here and is never enqueued. What it
-        // would have replaced travels on the entry (`entry.replaces`), so it leaves with it -- a
-        // refused overwrite cannot delete the original it will not replace, and a refused
-        // replacement cannot cancel the earlier upload it will not replace.
-        if (refused.size) toUpload = toUpload.filter(e => !refused.has(e));
+        // would have replaced travels on the entry (`entry.replaces`), so it leaves with it -- a refused
+        // replacement cannot cancel the earlier upload it will not replace. So does one whose row was
+        // taken out of the tray meanwhile.
+        toUpload = toUpload.filter(e => !refused.has(e) && held.wants(e.file));
 
-        // NOTHING DESTRUCTIVE HAPPENS HERE. The delete of an original, and the cancel of an in-flight
-        // upload, used to run before the batch was enqueued -- but once a file is sealed as it
-        // uploads, "ready" no longer means "sealed", and a transfer that died halfway would already
-        // have cost the original. Each entry's step is fired by the uploader, for that entry alone,
-        // once the server holds every one of its bytes and just before it is committed.
+        // NOTHING DESTRUCTIVE HAPPENS HERE. The cancel of an in-flight upload is fired by the uploader, for
+        // that entry alone, once the server holds every one of its bytes and just before it is committed;
+        // a stored file is replaced by the server, in the step that stores the new one.
         // The question, the key fetch and the sealing all take time, and the user can walk into
         // another folder meanwhile.
         if (_movedAway()) return 0;
+        held.end();
         if (toUpload.length) uploadManager.enqueueNamed(toUpload, _place);
     }
     return toUpload.length;

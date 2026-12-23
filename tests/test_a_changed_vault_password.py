@@ -41,7 +41,7 @@ def _function(name, js=APP):
 
 
 PAGE = _between(APP, "const state = {", "\n};\n") + REQUESTS + "".join(_function(n) for n in (
-    "loadVaultFiles", "filesSignature", "startVaultFileWatch", "stopVaultFileWatch", "refreshFilesIfChanged",
+    "loadVaultFiles", "listedHere", "backToTheListed", "filesSignature", "startVaultFileWatch", "stopVaultFileWatch", "refreshFilesIfChanged",
     "coverVault", "uncoverVault", "openCoveredVault")) + _between(
     APP, "let _leavingGone = null;", "\n// ---- An open vault whose password changed")
 
