@@ -87,6 +87,25 @@ def failed_sign_in(anon, name=None) -> str:
     return name
 
 
+def at_least(admin, events):
+    """The log holds that many events: on a vault that was started a moment ago it does not yet."""
+    def held():
+        answer = admin.get("/activity/events", params={"count_only": "true"})
+        assert answer.status_code == 200, answer.text
+        return answer.json()["count"]
+    short = events - held()
+    if short <= 0:
+        return
+    vault = admin.create_vault()["id"]
+    try:
+        for i in range(short):
+            renamed = admin.patch(f"/vaults/{vault}", json={"name": unique(f"renamed-{i}")})
+            assert renamed.status_code == 200, renamed.text
+    finally:
+        admin.delete_vault(vault)
+    assert held() >= events
+
+
 def filter_by_person(page: Page, name):
     """Free text in the filter panel's Person field is a "contains" match; Escape closes the panel."""
     page.click("#act-filter-btn")

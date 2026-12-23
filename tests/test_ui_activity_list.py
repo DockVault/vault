@@ -8,12 +8,17 @@ import pytest
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, expect
 
-from _activity_ui import (PANELS_READ, activity_admin, failed_sign_in, filter_by_person, login,  # noqa: F401
-                          open_activity, open_activity_with_strip, ready, rows, sign_in, sign_out, summary,
+from _activity_ui import (PANELS_READ, activity_admin, at_least, failed_sign_in, filter_by_person,  # noqa: F401
+                          login, open_activity, open_activity_with_strip, ready, rows, sign_in, sign_out, summary,
                           total_of)
 from conftest import ApiClient, unique
 
 pytestmark = pytest.mark.ui
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _several_pages_of_events(admin):
+    at_least(admin, 260)
 
 
 def _ids(page: Page):
