@@ -62,7 +62,7 @@ def _signed_out_and_in(page, user):
 @pytest.mark.parametrize("press", ["Rooms", "another page", "its files and back", "a tab and back", "the list and back",
                                    "another channel and back"])
 def test_what_is_half_written_is_there_again(page: Page, people, errors, press):  # noqa: F811
-    """Mutation: the draft not kept as the view goes (destroy, show), or not put back (show): caught."""
+    """Mutation: the message ended as its window goes (putAway), or not drawn as it is shown again (show): caught."""
     ada, bob_u, room = _admin_of(people, "Jacana deal")
     _channel(ada, room["id"], "Plans", [bob_u["id"]])
     _signed_in_and_listening(page, bob_u)
@@ -338,6 +338,374 @@ def test_a_file_uploaded_for_one_chat_stays_with_it(page: Page, people, errors):
     page.locator(CHATS_BOX).press("Enter")
     _wait_for(page, lambda: ("here it is", ["terms.txt"]) in _said(ada, first), 15)
     assert ("here it is", ["terms.txt"]) not in _said(cy, second)
+
+
+def _chat(page, cid, line):
+    page.locator(f'.chat-item[data-conversation-id="{cid}"]').click()
+    expect(page.locator(".chat-main .chat-text", has_text=line)).to_be_visible(timeout=8000)
+
+
+def _cleared_and_opened_again(page, people):
+    """Bob deletes his chat with Ada for himself and opens one with her again: it is in no list until something is
+    said in it."""
+    ada, ada_u = people("ada")
+    ada, cy, _bob, first, second = _two_chats(page, people, ada)
+    page.locator("#chat-main-head").get_by_role("button", name="More options").click()
+    page.locator(".chat-menu .chat-menu-item", has_text="Delete chat").click()
+    page.click("#confirm-modal-confirm-btn")
+    expect(page.locator(f'.chat-item[data-conversation-id="{first}"]')).to_have_count(0, timeout=8000)
+
+    def find():
+        page.locator("#chats-section .chat-search").fill(ada_u["_username"])
+        page.wait_for_timeout(600)
+        found = page.locator("#chats-section .chat-item, #chats-section .chat-person", has_text=ada_u["_username"])
+        found.first.click()
+        expect(page.locator("#chat-main-head")).to_contain_text(ada_u["_username"], timeout=8000)
+    find()
+    page.wait_for_timeout(600)
+    # What arrives elsewhere has the list read again, in which this chat is not.
+    _write(cy, second, "news from cy")
+    expect(page.locator(".chat-item", has_text="news from cy")).to_be_visible(timeout=8000)
+    page.wait_for_timeout(600)
+    return ada, cy, first, second, find
+
+
+def test_a_chat_deleted_for_oneself_and_opened_again_keeps_what_is_written(page: Page, people, errors):  # noqa: F811
+    """Mutation: a chat that is in no list forgotten though it is open (setConversations, inUse), and one with a
+    message begun in it (inUse without the drafts): each caught."""
+    ada, cy, first, second, find = _cleared_and_opened_again(page, people)
+    box = page.locator(CHATS_BOX)
+    box.fill("half a sentence")
+    _chat(page, second, "news from cy")
+    _write(cy, second, "and more")
+    expect(page.locator(".chat-main .chat-text", has_text="and more")).to_be_visible(timeout=8000)
+    page.wait_for_timeout(1500)
+    find()
+    expect(box).to_have_value("half a sentence", timeout=8000)
+    box.press("Enter")
+    _wait_for(page, lambda: _said(ada, first)[-1:] == [("half a sentence", [])])
+    assert errors == []
+
+
+def test_a_file_picked_in_a_chat_opened_again_goes_with_its_message(page: Page, people, errors):  # noqa: F811
+    """Mutation: as above: caught (no file on the page and none in the message, without a word)."""
+    ada, cy, first, second, find = _cleared_and_opened_again(page, people)
+    page.locator("#chats-section .chat-main .chat-composer input[type=file]").set_input_files(TERMS)
+    chip = page.locator(".chat-main .chat-chip")
+    expect(chip).to_contain_text("terms.txt", timeout=8000)
+    _chat(page, second, "news from cy")
+    expect(chip).to_have_count(0)
+    find()
+    expect(chip).to_contain_text("terms.txt", timeout=8000)
+    page.locator(CHATS_BOX).fill("see the terms")
+    page.locator(CHATS_BOX).press("Enter")
+    _wait_for(page, lambda: _said(ada, first)[-1:] == [("see the terms", ["terms.txt"])], 15)
+    assert errors == []
+
+
+@pytest.mark.parametrize("heard", ["told", "read later"])
+def test_what_was_written_in_a_group_goes_when_one_is_taken_out_of_it(page: Page, people, errors, heard):  # noqa: F811
+    """It has nowhere to go any more, and is not for this person to keep. The page hears of it at once, or missed that
+    and finds the group gone from the list when something is said in another chat. Mutations: what was written stays in
+    the page's memory (setConversations), and the group stays known as a chat with one person does: each caught."""
+    ada, _ada_u = people("ada")
+    ada, cy, _bob, _first, second = _two_chats(page, people, ada)
+    me = page.evaluate("() => currentUser.id")
+    team = _ok(ada.post("/chat/conversations", json={"title": "Alpha team", "people": [me]}))["conversation"]["id"]
+    _write(ada, team, "hello team")
+    _chat(page, team, "hello team")
+    page.locator(CHATS_BOX).fill("half a sentence")
+    _chat(page, second, "do we take it?")
+    assert page.evaluate("(id) => Chat._state.drafts.has(id)", team)
+    if heard == "read later":
+        page.evaluate("() => { window.heard = window.handleSocketFrame; window.handleSocketFrame = () => {}; }")
+        page.wait_for_timeout(1500)                 # the list is read once more after the other chat was
+    _ok(ada.delete(f"/chat/conversations/{team}/members/{me}"))
+    if heard == "read later":
+        page.wait_for_timeout(1000)
+        assert page.evaluate("(id) => Chat._state.drafts.has(id)", team), "the page was told all the same"
+        page.evaluate("() => { window.handleSocketFrame = window.heard; }")
+        _write(cy, second, "and more")
+    expect(page.locator(".chat-item", has_text="Alpha team")).to_have_count(0, timeout=8000)
+    _wait_for(page, lambda: not page.evaluate("(id) => Chat._state.drafts.has(id)", team))
+    assert page.evaluate("() => Chat.unsent()") is False
+
+
+# --------------------------------------------------------------------------- a message being changed
+
+ASK = "#confirm-modal"
+BANNER = ".chat-composer-banner"
+
+
+def _own_message(page, box, text, said):
+    box.fill(text)
+    box.press("Enter")
+    _wait_for(page, lambda: (text, []) in said())
+
+
+def _edit(page, root, was, now):
+    page.locator(f"{root} .chat-row", has_text=was).click(button="right")
+    page.locator(".chat-menu .chat-menu-item", has_text="Edit").click()
+    expect(page.locator(f"{root} .chat-input")).to_have_value(was)
+    if now is not None:
+        page.locator(f"{root} .chat-input").fill(now)
+
+
+def _reply(page, root, to):
+    row = page.locator(f"{root} .chat-row", has_text=to)
+    row.hover()
+    row.locator('[title="Reply"], [aria-label="Reply"]').first.click()
+
+
+@pytest.mark.parametrize("press", ["Rooms", "a tab and back", "another channel and back", "a rename by another"])
+def test_a_change_under_way_goes_on_as_a_change(page: Page, people, errors, press):  # noqa: F811
+    """It is there again, saved as the change it was, and the message half written before it is there after that.
+    Mutation: the change left out of what is kept, and kept as a new message instead: each caught."""
+    ada, bob_u, room = _admin_of(people, "Knot deal")
+    _channel(ada, room["id"], "Plans", [bob_u["id"]])
+    _signed_in_and_listening(page, bob_u)
+    _open(page, "Knot deal")
+    box = page.locator(BOX)
+    _own_message(page, box, "the price is 12", lambda: _said(ada, room["general_id"]))
+    box.fill("half a sentence")
+    _edit(page, "#rooms-section", "the price is 12", "the price is 14")
+    if press == "Rooms":
+        page.click("#nav-rooms")
+        page.wait_for_timeout(1200)
+    elif press == "a tab and back":
+        _tab(page, "People")
+        _tab(page, "Channels")
+    elif press == "another channel and back":
+        _pick(page, "Plans")
+        expect(box).to_have_value("")
+        _pick(page, "General")
+    else:
+        _ok(ada.patch(f"/rooms/{room['id']}", json={"name": "Knot deal two"}))
+        expect(page.locator(NAME)).to_have_text("Knot deal two", timeout=8000)
+        page.wait_for_timeout(600)
+    expect(box).to_have_value("the price is 14")
+    expect(page.locator(f"#rooms-section {BANNER}")).to_contain_text("Editing")
+    box.press("Enter")
+    _wait_for(page, lambda: _said(ada, room["general_id"]) == [("the price is 14", [])])
+    expect(box).to_have_value("half a sentence")
+    expect(page.locator(f"#rooms-section {BANNER}")).to_be_hidden()
+    assert _ours(errors) == []
+
+
+def test_a_change_that_changed_nothing_is_over_once_the_chat_is_left(page: Page, people, errors):  # noqa: F811
+    """Mutation: kept all the same (putAway): caught."""
+    ada, _cy, _bob, first, second = _two_chats(page, people)
+    box = page.locator(CHATS_BOX)
+    _own_message(page, box, "the price is 12", lambda: _said(ada, first))
+    box.fill("half a sentence")
+    _edit(page, ".chat-main", "the price is 12", None)
+    _chat(page, second, "do we take it?")
+    _chat(page, first, "hello bob")
+    expect(box).to_have_value("half a sentence")
+    expect(page.locator(f".chat-main {BANNER}")).to_be_hidden()
+
+
+@pytest.mark.parametrize("answer", ["Stop editing", "Cancel"])
+def test_reply_pressed_while_a_message_is_changed(page: Page, people, errors, answer):  # noqa: F811
+    """The changed text of the one never becomes the answer to the other: asked first, naming the message. Mutation:
+    the change ended without a question (endEdit), and the box left as it is (startReply): each caught."""
+    ada, _cy, _bob, first, _second = _two_chats(page, people)
+    box = page.locator(CHATS_BOX)
+    _own_message(page, box, "the price is 12", lambda: _said(ada, first))
+    box.fill("half a sentence")
+    _edit(page, ".chat-main", "the price is 12", "the price is 14")
+    _reply(page, ".chat-main", "hello bob")
+    ask = page.locator(ASK)
+    expect(ask).to_be_visible()
+    expect(ask).to_contain_text('What you changed in "the price is 12" is not saved.')
+    ask.get_by_role("button", name=answer, exact=True).click()
+    banner = page.locator(f".chat-main {BANNER}")
+    if answer == "Cancel":
+        expect(box).to_have_value("the price is 14")
+        expect(banner).to_contain_text("Editing")
+        box.press("Enter")
+        _wait_for(page, lambda: ("the price is 14", []) in _said(ada, first))
+    else:
+        expect(box).to_have_value("half a sentence")
+        expect(banner).to_contain_text("hello bob")
+        box.press("Enter")
+        _wait_for(page, lambda: ("half a sentence", []) in _said(ada, first))
+        assert ("the price is 12", []) in _said(ada, first)
+    assert errors == []
+
+
+def test_reply_after_a_change_of_nothing_asks_nothing(page: Page, people, errors):  # noqa: F811
+    ada, _cy, _bob, first, _second = _two_chats(page, people)
+    box = page.locator(CHATS_BOX)
+    _own_message(page, box, "the price is 12", lambda: _said(ada, first))
+    box.fill("half a sentence")
+    _edit(page, ".chat-main", "the price is 12", None)
+    _reply(page, ".chat-main", "hello bob")
+    expect(page.locator(f".chat-main {BANNER}")).to_contain_text("hello bob")
+    expect(page.locator(ASK)).to_be_hidden()
+    expect(box).to_have_value("half a sentence")
+
+
+def test_a_change_refused_after_going_on_says_which_and_keeps_the_text(page: Page, people, errors):  # noqa: F811
+    """Mutation: the refusal alone in the line (editMessage), and the change over though it was refused (sendNow): each
+    caught."""
+    ada, ada_u = people("ada")
+    ada, _cy, _bob, first, second = _two_chats(page, people, ada)
+    box = page.locator(CHATS_BOX)
+    _own_message(page, box, "the price is 12", lambda: _said(ada, first))
+    held = _held(page, r"/chat/messages/[0-9a-f-]+$", "PATCH")
+    _edit(page, ".chat-main", "the price is 12", "the price is 14")
+    box.press("Enter")
+    _wait_for(page, lambda: held)
+    _chat(page, second, "do we take it?")
+    box.fill("for cy")
+    held.pop().fulfill(status=503, json={"detail": "Try again."})
+    expect(page.locator(TOAST)).to_contain_text(
+        f'Your change to "the price is 12" in your chat with {ada_u["_username"]} was not saved: Try again.')
+    expect(box).to_have_value("for cy")
+    page.unroute_all(behavior="ignoreErrors")
+    _chat(page, first, "hello bob")
+    expect(box).to_have_value("the price is 14")
+    expect(page.locator(f".chat-main {BANNER}")).to_contain_text("Editing")
+    box.press("Enter")
+    _wait_for(page, lambda: _said(ada, first)[-1:] == [("the price is 14", [])])
+
+
+def test_a_file_that_took_a_while_is_not_part_of_a_change(page: Page, people, errors):  # noqa: F811
+    """Its upload ends while an older message is being changed: the change is saved, and the file waits in the message
+    it was chosen for. Mutation: the file sent for with the change (sendNow, renderChips): caught."""
+    ada, _cy, _bob, first, _second = _two_chats(page, people)
+    box = page.locator(CHATS_BOX)
+    _own_message(page, box, "the price is 12", lambda: _said(ada, first))
+    held = _held(page, r"/main-vault|/vaults/[0-9a-f-]{36}/files$")
+    page.locator(".chat-main .chat-composer input[type=file]").set_input_files(TERMS)
+    _wait_for(page, lambda: held)
+    _edit(page, ".chat-main", "the price is 12", "the price is 14")
+    for _ in range(30):
+        while held:
+            held.pop(0).continue_()
+        page.wait_for_timeout(100)
+    chip = page.locator(".chat-main .chat-chip")
+    expect(chip).to_have_count(0)
+    box.press("Enter")
+    _wait_for(page, lambda: _said(ada, first)[-1:] == [("the price is 14", [])])
+    expect(chip).to_contain_text("terms.txt", timeout=8000)
+    expect(chip).not_to_have_class(re.compile(r"is-uploading"), timeout=15000)
+    box.fill("here it is")
+    box.press("Enter")
+    _wait_for(page, lambda: _said(ada, first)[-1:] == [("here it is", ["terms.txt"])], 15)
+
+
+# --------------------------------------------------------------------------- what is gone, and two windows
+
+def test_an_answer_chosen_and_nothing_written_yet_is_kept(page: Page, people, errors):  # noqa: F811
+    """Mutation: a message with no text and no file in it not kept (putAway): caught."""
+    ada, _cy, _bob, first, second = _two_chats(page, people)
+    banner = page.locator(f".chat-main {BANNER}")
+    _reply(page, ".chat-main", "hello bob")
+    expect(banner).to_contain_text("hello bob")
+    _chat(page, second, "do we take it?")
+    expect(banner).to_be_hidden()
+    _chat(page, first, "hello bob")
+    expect(banner).to_contain_text("hello bob")
+    page.locator(CHATS_BOX).fill("hello yourself")
+    page.locator(CHATS_BOX).press("Enter")
+    _wait_for(page, lambda: ("hello yourself", []) in _said(ada, first))
+    got = _ok(ada.get(f"/chat/conversations/{first}/messages"))["messages"][-1]
+    assert got["reply_to"]["text"] == "hello bob"
+
+
+def test_the_text_of_a_deleted_message_leaves_the_answer_to_it(page: Page, people, errors):  # noqa: F811
+    """Deleted while the person is in another chat, and while they look at it: what they wrote stays, and the message
+    is nowhere on the page, nor in what a screen reader was told of it. Mutations: the answered message kept
+    (dropDeleted), and the words said once left where they were (render): each caught."""
+    ada, _cy, _bob, first, second = _two_chats(page, people)
+    banner = page.locator(f".chat-main {BANNER}")
+    box = page.locator(CHATS_BOX)
+    for away in (True, False):
+        _write(ada, first, "the secret number is 4711")
+        expect(page.locator(".chat-main .chat-row", has_text="4711")).to_be_visible(timeout=8000)
+        mid = [m["id"] for m in _ok(ada.get(f"/chat/conversations/{first}/messages"))["messages"]
+               if "4711" in (m["text"] or "")][0]
+        _reply(page, ".chat-main", "4711")
+        box.fill("thanks")
+        expect(banner).to_contain_text("4711")
+        if away:
+            _chat(page, second, "do we take it?")
+        _ok(ada.post(f"/chat/messages/{mid}/delete", json={"scope": "everyone"}))
+        page.wait_for_timeout(1500)
+        if away:
+            _chat(page, first, "hello bob")
+        expect(banner).to_be_hidden(timeout=8000)
+        expect(box).to_have_value("thanks")
+        _wait_for(page, lambda: "4711" not in page.content(), 12)
+    assert errors == []
+
+
+def test_a_change_to_a_message_deleted_elsewhere_ends_and_says_so(page: Page, people, errors):  # noqa: F811
+    """Mutation: the change goes on (dropDeleted): caught."""
+    ada, _cy, bob, first, _second = _two_chats(page, people)
+    box = page.locator(CHATS_BOX)
+    _own_message(page, box, "the price is 12", lambda: _said(ada, first))
+    box.fill("half a sentence")
+    _edit(page, ".chat-main", "the price is 12", "the price is 14")
+    mid = [m["id"] for m in _ok(bob.get(f"/chat/conversations/{first}/messages"))["messages"]
+           if m["text"] == "the price is 12"][0]
+    _ok(bob.post(f"/chat/messages/{mid}/delete", json={"scope": "everyone"}))       # on their phone
+    expect(page.locator(TOAST)).to_contain_text("The message you were changing was deleted.", timeout=8000)
+    expect(page.locator(f".chat-main {BANNER}")).to_be_hidden()
+    expect(box).to_have_value("half a sentence")
+
+
+def test_two_windows_on_one_chat_hold_one_message(page: Page, people, errors):  # noqa: F811
+    """The chat open on the page and in a small window over it: what is written in one shows in the other, and neither
+    takes the place of the other when one goes. Mutation: the other window not drawn (wrote): caught."""
+    ada, _cy, _bob, first, second = _two_chats(page, people)
+    page.evaluate("(id) => Chat.openFloat(id)", first)
+    big, small = page.locator(CHATS_BOX), page.locator(".chat-float .chat-input")
+    expect(small).to_be_visible(timeout=8000)
+    big.fill("a long letter in the big one")
+    expect(small).to_have_value("a long letter in the big one")
+    small.press("End")
+    small.press_sequentially(", ended in the small one")
+    whole = "a long letter in the big one, ended in the small one"
+    expect(big).to_have_value(whole)
+    page.locator(".chat-float").get_by_role("button", name=re.compile("Close", re.I)).first.click()
+    _chat(page, second, "do we take it?")
+    _chat(page, first, "hello bob")
+    expect(big).to_have_value(whole)
+    big.press("Enter")
+    _wait_for(page, lambda: _said(ada, first)[-1:] == [(whole, [])])
+    expect(big).to_have_value("")
+    assert errors == []
+
+
+@pytest.mark.parametrize("at", ["the channel", "another tab"])
+def test_a_room_closed_gives_back_what_was_being_written(page: Page, people, errors, at):  # noqa: F811
+    """There is no box any more: the text stands under the line that the room is closed, to be copied, and the page
+    does not hold the person back for a message nobody can send. Mutation: the text not shown (drawClosedDraft), and
+    counted as unsent (unsent): each caught."""
+    ada, bob_u, room = _admin_of(people, "Ruff deal")
+    page.add_init_script("""window.__copied = []; Object.defineProperty(navigator, 'clipboard',
+        { configurable: true, value: { writeText: async (t) => { window.__copied.push(t); } } });""")
+    _signed_in_and_listening(page, bob_u)
+    _open(page, "Ruff deal")
+    page.locator(BOX).fill("half a sentence")
+    assert page.evaluate("() => Chat.unsent()") is True
+    if at == "another tab":
+        _tab(page, "People")
+    _ok(ada.post(f"/rooms/{room['id']}/close", json={}))
+    page.wait_for_timeout(1500)
+    if at == "another tab":
+        _tab(page, "Channels")
+    expect(page.locator("#rooms-section .chat-closed")).to_have_text("This room was closed.", timeout=8000)
+    left = page.locator("#rooms-section .chat-closed-draft")
+    expect(left).to_contain_text("What you were writing was not sent:")
+    expect(left.locator(".chat-closed-text")).to_have_text("half a sentence")
+    left.get_by_role("button", name="Copy what you were writing").press("Enter")
+    _wait_for(page, lambda: page.evaluate("() => window.__copied") == ["half a sentence"])
+    assert page.evaluate("() => Chat.unsent()") is False
+    assert _ours(errors) == []
 
 
 # --------------------------------------------------------------------------- sent, and then elsewhere

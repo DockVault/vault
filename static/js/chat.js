@@ -50,7 +50,7 @@
         peopleLimited: false,    // the lookup's limits left people out of the last search
         float: null,             // {id, minimized}
         floatView: null,
-        drafts: new Map(),       // what is half written in a conversation no longer shown (keepDraft)
+        drafts: new Map(),       // conversation id -> the message being written in it (draftOf)
         checking: new Set(),     // the conversations whose message's files are being checked (sendInChannel)
         online: new Set(),       // the people one talks with who are online now (chat_presence)
         presenceTimer: null,
@@ -219,13 +219,23 @@
                 c.last_read_seq = was.last_read_seq;
             }
         });
+        // A chat with one person that was deleted for oneself and opened again is in no list until something is said in
+        // it: it stays known here while it is used, or what is written and chosen in it would have nowhere to go.
+        const known = S.byId;
         S.byId = new Map(S.conversations.map((c) => [c.id, c]));
+        known.forEach((c, id) => { if (!S.byId.has(id) && c.kind === 'direct' && inUse(id)) S.byId.set(id, c); });
         S.channels.forEach((c, id) => S.byId.set(id, c));
+        // Not in it any more: what was being written there goes too.
         S.drafts.forEach((_d, id) => { if (!S.byId.has(id)) S.drafts.delete(id); });
         updateBadge();
         emit('list');
         if (window.Push && typeof window.Push.listed === 'function') window.Push.listed(S.conversations);
         if (before) tellNew(before);
+    }
+
+    // Open, about to be opened, or with a message begun in it.
+    function inUse(id) {
+        return S.activeId === id || S.wanted === id || S.drafts.has(id) || [...S.views].some((v) => v.id === id);
     }
 
     function tellNew(before) {
@@ -409,65 +419,89 @@
 
     // ------------------------------------------------------------------ a message half written
 
-    // What was being written in a conversation (its text, the files chosen, what it answers) is kept when another one
-    // is shown, and put back with it. In this page's memory only (S.drafts), without the vault passwords typed for its
-    // files; gone once it is sent, with the conversation, and at sign-out: a new map then, by which an answer that
-    // comes later knows that it has nobody to go to.
-    function keepDraft(view) {
-        if (!view.id || view.editing || !conv(view.id)) return;       // an edit: what it replaced was kept then
-        const text = view.input.value;
-        if (!text.trim() && !view.files.length && !view.replyTo) return;
-        S.drafts.set(view.id, { text, files: view.files, replyTo: view.replyTo });
+    // The message being written in a conversation: its text, the files chosen, what it answers, and beside them the
+    // change being made to a message sent before (``edit``), which leaves the others as they are. One for each
+    // conversation, whichever window shows it and wherever the person is meanwhile. In this page's memory only
+    // (S.drafts), without the vault passwords typed for its files; gone once it is sent, with the conversation, and at
+    // sign-out: a new map then, by which an answer that comes later knows that it has nobody to go to.
+    function draftOf(id) {
+        const kept = id && S.drafts.get(id);
+        if (kept) return kept;
+        const blank = { text: '', files: [], replyTo: null, edit: null };
+        if (id) S.drafts.set(id, blank);
+        return blank;
     }
 
-    function takeDraft(view) {
-        const kept = (view.id && S.drafts.get(view.id)) || { text: '', files: [], replyTo: null };
-        S.drafts.delete(view.id);
-        view.input.value = kept.text;
-        view.files = kept.files;
-        view.replyTo = kept.replyTo;
+    // Whether the change being made to a message sent before has changed anything yet.
+    function editChanged(d) {
+        return !!d.edit && d.edit.text.trim() !== String(d.edit.message.text || '').trim();
     }
 
-    // Where a conversation's message is being written now, for files that took a while to be ready: the view they were
-    // chosen in, another one that shows it by now, or what is kept of it. Null once it is not this person's.
-    function writing(id, view) {
-        if (!conv(id)) return null;
-        const at = [view, ...S.views].find((v) => S.views.has(v) && v.id === id && !v.editing);
-        if (at) return at;
-        if (!S.drafts.has(id)) S.drafts.set(id, { text: '', files: [], replyTo: null });
-        return S.drafts.get(id);
+    // No window shows it any more: a change that changed nothing is over, and a message with nothing in it is not kept.
+    function putAway(id) {
+        const d = S.drafts.get(id);
+        if (!d || [...S.views].some((v) => v.id === id)) return;
+        if (!editChanged(d)) d.edit = null;
+        if (!d.text.trim() && !d.files.length && !d.replyTo && !d.edit) S.drafts.delete(id);
     }
 
-    // Drawn again where it is shown, after its files changed.
+    // The message it answers, or the one being changed, was deleted since (for everyone, or for this person): there is
+    // nothing to answer or change any more, and its text goes from the page. Whether something went.
+    function dropDeleted(id) {
+        const d = S.drafts.get(id);
+        const t = S.threads.get(id);
+        if (!d || !t || !t.loaded) return false;
+        const held = t.messages.filter((m) => !m._local);
+        const gone = (was) => {
+            const now = held.find((m) => m.id === was.id);
+            // Not among the messages read, though they reach further back than it.
+            return now ? now.deleted : !held.length || was.seq >= held[0].seq;
+        };
+        const answer = d.replyTo && gone(d.replyTo);
+        if (answer) d.replyTo = null;
+        if (!d.edit || !gone(d.edit.message)) return !!answer;
+        if (editChanged(d)) showToast('The message you were changing was deleted.', 'info');
+        d.edit = null;
+        return true;
+    }
+
+    // Drawn again in every window that shows it, after something else than typing in that window changed it.
+    function redraw(id) {
+        dropDeleted(id);
+        S.views.forEach((v) => { if (v.id === id) v.drawDraft(); });
+    }
+
+    // Its files alone.
     function redrawFiles(id) {
         S.views.forEach((v) => { if (v.id === id) v.renderChips(); });
     }
 
-    // What is taken out of the message being written, wherever it is: ``files``, and with ``sent`` the text and the
-    // answer they were sent with. What was added since the press stays.
+    // What is taken out of the message being written: ``files``, and with ``sent`` the text and the answer they were
+    // sent with. What was added since the press stays.
     function takeOut(id, files, sent) {
-        const left = (text) => {
-            const now = text.trim();
-            return sent && now.startsWith(sent.text) ? now.slice(sent.text.length).trimStart() : text;
-        };
-        const of = (m) => m && (sent || m.files.some((f) => files.includes(f)));
-        const kept = S.drafts.get(id);
-        if (of(kept)) kept.text = left(kept.text);
-        const views = [...S.views].filter((v) => v.id === id && !v.editing && of(v));
-        views.forEach((v) => { v.input.value = left(v.input.value); });
-        [kept, ...views].filter(of).forEach((m) => {
-            m.files = m.files.filter((f) => !files.includes(f));
-            if (sent && m.replyTo === sent.replyTo) m.replyTo = null;
-        });
-        views.forEach((v) => { v.renderBanner(); v.renderChips(); v.autosize(); });
+        const d = S.drafts.get(id);
+        if (!d) return;
+        d.files = d.files.filter((f) => !files.includes(f));
+        if (sent) {
+            const now = d.text.trim();
+            if (now.startsWith(sent.text)) d.text = now.slice(sent.text.length).trimStart();
+            if (d.replyTo && sent.replyTo && d.replyTo.id === sent.replyTo.id) d.replyTo = null;
+        }
+        redraw(id);
+        putAway(id);
     }
 
-    // A message that was refused once its conversation is no longer in front of the person (nor on a page they are just
-    // leaving: inert, static/js/rooms.js): said where they are now, with its files and the conversation's name.
+    // Whether a conversation is in front of the person: in a window of this page that shows, and not on a page they are
+    // just leaving (inert, static/js/rooms.js).
+    function inFront(id) {
+        return [...S.views].some((v) => v.id === id && v.root.getClientRects().length && !v.root.closest('[inert]'));
+    }
+
+    // A message that was refused once its conversation is no longer in front of the person: said where they are now,
+    // with its files and the conversation's name.
     function refusedElsewhere(id, files, why) {
         const c = conv(id);
-        const shown = (v) => v.id === id && v.root.getClientRects().length && !v.root.closest('[inert]');
-        if (!c || [...S.views].some(shown)) return;
+        if (!c || inFront(id)) return;
         const what = (files || []).map((f) => `"${f.name}"`).join(', ') || 'Your message';
         showToast(`${what} not sent to "${titleOf(c)}": ${why}`, 'error');
     }
@@ -735,6 +769,7 @@
     }
 
     async function editMessage(id, message, text) {
+        const { drafts } = S;
         try {
             const out = await api(`/chat/messages/${encodeURIComponent(message.id)}`, {
                 method: 'PATCH', body: JSON.stringify({ text }),
@@ -742,7 +777,12 @@
             mergeMessages(id, [out.message], 'merge');
             return true;
         } catch (err) {
-            showToast(err.message || 'The message was not changed', 'error');
+            const c = conv(id);
+            if (S.drafts !== drafts || !c) return false;        // signed out meanwhile, or not in it any more
+            const why = err.message || 'The message was not changed';
+            // Where they are by now, with which message it was; the new text waits in its conversation (draftOf).
+            const which = `${messageName(message)} in ${chatOf(c)}`;
+            showToast(inFront(id) ? why : `Your change to ${which} was not saved: ${why}`, 'error');
             return false;
         }
     }
@@ -911,9 +951,6 @@
             this.compact = !!(opts && opts.compact);
             this.vaultHost = (opts && opts.vault) || null;     // the vault beside the conversation, where it has one
             this.id = null;
-            this.replyTo = null;
-            this.editing = null;
-            this.files = [];
             this.passwords = {};
             this.stuckToBottom = true;
             this.nodes = new Map();
@@ -922,9 +959,15 @@
             S.views.add(this);
         }
 
+        // The message being written in the conversation shown (draftOf).
+        get draft() { return draftOf(this.id); }
+        get files() { return this.draft.files; }
+        get replyTo() { return this.draft.replyTo; }
+        get editing() { const { edit } = this.draft; return edit && edit.message; }
+
         destroy() {
-            keepDraft(this);
             S.views.delete(this);
+            putAway(this.id);
             if (window.GroupCalls) window.GroupCalls.detach(this.groupBar);
             if (this.composerSize) this.composerSize.disconnect();
             if (this.scrollerSize) this.scrollerSize.disconnect();
@@ -986,8 +1029,10 @@
             // In the composer's place in a room that is closed.
             this.closedLine = el('p', 'chat-closed', 'This room was closed.');
             this.closedLine.hidden = true;
+            this.closedDraft = el('div', 'chat-closed-draft');
+            this.closedDraft.hidden = true;
             r.append(this.empty, this.findBar, this.groupBar, this.scroller, this.jump, this.typingLine, this.composer,
-                this.closedLine, this.announcer);
+                this.closedLine, this.closedDraft, this.announcer);
             this.scroller.addEventListener('scroll', () => {
                 const s = this.scroller;
                 this.stuckToBottom = s.scrollHeight - s.scrollTop - s.clientHeight < 48;
@@ -1030,9 +1075,8 @@
             this.input.placeholder = 'Write a message';
             this.input.setAttribute('aria-label', 'Message');
             this.input.addEventListener('input', () => {
-                this.autosize();
+                this.wrote();
                 if (this.id && this.input.value.trim() && !this.editing) typed(this.id);
-                this.updateSend();
             });
             this.input.addEventListener('keydown', (e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -1074,8 +1118,43 @@
             const at = a + t.length;
             i.focus();
             i.setSelectionRange(at, at);
+            this.wrote();
+        }
+
+        // What is in the box now, kept as it is written; another window with the same conversation shows it too.
+        wrote() {
+            const d = this.draft;
+            (d.edit || d).text = this.input.value;
+            S.views.forEach((v) => { if (v !== this && v.id === this.id) v.drawDraft(); });
             this.autosize();
             this.updateSend();
+        }
+
+        // What was being written as the room was closed: it cannot be sent any more, and can be copied.
+        drawClosedDraft(closed) {
+            const d = this.draft;
+            const left = closed ? [d.text, editChanged(d) ? d.edit.text : ''].filter((text) => text.trim()) : [];
+            this.closedDraft.hidden = !left.length;
+            this.closedDraft.replaceChildren(...left.map((text) => {
+                const row = el('div', 'chat-closed-row');
+                const copy = button('btn btn-outline btn-sm', 'Copy');
+                copy.setAttribute('aria-label', 'Copy what you were writing');
+                copy.addEventListener('click', () => copyText(text));
+                row.append(el('div', 'chat-closed-text', text), copy);
+                return row;
+            }));
+            if (left.length) this.closedDraft.prepend(el('p', null, 'What you were writing was not sent:'));
+        }
+
+        // The message being written, or the change being made, as it is now.
+        drawDraft() {
+            const d = this.draft;
+            const { text } = d.edit || d;
+            if (this.input.value !== text) this.input.value = text;
+            this.updatePlaceholder();
+            this.renderBanner();
+            this.renderChips();
+            this.autosize();
         }
 
         // Whether this person can write here: not to an account that is no longer active.
@@ -1133,8 +1212,8 @@
                 const root = await api(`/vaults/${encodeURIComponent(main.vault_id)}/files`);
                 taken = new Set(((root && root.items) || []).map((i) => i.name));
             } catch (_) { /* the server refuses a clash anyway */ }
-            const message = S.drafts === drafts ? writing(conversation, this) : null;
-            if (!message) return;
+            if (S.drafts !== drafts || !conv(conversation)) return;     // signed out meanwhile, or not in it any more
+            const message = draftOf(conversation);
             const entries = [];
             for (const f of take) {
                 const name = typeof uniqueUploadName === 'function' ? uniqueUploadName(f.name, taken) : f.name;
@@ -1169,8 +1248,9 @@
             const text = this.input.value.trim();
             const most = setting('max_message_length', 4000);
             const over = this.input.value.length > most;
-            const uploading = this.files.some((f) => f.uploading);
-            this.sendBtn.disabled = (!text && !this.files.length) || over || uploading || this.input.disabled;
+            const files = this.editing ? [] : this.files;
+            this.sendBtn.disabled = (!text && !files.length) || over || files.some((f) => f.uploading)
+                || this.input.disabled;
             const left = most - this.input.value.length;
             this.counter.textContent = left < 200 ? `${left} characters left` : '';
             this.counter.classList.toggle('is-over', over);
@@ -1182,24 +1262,21 @@
         }
 
         show(id) {
-            keepDraft(this);
+            const before = this.id;
             this.id = id ? String(id) : null;
-            this.editing = null;
+            if (before !== this.id) putAway(before);
             this.passwords = {};
-            takeDraft(this);
             this.nodes.clear();
             this.list.replaceChildren();
-            this.renderBanner();
-            this.renderChips();
-            this.updateSend();
-            this.autosize();
-            this.updatePlaceholder();
+            if (this.id) dropDeleted(this.id);
+            this.drawDraft();
             const has = !!this.id;
             this.empty.hidden = has;
             this.scroller.hidden = !has;
             const closed = has && !!(conv(this.id) || {}).closed;
             this.composer.hidden = !has || closed;
             this.closedLine.hidden = !closed;
+            this.drawClosedDraft(closed);
             this.typingLine.hidden = !has;
             this.root.classList.toggle('is-empty', !has);
             if (window.GroupCalls) window.GroupCalls.attach(this.groupBar, this.id);
@@ -1236,7 +1313,7 @@
             if (!this.id) return;
             if (kind === 'gone' && id === this.id) { this.show(null); return; }
             if (id && id !== this.id) return;
-            if (kind === 'messages') this.render();
+            if (kind === 'messages') { if (dropDeleted(this.id)) redraw(this.id); this.render(); }
             else if (kind === 'typing') this.renderTyping();
             else if (kind === 'conversation') this.renderReceipts();
         }
@@ -1476,7 +1553,12 @@
                 const target = n && (restore.find(focusablesIn(n)) || n);
                 if (target) target.focus({ preventScroll: true });
             }
-            if (said.length) this.announcer.textContent = said.join('. ');
+            if (said.length) {
+                // Said once, and gone a little later: a message can be deleted, and stands in the list until then.
+                const words = said.join('. ');
+                this.announcer.textContent = words;
+                setTimeout(() => { if (this.announcer.textContent === words) this.announcer.textContent = ''; }, 10000);
+            }
             this.renderReceipts();
             if (wasAtEnd) this.scrollToEnd();
             else this.jump.hidden = false;
@@ -1735,37 +1817,42 @@
             this.typingLine.append(dots, el('span', null, who));
         }
 
-        startReply(m) {
-            this.editing = null;
-            this.replyTo = m;
-            this.renderBanner();
+        // The change being made to a message ends before an answer or another change begins, and the message written
+        // before it is there again: asked first when that would lose what was changed. False: it goes on.
+        async endEdit() {
+            const d = this.draft;
+            if (editChanged(d)) {
+                const ok = await showConfirm(`What you changed in ${messageName(d.edit.message)} is not saved.`,
+                    'Stop editing?', null, 'Stop editing');
+                if (!ok || this.draft !== d) return false;
+            }
+            d.edit = null;
+            return true;
+        }
+
+        async startReply(m) {
+            if (!(await this.endEdit())) return;
+            this.draft.replyTo = m;
+            redraw(this.id);
             this.input.focus();
         }
 
-        startEdit(m) {
-            keepDraft(this);                    // put back when the edit is over (cancelMode)
-            this.replyTo = null;
-            this.editing = m;
-            this.updatePlaceholder();
-            this.files = [];
-            this.renderChips();
-            this.input.value = m.text || '';
-            this.renderBanner();
-            this.autosize();
-            this.updateSend();
+        async startEdit(m) {
+            if (!(this.editing && this.editing.id === m.id)) {
+                if (!(await this.endEdit())) return;
+                this.draft.edit = { message: m, text: m.text || '' };
+                redraw(this.id);
+            }
             this.input.focus();
             this.input.setSelectionRange(this.input.value.length, this.input.value.length);
         }
 
+        // Escape, or the cross beside it: the change ends, and with none the answer.
         cancelMode() {
-            const wasEditing = !!this.editing;
-            this.replyTo = null;
-            this.editing = null;
-            this.updatePlaceholder();
-            if (wasEditing) { takeDraft(this); this.renderChips(); }
-            this.renderBanner();
-            this.autosize();
-            this.updateSend();
+            const d = this.draft;
+            if (d.edit) d.edit = null;
+            else d.replyTo = null;
+            redraw(this.id);
         }
 
         renderBanner() {
@@ -1780,7 +1867,7 @@
             b.appendChild(mark);
             const what = el('div', 'chat-banner-text');
             what.appendChild(el('strong', null, this.editing ? 'Editing your message' : `Replying to ${m.sender_name || 'someone'}`));
-            if (this.replyTo) what.appendChild(el('span', null, m.text || (m.files && m.files.length ? 'Files' : '')));
+            if (!this.editing) what.appendChild(el('span', null, m.text || (m.files && m.files.length ? 'Files' : '')));
             const x = button('chat-tool', null, 'x', this.editing ? 'Stop editing' : 'Stop replying');
             x.addEventListener('click', () => this.cancelMode());
             b.append(what, x);
@@ -1789,8 +1876,9 @@
         renderChips() {
             const box = this.chips;
             box.replaceChildren();
-            box.hidden = !this.files.length;
-            this.files.forEach((f, i) => {
+            const files = this.editing ? [] : this.files;       // a change is to the text alone
+            box.hidden = !files.length;
+            files.forEach((f, i) => {
                 const chip = el('span', 'chat-chip' + (f.uploading ? ' is-uploading' : '') + (f.why ? ' is-refused' : ''));
                 chip.appendChild(icon(fileIcon(f), 'icon-sm'));
                 chip.appendChild(el('span', 'chat-chip-name', f.name));
@@ -1798,7 +1886,7 @@
                 // Why the message's files were refused at Send (sendInChannel): nothing was sent or uploaded.
                 if (f.why) chip.appendChild(el('span', 'chat-chip-why', f.why));
                 const x = button('chat-chip-x', null, 'x', `Remove ${f.name}`);
-                x.addEventListener('click', () => { this.files.splice(i, 1); this.renderChips(); this.updateSend(); });
+                x.addEventListener('click', () => { files.splice(i, 1); redrawFiles(this.id); });
                 chip.appendChild(x);
                 box.appendChild(chip);
             });
@@ -1811,22 +1899,27 @@
             const conversation = this.id;
             const out = await window.ChatPicker.open({ max: most, already: this.files, passwords: this.passwords });
             if (!out || this.id !== conversation) return;
-            this.files = out.files;
+            this.draft.files = out.files;
             this.passwords = Object.assign({}, this.passwords, out.passwords);
-            this.renderChips();
+            redrawFiles(this.id);
             this.input.focus();
         }
 
         async sendNow() {
             if (!this.id) return;
             const text = this.input.value.trim();
-            if (this.editing) {
+            const { id, draft } = this;
+            const { edit } = draft;
+            if (edit) {
                 if (!text) return;
-                const m = this.editing;
-                if (text === m.text) { this.cancelMode(); return; }
+                if (text === edit.message.text) { this.cancelMode(); return; }
                 this.sendBtn.disabled = true;
-                // Not when the person has gone on meanwhile: what is in the box is another message then.
-                if (await editMessage(this.id, m, text) && this.editing === m) this.cancelMode();
+                // Over wherever the person is by then; not saved, the new text stays where it was written.
+                if (await editMessage(id, edit.message, text) && draft.edit === edit) {
+                    draft.edit = null;
+                    redraw(id);
+                    putAway(id);
+                }
                 this.updateSend();
                 return;
             }
@@ -1834,15 +1927,13 @@
             if (text.length > setting('max_message_length', 4000)) return;
             if (this.files.some((f) => f.uploading)) { showToast('Wait for the upload to finish, then send.', 'info'); return; }
             if (this.files.length && inChannel(this)) { await sendInChannel(this, text); return; }
-            const extra = { replyTo: this.replyTo, files: this.files.slice(), passwords: Object.assign({}, this.passwords) };
-            this.input.value = '';
-            this.replyTo = null;
-            this.files = [];
-            this.renderBanner();
-            this.renderChips();
-            this.autosize();
+            // The passwords typed in each window that shows it: a file can come from either.
+            const typedFor = [...S.views].filter((v) => v.id === id).map((v) => v.passwords);
+            const extra = { replyTo: draft.replyTo, files: draft.files, passwords: Object.assign({}, ...typedFor) };
+            Object.assign(draft, { text: '', replyTo: null, files: [] });
+            redraw(id);
             this.stuckToBottom = true;
-            await send(this.id, text, extra);
+            await send(id, text, extra);
         }
     }
 
@@ -2277,7 +2368,7 @@
         }
         view.files.push({ vault_id: f.vault_id, file_id: f.file_id, name: f.name, size: f.size, mime: f.mime || '' });
         if (f.password) view.passwords[f.vault_id] = f.password;
-        view.renderChips();
+        redrawFiles(view.id);
         say(`Added ${f.name} to your message`);
         return true;
     }
@@ -2430,7 +2521,7 @@
         const take = list.slice(0, room);
         if (list.length > room) showToast(`A message carries at most ${most} files: ${room} added.`, 'info');
         take.forEach((f) => view.files.push({ key: newClientId(), local: f, name: f.name, size: f.size, mime: f.type || '' }));
-        view.renderChips();
+        redrawFiles(id);
         view.addedLine.textContent = '';
         const said = take.length === 1 ? `Added ${take[0].name} to your message` : `Added ${take.length} files to your message`;
         setTimeout(() => { view.addedLine.textContent = said; }, 30);
@@ -3925,14 +4016,12 @@
         forgetChannelPanel();
     }
 
-    // Whether a message would be lost with this page: one being written or changed, files chosen for it, both also where
-    // they wait in another conversation (S.drafts), or one the vault has not answered for. Only whether: nothing of it
-    // is kept once the session has ended (app.js logout).
+    // Whether a message would be lost with this page: one being written or changed in any conversation, files chosen
+    // for it, or one the vault has not answered for. Not one in a room that was closed: it cannot be sent any more.
+    // Only whether: nothing of it is kept once the session has ended (app.js logout).
     function unsent() {
-        const written = (v) => !!(v.id && v.input) && (v.files.length > 0
-            || v.input.value.trim() !== (v.editing ? String(v.editing.text || '').trim() : ''));
-        return Array.from(S.views).some(written)
-            || Array.from(S.drafts.values()).some((d) => d.text.trim() || d.files.length)
+        return [...S.drafts].some(([id, d]) => (!!d.text.trim() || d.files.length > 0 || editChanged(d))
+                && !(conv(id) || {}).closed)
             || Array.from(S.threads.values()).some((t) => t.messages.some((m) => m._local));
     }
 

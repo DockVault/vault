@@ -578,9 +578,10 @@ one. Signing out removes it. Which of a person's own groups are folded on the Va
 200, never the name itself. Signing out leaves them.
 
 **New in 0.41.0:** a message half written in a chat or in a room is kept while the page is open, with the files chosen
-for it, so that it is there again when the person comes back to the conversation. It is kept in the page's memory
-only, never in the browser's storage and never on the server. It goes when it is sent, when the person is no longer
-in the conversation, at sign-out and when the page is closed or loaded again.
+for it, so that it is there again when the person comes back to the conversation; so is a change begun to a message
+sent before. It is kept in the page's memory only, never in the browser's storage and never on the server. It goes when
+it is sent, when the person is no longer in the conversation, at sign-out and when the page is closed or loaded again.
+In a room that was closed meanwhile the text stays on the page, to be copied, until then.
 
 A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is
 sent again while the page stays open: when the browser is back online, after the wait the server asks

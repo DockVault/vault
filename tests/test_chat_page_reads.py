@@ -150,30 +150,24 @@ def test_the_sign_out_learns_whether_a_message_would_be_lost():
 const r = {};
 await list(conversation(C1, 6, 6, 0));
 r.nothing_open = Chat.unsent();
-const view = { id: C1, input: { value: '  ' }, files: [], editing: null, changed() {} };
-S.views.add(view);
-r.empty = Chat.unsent();
-view.input.value = 'half a sen';
-r.written = Chat.unsent();
-view.id = null;
-r.view_put_away = Chat.unsent();
-view.id = C1;
-view.editing = { text: 'as it was' };
-view.input.value = 'as it was ';
-r.edit_unchanged = Chat.unsent();
-view.input.value = '';
-r.edit_emptied = Chat.unsent();
-view.editing = null;
-view.files = [{ name: 'a.pdf' }];
-r.file_chosen = Chat.unsent();
-view.files = [];
-S.drafts.set(C2, { text: ' ', files: [], replyTo: null });
-r.nothing_kept_elsewhere = Chat.unsent();
-S.drafts.set(C2, { text: 'half a sen', files: [], replyTo: null });
-r.written_elsewhere = Chat.unsent();
-S.drafts.set(C2, { text: '', files: [{ name: 'a.pdf' }], replyTo: null });
-r.file_chosen_elsewhere = Chat.unsent();
-S.drafts.delete(C2);
+// What is being written in a conversation, open or not (one that is not there any more: C2).
+const edited = (text) => ({ message: { id: 'm6', text: 'as it was' }, text });
+for (const [name, id, d] of [
+    ['empty', C1, { text: '  ' }], ['written', C1, { text: 'half a sen' }],
+    ['edit_unchanged', C1, { edit: edited('as it was ') }], ['edit_emptied', C1, { edit: edited('') }],
+    ['edit_unchanged_over_a_text', C1, { text: 'half a sen', edit: edited('as it was') }],
+    ['file_chosen', C1, { files: [{ name: 'a.pdf' }] }],
+    ['written_elsewhere', C2, { text: 'half a sen' }], ['file_chosen_elsewhere', C2, { files: [{ name: 'a.pdf' }] }],
+]) {
+    S.drafts.set(id, { text: '', files: [], replyTo: null, edit: null, ...d });
+    r[name] = Chat.unsent();
+    S.drafts.delete(id);
+}
+S.byId.get(C1).closed = true;                           // its room was closed: nothing can be sent any more
+S.drafts.set(C1, { text: 'half a sen', files: [], replyTo: null, edit: null });
+r.closed = Chat.unsent();
+S.drafts.delete(C1);
+S.byId.get(C1).closed = false;
 S.threads.set(C1, { messages: [text(6)], loaded: true });
 r.all_sent = Chat.unsent();
 S.threads.get(C1).messages.push({ _local: true, client_id: 'x', _state: 'failed' });
@@ -182,6 +176,7 @@ Chat.reset();
 r.signed_out = Chat.unsent();
 out(r);
 """)
-    assert {k for k, v in out.items() if v} == {"written", "edit_emptied", "file_chosen", "written_elsewhere",
-                                                "file_chosen_elsewhere", "not_with_the_vault"}, out
+    assert {k for k, v in out.items() if v} == {"written", "edit_emptied", "edit_unchanged_over_a_text", "file_chosen",
+                                                "written_elsewhere", "file_chosen_elsewhere",
+                                                "not_with_the_vault"}, out
     assert all(isinstance(v, bool) for v in out.values()), "whether, and nothing of what"
