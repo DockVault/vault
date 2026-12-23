@@ -746,14 +746,6 @@ def test_the_application_refuses_an_ended_sessions_upload_before_reading_any_of_
 
 # --------------------------------------------------------------------------- a download under way
 
-class _Clock:
-    def __init__(self):
-        self.now = 100.0
-
-    def __call__(self):
-        return self.now
-
-
 def _download(answers, token=None):
     """A download's session, its clock, and how often the database was asked: ``answers`` in turn, the last again."""
     clock, asked = _Clock(), []
