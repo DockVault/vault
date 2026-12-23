@@ -338,6 +338,11 @@ stalled clients disconnect, and a proxy with a response timeout in front of the 
 the exposure entirely. Bounding how long
 a slot may be held with no forward progress is the proper fix and is not in this change.
 
+**A download does not outlive its session.** Somebody who signs out, or whose account is switched off
+or deleted, has a download that is still being read end within about 15 seconds: the server asks
+every 15 seconds while it sends, in one short query. This ends no stalled download either: where the
+client has stopped reading, nothing is sent and nothing is asked.
+
 **A rendered preview has a time limit of 5 seconds.** Rendering a Markdown, HTML or source file for
 the preview's Render view runs in a short-lived Python process of its own, started for that one
 render. A plain Markdown file at the renderer's 512 KiB cap renders in about a second, but some

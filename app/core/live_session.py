@@ -222,6 +222,50 @@ def _row_is_live(row, is_temporary: bool, now, grace: int, admin_locked, tempora
     return True
 
 
+# How long a download goes on before it asks again whether its session still stands: as long as an open download over
+# SFTP does (app/sftp/sftp_server.py, SESSION_RECHECK_SECONDS).
+DOWNLOAD_RECHECK_SECONDS = 15.0
+
+
+class DownloadSession:
+    """The session a download was asked with, for the time the download runs: whether it has ended since. A download
+    is let in once, at its start, and may run for hours; an account switched off or deleted meanwhile got the rest of
+    the file, however long it read, while its uploads and every other request were refused.
+
+    Asked before each piece, and of the database at most once in DOWNLOAD_RECHECK_SECONDS, on a connection of its own
+    that is given back at once: the request's own may be in the middle of something. The token's own end is not asked:
+    a download may go on past it. When the database cannot say, the download goes on and asks again after the same
+    time: a database that restarts must not end every download under way."""
+
+    def __init__(self, token: str, ask=None, clock=time.monotonic):
+        self._claims = session_claims(b"Bearer " + token.encode("latin-1", "replace"))
+        self._ask, self._clock = ask, clock
+        self._asked_at = clock()     # the route that serves the download has just asked
+
+    def _due(self) -> bool:
+        return self._clock() - self._asked_at >= DOWNLOAD_RECHECK_SECONDS
+
+    def ended(self) -> bool:
+        """Whether the session has ended, where it is time to ask; else False. It waits for the database: from the
+        event loop, ask ended_off_loop."""
+        if not self._due():
+            return False
+        try:
+            return self._claims is None or not (self._ask or _ask_database)(self._claims)
+        except Exception as failed:  # noqa: BLE001 -- the database could not say
+            from app.core.safe_log import safe_event
+            safe_event("download.session-check.failed", failed)
+            return False
+        finally:
+            self._asked_at = self._clock()
+
+    async def ended_off_loop(self) -> bool:
+        if not self._due():
+            return False             # nearly every piece: no thread for it
+        from starlette.concurrency import run_in_threadpool
+        return await run_in_threadpool(self.ended)
+
+
 def _ask_database(claims: dict) -> bool:
     from app.core.database import SessionLocal
     db = SessionLocal()

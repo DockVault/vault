@@ -48,7 +48,8 @@ def session(monkeypatch):
 
 
 def _request(**headers):
-    return SimpleNamespace(headers={k.lower().replace("_", "-"): v for k, v in headers.items()})
+    return SimpleNamespace(headers={k.lower().replace("_", "-"): v for k, v in headers.items()}, cookies={},
+                           url=SimpleNamespace(scheme="https", hostname="vault.example.org", port=None), client=None)
 
 
 def _call(fn, *args, **kwargs):
@@ -725,3 +726,27 @@ def test_the_reading_routes_bodies_have_the_small_class():
         concrete = path.replace("{case_id}", str(uuid.uuid4())).replace("{vault_id}", str(uuid.uuid4()))
         rule = bl.rule_for("POST", concrete)
         assert rule.name == "case_query" and rule.limit == bl.PUBLIC_LIMIT, path
+
+
+# The range starts at the second byte: one that asks for the whole file is served as the whole file.
+@pytest.mark.parametrize("headers, start", [({}, 0), ({"range": "bytes=1-"}, 1)], ids=["whole", "a byte range"])
+def test_a_file_stops_when_the_auditors_session_ends(db, people, storage, monkeypatch, headers, start):
+    """Asked before each piece goes out; how often the database is asked is tests/test_live_session.py's. Mutation:
+    not asked in one of the two: the whole file, caught."""
+    from app.core import live_session
+    data = bytes(range(256)) * 40
+    f = _file(db, storage, people.v1, name="clip.bin", content=data)
+    case = _case(db, people, _vaults(people.v1))
+    tokens, over = [], []
+
+    class Session:
+        def __init__(self, token):
+            tokens.append(token)
+
+        def ended(self):
+            return bool(over)
+    monkeypatch.setattr(live_session, "DownloadSession", Session)
+    assert _body(_content(db, people, case, f, authorization="Bearer the-auditors", **headers)) == data[start:]
+    over.append(True)
+    assert _body(_content(db, people, case, f, authorization="Bearer the-auditors", **headers)) == b""
+    assert tokens == ["the-auditors"] * 2, "the token the auditor signed the request with"

@@ -739,3 +739,91 @@ def test_the_application_refuses_an_ended_sessions_upload_before_reading_any_of_
         [(b"content-type", b"multipart/form-data; boundary=b"), (b"authorization", b"Bearer " + ghost.encode())])
     assert (status, read) == (401, 0), (status, detail, read)
     assert "sign in" in detail
+
+
+# --------------------------------------------------------------------------- a download under way
+
+class _Clock:
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+def _download(answers, token=None):
+    """A download's session, its clock, and how often the database was asked: ``answers`` in turn, the last again."""
+    clock, asked = _Clock(), []
+
+    def ask(claims):
+        asked.append(claims)
+        answer = answers[min(len(asked), len(answers)) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    token = token or create_access_token({"sub": str(uuid.uuid4()), "session_token": "s"})
+    return ls.DownloadSession(token, ask=ask, clock=clock), clock, asked
+
+
+def test_a_download_asks_once_in_fifteen_seconds_and_ends_with_its_session():
+    """Mutations: asked at every piece; asked once and never again; its answer not taken: caught."""
+    session, clock, asked = _download([True, False])
+    for _ in range(1000):
+        assert session.ended() is False
+    assert asked == [], "the route that serves it has just asked"
+    clock.now += ls.DOWNLOAD_RECHECK_SECONDS
+    assert [session.ended() for _ in range(1000)] == [False] * 1000 and len(asked) == 1
+    clock.now += ls.DOWNLOAD_RECHECK_SECONDS
+    assert session.ended() is True and len(asked) == 2
+
+
+def test_a_download_goes_on_while_the_database_cannot_say():
+    """Mutation: an error taken for an ended session: a database that restarts ends every download, caught."""
+    session, clock, asked = _download([RuntimeError("the database restarts"), False])
+    clock.now += ls.DOWNLOAD_RECHECK_SECONDS
+    assert session.ended() is False and session.ended() is False and len(asked) == 1
+    clock.now += ls.DOWNLOAD_RECHECK_SECONDS
+    assert session.ended() is True
+
+
+def test_a_download_of_a_token_that_says_nothing_ends_at_the_first_question():
+    session, clock, asked = _download([True], token="not a token")
+    clock.now += ls.DOWNLOAD_RECHECK_SECONDS
+    assert session.ended() is True and asked == []
+
+
+def test_from_the_event_loop_the_database_is_asked_in_a_thread():
+    """Mutation: asked on the loop, which then answers nobody else while the database takes its time: caught."""
+    import threading
+    session, clock, asked = _download([False])
+    where = []
+    ask = session._ask
+    session._ask = lambda claims: (where.append(threading.current_thread()), ask(claims))[1]
+
+    async def go():
+        first = await session.ended_off_loop()
+        clock.now += ls.DOWNLOAD_RECHECK_SECONDS
+        return first, await session.ended_off_loop(), threading.current_thread()
+    first, second, loops = run_coroutine(go())
+    assert (first, second) == (False, True) and len(where) == 1 and where[0] is not loops
+
+
+@pytest.mark.parametrize("change,ended", [("nothing", False), ("switched off", True), ("deleted", True),
+                                          ("signed out", True)])
+def test_a_download_ends_with_the_account_or_its_session(db, monkeypatch, change, ended):
+    """Against the real tables, asked as a request's session is."""
+    user = _account(db)
+    claims = _regular(db, user)
+    monkeypatch.setattr("app.core.database.SessionLocal", lambda: _Borrowed(db))
+    clock = _Clock()
+    download = ls.DownloadSession(create_access_token(claims), clock=clock)
+    if change == "switched off":
+        user.is_active = False
+    elif change == "deleted":
+        db.query(ActiveSession).delete()
+        db.query(User).filter(User.id == user.id).delete()
+    elif change == "signed out":
+        db.query(ActiveSession).update({"is_active": False, "revoked": True})
+    db.commit()
+    clock.now += ls.DOWNLOAD_RECHECK_SECONDS
+    assert download.ended() is ended

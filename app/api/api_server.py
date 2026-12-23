@@ -92,6 +92,7 @@ from app.services.auth_service import SignInThroughProviderError
 from app.core.authorization import PermissionService, PermissionDeniedError, ResourceNotFoundError, AuthorizationError
 from app.services.vault_service import VaultService, PasswordRequiredError, InvalidPasswordError, FileTooLargeError, StorageLimitExceeded, RateLimitExceededError, FileNotFoundError, FileServiceError, VaultNotFoundError, FolderNotFoundError, DuplicateNameError, DestinationGoneError, _name_match_filter, is_refundable_serve_failure
 from app.services.vault_service import require_file_scope, require_folder_scope, require_item_scope, require_download_scope, require_preview_scope, folder_ancestry, filter_listing_for_scope, folder_is_navigable
+from app.core import live_session
 from app.core.id_scope import id_in_scope
 from sqlalchemy.exc import IntegrityError
 from app.services.audit_logger import AuditLogger
@@ -371,6 +372,7 @@ async def _lock_wait_ran_out_handler(request: StarletteRequest, exc: Exception):
 
 
 from sqlalchemy.exc import OperationalError as _OperationalError  # noqa: E402
+from sqlalchemy.orm.exc import ObjectDeletedError  # noqa: E402
 app.add_exception_handler(_OperationalError, _lock_wait_ran_out_handler)
 
 # The routes that answer busy in the sign-in's own words (app/services/sign_in.py BUSY), as their own refusals do.
@@ -30691,6 +30693,17 @@ async def preview_file(
                              as_preview=True, view_only_ok=True)
 
 
+def _unless_deleted(db, user):
+    """``user``, or None once the account was deleted: asked at the end of a response that may have run for long, where
+    a record that named a deleted account would be refused by the database, and lost."""
+    db.rollback()       # what was read of the account when the response began is not its state now
+    try:
+        user.id
+        return user
+    except ObjectDeletedError:
+        return None
+
+
 async def _serve_file(vault_id, file_id, request, file_password, current_user, db, x_vault_password,
                       *, as_preview: bool, view_only_ok: bool):
     """Serve a file's bytes as a download or a preview (the two routes above)."""
@@ -30819,6 +30832,11 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
         disp_name = '(encrypted file)' if is_zk else (file_name or 'download')
         audit_name = None if is_zk else file_name
 
+        # Read now, for the end of the response: the account or the vault may be deleted while it runs, and nothing
+        # can be read of a row that is gone.
+        username, activity_fields = current_user.username, _vault_activity_fields(vault, current_user)
+        download_session = live_session.DownloadSession(token)
+
         # Started BEFORE the response headers, which already carry the operation id. Starting it at
         # the first byte instead would open a window where a cancel issued against the published id
         # finds no tracker entry and fails silently.
@@ -30895,7 +30913,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "operation_id": operation_id,
                 "completed": False,
-                **_vault_activity_fields(vault, current_user),
+                **activity_fields,
             }
         })
 
@@ -30915,6 +30933,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
             total_size = download.total_length
             cancellation_observed = False
             disconnected = False
+            session_ended = False
             terminal_success = False
             failure = None
             try:
@@ -30932,10 +30951,15 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                         if await request.is_disconnected():
                             disconnected = True
                             break
+                        # Signed out, or the account switched off or deleted, since the download began: it ends short
+                        # of its promised length, as every other end before the last byte does.
+                        if await download_session.ended_off_loop():
+                            session_ended = True
+                            break
                         yield piece
                         served += len(piece)
                         await asyncio.sleep(0)
-                    terminal_success = (not cancellation_observed and not disconnected
+                    terminal_success = (not cancellation_observed and not disconnected and not session_ended
                                         and served == total_size)
                 except ChecksumMismatch as exc:
                     # Raised by the hold-back with the final piece still owed, so the client is
@@ -30967,16 +30991,18 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                         'completed' if terminal_success
                         else 'cancelled' if cancellation_observed
                         else 'disconnected' if disconnected
+                        else 'session_ended' if session_ended
                         else type(failure).__name__ if failure is not None
                         else 'incomplete'
                     ),
                 }
                 try:
+                    by = _unless_deleted(db, current_user)
                     if is_preview:
                         audit_logger.log_action(
                             action='file_preview_completed',
                             status='success' if terminal_success else 'failed',
-                            user=current_user,
+                            user=by,
                             resource_type='file',
                             resource_id=str(file_id),
                             details=finished,
@@ -30986,7 +31012,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                         audit_logger.log_action(
                             action='file_download_completed',
                             status='success' if terminal_success else 'failed',
-                            user=current_user,
+                            user=by,
                             resource_type='file',
                             resource_id=str(file_id),
                             details=finished,
@@ -31033,12 +31059,12 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                             "description": (
                                 f"{disp_name} ({served:,} of {total_size:,} bytes transferred)"
                             ),
-                            "user": current_user.username,
+                            "user": username,
                             "ip": request_ip,
                             "timestamp": datetime.now(timezone.utc).isoformat(),
                             "operation_id": operation_id,
                             "completed": terminal_success,
-                            **_vault_activity_fields(vault, current_user),
+                            **activity_fields,
                         },
                         "traffic": {
                             "upload": 0,
@@ -31053,14 +31079,14 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                             "type": "download",
                             "title": "Download cancelled",
                             "description": f"{disp_name} stopped after {served:,} bytes",
-                            "user": current_user.username,
+                            "user": username,
                             "ip": request_ip,
                             "timestamp": datetime.now(timezone.utc).isoformat(),
                             "operation_id": operation_id,
                             "completed": True,
                             "cancelled": True,
                             "worker_stopped": True,
-                            **_vault_activity_fields(vault, current_user),
+                            **activity_fields,
                         }
                     })
                 end_operation(operation_id)
@@ -31142,6 +31168,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                 """
                 served_bytes = 0
                 cancelled = False
+                session_ended = False
                 try:
                     at = span.start
                     while at <= span.last:
@@ -31152,6 +31179,9 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                             cancelled = True
                             break
                         if await request.is_disconnected():
+                            break
+                        if await download_session.ended_off_loop():
+                            session_ended = True
                             break
                         piece = download.read_range(at, min(_RANGE_WINDOW, span.last - at + 1))
                         if not piece:
@@ -31198,12 +31228,12 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                                         f"{disp_name} (bytes {span.start}-{span.last} of "
                                         f"{span.total}, {served_bytes:,} transferred)"
                                     ),
-                                    "user": current_user.username,
+                                    "user": username,
                                     "ip": request_ip,
                                     "timestamp": datetime.now(timezone.utc).isoformat(),
                                     "operation_id": operation_id,
                                     "completed": served_bytes == span.length,
-                                    **_vault_activity_fields(vault, current_user),
+                                    **activity_fields,
                                 },
                                 "traffic": {"upload": 0, "download": served_bytes},
                             })
@@ -31213,18 +31243,20 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                     # A status is required, and the details are a dict with no file name: a
                     # string here carried the name past the audit log's name stripping.
                     ranged = {
-                        "vault_id": str(vault.id),
+                        "vault_id": str(vault_id),
                         "range_start": span.start,
                         "range_end": span.last,
                         "size": span.total,
                         "served_bytes": served_bytes,
                         "completed": served_bytes == span.length,
+                        **({"outcome": "session_ended"} if session_ended else {}),
                     }
                     try:
+                        by = _unless_deleted(db, current_user)
                         if is_preview:
                             # The text window reads the first part of a large file for its preview.
                             audit_logger.log_action(
-                                user=current_user,
+                                user=by,
                                 action="file_previewed",
                                 status="success",
                                 resource_type="file",
@@ -31234,7 +31266,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                             )
                         else:
                             audit_logger.log_action(
-                                user=current_user,
+                                user=by,
                                 action="file_download_range",
                                 status="success",
                                 resource_type="file",

@@ -1421,7 +1421,8 @@ def case_file_content(case_id: uuid.UUID, file_id: uuid.UUID, request: Request,
     """A file's bytes, to be shown (never a download of its own: copies leave only through an export). A byte
     range adds no record; the first view of the file in ten minutes is recorded before the first byte."""
     from fastapi.responses import StreamingResponse
-    from app.api.api_server import _RANGE_WINDOW
+    from app.api.api_server import _RANGE_WINDOW, _bearer_credentials
+    from app.core import live_session
     from app.services.download_stream import UNSATISFIABLE, ChecksumMismatch, parse_byte_range
     limit_statements(db)
     _case, found, download = _open(db, case_id, file_id, current_user, request, x_case_unlock)
@@ -1453,13 +1454,16 @@ def case_file_content(case_id: uuid.UUID, file_id: uuid.UUID, request: Request,
         download.close()
         raise
 
+    # Shown for as long as the auditor is signed in: asked again while the bytes go out (app/core/live_session.py).
+    viewing = live_session.DownloadSession(_bearer_credentials(request).credentials)
+
     if wanted is not None:
         span = wanted
 
         def ranged():
             try:
                 at = span.start
-                while at <= span.last:
+                while at <= span.last and not viewing.ended():
                     piece = download.read_range(at, min(_RANGE_WINDOW, span.last - at + 1))
                     if not piece:
                         break
@@ -1474,6 +1478,8 @@ def case_file_content(case_id: uuid.UUID, file_id: uuid.UUID, request: Request,
     def whole():
         try:
             for piece in download.chunks():
+                if viewing.ended():
+                    break
                 yield piece
         finally:
             download.close()
