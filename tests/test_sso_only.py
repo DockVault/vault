@@ -3,6 +3,7 @@ unusable password and the SFTP flag, never for a privileged account; the passwor
 the hash check with the reason in the audit; no reset link minted for it by anyone, a link that outlived the change
 refused; no password change; the provider setting's save-time refusal naming the accounts; the setting applied to
 the linked accounts both ways. Offline."""
+import secrets
 import types
 import uuid
 from datetime import datetime
@@ -26,7 +27,7 @@ def _mod():
 def test_an_sso_only_account_has_a_password_nobody_knows_and_no_sftp_password(monkeypatch):
     privileged_accounts, sso_only = _mod()
     from app.core import security
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     from _memory_db import MemoryDB
     from app.core.models import ActiveSession
     alice = _user(sso_only=False)
@@ -56,7 +57,7 @@ def test_an_account_made_provider_only_keeps_no_session_its_password_made_and_ow
     from app.api import api_server as api
     from app.core import password_origin, security
     from app.core.models import ActiveSession, SsoSession
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     monkeypatch.setattr(privileged_accounts, "kind", lambda db, user: None)
     alice = _user(sso_only=False, password_set_by=None, password_set_by_other_at=None)
 
@@ -265,7 +266,7 @@ def test_no_administrator_sets_a_password_on_or_promotes_an_sso_only_account(mon
     assert "identity provider" in auditor_rights.text(auditor_rights.SSO_ONLY)
     # Allowing a password again sets a fresh unknown hash: nothing written meanwhile is a password. No reset link
     # is minted here; one is made the ordinary way, for this one account, under that route's own rules.
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     alice.password_hash = "admins-choice"
     minted = []
     monkeypatch.setattr(S, "_mint_reset_link", lambda *a, **kw: minted.append(a) or "https://x/reset/t")
@@ -298,7 +299,7 @@ def test_the_sftp_door_refuses_an_sso_only_account_too(monkeypatch):
 def test_the_provider_setting_is_refused_while_a_privileged_account_is_linked_and_applied_both_ways(monkeypatch):
     privileged_accounts, sso_only = _mod()
     from app.core import security
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     root, bob, carol = _user("root", role="admin"), _user("bob", sso_only=False), _user("carol", sso_only=False)
     p = _provider()
     h = Resolving(monkeypatch, [root, bob, carol], [p],
@@ -333,7 +334,7 @@ def test_a_link_from_the_profile_tells_that_the_password_stopped_from_the_flag_a
     is told. Read before the turn, the flag said there was no password to end."""
     privileged_accounts, sso_only = _mod()
     from app.core import security
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     alice = _user("alice")
     first = _provider(name="first", label="First", policy={"sso_password_login": "disabled"})
     second = _provider(name="second", label="Second", policy={"sso_password_login": "disabled"})
@@ -365,7 +366,7 @@ def test_a_provider_that_holds_its_people_to_no_password_covers_the_accounts_lin
     is turned off at the provider cannot come back with the vault password. The owner is told."""
     privileged_accounts, sso_only = _mod()
     from app.core import security
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     alice, bob, carol = _user("alice"), _user("bob"), _user("carol")
     strict = _provider(name="strict", label="Company sign-in", policy={
         "sso_password_login": "disabled", "sso_link_by_email": True, "sso_allowed_domains": ["example.test"]})
@@ -417,7 +418,7 @@ def test_a_privileged_account_flagged_provider_only_gets_its_password_back_and_f
     privileged_accounts, sso_only = _mod()
     from app.core import auditor_rights, security
     from app.core.models import RoleEnum, User
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     monkeypatch.setattr(auditor_rights, "_has_grants", lambda db: True)
     root = _user("root", role="admin")
     held = _user("held", sso_only=True, sftp_password_auth=False, password_hash="argon2:nobody-knows")
@@ -516,7 +517,7 @@ def test_the_flag_follows_the_providers_an_account_is_still_linked_to(monkeypatc
     account with no provider that is on is refused."""
     privileged_accounts, sso_only = _mod()
     from app.core import security
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     alice = _user("alice", sso_only=True)
     # Providers whose unlink is one step (they only pause keys): the flag is this test's subject.
     a = _provider(name="a", label="A", policy={"sso_password_login": "disabled", **ONE_STEP})

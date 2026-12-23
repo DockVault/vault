@@ -33,7 +33,6 @@ app/core/password_origin.note_it_was_known), written where a password somebody k
 """
 from __future__ import annotations
 
-import secrets
 from typing import List, Optional
 
 from app.core import after_commit, privileged_accounts
@@ -54,14 +53,14 @@ def _password_is_nobodys(user) -> None:
 
 
 def a_password_nobody_knows() -> str:
-    """The hash of random bytes that are thrown away: a password nobody, the account's owner included, can type.
+    """What is stored for a password nobody, the account's owner included, can type
+    (app/core/security.hash_nobody_knows). It is made without hashing, so it is made under the account's locks.
 
-    Hashing is slow on purpose. What settles many accounts under a lock (a provider's save, its removal) makes
-    one before it takes the lock and hands it to each (``unknown_hash``): the lock is then held for what is
-    written, not for one hashing per account. One hash on several accounts tells nothing: the bytes behind it are
-    gone, and each account's mark (app/core/password_origin.py) is of its own row."""
-    from app.core.security import hash_password
-    return hash_password(secrets.token_urlsafe(32))
+    What settles many accounts (a provider's save, its removal) makes one and hands it to each (``unknown_hash``).
+    One on several accounts tells nothing: no password belongs to it, and each account's mark
+    (app/core/password_origin.py) is of its own row."""
+    from app.core.security import hash_nobody_knows
+    return hash_nobody_knows()
 
 
 def make_sso_only(db, user, *, keep_session=None, unknown_hash=None) -> None:

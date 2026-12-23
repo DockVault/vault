@@ -703,12 +703,11 @@ def _create_account(db, row, answer: ProviderAnswer, policy: dict):
     under the account rules with a numeric suffix on a collision; no departments (the group mapping lands with its
     item) and no vault access. None when the provider is not restricted, or on a personal deployment: it then behaves
     as invite-only."""
-    import secrets
     import uuid as _uuid
     from sqlalchemy.exc import IntegrityError
     from app.core.endpoint_permissions import grant_default_permissions_for_role
     from app.core.models import RoleEnum, User
-    from app.core.security import hash_password
+    from app.core.security import hash_nobody_knows
     api = _api()
     # A personal deployment has no sign-up: a provider lets in the accounts there are, and invitations
     # (app/core/deployment_profile.py).
@@ -745,7 +744,7 @@ def _create_account(db, row, answer: ProviderAnswer, policy: dict):
     # provider's password setting, unless the provider lets such accounts set one (app/core/sso_only.py).
     sso_only = made_here_is_provider_only(row)
     now = datetime.utcnow()
-    user = User(id=_uuid.uuid4(), username=username, email=email, password_hash=hash_password(secrets.token_urlsafe(32)),
+    user = User(id=_uuid.uuid4(), username=username, email=email, password_hash=hash_nobody_knows(),
                 role=role, created_by=None, created_at=now, updated_at=now, is_active=True, is_locked=False,
                 failed_login_attempts=0, sftp_enabled=True, sso_only=sso_only, sftp_password_auth=not sso_only,
                 sftp_password_off_by_admin=sso_only)        # by the provider's rule (app/core/sftp_switches.py)
@@ -1056,12 +1055,11 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id, *, usernam
     its verifier (app/api/sso_router.py, finish_invitation). The invitation is the starter's; the browser that
     reaches the provider's callback may be anybody's, so nothing of this is written there. ``username``: the one the
     person chose when they started, for an invitation whose username the host drew (judged again here)."""
-    import secrets
     import uuid as _uuid
     from sqlalchemy.exc import IntegrityError
     from app.core.endpoint_permissions import grant_default_permissions_for_role
     from app.core.models import AccountInvitation, User
-    from app.core.security import hash_password
+    from app.core.security import hash_nobody_knows
     api = _api()
     inv, email, role, policy, now, account_username = judge_invitation(db, row, answer, invitation_id, lock=True,
                                                                        username=username)
@@ -1074,7 +1072,7 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id, *, usernam
     # The limits an invitation from the host granted (invite --entitlements), set as the account is made.
     from app.core import account_limits
     user = User(id=_uuid.uuid4(), username=account_username, email=email,
-                password_hash=hash_password(secrets.token_urlsafe(32)),
+                password_hash=hash_nobody_knows(),
                 role=role, created_by=inv.created_by, created_at=now, updated_at=now, is_active=True, is_locked=False,
                 failed_login_attempts=0, sftp_enabled=True, sso_only=sso_only, sftp_password_auth=not sso_only,
                 sftp_password_off_by_admin=sso_only,        # by the provider's rule (app/core/sftp_switches.py)

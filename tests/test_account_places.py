@@ -356,19 +356,23 @@ def test_two_invitations_made_before_cannot_both_be_accepted_over_the_plan(world
 # --------------------------------------------------------------------------- a place gone meanwhile
 
 def _meanwhile(w, monkeypatch, write):
-    """Between a path's first look and its write (as its password is hashed), ``write`` is committed by another
-    session: a place taken meanwhile, as another process would take it."""
-    real = security.hash_password
+    """Between a path's first look and its write (as its password is hashed, or one nobody knows is made), ``write``
+    is committed by another session: a place taken meanwhile, as another process would take it."""
+    real, real_unknown = security.hash_password, security.hash_nobody_knows
     done = []
 
-    def hashed(password, *a, **k):
+    def meanwhile():
         if not done:
             done.append(True)
             with w.factory() as other:
                 write(other)
                 other.commit()
+
+    def hashed(password, *a, **k):
+        meanwhile()
         return real(password, *a, **k)
     monkeypatch.setattr(security, "hash_password", hashed)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: (meanwhile(), real_unknown())[1])
     from app.services import auth_service
     monkeypatch.setattr(auth_service, "hash_password", hashed)
     return done

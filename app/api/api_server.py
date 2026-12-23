@@ -8812,16 +8812,15 @@ def _take_back_password_at_promotion(db, user, *, by) -> Optional[dict]:
     Only the person's inbox cuts the one who knows it out, so after the commit they get a reset link there
     (the promoting administrator gets one to hand over when no email can go). The account stays marked
     until they set a password of their own, so until then it may not approve a held change either."""
-    import secrets as _secrets
     from app.core import credential_changes as cc
     from app.core import password_origin
-    from app.core.security import hash_password
+    from app.core.security import hash_nobody_knows
     if not password_origin.is_set_by_other(user):
         return None
     set_by = (db.query(User.username).filter(User.id == user.password_set_by).scalar()
               if user.password_set_by is not None else None)
     password_origin.note_it_was_known(user)                          # it has had a password: recorded for good
-    user.password_hash = hash_password(_secrets.token_urlsafe(32))   # nobody knows it
+    user.password_hash = hash_nobody_knows()
     password_origin.mark_nobody_knows(user)
     # Kept on the account, which no room is handed to for 14 days after (app/core/rooms.py): the audit row below may
     # be deleted sooner.

@@ -2,6 +2,7 @@
 through the ASGI app against an in-memory database: the order every write keeps (the deployment's lock, the
 judgement, the step-up, the change, its audit row, the notice), the answers of each route, a test sign-in's start,
 and the buttons the sign-in page is given. Offline."""
+import secrets
 import types
 import uuid
 
@@ -204,7 +205,7 @@ def test_the_setting_for_accounts_made_at_a_first_sign_in_tells_them_in_its_own_
     """A save that changes only what an account made at a first sign-in may hold settles those accounts, and tells
     each what changed for it: not that password sign-in was turned off for the provider, which it was not."""
     from app.core import password_origin, security
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     row = _provider(created_at=None, updated_at=None)
     made, linked = _user("made", sso_only=True, password_hash="r1"), _user("linked")
     made.password_set_by, made.password_set_by_other_at = None, None
@@ -235,7 +236,7 @@ def test_turning_password_sign_in_off_names_the_accounts_and_says_so_to_the_admi
     alice, bob = _user("alice"), _user("bob")
     h = Admin(monkeypatch, [row], users=[alice, bob], identities=[_identity(alice, row), _identity(bob, row, subject="s-2")])
     from app.core import security
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     status, out = h.call("PATCH", f"/admin/sso/providers/{row.id}", {"policy": {"sso_password_login": "disabled"}})
     assert status == 200, out
     assert out["made_sso_only"] == ["alice", "bob"] and out["restored"] == [] and alice.sso_only is True
@@ -1079,7 +1080,7 @@ def test_an_account_is_told_of_the_password_rule_as_its_provider_stands(monkeypa
     alice = _user("alice")
     h = Admin(monkeypatch, [row], users=[alice], identities=[_identity(alice, row)])
     from app.core import security
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     label = spoken_label(row) or row.name
     while_off = f" {label} is turned off at the moment: ask an administrator."
     status, out = h.call("PATCH", f"/admin/sso/providers/{row.id}", {"policy": {"sso_password_login": "disabled"}})
@@ -1146,9 +1147,9 @@ def test_the_accounts_a_change_settles_are_taken_by_their_id_however_they_were_l
     assert settled == [u.username for u in by_id]
 
 
-def test_a_save_and_a_removal_hash_one_unknown_password_before_they_take_the_providers_row(monkeypatch):
-    """Sign-ins through the provider wait for its row, and hashing is slow on purpose: what settles the linked
-    accounts while it holds the row makes its one unknown password before, and writes that to each."""
+def test_a_save_and_a_removal_make_one_unknown_password_before_they_take_the_providers_row(monkeypatch):
+    """Sign-ins through the provider wait for its row: what settles the linked accounts while it holds the row makes
+    its one unknown password before, and writes that to each."""
     from app.core import password_origin, security, sso_only
     row = _provider(created_at=None, updated_at=None)
     people = [_user(name) for name in ("alice", "bob", "carol")]
@@ -1156,16 +1157,16 @@ def test_a_save_and_a_removal_hash_one_unknown_password_before_they_take_the_pro
               identities=[_identity(person, row, subject="s-" + person.username) for person in people])
     made = []
 
-    def hash_password(secret):
+    def hash_nobody_knows():
         h.order.append("hash")
-        made.append("argon2:" + secret)
+        made.append("argon2:" + secrets.token_urlsafe(32))
         return made[-1]
-    monkeypatch.setattr(security, "hash_password", hash_password)
+    monkeypatch.setattr(security, "hash_nobody_knows", hash_nobody_knows)
     find = h.R._row_or_404
     monkeypatch.setattr(h.R, "_row_or_404", lambda db, provider_id, *, lock=False: (
         h.order.append("the row, taken" if lock else "the row, read"), find(db, provider_id, lock=lock))[1])
     path = f"/admin/sso/providers/{row.id}"
-    # Off for all three: one hashing, before the row is taken, and the three accounts hold what it made.
+    # Off for all three: one made, before the row is taken, and the three accounts hold what it made.
     status, out = h.call("PATCH", path, {"policy": {"sso_password_login": "disabled"}})
     assert status == 200 and out["made_sso_only"] == ["alice", "bob", "carol"], out
     assert h.order == ["the row, read", "step_up", "hash", "the row, taken"], h.order
@@ -1178,7 +1179,7 @@ def test_a_save_and_a_removal_hash_one_unknown_password_before_they_take_the_pro
     assert h.order == ["the row, read", "step_up", "hash", "the row, taken"], h.order
     assert [person.password_hash for person in people] == made[1:] * 3 and len(made) == 2
     assert all(password_origin.nobody_knows(person) for person in people)
-    # A change that settles nobody (a name) hashes nothing.
+    # A change that settles nobody (a name) makes none.
     del h.order[:]
     assert h.call("PATCH", path, {"label": "Contoso 2"})[0] == 200
     assert h.order == ["the row, read", "step_up", "the row, taken"], h.order
@@ -1198,7 +1199,8 @@ def test_a_save_and_a_removal_hash_one_unknown_password_before_they_take_the_pro
 def test_an_unknown_password_made_beforehand_is_what_is_written_and_one_is_made_without_it(monkeypatch):
     from app.core import password_origin, security, sso_only
     made = []
-    monkeypatch.setattr(security, "hash_password", lambda secret: (made.append("argon2:" + secret), made[-1])[1])
+    monkeypatch.setattr(security, "hash_nobody_knows",
+                        lambda: (made.append("argon2:" + secrets.token_urlsafe(32)), made[-1])[1])
     monkeypatch.setattr(sso_only, "end_sessions_no_provider_made", lambda db, user, keep=None: 0)
     monkeypatch.setattr(sso_only.privileged_accounts, "kind", lambda db, user: None)
     ready = sso_only.a_password_nobody_knows()

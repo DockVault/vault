@@ -7,6 +7,7 @@ goes through no provider, where the provider says so, as it does unless an admin
 (app/services/sso_freshness.py): the password on the web and over SFTP, a passkey by itself, "Stay signed in" on a
 session no provider made, and an SFTP connection that is already open. Never an account that keeps a password of
 its own (an administrator, a holder of the auditor right). Offline."""
+import secrets
 import types
 import uuid
 from datetime import datetime, timedelta
@@ -768,7 +769,7 @@ def _made_and_linked(monkeypatch):
     from app.api import api_server as api
     from app.core import password_origin, privileged_accounts, security
     monkeypatch.setattr(privileged_accounts, "kind", lambda db, user: None)
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     monkeypatch.setattr(api, "_sessions_turn", lambda db, user_id: None)
     made, own, linked = (_user("made", sso_only=True, password_hash="r1"), _user("own", password_hash="r2"),
                          _user("linked"))
@@ -845,7 +846,7 @@ def test_that_an_account_has_had_a_password_is_recorded_where_one_somebody_knew_
     from datetime import datetime
     from app.core import password_origin, privileged_accounts, security, sso_only
     monkeypatch.setattr(privileged_accounts, "kind", lambda db, user: None)
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     monkeypatch.setattr(sso_only, "end_sessions_no_provider_made", lambda db, user, keep=None: 0)
     at = datetime(2026, 11, 1, 12, 0, 0)
     # A password somebody could type: recorded once, and the first time stays.
@@ -928,7 +929,7 @@ def test_an_account_made_at_a_first_sign_in_is_promoted_and_then_chooses_a_passw
     from app.core import admin_grants, auditor_rights, password_origin, security
     from app.services import sign_in
     monkeypatch.setattr(auditor_rights, "promotion_refusal", lambda db, user: None)
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     monkeypatch.setattr(S, "hash_password", lambda secret: "argon2:" + secret, raising=False)
     recorded, revoked, turns = [], [], []
     monkeypatch.setattr(admin_grants, "record", lambda db, user_id, **kw: recorded.append(user_id))

@@ -3,6 +3,7 @@ set_a_password): through "Forgot your password?" on the sign-in page only where 
 self-service switch on, email configured, the vault's public address set, and an address on the account), and
 otherwise from an administrator. The notices of a provider's removal, an unlink and the refusal of an unlink say the
 same. Offline."""
+import secrets
 from pathlib import Path
 
 import pytest
@@ -112,7 +113,7 @@ def test_an_administrators_unlink_says_who_can_set_the_password_it_gives_back(mo
     from app.api import sso_providers_router as R
     from app.api import sso_router
     from app.core import password_origin, security
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     root, made = _user("root", role="admin"), _user("made", sso_only=True, password_hash="r1")
     made.password_set_by, made.password_set_by_other_at = None, None
     password_origin.mark_nobody_knows(made)

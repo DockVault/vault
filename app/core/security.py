@@ -1387,6 +1387,21 @@ def hash_password(password: str) -> str:
             raise PasswordHashingError(f"Failed to hash password: {str(e)}")
 
 
+def hash_nobody_knows() -> str:
+    """What is stored for an account whose password nobody knows, its owner included: an Argon2 hash with the hasher's
+    own settings whose salt and result are random bytes, made for one account. No password was ever hashed for it, and
+    finding one that matches means guessing 256 random bits. A check against it takes as long as every check, needs
+    its turn as every check does, and says no.
+
+    Made without hashing, it needs no 64 MiB and no turn (app/core/hash_slots.py): it is made where the account is
+    written, under its locks, and a hash there could wait for its turn while others wait for those locks."""
+    def text(size: int) -> str:
+        return base64.b64encode(secrets.token_bytes(size)).decode("ascii").rstrip("=")
+    h = password_hasher
+    return (f"$argon2{h.type.name.lower()}$v=19$m={h.memory_cost},t={h.time_cost},p={h.parallelism}"
+            f"${text(h.salt_len)}${text(h.hash_len)}")
+
+
 def verify_password(password: str, password_hash: str) -> bool:
     """
     Verify a password against its hash.

@@ -211,7 +211,7 @@ def test_both_are_named_and_an_account_without_a_password_is_told_that_first(tea
         "An administrator turned off SFTP access and SFTP password sign-in for your account. "
         "Ask them to turn them on.")})
     bob = _person(w, "bob")
-    monkeypatch.setattr("app.core.security.hash_password", lambda secret: "argon2:x")
+    monkeypatch.setattr("app.core.security.hash_nobody_knows", lambda: "argon2:x")
     with w.factory() as db:
         sso_only.make_sso_only(db, db.get(m.User, bob))
         db.commit()

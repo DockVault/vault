@@ -5,6 +5,7 @@ An account with no identity has no days to run out, so a person the provider no 
 the day before and keep the password for good. The unlink is confirmed by what such a person cannot give: a sign-in
 through the provider, made now, staged for this session and for the unlink alone. The administrators are told of
 every owner's unlink, and an administrator can unlink for somebody whose provider cannot confirm them. Offline."""
+import secrets
 import time
 import types
 import uuid
@@ -187,7 +188,7 @@ def test_an_administrator_unlinks_an_identity_for_somebody_under_the_step_up_and
     from app.api import sso_router
     from app.core import password_origin, security
     from app.services import sso_freshness as F
-    monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + secret)
+    monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + secrets.token_urlsafe(32))
     root, alice, made = _user("root", role="admin"), _user(), _user("made", sso_only=True, password_hash="r1")
     made.password_set_by, made.password_set_by_other_at = None, None
     password_origin.mark_nobody_knows(made)

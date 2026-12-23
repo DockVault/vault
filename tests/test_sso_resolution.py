@@ -4,6 +4,7 @@ carries it into the login state; the invited account is made at the callback wit
 this identity, and the invitation is claimed once); an existing account linked by its verified email when the
 provider allows it and is restricted; every refusal in between; what a test sign-in says it would do; the words
 the sign-in page fetches for each reason. Offline: fake stores, the records observed."""
+import secrets
 import time
 import types
 import uuid
@@ -38,7 +39,7 @@ class Resolving(Harness):
         monkeypatch.setattr(email_identity, "email_in_use", lambda db, email, exclude_user_id=None: any(
             (u.email or "").lower() == (email or "").strip().lower() for u in db.rows_of(User) if email))
         monkeypatch.setattr(S, "_email_has_pending_invite", lambda db, email: False)
-        monkeypatch.setattr(security, "hash_password", lambda secret: "argon2:" + _h(secret))
+        monkeypatch.setattr(security, "hash_nobody_knows", lambda: "argon2:" + _h(secrets.token_urlsafe(32)))
         self.grants, self.admin_grants, self.announcements = [], [], []
         monkeypatch.setattr(endpoint_permissions, "grant_default_permissions_for_role",
                             lambda user_id, role, db, commit=True: self.grants.append((user_id, str(role), commit)) or [])

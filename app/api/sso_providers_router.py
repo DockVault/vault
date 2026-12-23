@@ -463,8 +463,7 @@ def update_provider(provider_id: str, body: Dict[str, Any], request: Request,
         return {"provider": providers.public(db, row), "changed": [], "connection_changed": False,
                 "made_sso_only": [], "restored": [], "self_service_reset": self_service_reset(db)}
     _step_up(db, current_user, request)        # may commit (a receipt is used once)
-    # A change of the policy may replace the password of every linked account. The one hash for them is made
-    # here, before the row is taken: sign-ins through the provider wait for that row, and hashing is slow.
+    # A change of the policy may replace the password of every linked account: one for them all.
     from app.core import sso_only
     unknown_hash = sso_only.a_password_nobody_knows() if "policy" in changes else None
     # Whom the provider's days hold to a sign-in through it, before the change: a save that shortens the days, or
@@ -734,7 +733,7 @@ def remove_provider(provider_id: str, request: Request, current_user: User = Dep
     _step_up(db, current_user, request)        # may commit (a receipt is used once)
     from app.core import sso_only
     from app.core.models import ExternalIdentity
-    # Made before the row is taken, as at a save: the linked accounts are settled while it is held.
+    # One for all the linked accounts, as at a save.
     unknown_hash = sso_only.a_password_nobody_knows()
     row = _row_or_404(db, provider_id, lock=True)
     refusal = providers.remove_refusal(db, row) or _sessions_refusal(db, row)
