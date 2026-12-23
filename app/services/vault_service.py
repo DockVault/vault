@@ -1402,6 +1402,8 @@ class VaultService:
             return
         self.db.query(Vault.id).filter(Vault.id.in_(ids)).order_by(Vault.id).with_for_update().all()
         kept_tables.mark_deletes(self.db, "deleted", actor)
+        from app.core import rollback_markers
+        rollback_markers.mark(self.db, rollback_markers.PQ_ONLY_VAULTS)   # vaults deleted without the ORM's objects
         self.db.flush()                     # what the session holds unsent goes before the statements (above)
         for statement in (delete(File).where(File.vault_id.in_(ids)), delete(Folder).where(Folder.vault_id.in_(ids)),
                           delete(Vault).where(Vault.id.in_(ids))):

@@ -2439,14 +2439,17 @@ PINS = {
     (V3_DOC, "### 3.3 "): [
         "| `failed_at` | when a failure report on it took effect (10.1); whether one is open is read from its reports "
         "|",
-        "**Failure reports** are kept in `key_wrap_reports`, one row per `key_wraps` row and reporter: the reporter, "
-        "when, the SHA-256 of the wrap the report named, the reporter's holding of the row's key when they made it "
-        "(the id of their key row and the id of their component, 10.1), and its state: `open` (it took effect), "
-        "`recorded` (it was recorded with no effect) or `closed` (a manager closed it, recorded with the manager and "
-        "when). Both of its references are `ON DELETE CASCADE`. A new write of the row deletes its `open` and "
-        "`recorded` reports and keeps its `closed` ones. An `open` or `recorded` report stands only while its "
-        "reporter holds the row's key through that same holding (10.1); this is read when it is needed, never "
-        "stored.",
+        "**Failure reports** are kept in `key_wrap_reports`, one row per `key_wraps` row and reporter: the "
+        "reporter, when, the SHA-256 of the wrap the report named, the reporter's holding of the row's key when"
+        " they made it (the id of their key row, that row's `activation_count` then, and the id of their "
+        "component, 10.1), and its state: `open` (it took effect), `recorded` (it was recorded with no effect) "
+        "or `closed` (a manager closed it, recorded with the manager and when). Both of its references are `ON "
+        "DELETE CASCADE`. A new write of the row deletes its `open` and `recorded` reports and keeps its "
+        "`closed` ones. An `open` or `recorded` report stands only while its reporter holds the row's key "
+        "through that same holding (10.1), and only while the reporter is the vault's owner or a member whose "
+        "`vault_members.added_at` is not later than the report's `reported_at`. A report made through a name-index "
+        "row keeps no count (`reporter_key_row_activation` is NULL): that membership rule is what ends it when its "
+        "reporter is removed and added again. This is read when it is needed, never stored.",
         "A row is served as usable only if the first two of these hold, and counts toward any check (the "
         "preconditions and the state of section 16, a temporary credential's key authority, a task's progress) only "
         "if all three hold:",
@@ -2500,12 +2503,19 @@ PINS = {
         "- a team private-key (`0x0223`), direct or name-index row is its recipient's alone: no manager closes a "
         "report on it, and the report holds back only that row, until a new write or the recipient's removal ends it;",
         "- a report records the reporter's holding of the row's key when they make it: the id of their key row at the "
-        "row's epoch or generation (for a name-index row, of their name-index row) and the id of the component it "
-        "reaches them through. It stands only while that same holding is active, and lapses when it ends: they are "
+        "row's epoch or generation (for a name-index row, of their name-index row), that key row's `activation_count` "
+        "(`reporter_key_row_activation`; none for a name-index row, which keeps no count) and the id of the component "
+        "it reaches them through. It stands only while that same holding is active, and lapses when it ends: they are "
         "removed from the vault, their key row is switched off, or their component is retired. Adding a removed "
         "member again, or a new component, makes a new holding, so an old report of theirs stays lapsed; a new report "
-        "of theirs takes its place. A lapsed report is not open, holds back nothing and no longer counts toward their "
-        "limits. It is checked when it is read, under the vault row lock, never remembered;",
+        "of theirs takes its place. A removed member added again gets the same key row switched on again, with one "
+        "more in its count: the count, not the row's id, tells the new holding from the old. A name-index row keeps "
+        "no count, so membership tells it: a removal deletes the member's `vault_members` row and adding them again "
+        "inserts a new one with a new `added_at`. Every report stands only while its reporter is the vault's owner, "
+        "or a member whose `added_at` is not later than the report's `reported_at` (a membership row with no "
+        "`added_at`, written before that column was filled, is taken as not later). A lapsed report is not open, "
+        "holds back nothing and no longer counts toward their limits. It is checked when it is read, under the vault "
+        "row lock, never remembered;",
         "- reports are bounded: one failure report per row and reporter, open or recorded, and a limit of failure "
         "reports, open or recorded, per person, per vault and overall; lapsed and closed ones are not counted. The "
         "alert to the vault's managers and administrators names the reporter. One holder who reports every row can "

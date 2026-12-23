@@ -775,6 +775,13 @@ COVERAGE: Dict[str, str] = {
                           "rewrite, is kept until the pruner deletes the entry, at most 120 days after it was made"),
     # A decoy (app/core/tripwire_decoys.py): one row of made-up backup credentials, no account in it.
     "backup_credentials": NO_PERSON,
+    # Post-quantum key wraps: a person's keys, key numbers, challenges, envelope fetches and web-only choice go with
+    # the account; a wrap sealed to one of their keys goes with that key, a wrap to a vault's team keeps only the
+    # ids of who wrote and checked it (cleared with the account); a report goes with its reporter. A vault's team
+    # keys keep the id of the account that wrote them, cleared with that account.
+    "user_key_components": DELETED, "user_key_generations": DELETED, "zk_account_challenges": DELETED,
+    "zk_envelope_fetches": DELETED, "zk_web_only_choices": DELETED, "key_wrap_reports": DELETED,
+    "key_wraps": IDS_ONLY, "vault_team_key_components": IDS_ONLY,
 }
 
 

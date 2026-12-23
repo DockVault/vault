@@ -208,6 +208,14 @@ NOT_STORES: Tuple[NotAStore, ...] = (
     NotAStore("zk_key_proof_challenges", "server_private_key_sealed", "sealed-secret",
               "The server's one-time private key of a challenge, sealed under the deployment key as every sealed "
               "secret is; the row is deleted when it is used or expires."),
+    NotAStore("zk_account_challenges", "server_private_key_sealed", "sealed-secret",
+              "The server's one-time private key of a challenge, sealed under the deployment key as every sealed "
+              "secret is; the row is deleted when it is used or expires."),
+    NotAStore("zk_account_challenges", "challenge_sealed", "sealed-secret",
+              "The random challenge of a proof of possession, sealed under the deployment key; the row is deleted "
+              "when it is used or expires."),
+    NotAStore("key_wrap_reports", "wrap_sha256", None,
+              "The SHA-256 of the wrap a report named, so a report cannot be reused after the wrap is replaced."),
     NotAStore("second_factor_enrollments", "secret_enc", "sealed-secret",
               "An authenticator app's seed, sealed under the deployment key."),
     NotAStore("sso_providers", "client_secret_enc", "sealed-secret",

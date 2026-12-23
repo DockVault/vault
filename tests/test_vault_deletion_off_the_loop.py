@@ -213,7 +213,9 @@ def test_the_vaults_rows_go_in_a_few_statements_and_none_of_its_files_or_folders
     read = [s for s in seen if s.upper().startswith("SELECT") and re.search(r"\bFROM (files|folders)\b", s, re.I)]
     assert read == [], "the deletion of a vault's rows read its files or folders"
     deleted = [re.match(r"DELETE FROM (\w+)", s, re.I).group(1) for s in seen if s.upper().startswith("DELETE")]
-    assert deleted == ["files", "folders", "vaults"]
+    # Then, at the commit, the row that stops an earlier release while a vault keeps no version-2 wrap is brought
+    # in line once: a vault deleted ends its hold (app/core/rollback_markers.py).
+    assert deleted == ["files", "folders", "vaults", "data_requirements"]
     with world.db.get_bind().connect() as c:
         left = [c.execute(sa.select(sa.func.count()).select_from(t).where(t.c.vault_id == world.vault.id)).scalar()
                 for t in (m.File.__table__, m.Folder.__table__)]

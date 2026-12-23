@@ -187,7 +187,11 @@ One row per key a person holds, beside the account's existing P-384 key:
 | `created_at`, `pop_verified_at` | when |
 | `kit_acknowledged_at` | when the browser reported a recovery kit with this seed saved and read back (16.1) |
 
-Unique on (`user_id`, `key_suite_id`, `generation`). A person has at most one `active` component of a key
+Unique on (`user_id`, `key_suite_id`, `generation`), and on (`user_id`, `key_suite_id`, `fingerprint`): a
+second registration of the same key finds its row, and a retired key is found and refused. The server works
+the fingerprint out from the key type and the key it received (3.4) and never takes it from the page. The
+key itself is in no unique key: a PostgreSQL btree entry holds at most 2,704 bytes, less than the public key
+of some reserved key types. A person has at most one `active` component of a key
 type: a partial unique index on (`user_id`, `key_suite_id`) where `status` is `active` enforces it, and
 the proof of possession (5.4) sets a component `active` only under the account row lock. A person also
 has at most one `pending-pop` component of a key type: a new registration replaces the pending one.
@@ -323,17 +327,28 @@ One row per version-3 wrap:
 
 Unique on (`kind`, `subject_type`, `subject_id`, `recipient_type`, `recipient_id`,
 `recipient_user_component_id`, `recipient_team_component_id`, `epoch`, `wrap_suite_id`), with nulls not
-distinct. A check requires exactly one of the two component columns. A row has no registry label: it
-names its suite by id. A later suite of the same kind is one more row with another `wrap_suite_id`.
+distinct. A check requires exactly one of the two component columns. Four more hold the kinds of the
+table below: every row but a link token's has the vault as its subject and names it again in `vault_id`,
+so a deleted vault takes its rows with it; a link token's row is at epoch 0; a `team` row, and only it, has
+the team as its recipient; and the team's component column is set exactly when the recipient is the team. A
+link token's row names its vault where its link belongs to one. The component belongs to the recipient: a
+composite foreign key ties (`recipient_user_component_id`, `recipient_id`) to a person's component and its
+owner, and another ties (`recipient_team_component_id`, `recipient_id`) to a team component and its vault,
+so the table refuses a row sealed to another person's key or to another vault's team key. A row has no
+registry label: it names its suite by id. A later suite of the same kind is one more row with another
+`wrap_suite_id`.
 
 **Failure reports** are kept in `key_wrap_reports`, one row per `key_wraps` row and reporter: the reporter,
 when, the SHA-256 of the wrap the report named, the reporter's holding of the row's key when they made it
-(the id of their key row and the id of their component, 10.1), and its state: `open` (it took effect),
-`recorded` (it was recorded with no effect) or `closed` (a manager closed it, recorded with the manager and
-when). Both of its references are `ON DELETE CASCADE`. A new write of the row deletes its `open` and
-`recorded` reports and keeps its `closed` ones. An `open` or `recorded` report stands only while its
-reporter holds the row's key through that same holding (10.1); this is read when it is needed, never
-stored.
+(the id of their key row, that row's `activation_count` then, and the id of their component, 10.1), and
+its state: `open` (it took effect), `recorded` (it was recorded with no effect) or `closed` (a manager
+closed it, recorded with the manager and when). Both of its references are `ON DELETE CASCADE`. A new
+write of the row deletes its `open` and `recorded` reports and keeps its `closed` ones. An `open` or
+`recorded` report stands only while its reporter holds the row's key through that same holding (10.1),
+and only while the reporter is the vault's owner or a member whose `vault_members.added_at` is not later
+than the report's `reported_at`. A report made through a name-index row keeps no count
+(`reporter_key_row_activation` is NULL): that membership rule is what ends it when its reporter is removed
+and added again. This is read when it is needed, never stored.
 
 | Kind | Epoch | Its source |
 |---|---|---|
@@ -377,10 +392,11 @@ each row is sealed with, and the server's rule above that a row counts only besi
 table row.
 
 **Foreign keys.** `user_key_components.user_id`, every reference to a vault in these three tables, and
-each of the two recipient component columns of `key_wraps` (one per component table) are declared
-`ON DELETE CASCADE`, so an older image that deletes an account or a vault, knowing nothing of these
-tables, leaves no row behind. `created_by` and `verified_by` are `ON DELETE SET NULL`: deleting the
-account that sealed or verified a row leaves the row and its `verified_at`. A report whose `verified_by` is
+each of the two recipient component columns of `key_wraps` (one per component table, alone and with
+`recipient_id`) are declared `ON DELETE CASCADE`, so an older image that deletes an account or a vault,
+knowing nothing of these tables, leaves no row behind. `created_by` and `verified_by` are
+`ON DELETE SET NULL`: deleting the account that sealed or verified a row leaves the row and its
+`verified_at`. A report whose `verified_by` is
 NULL no longer counts for the second-holder rule of 10.1, which reads the verifier's standing from the rows
 at retirement.
 
@@ -919,11 +935,18 @@ row binding and the same rules for who may report:
   report on it, and the report holds back only that row, until a new write or the recipient's removal ends
   it;
 - a report records the reporter's holding of the row's key when they make it: the id of their key row at
-  the row's epoch or generation (for a name-index row, of their name-index row) and the id of the component
-  it reaches them through. It stands only while that same holding is active, and lapses when it ends: they
-  are removed from the vault, their key row is switched off, or their component is retired. Adding a
-  removed member again, or a new component, makes a new holding, so an old report of theirs stays lapsed; a
-  new report of theirs takes its place. A lapsed report is not open, holds back nothing and no longer counts
+  the row's epoch or generation (for a name-index row, of their name-index row), that key row's
+  `activation_count` (`reporter_key_row_activation`; none for a name-index row, which keeps no count) and
+  the id of the component it reaches them through. It stands only while that same holding is active, and
+  lapses when it ends: they are removed from the vault, their key row is switched off, or their component
+  is retired. Adding a removed member again, or a new component, makes a new holding, so an old report of
+  theirs stays lapsed; a new report of theirs takes its place. A removed member added again gets the same
+  key row switched on again, with one more in its count: the count, not the row's id, tells the new
+  holding from the old. A name-index row keeps no count, so membership tells it: a removal deletes the
+  member's `vault_members` row and adding them again inserts a new one with a new `added_at`. Every report
+  stands only while its reporter is the vault's owner, or a member whose `added_at` is not later than the
+  report's `reported_at` (a membership row with no `added_at`, written before that column was filled, is
+  taken as not later). A lapsed report is not open, holds back nothing and no longer counts
   toward their limits. It is checked when it is read, under the vault row lock, never remembered;
 - reports are bounded: one failure report per row and reporter, open or recorded, and a limit of failure
   reports, open or recorded, per person, per vault and overall; lapsed and closed ones are not counted. The
@@ -1186,8 +1209,15 @@ it writes the newer release must reconcile when it returns:
 - an older image's retirement of old epochs computes one floor for every kind, and takes the current
   generation as the team floor when `vaults.team_key` is NULL. On a protected vault it so deletes every
   older team private-key row. The newer release makes those rows again from the `0x0223` rows, with no
-  version-2 value, for each person whose row is missing (not switched off) and who holds an active row at
-  the current generation, and records it in the audit log. Its own start uses the two floors of 3.3.
+  version-2 value, for each person whose row is missing (not switched off) and whose active row at the
+  current generation was written by the rotation, or the creation, that made that generation, and records
+  it in the audit log. That transaction, in either release, writes every row of the new generation with one
+  `granted_at`, the earliest of the generation's rows; a row written since, by a share or an addition,
+  carries a later one. A person whose current row was written later, such as one the older image removed
+  and added again, held in version 2 only the generations from their return on, and an older row would give
+  them more: the newer release makes none for them, records that it left them out, and a manager re-grants
+  (10.1) what they should hold. A row the older image wrote again for someone who never left is left out the
+  same way, and re-granted the same way. Its own start uses the two floors of 3.3.
 
 Added by the amendment of 2026-12-22:
 
@@ -1402,9 +1432,11 @@ transaction after the hold ends.
      (no row is deleted: membership, and who holds which generation, are read from them);
      `vaults.team_key`; and the version-2 name-index values, with `retired_at`;
    - leaves proof keys, envelopes, the seals of Standard vaults and link tokens as they are;
-   - records the event in the audit log, with the epochs and generations whose version-2 forms it removed
-     and the verified version-3 rows that stood for each. Nothing in the rows shows that afterwards, so
-     the event is where condition (2) below is read.
+   - sets `vaults.v2_removed_at` to the time of the transaction, and records the event in the audit log,
+     with the epochs and generations whose version-2 forms it removed and the verified version-3 rows
+     that stood for each. Condition (2) below is read from `v2_removed_at`, never from the event: audit
+     rows move to compressed blocks and may be deleted (`AUDIT_LOG_RETENTION_DAYS`), and the rows of
+     the earlier epochs that carried `retired_at` go when those epochs are retired.
 
 The version-2 wrap columns of `vault_member_keys` are nullable from the release that ships retirement,
 and an older image's readers are tested on NULL wraps.
@@ -1417,9 +1449,9 @@ at every start and after every key write. A vault is `protected` when all of the
 
 1. every member holds their keys through rows sealed to their `active` hybrid component (3.3), or is
    pending (below);
-2. the second transaction ran: its audit event records that every epoch and generation that had a
-   version-2 form had a version-3 form sealed to the right component and verified (10.1), which the
-   transaction checked;
+2. the second transaction ran (`vaults.v2_removed_at` is set): it checked that every epoch and
+   generation that had a version-2 form had a version-3 form sealed to the right component and
+   verified (10.1), and its audit event records which;
 3. `vaults.v3_only_epoch` equals `vaults.dek_version`: the current epoch was made by a version-3-only
    rotation, creation or owner reset, so it was never wrapped classically;
 4. no version-2 form of the four kinds remains, at any epoch.
@@ -1455,17 +1487,26 @@ made at their next unlock first.
 The first write that leaves a vault's current epoch without a version-2 form (a rotation of 16.2, a new
 vault created version-3 only, or a version-3-only owner reset) brings a second marker up to date in the
 same transaction: `older-releases-refuse-pq-only-vaults` (module `app/core/pq_retire_marker.py`), a
-derived row in the shape of `app/core/rollback_markers.py`. It holds while any zero-knowledge vault has
-`v3_only_epoch` equal to its `dek_version` or has had its version-2 forms retired, and ends when none
-does. The escape of section 13 skips both markers alike, so this row changes what an older image is told,
-not whether it starts. Its undo text: "Some zero-knowledge vaults hold only post-quantum key wraps. An
-older release cannot open them, and an owner key reset in it would make them classical again. Roll back
-only from a backup." `dockvault.py update` names it as a reason a rollback is refused, unless forced.
+derived row in the shape of `app/core/rollback_markers.py`. It holds while a zero-knowledge vault has
+`v3_only_epoch` equal to its `dek_version`, or still uses a data-key epoch that has no version-2 wrap
+left: for a file's content, a folder's name, the vault's own name, or what a legal hold kept of the
+vault. An epoch has a version-2 wrap while an active member row of it holds one, or, in a hierarchical
+vault, while the vault's `vaults.team_key` entry for it is there and an active team private-key row of
+that entry's generation holds a version-2 wrap. Only a vault that took part (a `v3_only_epoch` or
+`retirement_epoch` set, or a member row with `retired_at`) is asked. It ends by itself once no vault
+holds: once nothing uses such an epoch and no current epoch is version-3 only, an older image can open
+everything that is left. The escape of section 13 skips both markers alike, so this row changes what an
+older image is told, not whether it starts. Its undo text: "Some zero-knowledge vaults hold only
+post-quantum key wraps. An older release cannot open them, and an owner key reset in it would make them
+classical again. Roll back only from a backup." `dockvault.py update` names it as a reason a rollback is
+refused, unless forced.
 
 An older image started under the escape on such data opens none of the vault's files: it shows the vault
-as held, refuses uploads ("You do not have a key") and returns no server error, because it passes the
-NULL wraps through once the columns are nullable (16.2). Its owner key reset can still write a classical
-epoch, which section 13 reconciles.
+as held, and returns no server error, because it passes the NULL wraps through once the columns are
+nullable (16.2). Its page refuses an upload ("You do not have a key"): it is served no version-2 wrap of
+the current epoch. Its server does not: 0.40.0 takes an upload at the version-3-only epoch from a program
+that brings a data key of its own, which no member's wrap opens. Its owner key reset can still write a
+classical epoch, which section 13 reconciles.
 
 ### 16.4 The clean-up pass
 

@@ -1,0 +1,692 @@
+"""The two rows that stop a release before 0.41.0 while post-quantum keys or wraps exist, offline
+(app/core/pq_wrap_marker.py, app/core/pq_retire_marker.py, rows of app/core/rollback_markers.py).
+
+``older-releases-refuse-pq-wraps`` is written in the transaction of the first hybrid key, version-3 wrap or newer
+envelope, never after a rollback of it, and removed when the last of them goes. ``older-releases-refuse-pq-only-vaults``
+holds while a zero-knowledge vault keeps a file or a name under an epoch with no version-2 wrap left, or its current
+epoch was made version-3 only. A release before 0.41.0 (run here as 0.40.0) refuses to start on either and names it;
+it starts with the escape; dockvault.py lists both as blockers. tests/test_pq_wraps_pg.py runs the same writes on
+PostgreSQL.
+"""
+import json
+import uuid
+from datetime import datetime
+
+import pytest
+from sqlalchemy import bindparam, event, text
+from sqlalchemy import inspect as sa_inspect
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from app.core import data_requirements as dr  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core import pq_retire_marker, pq_wrap_marker  # noqa: E402
+from app.core import recording_marker  # noqa: E402
+from app.core.key_wrap_algorithms import DIRECT_DEK_ALGO, TEAMPRIV_ALGO  # noqa: E402
+from app.core import rollback_markers as rbm  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+NOW = datetime(2026, 12, 20, 12, 0, 0)
+HYBRID = 0x0102
+V1 = json.dumps({"v": 1, "kdf": "PBKDF2-SHA256", "iter": 600000, "cipher": "AES-256-GCM", "salt": "s", "iv": "i",
+                 "ct": "c"}, separators=(",", ":"))
+V2 = '{"v":2,"env":"AAAA"}'
+LEGACY = json.dumps({"encrypted": "e", "salt": "s"})
+
+
+@pytest.fixture
+def make(monkeypatch):
+    """Sessions on a throwaway SQLite database with every table; the build is 0.41.0."""
+    from _kept_db import kept_database
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.41.0")
+    monkeypatch.setattr(rbm, "_utcnow", lambda: NOW)
+    rbm.install()
+    with kept_database() as (factory, _engine):
+        made = []
+
+        def session():
+            made.append(factory())
+            return made[-1]
+        yield session
+        for s in made:
+            s.close()
+
+
+def _rows(make) -> dict:
+    db = make()
+    try:
+        if db.execute(text("SELECT name FROM sqlite_master WHERE name = 'data_requirements'")).first() is None:
+            return {}
+        return {r[0]: (r[1], r[2], r[3]) for r in
+                db.execute(text("SELECT key, requires_at_least, reason, undo FROM data_requirements")).fetchall()}
+    finally:
+        db.close()
+
+
+def _person(db, name="ada"):
+    user = m.User(id=uuid.uuid4(), username=name + uuid.uuid4().hex[:6], password_hash="x", role=m.RoleEnum.USER,
+                  is_active=True)
+    db.add(user)
+    db.flush()
+    return user
+
+
+def _keypair(db, user, envelope):
+    pair = m.UserKeyPair(user_id=user.id, public_key="pk", fingerprint="f" * 64, encrypted_private_key=envelope)
+    db.add(pair)
+    return pair
+
+
+def _component(db, user, status="pending-pop"):
+    row = m.UserKeyComponent(user_id=user.id, key_suite_id=HYBRID, generation=1, public_key=uuid.uuid4().hex,
+                             fingerprint="a" * 96, status=status)
+    db.add(row)
+    return row
+
+
+def _vault(db, owner, kind="zero_knowledge", **values):
+    vault = m.Vault(id=uuid.uuid4(), name="v", owner_id=owner.id, type=kind, **values)
+    db.add(vault)
+    return vault
+
+
+# --------------------------------------------------------------------------- the words
+
+def test_each_row_asks_for_0_41_0_with_its_words():
+    assert rbm.PQ_WRAPS == "older-releases-refuse-pq-wraps"
+    assert rbm.PQ_ONLY_VAULTS == "older-releases-refuse-pq-only-vaults"
+    for key, module in ((rbm.PQ_WRAPS, pq_wrap_marker), (rbm.PQ_ONLY_VAULTS, pq_retire_marker)):
+        row = rbm.BY_KEY[key]
+        assert row.introduced == "0.41.0" and row.holds is module.holds and row.tables == module.TABLES
+        assert rbm.KEYS.index(key) >= rbm.KEYS.index(rbm.GROUP_CHOICES), "a new row takes the next lock, never one"
+    assert rbm.texts(rbm.PQ_WRAPS)[1] == (
+        "Roll back only from a backup taken before the upgrade. Under ALLOW_START_ON_NEWER_DATA, do not restore "
+        "anyone from a recovery kit. A person it removes and adds back keeps the failure reports they made before.")
+    assert rbm.texts(rbm.PQ_ONLY_VAULTS)[1] == (
+        "Some zero-knowledge vaults hold only post-quantum key wraps. An older release cannot open them, and an "
+        "owner key reset in it would make them classical again. Roll back only from a backup.")
+    assert "release before 0.41.0 " in rbm.texts(rbm.PQ_WRAPS)[0]
+    assert "release before 0.41.0 " in rbm.texts(rbm.PQ_ONLY_VAULTS)[0]
+
+
+@pytest.mark.parametrize("value, newer", [
+    (V2, True), ('{ "env": "AAAA", "v" : 2 }', True), ('{"v":3,"env":"AAAA"}', True),
+    (V1, False), ('{ "v": 1, "kdf": "PBKDF2-SHA256" }', False), (LEGACY, False), (None, False), ("", False),
+    ('{"v":true}', False), ('{"v":"2"}', False), ('{"v":2.0}', False), ('[{"v":2}]', False), ('{"v":2', False),
+    ('{"recovery":{"v":2,"env":"A"}}', False),
+])
+def test_a_newer_envelope_is_one_whose_own_v_is_2_or_later(value, newer):
+    assert pq_wrap_marker.is_newer_envelope(value) is newer
+
+
+# --------------------------------------------------------------------------- the first write
+
+@pytest.mark.parametrize("first", ["component", "wrap", "team wrap", "envelope", "envelope changed"])
+def test_the_first_write_writes_the_row_in_its_own_transaction(make, first):
+    """The row is written by the commit that makes the state hold, before that commit's COMMIT, on its connection.
+    A team wrap holds it alone, with no person's key anywhere: only the wraps themselves say so. Mutations: dropping
+    a table from the listener's rules, the wraps not asked, or the envelope's version check: caught."""
+    db = make()
+    ada = _person(db)
+    pair = _keypair(db, ada, V1)
+    db.commit()
+    assert rbm.PQ_WRAPS not in _rows(make)
+    if first == "component":
+        _component(db, ada)
+    elif first == "wrap":
+        vault = _vault(db, ada)
+        comp = _component(db, ada, status="active")
+        db.flush()
+        db.add(m.KeyWrap(kind="direct", subject_type="vault", subject_id=vault.id, vault_id=vault.id,
+                         recipient_type="user", recipient_id=ada.id, recipient_user_component_id=comp.id, epoch=1,
+                         wrap_suite_id=0x0204, blob="x"))
+    elif first == "team wrap":
+        vault = _vault(db, ada)
+        team = m.VaultTeamKeyComponent(vault_id=vault.id, team_generation=1, role="wrap", key_suite_id=HYBRID,
+                                       public_key="t", fingerprint="b" * 96, status="active")
+        db.add(team)
+        db.flush()
+        db.add(m.KeyWrap(kind="team", subject_type="vault", subject_id=vault.id, vault_id=vault.id,
+                         recipient_type="team", recipient_id=vault.id, recipient_team_component_id=team.id, epoch=1,
+                         wrap_suite_id=0x0213, blob="x"))
+    elif first == "envelope":
+        _keypair(db, _person(db, "bob"), V2)
+    else:
+        pair.encrypted_private_key = V2
+    sent = []
+    connection = db.connection()
+
+    def seen(conn, cursor, statement, parameters, context, executemany):
+        sent.append(statement)
+    event.listen(connection.engine, "before_cursor_execute", seen)
+    event.listen(connection.engine, "commit", lambda conn: sent.append("COMMIT"))
+    try:
+        db.commit()
+    finally:
+        event.remove(connection.engine, "before_cursor_execute", seen)
+    writes = [i for i, s in enumerate(sent) if "data_requirements" in s and s.lstrip().upper().startswith(
+        ("INSERT", "UPDATE"))]
+    assert writes and writes[-1] < sent.index("COMMIT"), sent
+    assert _rows(make)[rbm.PQ_WRAPS][0] == "0.41.0"
+
+
+@pytest.mark.parametrize("first", ["component", "envelope"])
+def test_a_first_write_rolled_back_leaves_no_row(make, first):
+    db = make()
+    ada = _person(db)
+    db.commit()
+    if first == "component":
+        _component(db, ada)
+    else:
+        _keypair(db, ada, V2)
+    db.flush()
+    db.rollback()
+    db.commit()
+    assert rbm.PQ_WRAPS not in _rows(make)
+    assert not rbm.holds(make(), rbm.PQ_WRAPS)
+
+
+def test_an_envelope_of_version_1_or_none_moves_no_row_and_runs_no_question(make, monkeypatch):
+    """A key registered or a passphrase changed with a version-1 or an unversioned envelope does not ask the
+    question: no lock, no read of every envelope."""
+    asked = []
+    monkeypatch.setattr(pq_wrap_marker, "newer_envelope_exists", lambda db: asked.append(1) or False)
+    db = make()
+    ada = _person(db)
+    pair = _keypair(db, ada, V1)
+    _keypair(db, _person(db, "bob"), LEGACY)
+    db.commit()
+    assert pair.encrypted_private_key == V1      # loaded, as a change of passphrase loads the row it replaces
+    pair.encrypted_private_key = V1.replace("600000", "700000")
+    db.commit()
+    assert asked == [] and rbm.PQ_WRAPS not in _rows(make)
+    pair.encrypted_private_key = V1             # its value before not loaded: asked, the safe side
+    db.commit()
+    assert asked == [1] and rbm.PQ_WRAPS not in _rows(make)
+
+
+# --------------------------------------------------------------------------- the end
+
+def test_the_row_ends_when_the_last_key_wrap_and_newer_envelope_go(make):
+    """Mutation: holds answering from one of the three only: caught."""
+    db = make()
+    ada = _person(db)
+    pair = _keypair(db, ada, V2)
+    comp = _component(db, ada)
+    db.commit()
+    assert rbm.PQ_WRAPS in _rows(make)
+    db.delete(comp)
+    db.commit()
+    assert rbm.PQ_WRAPS in _rows(make), "the newer envelope still holds it"
+    pair.encrypted_private_key = V1
+    db.commit()
+    assert rbm.PQ_WRAPS not in _rows(make)
+
+
+def test_a_deleted_keypair_with_a_newer_envelope_ends_the_row(make):
+    db = make()
+    pair = _keypair(db, _person(db), V2)
+    db.commit()
+    assert rbm.PQ_WRAPS in _rows(make)
+    db.delete(pair)
+    db.commit()
+    assert rbm.PQ_WRAPS not in _rows(make)
+
+
+def test_the_envelopes_are_read_in_batches_until_a_newer_one(make, monkeypatch):
+    """Envelopes of another spelling than the version-1 writer's are parsed, a batch at a time."""
+    monkeypatch.setattr(pq_wrap_marker, "BATCH", 2)
+    db = make()
+    for i in range(5):
+        _keypair(db, _person(db, f"p{i}"), '{ "v": 1, "n": %d }' % i)
+    db.commit()
+    assert not pq_wrap_marker.newer_envelope_exists(db)
+    _keypair(db, _person(db, "late"), '{ "v": 2, "env": "A" }')
+    db.commit()
+    assert pq_wrap_marker.newer_envelope_exists(db)
+
+
+# --------------------------------------------------------------------------- the vaults with only version-3 wraps
+
+def _member(db, vault, user, epoch, *, wrap="w", algo=DIRECT_DEK_ALGO, active=True):
+    row = m.VaultMemberKey(vault_id=vault.id, user_id=user.id, key_version=epoch, wrapped_dek=wrap,
+                           ephemeral_public_key=None if wrap is None else "e", wrapping_algorithm=algo,
+                           is_active=active)
+    db.add(row)
+    return row
+
+
+def _file(db, vault, epoch):
+    row = m.File(vault_id=vault.id, size_bytes=1, storage_path=uuid.uuid4().hex, encryption_metadata={
+        "key_version": epoch})
+    db.add(row)
+    return row
+
+
+def _synced(make) -> bool:
+    """The second row after a sync of its own (what the pruner's pass and the start do)."""
+    db = make()
+    rbm.sync(db, rbm.PQ_ONLY_VAULTS)
+    db.commit()
+    return rbm.PQ_ONLY_VAULTS in _rows(make)
+
+
+def test_an_epoch_without_a_version_2_wrap_holds_the_second_row_while_something_uses_it(make):
+    """A vault made version-3 only at epoch 3 holds. An older release's classical rotation to epoch 4 does not end
+    the row while the vault's name is still sealed under epoch 3; the name sealed again under 4 ends it, a file of
+    epoch 3 brings it back, its removal ends it. A Standard vault is never counted. Mutations: back to "the current
+    epoch is version-3 only" alone, or a set v3_only_epoch holding by itself: caught."""
+    db = make()
+    ada = _person(db)
+    vault = _vault(db, ada, dek_version=3, v3_only_epoch=3, enc_name="zk2:sealed", name_key_version=3)
+    _vault(db, ada, kind="standard", dek_version=2, v3_only_epoch=2)
+    db.flush()
+    _member(db, vault, ada, 2)
+    db.commit()
+    assert rbm.PQ_ONLY_VAULTS in _rows(make)
+    vault.dek_version = 4               # an older release's classical rotation
+    _member(db, vault, ada, 4)
+    db.commit()
+    assert rbm.PQ_ONLY_VAULTS in _rows(make), "the name is still sealed under epoch 3, which has no version-2 wrap"
+    vault.name_key_version = 4
+    db.commit()
+    assert not _synced(make)
+    stuck = _file(db, vault, 3)
+    db.commit()
+    assert _synced(make)
+    db.delete(stuck)
+    db.commit()
+    assert not _synced(make)
+    _file(db, vault, 2)                 # epoch 2 keeps its version-2 wrap
+    db.commit()
+    assert not _synced(make)
+
+
+def test_a_folder_name_or_a_file_under_a_retired_epoch_holds_the_second_row(make):
+    """Retiring an epoch's last version-2 wrap (the wrap cleared, retired_at set) starts the row in that transaction
+    while a folder name uses the epoch; a member row only switched off counts as no wrap too. Mutations: the member
+    row's update not watched, or inactive rows counted as wraps: caught."""
+    db = make()
+    ada, bob = _person(db), _person(db, "bob")
+    vault = _vault(db, ada, dek_version=2, v3_only_epoch=2)
+    db.flush()
+    mine, theirs = _member(db, vault, ada, 1), _member(db, vault, bob, 1)
+    db.add(m.Folder(vault_id=vault.id, name="f", name_key_version=1))
+    db.commit()
+    vault.dek_version = 3               # a classical epoch made by an older release
+    _member(db, vault, ada, 3)
+    db.commit()
+    assert not _synced(make), "epoch 1 still has its version-2 wraps"
+    theirs.is_active = False
+    db.commit()
+    assert rbm.PQ_ONLY_VAULTS not in _rows(make), "one active version-2 wrap of epoch 1 is left"
+    mine.wrapped_dek, mine.ephemeral_public_key, mine.retired_at = None, None, NOW
+    db.commit()
+    assert rbm.PQ_ONLY_VAULTS in _rows(make)
+    theirs.is_active = True
+    db.commit()
+    assert rbm.PQ_ONLY_VAULTS not in _rows(make)
+
+
+def test_a_hierarchical_vault_keeps_an_epoch_by_its_team_key_entry_and_generation(make):
+    """Epoch 2 of a hierarchical vault has a version-2 wrap while its team-key entry is there and an active team-key
+    row of its generation holds one. Removing the entry starts the row in that transaction. Mutation: the team_key
+    change not watched: caught."""
+    db = make()
+    ada = _person(db)
+    vault = _vault(db, ada, dek_version=2, retirement_epoch=2, key_wrapping_mode="hierarchical",
+                   team_key=json.dumps({"2": {"wrapped_dek": "w", "ephemeral_public_key": "e",
+                                              "team_key_version": 1}}))
+    db.flush()
+    _member(db, vault, ada, 1, algo=TEAMPRIV_ALGO)
+    _file(db, vault, 2)
+    db.commit()
+    assert not _synced(make)
+    vault.team_key = json.dumps({})
+    db.commit()
+    assert rbm.PQ_ONLY_VAULTS in _rows(make)
+
+
+def _held(db, vault, what, epoch):
+    """What a legal hold keeps of ``vault`` after its object was deleted: a file sealed under ``epoch``, a folder whose
+    name is, or an earlier name of an object."""
+    if what == "file":
+        row = m.HeldFile(id=uuid.uuid4(), vault_id=vault.id, encryption_metadata={"key_version": epoch})
+    elif what == "folder":
+        row = m.HeldFolder(id=uuid.uuid4(), vault_id=vault.id, name_key_version=epoch)
+    else:
+        row = m.HeldNameHistory(object_id=uuid.uuid4(), vault_id=vault.id, kind="file", enc_name="zk2:old",
+                                name_key_version=epoch)
+    db.add(row)
+    return row
+
+
+@pytest.mark.parametrize("what", ["file", "folder", "name"])
+def test_what_a_legal_hold_kept_under_an_epoch_without_a_version_2_wrap_holds_the_second_row(make, what):
+    """A file, a folder or an earlier name a hold kept, sealed under an epoch with no version-2 wrap left, is data an
+    earlier release cannot open, though nothing of the vault itself uses the epoch any more. Kept under an epoch that
+    has its version-2 wrap, it holds nothing; gone, the row ends. Mutation: what a hold kept not counted: caught."""
+    db = make()
+    ada = _person(db)
+    vault = _vault(db, ada, dek_version=4, v3_only_epoch=3)
+    db.flush()
+    _member(db, vault, ada, 2)
+    _member(db, vault, ada, 4)          # an older release's classical rotation since: epoch 3 is used by nothing
+    db.commit()
+    assert not _synced(make)
+    kept = _held(db, vault, what, 2)
+    db.commit()
+    assert not _synced(make), "epoch 2 keeps its version-2 wrap"
+    db.delete(kept)
+    kept = _held(db, vault, what, 3)
+    db.commit()
+    assert _synced(make)
+    db.delete(kept)
+    db.commit()
+    assert not _synced(make)
+
+
+def test_a_team_vaults_epoch_is_kept_by_its_generations_row_and_not_by_a_later_generations(make):
+    """Epoch 2 of a hierarchical vault keeps its version-2 wrap through its team-key entry while the generation of
+    that entry (1) has an active row with a wrap. Ada also holds generation 2, the number of the epoch: that row
+    carries the team's key of generation 2, not the data key of epoch 2. Her row of generation 1 switched off, epoch
+    2 has no version-2 wrap left, and the row is written in that commit. Mutations: the entry counted without its
+    generation's row, or the team rows read as data-key wraps of their number: caught."""
+    db = make()
+    ada = _person(db)
+    vault = _vault(db, ada, dek_version=3, retirement_epoch=3, team_key_version=2, key_wrapping_mode="hierarchical",
+                   team_key=json.dumps({"2": {"wrapped_dek": "w", "ephemeral_public_key": "e",
+                                              "team_key_version": 1}}))
+    db.flush()
+    first = _member(db, vault, ada, 1, algo=TEAMPRIV_ALGO)
+    _member(db, vault, ada, 2, algo=TEAMPRIV_ALGO)
+    _file(db, vault, 2)
+    db.commit()
+    assert not _synced(make)
+    first.is_active = False             # she loses generation 1's row
+    db.commit()
+    assert rbm.PQ_ONLY_VAULTS in _rows(make)
+
+
+def test_a_classical_vault_and_a_retired_name_index_key_alone_hold_nothing(make):
+    """A vault that took no part in the post-quantum work keeps its own rules, even with a file under an epoch no
+    member row holds; a name-index key retired alone seals no data."""
+    db = make()
+    ada = _person(db)
+    vault = _vault(db, ada, dek_version=5)
+    db.flush()
+    _file(db, vault, 1)
+    db.add(m.VaultMemberIndexKey(vault_id=vault.id, user_id=ada.id, encrypted_index_key=None,
+                                 ephemeral_public_key=None, retired_at=NOW))
+    db.commit()
+    assert not _synced(make)
+
+
+def test_a_new_vault_moves_the_second_row_only_when_it_is_made_without_version_2_wraps(make, monkeypatch):
+    asked = []
+    real = pq_retire_marker.holds
+    monkeypatch.setattr(rbm, "ROWS", tuple(r if r.key != rbm.PQ_ONLY_VAULTS else rbm.Row(
+        r.key, r.reason, r.undo, lambda db, now: asked.append(1) or real(db, now), r.tables, r.introduced)
+        for r in rbm.ROWS))
+    monkeypatch.setattr(rbm, "BY_KEY", {r.key: r for r in rbm.ROWS})
+    db = make()
+    ada = _person(db)
+    _vault(db, ada)
+    db.commit()
+    assert asked == []
+    _vault(db, ada, v3_only_epoch=1)
+    db.commit()
+    assert asked and rbm.PQ_ONLY_VAULTS in _rows(make)
+
+
+def test_each_version_3_only_rotation_moves_the_epoch_and_keeps_an_empty_vault_held(make):
+    """Every version-3-only rotation, creation or owner reset writes v3_only_epoch: two such rotations in a row leave
+    it equal to dek_version, so an empty vault stays held and its next upload is refused a classical wrap. Had the
+    second left the column at the first epoch, the empty vault would hold nothing. Mutation: the current epoch's
+    check gone (only data counted): caught."""
+    db = make()
+    ada = _person(db)
+    vault = _vault(db, ada, dek_version=2, v3_only_epoch=2)
+    db.flush()
+    _member(db, vault, ada, 2, wrap=None)
+    db.commit()
+    assert rbm.PQ_ONLY_VAULTS in _rows(make)
+    vault.dek_version, vault.v3_only_epoch = 3, 3       # the second version-3-only rotation
+    _member(db, vault, ada, 3, wrap=None)
+    db.commit()
+    assert rbm.PQ_ONLY_VAULTS in _rows(make) and _synced(make)
+    vault.v3_only_epoch = 2                             # as if the second rotation had left it
+    db.commit()
+    assert not _synced(make), "nothing is sealed under epoch 2, and epoch 3 would not read as version-3 only"
+
+
+# --------------------------------------------------------------------------- which vaults a commit asks about
+
+def _asked(monkeypatch) -> list:
+    """The vaults whose data a question reads, in order."""
+    asked = []
+    real = pq_retire_marker.epochs_in_use
+
+    def watched(db, vault_id, *args):
+        asked.append(uuid.UUID(str(vault_id)))
+        return real(db, vault_id, *args)
+    monkeypatch.setattr(pq_retire_marker, "epochs_in_use", watched)
+    return asked
+
+
+def _kept_classical(db, owner, members, many):
+    """``many`` vaults that took part (a retirement recorded) and still hold every epoch's version-2 wrap: each is
+    asked, and none holds."""
+    vaults = []
+    for _ in range(many):
+        vault = _vault(db, owner, dek_version=1, retirement_epoch=1)
+        db.flush()
+        rows = [_member(db, vault, person, 1) for person in members]
+        _file(db, vault, 1)
+        vaults.append((vault, rows))
+    db.commit()
+    return vaults
+
+
+def test_a_commit_asks_only_about_the_vaults_it_touched_while_the_row_is_not_there(make, monkeypatch):
+    """With the row not there, no other vault held at the last answer: a member switched off in one vault asks
+    about that vault alone. The start and the pruner's pass still ask about every vault that took part. Mutation:
+    the commit asking the whole question, or asking the others with the row not there: caught."""
+    db = make()
+    ada, bob = _person(db), _person(db, "bob")
+    vaults = _kept_classical(db, ada, (ada, bob), 12)
+    assert rbm.PQ_ONLY_VAULTS not in _rows(make)
+    asked = _asked(monkeypatch)
+    (touched, (_, theirs)) = vaults[4]
+    theirs.is_active = False            # ada's row keeps epoch 1's version-2 wrap
+    db.commit()
+    assert asked == [touched.id] and rbm.PQ_ONLY_VAULTS not in _rows(make)
+    asked.clear()
+    assert not _synced(make)
+    assert sorted(asked) == sorted(v.id for v, _ in vaults), "the pass asks about every vault"
+
+
+def test_while_the_row_is_there_a_commit_asks_the_others_only_as_far_as_one_that_holds(make, monkeypatch):
+    """With the row there and no touched vault holding, the others are asked: a vault whose current epoch is
+    version-3 only is found by one statement, and keeps the row; once no vault holds, the row goes in the commit
+    that ended the last. Mutations: the others not asked (the row dropped though one holds), or the row there not
+    read: caught."""
+    db = make()
+    ada, bob = _person(db), _person(db, "bob")
+    vaults = _kept_classical(db, ada, (ada, bob), 6)
+    # The last vault in the order the others are read in, so reading them up to it would read every other one.
+    held = m.Vault(id=uuid.UUID(int=2 ** 128 - 1), name="v", owner_id=ada.id, type="zero_knowledge", dek_version=2,
+                   v3_only_epoch=2)
+    db.add(held)
+    db.commit()
+    assert rbm.PQ_ONLY_VAULTS in _rows(make)
+    asked = _asked(monkeypatch)
+    (touched, (_, theirs)) = vaults[2]
+    theirs.is_active = False
+    db.commit()
+    assert rbm.PQ_ONLY_VAULTS in _rows(make), "another vault holds"
+    assert asked == [touched.id], "the held vault was found without reading the data of any other"
+    asked.clear()
+    held.dek_version = 3                # an older release's classical rotation; nothing is sealed under epoch 2
+    _member(db, held, ada, 3)
+    db.commit()
+    assert rbm.PQ_ONLY_VAULTS not in _rows(make)
+    assert asked[0] == held.id and sorted(asked[1:]) == sorted(v.id for v, _ in vaults)
+
+
+@pytest.mark.parametrize("how", ["statement", "mark"])
+def test_a_change_not_tied_to_a_vault_asks_about_every_vault(make, how):
+    """A statement run without the ORM, or a mark, may touch any vault: beside a change the commit can tie to one
+    vault, it makes the commit ask about all of them. Mutation: such a change kept with no vault, so only the tied
+    vault is asked: caught."""
+    db = make()
+    ada, bob = _person(db), _person(db, "bob")
+    ((plain, (_, theirs)), (other, _)) = _kept_classical(db, ada, (ada, bob), 2)
+    theirs.is_active = False            # tied to `plain`, which keeps holding nothing
+    db.flush()
+    if how == "statement":
+        db.query(m.Vault).filter(m.Vault.id == other.id).update({"v3_only_epoch": 1},
+                                                               synchronize_session=False)
+    else:
+        db.execute(text("UPDATE vaults SET v3_only_epoch = 1 WHERE id = :v").bindparams(
+            bindparam("v", type_=m.Vault.__table__.c.id.type)), {"v": other.id})
+        rbm.mark(db, rbm.PQ_ONLY_VAULTS)
+    db.commit()
+    assert rbm.PQ_ONLY_VAULTS in _rows(make)
+
+
+def test_a_new_vault_without_an_id_of_its_own_is_asked_by_the_id_it_is_given(make, monkeypatch):
+    """A vault made without an id of its own gets it in the flush: the commit asks about that vault alone, then
+    writes the row when it holds. Mutation: the vaults read before the flush (every vault asked): caught."""
+    db = make()
+    ada = _person(db)
+    _kept_classical(db, ada, (ada,), 3)
+    asked = _asked(monkeypatch)
+    # Made with a version-3-only epoch it has since left: asked, and holding nothing, since it keeps nothing.
+    taking_part = m.Vault(name="v", owner_id=ada.id, type="zero_knowledge", dek_version=2, v3_only_epoch=1)
+    db.add(taking_part)
+    db.commit()
+    assert asked == [taking_part.id] and rbm.PQ_ONLY_VAULTS not in _rows(make)
+    made = m.Vault(name="v", owner_id=ada.id, type="zero_knowledge", dek_version=1, v3_only_epoch=1)
+    db.add(made)
+    db.commit()
+    assert rbm.PQ_ONLY_VAULTS in _rows(make)
+
+
+@pytest.mark.parametrize("how", ["switched off", "moved"])
+def test_a_row_whose_vault_was_not_loaded_asks_about_every_vault(make, how):
+    """A member row written without its vault loaded (switched off), or moved to another vault without the one it
+    left loaded, cannot be tied to the vault it changes: every vault is asked. Mutations: such a row tied to no
+    vault, or a moved row tied only to the vault it went to: caught."""
+    from sqlalchemy.orm import load_only
+    db = make()
+    ada, bob = _person(db), _person(db, "bob")
+    ((vault, (mine, theirs)),) = _kept_classical(db, ada, (ada, bob), 1)
+    elsewhere = _vault(db, ada, dek_version=1)
+    mine.is_active = False
+    db.commit()
+    assert rbm.PQ_ONLY_VAULTS not in _rows(make)
+    other = make()                      # bob's row: the last version-2 wrap of epoch 1, which a file uses
+    columns = (m.VaultMemberKey.id, m.VaultMemberKey.is_active)
+    row = other.query(m.VaultMemberKey).options(load_only(*columns)).filter_by(id=theirs.id).one()
+    if how == "moved":
+        row.vault_id = elsewhere.id
+        assert not sa_inspect(row).attrs.vault_id.history.deleted
+    else:
+        row.is_active = False
+    other.flush()
+    assert how == "moved" or "vault_id" not in row.__dict__
+    other.commit()
+    assert rbm.PQ_ONLY_VAULTS in _rows(make)
+
+
+def test_the_commits_answer_is_the_answer_about_every_vault(make):
+    """After each commit of a run of changes the session can see (vaults made, rotated and removed, member rows
+    retired, switched off and on, moved to another vault), the row is there exactly when asking about every vault
+    says it holds."""
+    db = make()
+    ada, bob = _person(db), _person(db, "bob")
+    a, b, c = _vault(db, ada, dek_version=1), _vault(db, ada, dek_version=1), _vault(db, ada, dek_version=1)
+    db.flush()
+    rows = {v.id: (_member(db, v, ada, 1), _member(db, v, bob, 1)) for v in (a, b, c)}
+    for v in (a, b):
+        _file(db, v, 1)
+    db.commit()
+    steps = []
+
+    def step(name, change):
+        change()
+        db.commit()
+        check = make()
+        steps.append((name, rbm.PQ_ONLY_VAULTS in _rows(make), bool(pq_retire_marker.holds(check))))
+        check.close()
+
+    def retire(row):
+        row.wrapped_dek, row.ephemeral_public_key, row.retired_at = None, None, NOW
+
+    def move(row, vault):
+        db.refresh(row)                 # the vault it leaves loaded, so the commit is told it
+        row.vault_id, row.key_version = vault.id, 2
+        assert sa_inspect(row).attrs.vault_id.history.deleted
+
+    def remove(vault):
+        for row in (*db.query(m.File).filter_by(vault_id=vault.id),
+                    *db.query(m.VaultMemberKey).filter_by(vault_id=vault.id), vault):
+            db.delete(row)
+
+    made = {}
+    step("a: ada's wrap retired", lambda: retire(rows[a.id][0]))
+    step("a: bob switched off", lambda: setattr(rows[a.id][1], "is_active", False))
+    step("b: made version-3 only", lambda: (setattr(b, "dek_version", 2), setattr(b, "v3_only_epoch", 2)))
+    step("a: bob back", lambda: setattr(rows[a.id][1], "is_active", True))
+    step("b: a classical rotation", lambda: (setattr(b, "dek_version", 3), _member(db, b, ada, 3)))
+    step("a: bob's row moved to c", lambda: move(rows[a.id][1], c))
+    step("a: ada's wrap back", lambda: setattr(rows[a.id][0], "wrapped_dek", "w") or setattr(
+        rows[a.id][0], "ephemeral_public_key", "e"))
+    step("a new vault made version-3 only", lambda: made.update(v=_vault(db, ada, dek_version=1, v3_only_epoch=1)))
+    step("the new vault removed", lambda: remove(made["v"]))
+    step("b: removed", lambda: remove(b))
+    assert [there for _, there, _ in steps] == [False, True, True, True, False, True, False, True, False, False]
+    assert all(there == holds for _, there, holds in steps), steps
+
+
+# --------------------------------------------------------------------------- an earlier release
+
+def _both_rows(make):
+    db = make()
+    ada = _person(db)
+    _component(db, ada)
+    _vault(db, ada, v3_only_epoch=1)
+    db.commit()
+    return db
+
+
+def test_an_earlier_release_refuses_on_both_rows_and_starts_with_the_escape(make):
+    db = _both_rows(make)
+    with pytest.raises(dr.NewerDataRefusal) as refused:
+        dr.check(db.connection(), "0.40.0", allow=False)
+    for key in (rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS):
+        reason, undo = rbm.texts(key)
+        assert f"({key}): {reason}" in str(refused.value) and undo in str(refused.value), key
+    assert {r.key for r in dr.check(db.connection(), "0.40.0", allow=True)} >= {rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS}
+    assert {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.41.0")} == set()
+
+
+def test_downgrade_blockers_names_both_rows(make, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from app.core import compliance_marker, host_compliance
+    monkeypatch.setattr(compliance_marker, "sync", lambda db, **kw: False)
+    _both_rows(make)
+    answer = {"ok": True, "target": "0.40.0", "blockers": host_compliance.downgrade_blockers(make(), "0.40.0")}
+    spec = importlib.util.spec_from_file_location(
+        "dockvault_for_pq_rows", Path(__file__).resolve().parent.parent / "dockvault.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    listed = {b["key"]: b for b in tool.parse_downgrade_blockers(answer)}
+    for key in (rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS):
+        assert (listed[key]["reason"], listed[key]["undo"]) == rbm.texts(key)
+        assert listed[key]["requires_at_least"] == "0.41.0"

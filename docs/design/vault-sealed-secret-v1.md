@@ -145,6 +145,12 @@ The server's one-time private key of a zero-knowledge key proof challenge.
 Two challenge keys are opened by one helper today. With this format the helper is told which of the two
 purposes it opens, so a registration challenge's key does not open as a key-update challenge's.
 
+The account challenges of the post-quantum key routes will keep two more sealed values:
+`zk_account_challenges.server_private_key_sealed`, the server's one-time private key of a challenge, and
+`zk_account_challenges.challenge_sealed`, the random challenge of a proof of possession. Both rows are
+deleted when they are used or expire. No release writes them yet; the route that first does adds their
+sections and purposes here, in the same change.
+
 A new place that keeps a sealed secret adds a section here and a purpose to the table of the reader, in the
 same change. The table is `SecretPurpose` in `app/core/security.py`; `decrypt_secret` and
 `decrypt_secret_strict` take one of its members and refuse anything else. A purpose is lowercase ASCII letters

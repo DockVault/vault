@@ -775,7 +775,8 @@ def test_downgrade_blockers_names_it(make, monkeypatch):
 
 
 LATER = {rbm.RUN_ADMINISTRATORS: "0.39.0", rbm.SECURE_ROOMS: "0.40.0", rbm.FROM_OUTSIDE: "0.40.0",
-         rbm.CASE_CHATS: "0.40.0", rbm.GROUP_CHOICES: "0.41.0"}
+         rbm.CASE_CHATS: "0.40.0", rbm.GROUP_CHOICES: "0.41.0", rbm.PQ_WRAPS: "0.41.0",
+         rbm.PQ_ONLY_VAULTS: "0.41.0"}
 
 
 def _guest(db, *, room_guest=True, active=True):
@@ -946,8 +947,8 @@ def test_people_from_outside_narrowed_keep_an_earlier_release_from_starting(make
 def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
     """Built as 0.41.0, every row asks for the release that introduced it and says so, so 0.37.0 and 0.38.1 still
     start on the first rows' state; the temporary administrators' asks for 0.39.0, the two of the rooms for 0.40.0,
-    people's choice about groups for 0.41.0. Mutation: required_version answering one version for every row, or texts
-    naming it: caught."""
+    people's choice about groups and the two of the post-quantum wraps for 0.41.0. Mutation: required_version
+    answering one version for every row, or texts naming it: caught."""
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.41.0")
     db = _all_rows_written(make, monkeypatch)
     rows = _rows(make)
@@ -963,9 +964,10 @@ def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
         unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), target)}
         assert unmet & set(rbm.KEYS) == set(LATER), target
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.39.0")}
-    assert unmet & set(rbm.KEYS) == {rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.CASE_CHATS, rbm.GROUP_CHOICES}
+    assert unmet & set(rbm.KEYS) == {rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.CASE_CHATS, rbm.GROUP_CHOICES,
+                                     rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS}
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.40.0")}
-    assert unmet & set(rbm.KEYS) == {rbm.GROUP_CHOICES}
+    assert unmet & set(rbm.KEYS) == {rbm.GROUP_CHOICES, rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS}
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.38.1")
     assert rbm.required_version(rbm.RUN_ADMINISTRATORS) == "0.38.1", "a build before the release starts on its data"
     assert rbm.required_version(rbm.CREDENTIALS) == "0.37.0"
@@ -990,6 +992,9 @@ def _all_rows_written(make, monkeypatch):
     _room_row(db)
     _narrow(db, "external_sftp", False)
     _chat_case(db)
+    db.add(m.UserKeyComponent(user_id=eve.id, key_suite_id=0x0102, generation=1, public_key="hybrid",
+                              fingerprint="a" * 96, status="pending-pop"))
+    db.add(m.Vault(id=uuid.uuid4(), name="v3", owner_id=eve.id, type="zero_knowledge", v3_only_epoch=1))
     db.commit()
     monkeypatch.setattr(settings, "share_with_contacts_only", True)
     monkeypatch.setattr(settings, "admin_allowed_networks", "gateway")
@@ -1107,7 +1112,8 @@ _STATE_COLUMNS["managed_settings"] = {"value"}
 _MODELS = {"TemporaryCredential": "temporary_credentials", "cred_model": "temporary_credentials", "User": "users",
            "NoteLink": "note_public_links", "PublicLink": "public_links", "Receiver": "receivers",
            "AccountInvitation": "account_invitations", "ManagedSetting": "managed_settings", "Room": "rooms",
-           "ComplianceCase": "compliance_cases", "ComplianceCaseScope": "compliance_case_scopes"}
+           "ComplianceCase": "compliance_cases", "ComplianceCaseScope": "compliance_case_scopes", "Vault": "vaults",
+           "VaultMemberKey": "vault_member_keys"}
 _SQL = re.compile(r"\b(?:UPDATE\s+(?P<table>\w+)\b[^;]*?\bSET\b(?P<set>.*)|DELETE\s+FROM\s+(?P<gone>\w+)\b"
                   r"|INSERT\s+INTO\s+(?P<new>\w+)\b)", re.I | re.S)
 
@@ -1223,6 +1229,76 @@ def test_every_write_that_bypasses_the_orm_brings_the_rows_in_line():
     assert [f for f in found if not f[3]] == []
 
 
+def _cascading_into(tables) -> set:
+    """``tables`` and every table whose deletion reaches one of them through the database's ON DELETE CASCADE."""
+    reached, todo = set(tables), list(tables)
+    while todo:
+        for fk in m.Base.metadata.tables[todo.pop()].foreign_keys:
+            parent = fk.column.table.name
+            if (fk.ondelete or "").upper() == "CASCADE" and parent not in reached:
+                reached.add(parent)
+                todo.append(parent)
+    return reached
+
+
+_STATEMENT_DELETE = re.compile(r"\bDELETE\s+FROM\s+(\w+)\b", re.I)
+_ACCOUNT_NAME = re.compile(r"user|account|person", re.I)
+
+
+def _deletes(source, nodes, tables) -> bool:
+    """Whether a function's ``nodes`` delete an account through the ORM (an object named for one), or delete rows of
+    ``tables`` with a statement: a query's delete(), a Core delete(Model) or SQL text."""
+    names = {model for model, table in _MODELS.items() if table in tables}
+    for node in nodes:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "delete":
+            if (len(node.args) == 1 and isinstance(node.args[0], ast.Name)
+                    and _ACCOUNT_NAME.search(node.args[0].id)):
+                return True
+            if not node.args and "query(" in source.segment(node.func.value) and \
+                    _table_of(source.segment(node.func.value)) in tables:
+                return True
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id.endswith("delete")
+                and node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in names):
+            return True
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if any(hit.lower() in tables for hit in _STATEMENT_DELETE.findall(node.value)):
+                return True
+    return False
+
+
+def _marks_key(nodes, key) -> bool:
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "mark"
+               and any(isinstance(a, ast.Attribute) and a.attr == key for a in n.args) for n in nodes)
+
+
+def test_every_deletion_the_databases_cascade_carries_to_a_vaults_member_rows_brings_that_row_in_line():
+    """A member row deleted by the database's ON DELETE CASCADE (an account deleted) is a change no listener sees,
+    and may leave a vault with no version-2 wrap: the post-quantum vaults' row would start holding only at the next
+    start or pass of the pruner. So:
+    - the tables whose deletion reaches the vaults or their member rows through a cascade are these three, listed:
+      a new foreign key that cascades into them fails here until its table is watched as well;
+    - deleting a row of any of them moves that row, so an ORM deletion and the session's statements are seen;
+    - every function that deletes an account, or deletes rows of these tables with a statement, marks that row
+      itself, and the list of those functions is this one: a new path fails here until it marks the row and is
+      listed. Mutations: the mark taken out of an account's deletion, the row taken out of the accounts' rule, or a
+      new cascade into the member rows: caught."""
+    key = rbm.PQ_ONLY_VAULTS
+    watched = {"vaults", "vault_member_keys"}
+    reached = _cascading_into(watched)
+    assert reached == {"vaults", "vault_member_keys", "users"}
+    assert [table for table in sorted(reached) if key not in rbm._CHANGES[table][1]] == []
+    found = []
+    for path in sorted((ROOT / "app").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        source = _Source(text)
+        for function, nodes in _functions(ast.parse(text)):
+            if _deletes(source, nodes, reached):
+                found.append((path.relative_to(ROOT).as_posix(), function.name, _marks_key(nodes, "PQ_ONLY_VAULTS")))
+    assert sorted(found) == [("app/api/api_server.py", "delete_user", True),
+                             ("app/core/host_accounts.py", "delete_person", True),
+                             ("app/services/vault_service.py", "delete_vaults_rows_at_once", True)]
+
+
 def test_the_listener_sees_each_change_that_moves_a_row(make):
     """New, changed and deleted objects, by the table and the column."""
     db = make()
@@ -1243,7 +1319,7 @@ def test_the_listener_sees_each_change_that_moves_a_row(make):
     db.rollback()
     db.delete(ada)
     assert rbm.changed_rows(db) == {rbm.CREDENTIALS, rbm.PRIVACY, rbm.LINKS, rbm.RUN_ADMINISTRATORS,
-                                    rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.GROUP_CHOICES}
+                                    rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.GROUP_CHOICES, rbm.PQ_ONLY_VAULTS}
     db.rollback()
     settings_store.write(db, "global", {"directory_discovery": "off"})
     db.add(m.SystemSetting(key="something_else", value={}))

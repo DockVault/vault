@@ -56,11 +56,16 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 - ``cases-asking-for-chats``: a compliance case that is not closed (pending, active, suspended, or keeping only its
   hold) asks for a person's chats or a room's channels. A release before 0.40.0 knows no chats: a case approved or
   held there records none of them, so its auditor reads none and its hold keeps none.
+- ``older-releases-refuse-pq-wraps``: a person's hybrid key, a version-3 key wrap, or a private-key envelope of
+  version 2 or later exists (app/core/pq_wrap_marker.py). A release before 0.41.0 reads none of them.
+- ``older-releases-refuse-pq-only-vaults``: a zero-knowledge vault keeps a file or a name under a key epoch with no
+  version-2 wrap left, or its current epoch was made version-3 only (app/core/pq_retire_marker.py). A release before
+  0.41.0 cannot open them.
 
 Each row asks for the release that introduced it (Row.introduced): 0.37.0 for the first rows, 0.39.0 for
 ``run-administrators``, 0.40.0 for the two of the rooms and ``cases-asking-for-chats``, 0.41.0 for
-``people-group-choices``. A build made before that release asks for its own version instead, so it starts on its own
-data (required_version).
+``people-group-choices`` and the two of the post-quantum wraps. A build made before that release asks for its own
+version instead, so it starts on its own data (required_version).
 
 How a row keeps in step with its state. sync(db, key) answers the question in the caller's transaction and writes
 the row (recording_marker.write_row, the shared upsert) or removes it. It first takes a lock of its own for the row
@@ -75,7 +80,10 @@ It runs:
   transaction does, after every other lock it takes; a statement the session does not run for a model marks its
   session itself (mark). A row is so written and removed in the transaction of the change: one rolled back leaves no
   row behind. On PostgreSQL each row is brought in line in a savepoint: when it cannot be (its turn not given within
-  the lock timeout), it is written without asking, the safe side, and the change still commits.
+  the lock timeout), it is written without asking, the safe side, and the change still commits. A row whose state is
+  that of any one of many subjects (Row.each: the vaults of ``older-releases-refuse-pq-only-vaults``) is asked there
+  about the subjects the transaction touched, and about the others only when none of those holds and the row is
+  there; a change it cannot tie to a subject asks about them all.
 - at each start (check_at_start), after the start recorded the profile and the way it serves the administration, and
   before anything is served: the rows read from .env and from those records.
 - by every pass of the pruner (app/core/retention.py): a state that ends with time (a credential's end, a link's or an
@@ -91,6 +99,8 @@ from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from sqlalchemy import text
+
+from app.core import pq_retire_marker, pq_wrap_marker
 
 TABLE = "data_requirements"
 # The first release that keeps these rows: the oldest that can be gone back to while their state holds.
@@ -111,6 +121,8 @@ SECURE_ROOMS = "secure-rooms"
 FROM_OUTSIDE = "people-from-outside-narrowed"
 CASE_CHATS = "cases-asking-for-chats"
 GROUP_CHOICES = "people-group-choices"
+PQ_WRAPS = pq_wrap_marker.KEY
+PQ_ONLY_VAULTS = pq_retire_marker.KEY
 # The settings that narrow what accounts from outside may do, each with the value that narrows (app/core/room_settings.py).
 FROM_OUTSIDE_NARROWED = {"externals_only_through_rooms": True, "external_temp_credentials": False,
                          "external_sftp": False}
@@ -310,6 +322,20 @@ def _from_outside(db, now) -> bool:
 # --------------------------------------------------------------------------- the rows
 
 @dataclass(frozen=True)
+class Each:
+    """The question of a row whose state holds while one of many subjects holds (a vault, for example), split so
+    the commit of a transaction asks first about the subjects it touched (sync, among).
+
+    of(obj, which): the ids of the subjects a new (0), deleted (1) or changed (2) object written by the ORM is
+    about, or None when they cannot be told.
+    among(db, ids, now): whether one of the subjects ``ids`` holds. beside(db, ids, now): whether a subject not in
+    ``ids`` holds."""
+    of: Callable
+    among: Callable
+    beside: Callable
+
+
+@dataclass(frozen=True)
 class Row:
     key: str
     reason: str
@@ -319,6 +345,9 @@ class Row:
     tables: tuple = ()
     # The release that introduced the row: the oldest that can be gone back to while its state holds.
     introduced: str = INTRODUCED
+    # For a row whose state is that of any one of many subjects: its question split by subject (Each). None: the
+    # commit asks the whole question (holds).
+    each: Optional[Each] = None
 
 
 _THEN_START = "then start DockVault {version} or later once so it removes this marker."
@@ -434,6 +463,11 @@ ROWS = (
         "again in their own privacy settings, or their account is deleted; until then only "
         "ALLOW_START_ON_NEWER_DATA starts this version, which ignores their choice while it runs.",
         _group_choices, ("users",), "0.41.0"),
+    Row(PQ_WRAPS, pq_wrap_marker.REASON, pq_wrap_marker.UNDO, pq_wrap_marker.holds, pq_wrap_marker.TABLES,
+        "0.41.0"),
+    Row(PQ_ONLY_VAULTS, pq_retire_marker.REASON, pq_retire_marker.UNDO, pq_retire_marker.holds,
+        pq_retire_marker.TABLES, "0.41.0",
+        Each(pq_retire_marker.vaults_of, pq_retire_marker.holds_among, pq_retire_marker.holds_beside)),
 )
 BY_KEY = {row.key: row for row in ROWS}
 KEYS = tuple(row.key for row in ROWS)
@@ -512,13 +546,34 @@ def _take_turn(db, key: str) -> None:
     settings_store.forget(db)
 
 
-def sync(db, key: str, *, now: Optional[datetime] = None) -> bool:
+def _row_there(db, key: str) -> bool:
+    return _has_table(db, TABLE) and db.execute(text(f"SELECT 1 FROM {TABLE} WHERE key = :key"),
+                                                 {"key": key}).first() is not None
+
+
+def _holds_after(db, key: str, now: datetime, among) -> bool:
+    """Whether the state of the row ``key`` holds after a transaction that touched only the subjects ``among``
+    (Row.each): yes when one of them holds; otherwise no when the row is not there (no other subject held at the
+    last answer, and a subject's change is answered by the commit of its own transaction), else whether another
+    subject holds. The whole question when ``among`` is None or the row has no Each."""
+    row = BY_KEY[key]
+    if among is None or row.each is None:
+        return holds(db, key, now=now)
+    if not _readable(db, row):
+        return False
+    if row.each.among(db, among, now):
+        return True
+    return _row_there(db, key) and bool(row.each.beside(db, among, now))
+
+
+def sync(db, key: str, *, now: Optional[datetime] = None, among=None) -> bool:
     """Bring the row ``key`` in line with its state, in the caller's transaction (the caller commits), under the
-    row's lock: written while the state holds, removed otherwise. Returns whether the row is there."""
+    row's lock: written while the state holds, removed otherwise. Returns whether the row is there. ``among``: the
+    subjects the transaction touched, for a row that has an Each (_holds_after); None asks the whole question."""
     from app.core import recording_marker
     when = now or _utcnow()
     _take_turn(db, key)
-    there = holds(db, key, now=when)
+    there = _holds_after(db, key, when, among)
     recording_marker._ensure_table(db)
     if not there:
         db.execute(text(f"DELETE FROM {TABLE} WHERE key = :key"), {"key": key})
@@ -575,20 +630,26 @@ def in_line(db) -> Optional[list]:
 
 # --------------------------------------------------------------------------- the transactions that change the state
 
-def _note(session, keys) -> None:
+def _note(session, keys, subjects=None) -> None:
     """Keep ``keys`` for the commit of ``session``'s transaction. They are kept with the transaction they belong to, so
     one that ended without a commit (a rollback, a close) leaves nothing for the next: no listener of a transaction's
     end is needed (app/core/after_commit.py keeps the only one). Keys kept while the session had no transaction yet (a
     statement's listener runs before the statement begins one; a mark may come before any statement) are taken by the
-    transaction that begins next, with the keys it keeps itself."""
+    transaction that begins next, with the keys it keeps itself.
+
+    ``subjects``: {key: the ids of the subjects the change touched, or None when it may touch any}, for the rows
+    that have an Each; kept beside the keys and joined (_noted_subjects)."""
     transaction = session.get_transaction()
     held = session.info.get(_MARKED)
     if held is None or (held[0] is not None and held[0] is not transaction):
-        held = (transaction, set())
+        held = (transaction, set(), {})
     elif held[0] is None:
-        held = (transaction, held[1])
+        held = (transaction, held[1], held[2])
     session.info[_MARKED] = held
     held[1].update(keys)
+    for key, ids in (subjects or {}).items():
+        before = held[2].get(key, set())
+        held[2][key] = None if ids is None or before is None else before | set(ids)
 
 
 def _noted(session) -> set:
@@ -599,12 +660,26 @@ def _noted(session) -> set:
     return held[1]
 
 
+def _noted_subjects(session) -> dict:
+    """{key: the subjects the transaction in progress touched, or None for any}, for the rows that have an Each. A
+    key kept with no subjects at all is not in it, and is asked the whole question."""
+    held = session.info.get(_MARKED)
+    if held is None or (held[0] is not None and held[0] is not session.get_transaction()):
+        return {}
+    return held[2]
+
+
+def _any_subject(keys) -> dict:
+    """{key: None} for those of ``keys`` whose row has an Each: a change that may touch any of its subjects."""
+    return {key: None for key in keys if key in BY_KEY and BY_KEY[key].each is not None}
+
+
 def mark(db, *keys: str) -> None:
     """Have the rows ``keys`` brought in line just before ``db``'s transaction commits: for a statement that changes
     their state without the ORM (the session's listeners see most such statements too; the mark says so where it is
-    written, and the contract test asks for it)."""
+    written, and the contract test asks for it). A row that has an Each is then asked about all its subjects."""
     if callable(getattr(db, "get_transaction", None)) and isinstance(getattr(db, "info", None), dict):
-        _note(db, keys)
+        _note(db, keys, _any_subject(keys))
 
 
 # The columns whose change moves a row's state, by table: (the rows a new object moves, the rows a deleted one moves,
@@ -614,7 +689,10 @@ _CHANGES = {
                               {column: (CREDENTIALS,) for column in (
                                   "is_active", "slot_released_at", "deactivate_at", "expires_at",
                                   "minted_with_admin_power", "user_id")}),
-    "users": ((), (CREDENTIALS, PRIVACY, LINKS, RUN_ADMINISTRATORS, SECURE_ROOMS, FROM_OUTSIDE, GROUP_CHOICES),
+    # A deleted account's member rows go by the database's ON DELETE CASCADE, which no listener sees: the deletion
+    # itself moves the post-quantum vaults' row (every vault is asked: the rows are gone by then).
+    "users": ((), (CREDENTIALS, PRIVACY, LINKS, RUN_ADMINISTRATORS, SECURE_ROOMS, FROM_OUTSIDE, GROUP_CHOICES,
+                   PQ_ONLY_VAULTS),
               {"role": (CREDENTIALS, RUN_ADMINISTRATORS, FROM_OUTSIDE), "findable_by": (PRIVACY,), "reachable_by": (PRIVACY,),
                "group_addable_by": (GROUP_CHOICES,),
                "public_links_entitled": (LINKS,), "is_active": (RUN_ADMINISTRATORS, SECURE_ROOMS, FROM_OUTSIDE),
@@ -628,6 +706,22 @@ _CHANGES = {
     "account_invitations": ((INVITATIONS,), (INVITATIONS,),
                             {column: (INVITATIONS,) for column in ("accepted_at", "revoked_at", "expires_at",
                                                                     "limits")}),
+    # Any hybrid key or version-3 wrap holds the row, whatever its columns say; an envelope by its version (a new
+    # or changed one moves the row only when the version before or after is a newer one: _moved).
+    "user_key_components": ((PQ_WRAPS,), (PQ_WRAPS,), {}),
+    "key_wraps": ((PQ_WRAPS,), (PQ_WRAPS,), {}),
+    "user_keypairs": ((PQ_WRAPS,), (PQ_WRAPS,), {"encrypted_private_key": (PQ_WRAPS,)}),
+    # What can start the post-quantum vaults' row (app/core/pq_retire_marker.py): a vault made with no version-2 wrap
+    # of its key (_moved), a vault's epochs, mode or team keys changed, a vault deleted; a member row written without
+    # a version-2 wrap (_moved), its wrap retired or cleared, switched off, moved to another vault or removed (also by
+    # an account's deletion: the users rule). What only ends it (a file or name gone) is not watched: the pruner's
+    # pass and the start end it.
+    "vaults": ((PQ_ONLY_VAULTS,), (PQ_ONLY_VAULTS,),
+               {column: (PQ_ONLY_VAULTS,) for column in ("v3_only_epoch", "retirement_epoch", "dek_version", "type",
+                                                          "key_wrapping_mode", "team_key")}),
+    "vault_member_keys": ((PQ_ONLY_VAULTS,), (PQ_ONLY_VAULTS,),
+                          {column: (PQ_ONLY_VAULTS,) for column in ("retired_at", "encrypted_dek", "is_active",
+                                                                     "vault_id")}),
 }
 # The rows of system_settings whose value moves a row's state, by key: the records of the last start, and the general
 # settings (the four discovery settings saved there).
@@ -663,14 +757,33 @@ def _moved(obj, which: int) -> tuple:
                 + ((GROUP_CHOICES,) if getattr(obj, "group_addable_by", None) is not None else ())
                 + ((SECURE_ROOMS,) if getattr(obj, "room_guest", None) else ())
                 + ((FROM_OUTSIDE,) if getattr(obj, "role", None) == RoleEnum.EXTERNAL else ()))
+    if table == "vaults" and which == 0:
+        return (PQ_ONLY_VAULTS,) if getattr(obj, "v3_only_epoch", None) is not None else ()
+    if table == "vault_member_keys" and which == 0:
+        written_without = getattr(obj, "retired_at", None) is not None or getattr(obj, "encrypted_dek", None) is None
+        return (PQ_ONLY_VAULTS,) if written_without else ()
+    if table == "user_keypairs" and which < 2:
+        return (PQ_WRAPS,) if which == 1 or pq_wrap_marker.is_newer_envelope(obj.encrypted_private_key) else ()
     if which < 2:
         return rule[which]
     state = sa_inspect(obj)
+    if table == "user_keypairs":
+        return (PQ_WRAPS,) if _envelope_moved(state.attrs["encrypted_private_key"].history) else ()
     moved = tuple(key for column, keys in rule[2].items() if state.attrs[column].history.has_changes()
                   for key in keys)
     if table in _USES and not moved and _gave_back(state.attrs[_USES[table][0]].history):
         return (LINKS,)
     return moved
+
+
+def _envelope_moved(history) -> bool:
+    """Whether a change of an envelope may move the row: the value before or after is a newer envelope. A value set
+    without its old one loaded may have replaced a newer one: counted, the safe side."""
+    if not history.added and not history.deleted:
+        return False
+    if history.added and not history.deleted and not history.unchanged:
+        return True
+    return any(pq_wrap_marker.is_newer_envelope(value) for value in (*history.added, *history.deleted))
 
 
 def _gave_back(history) -> bool:
@@ -734,7 +847,34 @@ def _on_execute(state) -> None:
         moved = tuple(key for column, keys in rule[2].items() if written is None or column in written
                       for key in keys)
     if moved:
-        _note(state.session, moved)
+        _note(state.session, moved, _any_subject(moved))
+
+
+# The tables whose objects can move a row that has an Each: only their objects are looked at after a flush.
+def _each_tables() -> frozenset:
+    each = {row.key for row in ROWS if row.each is not None}
+    return frozenset(table for table, rule in _CHANGES.items()
+                     if each & {*rule[0], *rule[1], *(key for keys in rule[2].values() for key in keys)})
+
+
+def _after_flush(session, flush_context) -> None:
+    """The subjects each flushed object is about, for the rows with an Each it moves (Each.of). Read after the flush,
+    when a new object has its id; the lists and the changes of the flush are still there."""
+    tables = _each_tables()
+    found: dict = {}
+    for objects, which in ((session.new, 0), (session.deleted, 1), (session.dirty, 2)):
+        for obj in objects:
+            if getattr(type(obj), "__tablename__", None) not in tables:
+                continue
+            for key in _moved(obj, which):
+                each = BY_KEY[key].each if key in BY_KEY else None
+                if each is None:
+                    continue
+                ids = each.of(obj, which)
+                before = found.get(key, set())
+                found[key] = None if ids is None or before is None else before | set(ids)
+    if found:
+        _note(session, (), found)
 
 
 def _before_commit(session) -> None:
@@ -745,13 +885,16 @@ def _before_commit(session) -> None:
         return
     session.flush()     # the transaction's last changes, so the questions read them
     keys = set(_noted(session)) | found
+    # The subjects each row's change touched (None, or a key with none kept: the whole question).
+    subjects = dict(_noted_subjects(session))
     session.info.pop(_MARKED, None)
     now = _utcnow()
     for key in KEYS:            # in their order: the rows' locks are always taken the same way
         if key not in keys:
             continue
+        among = subjects.get(key)
         if not _postgres(session):
-            sync(session, key, now=now)
+            sync(session, key, now=now, among=among)
             continue
         # In a savepoint: a row that cannot be brought in line (its turn not given within the connection's lock
         # timeout, a database still without a column the question reads) never stops the change. The row is written
@@ -759,7 +902,7 @@ def _before_commit(session) -> None:
         # downgrade-blockers asks again. Only when even that write fails does the commit fail.
         point = session.begin_nested()
         try:
-            sync(session, key, now=now)
+            sync(session, key, now=now, among=among)
             point.commit()
         except Exception as exc:  # noqa: BLE001 -- answered by the write below
             point.rollback()
@@ -788,6 +931,7 @@ def install() -> None:
     if getattr(Session, _INSTALLED, False):
         return
     event.listen(Session, "before_flush", _before_flush)
+    event.listen(Session, "after_flush", _after_flush)
     event.listen(Session, "do_orm_execute", _on_execute)
     event.listen(Session, "before_commit", _before_commit)
     setattr(Session, _INSTALLED, True)

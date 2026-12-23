@@ -621,6 +621,22 @@ def test_every_table_has_an_erase_handler_or_a_reason():
         assert pe.COVERAGE[store.key] == store.key and store.key in Base.metadata.tables
 
 
+# Tables from before 0.41.0 that refer to the account that made a row and are declared as holding no person's name;
+# no table may join them.
+_ACCOUNT_ID_DECLARED_AS_NO_PERSON = frozenset({"email_resources", "email_templates", "note_link_tags",
+                                               "receiver_tags", "share_tags"})
+
+
+def test_a_table_that_refers_to_an_account_is_declared_as_holding_its_id():
+    """A column that refers to an account holds a person's id, so its table's entry says so (account ids only, or
+    words of its own), never "holds no person's name". The tables named above were declared so before; a new one
+    fails here, as one of them would once its entry is corrected and the list not."""
+    declared = {name for name, table in Base.metadata.tables.items()
+                if any(fk.column.table.name == "users" for fk in table.foreign_keys)
+                and pe.COVERAGE.get(name) == pe.NO_PERSON}
+    assert declared == _ACCOUNT_ID_DECLARED_AS_NO_PERSON
+
+
 def test_what_a_case_keeps_of_chats_is_described_as_it_is_kept():
     """A case's records of the chats it covers, and of the rooms someone it holds left, have no key to the account and
     are not cleared with it: they go with the case (the data inventory says nothing else deletes them). What a hold

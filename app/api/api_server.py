@@ -17998,6 +17998,9 @@ async def delete_user(
             # Its statements run now: the vaults trigger refuses here a hold placed after the checks above.
             main_service.delete_vaults_rows_at_once([main_id], current_user)
         no_key_came_meanwhile(db, user.id)
+        from app.core import rollback_markers
+        # The database's cascade deletes the account's member rows, which may leave a vault with no version-2 wrap.
+        rollback_markers.mark(db, rollback_markers.PQ_ONLY_VAULTS)
         db.delete(user)
         db.commit()
     except (_OperationalError, _StaleDataError) as failed:
@@ -35598,6 +35601,105 @@ END $$;""",
 )
 
 
+# Post-quantum key wraps (docs/design/vault-zk-hybrid-wrap-v3.md, sections 3 and 16.2). The new tables come from
+# create_all; these reach the tables an earlier release made. A vault's two epochs, when its version-2 forms were
+# removed and its cached state, nullable; when a member's version-2 wrap was retired, and an index of the vaults
+# with such a row; how many times a member's row was switched on (1 for a row written before, and for a row an older
+# release writes); and the version-2 wrap columns made nullable, as a pair: a row whose version-2 wrap was retired,
+# or that was written with only a version-3 wrap, holds neither. An older release ignores the new columns, and every
+# row it wrote keeps both values. The rest reach tables an earlier build of this release made: the failure-report
+# table's count, the unique key of a person's keys, moved from the key to its fingerprint, the checks and foreign
+# keys of a wrap's kind and recipient, and the indexes of the columns that name an account or a component.
+PQ_KEY_WRAPS_DDL = (
+    "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS pq_state VARCHAR(64)",
+    "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS v3_only_epoch INTEGER",
+    "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS retirement_epoch INTEGER",
+    "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS v2_removed_at TIMESTAMP WITHOUT TIME ZONE",
+    "ALTER TABLE vault_member_keys ADD COLUMN IF NOT EXISTS retired_at TIMESTAMP WITHOUT TIME ZONE",
+    "CREATE INDEX IF NOT EXISTS idx_vault_member_key_retired ON vault_member_keys (vault_id) "
+    "WHERE retired_at IS NOT NULL",
+    "ALTER TABLE vault_member_keys ADD COLUMN IF NOT EXISTS activation_count INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE vault_member_index_keys ADD COLUMN IF NOT EXISTS retired_at TIMESTAMP WITHOUT TIME ZONE",
+    "ALTER TABLE vault_member_keys ALTER COLUMN encrypted_dek DROP NOT NULL",
+    "ALTER TABLE vault_member_keys ALTER COLUMN ephemeral_public_key DROP NOT NULL",
+    "ALTER TABLE vault_member_index_keys ALTER COLUMN encrypted_index_key DROP NOT NULL",
+    "ALTER TABLE vault_member_index_keys ALTER COLUMN ephemeral_public_key DROP NOT NULL",
+    """DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_vault_member_key_v2_pair'
+                 AND conrelid = 'vault_member_keys'::regclass) THEN
+    ALTER TABLE vault_member_keys ADD CONSTRAINT ck_vault_member_key_v2_pair
+      CHECK ((encrypted_dek IS NULL) = (ephemeral_public_key IS NULL));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_vault_member_index_key_v2_pair'
+                 AND conrelid = 'vault_member_index_keys'::regclass) THEN
+    ALTER TABLE vault_member_index_keys ADD CONSTRAINT ck_vault_member_index_key_v2_pair
+      CHECK ((encrypted_index_key IS NULL) = (ephemeral_public_key IS NULL));
+  END IF;
+END $$;""",
+    "ALTER TABLE key_wrap_reports ADD COLUMN IF NOT EXISTS reporter_key_row_activation INTEGER",
+    # A person's key is unique by its fingerprint, not by the key itself (too long for a btree entry): the new key
+    # first, so a start stopped between the two statements still has one.
+    """DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_user_key_component_fingerprint'
+                 AND conrelid = 'user_key_components'::regclass) THEN
+    ALTER TABLE user_key_components ADD CONSTRAINT uq_user_key_component_fingerprint
+      UNIQUE (user_id, key_suite_id, fingerprint);
+  END IF;
+END $$;""",
+    "ALTER TABLE user_key_components DROP CONSTRAINT IF EXISTS uq_user_key_component_public_key",
+    # The row kinds of key_wraps, and the component of its recipient, on a table an earlier build of this release made
+    # (empty: nothing writes it yet); the unique keys the two composite foreign keys name come first.
+    """DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_user_key_component_owner'
+                 AND conrelid = 'user_key_components'::regclass) THEN
+    ALTER TABLE user_key_components ADD CONSTRAINT uq_user_key_component_owner UNIQUE (id, user_id);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_vault_team_key_component_vault'
+                 AND conrelid = 'vault_team_key_components'::regclass) THEN
+    ALTER TABLE vault_team_key_components ADD CONSTRAINT uq_vault_team_key_component_vault UNIQUE (id, vault_id);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_key_wrap_subject'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT ck_key_wrap_subject
+      CHECK (kind = 'linktoken' OR (subject_type = 'vault' AND vault_id IS NOT NULL AND vault_id = subject_id));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_key_wrap_link_epoch'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT ck_key_wrap_link_epoch
+      CHECK (kind <> 'linktoken' OR epoch = 0);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_key_wrap_team_kind'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT ck_key_wrap_team_kind
+      CHECK ((kind = 'team') = (recipient_type = 'team'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_key_wrap_team_component'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT ck_key_wrap_team_component
+      CHECK ((recipient_type = 'team') = (recipient_team_component_id IS NOT NULL));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_key_wrap_user_component_owner'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT fk_key_wrap_user_component_owner
+      FOREIGN KEY (recipient_user_component_id, recipient_id) REFERENCES user_key_components (id, user_id)
+      ON DELETE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_key_wrap_team_component_vault'
+                 AND conrelid = 'key_wraps'::regclass) THEN
+    ALTER TABLE key_wraps ADD CONSTRAINT fk_key_wrap_team_component_vault
+      FOREIGN KEY (recipient_team_component_id, recipient_id) REFERENCES vault_team_key_components (id, vault_id)
+      ON DELETE CASCADE;
+  END IF;
+END $$;""",
+    # Each column of these tables that names an account or a component is found by an index when that is deleted.
+    "CREATE INDEX IF NOT EXISTS idx_key_wrap_created_by ON key_wraps (created_by)",
+    "CREATE INDEX IF NOT EXISTS idx_key_wrap_verified_by ON key_wraps (verified_by)",
+    "CREATE INDEX IF NOT EXISTS idx_key_wrap_report_closed_by ON key_wrap_reports (closed_by)",
+    "CREATE INDEX IF NOT EXISTS idx_vault_team_key_component_created_by ON vault_team_key_components (created_by)",
+    "CREATE INDEX IF NOT EXISTS idx_zk_account_challenge_component ON zk_account_challenges (component_id)",
+)
+
+
 # The recording levels' versions only grow: a version is never changed or deleted. Who set one is the exception.
 # Deleting that account sets created_by to NULL (its foreign key), and erasing the person replaces
 # created_by_name; refused as a change of the version, the account could not be deleted at all (an error, and the
@@ -36315,6 +36417,7 @@ END $$;""",
             "ALTER TABLE temporary_credentials ADD COLUMN IF NOT EXISTS minted_with_admin_power BOOLEAN",
             # A case's export may carry conversations (app/core/case_export.py).
             "ALTER TABLE compliance_exports ADD COLUMN IF NOT EXISTS chat_ids JSON",
+            *PQ_KEY_WRAPS_DDL,
         ]
         with get_db_context() as db:
             recorder = _SchemaStepRecorder(db)

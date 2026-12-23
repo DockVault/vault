@@ -778,10 +778,19 @@ def test_delete_person_without_with_data_is_refused(world, capsys):
 
 # --------------------------------------------------------------------------- the vaults' rows, at once
 
-# What a table needs beyond what _a_row gives it (a check constraint names the values it takes).
+# What a table needs beyond what _a_row gives it (a check constraint names the values it takes; a callable makes
+# the row a value must name first: a key wrap is sealed to exactly one component).
 _ROW_NEEDS = {"vault_key_proofs": {"source": "create"}, "system_folders": {"role": "shared"},
               "chat_attachments": {"state": "delivered"}, "chat_conversations": {"kind": "group"},
-              "chat_members": {"place": "member"}, "chat_messages": {"kind": "text"}}
+              "chat_members": {"place": "member"}, "chat_messages": {"kind": "text"},
+              "vault_team_key_components": {"role": "wrap", "status": "active"}, "key_wrap_reports": {"state": "open"},
+              # A team data-key wrap: of the vault it names, to the team (the vault), sealed to its team component.
+              "key_wraps": {"kind": "team", "subject_type": "vault", "recipient_type": "team",
+                            "subject_id": lambda w, made, at: at["vaults"],
+                            "recipient_id": lambda w, made, at: at["vaults"],
+                            "recipient_team_component_id": lambda w, made, at: _insert(
+                                w, "vault_team_key_components", vault_id=at["vaults"], team_generation=2, role="wrap",
+                                key_suite_id=1, public_key="k", fingerprint="f", status="active")}}
 _TARGETS = ("vaults", "files", "folders")
 
 
@@ -804,6 +813,8 @@ def _a_row(w, name, made, at, counter=[0]):
     values = {}
     for column in table.columns:
         counter[0] += 1
+        if column.name in _ROW_NEEDS.get(name, {}):
+            continue                    # given below
         targets = [fk.column.table.name for fk in column.foreign_keys]
         if targets:
             target = targets[0]
@@ -815,7 +826,8 @@ def _a_row(w, name, made, at, counter=[0]):
                 values[column.name] = made[target]
         elif not (column.nullable or column.default is not None or column.server_default is not None):
             values[column.name] = _a_value(column, counter[0])
-    values.update(_ROW_NEEDS.get(name, {}))
+    values.update({column: need(w, made, at) if callable(need) else need
+                   for column, need in _ROW_NEEDS.get(name, {}).items()})
     if "id" in table.c and "id" not in values:
         values["id"] = uuid.uuid4()
     with w.engine.begin() as c:
