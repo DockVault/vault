@@ -2451,7 +2451,9 @@ async def invite_to_vault(
                              invited_by=current_user.id))
     try:
         db.commit()
-    except IntegrityError:
+    except IntegrityError as e:
+        if getattr(e.orig, "pgcode", None) == "23503":      # the vault or the person was deleted meanwhile: not invited
+            raise
         # A concurrent invite for the same (vault, target) already created the row — the
         # UNIQUE constraint held, so this is an idempotent no-op, not a 500. (Mirrors the
         # lost-unique-race handling on the rename path.)

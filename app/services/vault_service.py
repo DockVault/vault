@@ -1520,9 +1520,15 @@ class VaultService:
         self.db.add(folder)
         try:
             self.db.commit()
-        except IntegrityError:
-            # Lost a concurrent same-name folder-create race against the unique index.
+        except IntegrityError as e:
+            # Lost a concurrent same-name folder-create race against the unique index. Or the vault, or the folder it
+            # was to lie in, was deleted meanwhile: no name is taken then.
             self.db.rollback()
+            if _names_a_row_that_went(e):
+                if vault_is_gone(self.db, vault_id):
+                    raise VaultNotFoundError("Vault not found. It may have been deleted.") from None
+                raise DestinationGoneError('folder', "The folder this one was to lie in was deleted meanwhile. "
+                                                     "Nothing was made.") from None
             raise DuplicateNameError("A folder with that name already exists in this location")
         self.db.refresh(folder)
         

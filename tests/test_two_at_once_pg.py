@@ -308,6 +308,59 @@ def test_a_file_deleted_as_it_is_renamed_is_not_found(sessions, engine, person, 
     assert waits == [a] and said.value.status_code == 404
 
 
+@pytest.mark.parametrize("meanwhile", ["changed", "given to someone else", "deleted"])
+def test_a_vaults_password_changed_as_it_was_changed(sessions, engine, person, monkeypatch, meanwhile):
+    """Two changes from one password at once: both were told theirs is set, and the first one's was not. Mutation: the
+    row not read again before the new password is written."""
+    monkeypatch.setattr(vault_access, "_due", lambda *a: False)
+    monkeypatch.setattr(api, "_hash_off_the_loop", _hashed)
+    with sessions() as db:
+        db.add(m.Vault(id=(vault := uuid.uuid4()), name="v", owner_id=person))
+        db.commit()
+    other = _person(sessions)
+
+    async def change(db):
+        await _bare(api.change_vault_password)(vault, {"new_password": "Another-1-word"}, _request(), None, None,
+                                               db.get(m.User, person), db)
+        return "changed"
+    what = {"changed": f"UPDATE vaults SET password_hash = 'x' WHERE id = '{vault}'",
+            "deleted": f"DELETE FROM vaults WHERE id = '{vault}'"}.get(
+                meanwhile, f"UPDATE vaults SET owner_id = '{other}' WHERE id = '{vault}'")
+    said = _at_once(sessions, engine, f"SELECT 1 FROM vaults WHERE id = '{vault}'", change,
+                    then=lambda on: on.execute(text(what)))
+    assert said == [{"changed": 401, "deleted": 404}.get(meanwhile, 403)]
+
+
+async def _hashed(fn, *args):
+    return "hashed"
+
+
+@pytest.mark.parametrize("gone", ["vault", "folder"])
+def test_a_folder_made_where_the_place_went(sessions, engine, person, tmp_path, monkeypatch, gone):
+    """Told that the name is taken, in a vault or a folder that is not there. Mutation: what the database refused not
+    told apart."""
+    monkeypatch.setattr(settings, "file_storage_path", str(tmp_path))
+    with sessions() as db:
+        kept_tables.install(db)
+        kept_chats.install(db)
+        db.add(m.Vault(id=(vault := uuid.uuid4()), name="v", owner_id=person))
+        db.flush()
+        db.add(m.Folder(id=(folder := uuid.uuid4()), vault_id=vault, name="f"))
+        db.commit()
+
+    async def make(db):
+        try:
+            return VaultService(db, PermissionService(db)).create_folder(vault, "new", db.get(m.User, person),
+                                                                         parent_folder_id=folder)
+        except FileServiceError as refused:
+            return str(refused)
+    row = vault if gone == "vault" else folder
+    delete = text(f"DELETE FROM {gone}s WHERE id = '{row}'")
+    said = _at_once(sessions, engine, f"SELECT 1 FROM {gone}s WHERE id = '{row}'", make,
+                    then=lambda on: on.execute(delete))
+    assert "deleted" in said[0], said
+
+
 def test_two_departments_put_under_each_other(sessions, engine, person):
     a, b = uuid.uuid4(), uuid.uuid4()
     with sessions() as db:

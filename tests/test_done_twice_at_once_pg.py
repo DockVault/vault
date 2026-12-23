@@ -10,9 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from test_two_at_once_pg import _at_once, _bare, _person, _request, engine, person, sessions  # noqa: F401
-from app.api import api_server as api, email_studio_router, push_router, user_management_api
+from app.api import api_server as api, ecc_router, email_studio_router, push_router, user_management_api
 from app.core import chat, kept_chats, kept_tables, models as m, one_at_a_time, push_notices, vault_access
 from app.core.config import settings
 
@@ -260,6 +261,38 @@ def test_a_link_to_a_note_deleted_meanwhile_is_recorded(sessions, engine, person
     held = f"SELECT 1 FROM users WHERE id = '{person}'"
     assert _at_once(sessions, engine, held, ask, then=lambda on: on.execute(gone)) == ["done"]
     assert _recorded(sessions, "note_link_create") - before == 1
+
+
+def test_a_key_for_somebody_else_is_added_once(sessions, engine, person, monkeypatch):       # noqa: F811
+    """The second was held as a second change of the account, for another administrator to approve."""
+    monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    monkeypatch.setattr(api, "_parse_ssh_public_key", lambda key: ("ssh-ed25519", key, "SHA256:" + key))
+    me, _approver = (_person(sessions, m.RoleEnum.ADMIN) for _ in range(2))
+    ask = _asked(api.add_ssh_key, me, user_id=person, body=api.SSHKeyCreate(name="k", public_key="ssh-ed25519 AAAA"))
+    said = _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id = '{person}'", ask, ask)
+    assert sorted(map(str, said)) == ["409", "done"]
+    with sessions() as db:
+        assert db.query(m.UserSSHKey).filter_by(user_id=person).count() == 1
+        assert db.query(m.CredentialChange).filter_by(target_user_id=person, status="held").count() == 0
+
+
+def test_nobody_is_invited_who_was_deleted_meanwhile(sessions, engine, person, monkeypatch):  # noqa: F811
+    """What the database refused was read as an invitation that another request had made: "invited"."""
+    monkeypatch.setattr(ecc_router, "_ecc_rate_limit", lambda *a: None)
+    monkeypatch.setattr(ecc_router.contacts, "reachable_account", lambda db, me, user_id, *a, **k: True)
+    target = _person(sessions)
+    with sessions() as db:
+        vault = _vault(db, person)
+        db.commit()
+
+    async def invite(db):
+        with pytest.raises(IntegrityError):                              # answered as busy by the application
+            await _bare(ecc_router.invite_to_vault)(str(vault), ecc_router.ZKInviteRequest(user_id=target),
+                                                     db.get(m.User, person), db)
+        return "not invited"
+    gone = text(f"DELETE FROM users WHERE id = '{target}'")
+    held = f"SELECT 1 FROM users WHERE id = '{target}'"
+    assert _at_once(sessions, engine, held, invite, then=lambda on: on.execute(gone)) == ["not invited"]
 
 
 def test_a_persons_own_choice(sessions, engine, person, monkeypatch):                        # noqa: F811

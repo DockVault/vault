@@ -17438,6 +17438,13 @@ async def add_ssh_key(
         # Asked after the key itself is read, so that nobody types a password for a key that is refused.
         _own_ssh_key_step_up(db, current_user, request)
         current_user = target = _account_in_its_turn(db, current_user, request)
+    else:
+        # In the account's turn, and looked at again: a key that the same request sent twice has added by now would be
+        # asked for as a second change, which another administrator would be asked to approve for nothing.
+        _sessions_turn(db, target.id)
+        if db.query(UserSSHKey.id).filter(
+                UserSSHKey.user_id == user_id, UserSSHKey.fingerprint == fingerprint).first():
+            raise HTTPException(status_code=409, detail="This key is already registered for the user")
     # A key added to someone else's account is a credential change: the second one within 14 days
     # waits for another administrator (app/core/credential_changes.py). Your own key is not affected.
     outcome = _credential_change(
@@ -26859,13 +26866,23 @@ async def change_vault_password(
                 detail="Only vault owner can change password"
             )
         
-        # Update password
+        opened_with = vault.password_hash
         if new_password:
             from app.core.security import hash_password
-            vault.password_hash = await _hash_off_the_loop(hash_password, new_password)
+            made = await _hash_off_the_loop(hash_password, new_password)
         else:
-            vault.password_hash = None
-        
+            made = None
+        # Read again under its lock: of two changes from one password at once the second is told that it is another by
+        # now, as it would be a moment later, and does not take the place of the first unsaid. Nor does somebody
+        # who gave the vault away meanwhile set one.
+        if one_at_a_time.as_it_stands(db, vault) is None:
+            raise VaultNotFoundError("Vault not found. It may have been deleted.")
+        if vault.password_hash != opened_with:
+            raise InvalidPasswordError("Invalid vault password")
+        if not _is_vault_owner_or_admin(vault, current_user):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only vault owner can change password")
+        vault.password_hash = made
+
         vault.updated_at = datetime.now(timezone.utc)
         db.commit()
         changed = True
@@ -32881,10 +32898,12 @@ async def rename_file(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=str(e)
         )
-    except IntegrityError:
+    except IntegrityError as e:
         # Rename lost a race against the (vault, folder, name_bi) unique index after the
         # in-service uniqueness pre-check passed — surface it as a clean 409, not a 500.
         db.rollback()
+        if _what_another_did_meanwhile(e) == GONE_MEANWHILE:
+            raise
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="A file or folder with that name already exists in this location",
@@ -33103,8 +33122,10 @@ async def copy_file_endpoint(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except HTTPException:
         raise
-    except IntegrityError:
+    except IntegrityError as e:
         db.rollback()
+        if _what_another_did_meanwhile(e) == GONE_MEANWHILE:
+            raise                       # no name is taken: what it was to lie in went
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail="A file with that name already exists in the destination")
     finally:
@@ -33211,8 +33232,10 @@ async def move_file_endpoint(
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e))
     except HTTPException:
         raise
-    except IntegrityError:
+    except IntegrityError as e:
         db.rollback()
+        if _what_another_did_meanwhile(e) == GONE_MEANWHILE:
+            raise                       # no name is taken: what it was to lie in went
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail="A file with that name already exists in the destination")
     finally:
@@ -33257,8 +33280,10 @@ async def move_folder_endpoint(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except HTTPException:
         raise
-    except IntegrityError:
+    except IntegrityError as e:
         db.rollback()
+        if _what_another_did_meanwhile(e) == GONE_MEANWHILE:
+            raise                       # no name is taken: what it was to lie in went
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail="A folder with that name already exists in the destination")
 
@@ -33336,8 +33361,10 @@ async def copy_folder_endpoint(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except HTTPException:
         raise
-    except IntegrityError:
+    except IntegrityError as e:
         db.rollback()
+        if _what_another_did_meanwhile(e) == GONE_MEANWHILE:
+            raise                       # no name is taken: what it was to lie in went
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail="A folder with that name already exists in the destination")
     finally:
