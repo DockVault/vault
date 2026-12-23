@@ -127,6 +127,9 @@ GROUP_CALLS_OFF = "Group calls are turned off on this vault."
 NOT_HERE = "Group calls are not offered on this deployment."
 FULL_AT = "This call is full: at most {} people can be in it at once."
 FULL = FULL_AT.format(MAX_PEOPLE)
+# Why a call holds no more than the browsers do between them, said after FULL_AT.
+FELL_WHY = " The server for larger calls could not be reached during this call, so it stays at that number."
+AWAY_WHY = " The server for larger calls cannot be reached just now. Try again in a moment."
 NOT_FOUND = calls.NOT_FOUND
 BUSY_TWO = "You are in a call already, maybe in another window. Hang up there first."
 BUSY_GROUP = "You are in another group call. Leave it first."
@@ -475,18 +478,45 @@ def _current(db, conversation_id):
 def _path_of_new_call() -> str:
     """Which way a call that starts now goes: through the media server when this deployment runs one and it answers,
     else between the browsers (a mesh). Asked before any lock is taken: the answer may take a second."""
+    if cs.value(cs.CALL_SMALL_DIRECT):
+        return call_list.MESH
     at = media_server.server()
     return call_list.SERVER if at is not None and media_server.healthy_now(at) else call_list.MESH
 
 
 def most(call) -> int:
-    """The most people in ``call`` at once."""
-    return cs.value(cs.CALL_SERVER_PEOPLE) if call.path == call_list.SERVER else MAX_PEOPLE
+    """The most people in ``call`` at once. A call between the browsers that may still move up holds as many as the
+    media server, if that answers when the seventh comes."""
+    if call.path == call_list.SERVER:
+        return cs.value(cs.CALL_SERVER_PEOPLE)
+    return max(MAX_PEOPLE, cs.value(cs.CALL_SERVER_PEOPLE)) if _may_move_up(call) else MAX_PEOPLE
 
 
-def _take_place(db, me, call, device, now, key=None) -> tuple:
+def _may_move_up(call) -> bool:
+    """Whether a call between the browsers may go through the media server from its seventh person on: an encrypted
+    one, where small calls are kept direct and there is a media server, and never one that had to leave it. It moves
+    once: nothing brings it back but that server's end."""
+    # Only an encrypted call has a way at all.
+    return (call.path == call_list.MESH and call.fell_at is None and call.state == ACTIVE
+            and bool(cs.value(cs.CALL_SMALL_DIRECT)) and media_server.server() is not None)
+
+
+def _server_answers(db, call, me) -> Optional[bool]:
+    """Asked before any lock is taken (the answer may take a second), and only for a person who may be the seventh of
+    ``call``: whether the media server answers, so that the call can move up for them (None: not asked). One place
+    early, because somebody else may come first."""
+    from app.core.models import ChatGroupCallParticipant as P
+    if call is None or not _may_move_up(call):
+        return None
+    others = db.query(P.id).filter(P.call_id == call.id, P.left_at.is_(None), P.user_id != me.id).count()
+    at = media_server.server()
+    return media_server.healthy_now(at) if at is not None and others >= MAX_PEOPLE - 1 else None
+
+
+def _take_place(db, me, call, device, now, key=None, *, answers: Optional[bool] = None) -> tuple:
     """``me`` takes a place in ``call`` (locked) from tab ``device``, in an encrypted call with that tab's public
-    ``key``: (replaced tab or None, places swept)."""
+    ``key``: (replaced tab or None, places swept, the way the call goes from now or None when it goes as before).
+    ``answers``: the media server does (_server_answers), so a seventh person moves the call up to it."""
     from app.core.models import ChatGroupCallParticipant as P
     gone = _sweep(db, call, now, end_empty=False)
     if call.state != ACTIVE:
@@ -508,16 +538,21 @@ def _take_place(db, me, call, device, now, key=None) -> tuple:
         place.seen_at = now
         if place.key_name != name:              # the same key again: a join whose answer was lost, and no change
             call_list.place_key(place, key, name, now)
-        return (old if old != device else None), gone
-    if len(places) >= most(call):
-        raise chat.ChatError(409, FULL_AT.format(most(call)))
+        return (old if old != device else None), gone, None
+    path = None
+    if len(places) == MAX_PEOPLE < most(call) and answers and _may_move_up(call):
+        call.room, path = media_server.new_room(), call_list.SERVER
+    holds = most(call) if path or call.path == call_list.SERVER else MAX_PEOPLE
+    if len(places) >= holds:
+        why = "" if call.path != call_list.MESH else FELL_WHY if call.fell_at else AWAY_WHY if answers is False else ""
+        raise chat.ChatError(409, FULL_AT.format(holds) + why)
     place = P(id=uuid.uuid4(), call_id=call.id, user_id=me.id, device=device, joined_at=now, seen_at=now)
     if name is not None:
         place.shown = me.username[:call_list.SHOWN]
         call_list.place_key(place, key, name, now)
     db.add(place)
     db.flush()
-    return None, gone
+    return None, gone, path
 
 
 def start(db, me, conversation_id, kind: str, device: str, media=None, key=None) -> Joined:
@@ -534,6 +569,7 @@ def start(db, me, conversation_id, kind: str, device: str, media=None, key=None)
         raise chat.ChatError(403, "Video calls are turned off on this vault. You can make an audio call.")
     conv = _conversation(db, me, conversation_id)
     path = _path_of_new_call() if version is not None else None
+    answers = _server_answers(db, current_for(db, me, conversation_id), me)
     calls._my_turn(db, me.id)
     chat._lock(db, conv.id)
     _conversation(db, me, conv.id)          # again, under the lock a removal takes too
@@ -567,8 +603,8 @@ def start(db, me, conversation_id, kind: str, device: str, media=None, key=None)
         db.add(call)
         db.flush()
         created = True
-    replaced, more = _take_place(db, me, call, device, now, key)
-    change = _settle(db, call, now)
+    replaced, more, up = _take_place(db, me, call, device, now, key, answers=answers)
+    change = _settle(db, call, now, path=up)
     return Joined(call, created, replaced, tuple(gone) + tuple(more), swept, call_dict(db, call, me.id, now),
                   tuple(swept_gone), swept_taken, change, _listed(db, call))
 
@@ -589,6 +625,7 @@ def join(db, me, call_id, device: str, media=None, key=None) -> Joined:
     if peek is None:
         raise chat.ChatError(404, NOT_FOUND)
     _conversation(db, me, peek.conversation_id)
+    answers = _server_answers(db, peek, me)
     calls._my_turn(db, me.id)
     call = _locked_call(db, call_id)
     if call is None:
@@ -602,8 +639,8 @@ def join(db, me, call_id, device: str, media=None, key=None) -> Joined:
     # first request it hears after takes nobody's place for silent.
     _heard(now, max((p.seen_at for p in _live_places(db, call.id)), default=None), tab=False)
     _not_in_another_call(db, me, now, but_call=call.id)
-    replaced, gone = _take_place(db, me, call, device, now, key)
-    change = _settle(db, call, now)
+    replaced, gone, up = _take_place(db, me, call, device, now, key, answers=answers)
+    change = _settle(db, call, now, path=up)
     # Who is in the call is read here, under the locks: a person who joins after this commits is not in it, and
     # offers to this tab; this tab offers only to the people already in. Read after the commit, two people joining
     # at once could each find the other and both offer.
@@ -1060,8 +1097,9 @@ def fall_back(db, call_id, now=None) -> Optional[Carried]:
     places = _keyed(_live_places(db, call.id))
     if len(places) > MAX_PEOPLE:
         return None
-    return Carried(call, (), call_list.settle(call, places, now or datetime.utcnow(), path=call_list.MESH,
-                                             since=_since()))
+    now = now or datetime.utcnow()
+    call.fell_at = now                      # it does not go there again (_may_move_up)
+    return Carried(call, (), call_list.settle(call, places, now, path=call_list.MESH, since=_since()))
 
 
 # --------------------------------------------------------------------------- through the media server

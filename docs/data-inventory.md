@@ -1853,7 +1853,8 @@ Encrypted calls (the vault's side; the web app does not use it yet, so nothing o
   person is in it: each tab's public key and its name, the name the person is shown by, and what the server needs to
   choose the tab that makes the call's secret (marks and numbers, no secret).
 - `chat_group_calls`, where the deployment runs a media server (`CALL_MEDIA`, off by default): the random name of the
-  call's room there, until that server has closed the room. The media server passes on sound and pictures it cannot
+  call's room there, until that server has closed the room; and when that server was found gone, if the call went on
+  between the browsers. The media server passes on sound and pictures it cannot
   open. Whoever runs it can see that a call takes place, when it begins and ends and how many people are in it; the
   internet address of each person and which of three browser families they use; who joined and left when, who sends
   sound, a picture or a screen, and when they mute themselves; which of these streams each person receives; the size

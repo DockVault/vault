@@ -55,6 +55,7 @@ CALL_VIDEO = "chat_call_video"
 CALL_SCREEN = "chat_call_screen_share"
 CALL_RELAY_ONLY = "chat_call_relay_only"
 CALL_SERVER_PEOPLE = "chat_call_server_people"
+CALL_SMALL_DIRECT = "chat_call_small_direct"
 GROUP_CALLS = "chat_group_calls_enabled"
 
 REACH_DIRECTORY = "directory"
@@ -68,7 +69,7 @@ SOUND_SETS = ("motif", "chime", "bells", "piano")
 
 KEYS = (ENABLED, REACH, GROUPS, MAX_GROUP, ALLOW_EDIT, EDIT_WINDOW, ALLOW_DELETE_ALL, DELETE_WINDOW, TYPING,
         RECEIPTS, PRESENCE, MAX_LENGTH, ATTACHMENTS, MAX_FILES, RETENTION_DAYS, CALLS, CALL_VIDEO, CALL_SCREEN, CALL_RELAY_ONLY,
-        GROUP_CALLS, CALL_SERVER_PEOPLE, CALL_SOUNDS)
+        GROUP_CALLS, CALL_SERVER_PEOPLE, CALL_SMALL_DIRECT, CALL_SOUNDS)
 
 
 def _spec(key, kind, default, label, help_, *, level=registry.ESSENTIAL, since=SINCE, **extra):
@@ -119,6 +120,12 @@ _spec(CALL_SERVER_PEOPLE, "int", 10, "Most people in a group call through the me
       "Applies while the deployment runs a media server (CALL_MEDIA in .env). Every person more costs its host "
       "network traffic and memory, so raise it with care when it runs beside the vault. Above 25, a server with "
       "one processor core is busy while people join and leave. Without a media server a group call holds 6.", minimum=2, maximum=50, unit="people", level=registry.ADVANCED, since="0.42.0")
+_spec(CALL_SMALL_DIRECT, "bool", False, "Keep group calls of up to six direct",
+      "Applies while the deployment runs a media server (CALL_MEDIA in .env). On: a group call starts between the "
+      "browsers and moves to the media server when a seventh person joins, once, and stays there. Up to six people "
+      "then see each other's network addresses, unless those are hidden. Off: every group call goes "
+      "through the media server from its start.",
+      level=registry.ADVANCED, since="0.42.0")
 _spec(CALL_SOUNDS, "enum", SOUND_SETS[0], "Sounds of calls",
       "What a call sounds like when it rings, loses its connection and has it back. Each person may pick another "
       "set, and hear them, under Your account.", choices=SOUND_SETS, level=registry.ADVANCED,

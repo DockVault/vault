@@ -907,6 +907,146 @@ def test_more_people_than_a_mesh_holds_wait_for_the_media_server(server, monkeyp
         assert db.get(m.ChatGroupCall, server.call_id).path == "server"
 
 
+@pytest.fixture
+def small(net, monkeypatch):
+    """A deployment with a media server that keeps calls of up to six between the browsers, and six in such a call."""
+    net.answers, net.asked = [True], []
+    monkeypatch.setattr(gc.media_server, "server", lambda settings=None: "there")
+    monkeypatch.setattr(gc.media_server, "healthy_now", lambda at: net.asked.append(1) or net.answers[0])
+    values = {gc.cs.CALL_SMALL_DIRECT: True}
+    real = gc.cs.value
+    monkeypatch.setattr(gc.cs, "value", lambda name, **kw: values[name] if name in values else real(name, **kw))
+    net.values = values
+    net.start("ada")
+    for who in ("bob", "cy", "dee", "fay"):
+        net.join(who)
+    assert not net.asked, "nobody waits for the media server before it is needed"
+    net.join("gus")
+    return net
+
+
+def _call(net):
+    with _db(net.w) as db:
+        c = db.get(m.ChatGroupCall, net.call_id)
+        return c.path, c.room, c.fell_at
+
+
+def test_the_seventh_person_moves_a_call_between_the_browsers_up_to_the_media_server(small):
+    net = small
+    assert _call(net) == ("mesh", None, None) and net.list("ada")["path"] == "mesh"
+    out = net.join("hal")
+    who, change = net.changes()
+    assert (change["n"], change["path"], change["left"]) == (7, "server", [])
+    assert [p[2] for p in change["joined"]] == [kn("hal")]
+    assert set(who) >= {"ada", "bob", "cy", "dee", "fay", "gus"}
+    # The first of the call makes the secret, the second stands by, and everyone is told both keys, the newcomer too.
+    assert (change["keeper"], change["next"]) == (kn("ada"), kn("bob"))
+    assert set(change["keys"]) == {kn("ada"), kn("bob")}
+    assert out["list"]["path"] == "server" and set(out["list"]["keys"]) == {kn("ada"), kn("bob")}
+    path, room, fell = _call(net)
+    assert path == "server" and len(room) >= 20 and fell is None
+    with _db(net.w) as db:
+        there = gc.passage(db, _me(db, net.ids["hal"]), net.call_id, tab("hal"))
+        assert (there.room, there.name) == (room, kn("hal"))
+        assert gc.names_there(db, net.call_id) == {kn(w) for w in ("ada", "bob", "cy", "dee", "fay", "gus", "hal")}
+    # And it stays there when somebody leaves again.
+    net.leave("hal")
+    assert net.changes()[1]["path"] == "server" and _call(net)[0] == "server"
+
+
+def test_a_start_where_that_call_goes_on_moves_it_up_too(small):
+    net = small
+    out = net.start("hal")
+    assert out["list"]["path"] == "server" and _call(net)[0] == "server"
+
+
+def test_with_the_media_server_gone_the_seventh_is_told_that_the_call_is_full(small):
+    net = small
+    net.answers[0] = False
+    assert refused(net.join, "hal") == (409, gc.FULL_AT.format(6) + gc.AWAY_WHY)
+    assert _call(net) == ("mesh", None, None)
+    net.join("gus", again="b")                       # who is in it already comes back all the same
+    net.answers[0] = True
+    assert net.join("hal")["list"]["path"] == "server", "and once it answers, the next to try moves it"
+
+
+@pytest.mark.parametrize("why", ["fell", "few", "none", "off"])
+def test_what_does_not_move_up(small, monkeypatch, why):
+    net = small
+    if why == "fell":
+        with _db(net.w) as db:                       # it had gone up, and that server went away
+            db.get(m.ChatGroupCall, net.call_id).fell_at = datetime.utcnow()
+            db.commit()
+    elif why == "few":
+        net.values[gc.cs.CALL_SERVER_PEOPLE] = 6
+    elif why == "off":                               # direct only because that server was gone at its start
+        net.values[gc.cs.CALL_SMALL_DIRECT] = False
+    else:
+        monkeypatch.setattr(gc.media_server, "server", lambda settings=None: None)
+    said = gc.FULL_AT.format(6) + (gc.FELL_WHY if why == "fell" else "")
+    assert refused(net.join, "hal") == (409, said) and _call(net)[:2] == ("mesh", None)
+    with _db(net.w) as db:
+        assert gc.most(db.get(m.ChatGroupCall, net.call_id)) == 6
+
+
+def test_a_call_of_pages_without_the_encryption_does_not_move_up(net, monkeypatch):
+    real = gc.cs.value
+    monkeypatch.setattr(gc.cs, "value", lambda name, **kw: name == gc.cs.CALL_SMALL_DIRECT or real(name, **kw))
+    monkeypatch.setattr(gc.media_server, "server", lambda settings=None: "there")
+    monkeypatch.setattr(gc.media_server, "healthy_now", lambda at: True)
+    net.start("ada", media=None)
+    for who in ("bob", "cy", "dee", "fay", "gus"):
+        net.join(who, media=None)
+    assert refused(net.join, "hal", media=None) == (409, gc.FULL_AT.format(6)) and _call(net) == (None, None, None)
+
+
+def test_the_card_of_a_call_that_can_move_up_does_not_say_it_is_full(small):
+    with _db(small.w) as db:
+        assert gc.call_dict(db, db.get(m.ChatGroupCall, small.call_id))["max_people"] == 10
+
+
+def test_a_call_that_fell_back_is_marked_so_for_good(server):
+    server.start("ada")
+    server.join("bob")
+    with _db(server.w) as db:
+        gc.fall_back(db, server.call_id)
+        db.commit()
+    assert _call(server)[0] == "mesh" and _call(server)[2] is not None
+
+
+def test_a_full_call_through_the_media_server_blames_nothing_on_it(server, monkeypatch):
+    """Somebody else moved the call up while this person's page was told that the media server does not answer."""
+    real = gc.cs.value
+    monkeypatch.setattr(gc.cs, "value", lambda name, **kw: 2 if name == gc.cs.CALL_SERVER_PEOPLE else real(name, **kw))
+    monkeypatch.setattr(gc, "_server_answers", lambda *a: False)
+    server.start("ada")
+    server.join("bob")
+    assert refused(server.join, "cy") == (409, gc.FULL_AT.format(2))
+
+
+def test_an_earlier_release_beside_this_one_reads_and_writes_the_calls_without_the_new_column(net):
+    """It names the columns it knows, and none of the others may be missed by the database."""
+    from sqlalchemy import insert, select
+    calls = m.ChatGroupCall.__table__
+    known = [c for c in calls.columns if c.name != "fell_at"]
+    with _db(net.w) as db:
+        new = uuid.uuid4()
+        db.execute(insert(calls).values({c: v for c, v in (
+            (calls.c.id, new), (calls.c.conversation_id, uuid.UUID(str(net.cid))), (calls.c.kind, "audio"),
+            (calls.c.state, "ended"), (calls.c.created_at, datetime.utcnow()))}))
+        assert db.execute(select(*known).where(calls.c.id == new)).one().state == "ended"
+        assert db.get(m.ChatGroupCall, new).fell_at is None
+
+
+@pytest.mark.parametrize("direct, answers, path", [
+    (False, True, "server"), (False, False, "mesh"), (True, True, "mesh")])
+def test_which_way_a_new_call_goes(monkeypatch, direct, answers, path):
+    monkeypatch.setattr(gc.media_server, "server", lambda settings=None: "there")
+    monkeypatch.setattr(gc.media_server, "healthy_now", lambda at: answers)
+    monkeypatch.setattr(gc.cs, "value", lambda name, **kw: {gc.cs.CALL_SMALL_DIRECT: direct}[name])
+    assert gc._path_of_new_call() == path
+
+
 def test_a_page_that_hears_nothing_moves_the_call_only_when_the_media_server_does_not_answer(server, monkeypatch):
     from app.api import media_passage_router as passages
     net, answers, followed = server, [True], []
@@ -1038,7 +1178,9 @@ def test_the_fields_that_are_cleared_are_all_the_fields_there_are():
     stay = {"id", "conversation_id", "started_by", "kind", "state", "created_at", "ended_at", "media", "number", "path",
             "round",
             # The media server's room: cleared once that server has closed it (group_calls.room_closed).
-            "room"}
+            "room",
+            # That the call had to leave the media server: it does not go there again.
+            "fell_at"}
     assert {c.name for c in m.ChatGroupCall.__table__.columns} == stay | set(cl._CALL)
 
 
@@ -1046,7 +1188,7 @@ def test_every_new_column_is_added_to_a_database_an_earlier_release_made():
     """The columns of the three tables that 0.40.0 did not make are each added by a statement of their own."""
     source = (ROOT / "app/api/api_server.py").read_text(encoding="utf-8")
     made = {"chat_calls": ("media", "callee_key", "round", "round_at"),
-            "chat_group_calls": ("media", "number", "path", "round", "room") + cl._CALL,
+            "chat_group_calls": ("media", "number", "path", "round", "room", "fell_at") + cl._CALL,
             "chat_group_call_participants": PLACE_FIELDS}
     kinds = {"INTEGER": "INTEGER", "TEXT": "TEXT", "BOOLEAN": "BOOLEAN", "DATETIME": "TIMESTAMP"}
     for table, columns in made.items():
