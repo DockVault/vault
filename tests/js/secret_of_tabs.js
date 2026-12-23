@@ -125,9 +125,18 @@ class Tab {
     async through(stream, bytes) {
         const { writer, out } = this.frames.get(stream);
         const before = out.length;
+        const had = await this.dealtWith(stream);
         await writer.write({ data: Uint8Array.from(bytes).buffer });
+        // Until the worker says that it is through with it, however busy the computer is.
+        for (let n = 0; had >= 0 && n < 5000 && await this.dealtWith(stream) === had; n += 1) await rest(1);
         for (let n = 0; n < 6 && out.length === before; n += 1) await rest(1);
         return out.length > before ? out[out.length - 1] : null;
+    }
+
+    // How many frames of a stream the worker has sealed, opened or dropped.
+    async dealtWith(stream) {
+        const one = (await this.tell({ op: 'alive' })).streams[stream];
+        return one ? one.sealed + one.opened + Object.values(one.dropped).reduce((sum, n) => sum + n, 0) : -1;
     }
 
     closes() {
