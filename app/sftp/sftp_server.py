@@ -2633,10 +2633,18 @@ def _sftp_key_clear(ip: str, username: str) -> None:
         pass
 
 
+# How many channels one connection may have open: as many as OpenSSH's own server allows (MaxSessions). A program that
+# shares one connection (OpenSSH's ControlMaster) opens another one for more.
+CHANNELS_MAX = 10
+
+
 class SFTPServer(paramiko.ServerInterface):
     """
     Custom SSH server interface for authentication.
     """
+
+    # How many the connection has open now; handle_sftp_client says, once there is a connection.
+    open_channels = staticmethod(lambda: 0)
 
     def __init__(self, client_address: str):
         self.client_address = client_address
@@ -2856,6 +2864,8 @@ class SFTPServer(paramiko.ServerInterface):
         """
         if kind != 'session':
             return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+        if self.open_channels() >= CHANNELS_MAX:
+            return paramiko.OPEN_FAILED_RESOURCE_SHORTAGE
 
         if self.session_token is None and self.user_id is not None:
             try:
@@ -3389,6 +3399,8 @@ def handle_sftp_client(
 
         # Create server instance
         server = SFTPServer(client_address[0])
+        # paramiko's own list: a channel is in it from its opening until it is closed.
+        server.open_channels = lambda: len(transport._channels)
 
         # Start SSH server. A peer that never says it speaks SSH -- a scanner, almost always -- fails
         # here, and is one line naming what it sent instead. An SSH peer's failure, and a failure on
@@ -3424,9 +3436,14 @@ def handle_sftp_client(
                 active_transports[hash_session_token(server.session_token)] = transport
             safe_event('transport.registered', session=_session_ref(server.session_token))
 
-        # Keep connection alive
+        # Keep connection alive, and its channels: paramiko holds one only weakly until a request for SFTP has come on
+        # it, and one that nobody holds is closed at once. A program may open several and be slow to say what each is
+        # for (rclone asks for a shell on its first and for SFTP on its second).
+        held = [channel]
+        del channel
         while transport.is_active():
-            transport.accept(1)
+            came = transport.accept(1)
+            held = [c for c in (*held, came) if c is not None and not c.closed]
 
     except Exception as e:
         safe_event('client.handling.failed', e, peer=client_address)
