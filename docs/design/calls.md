@@ -564,7 +564,8 @@ What is in use: the relay's log records no allocation at the level it runs at (i
 
 The vault carries the keys of calls that are sealed in the browsers themselves (`static/js/call_keys.js`,
 `static/js/call_frames.worker.js`). What it does for them is here; it never needs to understand what it carries, and
-holds no secret. What the page of a call between two does is section 5c, and that of a group call section 5d.
+holds no secret. What the page of a call between two does is section 5c, that of a group call section 5d, and that of
+a group call through a media server section 5f.
 
 **One version for a call.** A page that speaks the encryption says so when it starts, answers or joins (`media` `{"v":
 1}`), and the call keeps it. Pages of two kinds never meet in one call: each is told in words what to do (reload, or
@@ -768,13 +769,14 @@ While the numbers are shown each tile is as high as its number and buttons need,
 too small for them. What others pressed is shown as what they say. A page knows only its own connections, so two others
 who cannot connect to each other do not keep it from a check.
 
-**What it costs.** Six people are the most, as in 5a: every page seals what it sends five times and opens what five
-people send.
+**What it costs.** Six people are the most between browsers, as in 5a: every page seals what it sends five times and
+opens what five people send.
 
 ## 5e. Group calls through a media server: what the vault does
 
-The pages do not use this yet either. A media server (LiveKit) takes each person's sound and picture once and passes
-it on, so a call can hold more than six people and costs each of them one upload. It is off by default. It runs beside
+A media server (LiveKit) takes each person's sound and picture once and passes it on, so a call can hold more than six
+people and costs each of them one upload. What the page does is section 5f; it needs an encrypted call, so no page
+takes this way before pages are given the encryption (5d). It is off by default. It runs beside
 the vault (`CALL_MEDIA=on`, `deploy/docker-compose.media-server.yml`), or elsewhere: named in `.env`
 (`CALL_MEDIA_URL`), or entered by an administrator under Settings, Chats and rooms.
 
@@ -839,12 +841,52 @@ tell.
 **What is kept.** On the call, the room's random name until the media server has closed the room, and when the call had
 to leave that server. The media server that comes with the vault logs errors only.
 
+## 5f. Group calls through a media server: what the page does
+
+The list says which way the call takes, and the page follows it. `static/js/media_room.js` is the connection to the
+media server, `static/js/call_secret.js` the call's one secret, `static/js/group_call_crypto.js` moves the call from
+one way to the other. LiveKit's client (`static/js/vendor/livekit`) is loaded when a call first needs it.
+
+**One secret for the call** instead of one for each pair (section 5b). The keeper named in the list makes a new one for
+each list and sends it to each of the others, sealed for them alone. A page opens a stream with the keys of the person
+the media server names for it, so a wrong name opens nothing.
+
+**Nothing leaves unsealed.** The worker is on each sender in the moment LiveKit's client makes it, before anything is
+negotiated, and on each receiver as it appears. LiveKit's own encryption is not used. A sender nobody can name sends
+nothing, one that lost the worker ends the call on this device, and so does a room LiveKit does not mark as encrypted.
+
+**Who is there** is the list's word, never the media server's. A stream of somebody who is not on it is not asked for,
+not opened and not shown.
+
+**The microphone and the camera are the person's.** LiveKit's client turns a track on by itself when it takes one, or
+puts one in another's place. The page does not let it: a track is on only while the person has it on.
+
+**What is received.** Everybody's sound, and at most nine pictures: a screen first, then whoever spoke last. Whoever
+shows a screen is not asked for a camera besides. The others are shown by name.
+
+**Moving.** To the media server: the direct connections go on until the first sound or picture has come through it, at
+most five seconds. Back to the browsers: the way through the media server ends first, on each device at once, and new
+direct connections are made with new secrets.
+
+**When nothing arrives** for a second and a half while somebody's microphone is on, the page asks the vault, and again
+every five seconds. No page decides alone that the media server is gone. The connection is shown as lost after four
+seconds without an answer that it is alive; when it is alive and still nothing comes for ten, the page says that no
+sound arrives and offers to join again. A room lost for another reason is entered again after one, two, four and then
+every five seconds, each up to half shorter or longer, so that a full call does not come back all at once. A call of
+more than six people waits like this for a media server that is gone, and goes on by itself when it is back.
+
+**Check this call** is for up to six people, whichever way the call takes. With more it says that the call is too large
+to check: the encryption is the same, but nobody can tell by it that the vault passed on the right keys.
+
+**What was tried**: real browsers (Chromium and Firefox) on one computer, up to 16 in one call. WebKit on Linux has no
+way to put a worker on a line, so Safari was not tried.
+
 ## 6. Not built, and why
 
-- **Group calls beyond six in the pages, and with less upload**: a mesh sends each picture once to each other person, so
+- **Group calls beyond six without a media server**: between browsers each picture is sent once to each other person, so
   it stays small (320x180, 15 frames a second; a screen at most 1280 wide, 5 frames a second); larger calls need a
-  media server. The vault's part of that is there (section 5e); the pages' part is not yet. While a deployment's media
-  server is down, calls of up to six go between the browsers, and larger ones cannot be held until it is back.
+  media server (sections 5e and 5f). While a deployment's media server is down, calls of up to six go between the
+  browsers, and larger ones cannot be held until it is back.
 - **Post-quantum protection of the call's media.** WebRTC's keys are agreed by the browsers in DTLS. Post-quantum key
   agreement there needs DTLS 1.3 with ML-KEM in both browsers; browsers are adding it, but it is not yet on by
   default everywhere (Firefox turned it off by default for WebRTC after handshakes stalled through relays), and a
