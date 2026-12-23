@@ -70,9 +70,13 @@ def _expiry_on(db, receiver, days: int) -> None:
     whose expiry is on, and a start clears the deadlines of a vault whose expiry is off. And the link marked as given
     the days (receivers.keep_days_applied): once it has ended and its vault holds nothing, the vault goes with it
     (app/core/emptied_link_vaults.py), which a link never given them never does."""
+    from app.core import file_expiry
     from app.core.models import Vault
     vault = db.get(Vault, receiver.vault_id)
     if vault is not None and (vault.expire_files_after_days != days or (vault.expire_files_unit or "days") != "days"):
+        if file_expiry.expiry_is_off(vault.expire_files_after_days):
+            # As where a person turns it on (VaultService.set_file_expiry): a deadline left there was given to nothing.
+            file_expiry.clear_vault_deadlines(db, vault.id)
         vault.expire_files_after_days, vault.expire_files_unit = days, "days"
     receiver.retention_days = days
     receiver.keep_days_applied = True

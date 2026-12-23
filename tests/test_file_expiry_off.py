@@ -12,6 +12,9 @@ minute of the first boot. Three things now keep the rule:
   that has succeeded;
 * the sweep only deletes from vaults whose expiry is on, re-checked under the vault's row lock.
 
+A deadline that is there later all the same counts for nothing: each run of the sweep gives such files back, and
+turning expiry on takes it off before it could delete the file.
+
 These run the real functions against an in-memory session that applies the queries' filters
 (tests/_memory_db.py). tests/test_file_expiry_off_live.py does the same against a running stack.
 """
@@ -103,6 +106,67 @@ def test_changing_the_value_keeps_every_deadline_already_given():
     assert (vault.expire_files_after_days, vault.expire_files_unit) == (2, "minutes")
     assert [(f.expires_at, f.updated_at) for f in (due, later, none)] == before
     assert not [e for e in db.log if e[0] == "update"], "no file row is written"
+
+
+def test_a_file_past_a_deadline_that_does_not_count_is_given_back():
+    """Mutations: the vaults not asked for their setting, before the lock or under it: a file that is to be deleted
+    loses its deadline, caught; every vault whose expiry is off taken, on each run: the one with nothing hidden is
+    written too, caught."""
+    offs, on, quiet = [_vault(None), _vault(0), _vault(-2)], _vault(7), _vault(None)
+    hidden = [_file(v, at) for v in offs for at in (_past(), _future())]
+    due, later = _file(on, _past()), _file(quiet, _future())
+    db = MemoryDB({Vault: [*offs, on, quiet], File: [*hidden, due, later]})
+    assert file_expiry.give_back_where_expiry_is_off(db) == 6
+    assert [f.expires_at for f in hidden] == [None] * 6
+    assert due.expires_at is not None and later.expires_at is not None
+    assert {f.updated_at for f in (*hidden, due, later)} == {T0}
+    before = len(db.log)
+    assert file_expiry.give_back_where_expiry_is_off(db) == 0
+    assert db.log[before:] == [], "with nothing hidden, no vault is locked and nothing is written"
+
+
+def test_expiry_turned_on_as_a_file_is_given_back_keeps_its_deadline():
+    """Read as off, and on once its row is locked: what it says now counts. Mutation: the setting not read again
+    under the lock: caught."""
+    vault = _vault(None)
+    f = _file(vault, _past())
+    db = MemoryDB({Vault: [vault], File: [f]})
+    db.on_lock.append(lambda: setattr(vault, "expire_files_after_days", 7))
+    assert file_expiry.give_back_where_expiry_is_off(db) == 0
+    assert f.expires_at is not None
+
+
+@pytest.mark.parametrize("off", [None, 0, -2])
+@pytest.mark.parametrize("turned_on", ["by a person", "by an upload link"])
+def test_turning_expiry_on_takes_off_what_was_left(tmp_path, off, turned_on):
+    """Its deadline was given under a setting that was turned off: with expiry on again it would count, and the next
+    sweep would delete a file that nobody let expire. Mutation: either way of turning it on without this: deleted,
+    caught."""
+    from app.core import upload_link_deadlines
+    vault, other = _vault(off), _vault(7)
+    kept = [_stored(tmp_path, _file(vault, _past())), _stored(tmp_path, _file(vault, _future()))]
+    elsewhere = _file(other, _future())
+    db = MemoryDB({Vault: [vault, other], File: [*kept, elsewhere]})
+    if turned_on == "by a person":
+        assert _service(db).set_file_expiry(vault, expire_files_after_days=1) == 2
+    else:
+        db.get = lambda model, key: next(r for r in db.rows_of(model) if r.id == key)
+        upload_link_deadlines._expiry_on(db, SimpleNamespace(vault_id=vault.id), 1)
+    assert vault.expire_files_after_days == 1
+    assert [f.expires_at for f in kept] == [None, None] and elsewhere.expires_at is not None
+    assert _sweeper(db, tmp_path).cleanup_expired_files() == []
+    assert db.rows_of(File) == [*kept, elsewhere]
+
+
+def test_a_change_of_the_days_by_an_upload_link_keeps_the_deadlines():
+    """On before, on after: the deadlines are real. Mutation: they are taken off at any change: caught."""
+    from app.core import upload_link_deadlines
+    vault = _vault(7)
+    due = _file(vault, _future())
+    db = MemoryDB({Vault: [vault], File: [due]})
+    db.get = lambda model, key: vault
+    upload_link_deadlines._expiry_on(db, SimpleNamespace(vault_id=vault.id), 3)
+    assert vault.expire_files_after_days == 3 and due.expires_at is not None
 
 
 def test_turning_expiry_on_gives_no_existing_file_a_deadline():

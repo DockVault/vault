@@ -1232,7 +1232,8 @@ class VaultService:
         A file's deadline is stamped on it at upload, and changing the setting does not move it:
         files already in the vault keep the deadline they have. Turning expiry off is different. It
         takes the deadline off every file in the vault, in this same transaction, so a vault whose
-        expiry is off never has a file that can expire.
+        expiry is off never has a file that can expire. Turning it on does the same first: a deadline
+        found there was left behind, and would delete its file though it was given none.
 
         The vault row is locked first, FOR NO KEY UPDATE, the order every path that deletes a file
         takes. An upload finishing at the same moment either commits first, and loses its deadline
@@ -1253,17 +1254,25 @@ class VaultService:
             value = value or None
         if unit is not _UNCHANGED and unit not in FILE_EXPIRY_UNITS:
             raise ValueError("expire_files_unit must be 'minutes', 'hours', or 'days'")
-        # The value and unit the vault will have: changing only the unit changes the length too.
-        file_expiry.check_not_too_long(
-            vault.expire_files_after_days if value is _UNCHANGED else value,
-            (vault.expire_files_unit or 'days') if unit is _UNCHANGED else unit)
+
+        def check_the_length():
+            """Of the value and unit the vault will have: changing only the unit changes the length too."""
+            file_expiry.check_not_too_long(
+                vault.expire_files_after_days if value is _UNCHANGED else value,
+                (vault.expire_files_unit or 'days') if unit is _UNCHANGED else unit)
+        check_the_length()
 
         self.db.query(Vault.id).filter(Vault.id == vault.id).with_for_update(key_share=True).first()
+        # What the vault has now, read under the lock: ``vault`` was loaded before it. Two people saving at once left
+        # it at the other's days for the one who turned it off, whose value was the one already loaded: not written.
+        self.db.refresh(vault, ["expire_files_after_days", "expire_files_unit"])
+        check_the_length()
+        was_off = file_expiry.expiry_is_off(vault.expire_files_after_days)
         if value is not _UNCHANGED:
             vault.expire_files_after_days = value
         if unit is not _UNCHANGED:
             vault.expire_files_unit = unit
-        if file_expiry.expiry_is_off(vault.expire_files_after_days):
+        if was_off or file_expiry.expiry_is_off(vault.expire_files_after_days):
             return file_expiry.clear_vault_deadlines(self.db, vault.id)
         return 0
     

@@ -115,6 +115,18 @@ def test_changing_only_the_unit_is_checked_too():
     assert (vault.expire_files_after_days, vault.expire_files_unit) == (50_000, "hours")
 
 
+def test_a_value_another_person_saved_meanwhile_is_checked_with_the_new_unit():
+    """Read before the vault's lock, the number was five; it is 50,000 minutes once the lock is held, and the unit
+    asked for is days. Stored so, every upload into the vault would fail. Mutation: the length asked only before the
+    lock: stored, caught."""
+    vault = _vault(5, "minutes")
+    db = MemoryDB({Vault: [vault], File: []})
+    db.on_lock.append(lambda: setattr(vault, "expire_files_after_days", 50_000))
+    with pytest.raises(ValueError, match=r"36,500 days"):
+        _service(db).set_file_expiry(vault, expire_files_unit="days")
+    assert (vault.expire_files_after_days, vault.expire_files_unit) == (50_000, "minutes")
+
+
 def test_a_longer_value_an_earlier_version_stored_can_still_be_lowered_or_turned_off():
     vault = _vault(999_999_999)
     kept = SimpleNamespace(id=uuid.uuid4(), vault_id=vault.id, expires_at=file_expiry.utc_now(),

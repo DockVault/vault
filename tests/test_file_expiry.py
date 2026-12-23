@@ -166,7 +166,7 @@ def test_postponed_sweeps_nothing(postponed, monkeypatch):
     # The same stand-in does see a session opened once enforcement is on, so it can tell.
     monkeypatch.setattr(settings, "enforce_file_expiry", True)
     file_expiry.sweep_once()
-    assert opened == [1]
+    assert opened
 
 
 def test_the_setting_defaults_on_and_reads_false_from_the_env():
@@ -490,6 +490,7 @@ def _patch_sweep(monkeypatch, cleanup):
             return cleanup(batch_size)
 
     monkeypatch.setattr(database, "get_db_context", _no_session)
+    monkeypatch.setattr(file_expiry, "give_back_where_expiry_is_off", lambda db: 0)
     monkeypatch.setattr(authorization, "PermissionService", lambda db: None)
     monkeypatch.setattr(vault_service, "VaultService", _Svc)
 
@@ -525,6 +526,18 @@ def test_a_failed_batch_is_logged_and_ends_the_pass(enforced, monkeypatch, capsy
     assert len(calls) == 2
     out = capsys.readouterr().out
     assert "file-expiry.sweep.failed" in out and "RuntimeError" in out
+
+
+def test_a_pass_that_cannot_give_files_back_still_deletes_what_is_due(enforced, monkeypatch, capsys):
+    """Mutation: the failure ends the run: nothing is deleted, caught."""
+    _patch_sweep(monkeypatch, lambda batch_size: [{}])
+
+    def fails(db):
+        raise RuntimeError("could not serialize access")
+    monkeypatch.setattr(file_expiry, "give_back_where_expiry_is_off", fails)
+    assert file_expiry.sweep_once() == 1
+    out = capsys.readouterr().out
+    assert "file-expiry.give-back.failed" in out and "RuntimeError" in out
 
 
 def test_the_loop_survives_a_pass_that_raises(monkeypatch):

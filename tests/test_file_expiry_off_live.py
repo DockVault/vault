@@ -8,8 +8,8 @@ have deleted them within a minute of the first boot. Two checks against a runnin
   its deadline that the sweep has not reached yet; the files survive a sweep. Turning it back on, or
   changing the value, gives no existing file a new deadline.
 * A deadline an earlier version left in a vault whose expiry is off (written straight into the
-  database) is never acted on by the sweep, and the startup step the web process runs before its
-  first sweep takes it off.
+  database) is never acted on by the sweep, which gives the file back once it is past, and the startup
+  step the web process runs before its first sweep takes it off, and so does turning expiry on again.
 
 The sweep normally runs once a minute in the web process. These tests run it on demand, inside the
 web container (``file_expiry.sweep_once``), after a control file that is really due proves the run
@@ -234,10 +234,17 @@ def test_a_deadline_an_earlier_version_left_is_never_swept_and_is_cleared_at_sta
         # The sweep never acts on it: its vault's expiry is off.
         _sweep_with_control(admin)
         assert _psql(f"SELECT count(*) FROM files WHERE id = '{fid}'") == "1"
-        # The read paths take a deadline at its word, which is why the startup step exists.
-        assert name not in _names(admin, vid)
+        # It gives the file back instead, which the read paths left out as an expired one.
+        assert _deadline(fid) == "none" and _modified(fid) == modified
+        assert name in _names(admin, vid)
+        got = admin.get(f"/vaults/{vid}/files/{fid}/download")
+        assert got.status_code == 200 and got.content == content
 
-        # The startup step, as the web process runs it at boot before the sweep's first run.
+        # The startup step, as the web process runs it at boot before the sweep's first run: one that would only
+        # hide the file later, too.
+        _psql(f"UPDATE files SET expires_at = (now() AT TIME ZONE 'utc') + interval '3 days' "
+              f"WHERE id = '{fid}'")
+        modified = _modified(fid)
         _in_web_container("print(file_expiry.prepare_at_startup())")
         assert _deadline(fid) == "none" and _modified(fid) == modified
         assert name in _names(admin, vid)
@@ -249,5 +256,23 @@ def test_a_deadline_an_earlier_version_left_is_never_swept_and_is_cleared_at_sta
         # A second boot has nothing left to clear here.
         _in_web_container("print(file_expiry.prepare_at_startup())")
         assert _deadline(fid) == "none"
+    finally:
+        admin.delete_vault(vid)
+
+
+def test_a_deadline_left_where_expiry_is_off_does_not_delete_its_file_once_expiry_is_on_again(admin):
+    v = admin.create_vault()
+    vid = v["id"]
+    try:
+        name = unique("old") + ".txt"
+        fid = _upload(admin, vid, name, b"uploaded while expiry was on, long ago")
+        with _SweepKeptOff(fid):                # or its own run each minute might take the deadline off first
+            _psql(f"UPDATE files SET expires_at = (now() AT TIME ZONE 'utc') - interval '3 days' WHERE id = '{fid}'")
+            r = admin.patch(f"/vaults/{vid}/settings",
+                            json={"expire_files_after_days": 1, "expire_files_unit": "days"})
+            assert r.status_code == 200, r.text
+        assert _deadline(fid) == "none"
+        _sweep_with_control(admin)
+        assert name in _names(admin, vid)
     finally:
         admin.delete_vault(vid)

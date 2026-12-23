@@ -26,6 +26,11 @@ already have, but turning it off takes the deadline off every file in the vault 
 transaction (``VaultService.set_file_expiry``). Versions before enforcement did not, so at boot, before
 the sweep's first run, the web process clears the deadlines left in vaults whose expiry is off
 (:func:`prepare_at_startup`); and the sweep itself only ever deletes from vaults whose expiry is on.
+One that comes to be there later all the same (written into the database past this application) would
+hide its file until the next start, in no list and in the way of its name, for nothing deletes it: each
+run of the sweep gives such files back (:func:`give_back_where_expiry_is_off`). And turning expiry on takes
+off first what is left there (``VaultService.set_file_expiry``, app/core/upload_link_deadlines.py), or it
+would count again, and the next run would delete a file that was given no deadline under the setting.
 
 ``ENFORCE_FILE_EXPIRY=false`` switches both off, so an operator can postpone enforcement while
 reviewing what it would remove: nothing is hidden and nothing is deleted. Deadlines are still stamped
@@ -151,7 +156,8 @@ def vault_expiry_off():
 
 def clear_vault_deadlines(db, vault_id) -> int:
     """Take the deadline off every file in one vault, in the caller's transaction, and return how
-    many files had one. For a vault whose expiry has just been turned off.
+    many files had one. For a vault whose expiry is off: being turned off, about to be turned on, or
+    found with one left behind.
 
     The files' modified time is kept: removing a deadline does not change a file."""
     return (db.query(File)
@@ -173,6 +179,24 @@ def clear_deadlines_where_expiry_is_off(db) -> int:
             .filter(File.expires_at.isnot(None), File.vault_id.in_(off_vaults))
             .update({File.expires_at: None, File.updated_at: File.updated_at},
                     synchronize_session=False))
+
+
+def give_back_where_expiry_is_off(db) -> int:
+    """Take the deadlines off in the vaults whose expiry is off that hold a file past its own, in the
+    caller's transaction, and return how many files had one: such a file is hidden as an expired one is,
+    and the sweep never deletes it. For each run of the sweep, so it asks only for what is past its
+    deadline (by its index: the few files that wait for the sweep).
+
+    The vault's row is locked before its files and its setting read again under the lock, as the sweep
+    does it: a vault whose expiry is being turned on keeps what that gives its files."""
+    off_vaults = select(Vault.id).where(vault_expiry_off())
+    found = [vid for (vid,) in db.query(File.vault_id).filter(expired_clause(), File.vault_id.in_(off_vaults))
+             .distinct().limit(SWEEP_BATCH_SIZE).all()]
+    if not found:
+        return 0
+    held = [vid for (vid,) in db.query(Vault.id).filter(Vault.id.in_(found), vault_expiry_off())
+            .order_by(Vault.id).with_for_update(key_share=True, skip_locked=True).all()]
+    return sum(clear_vault_deadlines(db, vid) for vid in held)
 
 
 def clear_at_startup() -> bool:
@@ -236,6 +260,9 @@ def sweep_once(batch_size: int = SWEEP_BATCH_SIZE, max_batches: int = SWEEP_MAX_
     fail again straight away. A batch smaller than ``batch_size`` means nothing else is due (rows
     another sweeper holds are skipped, not waited for), so the run ends.
 
+    First, files past a deadline that does not count, in vaults whose expiry is off, are given back
+    (:func:`give_back_where_expiry_is_off`); a failure there does not keep the run from deleting what is due.
+
     A run whose batches all went then deletes the vault of every upload link that has ended and holds
     nothing now, where what links receive is kept after they end (app/core/emptied_link_vaults.py): the
     run that deleted the last of a link's files deletes its vault, and the link with it."""
@@ -245,6 +272,7 @@ def sweep_once(batch_size: int = SWEEP_BATCH_SIZE, max_batches: int = SWEEP_MAX_
     from app.core.database import get_db_context
     from app.services.vault_service import VaultService
 
+    _give_back()
     total = 0
     for _ in range(max(1, int(max_batches))):
         try:
@@ -265,6 +293,20 @@ def _swept(total: int) -> int:
     if total:
         safe_event('file-expiry.swept', removed=total)
     return total
+
+
+def _give_back() -> None:
+    """The sweep's first step (sweep_once): :func:`give_back_where_expiry_is_off`, in a session of its own. Never
+    raises."""
+    from app.core.database import get_db_context
+    try:
+        with get_db_context() as db:
+            given_back = give_back_where_expiry_is_off(db)
+    except Exception as e:  # noqa: BLE001
+        safe_event('file-expiry.give-back.failed', e)
+        return
+    if given_back:
+        safe_event('file-expiry.given-back', removed=given_back)
 
 
 def _emptied_link_vaults() -> None:
