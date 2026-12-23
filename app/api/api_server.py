@@ -13422,16 +13422,27 @@ async def update_own_account(
             _enforce_step_up(db, current_user, request, "account.change_password")
         if changing_email:
             _enforce_step_up(db, current_user, request, "account.change_email")
+        new_hash = None
+        if body.new_password is not None:
+            _validate_password_policy(db, body.new_password)
+            # Hashed before the turn below, which the account's sign-ins wait for.
+            new_hash = hash_password(body.new_password)
         sftp = sftp_switches.named(body)
-        if sftp:
-            # In the turn an administrator's change of the account takes, before anything of the save is written.
+        if sftp or new_hash is not None:
+            # In the turn an administrator's change of the account takes, before anything of the save is written. A new
+            # password takes it as the account's sessions end (_revoke_sessions), which is after a name, a phone number
+            # or an address of the same save has written the account's row: the row before the turn, which a sign-in or
+            # an administrator's change, holding the turn and going on to the row, meets as a ring of waiters.
             _sessions_turn(db, user.id)
+            if db.query(User).filter(User.id == user_id).first() is None:       # deleted while this waited
+                db.rollback()
+                raise HTTPException(status_code=404, detail="User not found")
+        if sftp:
             sftp_switches.read_again(db, user)
             _refuse_sftp_held_off(db, user, request, sftp)
 
-        if body.new_password is not None:
-            _validate_password_policy(db, body.new_password)
-            user.password_hash = hash_password(body.new_password)
+        if new_hash is not None:
+            user.password_hash = new_hash
             changes.append("password")
             # Now the person's own, unless it is the same password again: whoever set that one still knows it.
             if body.new_password != body.current_password:
