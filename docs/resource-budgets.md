@@ -454,9 +454,19 @@ they were in:
 
 In 448 MiB with the SFTP server the same 25 were in after 3 to 6 seconds, and nothing was restarted, also with files,
 logos and long notes sent at the same time (the table under Request bodies). **384 MiB leaves nothing beside a password
-check**: as said above, a crowd that signs in may restart it, and so may a file or a logo sent meanwhile. So give a
-vault with the SFTP server 448 MiB or more, better 512. In 4 GiB it is as fast as before (25 people in 3.2 and 3.0
-seconds). What it does not yet do is count everything at once: in 512 MiB with the SFTP server, twelve large transfers,
+check**: as said above, a crowd that signs in may restart it, and so may a file or a logo sent meanwhile. In 4 GiB
+it is as fast as before (25 people in 3.2 and 3.0 seconds).
+
+**So give a vault with the SFTP server 512 MiB or more.** 448 MiB carried the work of people, and nothing was
+restarted, in two measurements. One was an office of 25 for six hours, 150,633 requests on the web and over SFTP, with
+at most 359 MiB in use that cannot be given back. The other was half an hour of heavier work on two processor cores:
+about 1,050 requests a minute, with 1,860 sign-ins and 540 over SFTP, 3,190 small files, 270 files of 20 to 90 MB
+stored and deleted, 400 long notes and 580 previews. More people or larger files at once may need more. But a command
+that is run on the host beside a busy vault (`python dockvault.py accounts` and the others that work in its container)
+needs up to 160 MiB of its own for a moment, and looks first whether that is free. With 25 people at work, 10 of 10
+such commands went through in 512 MiB; in 448, 10 of 10 found too little and did nothing.
+
+What it does not yet do is count everything at once: in 512 MiB with the SFTP server, twelve large transfers,
 eight previews and 25 people signing in at the same moment went through in two runs of three, with a peak of 502 MiB,
 and restarted the vault once in the third.
 
