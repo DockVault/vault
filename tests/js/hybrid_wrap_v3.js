@@ -391,7 +391,11 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
                     kind === 'teampriv' ? { hybridPrivateKey: payload.hybridPrivateKey } : payload));
             }
             out.seals[c.name] = { suite: [first.suiteId, second.suiteId], read, new_each_time:
-                first.wrapped !== second.wrapped };
+                [[8, 1576], [1576, 1673], [1673]].every(([from, to]) => {
+                    // The ML-KEM message, the P-384 point, and what they seal: a wrap still opens where one stays.
+                    const [a, b] = [first, second].map(one => atob(one.wrapped).slice(from, to));
+                    return a.length > 0 && a !== b;
+                }) };
             out.erased[`sealed: ${c.name}`] = await leavesNothing(
                 () => lib.sealWrapV3(kind, payload, { ...options, recipientPublicKey }));
             out.erased[`opened: ${c.name}`] = await leavesNothing(
