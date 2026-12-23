@@ -742,7 +742,9 @@ button.chip:hover { filter: brightness(1.05); }
 }
 
 /* ----------------------------------------------------------------------------
-   26. Resumable upload tray — fixed bottom-right panel of in-progress uploads
+   26. Resumable upload tray — fixed bottom-right panel of in-progress uploads.
+   Over the page, and under every dialog (1000): on a phone it is as wide as a
+   dialog, and lay over the buttons at its foot.
    ---------------------------------------------------------------------------- */
 #upload-tray {
     position: fixed;
@@ -754,7 +756,7 @@ button.chip:hover { filter: brightness(1.05); }
     border: 1px solid var(--surface-3);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-xl);
-    z-index: 1200;
+    z-index: 995;
     overflow: hidden;
     display: none;
 }

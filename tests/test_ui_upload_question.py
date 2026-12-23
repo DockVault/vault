@@ -2,7 +2,8 @@
 
 Closed with Escape or a click beside it, the question was never answered: the files after it were not uploaded and
 nothing said so, and its buttons still stood for it, so that a "Replace" chosen for a later file replaced this one too.
-A file whose folder was deleted on its way was stored at the top of the vault, over a file of its name there.
+A file whose folder was deleted on its way was stored at the top of the vault, over a file of its name there. And on a
+phone the list of uploads lay over the buttons of the question, and of every other dialog.
 
 The page's own code, case by case: test_upload_guards_driven.py and test_upload_tray_controls.py. The server's answers:
 test_api_an_upload_into_a_folder_that_is_gone.py.
@@ -21,6 +22,7 @@ ROWS = "#vault-files-table-body"
 QUESTION = "#upload-conflict-modal"
 ACTIVE = re.compile(r"\bactive\b")
 SKINS = pytest.mark.parametrize("skin", ["v2", "v1"])
+DRAWN = "(n) => Promise.all(n.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => {})))"
 
 
 def _pick(name, content=b"new"):
@@ -118,6 +120,56 @@ def test_files_dropped_while_the_question_is_open_wait_for_their_own(page: Page,
     page.wait_for_function("() => ![...uploadManager.items.values()].some((it) => it.status === 'uploading' "
                            "|| it.status === 'completing')", timeout=20000)
     assert _content(admin, vault, "a.txt") == b"new" and _content(admin, vault, "b.txt") == b"the old b.txt"
+
+
+COVERED = """(within) => [...document.querySelectorAll(within)].filter((b) => b.offsetParent).map((b) => {
+    b.scrollIntoView({ block: 'nearest' });
+    const r = b.getBoundingClientRect(), top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return [b.getAttribute('aria-label') || b.textContent.trim(), !b.contains(top)]; })"""
+TRAY = "#upload-tray button"
+
+
+def _free(page: Page, within, buttons):
+    """Each of the ``buttons`` found by ``within`` takes a press at its middle."""
+    found = page.evaluate(COVERED, within)
+    assert set(buttons) <= {name for name, _ in found}, found
+    assert [name for name, covered in found if covered] == [], "something lies over them"
+
+
+@SKINS
+@pytest.mark.parametrize("size", [(390, 844), (320, 640)], ids=lambda s: f"{s[0]}x{s[1]}")
+def test_the_list_of_uploads_covers_no_button_of_a_dialog(page: Page, opened, skin, size):
+    opened(skin)
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    page.route("**/uploads/*/chunks/*", lambda route: None)                     # on their way for as long as this takes
+    page.set_input_files("#file-upload-input", files=[_pick(f"{n}.txt") for n in ("one", "two", "three")])
+    expect(page.locator(".up-tray-head")).to_contain_text("3 active", timeout=20000)
+    controls = ("Clear finished", "Pause")
+    _free(page, TRAY, controls)
+
+    page.set_input_files("#file-upload-input", files=[_pick("a.txt")])
+    _asked_about(page, "a.txt")
+    page.locator(f"{QUESTION} .modal-content").evaluate(DRAWN)
+    _free(page, f"{QUESTION} button", ("Close", "Skip this file", "Upload"))
+    page.click("#uc-skip")
+    expect(page.locator(QUESTION)).not_to_have_class(ACTIVE)
+    _free(page, TRAY, controls)
+
+    page.click("#profile-btn")
+    page.click("#settings-btn")
+    account = page.locator("#user-settings-modal")
+    expect(account).to_have_class(ACTIVE)
+    account.locator(".modal-content").evaluate(DRAWN)
+    _free(page, "#user-settings-modal :is(.modal-footer button, .modal-close)", ("Close", "Save details"))
+    page.evaluate("() => showToast('Something was saved', 'success')")
+    toast = page.locator(".toast", has_text="Something was saved")
+    expect(toast).to_be_visible()
+    toast.evaluate(DRAWN)
+    assert toast.evaluate("""(t) => { const r = t.getBoundingClientRect();
+        return t.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }""")
+    page.click("#us-close")
+    expect(account).not_to_have_class(ACTIVE)
+    _free(page, TRAY, controls)
 
 
 @SKINS

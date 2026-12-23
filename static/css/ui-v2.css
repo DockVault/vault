@@ -1204,12 +1204,13 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand-secondar
     background: color-mix(in srgb, var(--brand-secondary) 5%, transparent);
 }
 
-/* Resumable upload tray — flat overlay panel, ruled rows, accent progress */
+/* Resumable upload tray — flat overlay panel, ruled rows, accent progress. Over the page, and under every dialog
+   (1000): on a phone it is as wide as a dialog, and lay over the buttons at its foot. */
 #upload-tray {
     position: fixed; right: 1.25rem; bottom: 1.25rem;
     width: 340px; max-width: calc(100vw - 2rem);
     background: var(--surface-0); border: 1px solid var(--line); border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-lg); z-index: 1200; overflow: hidden; display: none;
+    box-shadow: var(--shadow-lg); z-index: 995; overflow: hidden; display: none;
 }
 #upload-tray.show { display: block; }
 .up-tray-head {

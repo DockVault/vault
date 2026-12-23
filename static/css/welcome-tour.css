@@ -11,7 +11,7 @@ html.wt-open, html.wt-open body { overflow: hidden; }
 
 #welcome-tour-btn[hidden] { display: none; }
 
-/* Its layer: over the app and its upload and download trays (1200), under the warning that the session is ending
+/* Its layer: over the app and its upload and download trays (995, 1200), under the warning that the session is ending
    (10500) and the toasts (11000). A dialog of the app never sits under it: the tour steps aside, hidden, while one
    is open (welcome-tour.js, placeTour). */
 .wt-root {
