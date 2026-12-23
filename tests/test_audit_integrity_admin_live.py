@@ -6,7 +6,8 @@ until it is acknowledged. The warnings route shows the late seal with the row it
 asks for the password every time (the fixed step-up), refuses a seal that is not a warning an administrator may
 acknowledge, and writes an ``ack`` seal naming the administrator, with its audit row; the integrity status then
 no longer shows the warning. The stack must have sealed an hour with rows less than 6 hours before (it seals an
-hour once it has closed): on a stack started less than an hour before, the test says so and is skipped.
+hour once it has closed): on a stack started less than an hour before, the test says so and is skipped. The
+scenarios job of .github/workflows/tests.yml begins the log an hour earlier, so that it runs there.
 test_audit_integrity_admin.py covers the rules offline.
 """
 import json
@@ -51,7 +52,8 @@ def test_an_administrator_acknowledges_a_late_seal_after_seeing_its_rows(admin):
     hour = _recent_sealed_hour()
     if hour is None:
         pytest.skip("the stack has sealed no hour with rows in the last 5 hours yet (it seals an hour once it has "
-                    "closed): run this file on a stack up for more than an hour")
+                    "closed): run this file on a stack up for more than two hours, or for one with "
+                    "AUDIT_SEAL_LAG_MINUTES=0")
     row_id = str(uuid.uuid4())
     psql("INSERT INTO audit_logs (id, action, status, timestamp, username, details, seal_nonce, privacy_version) "
          f"VALUES ('{row_id}', 'file_uploaded', 'success', '{hour}'::timestamp + interval '59 minutes', "
