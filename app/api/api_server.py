@@ -6704,7 +6704,7 @@ async def create_invite(
     """Mint an account invitation (interactive admin only — a temp-cred admin is refused). The
     plaintext invite link is returned ONCE; only its peppered HMAC is stored."""
     from app.core.models import AccountInvitation
-    from app.core import invitations, run_admins
+    from app.core import host_accounts, invitations, run_admins
     from sqlalchemy.exc import IntegrityError
 
     if is_admin_role(payload.role):
@@ -6731,15 +6731,17 @@ async def create_invite(
     if email_in_use(db, username):
         raise HTTPException(status_code=400,
                             detail=f"Username '{username}' conflicts with an existing account's email.")
+    name_waits = f"Username '{username}' already has a pending invitation."
     if db.query(AccountInvitation.id).filter(
             same_username(AccountInvitation.username, username),
             AccountInvitation.revoked_at.is_(None),
             AccountInvitation.accepted_at.is_(None),
             AccountInvitation.expires_at > now).first():
-        raise HTTPException(status_code=400, detail=f"Username '{username}' already has a pending invitation.")
+        raise HTTPException(status_code=400, detail=name_waits)
 
     # Email: optional or required per policy, domain-gated, unique.
     email = normalize_email(payload.email)
+    address_waits = "That email address already has a pending invitation."
     refusal = _invite_email_refusal(pol, email)
     if refusal:
         raise HTTPException(status_code=400, detail=refusal)
@@ -6755,7 +6757,7 @@ async def create_invite(
                 AccountInvitation.revoked_at.is_(None),
                 AccountInvitation.accepted_at.is_(None),
                 AccountInvitation.expires_at > now).first():
-            raise HTTPException(status_code=400, detail="That email address already has a pending invitation.")
+            raise HTTPException(status_code=400, detail=address_waits)
 
     # effective_account_policy always fills invite_ttl_hours (validated 1..720); the fallback mirrors
     # the policy DEFAULT (24) only for the pathological empty-blob case, never the shipped 72.
@@ -6776,9 +6778,14 @@ async def create_invite(
     db.add(inv)
     try:
         # An invitation holds a place until it is used, revoked or expires: taken last, under the places' turn, so
-        # an account made meanwhile counts it and it counts that account.
-        _enforce_user_cap(db, own="invitation", written=True)
+        # an account made meanwhile counts it and it counts that account. The turn is taken with no limit too: an
+        # account, or a second invitation, that was made for this person meanwhile is found under it.
+        _enforce_user_cap(db, own="invitation", written=True, account=inv)
         db.commit()
+    except host_accounts.AnotherWaits as another:
+        raise HTTPException(status_code=400, detail=name_waits if another.for_the_name else address_waits) from None
+    except host_accounts.NameTaken as taken:
+        raise HTTPException(status_code=400, detail=exists_words(username, taken.holder) + ".") from None
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=400, detail="Could not create the invitation; please try again.")
@@ -13351,6 +13358,15 @@ async def create_user(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e)
         )
+    except IntegrityError:
+        # Made by another request after the look at the name and the address, and before this one was written.
+        db.rollback()
+        from app.core.username_identity import exists_words, username_holder
+        name = user_create.username
+        holder = username_holder(db, name)
+        raise HTTPException(status_code=400, detail=(
+            f"Email '{normalize_email(user_create.email)}' already exists" if holder is None
+            else exists_words(name, holder))) from None
 
 
 def _load_groups_of(db: Session, users) -> None:
@@ -22654,14 +22670,18 @@ def _receiver_open_session(admitted: _AdmittedReceiver, db, filename: Optional[s
 
     # Bound concurrent open anon sessions per receiver (transient-buffer DoS bound).
     now = datetime.utcnow()
-    open_sessions = db.query(ReceiverUploadSession.session_id).join(
-        ChunkedUploadSession, ChunkedUploadSession.id == ReceiverUploadSession.session_id).filter(
-        ReceiverUploadSession.receiver_id == receiver.id,
-        ChunkedUploadSession.status == 'active',
-        ChunkedUploadSession.expires_at > now).count()
-    if open_sessions >= _RECV_MAX_OPEN_SESSIONS:
-        raise HTTPException(status_code=429,
-                            detail="Too many uploads in progress for this link; try again shortly.")
+    receiver_id = receiver.id
+
+    def _refuse_one_too_many():
+        open_sessions = db.query(ReceiverUploadSession.session_id).join(
+            ChunkedUploadSession, ChunkedUploadSession.id == ReceiverUploadSession.session_id).filter(
+            ReceiverUploadSession.receiver_id == receiver_id,
+            ChunkedUploadSession.status == 'active',
+            ChunkedUploadSession.expires_at > now).count()
+        if open_sessions >= _RECV_MAX_OPEN_SESSIONS:
+            raise HTTPException(status_code=429,
+                                detail="Too many uploads in progress for this link; try again shortly.")
+    _refuse_one_too_many()
 
     # GATE 2 — reserve the declared size against the receiver's total cap BEFORE any bytes move.
     stored = int(getattr(vault, "total_size_bytes", 0) or 0)
@@ -22672,6 +22692,9 @@ def _receiver_open_session(admitted: _AdmittedReceiver, db, filename: Optional[s
     # Mint the chunked-upload session owned by the RECEIVER'S OWNER (so the file lands owned by them),
     # into the receiver's vault at its root. Refund the reservation if anything below fails.
     try:
+        # Counted again in the link's turn, held until this one is written: uploads started at once count each other.
+        account_limits.take_open_uploads_turn(db, receiver_id)
+        _refuse_one_too_many()
         _sid = uuid.uuid4()
         enc_name = encrypt_object_field(vault.id, _sid, fname, 'name')
         name_bi = name_blind_index(vault.id, fname)
@@ -22688,9 +22711,11 @@ def _receiver_open_session(admitted: _AdmittedReceiver, db, filename: Optional[s
                                      secret_hash=secret_proof, client_ip=client_ip))
         db.commit()
         db.refresh(session)
-    except Exception:
+    except Exception as failed:
         db.rollback()
-        _receiver_release_bytes(db, receiver.id, size)
+        _receiver_release_bytes(db, receiver_id, size)
+        if isinstance(failed, HTTPException):
+            raise
         raise HTTPException(status_code=500, detail="Could not start the upload; please try again.")
 
     try:
@@ -24882,9 +24907,10 @@ def _enforce_user_cap(db, *, own: str = "account", written: bool = False, short_
     ``short_wait`` False: the turn waits the connection's own lock timeout (app/core/database.py), for a caller that
     runs off the server's loop (the host's reactivation); a wait that runs out even so is answered busy the same.
 
-    ``account`` (``written``): the account the path made, whose username is judged under the turn against every
-    other account's in any case, the turn taken for it even with no limit (check_a_place); another holds it: the
-    transaction is rolled back and host_accounts.NameTaken raised, for the path to answer in its own words."""
+    ``account`` (``written``): the account the path made, or the invitation, whose username is judged under the turn
+    against every other account's in any case, the turn taken for it even with no limit (check_a_place); another
+    holds it: the transaction is rolled back and host_accounts.NameTaken raised (AnotherWaits for an invitation whose
+    username or address another invitation has), for the path to answer in its own words."""
     from app.core import host_accounts
     from app.services import sign_in
     from sqlalchemy.exc import OperationalError
@@ -24892,7 +24918,7 @@ def _enforce_user_cap(db, *, own: str = "account", written: bool = False, short_
     try:
         host_accounts.check_a_place(db, cap, own=own, written=written, account=account,
                                     wait=sign_in.with_a_short_wait if written and short_wait else None)
-    except host_accounts.NameTaken:
+    except (host_accounts.NameTaken, host_accounts.AnotherWaits):
         if written:
             db.rollback()
         raise
@@ -30088,7 +30114,9 @@ async def init_chunked_upload(
 
         # bound concurrent open sessions per user so N half-open sessions can't buffer
         # N*total_size of transient disk that the plan storage quota never counts. Resuming an
-        # existing session (above) is unaffected — only a NEW session is capped.
+        # existing session (above) is unaffected — only a NEW session is capped. In the person's turn, so that
+        # uploads started at once count each other.
+        account_limits.take_open_uploads_turn(db, current_user.id)
         open_sessions = db.query(ChunkedUploadSession.id).filter(
             ChunkedUploadSession.user_id == current_user.id,
             _session_principal(current_user),

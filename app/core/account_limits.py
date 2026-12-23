@@ -134,6 +134,8 @@ MIN_FILE_SIZE_MB = 1
 # they allocate, and at the bytes the vaults they own store. Each keyed by the person's id.
 VAULTS_LOCK = 0x7663
 STORED_LOCK = 0x6f73
+# The turn at the uploads open for one person, or through one upload link; keyed by the person's or the link's id.
+OPEN_UPLOADS_LOCK = 0x6f75
 # And the deployment's turn at its zero-knowledge vaults (PLAN_MAX_ZK_VAULTS), one for the whole deployment.
 ZERO_KNOWLEDGE_LOCK = (0x7a6b, 1)
 
@@ -879,6 +881,18 @@ def take_stored_turn(db, owner_id) -> None:
     if _on_postgres(db):
         from sqlalchemy import text
         db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"), {"c": STORED_LOCK, "k": str(owner_id)})
+        from app.core import settings_store
+        settings_store.forget(db)
+
+
+def take_open_uploads_turn(db, whose_id) -> None:
+    """The turn at the uploads that are open for ``whose_id`` (a person, or an upload link), held until ``db``'s
+    transaction ends: they are counted under it before one more is written, so a second one meanwhile counts the
+    first. Taken before any row is locked. PostgreSQL only; elsewhere nothing."""
+    if _on_postgres(db):
+        from sqlalchemy import text
+        db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"),
+                   {"c": OPEN_UPLOADS_LOCK, "k": str(whose_id)})
         from app.core import settings_store
         settings_store.forget(db)
 

@@ -18,6 +18,7 @@ PostgreSQL.
 """
 import ast
 import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1434,5 +1435,60 @@ def test_the_owners_turn_is_an_advisory_lock_of_its_own_class_keyed_by_the_owner
     owner = uuid.uuid4()
     al.take_stored_turn(db, owner)
     al.take_vault_turn(db, owner)
-    assert executed == [("SELECT pg_advisory_xact_lock(:c, hashtext(:k))", {"c": al.STORED_LOCK, "k": str(owner)}),
-                        ("SELECT pg_advisory_xact_lock(:c, hashtext(:k))", {"c": al.VAULTS_LOCK, "k": str(owner)})]
+    al.take_open_uploads_turn(db, owner)
+    assert executed == [("SELECT pg_advisory_xact_lock(:c, hashtext(:k))", {"c": lock, "k": str(owner)})
+                        for lock in (al.STORED_LOCK, al.VAULTS_LOCK, al.OPEN_UPLOADS_LOCK)]
+
+
+def _opened(vault_id, user_id, n):
+    now = datetime.utcnow()
+    return [m.ChunkedUploadSession(id=uuid.uuid4(), vault_id=vault_id, user_id=user_id, total_size=1, total_chunks=1,
+                                   chunks_received=0, bytes_received=0, created_at=now, last_chunk_at=now,
+                                   expires_at=now + timedelta(hours=1), status="active") for _ in range(n)]
+
+
+def test_uploads_started_at_once_count_each_other_in_the_persons_turn(people, monkeypatch):
+    """24 are open, and one more is written by another request while this one waits for the turn. Mutations: no turn;
+    the turn taken after the count."""
+    with people.w.factory() as db:
+        db.add_all(_opened(people.vault, people.owen, 24))
+        db.commit()
+    taken = []
+
+    def turn(db, whose):
+        taken.append(whose)
+        with people.w.factory() as other:
+            other.add_all(_opened(people.vault, people.owen, 1))
+            other.commit()
+    monkeypatch.setattr(al, "take_open_uploads_turn", turn)
+    with pytest.raises(api.HTTPException) as refused:
+        _resumable_start(people.w, people.owen, people.vault, 5)
+    assert refused.value.status_code == 429 and taken == [people.owen]
+
+
+def test_uploads_started_at_once_through_a_link_count_each_other_in_the_links_turn(people, monkeypatch):
+    """The same for an upload link's 25, and what the refused one had reserved goes back. Mutations: no turn; not
+    counted again in it; the refusal answered as a fault of the server; the space not given back."""
+    link = uuid.uuid4()
+    with people.w.factory() as db:
+        db.add(m.Receiver(id=link, owner_id=people.owen, vault_id=people.vault, token_hash="t" * 64, token_len=43))
+        db.commit()
+    taken, back = [], []
+
+    def turn(db, whose):
+        taken.append(whose)
+        with people.w.factory() as other:
+            opened = _opened(people.vault, people.owen, api._RECV_MAX_OPEN_SESSIONS)
+            other.add_all(opened)
+            other.flush()
+            other.add_all(m.ReceiverUploadSession(session_id=s.id, receiver_id=link) for s in opened)
+            other.commit()
+    monkeypatch.setattr(al, "take_open_uploads_turn", turn)
+    monkeypatch.setattr(api, "_receiver_reserve_bytes", lambda *a: True)
+    monkeypatch.setattr(api, "_receiver_release_bytes", lambda db, link, size: back.append((link, size)))
+    with people.w.factory() as db:
+        admitted = api._AdmittedReceiver(db.get(m.Receiver, link), db.get(m.Vault, people.vault),
+                                         db.get(m.User, people.owen), None, "192.0.2.8", lambda *a, **k: None)
+        with pytest.raises(api.HTTPException) as refused:
+            api._receiver_open_session(admitted, db, "one.bin", 5, 1)
+    assert refused.value.status_code == 429 and taken == [link] and back == [(link, 5)]

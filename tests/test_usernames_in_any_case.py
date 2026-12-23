@@ -13,6 +13,7 @@ Accounts that already hold such a pair keep their names. A sign-in takes a usern
 tests/test_usernames_in_any_case_at_sign_in.py.
 """
 import uuid
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -208,6 +209,84 @@ def test_a_pair_already_held_is_left_alone_and_a_new_name_is_still_made(w):
 
 
 # --------------------------------------------------------------------------- judged again under the turn
+
+def _between_the_look_and_the_write(monkeypatch, w, module, name, write):
+    """``write`` is committed by another session as the path calls ``module.name``."""
+    done, real = [], getattr(module, name)
+
+    def called(*a, **k):
+        if not done:
+            done.append(True)
+            with w.factory() as other:
+                write(other)
+                other.commit()
+        return real(*a, **k)
+    monkeypatch.setattr(module, name, called)
+    return done
+
+
+@pytest.mark.parametrize("name, email, said", [
+    ("DORA", None, "Username 'DORA' already has a pending invitation."),
+    ("erin", "One@Example.com", "That email address already has a pending invitation."),
+    ("MONA", None, "Username 'MONA' already exists as 'mona': two usernames may not differ only in upper and lower "
+                   "case.")])
+def test_an_invitation_made_meanwhile_for_the_same_person_is_found_under_the_turn(w, monkeypatch, turns, name, email,
+                                                                                  said):
+    """Two equal requests at once each looked before the other had written: each made an invitation with a link of its
+    own, and revoking one left the other. Mutations: the invitations not judged again; its own row counted; the
+    account's name not judged; the turn not taken without a limit."""
+    from app.core import invitations
+
+    def meanwhile(db):
+        if name == "MONA":
+            return _another_case_meanwhile("mona")(db)
+        token, prefix = invitations.mint_invite()
+        db.add(m.AccountInvitation(username="dora", email="one@example.com", role="user", token_prefix=prefix,
+                                   token_hash=invitations.hash_invite_token(token, "p" * 48),
+                                   expires_at=datetime.utcnow() + timedelta(hours=1), made_by_host=True))
+    turns.clear()
+    done = _between_the_look_and_the_write(monkeypatch, w, invitations, "mint_invite", meanwhile)
+    invite = lambda: _as(w, w.root, api.create_invite,  # noqa: E731
+                         payload=api.InviteCreate(username=name, email=email), request=_req())
+    assert _refused(invite) == (400, said)
+    assert done and turns == [True]
+    assert [r["username"] for r in _rows(w, "account_invitations")] == ([] if name == "MONA" else ["dora"])
+    assert _invite(w, "frida")["username"] == "frida", "one alone is made as before"
+
+
+def test_an_invitation_that_was_revoked_stands_in_nobodys_way(w, monkeypatch):
+    """Mutation: every other invitation counted, one that can no longer be used too."""
+    assert _invite(w, "dora")["username"] == "dora"
+    with w.factory() as db:
+        db.query(m.AccountInvitation).update({"revoked_at": datetime.utcnow()})
+        db.commit()
+    assert _invite(w, "dora")["username"] == "dora"
+
+
+@pytest.mark.parametrize("name, email, said", [
+    ("mona", None, "Username 'mona' already exists"),
+    ("erin", "one@example.com", "Email 'one@example.com' already exists")])
+def test_an_account_made_meanwhile_byte_for_byte_is_answered_as_one_that_was_there(w, monkeypatch, name, email, said):
+    """The database refuses the second write. Mutation: answered as a fault of the server (500)."""
+    from app.services import auth_service
+
+    def meanwhile(db):
+        db.add(m.User(id=uuid.uuid4(), username="mona", email="one@example.com", password_hash="x",
+                      role=m.RoleEnum.USER, is_active=True, is_locked=False))
+    real, looks = auth_service.email_in_use, []
+
+    def looked(db, address):
+        found = real(db, address)
+        looks.append(address)
+        if len(looks) == 2:                         # the last look before the account is written
+            with w.factory() as other:
+                meanwhile(other)
+                other.commit()
+        return found
+    monkeypatch.setattr(auth_service, "email_in_use", looked)
+    assert _refused(lambda: _as(w, w.root, api.create_user, user_create=api.UserCreate(
+        username=name, email=email, password=PASSWORD), request=_req())) == (400, said)
+    assert _names(w) == ["bob", "mona", "root"]
 
 def _another_case_meanwhile(name):
     def write(db):

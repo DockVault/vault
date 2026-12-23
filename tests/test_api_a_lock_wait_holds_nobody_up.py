@@ -129,3 +129,34 @@ def test_a_wait_for_a_row_holds_nobody_up_and_goes_through(two, request):
     assert all(a[1] == 200 for a in answers), answers
     assert max(a[2] for a in answers) > 1, ("none of them waited, so this showed nothing", answers)
     assert max(took) < LONGEST, f"another person waited {max(took):.1f} s"
+
+
+def test_equal_requests_that_wait_make_one_thing_and_count_each_other(admin, two, request):
+    """Each of them looks before it waits for the account's row, so all of them find the name free, and room for one
+    more. Eight equal invitations made eight links for one person, eight new accounts were seven faults of the server,
+    and twelve uploads more than the 25 one person may have open were all opened."""
+    client, _, person, _ = two
+    me = psql("SELECT id FROM users WHERE username = 'admin'")
+    vault = client.create_vault()["id"]
+    request.addfinalizer(lambda: client.delete_vault(vault))
+    name = unique("equal")
+    with _held(f"users WHERE id = '{me}'"):
+        invited = _at_once(admin, [("POST", "/invites", {"username": name, "email": f"{name}@example.com",
+                                                         "role": "user"})] * 8)
+    assert sorted(a[1] for a in invited) == [200] + [400] * 7, invited
+    assert psql(f"SELECT count(*) FROM account_invitations WHERE username = '{name}'") == "1"
+    other = unique("equal")
+    with _held(f"users WHERE id = '{me}'"):
+        made = _at_once(admin, [("POST", "/users", {"username": other, "email": f"{other}@example.com",
+                                                    "password": "Str0ng-Pass-word-1!", "role": "user"})] * 8)
+    request.addfinalizer(lambda: admin.delete_user(psql(f"SELECT id FROM users WHERE username = '{other}'")))
+    assert sorted(a[1] for a in made) == [200] + [400] * 7, made
+
+    def start(n):
+        return "POST", f"/vaults/{vault}/uploads", {"file_name": f"f{n}.bin", "total_size": 50, "total_chunks": 1,
+                                                    "chunk_size": 1048576}
+    for first in (0, 12):
+        assert {a[1] for a in _at_once(client, [start(first + n) for n in range(12)])} == {200}
+    with _held(f"users WHERE id = '{person['id']}'"):
+        more = _at_once(client, [start(100 + n) for n in range(8)])
+    assert sorted(a[1] for a in more) == [200] + [429] * 7, more

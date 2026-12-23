@@ -224,6 +224,29 @@ class NameTaken(Exception):
         self.name, self.holder = name, holder
 
 
+class AnotherWaits(Exception):
+    """Another invitation, not used yet, is for the same username (``for_the_name``) or the same address."""
+
+    def __init__(self, for_the_name: bool):
+        super().__init__("another invitation waits for this username" if for_the_name
+                         else "another invitation waits for this address")
+        self.for_the_name = for_the_name
+
+
+def _the_only_invitation(db, invitation, now: datetime) -> None:
+    """Under the places' turn: :class:`AnotherWaits` when a second invitation waits for ``invitation``'s username or
+    address. Two people would hold a link to one account, and revoking one of the links would leave the other."""
+    from sqlalchemy import func
+    from app.core.models import AccountInvitation
+    from app.core.username_identity import same_username
+    others = _pending(db.query(AccountInvitation.id).filter(AccountInvitation.id != invitation.id), now)
+    if others.filter(same_username(AccountInvitation.username, invitation.username)).first():
+        raise AnotherWaits(True)
+    if invitation.email and others.filter(
+            func.lower(AccountInvitation.email) == invitation.email.lower()).first():
+        raise AnotherWaits(False)
+
+
 def _name_kept(db, account) -> None:
     """Under the places' turn: :class:`NameTaken` when another account holds ``account``'s username in any case
     (app/core/username_identity.py)."""
@@ -257,10 +280,11 @@ def check_a_place(db, cap, *, own: str = ACCOUNT, written: bool = True, now: Opt
     ``wait``, when given, takes the turn: ``wait(db, take)`` (a web route's shorter wait, app/services/sign_in.py
     with_a_short_wait). With no limit nothing is counted.
 
-    ``account``, ``written``: the account the caller made. Under the turn, before the places are counted, its
-    username is judged against every other account's, in any case: :class:`NameTaken` when another holds it, an
-    account made at the same moment whose commit the turn waited for among them. Every path that makes an account
-    passes it, so the turn is taken for it even with no limit."""
+    ``account``, ``written``: the account the caller made, or the invitation it is made for. Under the turn, before
+    the places are counted, its username is judged against every other account's, in any case: :class:`NameTaken` when
+    another holds it, an account made at the same moment whose commit the turn waited for among them. Every path that
+    makes an account passes it, so the turn is taken for it even with no limit. An invitation is judged against the
+    others that wait too: :class:`AnotherWaits`."""
     capped = cap is not None and int(cap) >= 0
     if not capped and not (written and account is not None):
         return
@@ -272,6 +296,8 @@ def check_a_place(db, cap, *, own: str = ACCOUNT, written: bool = True, now: Opt
             wait(db, lambda: take_the_places_turn(db))
         if account is not None:
             _name_kept(db, account)
+            if own == INVITATION:
+                _the_only_invitation(db, account, now or datetime.utcnow())
     if not capped:
         return
     accounts, pending = places_taken(db, now)

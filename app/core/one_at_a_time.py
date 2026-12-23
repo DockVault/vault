@@ -48,6 +48,7 @@ from sqlalchemy import text
 #   0x6d76  app/core/upload_link_move.py      an upload link's turn at moving its files into the main vault
 #   0x6f62  app/core/owner_notices.py         the notice sender's pass
 #   0x6f73  app/core/account_limits.py        a person's turn at what the vaults they own store
+#   0x6f75  app/core/account_limits.py        a person's, or an upload link's, turn at the uploads open for them
 #   0x7265  app/core/retention.py             the pruner's pass
 #   0x726d  app/core/rooms.py                 the rooms and their guests (PLAN_MAX_ROOMS, the guest maximums), and a room
 #   0x7362  app/services/vault_service.py     the deployment's stored total of storage
