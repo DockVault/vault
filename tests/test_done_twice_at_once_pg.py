@@ -14,12 +14,12 @@ from sqlalchemy.exc import IntegrityError
 
 from test_two_at_once_pg import _at_once, _bare, _person, _request, engine, person, sessions  # noqa: F401
 from app.api import (
-    api_server as api, chat_router, ecc_router, email_studio_router, push_router, rooms_router, sso_providers_router,
-    user_management_api,
+    api_server as api, chat_router, ecc_router, email_studio_router, push_router, recording_notice_router, rooms_router,
+    sso_providers_router, user_management_api,
 )
 from app.core import (
-    chat, kept_chats, kept_tables, models as m, one_at_a_time, push_notices, rooms, second_factor, tripwire_expected,
-    vault_access,
+    chat, kept_chats, kept_tables, models as m, one_at_a_time, owner_access, push_notices, rooms, second_factor,
+    tripwire_expected, vault_access,
 )
 from app.core.config import settings
 
@@ -428,6 +428,27 @@ def test_whether_others_see_one_online_is_changed_once(sessions, engine, person,
     ask = _asked(chat_router.update_my_chat, person, body=chat_router.MyChat(show_online=False))
     assert _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id = '{person}'", ask, ask) == ["done", "done"]
     assert _recorded(sessions, "privacy_changed") - before == 1
+
+
+def test_the_notice_of_the_recording_levels_is_read_once(sessions, engine, person, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(recording_notice_router.ap, "read_latest", lambda db: SimpleNamespace(version=5))
+    before = _recorded(sessions, "privacy_notice_seen")
+    ask = _asked(recording_notice_router.recording_seen, person, body=recording_notice_router.Seen(version=5))
+    assert _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id = '{person}'", ask, ask) == ["done", "done"]
+    assert _recorded(sessions, "privacy_notice_seen") - before == 1
+
+
+def test_the_notices_of_compliance_access_are_read_once(sessions, engine, person):            # noqa: F811
+    with sessions() as db:
+        db.add_all(m.ComplianceNoticeOutbox(user_id=person, kind="reveal", dedup_key=str(uuid.uuid4())) for _ in "ab")
+        db.commit()
+
+    async def ask(db):
+        count = owner_access.mark_seen(db, db.get(m.User, person))
+        db.commit()
+        return count
+    said = _at_once(sessions, engine, f"SELECT 1 FROM compliance_notice_outbox WHERE user_id = '{person}'", ask, ask)
+    assert sorted(said) == [0, 2]
 
 
 def _passkey(sessions, whose, **more):                                                       # noqa: F811

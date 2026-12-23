@@ -120,7 +120,11 @@ def recording_seen(body: Seen, current_user: User = Depends(get_current_user), d
         raise HTTPException(status_code=400, detail="There is no such version of the recording levels.")
     account = db.get(User, user.id)
     known = known_at_creation(db, account)
-    if max(account.privacy_seen_version or 1, known) >= body.version:
+    from app.core import one_at_a_time
+    # Asked again where another request may have said it while this one waited for the account.
+    if (max(account.privacy_seen_version or 1, known) >= body.version
+            or one_at_a_time.as_it_stands(db, account) is None
+            or (account.privacy_seen_version or 1) >= body.version):
         return rn.banner(account, latest.version, known=known)
     from app.services.audit_logger import AuditLogger
     try:

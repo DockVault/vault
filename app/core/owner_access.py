@@ -246,7 +246,8 @@ def mark_seen(db, user, *, through: Optional[datetime] = None, now: Optional[dat
     now = now or utcnow()
     q = db.query(O).filter(O.user_id == user.id, O.seen_at.is_(None), O.kind != _ACCESS_GRANTED,
                            O.created_at <= (through or now))
-    rows = q.all()
+    # Under their locks: of two at once the second finds none left to mark.
+    rows = q.order_by(O.id).populate_existing().with_for_update(key_share=True).all()
     for row in rows:
         row.seen_at = now
     if rows:
