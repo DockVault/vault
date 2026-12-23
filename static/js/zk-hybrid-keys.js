@@ -520,7 +520,8 @@ const ZkHybridKeys = (() => {
          *
          * @returns {Promise<{state: string, made?: boolean, kitSavedAt?: string|null}>} `state` is 'none' on an older
          *   server, 'waiting' or 'off' where the server makes none now, and 'active' once there is one; `made` tells
-         *   that this call finished it. Without `kitSavedAt` a recovery kit is owed
+         *   that this call finished it. Without `kitSavedAt` a recovery kit is owed. An error with `begun` leaves open
+         *   whether there is a key: the next set-up reads it and finishes what is left
          */
         async function setUp(passphrase) {
             const shown = new Set();   // the keys this call has begun to show: an answer may be lost
@@ -561,6 +562,8 @@ const ZkHybridKeys = (() => {
                         .catch(e => { throw unanswered(e); });
                 }
                 return { state: 'active', made: true, kitSavedAt: null };
+            }).catch((e) => {
+                throw shown.size && (unknown(e) || waits(e)) ? Object.assign(e, { begun: true }) : e;
             });
         }
 

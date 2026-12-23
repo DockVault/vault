@@ -257,7 +257,9 @@ async function zkHybridSetUp(passphrase) {
         const { state: now, kitSavedAt } = await step(() => flows.setUp(passphrase));
         if (now !== 'active' || kitSavedAt) return;
     } catch (e) {
-        showWarning('Your encryption key is ready, but a post-quantum key could not be added to it. '
+        showWarning(e && e.begun ? 'Your encryption key is ready. A post-quantum key may have been added to it, but '
+            + 'the server did not say so. DockVault looks again, and finishes what is left, the next time you unlock '
+            + 'your key.' : 'Your encryption key is ready, but a post-quantum key could not be added to it. '
             + zkHybridSaid(e));
         return;
     }

@@ -76,13 +76,23 @@ def test_a_set_up_asks_for_the_new_key_only_where_there_can_be_one(page, name, t
 
 @pytest.mark.parametrize("name, says", [
     ("without the library", "This page could not load a part it needs for encryption."),
-    ("refused", "Not made here now."),
+    ("refused", "Not made here now."), ("refused at the end", "Not made here now."),
 ])
 def test_an_account_key_stands_when_the_post_quantum_key_cannot_be_made_and_the_person_is_told(page, name, says):
     got = page["setUp"][name]
-    assert (got["got"], got["unlocked"], got["rows"], got["files"]) == ("done", True, [], [])
+    assert (got["got"], got["unlocked"], got["rows"], got["files"]) == (
+        "done", True, ["1 pending-pop"] if name == "refused at the end" else [], [])
     assert len(got["warned"]) == 1 and says in got["warned"][0]
     assert got["warned"][0].startswith("Your encryption key is ready, but a post-quantum key could not be added")
+
+
+@pytest.mark.parametrize("name, rows", [("busy for long, made", ["1 active"]),
+                                        ("busy for long, not made", ["1 pending-pop"])])
+def test_a_key_that_may_have_been_made_is_not_said_to_be_missing(page, name, rows):
+    got = page["setUp"][name]
+    assert (got["got"], got["unlocked"], got["rows"], got["titles"]) == ("done", True, rows, [])
+    assert len(got["warned"]) == 1 and "could not be added" not in got["warned"][0]
+    assert "may have been added" in got["warned"][0] and "the next time you unlock" in got["warned"][0]
 
 
 def test_a_saved_file_whose_note_is_lost_is_still_good(page):
@@ -101,6 +111,7 @@ def test_an_unlock_with_nothing_wrong_says_nothing(page, name):
     got = page["unlock"][name]
     assert (got["got"], got["unlocked"], got["warned"], got["console"]) == ("done", True, [], 0)
     assert got["rows"] == (["1 active"] if name == "held" else [])
+    assert got["writes"] == [], "a key was begun where the server makes none now"
 
 
 @pytest.mark.parametrize("name", ["no post-quantum key", "a set-up broke off", "a set-up broke off before the answer"])
@@ -111,9 +122,15 @@ def test_an_unlock_makes_the_key_that_is_due_and_finishes_one_that_broke_off(pag
     assert got["titles"] == [] and [w[:len(REMINDER)] for w in got["warned"]] == [REMINDER]
 
 
-def test_a_key_that_cannot_be_made_at_an_unlock_leaves_the_unlock_alone(page):
-    got = page["unlock"]["refused"]
-    assert (got["got"], got["unlocked"], got["rows"], got["warned"], got["console"]) == ("done", True, [], [], 1)
+@pytest.mark.parametrize("name, noted", [
+    ("refused", 1), ("busy", 1), ("no answer about the key", 0), ("no answer about the wait", 0),
+    ("no answer to the challenge", 0),
+])
+def test_a_key_that_cannot_be_made_at_an_unlock_leaves_the_unlock_alone(page, name, noted):
+    """The unlock does not wait for it either: a server that never answers holds up nothing."""
+    got = page["unlock"][name]
+    assert (got["got"], got["atOnce"], got["unlocked"], got["rows"]) == ("done", True, True, [])
+    assert (got["titles"], got["warned"], got["console"]) == ([], [], noted)
 
 
 def test_the_missing_recovery_key_file_is_spoken_of_once_for_a_sign_in(page):

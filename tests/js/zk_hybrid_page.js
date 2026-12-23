@@ -170,7 +170,7 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
         ${glue.replace("'use strict';", '')}
         let looked = null;
         const look = zkHybridAfterUnlock;
-        zkHybridAfterUnlock = (passphrase) => { looked = look(passphrase); };
+        zkHybridAfterUnlock = (passphrase) => { looked = look(passphrase); return looked; };
         return {
             zkState, zkEnsureUnlocked, zkRegisterNewKeypair, zkChangePassphrase, zkExportRecoveryKey,
             zkRestoreFromRecoveryKey, zkHybridStatus, zkResetKeys, safeMessageForCode, isCodedCryptoError,
@@ -278,6 +278,15 @@ const scenarios = {
                 this.once = true;
                 return 'after';
             } }, SAVE_KIT),
+            from('busy for long, made', { fault(n, m, r) {
+                if (!r.endsWith('/pop')) return null;
+                this.lost = refusal(503, undefined, 'busy', { retryAfterMs: 90000 });
+                return 'after';
+            } }, {}),
+            from('busy for long, not made', { fault: (n, m, r) => (r.endsWith('/pop')
+                ? refusal(503, undefined, 'busy', { retryAfterMs: 90000 }) : null) }, {}),
+            from('refused at the end', { fault: (n, m, r) => (r.endsWith('/pop')
+                ? refusal(409, 'something-new', 'Not made here now.') : null) }, {}),
             from('the note of the file is lost', { fault: (n, m, r) => (r.endsWith('/statements') ? 'before' : null) },
                 SAVE_KIT),
         ]);
@@ -288,12 +297,20 @@ const scenarios = {
         const out = {};
         const from = async (name, given, says = UNLOCK, first = null) => {
             const { server } = await account(given);
+            if (given.silent) {
+                const answer = server.request.bind(server);
+                server.request = (route, options) => (route.startsWith(given.silent) ? new Promise(() => {})
+                    : answer(route, options));
+            }
             const p = tab(server, says);
             if (first) await first(p);
-            const got = await run(p, 'unlock', () => p.zkEnsureUnlocked());
-            await p.looked();
+            const got = await run(p, 'unlock', () => Promise.race([p.zkEnsureUnlocked(),
+                ...(given.silent ? [new Promise((r, no) => { setTimeout(no, 20000, new Error('never')); })] : [])]));
+            const atOnce = !!p.zkState.privateKey;
+            await Promise.race([p.looked(), ...(given.silent ? [settled()] : [])]);
             await settled();
-            out[name] = { got, unlocked: !!p.zkState.privateKey, warned: p.warned(), rows: rows(server),
+            out[name] = { got, atOnce, unlocked: !!p.zkState.privateKey, warned: p.warned(), rows: rows(server),
+                writes: p.events.filter(e => /^(POST|PUT) /.test(e)),
                 titles: p.titles().slice(1), left: p.left(),
                 console: p.shown.filter(([k]) => k === 'console').length };
         };
@@ -312,6 +329,11 @@ const scenarios = {
             from('none is made', { hybrid: false, state: 'off' }),
             from('refused', { hybrid: false, fault: (n, m, r) => (r === '/ecc/keys/hybrid' && m === 'POST'
                 ? refusal(409, 'pq-key-writes-off', 'Not made here now.') : null) }),
+            from('no answer about the key', { hybrid: false, silent: '/ecc/keys/hybrid' }),
+            from('no answer about the wait', { hybrid: false, silent: '/ecc/keys/envelope-wait' }),
+            from('no answer to the challenge', { hybrid: false, silent: '/ecc/keys/private/challenge' }),
+            from('busy', { hybrid: false, fault: (n, m) => (m === 'GET' ? null
+                : refusal(503, undefined, 'busy', { retryAfterMs: 90000 })) }),
             from('a set-up broke off', { hybrid: false }, UNLOCK, cut('/ecc/keys/hybrid')),
             from('a set-up broke off before the answer', { hybrid: false }, UNLOCK, cut('/ecc/keys/hybrid/pop')),
             from('no file noted, twice', { rows: full.rows.map(r => ({ ...r, kit: null })) }, UNLOCK, async (p) => {
