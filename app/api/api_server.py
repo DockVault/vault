@@ -29961,7 +29961,8 @@ class UploadFinish(BaseModel):
     file_id: Optional[uuid.UUID] = None
     replaces: Optional[Union[str, List[str]]] = _REPLACES
     new_name: Optional[UploadNewName] = Field(
-        None, description="Store it under this name instead of the one it was started with.")
+        None, description="Store it under this name instead of the one it was started with. The upload keeps the name, "
+                          "also when this finish is refused.")
 
 
 def _finish_body() -> dict:

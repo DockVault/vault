@@ -1,0 +1,306 @@
+"""Replacing a file from the web app, with two people in two browsers.
+
+The page deleted the old file and then asked the server to store the new one. Refused, or cut off between the two,
+that left neither; and a file that a colleague had stored under the name meanwhile was replaced without a word. The
+server replaces the file now, in the step that stores the new one, and only the file the person was asked about.
+
+The page's own code, case by case: test_upload_tray_controls.py and test_upload_guards_driven.py. The server's step:
+test_replacing_a_file_pg.py.
+"""
+import re
+
+import pytest
+from playwright.sync_api import Page, expect
+
+from conftest import BASE_URL, ApiClient
+from test_id_scope_enforcement import _file_id, _mkfolder, _upload
+from test_ui_e2e import _create_zk_vault_via_ui
+from test_ui_vault_origin import _login
+from test_ui_zk_key_proof import PASSPHRASE, _psql, zk  # noqa: F401 (zk is a fixture)
+
+pytestmark = pytest.mark.ui
+
+ROWS = "#vault-files-table-body"
+QUESTION = "#upload-conflict-modal"
+ACTIVE = re.compile(r"\bactive\b")
+# The upload stands still when every byte is on the server, before the request that stores it, until __go().
+HOLD = """() => {
+    const send = uploadManager._send;
+    window.__held = 0; window.__open = false;
+    uploadManager._send = async function (it, url, ...rest) {
+        if (/\\/complete$/.test(url)) {
+            window.__held++;
+            while (!window.__open) await new Promise((r) => setTimeout(r, 20));
+        }
+        return send.call(this, it, url, ...rest);
+    };
+    window.__go = () => { window.__open = true; };
+}"""
+
+
+def _file(name, content):
+    return {"name": name, "mimeType": "text/plain", "buffer": content}
+
+
+def _pick(page: Page, name, content):
+    page.set_input_files("#file-upload-input", files=[_file(name, content)])
+
+
+def _row(page: Page, name):
+    called = page.locator(".up-name", has_text=re.compile(f"^{re.escape(name)}$"))
+    return page.locator("#upload-tray .up-row", has=called)
+
+
+def _done(page: Page, name):
+    expect(_row(page, name)).to_contain_text("Done", timeout=20000)
+
+
+def _held(page: Page):
+    page.wait_for_function("() => window.__held > 0", timeout=20000)
+
+
+def _choose(page: Page, value, confirm=True):
+    expect(page.locator(QUESTION)).to_have_class(ACTIVE, timeout=20000)
+    page.locator(f'{QUESTION} input[name="uc-action"][value="{value}"]').check(force=True)
+    if confirm:
+        page.click("#uc-confirm")
+
+
+def _listed(client, vault, folder=None):
+    items = client.get(f"/vaults/{vault}/files", params={"folder_id": folder} if folder else {}).json()["items"]
+    return {i["name"]: client.get(f"/vaults/{vault}/files/{i['id']}/download").content
+            for i in items if i["type"] == "file" and re.fullmatch(r"[0-9a-f-]{36}", i["id"])}    # an upload on its way
+
+
+def _bob_takes(name, vault, bob_is, content):
+    """Bob moves a file of his to the top of the vault, while an upload of its name is on its way there. (Another upload
+    of that name would be told to wait.)"""
+    bob = ApiClient()
+    bob.login(bob_is["_username"], bob_is["_password"])
+    aside = _mkfolder(bob, vault, "Bob's folder")
+    _upload(bob, vault, name, content=content, folder_id=aside)
+    moved = bob.post(f"/vaults/{vault}/files/{_file_id(bob, vault, name, folder_id=aside)}/move",
+                     json={"dest_vault_id": vault, "dest_folder_id": None})
+    assert moved.status_code == 200, moved.text
+
+
+@pytest.fixture
+def two(admin, browser, request):
+    """A vault with a.txt, and two people who may replace it, each in a browser of their own with the vault open."""
+    vault = admin.create_vault()["id"]
+    request.addfinalizer(lambda: admin.delete_vault(vault))
+    _upload(admin, vault, "a.txt", content=b"the old one")
+    people = []
+    for _ in range(2):
+        person = admin.create_user(role="user")
+        request.addfinalizer(lambda p=person: admin.delete_user(p["id"]))
+        given = admin.post(f"/vaults/{vault}/permissions", json={"user_id": person["id"], "level": "delete"})
+        assert given.status_code in (200, 201), given.text
+        context = browser.new_context(base_url=BASE_URL, viewport={"width": 1280, "height": 850})
+        request.addfinalizer(context.close)
+        page = context.new_page()
+        page.goto("/")
+        _login(page, person["_username"], person["_password"])
+        page.wait_for_load_state("networkidle")
+        page.evaluate("(id) => { openVault(id); }", vault)
+        expect(page.locator(ROWS).get_by_text("a.txt", exact=True)).to_be_visible(timeout=20000)
+        people.append((page, person))
+    return vault, *people
+
+
+def test_a_name_a_colleague_took_meanwhile_is_asked_about_and_nothing_is_lost(admin, two):
+    vault, (ada, _), (_, bob_is) = two
+    ada.evaluate(HOLD)
+    _pick(ada, "plan.txt", b"from Ada")                              # the name is free: nobody asks
+    _held(ada)
+    _bob_takes("plan.txt", vault, bob_is, b"Bob's own plan")
+    ada.evaluate("() => window.__go()")
+
+    expect(ada.locator(QUESTION)).to_have_class(ACTIVE, timeout=20000)
+    expect(ada.locator("#uc-title")).to_have_text("Another file has this name now")
+    expect(ada.locator("#uc-what")).to_contain_text("14 B")
+    expect(ada.locator("#uc-what")).to_contain_text(bob_is["_username"])
+    assert _listed(admin, vault)["plan.txt"] == b"Bob's own plan", "a colleague's file was replaced without a word"
+    # Closed: the row waits, and says why. Its button asks again.
+    ada.locator(f"{QUESTION} .modal-close").click()
+    row = _row(ada, "plan.txt")
+    expect(row.locator(".up-sub")).to_contain_text("Another file with this name is in the folder now")
+    expect(row.locator(".up-sub")).to_contain_text("Nothing was replaced.")
+    row.get_by_role("button", name="Choose what happens with this file").click()
+    # A name Rename would refuse is refused here too, in the window.
+    _choose(ada, "rename", confirm=False)
+    ada.fill("#uc-rename", "a/b.txt")
+    ada.click("#uc-confirm")
+    expect(ada.locator("#uc-error")).to_have_text('A name cannot contain "/".')
+    ada.fill("#uc-rename", "Ada's plan.txt")
+    sent = []
+    ada.on("request", lambda r: sent.append(r.url) if "/chunks/" in r.url else None)
+    ada.click("#uc-confirm")
+    _done(ada, "Ada's plan.txt")
+    assert sent == [], "what was on the server already was sent again"
+    assert _listed(admin, vault) == {
+        "a.txt": b"the old one", "plan.txt": b"Bob's own plan", "Ada's plan.txt": b"from Ada"}
+
+
+def test_two_people_replace_one_file_at_once(admin, two):
+    vault, (ada, _), (bob, _) = two
+    for page, content in ((ada, b"Ada's version"), (bob, b"Bob's version")):
+        _pick(page, "a.txt", content)
+        _choose(page, "overwrite", confirm=False)
+    bob.click("#uc-confirm")
+    _done(bob, "a.txt")
+    ada.click("#uc-confirm")
+    # The file Ada was asked about is gone; Bob's stands there, and Ada is asked about that one.
+    expect(ada.locator("#uc-title")).to_have_text("Another file has this name now", timeout=20000)
+    assert _listed(admin, vault) == {"a.txt": b"Bob's version"}
+    # A colleague takes the next free name too: "Keep both" goes on to the one after it by itself.
+    _upload(admin, vault, "a - 1.txt", content=b"a third one")
+    _choose(ada, "autorename")
+    _done(ada, "a - 2.txt")
+    assert _listed(admin, vault) == {
+        "a.txt": b"Bob's version", "a - 1.txt": b"a third one", "a - 2.txt": b"Ada's version"}
+
+
+def test_replacing_after_the_second_question_replaces_that_file(admin, two):
+    vault, (ada, _), (_, bob_is) = two
+    ada.evaluate(HOLD)
+    _pick(ada, "plan.txt", b"from Ada")
+    _held(ada)
+    _bob_takes("plan.txt", vault, bob_is, b"from Bob")
+    ada.evaluate("() => window.__go()")
+    _choose(ada, "overwrite")
+    _done(ada, "plan.txt")
+    assert _listed(admin, vault) == {"a.txt": b"the old one", "plan.txt": b"from Ada"}
+
+
+@pytest.mark.parametrize("how", ["refused", "cut off", "answer lost"])
+def test_a_replacement_that_is_not_stored_leaves_the_old_file(admin, two, how):
+    vault, (ada, _), _ = two
+
+    def finish(route):
+        if how == "refused":
+            route.fulfill(status=507, json={"detail": "There is no room for this file."})
+        elif how == "cut off":
+            route.abort()
+        else:
+            assert route.fetch().status == 200
+            route.abort()
+
+    ada.route("**/uploads/*/complete", finish, times=1)
+    _pick(ada, "a.txt", b"the new one")
+    _choose(ada, "overwrite")
+    expect(_row(ada, "a.txt").locator(".up-error")).to_be_visible(timeout=20000)
+    assert _listed(admin, vault) == {"a.txt": b"the new one" if how == "answer lost" else b"the old one"}
+    _row(ada, "a.txt").get_by_role("button", name="Resume").click()
+    _done(ada, "a.txt")
+    assert _listed(admin, vault) == {"a.txt": b"the new one"}
+
+
+def test_somebody_who_lost_the_right_to_write_meanwhile_stores_and_replaces_nothing(admin, two):
+    vault, (ada, ada_is), (_, bob_is) = two
+    ada.evaluate(HOLD)
+    _pick(ada, "plan.txt", b"from Ada")
+    _held(ada)
+    _bob_takes("plan.txt", vault, bob_is, b"from Bob")
+    ada.evaluate("() => window.__go()")
+    _choose(ada, "overwrite", confirm=False)                         # the question stands
+    lowered = admin.post(f"/vaults/{vault}/permissions", json={"user_id": ada_is["id"], "level": "read"})
+    assert lowered.status_code in (200, 201), lowered.text
+    ada.click("#uc-confirm")
+    expect(_row(ada, "plan.txt").locator(".up-error")).to_be_visible(timeout=20000)
+    assert _listed(admin, vault) == {"a.txt": b"the old one", "plan.txt": b"from Bob"}
+
+
+def test_an_upload_whose_time_ran_out_while_it_waited_can_be_sent_again(admin, two):
+    vault, (ada, _), (_, bob_is) = two
+    ada.evaluate(HOLD)
+    _pick(ada, "plan.txt", b"from Ada")
+    _held(ada)
+    _bob_takes("plan.txt", vault, bob_is, b"from Bob")
+    ada.evaluate("() => window.__go()")
+    expect(ada.locator(QUESTION)).to_have_class(ACTIVE, timeout=20000)
+    _psql("UPDATE chunked_upload_sessions SET expires_at = now() - interval '1 minute' "
+          f"WHERE vault_id = '{vault}' AND status = 'active'")
+    _choose(ada, "overwrite")
+    row = _row(ada, "plan.txt")
+    expect(row.locator(".up-error")).to_contain_text("waited too long", timeout=20000)
+    row.get_by_role("button", name="Upload the file again from the start").click()
+    _done(ada, "plan.txt")
+    assert _listed(admin, vault) == {"a.txt": b"the old one", "plan.txt": b"from Ada"}
+
+
+def test_a_file_goes_into_the_folder_on_the_screen_or_nowhere(admin, two):
+    vault, (ada, _), _ = two
+    plans = _mkfolder(admin, vault, "Plans")
+    ada.evaluate("() => loadVaultFiles()")
+    crumbs = ada.locator("#vault-breadcrumb .breadcrumb-item")
+    listing = re.compile(rf"/vaults/{vault}/files\?.*folder_id={plans}")
+    waiting = []
+    ada.route(listing, lambda route: waiting.append(route))
+    ada.locator(ROWS).get_by_text("Plans", exact=True).click()
+    ada.wait_for_timeout(500)
+    # The folder is being opened: the page still shows the top.
+    _pick(ada, "a.txt", b"for which folder?")
+    expect(ada.locator("#toast-container")).to_contain_text("The folder is still being opened", timeout=8000)
+    assert ada.locator("#upload-tray .up-row").count() == 0
+    # It cannot be opened: the page is in the one it shows, and says so.
+    assert waiting, "the folder's list was not asked for"
+    for route in waiting:
+        route.fulfill(status=500, json={"detail": "no"})
+    expect(ada.locator("#toast-container")).to_contain_text("you are still in the one before", timeout=8000)
+    expect(crumbs).to_have_count(1)
+    ada.unroute(listing)
+    _pick(ada, "a.txt", b"for the top")
+    _choose(ada, "overwrite")
+    _done(ada, "a.txt")
+    assert _listed(admin, vault) == {"a.txt": b"for the top"} and _listed(admin, vault, plans) == {}
+
+
+def test_files_that_wait_for_a_question_are_in_the_tray(admin, two):
+    vault, (ada, _), _ = two
+    ada.evaluate("""() => { const file = (name) => new File(['new'], name, { type: 'text/plain' });
+        uploadFiles([file('a.txt')]); uploadFiles([file('next.txt'), file('not wanted.txt')]); }""")
+    expect(ada.locator(QUESTION)).to_have_class(ACTIVE, timeout=8000)
+    expect(_row(ada, "next.txt").locator(".up-sub")).to_have_text("Waiting for the files before them")
+    unwanted = _row(ada, "not wanted.txt")
+    ada.evaluate("(row) => row.querySelector('button').click()", unwanted.element_handle())    # behind the window
+    expect(unwanted).to_have_count(0)
+    ada.click("#uc-skip")
+    _done(ada, "next.txt")
+    assert _listed(admin, vault) == {"a.txt": b"the old one", "next.txt": b"new"}
+
+
+def test_a_zero_knowledge_file_gets_its_new_name_after_it_was_sent(page: Page, browser, request, zk):  # noqa: F811
+    person, client = zk()
+    page.goto("/")
+    _login(page, person["_username"], person["_password"])
+    vault = _create_zk_vault_via_ui(page, client, PASSPHRASE)
+    request.addfinalizer(lambda: client.delete_vault(vault))
+    context = browser.new_context(base_url=BASE_URL)
+    request.addfinalizer(context.close)
+    second = context.new_page()
+    second.goto("/")
+    _login(second, person["_username"], person["_password"])
+    second.wait_for_load_state("networkidle")
+    for one in (page, second):
+        one.evaluate("(id) => { openVault(id); }", vault)
+        prompt = one.locator("#confirm-modal-input")
+        if one is second:
+            expect(prompt).to_be_visible(timeout=15000)
+            one.fill("#confirm-modal-input", PASSPHRASE)
+            one.click("#confirm-modal-confirm-btn")
+        one.wait_for_function("() => listedHere()", timeout=20000)
+    page.evaluate(HOLD)
+    _pick(page, "secret.txt", b"from the first")
+    _held(page)
+    _pick(second, "secret.txt", b"from the second")
+    _done(second, "secret.txt")
+    page.evaluate("() => window.__go()")
+    _choose(page, "autorename")
+    _done(page, "secret - 1.txt")
+    # Both are there, each under a name the other browser can read, and with its own content.
+    second.evaluate("() => loadVaultFiles()")
+    for name in ("secret.txt", "secret - 1.txt"):
+        expect(second.locator(ROWS).get_by_text(name, exact=True)).to_be_visible(timeout=20000)
+    found = client.get(f"/vaults/{vault}/files").json()["items"]
+    assert len(found) == 2 and all("secret" not in str(i.get("name")) for i in found), found

@@ -278,13 +278,13 @@ def test_whoever_may_not_see_the_files_is_told_only_that_the_name_is_taken(signe
         standing = [row[0] for row in db.query(m.File.id).filter(m.File.vault_id == w.vault)]
         assert len(api._name_taken(db, user, vault, standing).more["standing"]) == 1
         user._is_temp_session, user._temp_vault_mode = True, "selected"
-        user._temp_scope = {"vaults": {str(w.vault): {"caps": ["file.upload"]}}, "caps": []}
+        user._temp_scope, user._temp_vault_caps = {"caps": []}, {str(w.vault): ["file.upload"]}
         told = api._name_taken(db, user, vault, standing).more
         assert told == {"reason": "name_taken", "can_replace": False, "standing": []}
         # Nor does naming a file it may not see help it, or one of another vault.
         assert api._of_the_files_seen(db, user, vault, frozenset(standing)) == frozenset()
         assert api._of_the_files_seen(db, user, vault, None) is None
-        user._temp_scope["vaults"][str(w.vault)]["caps"].append("vault.see_files")
+        user._temp_vault_caps[str(w.vault)].append("vault.see_files")
         assert api._of_the_files_seen(db, user, vault, frozenset(standing)) == frozenset(standing)
         assert api._of_the_files_seen(db, user, SimpleNamespace(id=uuid.uuid4()), frozenset(standing)) == frozenset()
     finally:
