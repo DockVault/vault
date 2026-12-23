@@ -12,10 +12,11 @@ is trusted no more); tls off; a turn-on whose vault cannot verify the servers (a
 must put INTERNAL_TLS back and start the deployment again unencrypted; and a switch interrupted after the recreate,
 which tls on finishes.
 
-Two things keep the tool off a deployment the host may run, since its compose files give the containers fixed names:
-its compose command names this stack's project and an override that gives the containers their own names and
-ports, and the container names it gives docker exec and docker inspect are mapped to those. Every docker command it
-runs gets the minimal environment of tests/_throwaway_stack.py.
+Three things keep the tool off a deployment the host may run, since its compose files give the project and the
+containers fixed names: its compose command names this stack's project and an override that gives the containers their
+own names and ports, the container names it gives docker exec and docker inspect are mapped to those, and the project it
+looks for containers in is this one. Every docker command it runs gets the minimal environment of
+tests/_throwaway_stack.py and what the tool adds to its own.
 """
 import contextlib
 import datetime
@@ -188,7 +189,10 @@ def _walk(tmp_path_factory):
     def docker_run(argv, *a, **kw):
         argv = list(argv)
         if argv[:1] == ["docker"]:
-            kw.setdefault("env", compose_environment())
+            # Of an environment the tool gives, only what it adds itself: the rest is this process's own, with the
+            # settings of the stack under test, which Compose would take over the .env of this deployment.
+            added = {k: v for k, v in (kw.get("env") or {}).items() if os.environ.get(k) != v}
+            kw["env"] = dict(compose_environment(), **added)
             if argv[1:2] in (["exec"], ["inspect"]):
                 argv = argv[:2] + [f"{project}-{FIXED[x]}" if x in FIXED else x for x in argv[2:]]
         return real_run(argv, *a, **kw)
@@ -208,6 +212,8 @@ def _walk(tmp_path_factory):
             value.__defaults__ = tuple(docker_run if item is real_run else item for item in given)
     tool = dv.DockVault(dv.Palette(False), root=root)
     tool._dc = lambda *args: head + list(args)
+    # The tool also asks Docker for the containers of its project by name, and removes its own among them.
+    project_of, dv.compose_project = dv.compose_project, lambda *args, **kw: project
 
     def psql(sql):
         out = run(["docker", "exec", f"{project}-db", "psql", "-U", "sftp_user", "-d", "sftp_db", "-tAc", sql],
@@ -352,6 +358,7 @@ def _walk(tmp_path_factory):
         yield seen
     finally:
         dv.subprocess = saved
+        dv.compose_project = project_of
         for function, given in defaults:
             function.__defaults__ = given
         left = tear_down(compose, volumes, project)
