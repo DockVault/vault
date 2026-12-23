@@ -1815,10 +1815,14 @@ class VaultService:
         hold the replaced row is kept as ``replaced`` by ``actor`` (app/core/kept_tables.py).
         ``but_not``: a row that stays whatever it is called (the file a rename puts in the others' place).
         ``may_replace``: said, only these go, and files that have expired. One renamed to the name after the caller's
-        look at what stands there is not among them: it stays, and the unique index refuses the insert."""
+        look at what stands there is not among them: it stays, and the unique index refuses the insert. A file sealed
+        before names had an index (zero-knowledge) has none to be found by: there the word of whoever can read the
+        name is taken. One that has an index and not this name was renamed meanwhile, and stays."""
         match = self._has_the_name(vault, filename, name_bi, name_bi_candidates)
         if match is None:
             return []
+        if may_replace and name_bi is not None:
+            match = or_(match, and_(File.name_bi.is_(None), File.enc_name.isnot(None), File.id.in_(may_replace)))
         paths: List[str] = []
         files = []
         # Vault row, then the matching file rows, locked: the expiry sweep's order. A row the sweep

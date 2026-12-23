@@ -312,6 +312,35 @@ def test_a_zero_knowledge_name_is_found_under_every_index_it_may_have(signed_in)
         db.close()
 
 
+def test_a_zero_knowledge_file_without_an_index_goes_when_it_is_named(signed_in):
+    """Sealed before names had one: it was not found by its name, and two files of one name stood side by side. One
+    that has an index and another name was renamed after the person was asked, and stays."""
+    w = signed_in
+    rows = {uuid.uuid4(): bi for bi in (None, None, "renamed aside")}
+    named, not_named, aside = rows
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE vaults SET type = 'zero_knowledge', total_size_bytes = 9, file_count = 3 "
+                       "WHERE id = :i"), {"i": w.vault})
+        for fid, bi in rows.items():
+            c.execute(text("INSERT INTO files (id, vault_id, size_bytes, storage_path, name_bi, enc_name, "
+                           "is_encrypted, created_at, updated_at) VALUES (:i, :v, 3, :p, :b, 'sealed', true, now(), "
+                           "now())"), {"i": fid, "v": w.vault, "p": f"x/files/{fid}", "b": bi})
+    db = _session(w)
+    try:
+        service, vault = vs.VaultService(db, PermissionService(db)), db.get(m.Vault, w.vault)
+
+        def goes(**said):
+            return service._stage_same_name_replacement(vault, w.vault, None, name_bi="new",
+                                                        name_bi_candidates=["new"], **said)
+        assert goes() == goes(may_replace=frozenset()) == goes(may_replace=frozenset([aside])) == []
+        assert goes(may_replace=frozenset([named, aside])) == [f"x/files/{named}"]
+        db.commit()
+        assert {i for (i,) in db.query(m.File.id).filter(m.File.vault_id == w.vault)} == {not_named, aside}
+        assert (db.get(m.Vault, w.vault).file_count, db.get(m.Vault, w.vault).total_size_bytes) == (2, 6)
+    finally:
+        db.close()
+
+
 def test_a_copy_and_a_move_say_it_too(signed_in):
     w = signed_in
     db = _session(w)

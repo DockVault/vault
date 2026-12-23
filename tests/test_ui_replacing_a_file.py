@@ -114,6 +114,8 @@ def test_a_name_a_colleague_took_meanwhile_is_asked_about_and_nothing_is_lost(ad
     _pick(ada, "plan.txt", b"from Ada")                              # the name is free: nobody asks
     _held(ada)
     _bob_takes("plan.txt", vault, bob_is, b"Bob's own plan")
+    ada.evaluate("() => loadVaultFiles()")                          # her page lists it: still nobody asked her
+    expect(ada.locator(ROWS).get_by_text("plan.txt", exact=True)).to_be_visible(timeout=20000)
     ada.evaluate("() => window.__go()")
 
     expect(ada.locator(QUESTION)).to_have_class(ACTIVE, timeout=20000)
@@ -254,6 +256,36 @@ def test_a_file_goes_into_the_folder_on_the_screen_or_nowhere(admin, two):
     _choose(ada, "overwrite")
     _done(ada, "a.txt")
     assert _listed(admin, vault) == {"a.txt": b"for the top"} and _listed(admin, vault, plans) == {}
+
+
+def test_the_late_list_of_another_vault_is_not_this_ones(admin, two, request):
+    vault, (ada, ada_is), _ = two
+    other = admin.create_vault()["id"]
+    request.addfinalizer(lambda: admin.delete_vault(other))
+    given = admin.post(f"/vaults/{other}/permissions", json={"user_id": ada_is["id"], "level": "delete"})
+    assert given.status_code in (200, 201), given.text
+    _upload(admin, other, "a.txt", content=b"the other vault's")
+    _upload(admin, vault, "only here.txt", content=b"x")
+    late = []
+    listing = re.compile(rf"/vaults/{vault}/files(\?.*)?$")
+    ada.route(listing, lambda route: late.append((route, route.fetch())))
+    ada.evaluate("() => { loadVaultFiles(); }")
+    ada.wait_for_timeout(500)
+    ada.evaluate("(id) => { openVault(id); }", other)
+    ada.wait_for_function("(id) => state.currentVault && state.currentVault.id === id && listedHere()", arg=other,
+                          timeout=20000)
+    assert late, "the first vault's list was not asked for"
+    for route, answer in late:
+        route.fulfill(response=answer)
+    ada.wait_for_timeout(500)
+    expect(ada.locator(ROWS).get_by_text("only here.txt", exact=True)).to_have_count(0)
+    _pick(ada, "only here.txt", b"new here")                         # its name is free in this vault
+    _done(ada, "only here.txt")
+    _pick(ada, "a.txt", b"mine")
+    _choose(ada, "overwrite")
+    _done(ada, "a.txt")
+    assert _listed(admin, other) == {"a.txt": b"mine", "only here.txt": b"new here"}
+    assert _listed(admin, vault) == {"a.txt": b"the old one", "only here.txt": b"x"}
 
 
 def test_files_that_wait_for_a_question_are_in_the_tray(admin, two):
