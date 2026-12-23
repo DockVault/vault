@@ -26010,6 +26010,20 @@ def _off_the_loop(service) -> _VaultOffTheLoop:
     return _VaultOffTheLoop(service)
 
 
+async def _deleted_off_the_loop(db, deletion):
+    """Carry out a deletion of VaultService (deletion_of_file, deletion_of_folder_tree): its rows here, a short
+    transaction for each file, and each file's bytes in the lane for overwriting (app/core/off_loop.py), one after
+    another. Everyone else is answered meanwhile, and no database connection is held: the row is committed, so ending
+    the transaction loses nothing. Returns what the deletion returns."""
+    while True:
+        try:
+            remove = next(deletion)
+        except StopIteration as done:
+            return done.value
+        db.rollback()
+        await off_loop.run_overwriting_to_end(remove)
+
+
 async def _off_the_loop_if(secret, fn, /, *args, **kwargs):
     """``fn(*args, **kwargs)`` in a hashes' thread (_hash_off_the_loop) where ``secret`` came with the request: a file's
     own password, hashed to be checked, or a new vault's, hashed to be kept. With none, nothing is hashed, and it runs here as before."""
@@ -32007,7 +32021,7 @@ async def delete_file(
         disp_name = file_name or '(encrypted file)'
 
         # Delete file
-        vault_service.delete_file(file_id, current_user)
+        await _deleted_off_the_loop(db, vault_service.deletion_of_file(file_id, current_user))
 
         # Audit log
         audit_logger.log_action(
@@ -33097,7 +33111,8 @@ async def delete_folder(
         # the folders only when none is left. A file that cannot be deleted stops it and the folder
         # is kept: deleting it anyway would take that file's row with it and leave its bytes on disk
         # and its size in the vault's counters.
-        outcome = vault_service.delete_folder_tree(vault_id, folder_id, current_user)
+        outcome = await _deleted_off_the_loop(
+            db, vault_service.deletion_of_folder_tree(vault_id, folder_id, current_user))
 
         # A folder delete is the highest-throughput deletion vector — feed the whole subtree to the
         # bulk-deletion detector as ONE record (not per-file, to avoid hammering the alert row), also

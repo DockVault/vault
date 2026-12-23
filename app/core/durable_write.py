@@ -91,16 +91,21 @@ class WriteOut:
 
     def __init__(self, handle):
         self._handle = handle
-        self._unwritten = 0
+        self.unwritten = 0
         if WriteOut._most is None:
             WriteOut._most = together_for(memory_limit.for_the_vault().limit)
 
+    @staticmethod
+    def at_most() -> int:
+        """How much one file writes before it is written out."""
+        return WriteOut._most // 2
+
     def due(self, count: int) -> bool:
         with WriteOut._lock:
-            self._unwritten += count
+            self.unwritten += count
             WriteOut._together += count
-            return self._unwritten >= WriteOut._most // 2 or (WriteOut._together >= WriteOut._most
-                                                              and self._unwritten >= ONE_AT_LEAST)
+            return self.unwritten >= self.at_most() or (WriteOut._together >= WriteOut._most
+                                                        and self.unwritten >= ONE_AT_LEAST)
 
     def write_out(self) -> None:
         self._handle.flush()
@@ -121,8 +126,8 @@ class WriteOut:
 
     def close(self) -> None:
         with WriteOut._lock:
-            WriteOut._together -= self._unwritten
-            self._unwritten = 0
+            WriteOut._together -= self.unwritten
+            self.unwritten = 0
 
 
 def sync_directory(path) -> None:

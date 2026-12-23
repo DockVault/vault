@@ -162,9 +162,10 @@ def _delete_route(monkeypatch, raised):
     monkeypatch.setattr(S, "require_file_scope", lambda *a, **k: None)
     monkeypatch.setattr(VaultService, "get_vault", lambda self, *a, **k: vault)
 
-    def delete_file(self, file_id, user):
+    def deletion_of_file(self, file_id, user):
         raise raised(f"File not found: {file_id}")
-    monkeypatch.setattr(VaultService, "delete_file", delete_file)
+        yield
+    monkeypatch.setattr(VaultService, "deletion_of_file", deletion_of_file)
 
     with pytest.raises(HTTPException) as answered:
         run_coroutine(inspect.unwrap(S.delete_file)(

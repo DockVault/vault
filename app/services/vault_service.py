@@ -1852,9 +1852,17 @@ class VaultService:
         committed the deletion of the rows whose blobs it destroys (or never committed the blob's
         row at all), so the rows the check reads are committed ones and the answer is the same.
         Returns the paths kept."""
+        gone, kept, kept_paths = self._what_no_hold_keeps(rel_paths)
+        self._destroy(gone, fallback=fallback, path=path)
+        if kept:
+            self._record_kept(kept)
+        return kept_paths
+
+    def _what_no_hold_keeps(self, rel_paths):
+        """The database's half of _destroy_blobs: ``(the paths to destroy, the kept files' rows, the kept paths)``."""
         paths = [str(p) for p in dict.fromkeys(rel_paths or []) if p]
         if not paths:
-            return []
+            return [], [], []
         try:
             kept = kept_tables.kept_rows(self.db, paths)
         except Exception:  # noqa: BLE001
@@ -1867,11 +1875,14 @@ class VaultService:
                     self.db.rollback()
                 except Exception:  # noqa: BLE001
                     pass
-                return paths
+                return [], [], paths
         kept_paths = {row[2] for row in kept}
-        for rel in paths:
-            if rel in kept_paths:
-                continue
+        return [rel for rel in paths if rel not in kept_paths], kept, sorted(kept_paths)
+
+    def _destroy(self, rel_paths, *, fallback: bool, path: str = '') -> None:
+        """The disk's half of _destroy_blobs, for what its first half let go. Uses no database, and raises nothing. A
+        large file takes seconds, so in the web server it runs off the event loop (deletion_of_file)."""
+        for rel in rel_paths:
             try:
                 blob = self.storage_path / rel
                 if not blob.exists():
@@ -1904,9 +1915,6 @@ class VaultService:
                         blob.unlink()
                     except Exception:  # noqa: BLE001
                         pass
-        if kept:
-            self._record_kept(kept)
-        return sorted(kept_paths)
 
     def _record_kept(self, kept) -> None:
         """One held_file_kept audit row per kept file, in a transaction of its own (its deletion has
@@ -2741,9 +2749,25 @@ class VaultService:
             file.original_name, mime, file.checksum_sha256,
             content_mac=_etag_mac)
     
+    @staticmethod
+    def _at_once(deletion):
+        """Carry a deletion out here, its bytes as well; returns what it returns."""
+        while True:
+            try:
+                bytes_of_one = next(deletion)
+            except StopIteration as done:
+                return done.value
+            bytes_of_one()
+
     def delete_file(self, file_id: uuid.UUID, user: User, *, reason: str = "deleted", while_stands=None):
+        """Securely delete a file, all of it here (deletion_of_file). Not for the event loop."""
+        self._at_once(self.deletion_of_file(file_id, user, reason=reason, while_stands=while_stands))
+
+    def deletion_of_file(self, file_id: uuid.UUID, user: User, *, reason: str = "deleted", while_stands=None):
         """
-        Securely delete a file.
+        Securely delete a file, in two steps: a generator that deletes the row, commits, and yields the function that
+        overwrites and removes the bytes. That one uses no database and takes seconds for a large file: a gigabyte
+        took ten, and with it on the event loop nobody was answered meanwhile. Whoever takes it runs it, in a thread.
 
         Args:
             file_id: File UUID
@@ -2798,12 +2822,23 @@ class VaultService:
         self.db.commit()
 
         # Secure delete with overwrite, falling back to a manual overwrite -- unless a legal hold
-        # keeps the file, which _destroy_blobs checks before either.
-        self._destroy_blobs([locked.storage_path], fallback=True)
+        # keeps the file, which is asked here, before either.
+        gone, kept, _ = self._what_no_hold_keeps([locked.storage_path])
+        if kept:
+            self._record_kept(kept)
+        if gone:
+            yield functools.partial(self._destroy, gone, fallback=True)
 
     def delete_folder_tree(self, vault_id: uuid.UUID, folder_id: uuid.UUID,
                            user: User) -> "FolderDeletion":
-        """Delete a folder, the folders under it and every file in them -- or, when a file cannot
+        """Delete a folder with what is in it, all of it here (deletion_of_folder_tree). Not for the event loop."""
+        return self._at_once(self.deletion_of_folder_tree(vault_id, folder_id, user))
+
+    def deletion_of_folder_tree(self, vault_id: uuid.UUID, folder_id: uuid.UUID, user: User):
+        """A generator, as deletion_of_file: it yields the removal of each file's bytes, one after another, and
+        returns a FolderDeletion.
+
+        Delete a folder, the folders under it and every file in them -- or, when a file cannot
         be deleted, stop and keep the folder.
 
         Deleting a folder row takes every file row in it along (files.folder_id cascades), and the
@@ -2832,7 +2867,7 @@ class VaultService:
         deleted = 0
         for position, fid in enumerate(file_ids):
             try:
-                self.delete_file(fid, user)
+                yield from self.deletion_of_file(fid, user)
             except FileNotFoundError:
                 # Deleted meanwhile by someone else (the expiry sweep, another request), who took its
                 # size off. Nothing is owed for it; the rollback lets go of the vault row.

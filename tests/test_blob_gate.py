@@ -12,6 +12,7 @@ classified (a committed-blob destroyer, which must be the gate; upload staging; 
 to; not vault content). A call that is in no class fails, so a new deletion path cannot bypass the gate unseen.
 """
 import ast
+import re
 import tempfile
 import uuid
 from datetime import datetime, timedelta
@@ -40,7 +41,7 @@ NOT_CONTENT = "not vault content"
 SECURE_DELETE = "secure_delete itself"
 
 CLASSIFIED = {
-    ("app/services/vault_service.py", "VaultService._destroy_blobs"): (
+    ("app/services/vault_service.py", "VaultService._destroy"): (
         ["self.encrypted_storage.secure_delete", "blob.unlink", "blob.unlink"], GATE),
     ("app/services/vault_service.py", "VaultService.vault_dir_removal.remove"): (["shutil.rmtree"], GATE),
     # static-gzip/, the copies of the web app's own files: made afresh as the image is built, never by the vault.
@@ -156,13 +157,19 @@ def test_the_committed_blob_destroyers_ask_the_kept_table_before_destroying():
     source = (ROOT / "app" / "services" / "vault_service.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     methods = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
-    for name, lookup in (("_destroy_blobs", "kept_rows"), ("vault_dir_removal", "vault_keeps")):
-        body = ast.unparse(methods[name])
-        first_destroy = min(body.index(word) for word in ("secure_delete(", "unlink(", "rmtree(") if word in body)
-        assert body.index(f"kept_tables.{lookup}(") < first_destroy, name
-    # And every path that destroys a committed blob calls them: delete_file, the replacement's _remove_blobs,
-    # the expiry sweep and the vault's deletion.
-    for name, gate in (("delete_file", "_destroy_blobs("), ("_remove_blobs", "_destroy_blobs("),
+    removal = ast.unparse(methods["vault_dir_removal"])
+    assert removal.index("kept_tables.vault_keeps(") < removal.index("rmtree(")
+    # _destroy is given only what _what_no_hold_keeps let go, by the two that call it.
+    assert "kept_tables.kept_rows(" in ast.unparse(methods["_what_no_hold_keeps"])
+    destroyers = {name: ast.unparse(n) for name, n in methods.items() if "self._destroy," in ast.unparse(n)
+                  or "self._destroy(" in ast.unparse(n)}
+    assert set(destroyers) == {"_destroy_blobs", "deletion_of_file"}
+    for name, body in destroyers.items():
+        assert re.search(r"gone, kept, \w+ = self\._what_no_hold_keeps\(.*?self\._destroy[(,] ?gone, ",
+                         body, re.S), name
+    # And every path that destroys a committed blob calls them: a file's deletion (above), the replacement's
+    # _remove_blobs, the expiry sweep and the vault's deletion.
+    for name, gate in (("delete_file", "deletion_of_file("), ("_remove_blobs", "_destroy_blobs("),
                        ("cleanup_expired_files", "_destroy_blobs("), ("delete_vault", "_destroy_vault_dir("),
                        ("_destroy_vault_dir", "self.vault_dir_removal(")):
         assert gate in ast.unparse(methods[name]), name

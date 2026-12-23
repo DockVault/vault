@@ -104,6 +104,7 @@ NO_STORED_BYTES = {
     ("app/services/log_sink.py", "init_sink"): (["os.makedirs", "logging.handlers.RotatingFileHandler"], LOG),
     ("app/sftp/heartbeat.py", "beat"): (["os.open"], LIVENESS),
     ("app/core/hash_slots.py", "_shared_directory"): (["os.mkdir"], TURNS),
+    ("app/services/encrypted_file_storage.py", "_locked"): (["os.open", "os.open"], TURNS),
     ("app/core/hash_slots.py", "_Turns._file"): (["os.open"], TURNS),
     ("app/core/health.py", "check_storage_status"): (["open"], WRITE_TEST),
     ("app/sftp/sftp_server.py", "SFTPServerInterface._open_write"): (

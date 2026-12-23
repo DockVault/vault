@@ -179,13 +179,13 @@ def test_a_file_uploaded_while_the_files_were_deleted_keeps_the_folder(tmp_path)
     newcomer = SimpleNamespace(id=uuid.UUID(int=99), vault_id=vault.id, folder_id=folders["B"].id,
                                size_bytes=5, storage_path="blob-99")
     (tmp_path / "blob-99").write_bytes(b"x" * 5)
-    real = svc.delete_file
+    real = svc.deletion_of_file
 
     def delete_then_an_upload_lands(file_id, user):
-        real(file_id, user)
+        yield from real(file_id, user)
         if file_id == files["c1"].id:
             db.rows_of(File).append(newcomer)
-    svc.delete_file = delete_then_an_upload_lands
+    svc.deletion_of_file = delete_then_an_upload_lands
 
     outcome = svc.delete_folder_tree(vault.id, folders["A"].id, object())
 

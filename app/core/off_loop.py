@@ -61,6 +61,12 @@ can take long; in the pool above, a few deletions of large vaults at once would 
 work there needs. The lane has REMOVAL_WORKERS threads, so a few removals run at once and more wait their turn
 there, off the loop. What it runs uses no database: the legal holds are asked first, on the loop
 (VaultService.vault_dir_removal).
+
+``run_overwriting_to_end`` is the same for the bytes of a deleted file, which are overwritten before they are removed
+(VaultService.deletion_of_file, which asks the legal holds first). Its lane has one thread: overwriting is as fast as
+the disk, two at once would only share it, and each has written bytes in memory that wait for it. A deletion hands in
+one file and waits for it before the next, so the files of different deletions take turns, and nobody's small file
+waits behind somebody else's whole folder.
 """
 import asyncio
 import concurrent.futures
@@ -83,6 +89,7 @@ _pool = None
 _pool_size = None
 _pool_lock = threading.Lock()
 _removal_pool = None
+_overwriting_pool = None
 
 
 def workers(max_concurrent_transfers) -> int:
@@ -121,6 +128,17 @@ def _removal_executor():
     return _removal_pool
 
 
+def _overwriting_executor():
+    """The lane for overwriting deleted files, one thread, made at its first use."""
+    global _overwriting_pool
+    if _overwriting_pool is None:
+        with _pool_lock:
+            if _overwriting_pool is None:
+                _overwriting_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1,
+                                                                          thread_name_prefix="overwriting")
+    return _overwriting_pool
+
+
 async def run_to_end(fn, /, *args, **kwargs):
     """Run ``fn(*args, **kwargs)`` in this module's thread pool and return its result; see the module."""
     return await _to_end(_executor(), fn, *args, **kwargs)
@@ -129,6 +147,11 @@ async def run_to_end(fn, /, *args, **kwargs):
 async def run_removal_to_end(fn, /, *args, **kwargs):
     """``run_to_end``, in the lane for removals of whole directories rather than the pool; see the module."""
     return await _to_end(_removal_executor(), fn, *args, **kwargs)
+
+
+async def run_overwriting_to_end(fn, /, *args, **kwargs):
+    """``run_to_end``, in the lane for the bytes of deleted files; see the module."""
+    return await _to_end(_overwriting_executor(), fn, *args, **kwargs)
 
 
 async def _to_end(executor, fn, /, *args, **kwargs):
