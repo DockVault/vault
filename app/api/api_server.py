@@ -4778,6 +4778,13 @@ def _refuse_over_owner_storage(db: Session, vault, add_bytes: int, current_user,
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=detail)
 
 
+def _enforce_name_length(filename: str) -> None:
+    """Reject (400) an upload under a name longer than a rename takes (app/core/item_names.py)."""
+    refused = item_names.too_long(filename)
+    if refused is not None:
+        raise HTTPException(status_code=400, detail=refused)
+
+
 def _enforce_file_type(filename: str, allowed_exts) -> None:
     """Reject (400) a filename whose extension isn't in the admin allowlist. No-op when allowed_exts
     is None (no restriction). ZK vaults are exempt at the call site (their names are encrypted, so
@@ -22484,6 +22491,7 @@ def _receiver_open_session(admitted: _AdmittedReceiver, db, filename: Optional[s
     fname = item_names.as_given(filename)
     if not fname:
         raise HTTPException(status_code=400, detail="A file name is required.")
+    _enforce_name_length(fname)
     _allowed_exts, _deploy_max_file = _upload_policy(db)
     _enforce_file_type(fname, _allowed_exts)
 
@@ -28669,6 +28677,7 @@ async def upload_file(
                 raise HTTPException(status_code=400, detail="Filename contains an invalid NUL byte.")
             # Any other control character is taken out, as on every way a name comes in (app/core/item_names.py).
             upload_file.filename = item_names.as_given(upload_file.filename) or "download"
+            _enforce_name_length(upload_file.filename)
 
             # Reject a disallowed file type up front (before any reservation/streaming work).
             _enforce_file_type(upload_file.filename, _allowed_exts)
@@ -29697,6 +29706,7 @@ async def init_chunked_upload(
         # sink is also defended, but keeping the at-rest name clean avoids log/listing
         # corruption from a crafted chunked-upload file_name. The one rule: app/core/item_names.py.
         body.file_name = item_names.as_given(body.file_name) or "download"
+        _enforce_name_length(body.file_name)
         # Standard (non-ZK) uploads carry a plaintext name — enforce the admin file-type allowlist.
         # ZK names are browser-encrypted (server-invisible), so ZK vaults are exempt.
         _enforce_file_type(body.file_name, _allowed_exts)
@@ -32830,6 +32840,8 @@ async def create_folder(
                 raise HTTPException(status_code=400, detail="Folder name epoch is ahead of the vault's current key epoch.")
         elif not folder_name:
             raise HTTPException(status_code=400, detail="Folder name is required")
+        elif (refused := item_names.not_text(folder_name)) is not None:
+            raise HTTPException(status_code=400, detail=refused)
 
         # Parse parent folder ID if provided
         parent_uuid = uuid.UUID(parent_folder_id) if parent_folder_id else None
@@ -32854,14 +32866,15 @@ async def create_folder(
             user=current_user,
             resource_type='folder',
             resource_id=str(folder.id),
-            details={'vault_id': str(vault_id), 'folder_name': folder_name},
+            details={'vault_id': str(vault_id), 'folder_name': folder.name},
             ip_address=get_client_ip(request)
         )
         
         return {
             # ZK folder names are NULL server-side (client-encrypted) — neutral label in the
             # message; the browser shows the real decrypted name after it reloads the listing.
-            'message': f'Folder "{folder_name or "(encrypted folder)"}" created successfully',
+            # By the name it got, which a new folder's name may be made into (item_names.for_a_folder).
+            'message': f'Folder "{folder.name or "(encrypted folder)"}" created successfully',
             'folder': {
                 'id': str(folder.id),
                 'name': folder.name,

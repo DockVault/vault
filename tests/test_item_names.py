@@ -7,12 +7,17 @@ temporary one, removing the old one and renaming the new one onto its name. So:
   * a rename over SFTP that is meant to replace (posix-rename@openssh.com, offered when the session opens) puts the
     new file in the old one's place in one transaction, for whoever may delete the old one, and nobody else;
   * the old one counts as deleted for the bulk-deletion warning, whichever of the two ways a program goes;
+  * a file and a folder do not come to one name by a rename;
+  * an upload takes no name longer than a rename does, and a file that has expired holds none
+    (test_an_expired_file_holds_no_name_pg.py has the rest of that);
   * a refusal says why.
 
 tests/test_api_item_names_live.py does the same through a running vault.
 """
+import os
 import struct
 import uuid
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -28,7 +33,7 @@ set_bare_api_env()
 
 from test_host_accounts import _person, world  # noqa: E402,F401
 
-from app.core import database, item_names, upload_marker  # noqa: E402
+from app.core import database, file_expiry, item_names, upload_marker  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.core.authorization import PermissionService  # noqa: E402
 from app.services import security_monitor  # noqa: E402
@@ -50,6 +55,13 @@ def test_a_name_is_kept_as_it_was_given(name):
     assert item_names.as_given(name) == name
     assert item_names.refusal(name) is None
     assert item_names.for_a_folder(name) == name
+
+
+@pytest.mark.parametrize("given", [5, ["a"], {"a": 1}, "half a pair \ud83d"])
+def test_what_is_no_text_is_no_name(given):
+    """Mutation: only a name's class looked at: half of a pair, which no database stores, passes: caught."""
+    assert item_names.not_text(given) == "A name must be text."
+    assert item_names.not_text("a whole one \U0001f600") is None
 
 
 def test_control_characters_are_taken_out():
@@ -84,12 +96,12 @@ def place(world, monkeypatch):  # noqa: F811
     return w
 
 
-def _put(w, name, data=b"old", folder=None):
+def _put(w, name, data=b"old", folder=None, **more):
     """A file of the vault as an upload leaves it: its row with the name sealed, its bytes on the disk."""
     with w.factory() as db:
         vault, fid = db.get(m.Vault, w.vault), uuid.uuid4()
         row = m.File(id=fid, vault_id=vault.id, folder_id=folder, original_name=name, size_bytes=len(data),
-                     mime_type="text/plain", storage_path=f"{vault.id}/{fid}", uploaded_by=w.ada)
+                     mime_type="text/plain", storage_path=f"{vault.id}/{fid}", uploaded_by=w.ada, **more)
         blob = w.storage / row.storage_path
         blob.parent.mkdir(parents=True, exist_ok=True)
         blob.write_bytes(data)
@@ -162,6 +174,48 @@ def test_a_folder_added_with_somebody_elses_change_keeps_its_name_too(place):
         db.commit()
     with w.factory() as db:
         assert db.get(m.Folder, fid).name == ".conf"
+
+
+def _folder(w, name, inside=None):
+    with w.factory() as db:
+        return vs.VaultService(db, PermissionService(db)).create_folder(
+            w.vault, name, db.get(m.User, w.ada), parent_folder_id=inside).id
+
+
+def _folders(w) -> dict:
+    with w.factory() as db:
+        return {f.name: f.id for f in db.query(m.Folder).filter(m.Folder.vault_id == w.vault)}
+
+
+def test_a_file_is_not_renamed_to_a_folders_name_nor_a_folder_to_a_files(place):
+    """Both were there then, under one path over SFTP: a program was shown the folder, and read and removed the file.
+    Mutations: a file's new name looked for among files alone; a folder's among folders alone: caught."""
+    w = place
+    folder, fid = _folder(w, "Plans"), _put(w, "notes")
+    with pytest.raises(ValueError, match="'Plans' already exists in this location"):
+        _rename(w, fid, "Plans")
+    with pytest.raises(ValueError, match="'notes' already exists in this location"):
+        _rename(w, folder, "notes")
+    assert set(_files(w)) == {"notes"} and set(_folders(w)) == {"Plans"}
+    # In another folder the name is free.
+    inside = _put(w, "draft", folder=folder)
+    _rename(w, inside, "Plans")
+    assert _files(w)["Plans"][0] == inside
+
+
+def test_a_pair_that_is_there_already_can_be_taken_apart(place, monkeypatch):
+    """A file and a folder of one name, made before a rename looked for both or by an upload: either is renamed, and the
+    file replaced. Mutation: the other kind looked for when the name stays, or at a replacement: caught."""
+    w = place
+    folder, fid = _folder(w, "Plans"), _put(w, "Plans")
+    _rename(w, fid, "Plans")                    # its own name again
+    _rename(w, folder, "Plans")
+    new = _put(w, "Plans.partial", b"new")
+    s = _session(w, w.ada, monkeypatch)
+    assert s.posix_rename("/Papers/Plans.partial", "/Papers/Plans") == paramiko.SFTP_OK
+    assert _files(w) == {"Plans": (new, b"new")} and set(_folders(w)) == {"Plans"}
+    _rename(w, folder, "Older plans")
+    assert set(_files(w)) == {"Plans"} and set(_folders(w)) == {"Older plans"}
 
 
 # ------------------------------------------------------------------------------------- one file in another's place
@@ -303,6 +357,20 @@ def test_the_older_way_of_removing_first_ends_with_a_file_too(place, monkeypatch
     assert _files(w) == {name: (new, b"new")}
 
 
+def test_over_sftp_a_file_and_a_folder_do_not_come_to_one_name(place, monkeypatch):
+    """By either rename: the one step replaces a file, never a folder."""
+    w = place
+    _folder(w, "Plans")
+    _put(w, "notes")
+    s = _session(w, w.ada, monkeypatch)
+    for rename in (s.rename, s.posix_rename):
+        for old, new in (("notes", "Plans"), ("Plans", "notes")):
+            s._sftp_server._pending_status_desc = None
+            assert rename(f"/Papers/{old}", f"/Papers/{new}") == paramiko.SFTP_FAILURE
+            assert "already exists in this location" in s._sftp_server._pending_status_desc
+    assert set(_files(w)) == {"notes"} and set(_folders(w)) == {"Plans"}
+
+
 def test_a_file_that_makes_way_counts_as_deleted(place, monkeypatch):
     """A program that encrypts files in place removes each and renames another onto its name, or does both in one step;
     only the first was counted towards the warning of many deletions, and a program is offered the second now.
@@ -319,6 +387,71 @@ def test_a_file_that_makes_way_counts_as_deleted(place, monkeypatch):
     assert s.posix_rename("/Papers/a.txt", "/Papers/free.txt") == paramiko.SFTP_OK
     assert s.rename("/Papers/free.txt", "/Papers/free too.txt") == paramiko.SFTP_OK and counted == one
     assert s.remove("/Papers/free too.txt") == paramiko.SFTP_OK and counted == one * 2
+
+
+@pytest.mark.parametrize("name, words", [("\x01\r", "empty"), ("x" * 256, "at most 255 characters")])
+def test_a_write_under_no_name_or_too_long_a_one_is_refused_at_its_opening(place, monkeypatch, name, words):
+    """The long one was stored, and could then not be renamed: a program that puts a file under a name of its own and
+    renames it at the end was left with that. Mutations: either not asked: caught."""
+    s = _session(place, place.ada, monkeypatch)
+    opened = s.open(f"/Papers/{name}", os.O_WRONLY | os.O_CREAT, paramiko.SFTPAttributes())
+    assert opened == paramiko.SFTP_FAILURE and words in s._sftp_server._pending_status_desc
+    assert _files(place) == {}
+
+
+def test_a_file_is_found_by_the_name_it_was_put_under(place, monkeypatch):
+    """Kept without its control characters, it was not found by the name a program had just used, which is how a
+    program looks whether its upload arrived. Mutation: the name looked for as it was asked: caught."""
+    fid = _put(place, "Icon")
+    s = _session(place, place.ada, monkeypatch)
+    assert s.stat("/Papers/Icon\r").st_size == 3
+    assert s.rename("/Papers/Icon\r", "/Papers/Icon.old") == paramiko.SFTP_OK
+    assert _files(place)["Icon.old"][0] == fid
+
+
+def _expires(w, days):
+    with w.factory() as db:
+        db.get(m.Vault, w.vault).expire_files_after_days = days
+        db.commit()
+    return file_expiry.utc_now() - timedelta(minutes=1)
+
+
+def test_a_file_that_has_expired_gives_its_name_away_at_once(place, monkeypatch):
+    """It is in no listing and cannot be deleted, yet until the sweep came round a rename to its name was told that the
+    name exists. It goes as the sweep takes it: counted off, recorded, its bytes after the commit. Mutations: the
+    expired one still in the way; its row left; the counters left alone: caught."""
+    w = place
+    past = _expires(w, 1)
+    gone, new = _put(w, "report.txt", b"last year's", expires_at=past), _put(w, "report.new", b"new")
+    other = _put(w, "another.txt", b"also over", expires_at=past)
+    assert _counted(w) == (23, 3)
+    s = _session(w, w.ada, monkeypatch)
+    assert s.remove("/Papers/report.txt") == paramiko.SFTP_NO_SUCH_FILE
+    assert s.rename("/Papers/report.new", "/Papers/report.txt") == paramiko.SFTP_OK
+    assert _files(w) == {"report.txt": (new, b"new"), "another.txt": (other, b"also over")}, "and no other one"
+    assert _counted(w) == (12, 2) and not (w.storage / f"{w.vault}/{gone}").exists()
+    with w.factory() as db:
+        (row,) = db.query(m.AuditLog).filter(m.AuditLog.action == "file_expired").all()
+        assert (row.resource_id, row.details["vault_id"]) == (str(gone), str(w.vault))
+
+
+def test_a_file_whose_time_has_not_come_keeps_its_name(place):
+    """Mutation: every file with a deadline taken for an expired one: caught."""
+    w = place
+    _expires(w, 1)
+    kept = _put(w, "report.txt", expires_at=file_expiry.utc_now() + timedelta(hours=1))
+    with pytest.raises(ValueError, match="already exists in this location"):
+        _rename(w, _put(w, "report.new"), "report.txt")
+    assert _files(w)["report.txt"][0] == kept
+
+
+def test_where_expiry_is_not_enforced_the_name_stays_taken(place, monkeypatch):
+    w = place
+    kept, new = _put(w, "report.txt", expires_at=_expires(w, 1)), _put(w, "report.new")
+    monkeypatch.setattr(vs.settings, "enforce_file_expiry", False)
+    with pytest.raises(ValueError, match="already exists in this location"):
+        _rename(w, new, "report.txt")
+    assert _files(w)["report.txt"][0] == kept
 
 
 def test_who_may_not_delete_replaces_nothing(place, monkeypatch):
@@ -375,13 +508,23 @@ def test_the_session_says_at_its_opening_that_it_replaces_in_one_step(monkeypatc
 
 def test_every_door_of_the_web_asks_the_one_rule():
     """The multipart upload, the first request of a pieced one and of an upload link. Mutation: one of them with a rule
-    of its own: caught."""
+    of its own, or without the limit on a name's length: caught."""
     source = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
     for door in ("async def upload_file(", "async def init_chunked_upload(", "def _receiver_open_session("):
         start = source.index(door)
         body = source[start:source.index("\n\n\n", start)] if door.startswith("def") else \
             source[start:source.index("\n@app.", start)]
-        assert "item_names.as_given(" in body, door
+        assert body.index("item_names.as_given(") < body.index("_enforce_name_length("), door
+
+
+def test_an_upload_takes_no_name_that_a_rename_refuses_as_too_long():
+    from fastapi import HTTPException
+
+    from app.api import api_server as api
+    api._enforce_name_length("x" * 255)
+    with pytest.raises(HTTPException) as refused:
+        api._enforce_name_length("x" * 256)
+    assert (refused.value.status_code, refused.value.detail) == (400, item_names.refusal("x" * 256))
 
 
 def test_the_page_takes_away_the_spaces_a_person_typed_around_a_name():

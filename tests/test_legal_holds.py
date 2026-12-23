@@ -1434,7 +1434,7 @@ def test_each_deleting_path_says_why_for_what_a_hold_keeps():
     order(VaultService.delete_file, "kept_tables.mark_deletes(self.db, reason, user)", "self.db.delete(file)")
     order(VaultService._stage_same_name_replacement, 'kept_tables.mark_deletes(self.db, "replaced", actor)',
           "self.db.delete(ex)")
-    order(VaultService.cleanup_expired_files, 'kept_tables.mark_deletes(self.db, "expired")',
+    order(VaultService._delete_expired_rows, 'kept_tables.mark_deletes(self.db, "expired")',
           "self.db.query(File).filter(File.id.in_([r.id for r in rows])).delete(")
     order(VaultService.delete_folder_tree, 'kept_tables.mark_deletes(self.db, "deleted", user)',
           "self.db.query(Folder).filter(Folder.id.in_(tree)).delete(")

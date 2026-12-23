@@ -2241,6 +2241,12 @@ class VaultService:
                 name_bi_candidates=zk_name_bi_candidates if is_zk else None,
                 actor=file_info.get('uploaded_by'),
             )
+        elif file_info.get('expires_at') is not None:
+            # A vault whose files expire: one that has, and is not swept yet, does not refuse this one its name.
+            names = [c for c in [zk_name_bi, *(zk_name_bi_candidates or [])] if isinstance(c, str)]
+            stale_blobs = self._free_an_expired_name(
+                file_info['vault_id'], file_info['folder_id'],
+                File.name_bi.in_(names) if is_zk else _name_match_filter(File, vault_obj, file_info['original_name']))
 
         # Create file record
         from app.core.security import content_mac as _content_mac
@@ -2965,9 +2971,11 @@ class VaultService:
                 File.folder_id == file.folder_id,
                 _fimatch,
                 File.id != file_id,
+                file_expiry.live_clause(),
             )).first()
             if clash:
                 raise ValueError("A file with that name already exists in this location")
+            expired_blobs = self._free_an_expired_name(file.vault_id, file.folder_id, _fimatch)
             # A file's name epoch follows its CONTENT epoch (encryption_metadata.key_version),
             # which a rename never changes — so we only swap the name blob + blind index.
             file.enc_name = zk_enc_name
@@ -2977,6 +2985,7 @@ class VaultService:
             file.modified_by = user.id
             file.updated_at = datetime.now(timezone.utc)
             self.db.commit()
+            self._remove_blobs(expired_blobs)
             return {'old_name': None, 'new_name': None, 'file_type': 'file'}
 
         # ---- Standard / legacy plaintext rename ----
@@ -2986,6 +2995,23 @@ class VaultService:
         refused = item_names.refusal(new_name)
         if refused is not None:
             raise ValueError(refused)
+
+        # One name in one place is one path over SFTP, so a file is not given a folder's name, nor a folder a file's:
+        # both would be there, and a program would see the folder and read the file. A pair that is there already stays
+        # as it is: either can be renamed, and a file of it saved or replaced.
+        taken = f"A file or folder named '{new_name}' already exists in this location"
+        if new_name != (folder.name if folder is not None else file.original_name) and not replace_same_name:
+            if folder is not None:
+                other = self.db.query(File.id).filter(File.vault_id == folder.vault_id,
+                                                      File.folder_id == folder.parent_folder_id,
+                                                      _name_match_filter(File, fvault, new_name),
+                                                      file_expiry.live_clause()).first()
+            else:
+                other = self.db.query(Folder.id).filter(Folder.vault_id == file.vault_id,
+                                                        Folder.parent_folder_id == file.folder_id,
+                                                        _name_match_filter(Folder, fvault, new_name)).first()
+            if other is not None:
+                raise ValueError(taken)
 
         # Renaming a folder (target resolved + access checked above).
         if not file:
@@ -3022,12 +3048,13 @@ class VaultService:
                 File.vault_id == file.vault_id,
                 File.folder_id == file.folder_id,
                 _name_match_filter(File, fvault, new_name),
-                File.id != file_id  # Exclude current file
+                File.id != file_id,  # Exclude current file
+                file_expiry.live_clause()
             )
         ).first()
 
         if existing_file and not replace_same_name:
-            raise ValueError(f"A file or folder named '{new_name}' already exists in this location")
+            raise ValueError(taken)
 
         # An in-flight upload has no committed File row yet, so the clash query above cannot see
         # it; consult the ephemeral marker so a rename cannot land on a name a live upload is
@@ -3048,6 +3075,9 @@ class VaultService:
             if self.db.query(File.id).filter(File.id == file_id).with_for_update().first() is None:
                 self.db.rollback()
                 raise FileNotFoundError("File or folder not found. It may have been deleted.")
+        else:
+            replaced_blobs = self._free_an_expired_name(file.vault_id, file.folder_id,
+                                                        _name_match_filter(File, fvault, new_name))
 
         # Capture the kind BEFORE sealing nulls the in-memory mime_type.
         is_folder_kind = (file.mime_type == 'folder')
@@ -3076,6 +3106,58 @@ class VaultService:
             'file_type': 'folder' if is_folder_kind else 'file'
         }
     
+    # What _delete_expired_rows needs of each row.
+    _EXPIRED_ROW = (File.id, File.vault_id, File.size_bytes, File.storage_path, File.expires_at)
+
+    def _delete_expired_rows(self, rows, now) -> None:
+        """Delete expired files (``rows``, _EXPIRED_ROW each, locked by the caller after their vaults' rows) in the
+        caller's transaction: the counters, the rows, and one ``file_expired`` audit row for each. The caller commits,
+        and destroys the stored bytes only then."""
+        from app.services.audit_logger import AuditLogger
+        per_vault = {}
+        for r in rows:
+            size, count = per_vault.get(r.vault_id, (0, 0))
+            per_vault[r.vault_id] = (size + (r.size_bytes or 0), count + 1)
+        for vault_id, (size, count) in per_vault.items():
+            self._adjust_vault_totals_by_id(vault_id, -size, -count)
+        kept_tables.mark_deletes(self.db, "expired")
+        self.db.query(File).filter(File.id.in_([r.id for r in rows])).delete(
+            synchronize_session=False)
+        # Which of them a legal hold kept: the database's trigger copied them into held_files in
+        # this transaction (app/core/kept_tables.py). For users they are gone all the same.
+        held = kept_tables.kept_ids(self.db, [r.id for r in rows])
+        audit = AuditLogger(self.db)
+        for r in rows:
+            # Built, not logged: log_action commits on its own, and the audit rows and the
+            # deletions must commit together or not at all. The row carries no name.
+            details = {'vault_id': str(r.vault_id), 'expires_at': r.expires_at.isoformat()}
+            if str(r.id) in held:
+                details['held_by_case'] = True
+            self.db.add(audit.build_row(
+                action='file_expired', status='success', resource_type='file',
+                resource_id=str(r.id), timestamp=now, details=details,
+            ))
+
+    def _free_an_expired_name(self, vault_id, folder_id, match) -> List[str]:
+        """Delete, in the caller's transaction, the expired files that still hold the name ``match`` finds in this
+        folder, and return their stored files for _remove_blobs after the commit. The sweep comes once a minute; until
+        then such a file is in no listing and cannot be deleted, yet a rename to its name was told that the name
+        exists. As the sweep does it: only where expiry is enforced and the vault's is on, the vault's row before the
+        file's."""
+        if not file_expiry.enforcement_enabled():
+            return []
+        now = file_expiry.utc_now()
+        due = (File.vault_id == vault_id, File.folder_id == folder_id, match, file_expiry.expired_clause(now))
+        if self.db.query(File.id).filter(*due).first() is None:
+            return []
+        if (self.db.query(Vault.id).filter(Vault.id == vault_id, file_expiry.vault_expiry_on())
+                .with_for_update(key_share=True).first()) is None:
+            return []
+        rows = self.db.query(*self._EXPIRED_ROW).filter(*due).with_for_update(of=File).all()
+        if rows:
+            self._delete_expired_rows(rows, now)
+        return [r.storage_path for r in rows]
+
     def cleanup_expired_files(self, batch_size: int = 200,
                               now: Optional[datetime] = None) -> List[dict]:
         """Delete one batch of files whose retention has run out, and return what was deleted:
@@ -3111,8 +3193,6 @@ class VaultService:
 
         Does not consult ENFORCE_FILE_EXPIRY; the caller decides whether to sweep. A database error
         rolls the batch back and is raised for the caller to log."""
-        from app.services.audit_logger import AuditLogger
-
         now = file_expiry.as_stored_utc(now) if now is not None else file_expiry.utc_now()
         batch_size = max(1, int(batch_size))
         try:
@@ -3137,8 +3217,7 @@ class VaultService:
                     .with_for_update(key_share=True, skip_locked=True).all()]
             rows = []
             if held:
-                rows = (self.db.query(File.id, File.vault_id, File.size_bytes,
-                                      File.storage_path, File.expires_at)
+                rows = (self.db.query(*self._EXPIRED_ROW)
                         .filter(file_expiry.expired_clause(now), File.vault_id.in_(held))
                         .order_by(File.expires_at, File.id)
                         .limit(batch_size)
@@ -3147,29 +3226,7 @@ class VaultService:
                 self.db.rollback()
                 return []
 
-            per_vault = {}
-            for r in rows:
-                size, count = per_vault.get(r.vault_id, (0, 0))
-                per_vault[r.vault_id] = (size + (r.size_bytes or 0), count + 1)
-            for vault_id, (size, count) in per_vault.items():
-                self._adjust_vault_totals_by_id(vault_id, -size, -count)
-            kept_tables.mark_deletes(self.db, "expired")
-            self.db.query(File).filter(File.id.in_([r.id for r in rows])).delete(
-                synchronize_session=False)
-            # Which of them a legal hold kept: the database's trigger copied them into held_files in
-            # this transaction (app/core/kept_tables.py). For users they are gone all the same.
-            held = kept_tables.kept_ids(self.db, [r.id for r in rows])
-            audit = AuditLogger(self.db)
-            for r in rows:
-                # Built, not logged: log_action commits on its own, and the audit rows and the
-                # deletions must commit together or not at all. The row carries no name.
-                details = {'vault_id': str(r.vault_id), 'expires_at': r.expires_at.isoformat()}
-                if str(r.id) in held:
-                    details['held_by_case'] = True
-                self.db.add(audit.build_row(
-                    action='file_expired', status='success', resource_type='file',
-                    resource_id=str(r.id), timestamp=now, details=details,
-                ))
+            self._delete_expired_rows(rows, now)
             self.db.commit()
         except Exception:
             self.db.rollback()
@@ -3424,9 +3481,12 @@ class VaultService:
                 user, src_file.vault_id, VaultPermissionEnum.WRITE)
             if str(src_file.folder_id or '') == str(dest_folder_id or ''):
                 return src_file  # already there
+            expired_blobs = (self._free_an_expired_name(dest_vault_id, dest_folder_id,
+                                                        File.name_bi == src_file.name_bi) if src_file.name_bi else [])
             src_file.folder_id = dest_folder_id
             src_file.updated_at = datetime.now(timezone.utc)
             self._commit_a_move("file")
+            self._remove_blobs(expired_blobs)
             self.db.refresh(src_file)
             return src_file
 

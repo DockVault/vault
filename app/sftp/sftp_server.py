@@ -1517,7 +1517,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         """Walk folder names from the vault root. '' / [] => vault root (None).
         Raises _PathNotFound if any segment doesn't name a real sub-folder."""
         parent: Optional[uuid.UUID] = None
-        for seg in segments:
+        for seg in map(item_names.as_given, segments):
             folder = db.query(Folder).filter(
                 Folder.vault_id == vault_id,
                 Folder.parent_folder_id == parent,
@@ -1533,7 +1533,10 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
     def _resolve_file(self, db, vault_id, folder_id, name: str) -> Optional[File]:
         """Find a file by its display name within a vault+folder. Matches the
         human ``original_name`` first, then the sanitized stored ``name``. An expired file is
-        not found: stat, open, remove and rename all resolve through here."""
+        not found: stat, open, remove and rename all resolve through here. A name is looked for as it is
+        kept, without its control characters: a program that put ``Icon\\r``, which a Mac does, asks for it
+        by that name at once, and took the answer for a failed upload."""
+        name = item_names.as_given(name)
         q = db.query(File).filter(
             File.vault_id == vault_id,
             File.folder_id == folder_id,
@@ -1843,8 +1846,9 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         # The rule every way a name comes in follows (app/core/item_names.py): without control characters,
         # otherwise as given.
         filename = item_names.as_given(segments[-1])
-        if not filename:
-            self._set_pending_status(item_names.refusal(filename))
+        refused = item_names.refusal(filename) if not filename else item_names.too_long(filename)
+        if refused is not None:
+            self._set_pending_status(refused)
             return paramiko.SFTP_FAILURE
         with get_db_context() as db:
             user = self._load_principal(db)
@@ -1895,6 +1899,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                     File.folder_id == folder_id,
                     or_(File.name_bi == name_blind_index(vault_id, filename),
                         File.original_name == filename),
+                    file_expiry.live_clause(),
                 ).first()
                 if clash is not None:
                     return paramiko.SFTP_PERMISSION_DENIED
@@ -2252,11 +2257,12 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             target_id = f.id if f is not None else None
             if target_id is None:
                 # Maybe it's a folder being renamed.
+                folder_name = item_names.as_given(old_seg[-1])
                 folder = db.query(Folder).filter(
                     Folder.vault_id == vault.id,
                     Folder.parent_folder_id == folder_id,
-                    or_(Folder.name_bi == name_blind_index(vault.id, old_seg[-1]),
-                        Folder.name == old_seg[-1]),
+                    or_(Folder.name_bi == name_blind_index(vault.id, folder_name),
+                        Folder.name == folder_name),
                 ).first()
                 if folder is None:
                     return paramiko.SFTP_NO_SUCH_FILE
