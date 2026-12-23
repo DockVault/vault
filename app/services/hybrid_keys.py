@@ -17,7 +17,13 @@ once the write landed (the audit row) is queued with app/core/after_commit.py, s
 from __future__ import annotations
 
 import base64
+import binascii
+import calendar
 import hashlib
+import hmac
+import json
+import os
+import struct
 import uuid
 from datetime import datetime, timedelta
 from typing import Optional
@@ -59,6 +65,12 @@ REFUSALS = {
         409, "Your saved encryption key is newer than this page. Reload the page or update the app. Nothing was "
              "saved."),
     "components-not-kept": (409, "This change would remove a key your vaults need. Nothing was saved."),
+    # The one answer for a challenge or an answer naming no key waiting for this person: no such key, another
+    # person's, another component than the challenge's, a key no longer waiting, a challenge already answered.
+    "pop-challenge-unavailable": (404, "There is no key waiting for this check. Try again."),
+    "expired": (409, "This check took too long. Try again."),
+    # A wrong answer and a failed identity proof alike.
+    "key-check-failed": (403, "The check of your new key did not pass. Try again."),
 }
 # The sentence that signs a tab out, on purpose (an account deleted while the request ran is answered as an ended
 # session): the one refusal here allowed words the others must not hold.
@@ -258,3 +270,227 @@ def decode_public_key(text: str) -> bytes:
     """The key's bytes from its base64, which the request's check already held to 2,220 characters of the
     standard alphabet (1,665 bytes, no padding)."""
     return base64.b64decode(text, validate=True)
+
+
+# ------------------------------------------------------------------------------------- the proof of possession
+
+POP_LABEL = b"dv-w3-pop"
+PROOF_SUITE = hybrid_kem.PROOF_SUITE_ID
+SUBJECT_ACCOUNT = 0x05
+OP_HYBRID_KEY = 0x07
+CHALLENGE_BYTES = 32
+CHALLENGE_LIFETIME = 300
+ANSWER_BYTES = 48
+BODY_KEYS = ("component_id", "challenge_id", "answer", "envelope_sha256")
+_ID_CHARS = frozenset("0123456789abcdef-")
+
+
+def now() -> datetime:
+    """The time the routes go by (naive UTC), one place for a test to hold still."""
+    return datetime.utcnow()
+
+
+def _unix(at: datetime) -> int:
+    return calendar.timegm(at.utctimetuple())
+
+
+def _field(value: bytes) -> bytes:
+    return struct.pack(">H", len(value)) + value
+
+
+def pop_context(person_id, component_id, generation: int, public_key: bytes, challenge_id, expiry: int) -> bytes:
+    """The ten fields of v3 design section 5.4, step 2, each a two-byte length and its bytes."""
+    return b"".join(_field(value) for value in (
+        POP_LABEL, struct.pack(">H", PROOF_SUITE), bytes([SUBJECT_ACCOUNT]), str(person_id).encode("ascii"),
+        str(component_id).encode("ascii"), struct.pack(">H", SUITE_ID), struct.pack(">I", generation),
+        hashlib.sha384(public_key).digest(), str(challenge_id).encode("ascii"), struct.pack(">Q", expiry)))
+
+
+def pop_info(context: bytes) -> bytes:
+    """info = len(label) || label || SHA-384(context), 58 bytes."""
+    return bytes([len(POP_LABEL)]) + POP_LABEL + hashlib.sha384(context).digest()
+
+
+def pop_answer(challenge: bytes, context: bytes) -> bytes:
+    return hmac.new(challenge, context, hashlib.sha384).digest()
+
+
+def key_proof_transcript(*, challenge_id, nonce_b64: str, user_id, component_id, generation: int,
+                         identity_public_key: str, public_key: bytes, body: bytes) -> bytes:
+    """T of operation 0x07 (key-proof design, section 14.1): SHA-256 over its fields joined by 0x00 bytes."""
+    from app.services import zk_key_proof
+    nonce = base64.b64decode(nonce_b64, validate=True)
+    return hashlib.sha256(b"\x00".join([
+        zk_key_proof.PROOF_LABEL, bytes([OP_HYBRID_KEY]), str(challenge_id).encode("ascii"), nonce,
+        str(user_id).encode("ascii"), str(component_id).encode("ascii"), struct.pack(">H", SUITE_ID),
+        struct.pack(">I", generation), zk_key_proof.point_sha256(identity_public_key),
+        hashlib.sha384(public_key).digest(), hashlib.sha256(body).digest()])).digest()
+
+
+def _crypto(step):
+    """``step()``; a provider that cannot run it raises Unavailable (the answer crypto-unavailable)."""
+    from app.core.crypto_providers.interfaces import ProviderError
+    try:
+        return step()
+    except ProviderError as exc:
+        if isinstance(exc, hybrid_kem.Unavailable):
+            raise
+        raise hybrid_kem.Unavailable(type(exc).__name__) from exc
+
+
+def issue_challenge(db, user_id, component_id, at: datetime) -> dict:
+    """The challenge's transaction: the caller's own waiting key, a challenge sealed to it, the row stored."""
+    from app.core.models import UserKeyComponent, ZkAccountChallenge
+    from app.core.security import encrypt_secret
+    from app.services import zk_key_proof
+    lock_account(db, user_id)
+    row = (db.query(UserKeyComponent).filter(UserKeyComponent.id == uuid.UUID(component_id))
+           .with_for_update(read=True).first())
+    if row is None or row.user_id != user_id or row.key_suite_id != SUITE_ID or row.status != PENDING:
+        raise HybridKeyRefusal("pop-challenge-unavailable")
+    public = base64.b64decode(row.public_key)
+    challenge_id, expiry, challenge = uuid.uuid4(), _unix(at) + CHALLENGE_LIFETIME, os.urandom(CHALLENGE_BYTES)
+    server_private_pem, server_public_pem, nonce_b64 = _crypto(zk_key_proof.generate_challenge)
+    context = pop_context(user_id, row.id, row.generation, public, challenge_id, expiry)
+    sealed = _crypto(lambda: hybrid_kem.seal(public, pop_info(context), challenge))
+    db.add(ZkAccountChallenge(id=challenge_id, user_id=user_id, op=OP_HYBRID_KEY, component_id=row.id,
+                              challenge_sealed=encrypt_secret(base64.b64encode(challenge).decode("ascii")),
+                              server_private_key_sealed=encrypt_secret(server_private_pem), nonce=nonce_b64,
+                              expires_at=datetime.utcfromtimestamp(expiry), created_at=at))
+    db.commit()
+    return {"challenge_id": str(challenge_id), "expires_at": expiry, "expires_in": CHALLENGE_LIFETIME,
+            "server_ephemeral_public_key": server_public_pem, "nonce": nonce_b64,
+            "sealed_challenge": base64.b64encode(sealed).decode("ascii")}
+
+
+def _lower_uuid(value) -> bool:
+    if not isinstance(value, str) or len(value) != 36 or not set(value) <= _ID_CHARS:
+        return False
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def read_possession_body(raw: bytes) -> dict:
+    """The signed body of the possession answer, or the key proof's malformed refusal: these four keys in this
+    order and no others, lowercase ids, an answer of 48 bytes in canonical base64, an envelope hash of 64 lowercase
+    hex digits, and the bytes exactly the compact JSON of that value."""
+    from app.services.zk_key_proof import malformed
+    try:
+        value = json.loads(raw.decode("utf-8"))  # a repeated key leaves another list of keys, refused below
+    except (UnicodeDecodeError, ValueError):
+        raise malformed("the body is not the signed JSON of this request") from None
+    if not isinstance(value, dict) or list(value) != list(BODY_KEYS) or not _lower_uuid(value["component_id"]) \
+            or not _lower_uuid(value["challenge_id"]) or not isinstance(value["answer"], str) \
+            or not isinstance(value["envelope_sha256"], str) or len(value["envelope_sha256"]) != 64 \
+            or not set(value["envelope_sha256"]) <= set("0123456789abcdef"):
+        raise malformed("the body is not the signed JSON of this request")
+    try:
+        answer = base64.b64decode(value["answer"], validate=True)
+    except (binascii.Error, ValueError):
+        raise malformed("the answer is not base64") from None
+    if base64.b64encode(answer).decode("ascii") != value["answer"] or len(answer) != ANSWER_BYTES:
+        raise malformed("the answer is not 48 bytes")
+    if json.dumps(value, separators=(",", ":")).encode("ascii") != raw:
+        raise malformed("the body is not the signed JSON of this request")
+    return {**value, "answer": answer}
+
+
+def consume_challenge(db, user_id, challenge_id, component_id, at: datetime) -> dict:
+    """The consumption's transaction (v3 design 5.4, step 4): under the challenge row's lock, the row is the
+    caller's, names this key, and the key still waits; then the stored expiry; then the row is deleted, and the
+    deletion committed, before anything else is checked. Gives what the check needs, read from the row."""
+    from app.core.models import UserKeyComponent, ZkAccountChallenge
+    from app.core.security import SecretPurpose, decrypt_secret_strict
+    row = (db.query(ZkAccountChallenge).filter(ZkAccountChallenge.id == uuid.UUID(challenge_id))
+           .with_for_update().first())
+    if row is None or row.user_id != user_id or row.op != OP_HYBRID_KEY or str(row.component_id) != component_id:
+        raise HybridKeyRefusal("pop-challenge-unavailable")
+    key = (db.query(UserKeyComponent).filter(UserKeyComponent.id == row.component_id)
+           .with_for_update(read=True).first())
+    if key is None or key.status != PENDING:
+        raise HybridKeyRefusal("pop-challenge-unavailable")
+    if at >= row.expires_at:
+        raise HybridKeyRefusal("expired")
+    try:
+        captured = {
+            "server_private_pem": decrypt_secret_strict(row.server_private_key_sealed,
+                                                        SecretPurpose.ACCOUNT_CHALLENGE_KEY, row=str(row.id)),
+            "challenge": base64.b64decode(decrypt_secret_strict(row.challenge_sealed,
+                                                                SecretPurpose.ACCOUNT_CHALLENGE, row=str(row.id))),
+        }
+    except ValueError:
+        captured = None
+    captured = captured and {**captured, "challenge_id": str(row.id), "nonce": row.nonce,
+                             "expiry": _unix(row.expires_at), "component_id": key.id, "generation": key.generation,
+                             "public_key": base64.b64decode(key.public_key)}
+    db.delete(row)
+    db.commit()
+    if captured is None:
+        raise HybridKeyRefusal("key-check-failed")
+    return captured
+
+
+def prove_possession(db, user_id, username, captured: dict, body: dict, raw: bytes, identity_mac: bytes,
+                     at: datetime) -> dict:
+    """The check's transaction, under the account row lock: the identity proof, the answer, the envelope hash.
+    Then the key is made active, unless another key of the type became active first: then this one is retired."""
+    from app.core.models import UserKeyComponent, UserKeyPair
+    from app.services import zk_key_proof
+    lock_account(db, user_id)
+    pair = db.query(UserKeyPair).filter(UserKeyPair.user_id == user_id).first()
+    mine = (db.query(UserKeyComponent)
+            .filter(UserKeyComponent.user_id == user_id, UserKeyComponent.key_suite_id == SUITE_ID)
+            .order_by(UserKeyComponent.id).with_for_update().all())
+    key = next((row for row in mine if row.id == captured["component_id"]), None)
+    if key is None or key.status != PENDING:
+        raise HybridKeyRefusal("pop-challenge-unavailable")
+    if pair is None:
+        raise HybridKeyRefusal("key-check-failed")
+    try:
+        digest = _crypto(lambda: key_proof_transcript(
+            challenge_id=captured["challenge_id"], nonce_b64=captured["nonce"], user_id=user_id,
+            component_id=key.id, generation=captured["generation"], identity_public_key=pair.public_key,
+            public_key=captured["public_key"], body=raw))
+        expected = _crypto(lambda: zk_key_proof.expected_mac(zk_key_proof.ROLE_IDENTITY, captured["server_private_pem"],
+                                                             pair.public_key, digest))
+    except ValueError:
+        raise HybridKeyRefusal("key-check-failed") from None
+    if not hmac.compare_digest(expected, identity_mac):
+        raise HybridKeyRefusal("key-check-failed")
+    context = pop_context(user_id, key.id, captured["generation"], captured["public_key"], captured["challenge_id"],
+                          captured["expiry"])
+    if not hmac.compare_digest(pop_answer(captured["challenge"], context), body["answer"]):
+        raise HybridKeyRefusal("key-check-failed")
+    if envelope_sha256(pair.encrypted_private_key) != body["envelope_sha256"]:
+        raise HybridKeyRefusal("envelope-differs")
+    if any(row.status == ACTIVE for row in mine):
+        # Another tab made a key active first: this waiting key is retired, its row kept and its number spent.
+        key.status, key.retired_at = RETIRED, at
+        db.commit()
+        raise HybridKeyRefusal("active-exists")
+    # One key of a type waits at a time (the table's own rule), so no other waiting key is left to remove.
+    key.status, key.pop_verified_at = ACTIVE, at
+    db.flush()
+    _audit_later(db, user_id, username, key, ACTIVE)
+    db.commit()
+    return {"component_id": str(key.id), "status": ACTIVE, "activated_at": _iso(at)}
+
+
+def of_person(db, caller, user_id: str) -> dict:
+    """Another person's active keys, for a caller who may look up a member's key (the classical lookup's gate):
+    empty for a person who has none and for one the caller may not reach, alike."""
+    from app.api.ecc_router import _key_lookup_vaults
+    from app.core import contacts
+    from app.core.models import UserKeyComponent
+    reached = contacts.may_reach(db, caller, [user_id], contacts.policy(db), standing=contacts.ONCE_SET,
+                                 exempt=contacts.shares_a_vault_with(caller.id, within=_key_lookup_vaults(caller)))
+    rows = []
+    if reached:
+        rows = (db.query(UserKeyComponent)
+                .filter(UserKeyComponent.user_id == uuid.UUID(next(iter(reached))),
+                        UserKeyComponent.key_suite_id == SUITE_ID, UserKeyComponent.status == ACTIVE)
+                .order_by(UserKeyComponent.generation.desc()).all())
+    return {"user_id": user_id, "components": [{**_component_answer(row), "public_key": row.public_key}
+                                               for row in rows]}

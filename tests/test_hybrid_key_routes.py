@@ -146,7 +146,7 @@ def last_generation(w, who):
         return None if numbers is None else numbers.last_generation
 
 
-def _asgi(method, path, body):
+def _asgi(method, path, body, headers=()):
     sent = []
     raw = b"" if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
 
@@ -156,7 +156,8 @@ def _asgi(method, path, body):
                  "server": ("testserver", 80), "scheme": "https",
                  "headers": [(b"host", b"testserver"), (b"content-type", b"application/json"),
                              (b"content-length", str(len(raw)).encode()),
-                             (b"authorization", b"Bearer t"), (b"x-requested-with", b"XMLHttpRequest")]}
+                             (b"authorization", b"Bearer t"), (b"x-requested-with", b"XMLHttpRequest"),
+                             *[(k.lower().encode(), v.encode()) for k, v in headers]]}
 
         async def receive():
             return {"type": "http.request", "body": raw, "more_body": False}
@@ -171,7 +172,7 @@ def _asgi(method, path, body):
     return start["status"], headers, json.loads(data) if data else None
 
 
-def call(w, who, method="POST", body=None, path=PATH):
+def call(w, who, method="POST", body=None, path=PATH, headers=()):
     """(status, headers, answer) of one request as ``who``."""
     def db_dep():
         s = w.factory()
@@ -188,7 +189,7 @@ def call(w, who, method="POST", body=None, path=PATH):
     api.app.dependency_overrides[database.get_db] = db_dep
     api.app.dependency_overrides[ecc_router.get_current_user] = user_dep
     try:
-        return _asgi(method, path, body)
+        return _asgi(method, path, body, headers)
     finally:
         api.app.dependency_overrides.pop(database.get_db, None)
         api.app.dependency_overrides.pop(ecc_router.get_current_user, None)

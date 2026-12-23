@@ -1,4 +1,5 @@
-"""The routes of a person's post-quantum keys, under /ecc: registering one, and listing one's own.
+"""The routes of a person's post-quantum keys, under /ecc: registering one, proving possession of it (a challenge,
+then the answer), listing one's own, and listing another person's active keys.
 
 Each follows the wire contract of these routes: who may call it (a session of one's own, never a temporary
 sign-in, refused before the rate budget is charged), its rate bucket, its body, and its refusals in the contract's
@@ -11,9 +12,7 @@ is answered crypto-unavailable (app/api/api_server.py, _encryption_unavailable_a
 
 from __future__ import annotations
 
-from datetime import datetime
-
-from fastapi import Depends, Request, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, StrictInt, StrictStr, ValidationError
 from sqlalchemy.orm import Session
@@ -27,11 +26,29 @@ from app.core.database import get_db
 from app.core.models import User
 from app.services import hybrid_keys
 from app.services.hybrid_keys import HybridKeyRefusal
+from app.services import zk_key_proof
 from app.services.zk_key_proof import KeyProofRefusal
 
 router = api_router(tags=["Post-quantum keys"])
 
 MAX_GENERATION = 2 ** 31 - 1
+
+
+_LOWER_UUID = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+
+class ChallengeBody(BaseModel):
+    component_id: StrictStr = Field(pattern=_LOWER_UUID)
+
+
+# The signed body of a proof of possession: these four keys in this order, as the proof binds its exact bytes.
+_POSSESSION_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["component_id", "challenge_id", "answer", "envelope_sha256"],
+    "properties": {"component_id": {"type": "string", "format": "uuid"},
+                   "challenge_id": {"type": "string", "format": "uuid"},
+                   "answer": {"type": "string", "pattern": "^[A-Za-z0-9+/]{64}$"},
+                   "envelope_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}}
 
 
 class RegisterBody(BaseModel):
@@ -98,7 +115,7 @@ async def register_hybrid_key(request: Request, current_user: User = Depends(get
         raise KeyProofRefusal("zk-envelope-hold")
     public = hybrid_keys.decode_public_key(body.public_key)
     _check_key(public)
-    user_id, username, now = current_user.id, current_user.username, datetime.utcnow()
+    user_id, username, now = current_user.id, current_user.username, hybrid_keys.now()
     return await _write(db, lambda: hybrid_keys.register(
         db, user_id, username, public, body.public_key, body.generation, body.envelope_sha256, now,
         still_held=lambda: envelope_hold.held_until(db, current_user)))
@@ -109,3 +126,62 @@ async def list_own_hybrid_keys(current_user: User = Depends(get_current_user), d
     """One's own waiting and active post-quantum keys, and the number the next registration takes."""
     _refuse_temporary(current_user)
     return hybrid_keys.list_own(db, current_user.id)
+
+
+@router.post("/keys/hybrid/challenge", openapi_extra=_declared(ChallengeBody.model_json_schema()))
+async def hybrid_key_challenge(request: Request, current_user: User = Depends(get_current_user),
+                               db: Session = Depends(get_db)):
+    """A challenge sealed to one's own waiting key, for the proof of possession; stored, single use, 300 seconds."""
+    _refuse_temporary(current_user)
+    body = _body(ChallengeBody, await request.body())
+    _ecc_rate_limit(current_user, "key_proof_challenge")
+    _provider_ready()
+    user_id, at = current_user.id, hybrid_keys.now()
+    return await _write(db, lambda: hybrid_keys.issue_challenge(db, user_id, body.component_id, at))
+
+
+def _identity_mac(request: Request, challenge_id: str) -> bytes:
+    """The identity MAC of the request's key proof: the header present, its own shape, the other two MACs absent,
+    and the challenge the body names."""
+    value = request.headers.get(zk_key_proof.HEADER_NAME)
+    if not value:
+        raise KeyProofRefusal("zk-key-proof-required")
+    try:
+        proof = zk_key_proof.parse_header(value)
+    except zk_key_proof.MalformedProof as exc:
+        raise zk_key_proof.malformed(str(exc)) from None
+    if proof.current_key_mac is not None or proof.new_key_mac is not None:
+        raise zk_key_proof.malformed("this proof carries the identity MAC only")
+    if value.strip().split(".")[1] != challenge_id:
+        raise zk_key_proof.malformed("the proof names another challenge than the body")
+    return proof.identity_mac
+
+
+@router.post("/keys/hybrid/pop", openapi_extra=_declared(_POSSESSION_SCHEMA))
+async def hybrid_key_possession(request: Request, current_user: User = Depends(get_current_user),
+                                db: Session = Depends(get_db)):
+    """The answer to a challenge: the waiting key becomes active once the answer, the identity proof and the
+    envelope hash all check out. The challenge is spent before they are checked, whatever follows."""
+    _refuse_temporary(current_user)
+    raw = await request.body()
+    _ecc_rate_limit(current_user, "mutate")
+    body = hybrid_keys.read_possession_body(raw)
+    identity_mac = _identity_mac(request, body["challenge_id"])
+    user_id, username, at = current_user.id, current_user.username, hybrid_keys.now()
+    captured = await _write(db, lambda: hybrid_keys.consume_challenge(
+        db, user_id, body["challenge_id"], body["component_id"], at))
+    return await _write(db, lambda: hybrid_keys.prove_possession(
+        db, user_id, username, captured, body, raw, identity_mac, at))
+
+
+@router.get("/users/{user_id}/key-components")
+async def hybrid_keys_of_person(user_id: str, current_user: User = Depends(get_current_user),
+                                db: Session = Depends(get_db)):
+    """Another person's active post-quantum keys, for someone who may look up a member's key: the gate and the reach
+    of the classical key lookup (GET /ecc/users/{user_id}/public-key)."""
+    from app.api.ecc_router import _manages_any_vault
+    _refuse_temporary(current_user)
+    _ecc_rate_limit(current_user, "public_key")
+    if not _manages_any_vault(db, current_user):
+        raise HTTPException(status_code=403, detail="Only a vault owner or manager may look up a member's key")
+    return hybrid_keys.of_person(db, current_user, user_id)

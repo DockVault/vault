@@ -6,7 +6,7 @@
   "vectors": [
     {
       "path": "sealed-secret-v1.json",
-      "sha256": "c5b6b3635c358712433f53e5cf7d239effe5d515a96dde9e4565ba09747c6bd4"
+      "sha256": "fea1086524bee64a88dc3508f10895c0709cc9d717684dd279b8e6a02a843b20"
     },
     {
       "path": "sealed-secret-v1-refusals.json",

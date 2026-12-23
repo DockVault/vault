@@ -145,11 +145,27 @@ The server's one-time private key of a zero-knowledge key proof challenge.
 Two challenge keys are opened by one helper today. With this format the helper is told which of the two
 purposes it opens, so a registration challenge's key does not open as a key-update challenge's.
 
-The account challenges of the post-quantum key routes will keep two more sealed values:
-`zk_account_challenges.server_private_key_sealed`, the server's one-time private key of a challenge, and
-`zk_account_challenges.challenge_sealed`, the random challenge of a proof of possession. Both rows are
-deleted when they are used or expire. No release writes them yet; the route that first does adds their
-sections and purposes here, in the same change.
+### 2.9 `account-challenge-key`
+
+The server's one-time private key of an account challenge: a proof that a person holds a post-quantum key.
+
+- Stored in `zk_account_challenges.server_private_key_sealed`; the row is deleted when it is used or expires.
+- Row: the challenge's `zk_account_challenges.id`.
+- Sealed by `issue_challenge` in `app/services/hybrid_keys.py`.
+- Opened by `consume_challenge` in `app/services/hybrid_keys.py`.
+
+### 2.10 `account-challenge`
+
+The random challenge of an account challenge, in base64, which the server sends sealed to the person's key and
+compares the answer against.
+
+- Stored in `zk_account_challenges.challenge_sealed`; the row is deleted when it is used or expires.
+- Row: the challenge's `zk_account_challenges.id`.
+- Sealed by `issue_challenge` in `app/services/hybrid_keys.py`.
+- Opened by `consume_challenge` in `app/services/hybrid_keys.py`.
+
+The two values of one challenge are kept under two purposes, so the challenge does not open as the key or the
+key as the challenge.
 
 A new place that keeps a sealed secret adds a section here and a purpose to the table of the reader, in the
 same change. The table is `SecretPurpose` in `app/core/security.py`; `decrypt_secret` and

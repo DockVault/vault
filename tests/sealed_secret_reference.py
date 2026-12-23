@@ -56,6 +56,8 @@ PURPOSES = (
     "registration-challenge-key",
     "key-update-challenge-key",
     "key-proof-challenge-key",
+    "account-challenge-key",
+    "account-challenge",
 )
 # 2 and 5. The purposes that bind no row: the ID token moves verbatim between rows. Every other purpose binds the
 # row identifier of its place.

@@ -58,6 +58,11 @@ NOT_RECORDED = {
         "a read of the Events list, posted so what was typed stays out of the request line",
     ("app/api/activity_search_router.py", "POST /activity/summary/search"):
         "a read of the summary band, posted so what was typed stays out of the request line",
+    ("app/api/hybrid_key_routes.py", "POST /keys/hybrid/challenge"):
+        "issues a challenge; the proof that answers it is recorded when it makes the key active",
+    ("app/api/hybrid_key_routes.py", "POST /keys/hybrid/pop"):
+        "the key made active is recorded by its after-commit handler, so a write run again after a deadlock "
+        "records it once",
     ("app/api/hybrid_key_routes.py", "POST /keys/hybrid"):
         "the registration is recorded by its after-commit handler, so a write run again after a deadlock records it "
         "once",

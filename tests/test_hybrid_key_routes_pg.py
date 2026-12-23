@@ -399,3 +399,46 @@ def test_an_envelope_write_sees_what_another_tab_committed_after_its_first_look(
                           {"u": str(who)}).scalar()
     assert after != ENVELOPE_V1_NEXT
 
+
+def test_a_waiting_key_beaten_to_active_is_retired_and_nothing_else_changes(pg, monkeypatch):
+    """The possession check's own transaction, with its cryptographic checks passed by stand-ins: another key is
+    already active, so this waiting key is retired. Only its row changes, and only its status and retired_at."""
+    from app.services import zk_key_proof
+    who, name = _person(pg)
+    db = pg.factory()
+    try:
+        active = deadlock_retry.run(db, _register(db, who, name, KEY_OLD, 1))
+        db.query(m.UserKeyComponent).filter(m.UserKeyComponent.id == uuid.UUID(active["component_id"])).update(
+            {"status": "active", "pop_verified_at": NOW})
+        # The race: this key was registered while the other still waited, which another tab then made active.
+        waiting = {"component_id": str(uuid.uuid4())}
+        db.add(m.UserKeyComponent(id=uuid.UUID(waiting["component_id"]), user_id=who, key_suite_id=0x0102,
+                                  generation=2, public_key="k", fingerprint=hybrid_keys.fingerprint(KEY_NEW),
+                                  status="pending-pop", created_at=NOW))
+        db.query(m.UserKeyGeneration).filter(m.UserKeyGeneration.user_id == who).update({"last_generation": 2})
+        db.commit()
+    finally:
+        db.close()
+    monkeypatch.setattr(hybrid_keys, "key_proof_transcript", lambda **_fields: b"transcript")
+    monkeypatch.setattr(zk_key_proof, "expected_mac", lambda *_args: b"m" * 48)
+    monkeypatch.setattr(hybrid_keys, "pop_answer", lambda *_args: b"a" * 48)
+    captured = {"component_id": uuid.UUID(waiting["component_id"]), "challenge_id": str(uuid.uuid4()),
+                "nonce": "bm9uY2U=", "generation": 2, "public_key": KEY_NEW, "server_private_pem": "pem",
+                "challenge": b"c" * 32, "expiry": 1_800_000_000}
+    body = {"answer": b"a" * 48, "envelope_sha256": ENVELOPE_SHA256}
+    before = _every_table(pg)
+    db = pg.factory()
+    try:
+        with pytest.raises(hybrid_keys.HybridKeyRefusal) as refused:
+            deadlock_retry.run(db, lambda: hybrid_keys.prove_possession(db, who, name, captured, body, b"{}", b"m" * 48,
+                                                                        NOW))
+    finally:
+        db.close()
+    assert refused.value.reason == "active-exists"
+    changes = _changes(before, _every_table(pg))
+    assert set(changes) == {"user_key_components"}
+    gone, made = (_rows_by_id(rows) for rows in changes["user_key_components"])
+    assert set(gone) == set(made) == {waiting["component_id"]}
+    old, now = gone[waiting["component_id"]], made[waiting["component_id"]]
+    assert {k for k in old if old[k] != now[k]} == {"status", "retired_at"}
+    assert (old["status"], now["status"]) == ("pending-pop", "retired")
