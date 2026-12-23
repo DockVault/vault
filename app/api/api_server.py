@@ -37247,6 +37247,10 @@ async def lifespan(app: FastAPI):
 app.router.lifespan_context = lifespan
 
 
+# A file goes out in pieces, and each layer an answer passes holds one of them for as long as its reader takes nothing:
+# five or six for one file of the web interface, 64 KiB each as starlette comes.
+FileResponse.chunk_size = 16 * 1024
+
 # Mount static files for web interface
 static_dir = str(PROJECT_ROOT / "static")
 if os.path.exists(static_dir):
@@ -37278,7 +37282,7 @@ def _should_warn_plaintext_transport(use_https, environment, trusted_proxies):
 def uvicorn_options(*, host: str, port: int) -> dict:
     """How this app is served by uvicorn, the web process's way and the administration's own process's (app/api/
     admin_server.py) alike: the address, the log level, TLS when API_USE_HTTPS, and the server's own settings below."""
-    from app.core import web_tls, websocket_guard
+    from app.core import request_guard, web_tls, websocket_guard
     # The certificate and its key only, so that OpenSSL's defaults choose the key exchange, the hybrid
     # post-quantum group first (app/core/web_tls.py).
     ssl_config = web_tls.server_options(settings)
@@ -37299,6 +37303,9 @@ def uvicorn_options(*, host: str, port: int) -> dict:
         # defaults (16 MiB, compression on) let ~16 KB on the wire become a 16 MiB message parsed
         # before the caller is known. See app/core/websocket_guard.py.
         **websocket_guard.server_options(),
+        # What a connection may cost before the application sees a request on it: how long a head may be and may take,
+        # how many requests wait, how many connections there are. See app/core/request_guard.py.
+        **request_guard.server_options(),
         **ssl_config
     )
 

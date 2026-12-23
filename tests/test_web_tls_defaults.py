@@ -147,7 +147,7 @@ def test_both_server_starts_take_their_tls_settings_from_web_tls_only():
     named = [k.arg for k in returned[0].keywords if k.arg and k.arg.startswith("ssl")]
     assert not named, "TLS settings set in uvicorn_options beside web_tls.server_options: %s" % named
     spread = sorted(ast.unparse(k.value) for k in returned[0].keywords if k.arg is None)
-    assert spread == ["ssl_config", "websocket_guard.server_options()"], spread
+    assert spread == ["request_guard.server_options()", "ssl_config", "websocket_guard.server_options()"], spread
     assigned = [ast.unparse(node.value) for node in ast.walk(tree) if isinstance(node, ast.Assign)
                 and any(isinstance(t, ast.Name) and t.id == "ssl_config" for t in node.targets)]
     assert assigned == ["web_tls.server_options(settings)"], assigned

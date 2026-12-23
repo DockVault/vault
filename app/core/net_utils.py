@@ -155,6 +155,13 @@ def _is_trusted_addr(addr: Optional["ipaddress._BaseAddress"]) -> bool:
     return any(addr in net for net in trust.networks)
 
 
+def stands_for_many(peer: Optional[str]) -> bool:
+    """Whether a connection's own address says nothing about who opened it: it is a trusted proxy's, or this
+    container's gateway, from which Docker may relay every connection to the published port."""
+    addr = _parse_ip(peer)
+    return addr is None or _is_trusted_addr(addr) or addr in _trusted_networks().gateways
+
+
 def _gateway_advice(gateway) -> str:
     return (f"TRUSTED_PROXIES covers this container's gateway ({gateway}) with a range, and a range does "
             "not trust the gateway: every connection Docker relays to the published port arrives from it "

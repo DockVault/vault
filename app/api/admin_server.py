@@ -127,12 +127,13 @@ def main(argv=None) -> int:
         return 0
     import asyncio
     import uvicorn
+    from app.core import request_guard
     for warning in api._admin_access.warnings():
         print(f"WARNING: {warning}", flush=True)
     config = uvicorn.Config(api.app, lifespan="on", timeout_graceful_shutdown=GRACEFUL_SECONDS,
                             **api.uvicorn_options(host=LISTEN_HOST, port=settings.admin_api_port))
     server = uvicorn.Server(config)
-    asyncio.run(_serve(server, run))
+    asyncio.run(_serve(server, run), loop_factory=request_guard.new_asyncio_loop)
     return 0 if server.started else 3
 
 

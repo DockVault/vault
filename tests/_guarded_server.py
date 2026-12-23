@@ -30,13 +30,14 @@ class App:
     def __init__(self):
         self.seen, self.at_once, self.most_at_once = [], 0, 0
         self.go = threading.Event()
-        self.ended = []
+        self.ended, self.sends = [], []
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "websocket":
             await self._socket(receive, send)
             return
         self.seen.append(scope["path"])
+        self.sends.append(send)
         if scope["path"] == "/large":
             await send({"type": "http.response.start", "status": 200, "headers": []})
             for _ in range(400):
@@ -91,8 +92,9 @@ class Server:
             settings["loop"] = "app.core.request_guard:new_asyncio_loop" if guarded else "asyncio"
         if tls:
             settings["ssl_certfile"] = settings["ssl_keyfile"] = _certificate()
-        self.config = uvicorn.Config(around(self.app) if around else self.app, host="127.0.0.1", port=0, lifespan="off", log_level="error",
-                                     access_log=False, server_header=False, date_header=False, **settings)
+        self.config = uvicorn.Config(around(self.app) if around else self.app, host="127.0.0.1", port=0,
+                                     lifespan="off", log_level="error", access_log=False, server_header=False,
+                                     date_header=False, **settings)
         self.server = uvicorn.Server(self.config)
         self.loop = None
         self.thread = threading.Thread(target=self._run, daemon=True)
