@@ -295,8 +295,8 @@ class RefusedWithMore(HTTPException):
     """A refusal whose answer says more than its ``detail``: ``more``'s keys beside it, as given (each a key a caller
     reads, such as a reason of its own). Raised as any HTTPException; the handler below writes the answer."""
 
-    def __init__(self, status_code: int, detail, more: dict):
-        super().__init__(status_code=status_code, detail=detail)
+    def __init__(self, status_code: int, detail, more: dict, headers: Optional[dict] = None):
+        super().__init__(status_code=status_code, detail=detail, headers=headers)
         self.more = dict(more)
 
 
@@ -436,6 +436,9 @@ def _beneath(exc):
 
 ENCRYPTION_UNAVAILABLE = ("The vault cannot do this right now, because a part of its encryption is not working. An "
                           "administrator finds the reason in the vault's log.")
+# The reason the answer carries beside its sentence: not busy, so a page does not send the request again, since
+# waiting changes nothing; nothing was saved.
+CRYPTO_UNAVAILABLE_REASON = "crypto-unavailable"
 
 
 def _encryption_could_not_run(exc) -> bool:
@@ -449,6 +452,7 @@ def _encryption_unavailable_answer(exc) -> JSONResponse:
     led to it, never its text (app/core/safe_log.py)."""
     from app.core.safe_log import log_failure
     return JSONResponse(status_code=503, content={"detail": ENCRYPTION_UNAVAILABLE,
+                                                  "reason": CRYPTO_UNAVAILABLE_REASON,
                                                   "error_id": log_failure("Encryption unavailable", exc)})
 
 
@@ -465,6 +469,9 @@ async def _encryption_unavailable_handler(request: StarletteRequest, exc: Except
 LOCK_WAIT_RAN_OUT = "55P03"          # PostgreSQL's lock_not_available
 DEADLOCK_DETECTED = "40P01"          # PostgreSQL's deadlock_detected
 BUSY_TRY_AGAIN = "The vault is busy with this right now. Try again in a moment."
+# The reason every busy answer carries beside its sentence, which a page tells apart from a 503 that is not busy (one
+# answered crypto-unavailable, below): the page tries a busy request again after the wait, the other never.
+BUSY_REASON = "busy"
 
 
 def _busy_try_again() -> HTTPException:
@@ -473,8 +480,8 @@ def _busy_try_again() -> HTTPException:
     with the wait, in the vault's words. A sign-up, an invitation's acceptance and a sign-in answer in the sign-in's
     own words instead (app/services/sign_in.py busy)."""
     from app.core import sign_in_lockout
-    return HTTPException(status_code=503, detail=BUSY_TRY_AGAIN,
-                         headers={"Retry-After": str(sign_in_lockout.BUSY_RETRY_SECONDS)})
+    return RefusedWithMore(503, BUSY_TRY_AGAIN, {"reason": BUSY_REASON},
+                           headers={"Retry-After": str(sign_in_lockout.BUSY_RETRY_SECONDS)})
 
 
 def _route_for_a_log(request) -> str:
@@ -504,7 +511,7 @@ async def _lock_wait_ran_out_handler(request: StarletteRequest, exc: Exception):
         raise exc
     from app.core import sign_in_lockout
     _log_busy(_which_wait_ran_out(exc.orig), f"{request.method} {_route_for_a_log(request)}")
-    return JSONResponse(status_code=503, content={"detail": BUSY_TRY_AGAIN},
+    return JSONResponse(status_code=503, content={"detail": BUSY_TRY_AGAIN, "reason": BUSY_REASON},
                         headers={"Retry-After": str(sign_in_lockout.BUSY_RETRY_SECONDS)})
 
 
@@ -558,7 +565,9 @@ def _busy_answer(request, said: str) -> JSONResponse:
     from app.services import sign_in
     route = _route_for_a_log(request)
     _log_busy(said, f"{request.method} {route}")
-    return JSONResponse(status_code=503, content={"detail": sign_in.BUSY if route in _SIGN_IN_ROUTES else BUSY_TRY_AGAIN},
+    return JSONResponse(status_code=503,
+                        content={"detail": sign_in.BUSY if route in _SIGN_IN_ROUTES else BUSY_TRY_AGAIN,
+                                 "reason": BUSY_REASON},
                         headers={"Retry-After": str(sign_in_lockout.BUSY_RETRY_SECONDS)})
 
 
@@ -1228,6 +1237,12 @@ from app.config.effective import BRAND_SETTINGS_KEY, brand_asset_dir, load_brand
 # Import and include ECC router (Elliptic Curve Cryptography)
 from app.api.ecc_router import router as ecc_router
 app.include_router(ecc_router, prefix="/ecc")
+# A person's post-quantum keys, under /ecc too, and their refusals. When the crypto library cannot do the step,
+# its error is a provider's failure, answered by _encryption_unavailable_handler above.
+from app.api.hybrid_key_routes import router as hybrid_key_router  # noqa: E402
+from app.services import hybrid_keys as _hybrid_keys  # noqa: E402
+app.include_router(hybrid_key_router, prefix="/ecc")
+app.add_exception_handler(_hybrid_keys.HybridKeyRefusal, _hybrid_keys.refusal_handler)
 
 # Import and include Email Studio router (SMTP profiles / HTML templates / image resources)
 from app.api.email_studio_router import router as email_studio_router

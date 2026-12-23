@@ -42,7 +42,7 @@ set_bare_api_env()
 from app.api import ecc_router as E  # noqa: E402
 from app.core import retention  # noqa: E402
 from app.core.models import (AuditLog, ECCKeyUpdateChallenge, ECCRegistrationChallenge, User,  # noqa: E402
-                             UserKeyPair)
+                             UserKeyComponent, UserKeyPair)
 from app.core.security import SecretPurpose, decrypt_secret_strict, encrypt_secret  # noqa: E402
 from app.services import ecc_pop, ecc_update_pop  # noqa: E402
 
@@ -79,7 +79,7 @@ def world(monkeypatch):
     with tempfile.TemporaryDirectory() as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'pop.db'}", connect_args={"check_same_thread": False})
         for table in (User.__table__, UserKeyPair.__table__, ECCRegistrationChallenge.__table__,
-                      ECCKeyUpdateChallenge.__table__):
+                      ECCKeyUpdateChallenge.__table__, UserKeyComponent.__table__):
             table.create(engine)
         maker = sessionmaker(bind=engine, autocommit=False, autoflush=False)
         opened = []

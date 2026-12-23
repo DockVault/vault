@@ -337,6 +337,8 @@ READS_ITS_BODY = {
     ("profile_photos_router.py", "_body"): ["PUT /account/photo"],
     ("api_server.py", "download_from_a_terminal"): ["POST /p/{token}"],
     ("api_server.py", "upload_from_a_terminal"): ["POST /u/{token}"],
+    # A post-quantum key's routes, which answer a body that is not one in the contract's words.
+    ("hybrid_key_routes.py", "register_hybrid_key"): ["POST /ecc/keys/hybrid"],
     # The bytes of a body the route also declares, for the proof over them.
     ("ecc_router.py", "_raw_body"): [
         "PUT /ecc/vaults/{vault_id}/index-key", "PUT /ecc/vaults/{vault_id}/key-proof",

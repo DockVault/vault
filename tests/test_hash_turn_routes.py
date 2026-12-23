@@ -96,7 +96,7 @@ def test_a_sign_in_that_got_no_turn_is_told_in_the_sign_ins_words(path, capsys):
     from app.core import hash_slots
     from app.services import sign_in
     status, body, retry = _answer(server._no_turn_handler, path, hash_slots.Busy())
-    assert (status, body, retry) == (503, {"detail": sign_in.BUSY}, "5")
+    assert (status, body, retry) == (503, {"detail": sign_in.BUSY, "reason": "busy"}, "5")
     assert body["detail"] == "Signing in is busy right now. Try again in a moment."
     assert (f"busy: no turn for a password hash came within the wait; {hash_slots.MOST} at once (POST {path})"
             in capsys.readouterr().out)
@@ -106,7 +106,7 @@ def test_elsewhere_no_turn_is_told_in_the_vaults_words():
     server = _server()
     from app.core import hash_slots
     status, body, retry = _answer(server._no_turn_handler, "/vaults/{vault_id}/password", hash_slots.Busy())
-    assert (status, body, retry) == (503, {"detail": server.BUSY_TRY_AGAIN}, "5")
+    assert (status, body, retry) == (503, {"detail": server.BUSY_TRY_AGAIN, "reason": "busy"}, "5")
 
 
 def test_a_busy_not_answered_by_the_app_still_says_the_vaults_words():

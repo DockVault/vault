@@ -5429,7 +5429,7 @@
       "code": "crypto-unavailable",
       "status": 503,
       "wire_reason": "crypto-unavailable",
-      "detail": "The server cannot do this post-quantum key step right now. Nothing was saved. Your vaults keep working with your current keys.",
+      "detail": "The vault cannot do this right now, because a part of its encryption is not working. An administrator finds the reason in the vault's log.",
       "answers": [],
       "existing": false,
       "action": {
@@ -7236,7 +7236,7 @@
         "status": 503,
         "code": "crypto-unavailable",
         "body": {
-          "detail": "The server cannot do this post-quantum key step right now. Nothing was saved. Your vaults keep working with your current keys.",
+          "detail": "The vault cannot do this right now, because a part of its encryption is not working. An administrator finds the reason in the vault's log.",
           "reason": "crypto-unavailable",
           "error_id": "00000000-0000-4000-8000-0000000000e1"
         }
@@ -9038,7 +9038,7 @@
         "status": 503,
         "code": "crypto-unavailable",
         "body": {
-          "detail": "The server cannot do this post-quantum key step right now. Nothing was saved. Your vaults keep working with your current keys.",
+          "detail": "The vault cannot do this right now, because a part of its encryption is not working. An administrator finds the reason in the vault's log.",
           "reason": "crypto-unavailable",
           "error_id": "00000000-0000-4000-8000-0000000000e2"
         }

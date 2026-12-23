@@ -231,6 +231,8 @@ ROUTES = {
     "POST /devices/{device_id}/revoke": USER,
     "GET /download-sw.js": USER,
     "POST /ecc/decompress-point": USER,
+    "GET /ecc/keys/hybrid": USER,
+    "POST /ecc/keys/hybrid": USER,
     "GET /ecc/keys/invites": USER,
     "GET /ecc/keys/private": USER,
     "PUT /ecc/keys/private": USER,

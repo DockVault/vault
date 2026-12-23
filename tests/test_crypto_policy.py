@@ -420,12 +420,19 @@ def _imports_of_the_policy(path: Path):
             yield node.lineno
 
 
-def test_no_module_reads_the_policy_to_choose_what_to_write():
-    """In this release the settings are checked and reported only: the settings registry loads the module by name,
-    and nothing imports it. A writer that reads it belongs to the release that makes them take effect."""
-    found = [f"{p.relative_to(ROOT).as_posix()}:{line}" for p in sorted((ROOT / "app").rglob("*.py"))
-             if "__pycache__" not in p.parts for line in _imports_of_the_policy(p)]
-    assert not found, found
+# The modules that read the policy to choose what to write, and what each reads: a person's first post-quantum key
+# is refused unless CRYPTO_REWRAP sets first keys up (rewrap design, section 5).
+READERS = {"app/services/hybrid_keys.py"}
+
+
+def test_only_the_listed_modules_read_the_policy_to_choose_what_to_write():
+    """The settings registry loads the module by name; only a writer listed in READERS imports it. A writer that
+    reads it belongs to the release that makes its setting take effect."""
+    found = {p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "app").rglob("*.py"))
+             if "__pycache__" not in p.parts and list(_imports_of_the_policy(p))}
+    assert found == READERS, found
+    reads = (ROOT / "app/services/hybrid_keys.py").read_text(encoding="utf-8")
+    assert "crypto_policy.REWRAP" in reads and reads.count("crypto_policy.") == 1
     probe = ROOT / "tests" / "test_crypto_policy.py"
     assert list(_imports_of_the_policy(probe)), "the scan sees an import of the policy"
 

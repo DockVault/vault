@@ -860,6 +860,10 @@ class PrivateKeyUpdateRequest(BaseModel):
     not a key rotation."""
     encrypted_private_key: str = Field(..., description="password-encrypted private-key blob")
     pop: Optional[KeyUpdatePoP] = Field(None, description="required proof of possession")
+    # The SHA-256 of the stored envelope the page read (lowercase hex), and the ids of the person's keys, active
+    # and waiting, whose seeds the new envelope holds (envelope design, section 9).
+    replaces: Optional[str] = Field(None, pattern=r"^[0-9a-f]{64}$")
+    keeps: Optional[List[uuid.UUID]] = None
 
 
 # One indistinguishable failure for every reason a proof can fail. Telling a caller WHICH part of
@@ -989,6 +993,12 @@ async def update_private_key(
         cid = uuid.UUID(str(pop.challenge_id))
     except (ValueError, AttributeError, TypeError):
         raise HTTPException(status_code=400, detail="pop.challenge_id is not a valid challenge id")
+    # An envelope of version 2 is written only over the bytes its writer read: a write of that form without
+    # `replaces` is refused before anything is consumed.
+    from app.core import pq_wrap_marker
+    from app.services import hybrid_keys
+    if request.replaces is None and pq_wrap_marker.is_newer_envelope(request.encrypted_private_key):
+        raise hybrid_keys.HybridKeyRefusal("replaces-required")
 
     # STEP 2 - claim and CONSUME the challenge before verifying. Consumption must not depend on
     # the result: if a failed proof left the challenge alive an attacker could brute-force MACs
@@ -1031,12 +1041,39 @@ async def update_private_key(
                   details={"reason": "expired" if expired else "bad_proof"}, status="failure")
         raise HTTPException(status_code=400, detail=_UPDATE_POP_FAILED)
 
+    # STEP 4 - under the account row's lock, then the person's keys' (the house order), what the write replaces
+    # and keeps (envelope design, section 9): the stored bytes it names (`replaces`), no older form over a
+    # version-2 envelope, and every key, active or waiting, in `keeps`. This release retires no key through this
+    # route, so a key left out is refused.
+    hybrid_keys.lock_account(db, current_user.id)
+    keypair = (db.query(UserKeyPair).populate_existing()
+               .filter(UserKeyPair.user_id == current_user.id).first())
+    if keypair is None:
+        raise HTTPException(status_code=404, detail="No encryption key is set up for this account.")
+    stored = keypair.encrypted_private_key
+    if request.replaces is not None and hybrid_keys.envelope_sha256(stored) != request.replaces:
+        raise hybrid_keys.HybridKeyRefusal("envelope-changed")
+    # An older form over a version-2 envelope, with `replaces` or without, says the page is older than the data.
+    if pq_wrap_marker.is_newer_envelope(stored) and not pq_wrap_marker.is_newer_envelope(
+            request.encrypted_private_key):
+        raise hybrid_keys.HybridKeyRefusal("envelope-form-older")
+    # (A version-2 body without `replaces` was refused above, so none is written over a version-2 envelope.)
+    from app.core.models import UserKeyComponent
+    held = (db.query(UserKeyComponent)
+            .filter(UserKeyComponent.user_id == current_user.id,
+                    UserKeyComponent.status.in_((hybrid_keys.PENDING, hybrid_keys.ACTIVE)))
+            .order_by(UserKeyComponent.id).with_for_update().all())
+    kept = set(request.keeps or ())
+    if any(row.id not in kept for row in held):
+        raise hybrid_keys.HybridKeyRefusal("components-not-kept")
+
     keypair.encrypted_private_key = request.encrypted_private_key
     keypair.updated_at = datetime.now(timezone.utc)
     db.commit()
     _audit_zk(db, current_user, "zk_passphrase_changed",
               resource_id=current_user.id, resource_type="user")
-    return {"ok": True, "message": "Encryption passphrase updated."}
+    return {"ok": True, "message": "Encryption passphrase updated.",
+            "envelope_sha256": hybrid_keys.envelope_sha256(request.encrypted_private_key)}
 
 
 # NOTE: POST /ecc/vaults (create_vault_with_ecc) was REMOVED. It was a dead,

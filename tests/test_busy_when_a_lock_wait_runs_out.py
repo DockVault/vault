@@ -87,7 +87,8 @@ def test_a_lock_wait_that_ran_out_is_answered_as_busy_with_the_wait(capsys):
     from app.core import sign_in_lockout
     answer = run_coroutine(S._lock_wait_ran_out_handler(_request(), _the_databases_error("55P03")), timeout=30)
     assert answer.status_code == 503
-    assert json.loads(answer.body) == {"detail": "The vault is busy with this right now. Try again in a moment."}
+    assert json.loads(answer.body) == {"detail": "The vault is busy with this right now. Try again in a moment.",
+                                       "reason": "busy"}
     assert answer.headers["retry-after"] == str(sign_in_lockout.BUSY_RETRY_SECONDS) == "5"
     # The log names the route and nothing of the statement or its values.
     logged = capsys.readouterr().out
@@ -163,7 +164,7 @@ def test_stay_signed_in_while_the_accounts_turn_is_held_is_busy_and_not_an_error
     assert headers.get("x-content-type-options") == "nosniff"
     assert "a-name-that-must-not-be-shown" not in json.dumps(body) and "pg_advisory" not in json.dumps(body)
     if status == 503:
-        assert body == {"detail": "The vault is busy with this right now. Try again in a moment."}
+        assert body == {"detail": "The vault is busy with this right now. Try again in a moment.", "reason": "busy"}
         assert headers["retry-after"] == "5"
     else:
         assert "retry-after" not in headers and "error_id" in body

@@ -98,19 +98,32 @@ def _wrap(db, vault, component, **values):
 
 # --------------------------------------------------------------------------- the tables
 
-def test_the_new_tables_are_declared_and_nothing_writes_them():
-    """Readers ship before writers: no source outside the models constructs a row of the new tables."""
+# The tables that have a writer, and the one module that writes each: a person's post-quantum keys.
+WRITTEN_BY = {"UserKeyComponent(": "hybrid_keys.py", "UserKeyGeneration(": "hybrid_keys.py"}
+
+
+def test_the_new_tables_are_declared_and_only_their_writer_writes_them():
+    """Readers ship before writers: no source outside the models constructs a row of the new tables, but for the
+    tables in WRITTEN_BY, which only their own module writes."""
+    import re
     from pathlib import Path
     for table in NEW_TABLES:
         assert table in m.Base.metadata.tables, table
     classes = ("UserKeyComponent(", "UserKeyGeneration(", "VaultTeamKeyComponent(", "KeyWrap(", "KeyWrapReport(",
                "ZkAccountChallenge(", "ZkEnvelopeFetch(", "ZkWebOnlyChoice(")
+    assert set(WRITTEN_BY) <= set(classes)
     root = Path(__file__).resolve().parent.parent / "app"
+    written = set()
     for path in root.rglob("*.py"):
         if path.name == "models.py":
             continue
         source = path.read_text(encoding="utf-8")
-        assert not any(f" {c}" in source or f".{c}" in source for c in classes), path
+        for c in classes:
+            # constructed: the class name called, after anything but a letter, a digit or an underscore
+            if re.search(r"(?<![A-Za-z0-9_])" + re.escape(c), source):
+                assert WRITTEN_BY.get(c) == path.name, (c, path)
+                written.add(c)
+    assert written == set(WRITTEN_BY), "a table listed as written that nothing writes"
 
 
 def test_the_foreign_keys_cascade_or_clear_as_the_plan_settles_them():

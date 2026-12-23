@@ -58,6 +58,9 @@ NOT_RECORDED = {
         "a read of the Events list, posted so what was typed stays out of the request line",
     ("app/api/activity_search_router.py", "POST /activity/summary/search"):
         "a read of the summary band, posted so what was typed stays out of the request line",
+    ("app/api/hybrid_key_routes.py", "POST /keys/hybrid"):
+        "the registration is recorded by its after-commit handler, so a write run again after a deadlock records it "
+        "once",
     ("app/api/activity_search_router.py", "POST /activity/export"):
         "the export, posted so what was typed stays out of the request line; its handler records it",
     ("app/api/api_server.py", "POST /auth/second-factor/cancel"):

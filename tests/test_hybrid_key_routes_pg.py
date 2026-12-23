@@ -1,0 +1,401 @@
+"""The registration of a post-quantum key on a real PostgreSQL, in a throwaway container (docker): what only
+PostgreSQL shows.
+
+- the rollback marker of keys: written with a person's first key, in its transaction, and not by a registration
+  that was refused;
+- a deadlock: another writer takes the person's key numbers row and then their account row, the opposite of the
+  registration's order, while the registration holds the account row. PostgreSQL ends the registration (its wait for
+  a deadlock is the shorter); its whole transaction runs again and succeeds, and the audit row queued for after the
+  commit is handed on once. Ended three times in a row, the registration is answered busy, with its reason, and
+  nothing is handed on.
+
+tests/test_hybrid_key_routes.py holds the routes offline.
+"""
+import hashlib
+import json
+import os
+import queue
+import secrets
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
+
+from _async_run import run_coroutine
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from _throwaway_pg import reclaim_stale  # noqa: E402
+
+from app.api import hybrid_key_routes  # noqa: E402
+from app.core import after_commit, deadlock_retry, pq_wrap_marker, recording_marker  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core import rollback_markers as rbm  # noqa: E402
+from app.services import hybrid_keys  # noqa: E402
+
+pytestmark = [pytest.mark.unit, pytest.mark.docker]
+
+# A shared test host may ask for its own prefix, so that its runs are told apart from others'.
+_PG_NAME = os.environ.get("HYBRID_KEYS_PG_PREFIX", "dvhx-pg-hybridkeys") + "-" + secrets.token_hex(4)
+_PG_PW = secrets.token_hex(16)
+_TEMPLATE = "hybridkeys_template"
+NOW = datetime(2026, 12, 20, 12, 0, 0)
+ENVELOPE = '{"v":1,"kdf":"x","sealed":"y"}'
+ENVELOPE_SHA256 = hashlib.sha256(ENVELOPE.encode()).hexdigest()
+KEY_OLD = bytes([1]) * 1665
+KEY_NEW = bytes([2]) * 1665
+
+
+@pytest.fixture(scope="module")
+def server():
+    if shutil.which("docker") is None:
+        pytest.skip("docker not available")
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    reclaim_stale(_PG_NAME)
+    up = subprocess.run(["docker", "run", "-d", "--name", _PG_NAME, "-e", "POSTGRES_PASSWORD=" + _PG_PW,
+                         "-e", "POSTGRES_DB=hybridkeys", "-p", f"{port}:5432", "postgres:15-alpine"],
+                        capture_output=True, text=True)
+    if up.returncode != 0:
+        pytest.skip("could not start throwaway postgres: %s" % up.stderr[:200])
+    url = "postgresql+psycopg2://postgres:" + _PG_PW + f"@127.0.0.1:{port}/" + "{}"
+    admin = None
+    try:
+        last = None
+        for _ in range(45):
+            try:
+                admin = create_engine(url.format("hybridkeys"), isolation_level="AUTOCOMMIT")
+                with admin.connect() as c:
+                    c.execute(text("SELECT 1"))
+                break
+            except Exception as exc:  # noqa: BLE001 -- not up yet
+                last = exc
+                if admin is not None:
+                    admin.dispose()
+                admin = None
+                time.sleep(1)
+        if admin is None:
+            pytest.skip("throwaway postgres never accepted a connection: %r" % last)
+        with admin.connect() as c:
+            c.execute(text(f"CREATE DATABASE {_TEMPLATE}"))
+        made = create_engine(url.format(_TEMPLATE))
+        try:
+            m.Base.metadata.create_all(made)
+        finally:
+            made.dispose()
+        yield SimpleNamespace(admin=admin, url=url)
+    finally:
+        if admin is not None:
+            admin.dispose()
+        subprocess.run(["docker", "rm", "-f", "-v", _PG_NAME], capture_output=True, text=True)
+
+
+@pytest.fixture
+def pg(server, monkeypatch):
+    """An engine on a database of its own copied from the template; the build is 0.41.0. The audit rows queued for
+    after a commit are collected in ``sent``."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.41.0")
+    monkeypatch.setattr(rbm, "_utcnow", lambda: NOW)
+    monkeypatch.setattr(hybrid_keys, "rewrap_setting", lambda: "on-unlock")
+    rbm.install()
+    sent = []
+    monkeypatch.setitem(after_commit._HANDLERS, hybrid_keys.AUDIT, lambda items: sent.extend(items))
+    name = "hk_" + secrets.token_hex(6)
+    with server.admin.connect() as c:
+        c.execute(text(f"CREATE DATABASE {name} TEMPLATE {_TEMPLATE}"))
+    engine = create_engine(server.url.format(name), pool_size=5, max_overflow=5)
+    try:
+        yield SimpleNamespace(engine=engine, factory=sessionmaker(bind=engine, autocommit=False, autoflush=False),
+                              sent=sent)
+    finally:
+        engine.dispose()
+        with server.admin.connect() as c:
+            c.execute(text(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+
+
+def _person(pg, *, retired_key=None):
+    with pg.factory() as db:
+        user = m.User(id=uuid.uuid4(), username="p" + uuid.uuid4().hex[:8], password_hash="x",
+                      role=m.RoleEnum.USER, is_active=True)
+        db.add(user)
+        db.flush()
+        db.add(m.UserKeyPair(user_id=user.id, public_key="classical", encrypted_private_key=ENVELOPE,
+                             fingerprint="f" * 64))
+        db.add(m.ZkWebOnlyChoice(user_id=user.id, first_fetch_at=NOW - timedelta(days=40), web_only_chosen_at=NOW))
+        if retired_key is not None:
+            db.add(m.UserKeyComponent(user_id=user.id, key_suite_id=0x0102, generation=1, public_key="old",
+                                      fingerprint=hybrid_keys.fingerprint(retired_key), status="retired",
+                                      created_at=NOW, retired_at=NOW))
+            db.add(m.UserKeyGeneration(user_id=user.id, key_suite_id=0x0102, last_generation=1))
+        db.commit()
+        return user.id, user.username
+
+
+def _register(db, who, name, key, generation, envelope=ENVELOPE_SHA256):
+    return lambda: hybrid_keys.register(db, who, name, key, "k", generation, envelope, NOW)
+
+
+def _marker(pg) -> int:
+    with pg.engine.connect() as c:
+        return c.execute(text("SELECT count(*) FROM data_requirements WHERE key = :k"),
+                         {"k": pq_wrap_marker.KEY}).scalar()
+
+
+def test_the_first_key_writes_the_marker_and_a_refused_one_does_not(pg):
+    who, name = _person(pg)
+    db = pg.factory()
+    try:
+        with pytest.raises(hybrid_keys.HybridKeyRefusal) as refused:
+            deadlock_retry.run(db, _register(db, who, name, KEY_NEW, 1, envelope="0" * 64))
+        assert refused.value.reason == "envelope-differs"
+        db.rollback()
+        assert _marker(pg) == 0
+        answer = deadlock_retry.run(db, _register(db, who, name, KEY_NEW, 1))
+    finally:
+        db.close()
+    assert (answer["status"], answer["generation"], answer["created"]) == ("pending-pop", 1, True)
+    assert _marker(pg) == 1
+    assert len(pg.sent) == 1
+
+
+def _crossing(pg, user_id, ready, failed):
+    """The other writer: the person's key numbers row first, then their account row."""
+    try:
+        with pg.engine.connect() as c:
+            t = c.begin()
+            c.execute(text("SET LOCAL deadlock_timeout = '10s'"))
+            c.execute(text("SELECT 1 FROM user_key_generations WHERE user_id = :u FOR UPDATE"), {"u": str(user_id)})
+            ready.put(c.execute(text("SELECT pg_backend_pid()")).scalar())
+            c.execute(text("SELECT 1 FROM users WHERE id = :u FOR UPDATE"), {"u": str(user_id)})
+            t.commit()
+    except Exception as exc:  # noqa: BLE001 -- told to the test, which fails on it
+        failed.append(exc)
+
+
+def _crossed_after_the_account_lock(pg, monkeypatch, times):
+    """The registration's account lock, then (``times`` times) the other writer started and waiting for it."""
+    real, left, threads, failed = hybrid_keys.lock_account, [times], [], []
+
+    def crossed(db, user_id):
+        real(db, user_id)
+        if left[0] <= 0:
+            return
+        left[0] -= 1
+        db.execute(text("SET LOCAL deadlock_timeout = '50ms'"))
+        ready = queue.Queue()
+        thread = threading.Thread(target=_crossing, args=(pg, user_id, ready, failed), daemon=True)
+        thread.start()
+        threads.append(thread)
+        pid = ready.get(timeout=20)
+        deadline = time.monotonic() + 20
+        with pg.engine.connect() as c:
+            while c.execute(text("SELECT count(*) FROM pg_stat_activity WHERE pid = :p AND wait_event_type = 'Lock'"),
+                            {"p": pid}).scalar() == 0:
+                assert time.monotonic() < deadline, "the other writer never waited for the account row"
+                time.sleep(0.02)
+    monkeypatch.setattr(hybrid_keys, "lock_account", crossed)
+    return threads, failed, left
+
+
+def test_a_deadlocked_registration_runs_again_and_hands_on_its_audit_once(pg, monkeypatch):
+    who, name = _person(pg, retired_key=KEY_OLD)
+    threads, failed, left = _crossed_after_the_account_lock(pg, monkeypatch, 1)
+    ran = []
+    real = hybrid_keys.register
+
+    def counted(*args):
+        ran.append(1)
+        return real(*args)
+    db = pg.factory()
+    try:
+        answer = deadlock_retry.run(db, lambda: counted(db, who, name, KEY_NEW, "k", 2, ENVELOPE_SHA256, NOW))
+    finally:
+        db.close()
+    for thread in threads:
+        thread.join(timeout=20)
+    assert failed == [] and left == [0]
+    assert len(ran) == 2, "the deadlock did not end the first run"
+    assert (answer["generation"], answer["status"], answer["created"]) == (2, "pending-pop", True)
+    assert [item["generation"] for item in pg.sent] == [2]
+    with pg.engine.connect() as c:
+        assert c.execute(text("SELECT last_generation FROM user_key_generations WHERE user_id = :u"),
+                         {"u": str(who)}).scalar() == 2
+
+
+def test_a_registration_deadlocked_past_the_reruns_is_answered_busy(pg, monkeypatch):
+    who, name = _person(pg, retired_key=KEY_OLD)
+    threads, failed, left = _crossed_after_the_account_lock(pg, monkeypatch, deadlock_retry.TRIES)
+    db = pg.factory()
+    try:
+        with pytest.raises(Exception) as busy:
+            run_coroutine(hybrid_key_routes._write(db, _register(db, who, name, KEY_NEW, 2)), timeout=120)
+    finally:
+        db.close()
+    for thread in threads:
+        thread.join(timeout=20)
+    assert failed == [] and left == [0]
+    refused = busy.value
+    assert (refused.status_code, refused.detail, refused.more) == (
+        503, "The vault is busy with this right now. Try again in a moment.", {"reason": "busy"})
+    assert refused.headers["Retry-After"] == "5"
+    assert pg.sent == []
+    with pg.engine.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM user_key_components WHERE user_id = :u"),
+                         {"u": str(who)}).scalar() == 1
+
+
+# ---------------------------------------------------------------------------------- a key's row is never deleted
+
+def _every_table(pg) -> dict:
+    """Every row of every table of the database, as JSON text, by table."""
+    with pg.engine.connect() as c:
+        names = c.execute(text("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1")).scalars()
+        return {name: set(c.execute(text(f'SELECT row_to_json(t)::text FROM "{name}" t')).scalars())
+                for name in list(names)}
+
+
+def _changes(before: dict, after: dict) -> dict:
+    return {name: (before[name] - after.get(name, set()), after.get(name, set()) - before[name])
+            for name in set(before) | set(after) if before.get(name, set()) != after.get(name, set())}
+
+
+def _rows_by_id(rows) -> dict:
+    return {row["id"]: row for row in (json.loads(raw) for raw in rows)}
+
+
+def test_a_newer_registration_retires_the_waiting_key_and_deletes_nothing(pg):
+    """The waiting key it replaces keeps its row: only its status and retired_at change. Beside it, the new row is
+    added and the highest number moves on; no other row of any table changes, and none is deleted."""
+    who, name = _person(pg)
+    db = pg.factory()
+    try:
+        first = deadlock_retry.run(db, _register(db, who, name, KEY_OLD, 1))
+        before = _every_table(pg)
+        second = deadlock_retry.run(db, _register(db, who, name, KEY_NEW, 2))
+    finally:
+        db.close()
+    changes = _changes(before, _every_table(pg))
+    assert set(changes) == {"user_key_components", "user_key_generations"}
+    gone, made = changes["user_key_components"]
+    gone, made = _rows_by_id(gone), _rows_by_id(made)
+    assert set(gone) == {first["component_id"]} and set(made) == {first["component_id"], second["component_id"]}
+    old, now = gone[first["component_id"]], made[first["component_id"]]
+    assert {k for k in old if old[k] != now[k]} == {"status", "retired_at"}
+    assert (old["status"], now["status"], old["retired_at"]) == ("pending-pop", "retired", None)
+    assert made[second["component_id"]]["status"] == "pending-pop"
+    (old_number,), (new_number,) = ([json.loads(row) for row in rows] for rows in changes["user_key_generations"])
+    assert (old_number["last_generation"], new_number["last_generation"]) == (1, 2)
+
+
+# ------------------------------------------------------------- what was looked at before the lock, looked at again
+
+def _another_tab(pg, change) -> None:
+    """``change(db)`` in a transaction of its own, committed."""
+    with pg.factory() as other:
+        change(other)
+        other.commit()
+
+
+def _new_envelope(other, who):
+    other.query(m.UserKeyPair).filter(m.UserKeyPair.user_id == who).update(
+        {"encrypted_private_key": '{"v":1,"kdf":"x","sealed":"another tab"}'})
+
+
+def _a_key_of_another_tab(other, who):
+    other.add(m.UserKeyComponent(user_id=who, key_suite_id=0x0102, generation=1, public_key="k",
+                                 fingerprint=hybrid_keys.fingerprint(KEY_OLD), status="pending-pop", created_at=NOW))
+    other.add(m.UserKeyGeneration(user_id=who, key_suite_id=0x0102, last_generation=1))
+
+
+def _a_hold(other, who):
+    other.add(m.CredentialChange(target_user_id=who, kind="password", status="made", requested_by_name="admin",
+                                 requested_at=datetime.utcnow(), applied_at=datetime.utcnow()))
+
+
+@pytest.mark.parametrize("change, reason", [(_new_envelope, "envelope-differs"),
+                                            (_a_key_of_another_tab, "generation-not-next"),
+                                            (_a_hold, "zk-envelope-hold")],
+                         ids=["the envelope", "a key of another tab", "a hold on the envelope"])
+def test_a_registration_sees_what_another_tab_committed_after_its_first_look(pg, change, reason):
+    """The route looks (its hold check, and here every row the registration reads) before the account row's lock;
+    another tab commits a change; the registration, under the lock, sees it."""
+    from app.core import envelope_hold
+    from app.services.zk_key_proof import KeyProofRefusal
+    who, name = _person(pg)
+    db = pg.factory()
+    try:
+        user = db.get(m.User, who)
+        assert envelope_hold.held_until(db, user) is None
+        assert db.query(m.UserKeyPair).filter(m.UserKeyPair.user_id == who).one().encrypted_private_key == ENVELOPE
+        assert hybrid_keys.list_own(db, who) == {"components": [], "next_generation": 1}
+        _another_tab(pg, lambda other: change(other, who))
+        with pytest.raises((hybrid_keys.HybridKeyRefusal, KeyProofRefusal)) as refused:
+            deadlock_retry.run(db, lambda: hybrid_keys.register(
+                db, who, name, KEY_NEW, "k", 1, ENVELOPE_SHA256, NOW,
+                still_held=lambda: envelope_hold.held_until(db, user)))
+    finally:
+        db.close()
+    assert refused.value.reason == reason
+    with pg.engine.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM user_key_components WHERE fingerprint = :f"),
+                         {"f": hybrid_keys.fingerprint(KEY_NEW)}).scalar() == 0
+
+
+def _a_version_2_envelope(other, who):
+    from test_hybrid_key_routes import ENVELOPE_V2
+    other.query(m.UserKeyPair).filter(m.UserKeyPair.user_id == who).update({"encrypted_private_key": ENVELOPE_V2})
+
+
+@pytest.mark.parametrize("change, replaces, reason", [
+    (_new_envelope, True, "envelope-changed"),
+    (_a_version_2_envelope, False, "envelope-form-older"),
+    (_a_key_of_another_tab, False, "components-not-kept")],
+    ids=["the envelope", "a version-2 envelope", "a key of another tab"])
+def test_an_envelope_write_sees_what_another_tab_committed_after_its_first_look(pg, monkeypatch, change, replaces,
+                                                                               reason):
+    """PUT /ecc/keys/private reads the stored envelope before its proof; another tab commits a change before the
+    account row's lock; under the lock, the write sees it, refuses, and leaves the other tab's change as it was."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from test_hybrid_key_routes import ENVELOPE_V1_NEXT, _sha, refusal, replace
+    from app.api import api_server, ecc_router
+    monkeypatch.setattr(api_server, "_enforce_step_up", lambda *a, **k: None)
+    monkeypatch.setattr(ecc_router._rate_limiter, "check_rate_limit", lambda *a, **k: (True, 0, 0))
+    who, _name = _person(pg)
+    public = ec.generate_private_key(ec.SECP384R1()).public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    _another_tab(pg, lambda other: other.query(m.UserKeyPair).filter(m.UserKeyPair.user_id == who).update(
+        {"public_key": public}))
+    real, crossed = hybrid_keys.lock_account, []
+
+    def lock_after_another_tab(db, user_id):
+        if not crossed:
+            crossed.append(1)
+            _another_tab(pg, lambda other: change(other, who))
+        return real(db, user_id)
+    monkeypatch.setattr(hybrid_keys, "lock_account", lock_after_another_tab)
+    with pg.engine.connect() as c:
+        before = c.execute(text("SELECT encrypted_private_key FROM user_keypairs WHERE user_id = :u"),
+                           {"u": str(who)}).scalar()
+    assert before == ENVELOPE
+    world = SimpleNamespace(factory=pg.factory, gone=False, temp=False)
+    fields = {"replaces": _sha(ENVELOPE)} if replaces else {}
+    status, _h, answer = replace(world, who, public, ENVELOPE_V1_NEXT, **fields)
+    assert crossed == [1]
+    assert (status, answer) == refusal(reason)
+    with pg.engine.connect() as c:
+        after = c.execute(text("SELECT encrypted_private_key FROM user_keypairs WHERE user_id = :u"),
+                          {"u": str(who)}).scalar()
+    assert after != ENVELOPE_V1_NEXT
+
