@@ -358,6 +358,12 @@ def _is_lock_wait_ran_out(exc) -> bool:
     return getattr(getattr(exc, "orig", None), "pgcode", None) == LOCK_WAIT_RAN_OUT
 
 
+def _which_wait_ran_out(refused) -> str:
+    from app.core.lock_wait import LockWaitGivenUp
+    return ("too many requests waited for a lock" if isinstance(refused, LockWaitGivenUp) else
+            "a lock was held for longer than a request waits")
+
+
 def _what_ran_out_beneath(exc):
     """What a wait that ran out under ``exc`` was waiting for (its cause, its context, theirs, ten deep), said as the
     busy line says it; None where none ran out."""
@@ -367,7 +373,7 @@ def _what_ran_out_beneath(exc):
         if isinstance(beneath, _PoolTimeoutError):
             return "no database connection was free"
         if _is_lock_wait_ran_out(beneath):
-            return "a lock was held for longer than a request waits"
+            return _which_wait_ran_out(beneath.orig)
     return None
 
 
@@ -450,7 +456,7 @@ async def _lock_wait_ran_out_handler(request: StarletteRequest, exc: Exception):
     if getattr(getattr(exc, "orig", None), "pgcode", None) != LOCK_WAIT_RAN_OUT:
         raise exc
     from app.core import sign_in_lockout
-    print(f"⚠ busy: a lock was held for longer than a request waits ({request.method} {_route_for_a_log(request)})")
+    _log_busy(_which_wait_ran_out(exc.orig), f"{request.method} {_route_for_a_log(request)}")
     return JSONResponse(status_code=503, content={"detail": BUSY_TRY_AGAIN},
                         headers={"Retry-After": str(sign_in_lockout.BUSY_RETRY_SECONDS)})
 

@@ -354,6 +354,13 @@ def test_requests_that_wait_leave_the_last_connections_to_the_others(tmp_path, l
             on.close()
 
 
+def test_there_is_a_thread_for_every_statement_that_may_wait():
+    """One too few, and a statement given up is never begun: the loop then waits until another ends. Mutation: as many
+    threads as may wait."""
+    assert lock_wait._threads()._max_workers == (
+        lock_wait.pool_capacity(lock_wait.settings.max_concurrent_transfers) + lock_wait.GIVEN_UP_AT_ONCE)
+
+
 def test_the_switch_turns_the_pause_off(engine, lock, monkeypatch):
     """PAUSE_ON_LOCK_WAIT=false is what a vault did before: the statement runs on the loop. Mutation: the setting not
     asked."""

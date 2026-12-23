@@ -180,8 +180,10 @@ def test_an_answer_in_pieces_waits_alone_and_lets_its_locks_go_at_its_end(served
 
 
 def test_an_answer_in_pieces_that_is_given_up_is_closed(served):
-    """The client left, while the next piece was made or before it was asked for. Mutation: only the outer body
-    closed."""
+    """The client left, while the next piece was made or before it was asked for. What a download writes at its end
+    waits for a lock alone too. Mutations: only the outer body closed; its end run on the loop."""
+    import greenlet
+    from app.core import lock_wait
     ended = []
 
     async def endless():
@@ -190,7 +192,7 @@ def test_an_answer_in_pieces_that_is_given_up_is_closed(served):
                 yield "one"
                 await asyncio.sleep(60)
             finally:
-                ended.append("closed")
+                ended.append(type(greenlet.getcurrent()))
         return StreamingResponse(rows())
     _serve(served, "/endless", endless)
 
@@ -200,11 +202,11 @@ def test_an_answer_in_pieces_that_is_given_up_is_closed(served):
         asked.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asked
-        assert ended == ["closed"]
+        assert ended == [lock_wait._Route]
         answer = _in_pieces((await endless()).body_iterator, [])
         assert await anext(answer) == "one"
         await answer.aclose()
-        assert ended == ["closed"] * 2
+        assert ended == [lock_wait._Route] * 2
     run_coroutine(go())
 
 

@@ -22,6 +22,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 import app.api.api_server as S  # noqa: E402
+from app.core.lock_wait import LockWaitGivenUp  # noqa: E402
 from app.core.transfer_admission import TransferAdmission  # noqa: E402
 from test_uploads_asked_again_after_the_wait import _raw, _request, _World  # noqa: E402
 
@@ -139,6 +140,18 @@ def test_a_500_made_of_a_lock_wait_that_ran_out_is_the_busy_answer(told, capsys)
     assert _answer(_made_of(_ran_out(), told=told)) == (503, S.BUSY_TRY_AGAIN, "5")
     said = capsys.readouterr().out
     assert "busy: a lock was held for longer than a request waits (PATCH /vaults/{vault_id})" in said, said
+
+
+def test_the_log_says_when_too_many_waited_and_says_it_once_in_a_while(capsys):
+    """However many are given up at once: a line each fills the log. Mutations: the lock's own words; a line each."""
+    given_up = OperationalError("UPDATE vaults", {}, LockWaitGivenUp("too many"))
+    assert _answer(_made_of(given_up)) == (503, S.BUSY_TRY_AGAIN, "5")
+    S._busy_logged.clear()
+    request = SimpleNamespace(method="PATCH", scope={"route": SimpleNamespace(path="/vaults/{vault_id}")})
+    for _ in range(20):
+        assert run_coroutine(S._lock_wait_ran_out_handler(request, given_up)).status_code == 503
+    said = capsys.readouterr().out.splitlines()
+    assert said == ["⚠ busy: too many requests waited for a lock (PATCH /vaults/{vault_id})"] * 2
 
 
 def test_a_500_made_of_another_database_error_stays_one():
