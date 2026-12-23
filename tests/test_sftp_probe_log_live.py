@@ -5,8 +5,9 @@ used to add paramiko's error and traceback lines to the log, then the server's o
 each kind of probe to the stack's SFTP port -- a connection closed at once, an HTTP request, other
 text, bytes that are not text, and silence until the sign-in grace period runs out -- and reads the
 container's own log (stdout and stderr, where paramiko writes) after each: one new line, naming the
-probe, and no traceback. A real SSH client that fails to sign in is still logged as a connection, and
-its failure is still in the audit log.
+probe, and no traceback. Where one container runs both servers, only the SFTP server's lines count: the
+web server writes one there for each health check. A real SSH client that fails to sign in is still
+logged as a connection, and its failure is still in the audit log.
 """
 from __future__ import annotations
 
@@ -51,7 +52,12 @@ def _log_lines(name):
     r = subprocess.run(["docker", "logs", name], capture_output=True, text=True, encoding="utf-8",
                        errors="replace", timeout=60)
     assert r.returncode == 0, r.stderr[-300:]
-    return r.stdout.splitlines(), r.stderr.splitlines()
+    out, err = r.stdout.splitlines(), r.stderr.splitlines()
+    if any(ln.startswith("[sftp] ") for ln in out + err):
+        # Both servers in one container (run_combined.py), each line named after its server. A traceback of the SFTP
+        # server's has its name on every line too, so nothing of its own is left out.
+        out, err = ([ln for ln in lines if ln.startswith("[sftp] ")] for lines in (out, err))
+    return out, err
 
 
 class _Log:
@@ -99,6 +105,12 @@ def _probe(send, hold_seconds=0.0):
         sock.close()
 
 
+def _assert_one_line(lines, kind):
+    assert len(lines) == 1, "a probe added more than one line:\n" + "\n".join(lines)
+    assert re.fullmatch(rf"(\[sftp\] )?event connection\.not-ssh\.{kind} peer=[0-9a-f.:]+", lines[0]), lines
+    assert not any("Traceback" in ln or "Exception (server)" in ln for ln in lines)
+
+
 @pytest.mark.parametrize("send, hold, kind, wait", [
     (None, 0.0, "closed", 15),
     (b"GET / HTTP/1.1\r\nHost: vault.example\r\n\r\n", 10.0, "http", 20),
@@ -106,13 +118,20 @@ def _probe(send, hold_seconds=0.0):
     (TLS_HELLO, 5.0, "binary", 15),
     (None, 45.0, "silent", 60),
 ], ids=["closed-at-once", "http-request", "other-text", "bytes-not-text", "silent"])
-def test_each_probe_adds_one_line_and_no_traceback(container, send, hold, kind, wait):
+def test_each_probe_adds_one_line_and_no_traceback(container, admin, send, hold, kind, wait):
     log = _Log(container)
+    admin.get("/health")                         # what the health check does at a time of its own: not the probe's line
     _probe(send, hold)
-    lines = log.wait_for(rf"event connection\.not-ssh\.{kind} ", wait)
-    assert len(lines) == 1, "a probe added more than one line:\n" + "\n".join(lines)
-    assert re.fullmatch(rf"(\[sftp\] )?event connection\.not-ssh\.{kind} peer=[0-9a-f.:]+", lines[0]), lines
-    assert not any("Traceback" in ln or "Exception (server)" in ln for ln in lines)
+    _assert_one_line(log.wait_for(rf"event connection\.not-ssh\.{kind} ", wait), kind)
+
+
+def test_a_line_too_many_is_seen(container):
+    """The control: two probes add two lines, and what the test above asks for is not met."""
+    log = _Log(container)
+    _probe(None)
+    _probe(None)
+    with pytest.raises(AssertionError, match="more than one line"):
+        _assert_one_line(log.wait_for(r"event connection\.not-ssh\.closed ", 15), "closed")
 
 
 def test_a_failed_ssh_sign_in_is_still_logged_as_a_connection(container, admin):
