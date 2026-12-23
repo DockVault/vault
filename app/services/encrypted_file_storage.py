@@ -8,10 +8,35 @@ upload now goes through the AES-GCM chunked at-rest stream (see
 by the live code (``VaultService`` calls it when destroying a blob).
 """
 
+import os
 from pathlib import Path
 import secrets
 from app.core import durable_write
 from app.core.safe_log import safe_event
+
+
+_AT_ONCE = 1024 * 1024
+
+
+def overwrite(path) -> None:
+    """The stored file ``path`` filled with random data, on the disk when this returns: what comes before its removal.
+
+    In place: opened without emptying it. Emptied first, as it was until 0.40, the file gives its blocks back to the
+    file system, and the random data is written to whichever it gets next, while the old bytes stay where they were.
+    So it needs no room on a full disk either. Where the storage itself writes elsewhere (a solid-state disk, a file
+    system that copies on writing, a snapshot), old bytes can remain all the same (docs/guides/hardening.md)."""
+    with open(path, 'r+b') as f:
+        remaining = os.fstat(f.fileno()).st_size
+        out = durable_write.WriteOut(f)
+        try:
+            while remaining > 0:
+                chunk = secrets.token_bytes(min(_AT_ONCE, remaining))
+                f.write(chunk)
+                out.wrote(len(chunk))
+                remaining -= len(chunk)
+        finally:
+            out.close()
+        durable_write.sync_file(f)
 
 
 class EncryptedFileStorage:
@@ -38,20 +63,7 @@ class EncryptedFileStorage:
             return
 
         try:
-            # Get file size
-            file_size = storage_path.stat().st_size
-
-            # Overwrite with random data
-            with open(storage_path, 'wb') as f:
-                # Write random data in 1MB chunks to avoid memory issues
-                chunk_size = 1024 * 1024
-                remaining = file_size
-                while remaining > 0:
-                    chunk = secrets.token_bytes(min(chunk_size, remaining))
-                    f.write(chunk)
-                    remaining -= len(chunk)
-                # Flush to disk: the overwrite reaches it before the unlink below.
-                durable_write.sync_file(f)
+            overwrite(storage_path)
 
             # Finally, delete the file
             storage_path.unlink()

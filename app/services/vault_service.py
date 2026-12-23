@@ -30,7 +30,7 @@ from app.core.security import (
 from app.core.authorization import VAULT_NOT_FOUND, PermissionService, PermissionDeniedError
 from app.core.config import settings
 from app.core.database import redis_client
-from app.services.encrypted_file_storage import EncryptedFileStorage
+from app.services.encrypted_file_storage import EncryptedFileStorage, overwrite
 
 import contextlib
 import contextvars
@@ -1895,16 +1895,7 @@ class VaultService:
                     continue
                 safe_event('blob.secure-delete.failed-using-fallback', e)
                 try:
-                    file_size = blob.stat().st_size
-                    with open(blob, 'wb') as f:
-                        # Overwrite in bounded 1 MB chunks (mirrors secure_delete) so a large blob
-                        # can't spike memory the way a single os.urandom(file_size) allocation would.
-                        remaining = file_size
-                        while remaining > 0:
-                            n = min(1024 * 1024, remaining)
-                            f.write(os.urandom(n))
-                            remaining -= n
-                        durable_write.sync_file(f)
+                    overwrite(blob)
                     blob.unlink()
                 except Exception as fallback_error:  # noqa: BLE001
                     safe_event('blob.fallback-delete.failed', fallback_error)

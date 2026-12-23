@@ -16,6 +16,10 @@ recorded and who is told. It cannot protect against whoever runs the server:
   revocation or a record; an edit can change any row, and nothing in the app can show who made it.
 - **The host, its network, its disks and its backups are the operator's.** Disk encryption, patching, SSH access,
   firewalling and backup custody are outside the app.
+- **Old bytes of a deleted file can remain on the disk.** The vault fills a deleted file with random data where it lies
+  before it removes it; the files of a vault deleted as a whole are removed without that. On solid-state disks, on file
+  systems that copy on writing, and in snapshots and backups, old bytes can remain either way. Disk encryption is the
+  answer there.
 - **Zero-knowledge rests on the code the server sends.** See the next section.
 
 Treat `.env` and the backups as the most sensitive things you hold.

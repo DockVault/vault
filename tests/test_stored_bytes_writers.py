@@ -55,10 +55,7 @@ SYNCED = {
     ("app/services/streaming_upload.py", "StreamingUploadContext.__enter__"): (
         ["open"], "StreamingUploadContext.__exit__", {"sync_file", "sync_directory"}),
     # Overwrites of a stored blob before its unlink: the overwrite is on the disk before the name goes.
-    ("app/services/encrypted_file_storage.py", "EncryptedFileStorage.secure_delete"): (
-        ["open"], "EncryptedFileStorage.secure_delete", {"sync_file"}),
-    ("app/services/vault_service.py", "VaultService._destroy_blobs"): (
-        ["open"], "VaultService._destroy_blobs", {"sync_file"}),
+    ("app/services/encrypted_file_storage.py", "overwrite"): (["open"], "overwrite", {"sync_file"}),
     # The SFTP host key: its directory made, the key written to a temporary file and synced, linked into place
     # (never over another key), its name synced; or, with no hard links, created at its path exclusively.
     ("app/sftp/host_key.py", "generate_ed25519_host_key"): (

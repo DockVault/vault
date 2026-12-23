@@ -1,6 +1,7 @@
 """What a writer of large files has written and not yet on the disk stays small (app/core/durable_write.py, WriteOut).
 
-Such data is memory of the vault's container that the system cannot take back at once.
+Such data is memory of the vault's container that the system cannot take back at once. The deletion of one file of 90
+MB, which overwrites it first, got the web server of a vault with 75 MiB free ended by the system every time.
 
 These count, at each write of each writer of whole files, what no write-out has covered yet. The memory it saves shows
 only in a container: a reading of its memory.stat makes the system hold the writer up by itself, so a test that watches
@@ -17,6 +18,8 @@ from _async_run import run_coroutine
 from app.core import durable_write, upload_chunk_crypto
 from app.core.durable_write import ONE_AT_LEAST, TOGETHER_AT_LEAST, WriteOut
 from app.core.security import IdentityChunkCodec
+from app.services import encrypted_file_storage
+from app.services.encrypted_file_storage import EncryptedFileStorage
 from app.services.streaming_upload import StreamingUploadContext
 
 pytestmark = pytest.mark.unit
@@ -71,6 +74,48 @@ def test_an_upload_or_a_copy(tmp_path, unwritten):
         for _ in range(SIZE // MiB):
             ctx.write_chunk(b"x" * MiB)
     _held_to_the_step(unwritten)
+
+
+def test_the_overwriting_of_a_deleted_file(tmp_path, unwritten):
+    blob = tmp_path / "blob"
+    blob.write_bytes(b"x" * SIZE)
+    EncryptedFileStorage(tmp_path).secure_delete(blob)
+    assert not blob.exists()
+    _held_to_the_step(unwritten)
+
+
+def test_a_deleted_file_is_overwritten_where_it_lies(tmp_path, monkeypatch):
+    """Never empty on the way: an emptied file gives its blocks back, and the random data goes to others."""
+    blob = tmp_path / "blob"
+    blob.write_bytes(b"secret" * MiB)
+    before = blob.stat()
+    lengths = []
+    wrote = WriteOut.wrote
+    monkeypatch.setattr(WriteOut, "wrote", lambda self, n: (lengths.append(os.fstat(self._handle.fileno()).st_size),
+                                                            wrote(self, n))[1])
+    encrypted_file_storage.overwrite(blob)
+    assert lengths and set(lengths) == {before.st_size}, "the file was emptied before it was overwritten"
+    assert (blob.stat().st_ino, blob.stat().st_size) == (before.st_ino, before.st_size)
+    assert b"secret" not in blob.read_bytes()
+
+
+@pytest.mark.parametrize("size", [0, 1, MiB - 1, MiB + 1])
+def test_files_smaller_than_a_step_go_as_well(tmp_path, size):
+    blob = tmp_path / "blob"
+    blob.write_bytes(b"x" * size)
+    encrypted_file_storage.overwrite(blob)
+    assert blob.stat().st_size == size and (size < 100 or blob.read_bytes() != b"x" * size)
+    EncryptedFileStorage(tmp_path).secure_delete(blob)
+    assert not blob.exists()
+
+
+@pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, reason="root may write any file")
+def test_a_file_that_may_not_be_written_is_removed_all_the_same(tmp_path):
+    blob = tmp_path / "blob"
+    blob.write_bytes(b"x" * 100)
+    blob.chmod(0o400)
+    EncryptedFileStorage(tmp_path).secure_delete(blob)
+    assert not blob.exists()
 
 
 def test_one_part_that_is_the_whole_file_is_written_out_in_a_thread(tmp_path, unwritten):
