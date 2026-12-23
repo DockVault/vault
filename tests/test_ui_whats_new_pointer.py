@@ -1,6 +1,7 @@
 """"Show me" of What's new (static/js/whats-new.js) where it is harder than on a large and quiet screen: the page of a
 place that comes late or not at all, somebody who goes elsewhere meanwhile, a conversation, a room or a vault that is
-already open, vaults filtered or folded away, a call that rings, and low windows.
+already open, vaults filtered or folded away, a call that rings, and low windows. What opens by itself behind the
+pointer counts as read by nobody.
 
 The rest of What's new, and every place on ordinary screens, is in tests/test_ui_whats_new.py; the page's own rules are
 in tests/test_whats_new_page.py.
@@ -12,6 +13,8 @@ from playwright.sync_api import Page, expect
 from conftest import ApiClient, unique
 from test_api_calls import TAB_A, calls_on  # noqa: F401
 from test_ui_accessibility import _findings, _said
+from test_ui_push import _until
+from test_ui_rooms import _pair, _write, people  # noqa: F401 -- people is a fixture
 from test_ui_whats_new import (DESKTOP, PHONE, RING, SHOW_ME, TITLE, VERSIONS, WINDOW, WORDS, _fits, _sign_in,
                                _told_all, _updated, an_administrator, person, receivers_enabled)  # noqa: F401
 
@@ -191,6 +194,69 @@ def test_rooms_are_pointed_at_with_a_room_open(page: Page, person, admin, reload
     _pointed(page)
 
 
+def _goes_on(page: Page, how: str, thing: str):
+    """From what is pointed at: back to where they were, or on from there by using the thing."""
+    if how == "back":
+        page.click(STOP)
+        expect(page.locator(TITLE)).to_be_visible()
+        expect(page.locator("#dashboard-section")).to_be_visible()
+    else:
+        page.locator(thing).locator("visible=true").first.click()
+    expect(page.locator(".wn-show")).to_have_count(0)
+
+
+def _stays_unread_until(page: Page, unread, how: str, thing: str, section: str):
+    """``unread``: how many the person has not read, as the server says it."""
+    assert unread() == 1
+    page.wait_for_timeout(1500)                     # what an open conversation says is said by then
+    assert unread() == 1, "read while it was only pointed at"
+    _goes_on(page, how, thing)
+    if how == "back":
+        page.wait_for_timeout(1000)
+        assert unread() == 1, "read on the way back"
+        page.keyboard.press("Escape")
+        page.evaluate("(s) => navigateToSection(s)", section)
+    _until(lambda: unread() == 0, "what the person has in front of them now stays unread")
+
+
+@pytest.mark.parametrize("how", ["back", "used"])
+def test_a_message_in_the_chat_that_show_me_opens_stays_unread(page: Page, person, chatting, how):  # noqa: F811
+    _ready(page, person)
+    page.evaluate("() => navigateToSection('chats')")
+    page.locator(".chat-item").first.click()
+    expect(page.locator("#chat-main-head")).to_be_visible()
+
+    def unread():
+        return person["client"].get("/chat/unread").json()["unread"]
+    _until(lambda: unread() == 0, "the first message is not read")
+    page.evaluate("() => navigateToSection('dashboard')")
+    _write(chatting["client"], chatting["id"], "Did you see this one?")
+    _until(lambda: unread() == 1, "the second message does not count")
+    _show(page, "chats")
+    _pointed(page)
+    expect(page.locator("#chats-section")).to_contain_text("Did you see this one?")
+    _stays_unread_until(page, unread, how, "#chats-section .chat-search", "chats")
+
+
+@pytest.mark.parametrize("how", ["back", "used"])
+def test_a_message_in_the_room_that_show_me_opens_stays_unread(page: Page, people, how):  # noqa: F811
+    ada, bob, bob_u, room = _pair(people, unique("Falcon"))
+    _ready(page, bob_u)
+    page.evaluate("() => navigateToSection('rooms')")
+    page.locator("#rooms-section .rooms-card").first.click()
+    expect(page.locator("#rooms-section .chat-input")).to_be_visible()
+    page.evaluate("() => navigateToSection('dashboard')")
+
+    def unread():
+        return sum(c["unread"] for r in bob.get("/rooms/unread").json()["rooms"] for c in r["channels"])
+    _write(ada, room["general_id"], "Did you see this one?")
+    _until(lambda: unread() == 1, "the message does not count")
+    _show(page, "rooms")
+    _pointed(page)
+    expect(page.locator("#rooms-section")).to_contain_text("Did you see this one?")
+    _stays_unread_until(page, unread, how, "#rooms-section .rooms-room-name", "rooms")
+
+
 @pytest.mark.parametrize("how", ["favorites", "folded"])
 def test_vaults_are_pointed_at_when_filtered_or_folded_away(page: Page, person, how):  # noqa: F811
     vaults = [v for v in person["client"].get("/vaults").json() if not v.get("is_default")]
@@ -319,7 +385,6 @@ def test_the_advanced_settings_are_hidden_again_unless_the_setting_was_used(page
         expect(page.locator(TITLE)).to_be_visible()
         assert page.evaluate(advanced) is False, name
         page.keyboard.press("Escape")
-
 
 # --------------------------------------------------------------------------- low and small windows
 

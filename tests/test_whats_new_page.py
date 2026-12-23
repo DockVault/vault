@@ -801,6 +801,41 @@ out({ closed, early, now, tab: tab.defaultPrevented, there, round, other: other.
     assert got["listeners"] == got["before"]
 
 
+def test_what_show_me_opens_is_not_in_front_of_the_person_until_they_are_back_or_go_on():
+    """The page opens on the last conversation by itself, and what is in front of the person counts as read
+    (static/js/live.js, static/js/chat.js)."""
+    got = _node(PLACES + """
+const chats = document.getElementById('chats-section');
+const search = document.createElement('input'); search.className = 'chat-search'; chats.appendChild(search);
+section('vault-view');
+const pointed = () => Live.pointing();
+const moves = [];
+const goes_ = global.navigateToSection;
+global.navigateToSection = (s) => { moves.push([s, pointed()]); goes_(s); };
+global.getNavState = () => ({ section: 'vault' });
+global.saveNavState = () => {};
+global.restoreLastView = async () => { moves.push(['vault', pointed()]); await wait(5);
+    moves.push(['vault is there', pointed()]); opens('vault-view'); };
+const goes = async (then, from = 'dashboard') => {
+    W.reset(); opens(from); W.take(all()); moves.length = 0;
+    await W.open('2.0.0', 'd');
+    const before = pointed();
+    press('Show me'); await wait(20);
+    const during = pointed();
+    then(); await wait(20);
+    return [before, during, moves.slice(), pointed()];
+};
+const escape = () => send('keydown', { key: 'Escape' });
+out({ back: await goes(escape), vault: await goes(escape, 'vault-view'),
+      used: await goes(() => send('click', { target: search })), left: await goes(() => opens('vaults')),
+      signedOut: await goes(() => W.reset()) });
+""")
+    there = ["chats", True]
+    assert got["back"] == [False, True, [there, ["dashboard", True]], False], "held until the page is left"
+    assert got["vault"] == [False, True, [there, ["vault", True], ["vault is there", True]], False]
+    assert got["used"] == got["left"] == got["signedOut"] == [False, True, [there], False]
+
+
 def test_show_me_on_another_page_opens_the_list_of_vaults_and_comes_back():
     got = _node(PLACES + """
 W.take(all());
@@ -1291,6 +1326,24 @@ const goes = async (...waits) => {
 out([await goes(), await goes(() => true), await goes(() => false)]);
 """)
     assert got == [[1, "switch"], [1, "switch"], [0, ""]]
+
+
+def test_settings_only_pointed_at_have_not_been_visited():
+    """A visit makes what is marked "New" there old (POST /settings/catalogue/seen)."""
+    got = _settings_page(LEVELS, LEVELS_DOM + r"""
+const page = document.createElement('section'); page.id = 'settings-section'; document.body.appendChild(page);
+let pointing = true;
+window.Live = { pointing: () => pointing };
+const asks = apiRequest; const paths = [];
+apiRequest = async (path, o) => { paths.push(path.split('/').pop()); return asks(path, o); };
+""", r"""
+answers['/settings/catalogue'] = { version: '0.41.0', first_visit: false, new_count: 0, entries: [] };
+const visit = async () => { paths.length = 0; await window.SettingsLevels.load(); return paths.slice(); };
+const shown = await visit();
+pointing = false;
+out([shown, await visit()]);
+""")
+    assert got == [["catalogue"], ["catalogue", "seen"]]
 
 
 def test_from_inside_a_vault_the_way_back_is_that_vault_and_its_folder():

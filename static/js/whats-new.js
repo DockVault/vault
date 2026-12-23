@@ -23,6 +23,8 @@
  * words. The thing itself can be used: pressing it ends the pointing and leaves the person there. "Back to What's
  * new", Escape or a press beside it goes back to where they were, with the window at the same highlight. While it
  * shows, the focus stays in the words or in the thing; only a call that rings, or one that is on, is reached too.
+ * What a page opens by itself meanwhile, such as the last conversation, does not count as read or seen until the
+ * person goes on from there.
  *
  * What takes a moment (the texts, the page of a place) is said to be on its way in a small line. A press on it or
  * Escape ends the wait, and so does going to another page of the app or using this one: nobody is brought back who has
@@ -741,6 +743,8 @@
         const text = el('p', 'wn-show-text', h.text);
         title.id = 'whats-new-show-title';
         text.id = 'whats-new-show-text';
+        // Until the person is back, or goes on from there: nothing the page opens by itself counts as read or seen.
+        if (window.Live) window.Live.point(true);
         p.box.setAttribute('role', 'dialog');
         p.box.setAttribute('aria-labelledby', title.id);
         p.box.setAttribute('aria-describedby', text.id);
@@ -950,7 +954,8 @@
         if (pointing && pointing.node && pointing.node.contains(e.target)) stopPointing(true);
     }
 
-    function stopPointing(used) {
+    // ``held``: whoever calls says themselves when the page is the person's again (goBack).
+    function stopPointing(used, held) {
         const p = pointing;
         if (!p) return;
         pointing = null;
@@ -962,6 +967,7 @@
         BY_HAND.forEach((kind) => document.removeEventListener(kind, onByHand, true));
         p.root.remove();
         if (p.target.after && !used) p.target.after();
+        if (window.Live && !held) window.Live.point(false);
     }
 
     // To where the person was, with the window at the same highlight; nobody who has left meanwhile.
@@ -969,15 +975,19 @@
         const p = pointing;
         if (!p) return;
         const left = here() !== p.at;
-        stopPointing();
-        if (left) return;
-        if (here() !== p.from) {
-            if (p.vault) {              // opened again at the folder it was left at, as after a reload
-                saveNavState(p.vault);
-                await restoreLastView();
-            } else {
-                navigateToSection(p.from);
+        stopPointing(false, true);
+        try {
+            if (left) return;
+            if (here() !== p.from) {
+                if (p.vault) {              // opened again at the folder it was left at, as after a reload
+                    saveNavState(p.vault);
+                    await restoreLastView();
+                } else {
+                    navigateToSection(p.from);
+                }
             }
+        } finally {
+            if (window.Live) window.Live.point(false);
         }
         if (here() !== p.from) return;
         await openWindow(p.version, p.h.id, p.places);

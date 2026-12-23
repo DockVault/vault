@@ -382,6 +382,8 @@
     async function load() {
         if (!administrator()) return;
         if (S.loading) return S.loading;
+        // Only pointed at ("Show me", static/js/whats-new.js), the page has not been visited.
+        const visited = !(window.Live && window.Live.pointing());
         S.loading = (async () => {
             try {
                 const data = await apiRequest('/settings/catalogue', { silent: true });
@@ -391,7 +393,9 @@
                     data.entries.forEach((e) => { S.byKey[e.key] = e; });
                     applyNow();
                     // Seen now: the next visit counts "New" from this release.
-                    apiRequest('/settings/catalogue/seen', { method: 'POST', silent: true }).catch(() => {});
+                    if (visited) {
+                        apiRequest('/settings/catalogue/seen', { method: 'POST', silent: true }).catch(() => {});
+                    }
                 }
             } catch (_) {
                 // Without the catalogue every setting shows; the search still finds what is on the pages.

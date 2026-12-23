@@ -2206,6 +2206,8 @@ PERSONAL_SKIPS = {
     "tests/test_ui_whats_new.py::test_your_account_opens_on_the_tab_a_highlight_is_about"
     "[chromium-your-ssh-keys-SFTP]": NO_SSH_KEYS,
     "tests/test_ui_whats_new_pointer.py::test_rooms_are_pointed_at_with_a_room_open": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_whats_new_pointer.py::test_a_message_in_the_room_that_show_me_opens_stays_unread":
+        CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_whats_new_pointer.py::test_a_call_that_rings_is_reached_and_declined_by_keyboard":
         CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_whats_new_pointer.py::test_a_call_that_is_taken_ends_the_pointing": CALLS_AND_ROOMS_PINNED,

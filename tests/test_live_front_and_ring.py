@@ -10,6 +10,8 @@ stand-in that grants them as the standard says) and one clock the test moves. So
     does not, and one that rang here and that nobody answered says that nobody is there;
   * a call rings in one tab: the one in front, else one of those that can make a sound; when that tab goes, the next
     one rings on; none does while a tab is in a call between two people; all stop with the call;
+  * a page that "Show me" of What's new only points at is at hand, and not in front of the person: nothing on it counts
+    as read, while it sounds and keeps the person's other devices silent as before;
   * what was read goes from the page's lines and from the device's notices.
 """
 import json
@@ -316,6 +318,41 @@ out(r);
 """)
     assert out == {"missed": [False, False, [False]], "used": [True, [False, True]], "later": True, "over": False,
                    "talks": True}
+
+
+def test_a_page_that_is_only_pointed_at_is_at_hand_and_not_in_front_of_the_person():
+    out = _node("""
+const t = tab('one', { at: true }), other = tab('two');
+const now = () => [t.Live.inFront(), t.Live.there(), t.Live.pointing(),
+                   locks.held.some((h) => h.name === 'dockvault.front' && h.tab === 'one')];
+await settled();
+const before = now();
+t.Live.point(true); t.Live.point(true);
+await settled();
+const pointed = [now(), t.said.slice()];
+t.Live.ring(true); other.Live.ring(true);
+await pass(300);
+const rings = [t.cues.slice(), other.cues.slice()];
+t.Live.ring(false); other.Live.ring(false);
+t.Live.point(false);
+const after = [now(), t.said.slice()];
+// Left alone for longer than the three minutes, and used again, while it is pointed at.
+t.Live.point(true); t.said.length = 0;
+await pass(4 * MIN);
+const empty = now().slice(0, 3);
+t.on('window', 'keydown');
+const used = [now().slice(0, 3), t.said.slice()];
+t.Live.reset();
+const signedOut = t.Live.pointing();
+out({ before, pointed, rings, after, empty, used, signedOut });
+""")
+    assert out["before"] == [True, True, False, True]
+    assert out["pointed"] == [[False, True, True, True], [False]], "told once, and it still sounds for the other tabs"
+    assert out["rings"] == [["ring"], []], "at once, as the tab at hand does"
+    assert out["after"] == [[True, True, False, True], [False, True]], "what shows is read from then on"
+    assert out["empty"] == [False, False, True]
+    assert out["used"] == [[False, True, True], [False, False]]
+    assert out["signedOut"] is False
 
 
 def test_coming_back_to_the_tab_or_the_window_is_use():

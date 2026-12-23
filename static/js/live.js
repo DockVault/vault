@@ -61,6 +61,7 @@
         flash(null);
         ring(false);
         someone = false;
+        pointed = false;
         front();
     }
 
@@ -136,13 +137,26 @@
         return talking.size > 0 || (since >= 0 && since < lasts());
     }
 
-    // In front of the person: this tab shows, has the keys and is used. A conversation counts as read, and a line of
-    // news as seen, only then.
-    function inFront() { return document.visibilityState === 'visible' && document.hasFocus() && usedLately(); }
+    // The person has this tab before them: it shows, has the keys and is used.
+    function atHand() { return document.visibilityState === 'visible' && document.hasFocus() && usedLately(); }
 
-    // The person is at this page, so their devices stay silent (static/js/push.js tells the server): as inFront, and in
-    // a call also while they work in a window beside it.
-    function there() { return inFront() || (document.visibilityState === 'visible' && talking.size > 0); }
+    // "Show me" of What's new points at something (static/js/whats-new.js): the page of it opened by itself, on the
+    // last conversation, say, and lies dimmed behind the pointer.
+    let pointed = false;
+
+    function point(on) {
+        if (pointed === !!on) return;
+        pointed = !!on;
+        turned();
+    }
+
+    // In front of the person: at hand, and not only pointed at. A conversation counts as read, and a line of news as
+    // seen, only then.
+    function inFront() { return atHand() && !pointed; }
+
+    // The person is at this page, so their devices stay silent (static/js/push.js tells the server): it is at hand, and
+    // in a call also while they work in a window beside it.
+    function there() { return atHand() || (document.visibilityState === 'visible' && talking.size > 0); }
 
     function used() {
         const lately = usedLately();
@@ -336,7 +350,7 @@
     }
 
     let someone = false;        // signed in
-    function front() { hold(FRONT, someone && inFront()); }
+    function front() { hold(FRONT, someone && atHand()); }
 
     // ------------------------------------------------------------------ the ring of a call
     //
@@ -373,7 +387,7 @@
         const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
         const audio = window.Sounds.context();      // woken by the next press where the page may make no sound yet
         while (!one.over && !(await mayRing(audio))) await wait(RING_LOOK_MS);
-        if (!one.over && !inFront()) await wait(RING_BEHIND_MS);
+        if (!one.over && !atHand()) await wait(RING_BEHIND_MS);
         if (one.over) return;
         if (!navigator.locks) { sound(one); return; }
         const asked = Date.now();
@@ -400,7 +414,7 @@
         if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
         const audio = window.Sounds && window.Sounds.context();
         if (!audio || audio.state !== 'running') return;
-        const here = inFront();
+        const here = atHand();
         if (noticed && !here && window.Push && window.Push.on()) return;
         if (!here) await new Promise((done) => { setTimeout(done, NOT_IN_FRONT_MS); });
         if (!navigator.locks) { if (!held(Array.from(mine.keys()), here)) play(); return; }
@@ -431,7 +445,7 @@
     window.addEventListener('pagehide', () => { hold(FRONT, false); });
 
     window.Live = {
-        setCount, mark, named, badge, inFront, there, nobody, news, seen, away, flash, reset, chime, inCall, ring,
-        soundOn, setSound,
+        setCount, mark, named, badge, inFront, there, nobody, point, pointing: () => pointed, news, seen, away, flash,
+        reset, chime, inCall, ring, soundOn, setSound,
     };
 })();

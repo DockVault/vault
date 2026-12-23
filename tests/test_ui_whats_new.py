@@ -8,6 +8,7 @@ told more than is theirs, is in tests/test_whats_new.py; the page's own rules in
 """
 import json
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 from playwright.sync_api import Error, Page, expect
@@ -394,7 +395,10 @@ def _pointed(page: Page, where: str):
 @EVERYWHERE
 def test_show_me_goes_to_every_place_and_back(page: Page, person, an_administrator, skin, theme, size,
                                               administrators):
-    """For everything that names a place, except what this deployment does not have."""
+    """For everything that names a place, except what this deployment does not have. Nothing is written on the way: it
+    only shows."""
+    wrote = []
+    page.on("request", lambda r: wrote.append(f"{r.method} {urlparse(r.url).path}") if r.method != "GET" else None)
     _told_all(page, administrators)
     _sign_in(page, an_administrator if administrators else person, skin, theme, size)
     page.wait_for_load_state("networkidle")
@@ -407,6 +411,7 @@ def test_show_me_goes_to_every_place_and_back(page: Page, person, an_administrat
             page.evaluate("([v, h]) => { WhatsNew.open(v, h); }", [version["version"], h["id"]])
             expect(page.locator(TITLE)).to_have_text(h["title"])
             expect(page.locator(SHOW_ME)).to_be_visible()
+            wrote.clear()
             page.click(SHOW_ME)
             expect(page.locator(WINDOW)).to_have_count(0)
             _pointed(page, where)
@@ -420,6 +425,8 @@ def test_show_me_goes_to_every_place_and_back(page: Page, person, an_administrat
             expect(page.locator(TITLE)).to_have_text(h["title"])
             expect(page.locator(SHOW_ME)).to_be_focused()
             expect(page.locator("#dashboard-section")).to_be_visible()
+            # That somebody is here is said all the time (static/js/chat.js, static/js/push.js).
+            assert not [w for w in wrote if not w.endswith(("/chat/presence", "/push/here"))], (where, wrote)
             page.keyboard.press("Escape")
             expect(page.locator(WINDOW)).to_have_count(0)
             expect(page.locator(".profile-menu.active")).to_have_count(0)
