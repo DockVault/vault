@@ -28588,16 +28588,17 @@ def _of_the_files_seen(db, user, vault_id, may_replace) -> Optional[frozenset]:
     return may_replace and frozenset(f.id for f in _files_seen(db, user, vault_id, may_replace))
 
 
-def _name_taken(db, user, vault, standing) -> RefusedWithMore:
+def _name_taken(db, user, vault, standing, stored=()) -> RefusedWithMore:
     """The answer to a write whose name another file has (NameTakenError): each file as its folder's list shows it to
-    ``user``, and none to somebody whom the list shows nothing."""
+    ``user``, and none to somebody whom the list shows nothing. ``stored``: the files of the same request before it."""
     files = _files_seen(db, user, vault.id, standing)
     member = _member_grade_principal(user, vault.id)
     names = _names_found(db, user, vault, {f.modified_by or f.uploaded_by for f in files}) if member else {}
     return RefusedWithMore(
-        status.HTTP_409_CONFLICT, detail="Another file with that name is in this folder now. Nothing was stored.",
-        more={"reason": "name_taken", "can_replace": _principal_can_replace_file(db, user, vault.id),
-              "standing": [{"id": str(f.id), "size": f.size_bytes, "modified": f.updated_at.isoformat(),
+        status.HTTP_409_CONFLICT, detail="Another file with that name is in this folder now. " + (
+            "Nothing was stored." if not stored else "This one was not stored; the files before it were."),
+        more={"reason": "name_taken", **({"files": stored} if stored else {}), "can_replace": _principal_can_replace_file(db, user, vault.id),
+              "standing": [{"id": str(f.id), "size": f.size_bytes, "modified": f.updated_at and f.updated_at.isoformat(),
                             "modified_by_name": names.get(f.modified_by or f.uploaded_by)} for f in files]})
 
 
@@ -29315,7 +29316,7 @@ async def upload_file(
                 raise
 
             except NameTakenError as e:
-                raise _name_taken(db, current_user, vault, e.standing) from None
+                raise _name_taken(db, current_user, vault, e.standing, uploaded_files) from None
 
             except (DuplicateNameError, DestinationGoneError) as e:
                 # Lost a same-name replace race against the name unique index, or the folder is gone:

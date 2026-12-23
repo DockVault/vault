@@ -8,6 +8,7 @@ The page's own code, case by case: test_upload_tray_controls.py and test_upload_
 test_replacing_a_file_pg.py.
 """
 import re
+import uuid
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -72,15 +73,15 @@ def _listed(client, vault, folder=None):
             for i in items if i["type"] == "file" and re.fullmatch(r"[0-9a-f-]{36}", i["id"])}    # an upload on its way
 
 
-def _bob_takes(name, vault, bob_is, content):
-    """Bob moves a file of his to the top of the vault, while an upload of its name is on its way there. (Another upload
-    of that name would be told to wait.)"""
+def _bob_takes(name, vault, bob_is, content, folder=None):
+    """Bob moves a file of his to the top of the vault, or into the folder, while an upload of its name is on its way
+    there. (Another upload of that name would be told to wait.)"""
     bob = ApiClient()
     bob.login(bob_is["_username"], bob_is["_password"])
-    aside = _mkfolder(bob, vault, "Bob's folder")
+    aside = _mkfolder(bob, vault, f"Bob's folder {uuid.uuid4().hex[:6]}")
     _upload(bob, vault, name, content=content, folder_id=aside)
     moved = bob.post(f"/vaults/{vault}/files/{_file_id(bob, vault, name, folder_id=aside)}/move",
-                     json={"dest_vault_id": vault, "dest_folder_id": None})
+                     json={"dest_vault_id": vault, "dest_folder_id": folder})
     assert moved.status_code == 200, moved.text
 
 
@@ -142,6 +143,61 @@ def test_a_name_a_colleague_took_meanwhile_is_asked_about_and_nothing_is_lost(ad
     assert sent == [], "what was on the server already was sent again"
     assert _listed(admin, vault) == {
         "a.txt": b"the old one", "plan.txt": b"Bob's own plan", "Ada's plan.txt": b"from Ada"}
+
+
+def test_the_same_answer_for_all_is_for_the_files_the_window_names(admin, two):
+    vault, (ada, _), (_, bob_is) = two
+    plans = _mkfolder(admin, vault, "Plans")
+    ada.evaluate("() => loadVaultFiles()")
+    ada.evaluate(HOLD)
+    ada.locator(ROWS).get_by_text("Plans", exact=True).click()
+    ada.wait_for_function("(id) => state.currentFolderId === id && listedHere()", arg=plans, timeout=20000)
+    _pick(ada, "one.txt", b"mine, among the plans")
+    _held(ada)
+    ada.locator("#vault-breadcrumb .breadcrumb-item").first.click()
+    ada.wait_for_function("() => !state.currentFolderId && listedHere()", timeout=20000)
+    names = ("one.txt", "two.txt")
+    for name in names:
+        _pick(ada, name, b"mine")
+    ada.wait_for_function("() => window.__held === 3", timeout=20000)
+    for name in names:
+        _bob_takes(name, vault, bob_is, b"Bob's " + name.encode())
+    _bob_takes("one.txt", vault, bob_is, b"Bob's plan", folder=plans)
+    ada.evaluate("() => window.__go()")
+    # The first question may come before the others wait: closed, and asked for again when they do.
+    expect(ada.locator(QUESTION)).to_have_class(ACTIVE, timeout=20000)
+    for _ in range(3):
+        if ACTIVE.search(ada.locator(QUESTION).get_attribute("class")):
+            ada.locator(f"{QUESTION} .modal-close").click()
+        ada.wait_for_timeout(700)
+    assert not ACTIVE.search(ada.locator(QUESTION).get_attribute("class"))
+    ada.locator("#upload-tray").get_by_role("button", name="Choose what happens with this file").last.click()
+    expect(ada.locator("#uc-applyall-label")).to_have_text("Do the same with the other file that waits in this folder:")
+    expect(ada.locator("#uc-others li")).to_have_count(1)
+    expect(ada.locator("#uc-others")).to_contain_text("13 B")
+    expect(ada.locator("#uc-others")).to_contain_text(bob_is["_username"])
+    ada.locator("#uc-applyall").check(force=True)
+    _choose(ada, "overwrite")
+    for name in names:
+        expect(_row(ada, name).filter(has_text="Done")).to_have_count(1, timeout=20000)
+    at_the_top = _listed(admin, vault)
+    assert {name: at_the_top[name] for name in names} == dict.fromkeys(names, b"mine"), at_the_top
+    assert _listed(admin, vault, plans) == {"one.txt": b"Bob's plan"}, "a file in another folder, never shown, was replaced"
+    assert not ACTIVE.search(ada.locator(QUESTION).get_attribute("class")), "asked about a file that has its answer"
+
+
+def test_a_folder_pressed_while_another_is_being_opened_has_its_own_path(admin, two):
+    vault, (ada, _), _ = two
+    plans, beta = (_mkfolder(admin, vault, name) for name in ("Plans", "Beta"))
+    ada.evaluate("() => loadVaultFiles()")
+    ada.locator(ROWS).get_by_text("Beta", exact=True).wait_for()
+    ada.route(re.compile(rf"/vaults/{vault}/files\?.*folder_id={plans}"), lambda route: None)
+    for name in ("Plans", "Beta"):
+        ada.locator(ROWS).get_by_text(name, exact=True).click()
+        ada.wait_for_timeout(300)
+    ada.wait_for_function("(id) => state.currentFolderId === id && listedHere()", arg=beta, timeout=20000)
+    assert ada.evaluate("() => state.currentPath.map((p) => p.name)") == ["Beta"]
+    ada.unroute_all(behavior="ignoreErrors")
 
 
 def test_two_people_replace_one_file_at_once(admin, two):
@@ -241,7 +297,13 @@ def test_a_file_goes_into_the_folder_on_the_screen_or_nowhere(admin, two):
     ada.route(listing, lambda route: waiting.append(route))
     ada.locator(ROWS).get_by_text("Plans", exact=True).click()
     ada.wait_for_timeout(500)
-    # The folder is being opened: the page still shows the top.
+    # The folder is being opened: the page still shows the top. Nothing is put into either meanwhile.
+    for put in ("createFolder", "pasteMoveCopy"):
+        ada.evaluate("(f) => { state.moveCopyClip = [{ kind: 'file', id: 'x', action: 'copy', selected: true }]; "
+                     "window[f](); }", put)
+        expect(ada.locator("#toast-container")).to_contain_text("Try again when you see what is in it", timeout=8000)
+        ada.evaluate("() => { document.getElementById('toast-container').replaceChildren(); }")
+    expect(ada.locator("#confirm-modal")).not_to_have_class(ACTIVE)
     _pick(ada, "a.txt", b"for which folder?")
     expect(ada.locator("#toast-container")).to_contain_text("The folder is still being opened", timeout=8000)
     assert ada.locator("#upload-tray .up-row").count() == 0

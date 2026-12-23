@@ -906,9 +906,9 @@ process.stdout.write(JSON.stringify({ taken: ask('taken', { words: '20 B by olga
     # A file that took the name after the first answer: what it is, where that may be seen, and "Replace" only for
     # somebody who may.
     assert out["taken"] == [
-        "Another file has this name now", "was put into the folder while yours was on its way (20 B by olga). "
-        "Nothing was replaced, and yours is not stored yet.", "Replace that file", ""], out["taken"]
-    assert out["mayNot"][1].startswith("was put into the folder while yours was on its way. ")
+        "Another file has this name now", "is in this folder now (20 B by olga), and you were not asked about "
+        "that one. Nothing was replaced, and yours is not stored yet.", "Replace that file", ""], out["taken"]
+    assert out["mayNot"][1].startswith("is in this folder now, and you were not asked about that one. ")
     assert out["mayNot"][3] == "none" and out["row"] == ""
     existing = ["File already exists", "already exists in this folder.", "Replace the existing file"]
     assert out["file"] == existing and out["unsaid"] == existing      # and it is set back every time

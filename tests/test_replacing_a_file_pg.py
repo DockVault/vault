@@ -8,12 +8,14 @@ under another name. A write that says nothing replaces whatever has the name, as
 
 The finish, its storage and its stand-ins are those of test_chunked_finish_cancelled_pg.py.
 """
+import gc
 import json
 import secrets
 import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
+import psycopg2
 import pytest
 from sqlalchemy import event, text
 
@@ -27,6 +29,7 @@ from test_deleting_an_account_in_a_case_pg import _person, pg_url  # noqa: E402,
 from test_upload_link_finish_pg import _session, _staging, world  # noqa: E402,F401
 from app.api import api_server as api  # noqa: E402
 from app.core import models as m  # noqa: E402
+from app.core import removal_notes, retention  # noqa: E402
 from app.core.authorization import PermissionService  # noqa: E402
 from app.core.security import encrypt_object_field, name_blind_index  # noqa: E402
 from app.core.upload_chunk_crypto import seal_stream_to_file  # noqa: E402
@@ -308,6 +311,15 @@ def test_a_zero_knowledge_name_is_found_under_every_index_it_may_have(signed_in)
             return service.files_in_the_way(vault, w.vault, None, may, name_bi="new", name_bi_candidates=candidates)
         assert look(frozenset()) == [] and look(frozenset(), "new", "an old index") == [old]
         assert look(frozenset([old]), "new", "an old index") == []
+        # Two of one name, sealed under different keys: whoever names one is told of both, or never gets past them.
+        both = uuid.uuid4()
+        db.execute(text("INSERT INTO files (id, vault_id, size_bytes, storage_path, name_bi, enc_name, is_encrypted, "
+                        "created_at, updated_at) VALUES (:i, :v, 3, 'x/files/z', 'new', 'sealed', true, now(), null)"),
+                   {"i": both, "v": w.vault})
+        assert set(look(frozenset([old]), "new", "an old index")) == {old, both}
+        assert look(frozenset([old, both]), "new", "an old index") == []
+        told = api._name_taken(db, db.get(m.User, w.owner), vault, [old, both]).more["standing"]
+        assert {f["id"]: bool(f["modified"]) for f in told} == {str(old): True, str(both): False}
     finally:
         db.close()
 
@@ -339,6 +351,48 @@ def test_a_zero_knowledge_file_without_an_index_goes_when_it_is_named(signed_in)
         assert (db.get(m.Vault, w.vault).file_count, db.get(m.Vault, w.vault).total_size_bytes) == (2, 6)
     finally:
         db.close()
+
+
+def _answer_lost(w, monkeypatch):
+    """The next commit that stores a file goes through; its answer does not arrive, and the connection is gone."""
+    stores, real, lost = set(), w.engine.dialect.do_commit, []
+
+    def said(conn, cursor, statement, *_):
+        if statement.startswith("INSERT INTO files"):
+            stores.add(cursor.connection)
+
+    def commit(connection):
+        real(connection)
+        raw = getattr(connection, "dbapi_connection", connection)
+        if not lost and raw in stores:
+            lost.append(raw)
+            raw.close()
+            raise psycopg2.OperationalError("server closed the connection unexpectedly")
+    event.listen(w.engine, "before_cursor_execute", said)
+    monkeypatch.setattr(w.engine.dialect, "do_commit", commit)
+    return lost
+
+
+def test_a_replacement_whose_commit_was_not_answered_leaves_the_new_file_whole(signed_in, monkeypatch):
+    """The file was stored in place of the old one and the server was not told so: the old one is gone, so the new one
+    must stay, and the person hears that it is stored. The old one's bytes go too, on the next look at the notes."""
+    w = signed_in
+    old = _stored(w)
+    sid = _open(w)
+    lost = _answer_lost(w, monkeypatch)
+    answer = _finish(w, sid, replaces=[old])
+    assert lost, "the commit was answered"
+    files = _files(w)
+    assert [content for _, content in files.values()] == [b"the new one"] and old not in files, files
+    assert isinstance(answer, dict) and answer["id"] in files, answer
+    assert _state(w).paths < _state(w).blobs, "the old bytes are gone already: this test says nothing"
+    with w.engine.begin() as c:                             # what the vault's own database does at every deletion
+        c.execute(text("INSERT INTO retired_object_ids (id, kind, vault_id) VALUES (:i, 1, :v)"),
+                  {"i": old, "v": w.vault})
+    gc.collect()                                            # the finish that wrote the note is over
+    passed = retention.Pass(lambda: _session(w), batch_rows=100, budget_seconds=60)
+    assert removal_notes.sweep(passed, root=w.storage) == 1
+    assert _state(w).paths == _state(w).blobs and _files(w) == files
 
 
 def test_a_copy_and_a_move_say_it_too(signed_in):

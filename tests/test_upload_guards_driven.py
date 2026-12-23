@@ -370,7 +370,9 @@ const said = [], heard = {};
 const part = (id) => heard[id] = heard[id] || { id, on: new Set(), classes: new Set(), value: '', textContent: '',
     classList: { add: (c) => heard[id].classes.add(c), remove: (c) => heard[id].classes.delete(c) },
     addEventListener: (_, fn) => heard[id].on.add(fn), removeEventListener: (_, fn) => heard[id].on.delete(fn),
-    focus() {}, select() {}, closest: () => part('replace-row'), style: {}, click: () => [...heard[id].on].forEach((fn) => fn()) };
+    focus() {}, select() {}, replaceChildren() {}, style: {},
+    closest: () => part(id === 'uc-applyall' ? 'all-row' : 'replace-row'),
+    click: () => [...heard[id].on].forEach((fn) => fn()) };
 const radios = ['autorename', 'overwrite', 'rename'].map((value) => Object.assign(part('radio-' + value), { value }));
 const modal = Object.assign(part('upload-conflict-modal'), { querySelectorAll: () => radios,
     querySelector: () => radios.find((r) => r.checked) || null });

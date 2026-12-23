@@ -534,7 +534,7 @@ def test_a_name_taken_meanwhile_is_asked_about_and_nothing_is_sent_twice():
     r = out["replace"]
     assert r["log"] == [COMPLETE, COMPLETE] and r["status"] == "done", r
     assert r["told"] == [{"replaces": ["F"]}, {"replaces": ["G"]}], r
-    assert r["asked"] == [["X", "X - 2", "taken", {"words": "20 B by olga", "canReplace": True}]], r
+    assert r["asked"] == [["X", "X - 2", "taken", {"words": "20 B by olga", "canReplace": True, "others": []}]], r
     # Taken once more: asked once more, never replaced unasked.
     again = out["again"]
     assert again["status"] == "asks" and len(again["asked"]) == 2 and again["may"] == [], again
@@ -582,6 +582,32 @@ def test_an_answer_for_all_counts_for_the_rows_that_wait_now():
     assert out["signedOut"] == [[], 0], out["signedOut"]
 
 
+def test_the_answer_for_all_counts_only_for_the_rows_the_window_shows():
+    """The window lists the other rows that wait in the folder as it opens. One that begins to wait behind it, waits in
+    another folder or vault, or has another file in its way by the time of the answer was not shown, and asks for
+    itself; and none asks a second time while the answer is being carried out."""
+    out = _serve(TAKEN + """
+    const waits = (id, extra) => sent(id, id + '-sess', { status: 'asks', standing: [{ id: 'of-' + id, size: 1 }],
+        canReplace: true, mayReplace: [], fileName: id, ...extra });
+    const answered = (meanwhile) => ({ then: (done) => { meanwhile(); done({ action: 'overwrite', applyAll: true }); } });
+    const rows = () => Object.fromEntries([...um.items.values()].map((it) => [it.id, [it.status, it.mayReplace]]));
+    fresh(waits('o'), waits('p'), waits('folder', { folderId: 'D' }), waits('vault', { vaultId: 'W' }), waits('q'));
+    answers = [answered(() => { const late = waits('late'); um.items.set('late', late);
+        um.items.get('q').standing = [{ id: 'another', size: 2 }]; })]; questions.length = 0;
+    await um.choose('o'); await through();
+    out.shown = questions.slice(); out.rows = rows();
+    fresh(waits('o'), waits('p')); questions.length = 0; answers = [{ action: 'overwrite', applyAll: true }];
+    await Promise.all([um.choose('o'), um.choose('p')]); await through(); out.once = [questions.length, rows()];
+    """)
+    # (mutations: every row that waits when the answer comes; those of every folder; the next question before the
+    # answer is carried out -> red.)
+    assert out["shown"] == [["o", "o - 1", "taken", {"words": "1 B", "canReplace": True, "others": [
+        {"name": "p", "words": "1 B", "canReplace": True}, {"name": "q", "words": "1 B", "canReplace": True}]}]], out
+    assert out["rows"] == {"o": ["done", ["of-o"]], "p": ["done", ["of-p"]], "folder": ["asks", []],
+                           "vault": ["asks", []], "q": ["asks", []], "late": ["asks", []]}, out["rows"]
+    assert out["once"] == [1, {"o": ["done", ["of-o"]], "p": ["done", ["of-p"]]}], out["once"]
+
+
 def test_an_upload_that_waited_too_long_says_so_and_can_be_sent_again():
     out = _serve(TAKEN + """
     const gone = (status, detail) => ({ ok: false, status, json: async () => ({ detail }) });
@@ -592,6 +618,10 @@ def test_an_upload_that_waited_too_long_says_so_and_can_be_sent_again():
         log.length = 0; um.resume('o'); await um.lastRun; return { ...r, log: log.slice(), after: row('o').status }; };
     out.expired = await late(gone(410, 'Upload session expired'));
     out.gone = await late(gone(404, 'Upload session not found'), { isZk: true, clientFileId: 'obj' });
+    // One was sent before and its answer lost, or in a tab that was closed since: the file may be stored.
+    out.perhaps = [];
+    for (const extra of [{ finishUnanswered: true }, { restored: true }])
+        out.perhaps.push((await late(gone(404, 'Upload session not found'), extra)).row.error);
     fresh(ours({ replaces: null })); server.completes = [gone(404, 'Vault not found')];
     await um._run('o'); out.other = { error: row('o').error, session: um.items.get('o').sessionId };
     """)
@@ -603,6 +633,7 @@ def test_an_upload_that_waited_too_long_says_so_and_can_be_sent_again():
         assert r["session"] is None and r["held"] == 0, r
         assert r["log"][:2] == ["init", "PUT /vaults/V/uploads/renewed-sess/chunks/0"] and r["after"] == "done", r
     assert out["gone"]["records"][0] == "new-sess"
+    assert all("It may have stored the file before that" in e and "Nothing" not in e for e in out["perhaps"]), out
     assert out["other"] == {"error": "Vault not found", "session": "new-sess"}
 
 

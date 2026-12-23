@@ -16848,6 +16848,7 @@ function listedHere() {
 // so, or '' where nothing had to change.
 function backToTheListed(vault) {
     const l = state.listed;
+    if (state.unlockedVaultId !== vault.id) return '';      // the vault itself is being opened: nothing is shown yet
     if (!l || l.vaultId !== vault.id || l.files !== state.currentFiles || listedHere()) return '';
     state.currentFolderId = l.folderId;
     state.currentPath = [...l.path];
@@ -18001,6 +18002,7 @@ async function pasteMoveCopy(verb) {
     if (!targets.length) return;
     const destVaultId = state.currentVaultId;
     if (!destVaultId) { showError('Open a vault to paste into.'); return; }
+    if (folderIsBeingOpened()) return;
     const destFolderId = state.currentFolderId || null;
     const destPath = _ciCurrentPath();
     const destName = (state.currentVault && state.currentVault.name) || '';
@@ -18199,10 +18201,19 @@ function updateBreadcrumb() {
     });
 }
 
+// Something is about to be put into the open folder: not while the page still shows another one. Says so.
+function folderIsBeingOpened() {
+    if (listedHere()) return false;
+    showError('The folder is still being opened. Try again when you see what is in it.');
+    return true;
+}
+
 // Open folder
 async function openFolder(folderId, folderName) {
-    // Add to path
-    state.currentPath.push({ id: folderId, name: folderName });
+    // It was pressed in the list on the screen: the folder before, when another one is still being opened.
+    const l = state.listed;
+    const from = l && !listedHere() && state.currentVault && l.vaultId === state.currentVault.id ? l.path : state.currentPath;
+    state.currentPath = [...from, { id: folderId, name: folderName }];
     state.currentFolderId = folderId;
 
     // Reload files
@@ -24132,6 +24143,8 @@ const uploadManager = {
             const zkComplete = it.isZk && it.clientFileId;
             let takenBack = false;                         // cancelled or paused while the server was busy
             const wanted = () => !(takenBack = !!(it.cancelled || it.paused));
+            const before = !!it.finishUnanswered;          // one was sent whose answer never came
+            it.finishUnanswered = true;
             const c = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}/complete`, {
                 method: 'POST',
                 headers: { ...this._vaultHeaders(it.vaultId), 'Content-Type': 'application/json' },
@@ -24144,6 +24157,7 @@ const uploadManager = {
                         : { file_name: it.fileName } } : {}),
                 }),
             }, undefined, wanted);
+            it.finishUnanswered = before && (takenBack || c.status === 404 || c.status === 410);
             if (takenBack) {                               // not committed, by the rule above
                 if (it.cancelled || it.status === 'error') return;
                 it.status = 'paused'; this.render(); return;
@@ -24246,6 +24260,9 @@ const uploadManager = {
     // Its time ran out, perhaps while it waited for an answer, and the server has let go of its bytes: the next run
     // opens a new session and sends every one again. Answers the error that says so.
     async _overdue(it) {
+        // Finished before, perhaps, with its answer lost, or in a tab that was closed: then the file may be stored.
+        const perhapsStored = it.finishUnanswered || it.restored;
+        it.finishUnanswered = false;
         if (it.isZk && it.sessionId) await zkUploadStore.delete(it.sessionId);
         it.sessionId = null;
         it.received = new Set();
@@ -24254,8 +24271,10 @@ const uploadManager = {
         it.frameMacs = null;
         it.renamed = false;                                // the new session is opened under the name it has now
         it.sendAgain = true;
-        return Object.assign(new Error('This upload waited too long and the server removed what it had of it. Nothing '
-            + 'was stored or replaced. Press Send again to upload the file from the start.'), { overdue: true });
+        return Object.assign(new Error('This upload waited too long and the server removed what it had of it. '
+            + (perhapsStored ? 'It may have stored the file before that: look for it in the folder first. '
+                : 'Nothing was stored or replaced. ')
+            + 'Press Send again to upload the file from the start.'), { overdue: true });
     },
 
     // ---- A name that another file has after all --------------------------------------------------
@@ -24278,11 +24297,11 @@ const uploadManager = {
 
     // What stands in the way, in words.
     _standingWords(it) {
-        const f = (it.standing || [])[0];
-        if (!f) return '';
-        const at = parseServerTime(f.modified);
-        const when = at ? `, changed ${at.toLocaleString()}` : '';
-        return formatBytes(f.size || 0) + when + (f.modified_by_name ? ` by ${f.modified_by_name}` : '');
+        return (it.standing || []).map((f) => {            // more than one: sealed under different keys
+            const at = f.modified ? parseServerTime(f.modified) : null;
+            const when = at ? `, changed ${at.toLocaleString()}` : '';
+            return formatBytes(f.size || 0) + when + (f.modified_by_name ? ` by ${f.modified_by_name}` : '');
+        }).join('; and ');
     },
 
     // The question about a row that waits for its answer. `byItself`: not asked for by a click, so it gives way to
@@ -24292,19 +24311,40 @@ const uploadManager = {
         if (!it || it.status !== 'asks' || it.choosing) return;
         it.choosing = true;
         const epoch = this._epoch || 0;
-        const waits = (row) => (this._epoch || 0) === epoch && this.items.get(row.id) === row && row.status === 'asks';
+        const waits = (row) => (this._epoch || 0) === epoch && this.items.get(row.id) === row
+            && row.status === 'asks' && !row.answering;
         try {
             const name = await this._ownName(it);
-            const answer = await askInTurn(() => {
-                if (!waits(it) || (byItself && document.querySelector('.modal.active'))) return null;
-                return resolveUploadConflict(name, this._freeName(it, name), 'taken',
-                    { words: this._standingWords(it), canReplace: it.canReplace });
+            // The other rows that wait in this folder, as they are when the window opens: it lists each with what is in
+            // its way, and "Do the same" is for those and no other. One that begins to wait behind the window, or
+            // waits in another folder, was not shown, and asks for itself.
+            let answered = [];
+            const answer = await askInTurn(async () => {
+                if (!waits(it)) return null;
+                const shown = [it, ...[...this.items.values()].filter(o => o !== it && waits(o) && this._samePlace(o, it))]
+                    .map(row => ({ row, standing: row.standing }));
+                const others = [];
+                for (const { row } of shown.slice(1)) {
+                    others.push({ name: await this._ownName(row), words: this._standingWords(row), canReplace: row.canReplace });
+                }
+                const still = (s) => waits(s.row) && s.row.standing === s.standing;
+                if (!still(shown[0]) || (byItself && document.querySelector('.modal.active'))) return null;
+                const said = await resolveUploadConflict(name, this._freeName(it, name), 'taken',
+                    { words: this._standingWords(it), canReplace: it.canReplace, others });
+                if (said.closed || !still(shown[0])) return null;    // closed: the row goes on waiting
+                answered = (said.applyAll && said.action !== 'rename' ? shown : shown.slice(0, 1))
+                    .filter(still).map(s => s.row);
+                answered.forEach(row => { row.answering = true; });  // before the next question may open
+                return said;
             });
-            if (!answer || answer.closed || !waits(it)) return;      // closed: the row goes on waiting
-            // "Apply to all" is for the rows that wait for an answer now: the person sees what is in the way of each.
-            const rows = answer.applyAll && answer.action !== 'rename'
-                ? [...this.items.values()].filter(o => o.status === 'asks') : [it];
-            for (const row of rows) if (waits(row)) await this._answered(row, answer);
+            try {
+                for (const row of answered) {
+                    row.answering = false;
+                    if (waits(row)) await this._answered(row, answer);
+                }
+            } finally {
+                answered.forEach(row => { row.answering = false; });
+            }
         } finally {
             it.choosing = false;
         }
@@ -25327,8 +25367,8 @@ function resolveUploadConflict(name, autoName, heldBy, standing) {
         say('uc-title', uploading ? 'File is still uploading' : taken ? 'Another file has this name now'
             : 'File already exists');
         say('uc-what', uploading ? 'is still being uploaded to this folder.' : !taken ? 'already exists in this folder.'
-            : `was put into the folder while yours was on its way${standing.words ? ` (${standing.words})` : ''}. `
-              + 'Nothing was replaced, and yours is not stored yet.');
+            : `is in this folder now${standing.words ? ` (${standing.words})` : ''}, and you were not asked about that `
+              + 'one. Nothing was replaced, and yours is not stored yet.');
         say('uc-replace-label', uploading ? 'Replace the upload in progress' : taken ? 'Replace that file'
             : 'Replace the existing file');
         const replaceRow = document.getElementById('uc-replace-label').closest('label');
@@ -25340,6 +25380,21 @@ function resolveUploadConflict(name, autoName, heldBy, standing) {
         radios.forEach(r => { r.checked = (r.value === 'autorename'); });
         renameInput.value = autoName; renameInput.disabled = true;
         applyAll.checked = false;
+        // A file that has the name after all: the box is for the others that wait, and each is named here.
+        const others = taken ? (standing.others || []) : null;
+        applyAll.closest('label').style.display = others && !others.length ? 'none' : '';
+        say('uc-applyall-label', !others ? 'Apply to all remaining conflicts'
+            : others.length === 1 ? 'Do the same with the other file that waits in this folder:'
+            : `Do the same with the ${others.length} other files that wait in this folder:`);
+        const list = document.getElementById('uc-others');
+        list.hidden = !(others && others.length);
+        list.replaceChildren(...(others || []).map((o) => {
+            const li = document.createElement('li'), own = document.createElement('strong');
+            own.className = 'mono'; own.textContent = o.name;
+            li.append(own, (o.words ? `: there is one of ${o.words}` : '')
+                + (o.canReplace ? '' : ' (you may not replace it)'));
+            return li;
+        }));
         const problem = document.getElementById('uc-error');
         problem.hidden = true;
 
@@ -25863,6 +25918,7 @@ async function createFolder() {
         showError('You have read-only access to this vault.');
         return;
     }
+    if (folderIsBeingOpened()) return;
     const folderName = await showPrompt(
         'Enter a name for the new folder.',
         'New folder',

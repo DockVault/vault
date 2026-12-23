@@ -1784,9 +1784,11 @@ class VaultService:
 
     def files_in_the_way(self, vault, vault_id, folder_id, may_replace, *, filename=None, name_bi=None,
                          name_bi_candidates=None, locked=False) -> list:
-        """The ids of the files that have the name in the folder (None: the vault's root) and are not among
-        ``may_replace``, the ones the write was told to replace. An expired file holds no name. ``locked``: their rows
-        are held until the transaction ends; the caller holds the vault's."""
+        """The ids of the files that have the name in the folder (None: the vault's root), when one of them is not among
+        ``may_replace``, the ones the write was told to replace; else none. All of them: a zero-knowledge vault can
+        have two of one name, sealed under different keys, and whoever is told of one at a time never gets past them.
+        An expired file holds no name. ``locked``: their rows are held until the transaction ends; the caller holds
+        the vault's."""
         match = self._has_the_name(vault, filename, name_bi, name_bi_candidates)
         if match is None:
             return []
@@ -1794,7 +1796,8 @@ class VaultService:
                                               file_expiry.live_clause())
         if locked:
             found = found.with_for_update(of=File)
-        return [fid for (fid,) in found.all() if fid not in may_replace]
+        ids = [fid for (fid,) in found.all()]
+        return [] if may_replace.issuperset(ids) else ids
 
     def _stage_same_name_replacement(self, vault, vault_id, folder_id, *,
                                      filename: Optional[str] = None,

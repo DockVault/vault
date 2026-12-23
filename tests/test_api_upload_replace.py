@@ -106,6 +106,17 @@ def test_a_name_that_is_taken_is_refused_with_what_stands_there(admin, temp_vaul
     assert new != old and content == b"the new one"
 
 
+def test_several_files_at_once_say_which_were_stored(admin, temp_vault):
+    vid, first, second = temp_vault["id"], unique("first") + ".txt", unique("second") + ".txt"
+    assert _upload(admin, vid, second, b"the old one").status_code == 200
+    refused = admin.post(f"/vaults/{vid}/files", params={"replaces": "none"},
+                         files=[("files", (n, b"new", "text/plain")) for n in (first, second)])
+    assert refused.status_code == 409, refused.text
+    said = refused.json()
+    assert "the files before it were" in said["detail"] and [f["name"] for f in said["files"]] == [first], said
+    assert _the_file(admin, vid, first)[1] == b"new" and _the_file(admin, vid, second)[1] == b"the old one"
+
+
 def test_an_upload_by_somebody_who_lost_the_right_to_write_is_refused_at_its_end(
         admin, temp_vault, temp_user, temp_user_client):
     vid, name = temp_vault["id"], unique("plan") + ".txt"
