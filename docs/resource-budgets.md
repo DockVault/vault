@@ -464,7 +464,8 @@ about 1,050 requests a minute, with 1,860 sign-ins and 540 over SFTP, 3,190 smal
 stored and deleted, 400 long notes and 580 previews. More people or larger files at once may need more. But a command
 that is run on the host beside a busy vault (`python dockvault.py accounts` and the others that work in its container)
 needs up to 160 MiB of its own for a moment, and looks first whether that is free. With 25 people at work, 10 of 10
-such commands went through in 512 MiB; in 448, 10 of 10 found too little and did nothing.
+such commands went through in 512 MiB; in 448, 10 of 10 found too little and did nothing. And 448 MiB have 64 places for
+connections where 512 have 137 (Connections, below), so a crowd that opens the page at once waits longer.
 
 What it does not yet do is count everything at once: in 512 MiB with the SFTP server, twelve large transfers,
 eight previews and 25 people signing in at the same moment went through in two runs of three, with a peak of 502 MiB,
