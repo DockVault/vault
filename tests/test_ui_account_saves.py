@@ -180,12 +180,13 @@ def test_a_second_press_closes_it_and_the_answer_is_told_all_the_same(page: Page
     _toast(page, SAVES[save][5] + "The vault is busy. Try again.")
     expect(page.locator(WINDOW)).to_be_hidden()
     # What was typed is there again, with why it was refused; a password never is.
-    open_account(page, SAVES[save][3])
-    if save == "password":
-        expect(page.locator("#us-password-form")).to_be_hidden()
-        assert [page.input_value(i) for i in ("#us-cur-pw", "#us-new-pw", "#us-new-pw2")] == [""] * 3
-        return
+    page.locator(".toast", has_text=SAVES[save][5]).get_by_role("button", name="Show").click()
     expect(page.locator(".us-page:visible")).to_contain_text("The vault is busy. Try again.", timeout=10000)
+    if save == "password":
+        expect(page.locator("#us-password-form")).to_be_visible()
+        assert [page.input_value(i) for i in ("#us-cur-pw", "#us-new-pw", "#us-new-pw2")] == [""] * 3
+        assert _dots(page) == []
+        return
     if SAVES[save][6]:
         field, typed = SAVES[save][6]
         expect(page.locator(field)).to_have_value(typed)
@@ -589,11 +590,15 @@ def test_the_window_closed_over_a_password_that_waits_does_not_send_it_and_says_
     page.click("#us-close")
     page.click("#us-close")
     expect(page.locator(WINDOW)).to_be_hidden()
-    _toast(page, "Your password was not changed: this window was closed before it was sent.")
+    why = "Your password was not changed: this window was closed before it was sent."
+    _toast(page, why)
     _release(page)
     _toast(page, "Details saved")
     page.wait_for_timeout(500)
     assert sent == []
+    page.locator(".toast", has_text=why).get_by_role("button", name="Show").click()
+    expect(page.locator("#us-password-error")).to_have_text("This window was closed before it was sent.")
+    assert [page.input_value(i) for i in ("#us-cur-pw", "#us-new-pw", "#us-new-pw2")] == [""] * 3
 
 
 def test_a_password_that_was_dropped_with_the_window_asks_nothing_about_what_is_typed_since(page: Page, opened):

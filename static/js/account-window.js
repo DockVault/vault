@@ -400,6 +400,7 @@
             said: 'Password updated',
             refused: (err, focus) => refused(err, 'The vault cannot take this password.',
                 { password: 'us-cur-pw', field: 'us-new-pw', form: 'us-password-error' }, focus),
+            put: () => showForm('us-password-form', 'us-password-change', true),        // empty, for the reason
             home: 'us-password-change',
         });
     }

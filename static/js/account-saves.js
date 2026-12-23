@@ -29,7 +29,8 @@
  *       again     in place of look, true: the request may go once more, for that changes nothing it has done
  *       perhaps   what to say when that cannot be told either. Without it, from failed: 'Your details may have been
  *                 saved.' next: what to do then, said in the form alone
- *       put       () => what was typed goes back into the form, which was emptied as the window closed
+ *       put       () => what was typed goes back into the form, which was emptied as the window closed. A password does
+ *                 not: its form is open for the reason
  *       home      where the focus goes when it is done: an id, or a function that answers one
  *       later     (answer) => in place of done, at the next opening, when the window was closed meanwhile
  *   AccountSaves.has(form), tabs()  -> whether it is being saved; the tabs on which something is.
@@ -202,6 +203,11 @@
         told(job, await lookFor(job), null);
     }
 
+    // Said at the next opening, in the form as it was.
+    function refuse(job, error) {
+        owed.set(job.form, () => { job.put(); job.refused(error, false); });
+    }
+
     function told(job, { answer, error }, pressed) {
         if (running.get(job.form) !== job) return;          // signed out meanwhile
         running.delete(job.form);
@@ -213,7 +219,7 @@
             const here = open && job.refused && (job.put || !job.left);
             if (here) job.refused(error, seen);
             else if (job.put && error.unanswered && !error.read && job.look) owed.set(job.form, () => lookAgain(job));
-            else if (job.put) owed.set(job.form, () => { job.put(); job.refused(error, false); });
+            else if (job.put) refuse(job, error);
             if (!seen || !here) tell(job, error.unanswered ? error.sentence : job.failed + ': ' + reason(error));
         } else {
             (job.fields || []).forEach((field) => { clock += 1; changed.set(field, clock); });
@@ -249,6 +255,7 @@
         [...running.values()].forEach((job) => {
             if (!job.waiting) { job.left = true; return; }
             drop(job);
+            refuse(job, { sentence: 'This window was closed before it was sent.' });
             tell(job, job.failed + ': this window was closed before it was sent.');
         });
     }
