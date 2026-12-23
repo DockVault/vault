@@ -148,7 +148,7 @@ def test_someone_from_outside_sees_only_their_rooms(page: Page, people, errors, 
     labels = page.locator(".sidebar-nav:not(.sidebar-settings-nav) .nav-group-label")
     expect(labels.filter(has_text="Collaborate")).to_be_visible()
     expect(labels.filter(has_text="Storage")).to_be_hidden()
-    rail = page.locator(".sidebar-nav:not(.sidebar-settings-nav)")
+    rail = page.locator("nav.sidebar-nav:not(.sidebar-settings-nav)")
     assert rail.evaluate(
         "n => { const l = [...n.querySelectorAll('.nav-group-label')].find(e => e.textContent === 'Collaborate');"
         " let s = l.nextElementSibling; const run = [];"

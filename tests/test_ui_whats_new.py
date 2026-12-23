@@ -189,6 +189,24 @@ def test_the_dot_sits_on_the_folded_menus_icon(page: Page, person):
     assert dot["x"] > icon["x"] and dot["x"] + dot["width"] <= bar["x"] + bar["width"], (icon, dot, bar)
 
 
+@pytest.mark.parametrize("skin", ["v2", "v1"])
+@pytest.mark.parametrize("size", [DESKTOP, {"width": 1280, "height": 420}, PHONE], ids=["wide", "low", "phone"])
+def test_the_entry_stands_on_its_own_at_the_foot_of_the_menu(page: Page, person, skin, size):
+    _sign_in(page, person, skin=skin, size=size)
+    if size is PHONE:
+        page.click("#mobile-nav-toggle")
+        expect(page.locator("#sidebar")).to_be_in_viewport()
+    entry = page.locator("#nav-whats-new")
+    entry.scroll_into_view_if_needed()
+    rail, foot = page.locator("#sidebar").bounding_box(), entry.bounding_box()
+    others = page.locator("#sidebar .sidebar-item:visible:not(#nav-whats-new)")
+    last = max(box["y"] + box["height"] for box in (o.bounding_box() for o in others.all()))
+    assert foot["y"] - last >= 16, "apart from the last entry above it, also where the menu is longer than the window"
+    assert 0 <= rail["y"] + rail["height"] - foot["y"] - foot["height"] <= 48, (rail, foot)
+    entry.click()
+    expect(page.locator("#whats-new-section")).to_be_visible()
+
+
 def test_a_new_account_is_told_nothing(page: Page, person):
     _sign_in(page, person)
     expect(page.locator("#nav-whats-new-dot")).to_be_hidden()

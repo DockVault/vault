@@ -1263,6 +1263,8 @@ body.settings-mode .sidebar > .sidebar-nav:not(.sidebar-settings-nav) { display:
     flex-direction: column;
     gap: var(--space-xs);
 }
+/* What's new, at the foot of the rail; below the menu where that is longer than the window. */
+.sidebar-nav.sidebar-foot { margin-top: auto; padding-top: var(--space-lg); padding-bottom: 0; }
 
 .sidebar-item {
     display: flex;

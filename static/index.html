@@ -12,7 +12,7 @@
     <!-- What a phone shows when the vault is added to its Home Screen, with the brand's name (app/routers/info.py). -->
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="stylesheet" href="/static/css/theme.css?v=20261213a" integrity="sha384-F0tnvO75SBCcn+g/ST7mGogq2g6FZKAYY7lGFYCztLTaBM6oc6rCeHKgkyXMUEqS">
-    <link rel="stylesheet" href="/static/css/components.css?v=20261222a" integrity="sha384-/KQwcif34T8E9xI420ONlKxCVTi+lq5hEpxoVxOcgdv5LpFt2t6Nh1BcDjBbxaq6">
+    <link rel="stylesheet" href="/static/css/components.css?v=20261222a" integrity="sha384-W7fWhTXzPczsRc1Q8NQBMGErmN4EneY9zYZPl55FaV9gscuF61TRWCCNLmKOG7UL">
     <link rel="stylesheet" href="/static/css/utilities.css?v=20261117a" integrity="sha384-2NkF9P/agT2PgPmYfUVMC+NdrAfRnyIgVXPRrqUgtCgX2bzqsTmPd0IXsgB4oQsD">
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2" crossorigin>
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2" crossorigin>
@@ -514,13 +514,6 @@
                         <span class="sidebar-icon"><svg class="icon"><use href="#i-dashboard"/></svg></span>
                         <span class="sidebar-text">Dashboard</span>
                     </a>
-                    <!-- Shown once the server says what is new to this person (static/js/whats-new.js). -->
-                    <a href="#" class="sidebar-item" data-section="whats-new" id="nav-whats-new" style="display:none;">
-                        <span class="sidebar-icon"><svg class="icon"><use href="#i-new"/></svg></span>
-                        <span class="sidebar-text">What's new</span>
-                        <span class="wt-sr-only" id="nav-whats-new-said" hidden>, new since your last visit</span>
-                        <span class="wn-dot" id="nav-whats-new-dot" aria-hidden="true" hidden></span>
-                    </a>
                     <a href="#" class="sidebar-item" data-section="vaults">
                         <span class="sidebar-icon"><svg class="icon"><use href="#i-vault"/></svg></span>
                         <span class="sidebar-text">Vaults</span>
@@ -577,6 +570,16 @@
                         <span class="sidebar-text">Settings</span>
                     </a>
                 </nav>
+                <!-- On its own at the foot of the rail, apart from what is worked with every day. -->
+                <div class="sidebar-nav sidebar-foot">
+                    <!-- Shown once the server says what is new to this person (static/js/whats-new.js). -->
+                    <a href="#" class="sidebar-item" data-section="whats-new" id="nav-whats-new" style="display:none;">
+                        <span class="sidebar-icon"><svg class="icon"><use href="#i-new"/></svg></span>
+                        <span class="sidebar-text">What's new</span>
+                        <span class="wt-sr-only" id="nav-whats-new-said" hidden>, new since your last visit</span>
+                        <span class="wn-dot" id="nav-whats-new-dot" aria-hidden="true" hidden></span>
+                    </a>
+                </div>
             </aside>
             <!-- Phone width: the sidebar is a drawer; tapping outside it closes it. -->
             <div class="sidebar-backdrop" id="sidebar-backdrop" hidden></div>
