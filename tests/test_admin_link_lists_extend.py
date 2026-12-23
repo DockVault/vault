@@ -34,7 +34,8 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 _FUNCTIONS = ("parseServerTime", "formatServerTime", "_fmtLinkExpiry", "_rcExpiryText", "_fromLocalInputValue",
               "_toLocalInputValue", "_canExtendExpiry", "_adminExtendButton", "openExtendExpiry", "saveExtendExpiry",
               "_nlEl", "_pflEl", "_rcEl", "_mbFromBytes", "loadAdminNoteLinks", "renderAdminNoteLinks",
-              "loadAdminPublicLinks", "renderAdminPublicLinks", "loadAdminReceivers", "renderAdminReceivers")
+              "loadAdminPublicLinks", "renderAdminPublicLinks", "loadAdminReceivers", "renderAdminReceivers",
+              "adminPauseReceiver")
 _CONSTANTS = ("_EXTEND_PATHS", "_NOTE_LINK_STATUS_LABEL", "_PFL_STATUS_LABEL", "_RC_STATUS_LABEL")
 # The table helpers the lists draw with, as the page defines them, taken as the runs of source they sit in.
 _RUNS = (("function _svgIcon(", "async function loadShared("),
@@ -169,6 +170,41 @@ out(seen);
     # An upload link also while its maker paused it, and it is revoked from every state but revoked.
     assert got["receiver"] == [["Extend", "Revoke"], ["Extend", "Revoke"], ["Revoke"], ["Revoke"], ["Revoke"],
                                [], ["Revoke"], ["Revoke"], ["Extend", "Revoke"]]
+
+
+def test_who_does_not_end_somebodys_upload_link_is_offered_to_pause_it():
+    """may_revoke false, said to a temporary administrator on a personal deployment: Pause in place of Revoke, on a link
+    that takes uploads, with what it does said first; the request is the revoke's, which the server answers by pausing.
+    Mutation: Revoke still offered, whose question says the files are deleted: caught."""
+    got = page_node(r"""
+const kept = (more) => row(Object.assign({ may_revoke: false, may_extend: false }, more));
+let questions = [];
+let yes = false;
+global.showConfirm = async (message, title, _input, label) => {
+    questions.push([title, message, label].join(' | '));
+    return yes;
+};
+renderAdminReceivers({ receivers: [kept({ id: 'a' }), kept({ status: 'paused' }), kept({ status: 'expired' }),
+                                   kept({ status: 'exhausted' }), kept({ status: 'revoked' }), row({})] });
+const offered = buttons('rc-admin-links');
+const pause = document.getElementById('rc-admin-links').querySelectorAll('tbody button')[0];
+let paused = true;
+server = (method, path) => (method === 'POST' ? { ok: true, revoked: false, paused } : { receivers: [], total: 0 });
+asked.length = 0; toasts.length = 0;
+pause.click(); await settle();
+const declined = asked.length;
+yes = true;
+pause.click(); await settle();
+paused = false;
+pause.click(); await settle();
+out({ offered, questions, declined, posts: asked.filter((a) => a.method === 'POST').map((a) => a.path),
+      said: toasts.slice() });
+""")
+    assert got["offered"] == [["Pause"], [], [], [], [], ["Extend", "Revoke"]]
+    assert set(got["questions"]) == {"Pause this upload link? | It takes no more uploads until its owner resumes it. "
+                                     "The files it received stay as they are. | Pause"}
+    assert got["declined"] == 0 and got["posts"] == ["/admin/receivers/a/revoke"] * 2
+    assert got["said"] == ["Upload link paused", "The upload link had ended already"]
 
 
 def test_extend_from_an_administrators_list_sends_the_makers_request_and_stops_at_the_types_ceiling():

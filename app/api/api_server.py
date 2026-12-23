@@ -21715,6 +21715,30 @@ def _revoke_locked(db, receiver_id, actor, client_ip, action, *, details=None) -
     return live
 
 
+def _pause_for_its_owner(db, receiver_id, actor, client_ip) -> dict:
+    """Pause somebody else's upload link and commit: what a temporary administrator on a personal deployment does where
+    another revokes it (run_admins.pauses_links). Its owner sees it paused, and resumes or ends it. A link that has
+    ended takes no uploads already, and stays as it is. The link is read again under its row's lock."""
+    r = db.query(Receiver).filter(Receiver.id == receiver_id).populate_existing().with_for_update().first()
+    if r is None:
+        raise HTTPException(status_code=404, detail="Upload link not found")
+    pausing = _receiver_status(r) == "active"
+    if pausing:
+        r.paused = True
+    answer = {"ok": True, "id": str(receiver_id), "revoked": bool(r.revoked), "paused": bool(r.paused),
+              "vault_deleted": False, "ended_now": False}
+    owner_id = str(r.owner_id)
+    db.commit()
+    if pausing:
+        try:
+            AuditLogger(db).log_action(
+                action="receiver_pause", status="success", user=actor, resource_type="receiver",
+                resource_id=str(receiver_id), details={"owner_id": owner_id}, ip_address=client_ip)
+        except Exception:
+            pass
+    return answer
+
+
 @app.post("/receivers/{receiver_id}/move-to-main-vault")
 @require_endpoint_permission("FILE_DELETE")
 async def move_receiver_files_to_main_vault(
@@ -21920,6 +21944,9 @@ async def admin_list_receivers(
     keep_days = receiver_policy.keep_days_after_close(_global_settings_blob(db))
     listed = [run_admins.without_words(current_user, _receiver_admin_dict(r, tags.get(r.tag_id), owners.get(r.owner_id),
                                                                           keep_days)) for r in rows]
+    if run_admins.pauses_links(current_user):       # it pauses a link and does not end it: the page offers that
+        for row in listed:
+            row["may_revoke"] = False
     if page is not None:
         return paging.envelope("receivers", listed, total, page, page_active_count=active, capped=False)
     return {"receivers": listed, "active_count": active, "total": len(rows), "capped": len(rows) >= _CAP}
@@ -21940,14 +21967,21 @@ async def admin_revoke_receiver(
     (app/core/emptied_link_vaults.py; ``vault_deleted`` says so). ``ended_now`` says whether this revoke ended the
     link, or found it ended already.
 
+    A temporary administrator on a personal deployment pauses the link instead (run_admins.pauses_links): it takes no
+    more uploads, and nothing changes for its files or its vault. The answer says so: ``revoked`` as the link is,
+    ``paused`` true.
+
     The link's vault's row and then the link's are locked before the link changes, as the owner's revoke does
     (_revoke_locked); in a worker thread, so a wait for them never holds the event loop."""
     client_ip = get_client_ip(request)
+    from app.core import run_admins
 
     def _revoke():
         r = db.query(Receiver).filter(Receiver.id == receiver_id).first()
         if not r:
             raise HTTPException(status_code=404, detail="Upload link not found")
+        if run_admins.pauses_links(current_user):
+            return _pause_for_its_owner(db, receiver_id, current_user, client_ip)
         ended_now = _revoke_locked(db, receiver_id, current_user, client_ip, action="receiver_admin_revoke",
                                    details={"owner_id": str(r.owner_id)})
         gone = emptied_link_vaults.remove_if_emptied(db, receiver_id, actor=current_user, ip_address=client_ip)
@@ -30716,10 +30750,13 @@ async def cleanup_upload_sessions(
     untouched. Pass ``idle_minutes`` to also force-reclaim active sessions whose last chunk
     landed longer than that ago (``idle_minutes=0`` hard-purges every active session — use to
     clear stalled uploads before the full TTL). Pass ``vault_id`` to confine the sweep to one
-    vault. Admin only; the operation is audited.
+    vault. Admin only; the operation is audited. A temporary administrator ends only uploads that stood still for an
+    hour or more (run_admins.refuse_ending_uploads).
     """
     if idle_minutes is not None and idle_minutes < 0:
         raise HTTPException(status_code=400, detail="idle_minutes must be >= 0")
+    from app.core import run_admins
+    run_admins.refuse_ending_uploads(current_user, idle_minutes)
 
     result = _sweep_orphaned_upload_chunks(db, idle_minutes=idle_minutes, vault_id=vault_id)
 

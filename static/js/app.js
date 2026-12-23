@@ -10702,6 +10702,10 @@ async function deleteUser(userId, username) {
     }
 }
 
+// What an account does not get back when it is enabled again, said before it is disabled.
+const KEYS_LOST_WHEN_DISABLED = 'It also loses its keys to other people\u2019s zero-knowledge vaults. Enabling the '
+    + 'account again does not bring them back: each vault\u2019s owner has to give access again.';
+
 // A deletion refused because a compliance case keeps the account (an open case or a legal hold holds the person, they
 // are a case's auditor, or a released hold keeps them until its purge): the refusal in the server's words and, when
 // the server says this administrator may disable the account (held_by_case.may_disable), a "Disable instead" button
@@ -10715,7 +10719,7 @@ async function offerDisableInstead(userId, username, refusal) {
     }
     const disable = await showConfirm(
         `${refusal.message} You can disable the account instead: ${username} can no longer sign in, and the ` +
-        'account stays for the case.',
+        'account stays for the case. ' + KEYS_LOST_WHEN_DISABLED,
         `"${username}" cannot be deleted`, null, 'Disable instead');
     if (!disable) return false;
     try {
@@ -28693,7 +28697,15 @@ function renderAdminReceivers(data) {
             const extend = _adminExtendButton('receiver', r, 'upload link', () => loadAdminReceivers());
             if (extend) acts.appendChild(extend);
         }
-        if (r.status !== 'revoked') {
+        if (r.may_revoke === false) {
+            // The server says this administrator pauses somebody else's link, and does not end it. Only one that takes
+            // uploads has anything to pause.
+            if (r.status === 'active') {
+                const pause = _el('button', 'btn btn-ghost btn-sm', 'Pause'); pause.type = 'button';
+                pause.addEventListener('click', () => adminPauseReceiver(r.id));
+                acts.appendChild(pause);
+            }
+        } else if (r.status !== 'revoked') {
             const rv = _el('button', 'btn btn-ghost btn-sm', 'Revoke'); rv.type = 'button';
             rv.addEventListener('click', () => adminRevokeReceiver(r.id, r.status, r.vault_goes_when_empty));
             acts.appendChild(rv);
@@ -28720,6 +28732,20 @@ async function adminRevokeReceiver(id, status, goes) {
         await loadAdminReceivers();
     }
     catch (e) { showError((e && e.message) || 'Could not revoke the upload link'); }
+}
+
+// The pause of someone's upload link by an administrator who does not end it (the list's may_revoke false). The same
+// request as a revoke: the server pauses the link for them, and answers so.
+async function adminPauseReceiver(id) {
+    const ok = await showConfirm('It takes no more uploads until its owner resumes it. The files it received stay as '
+        + 'they are.', 'Pause this upload link?', null, 'Pause');
+    if (!ok) return;
+    try {
+        const out = await apiRequest('/admin/receivers/' + id + '/revoke', { method: 'POST' });
+        showSuccess(out && out.paused ? 'Upload link paused' : 'The upload link had ended already');
+        await loadAdminReceivers();
+    }
+    catch (e) { showError((e && e.message) || 'Could not pause the upload link'); }
 }
 
 // Wire the receiver create modal once.
@@ -29791,6 +29817,15 @@ document.addEventListener('DOMContentLoaded', () => {
                     + 'one with a reset link sent to their email address; when no email can go, you get the link to '
                     + 'give them.',
                     'Make an administrator?');
+                if (!ok) return;
+            }
+
+            // Disabling an account takes away what enabling it does not give back: say so first.
+            if (u && u.is_active && !isActive) {
+                const ok = await showConfirm(
+                    `${u.username} is signed out everywhere and can no longer sign in. The account keeps its files. `
+                    + KEYS_LOST_WHEN_DISABLED,
+                    `Disable ${u.username}?`, null, 'Disable');
                 if (!ok) return;
             }
 

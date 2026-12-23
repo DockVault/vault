@@ -34,6 +34,12 @@ def _function(js, name):
     return js[start:js.index("\n}\n", start) + 3]
 
 
+def _constant(js, name):
+    found = re.search(rf"\nconst {re.escape(name)} = .*?;\n", js, re.S)
+    assert found, name
+    return found.group(0)
+
+
 PRELUDE = r"""
 const asked = [], confirms = [], toasts = [];
 let answers = {}, confirming = [], listed = 0;
@@ -67,7 +73,7 @@ def _node(scenario, functions=("deleteUser", "offerDisableInstead"), prelude=PRE
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
     js = APP_JS.read_text(encoding="utf-8")
-    script = (prelude + "".join(_function(js, n) for n in functions)
+    script = (prelude + _constant(js, "KEYS_LOST_WHEN_DISABLED") + "".join(_function(js, n) for n in functions)
               + "(async () => {\n" + scenario + "\n})().catch((e) => { console.error(e); process.exit(1); });\n")
     done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60,
                           cwd=str(ROOT), env=dict(os.environ, TZ="UTC"))
@@ -76,6 +82,45 @@ def _node(scenario, functions=("deleteUser", "offerDisableInstead"), prelude=PRE
 
 
 SEEN = "out({ asked, confirms, toasts, listed });"
+KEYS_LOST = ("It also loses its keys to other people\u2019s zero-knowledge vaults. Enabling the account again does not "
+             "bring them back: each vault\u2019s owner has to give access again.")
+
+
+def test_the_edit_dialog_says_what_does_not_come_back_before_it_disables_an_account():
+    """Asked only when the save turns an account off; declined, nothing is sent."""
+    js = APP_JS.read_text(encoding="utf-8")
+    start = js.index("        editUserForm.addEventListener('submit', async (e) => {")
+    handler = js[start:js.index("\n        });\n", start) + len("\n        });\n")]
+    got = _node(r"""
+const window = {};
+const fields = { 'edit-user-id': { value: 'u-cy' }, 'edit-user-email': { value: '' },
+                 'edit-user-role': { value: 'user' }, 'edit-user-active': { checked: false } };
+const document = { getElementById: (id) => fields[id] };
+const usersView = { users: [{ id: 'u-cy', username: 'cy', email: null, role: 'user', is_active: true }] };
+const pendingApproval = () => false, addQuotaChange = () => {}, closeModal = () => {};
+let submit;
+const editUserForm = { addEventListener: (_what, f) => { submit = f; } };
+""" + handler + r"""
+const saves = [];
+const save = async (is, becomes, yes) => {
+    usersView.users[0].is_active = is; fields['edit-user-active'].checked = becomes; confirming = [yes];
+    asked.length = 0; confirms.length = 0;
+    await submit({ preventDefault() {} });
+    saves.push({ asked: confirms.slice(), sent: asked.map((a) => a.body.is_active) });
+};
+await save(true, false, false);
+await save(true, false, true);
+await save(true, true, false);
+await save(false, true, false);
+await save(false, false, false);
+out(saves);
+""")
+    declined, disabled, *others = got
+    assert declined["asked"] == disabled["asked"] and (declined["sent"], disabled["sent"]) == ([], [False])
+    (question,) = disabled["asked"]
+    assert (question["title"], question["label"]) == ("Disable cy?", "Disable")
+    assert question["message"].endswith(KEYS_LOST) and "keeps its files" in question["message"]
+    assert [(o["asked"], o["sent"]) for o in others] == [([], [True]), ([], [True]), ([], [False])]
 
 
 def test_an_administrator_who_may_disable_is_offered_disable_instead_and_it_disables_the_account():
@@ -89,6 +134,7 @@ await deleteUser('u-cy', 'cy');
     assert offer["label"] == "Disable instead" and offer["title"] == '"cy" cannot be deleted'
     assert offer["message"].startswith(REFUSAL)
     assert "You can disable the account instead: cy can no longer sign in" in offer["message"]
+    assert offer["message"].endswith(KEYS_LOST), "what enabling it again does not give back"
     assert got["toasts"] == [["success", "cy is disabled"]]
     assert got["listed"] == 1, "the list is read again, the person shown disabled"
 

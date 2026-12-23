@@ -318,14 +318,17 @@ sentence that says who can take it: an administrator with an account of their ow
 account), or the server's operator on the host.
 
 Under the personal profile (`DEPLOYMENT_PROFILE=personal`) it is kept from people's files as well. It changes nobody's
-sign-in details but its own (a reset link made or sent, a password, an address or its confirmation, a passkey, a second
-factor): the person can, under Your account, and the server's operator can on the host. It cannot see or change who has
-access to somebody else's vault or share, extend somebody else's link, or add people to a department that opens a vault
-or a shared item to them. The lists of links and the Client tasks page do not show it what people wrote: a note's
-title, a link's label and message, a vault's name. It is not shown people's full names and phone numbers, nor what they
-named their devices. Its own notes, shares and vaults reach only the people a person's would, its accepted contacts.
-Ending sessions, and switching off, locking or unlocking a person's account, stay open to it. It deletes nobody who has
-a main vault, empty or not: their files would go with the account.
+sign-in details but its own (a reset link made or sent, a password, an address or its confirmation, a passkey, a
+second factor): the person can, under Your account, and the server's operator can on the host. It cannot see or change
+who has access to somebody else's vault or share, extend somebody else's link, or add people to a department that
+opens a vault or a shared item to them. Somebody else's upload link it pauses and does not end, because the days after
+which the files are deleted count from the end: the owner resumes or ends it. The lists of links and the Client tasks
+page do not show it what people wrote: a note's title, a link's label and message, a vault's name. It is not shown
+people's full names and phone numbers, nor what they named their devices. Its own notes, shares and vaults reach only
+the people a person's would, its accepted contacts. Ending sessions, and switching off, locking or unlocking a
+person's account, stay open to it. It deletes nobody who has a main vault, empty or not: their files would go with the
+account. A person's account it disables keeps its files but loses its keys to other people's zero-knowledge vaults:
+once it is enabled again, each vault's owner has to give access again.
 
 It reads the settings that decide how people sign in and where the vault's mail goes, and changes none of them: the mail
 server, the messages and their wording, password reset, the second factor, passkeys, the password rules, the sign-in
@@ -362,6 +365,12 @@ reset. Look for these after each support session:
 - **Limits it set** apply at once: a person's storage, vaults and extras, and in Settings how large files may be, how
   much is kept and for how long, how many requests the vault takes, and what people may share, find and do in chats.
   Any administrator can change them again.
+- **Notices to people's devices, if it turned them off:** that deletes every device's permission for them at once. Any
+  administrator can turn them on again, and then each person turns them on again on each device.
+- **Accounts it disabled** can be enabled again by any administrator, but do not get back their keys to other people's
+  zero-knowledge vaults: the owners of those give access again.
+- **Upload links it ended or paused.** The files of an ended one are deleted the days after that which are set; a
+  paused one its owner can resume.
 - **How the vault looks and is called, and what the leak detectors do.** Any administrator can set them again.
 - **Notes it sent** belong to the people who received them, and stay with them.
 - **Step-up requirements it lowered** apply at once. Any administrator can raise them again.

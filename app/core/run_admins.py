@@ -203,14 +203,17 @@ def kept_from_people(actor) -> bool:
     """Whether ``actor`` is a temporary administrator on a personal deployment (app/core/deployment_profile.py). Whoever
     runs such a deployment does not read the files of the people on it, so an account made for one run of its
     administration is kept from them: it changes nobody's sign-in details but its own (refuse_sign_in_details), decides
-    nothing about a vault that is somebody else's (rules_others_vaults), sends people nothing of its own past the rule
+    nothing about a vault that is somebody else's (rules_others_vaults), ends nobody's upload link, which would set the
+    day its files are deleted, and pauses it instead (pauses_links), sends people nothing of its own past the rule
     that binds everyone there (their contacts only: app/core/contacts.py), adds nobody to a department that opens one
     (refuse_opening), changes no setting that decides who can sign in or where the vault's mail goes (refuse_settings),
     is not shown the words people wrote themselves (their vaults' names, their notes' titles, what they wrote on
     their links), nor their full names and phone numbers (details_kept), and deletes nobody who has a main vault, whose
     files would go with them (refuse_deleting). Ending sessions, and switching off, locking or unlocking an account,
-    stay open to it: none of them opens anything, and each can be undone. So does deleting an account without a main
-    vault: one that owns any vault is deleted by nobody, so no file goes with it."""
+    stay open to it: none of them opens anything, and the person signs in again once the account is back on. One thing
+    does not come back with it: an account switched off loses its keys to other people's zero-knowledge vaults
+    (user_management_api._blacklist_user_vault_keys), and their owners give it access again. So does deleting an
+    account without a main vault stay open: one that owns any vault is deleted by nobody, so no file goes with it."""
     from app.core import deployment_profile
     return is_one(actor) and deployment_profile.is_personal()
 
@@ -222,6 +225,29 @@ def rules_others_vaults(actor) -> bool:
     (PermissionService.get_vault_permissions) knows no administrator at all."""
     from app.core.admin_power import acts_as_admin
     return acts_as_admin(actor) and not kept_from_people(actor)
+
+
+def pauses_links(actor) -> bool:
+    """Whether ``actor`` pauses somebody else's upload link where an administrator revokes it: a temporary administrator
+    on a personal deployment. A revoked link has ended: its files are deleted the days after that
+    (app/core/upload_link_deadlines.py), sooner than they would have been, and a vault that holds nothing goes at once
+    with the link (app/core/emptied_link_vaults.py). A paused one takes no more uploads and is live: its files keep
+    their day, its vault stays, and its owner resumes or ends it."""
+    return kept_from_people(actor)
+
+
+# The least idle time an upload under way may be ended for by a temporary administrator, in minutes. Without one it
+# could end everybody's at once, again and again: an administrator with an account of its own may give any, 0 too.
+UPLOAD_IDLE_MIN = 60
+NO_ENDING_UPLOADS = (f"A temporary administrator can end only uploads that have stood still for {UPLOAD_IDLE_MIN} "
+                     "minutes or more. An administrator with an account of its own can end any.")
+
+
+def refuse_ending_uploads(actor, idle_minutes) -> None:
+    """Refuse a temporary administrator ``actor`` ending uploads under way that stood still for less than
+    UPLOAD_IDLE_MIN minutes (403, NO_ENDING_UPLOADS). ``idle_minutes`` None ends none under way."""
+    if is_one(actor) and idle_minutes is not None and idle_minutes < UPLOAD_IDLE_MIN:
+        raise _refused(NO_ENDING_UPLOADS)
 
 
 # What people wrote themselves in the administration's lists of links: a note's title, an upload link's label, the

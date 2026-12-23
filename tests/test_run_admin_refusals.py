@@ -1068,3 +1068,20 @@ def test_a_temporary_administrator_may_unlock_a_person_and_change_their_limits_a
     row = _rows(w, "users", id=ann)[0]
     assert (row["storage_quota_bytes"], row["vault_limit"], row["file_size_limit_bytes"],
             row["public_links_entitled"]) == (5 * 1024 ** 3, 3, 100 * 1024 ** 2, True), row
+
+
+def test_a_temporary_administrator_ends_only_uploads_that_stood_still_for_an_hour(team, monkeypatch):
+    """With no time, or a short one, it could end everybody's uploads under way, again and again. What ends none under
+    way stays open to it, and an administrator with an account of its own may give any time."""
+    from app.core import run_admins
+    swept = []
+    monkeypatch.setattr(api, "_sweep_orphaned_upload_chunks",
+                        lambda db, idle_minutes=None, vault_id=None: swept.append(idle_minutes) or {"removed": 0})
+    path = "/api/maintenance/upload-sessions/cleanup"
+    for minutes in (0, 1, 59):
+        assert _call(team.w, team.temporary, "POST", f"{path}?idle_minutes={minutes}") == (
+            403, {"detail": run_admins.NO_ENDING_UPLOADS})
+    assert swept == [] and "60 minutes" in run_admins.NO_ENDING_UPLOADS
+    for actor, query in ((team.temporary, ""), (team.temporary, "?idle_minutes=60"), (team.root, "?idle_minutes=0")):
+        assert _call(team.w, actor, "POST", path + query)[0] == 200, query
+    assert swept == [None, 60, 0]

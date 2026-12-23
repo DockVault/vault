@@ -417,28 +417,31 @@ refuses to start and `dockvault.py update` refuses to go back: stop the administ
 
 **What it may do.** What an administrator does, for its run: settings, Activity, people's accounts. It may reset a
 person's password or second factor (the first change in 14 days), unlock them, change their address, limits and
-entitlements, end their sessions or remove their SSH key, suspend or delete a person who holds no administrator
-role, management grant or auditor right, invite a person, and change settings that apply at once. It may not make
-itself or anyone else an administrator or an auditor, change anyone's role, auditor right or what people may do, or
-reach the sign-in or standing of an account the administration admits; it may not change the sign-in providers, the
-accounts linked to them or the administrator requests they raise; it asks for nothing that waits past its run (a
-change that deletes records sooner, an erase, a removal of the values kept under earlier recording levels); it may
-not place a legal hold or mark a detection expected, which stand past its run; and it leaves behind no credential of
-its own that signs in (no temporary credential, device, SSH key or log-pull token). A step it may not take is refused
-with a sentence that says who can take it: an administrator with an account of their own, the person themselves
-(under Your account), or you on the host. Every change it makes is recorded under its name.
+entitlements, end their sessions or remove their SSH key, suspend or delete a person who holds no administrator role,
+management grant or auditor right, invite a person, and change settings that apply at once. It may not make itself or
+anyone else an administrator or an auditor, change anyone's role, auditor right or what people may do, or reach the
+sign-in or standing of an account the administration admits; it may not change the sign-in providers, the accounts
+linked to them or the administrator requests they raise; it asks for nothing that waits past its run (a change that
+deletes records sooner, an erase, a removal of the values kept under earlier recording levels); it may not place a
+legal hold or mark a detection expected, which stand past its run; it ends only uploads that have stood still for an
+hour; and it leaves behind no credential of its own that signs in (no temporary credential, device, SSH key or
+log-pull token). A step it may not take is refused with a sentence that says who can take it: an administrator with an
+account of their own, the person themselves (under Your account), or you on the host. Every change it makes is
+recorded under its name.
 
 **Under the personal profile it is kept from people's files.** With `DEPLOYMENT_PROFILE=personal` it changes nobody's
 sign-in details but its own: no reset link, made or sent, no password, no address or its confirmation, no passkey
 removed and no second factor reset, for anyone. The person can, under Your account, and you can on the host
 (`python dockvault.py accounts`). It cannot see or change who has access to somebody else's vault or share, nor extend
-somebody else's link; it cannot add people to a department that opens a vault or a shared item to them; the lists of
-links and the Client tasks page do not show it what people wrote (a note's title, a link's label and message, a
-vault's name); and it is not shown people's full names and phone numbers, nor what they named their devices. A note,
-a share or access to a vault of its own reaches only the people a person's would: its accepted contacts. It still
-ends sessions, and switches off, locks or unlocks a person's account. It deletes nobody who has a main vault, empty or
-not, because their files would go with the account: it can disable the account, which keeps them, and you can do
-either on the host (`suspend`, or `delete-person --with-data`, below).
+somebody else's link; somebody else's upload link it can pause but not end, because the days after which the files are
+deleted count from the end; it cannot add people to a department that opens a vault or a shared item to them; the
+lists of links and the Client tasks page do not show it what people wrote (a note's title, a link's label and message,
+a vault's name); and it is not shown people's full names and phone numbers, nor what they named their devices. A note,
+a share or access to a vault of its own reaches only the people a person's would: its accepted contacts. It still ends
+sessions, and switches off, locks or unlocks a person's account. It deletes nobody who has a main vault, empty or not,
+because their files would go with the account: it can disable the account, which keeps them, and you can do either on
+the host (`suspend`, or `delete-person --with-data`, below). A disabled account loses its keys to other people's
+zero-knowledge vaults, and enabling it again does not bring them back: each vault's owner has to give access again.
 
 It reads the settings that decide how people sign in and where the vault's mail goes, and changes none of them,
 because reset links and sign-in codes go through that mail: you set the mail server, password reset and the main
@@ -466,6 +469,12 @@ changes it: an account it made, or a person's password it reset. Look for these 
 - limits it set: a person's storage, vaults and extras, and in Settings how large files may be, how much is kept and
   for how long, how many requests the vault takes, and what people may share, find and do in chats. Any administrator
   can change them again;
+- notices to people's devices, if it turned them off: that deletes every device's permission for them at once. Any
+  administrator can turn them on again, and then each person turns them on again on each device;
+- accounts it disabled. Any administrator can enable them again, but not give back their keys to other people's
+  zero-knowledge vaults: the owners of those give access again;
+- upload links it ended, whose files are deleted the days after that which are set, or paused, which their owners can
+  resume;
 - how the vault looks and is called, and what the leak detectors do. Any administrator can set them again;
 - notes it sent: each belongs to the person who received it, and stays with them;
 - step-up requirements it lowered, which apply at once. Any administrator can raise them again;

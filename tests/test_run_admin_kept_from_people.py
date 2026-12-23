@@ -451,7 +451,7 @@ def test_the_lists_of_links_do_not_show_it_what_people_wrote(personal):
     for path, (key, words) in LISTS.items():
         status, whole = _call(w, personal.root, "GET", path)
         assert status == 200 and [whole[key][0][word] for word in words] == [SECRET] * len(words), whole
-        assert "words_shown" not in whole[key][0] and "may_extend" not in whole[key][0]
+        assert not {"words_shown", "may_extend", "may_revoke"} & set(whole[key][0])
         for asked in (path, path + "?limit=5"):
             status, answer = _call(w, personal.temporary, "GET", asked)
             (row,) = answer[key]
@@ -459,11 +459,79 @@ def test_the_lists_of_links_do_not_show_it_what_people_wrote(personal):
             assert {word: row[word] for word in words} == dict.fromkeys(words)
             assert (row["words_shown"], row["may_extend"]) == (False, False)
             assert (row["owner"], row["status"]) == ("ann", "active")
-            left = {k: v for k, v in row.items() if k not in words | {"words_shown", "may_extend"}}
+            assert row.get("may_revoke") is (False if key == "receivers" else None)     # it pauses that one instead
+            left = {k: v for k, v in row.items() if k not in words | {"words_shown", "may_extend", "may_revoke"}}
             assert left == {k: v for k, v in whole[key][0].items() if k not in words}
     personal.standard()
     for path, (key, words) in LISTS.items():
         assert SECRET in repr(_call(w, personal.temporary, "GET", path)[1])
+
+
+def _upload_link(w, owner, *, holds, **more):
+    """An upload link of ``owner``'s in a vault of its own, which holds a file kept 40 days or nothing."""
+    vault = _vault(w, owner, "recv")
+    now = datetime.utcnow()
+    values = {"expires_at": now + timedelta(days=30), "revoked": False, "paused": False, "upload_count": 1, **more}
+    link = _insert(w, "receivers", owner_id=owner, token_hash=uuid.uuid4().hex, token_len=22, secret_kind="none",
+                   vault_id=vault, kind="standard", reserved_bytes=0, created_at=now, keep_days_applied=True, **values)
+    if holds:
+        file_id = _file(w, vault, 10)
+        with w.engine.begin() as c:
+            files = w.md.tables["files"]
+            c.execute(files.update().where(files.c.id == file_id).values(expires_at=now + timedelta(days=40)))
+    return link, vault
+
+
+def _of_link(w, link, vault):
+    """What a pause must leave: the vault's rows, its files' days and all of the link but its pause."""
+    (row,) = _rows(w, "receivers", id=link)
+    return ({k: v for k, v in row.items() if k != "paused"}, _rows(w, "vaults", id=vault),
+            [(f["id"], f["expires_at"]) for f in _rows(w, "files", vault_id=vault)])
+
+
+@pytest.mark.parametrize("holds", [True, False], ids=["a file", "nothing"])
+def test_it_pauses_somebodys_upload_link_and_does_not_end_it(personal, monkeypatch, holds):
+    """Ended, the link's files would be deleted 10 days from now and not on their day, and a vault that holds nothing
+    would go at once with the link. Paused, it takes no uploads, and nothing else changes: its owner resumes it. An
+    administrator with an account of its own, and a temporary one on a standard deployment, end it."""
+    w = personal.w
+    monkeypatch.setattr(api.receiver_policy, "keep_days_after_close", lambda *_a, **_k: 10)
+    monkeypatch.setattr(api.emptied_link_vaults, "applies", lambda db: True)
+    link, vault = _upload_link(w, personal.ann, holds=holds)
+    before = _of_link(w, link, vault)
+    answer = {"ok": True, "id": str(link), "revoked": False, "paused": True, "vault_deleted": False,
+              "ended_now": False}
+    for _twice in range(2):
+        assert _call(w, personal.temporary, "POST", f"/admin/receivers/{link}/revoke") == (200, answer)
+        assert _of_link(w, link, vault) == before
+    assert _rows(w, "receivers", id=link)[0]["paused"] is True
+    (told,) = _rows(w, "audit_logs", action="receiver_pause")
+    assert (told["resource_id"], told["details"]) == (str(link), {"owner_id": str(personal.ann)})
+    assert _rows(w, "audit_logs", action="receiver_admin_revoke") == []
+    status, answer = _call(w, personal.ann, "POST", f"/receivers/{link}/pause", {"paused": False})
+    assert (status, answer["paused"]) == (200, False)
+
+    assert _call(w, personal.root, "POST", f"/admin/receivers/{link}/revoke")[1]["revoked"] is True
+    if holds:
+        assert _of_link(w, link, vault)[2] != before[2], "ended by another administrator, its files' day moves"
+    else:
+        assert _rows(w, "vaults", id=vault) == [], "ended by another administrator, its empty vault goes"
+    personal.standard()
+    link, _vault_of_it = _upload_link(w, personal.ann, holds=True)
+    assert _call(w, personal.temporary, "POST", f"/admin/receivers/{link}/revoke")[1]["revoked"] is True
+
+
+@pytest.mark.parametrize("ended", [{"revoked": True}, {"expires_at": datetime(2026, 1, 1)}, {"max_uploads": 1}],
+                         ids=["revoked", "expired", "used up"])
+def test_a_link_that_has_ended_is_left_as_it_is(personal, ended):
+    w = personal.w
+    link, vault = _upload_link(w, personal.ann, holds=False, **ended)
+    before = _rows(w, "receivers", id=link)
+    status, answer = _call(w, personal.temporary, "POST", f"/admin/receivers/{link}/revoke")
+    assert (status, answer["paused"], answer["revoked"]) == (200, False, bool(ended.get("revoked")))
+    assert _rows(w, "receivers", id=link) == before and _rows(w, "vaults", id=vault)
+    assert _rows(w, "audit_logs", action="receiver_pause") == []
+    assert _call(w, personal.temporary, "POST", f"/admin/receivers/{uuid.uuid4()}/revoke")[0] == 404
 
 
 def test_the_list_of_temporary_credentials_does_not_show_it_their_notes(personal):

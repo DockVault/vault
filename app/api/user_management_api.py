@@ -565,7 +565,9 @@ def _blacklist_user_vault_keys(db: Session, user_id, revoked_by) -> int:
 def set_account_active(db: Session, user: User, active: bool, *, actor, request: Request = None,
                        short_wait: bool = True, in_turn=None) -> None:
     """Turn ``user``'s account off (``active`` False) or on, and commit: everything deactivating or reactivating an
-    account does, for whoever asks. An administrator's toggle below calls it, and so does the server's operator on
+    account does, for whoever asks. What does not come back with a reactivation is the account's keys to other people's
+    zero-knowledge vaults (_blacklist_user_vault_keys): their owners give it access again. An administrator's toggle
+    below calls it, and so does the server's operator on
     the host (app/core/host_accounts.py), with ``actor`` standing for them (an ``id`` of None and the username
     ``operator@host``), so the two can never do different things. Asking for what the account already is changes
     nothing. Raises HTTPException 400 for the last administrator who can act (turning off) and for the plan's
