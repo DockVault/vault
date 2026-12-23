@@ -142,5 +142,6 @@ Settling an open question that changes the file is a minor or a major change by 
   check after `active-exists` and before `generation-not-next` (the same key sent again stays 201, created
   false); the route's notes give the whole order of its checks. A waiting key goes only by name in an envelope
   write with the identity key proof (`0x0A`, `gives_up` null), by the 30-day clean-up, which retires it, or
-  with the account; the possession check's `active-exists` writes nothing either. A new refusal code: minor.
+  with the account; a proof of possession answered `active-exists` retires the key it was sent for, since the
+  proof carries the identity key. A new refusal code: minor.
   Before the first release, so the changes are made in place.

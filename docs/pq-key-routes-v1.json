@@ -658,7 +658,7 @@
       ],
       "notes": [
         "A person has at most one waiting key of a type, since a registration is refused while one exists (waiting-exists), so activation leaves no other waiting key behind.",
-        "If another key of the type is already active, the answer is active-exists and nothing is written: this waiting key stays until an envelope write retires it by name or the 30-day clean-up retires it. A registration refuses a key while another is active or waiting, so this is not reached by the page's own flow.",
+        "If another key of the type is already active, the answer is active-exists and this waiting key is retired, never deleted: the proof carries the identity key, so this is the person's own act; its number is not used again. A registration refuses a key while another is active or waiting, so this is reached only when two tabs set up keys at once.",
         "The envelope hash is compared with the stored bytes in the activating transaction, under the account row lock, before anything is written (envelope-differs)."
       ]
     },

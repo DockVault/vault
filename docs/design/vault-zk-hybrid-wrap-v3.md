@@ -237,9 +237,10 @@ given up"). Both come before the component's status changes: the table refuses t
 row that is not kept is sealed to it (3.3, "Foreign keys").
 
 A `pending-pop` component, to which nothing is ever sealed, is never removed by a registration of another
-public key of the same type (`waiting-exists`, which writes nothing) or by a proof of possession refused
-because another component of the type is already `active` (`active-exists`, which writes nothing either);
-with one `pending-pop` component at most, an activation leaves no other behind. Its generation stays spent
+public key of the same type (`waiting-exists`, which writes nothing). A proof of possession refused because
+another component of the type is already `active` (`active-exists`) retires the component it was sent for: the
+proof carries the person's identity key, so this is the person's own act, as when two tabs set up keys at once.
+With one `pending-pop` component at most, an activation leaves no other behind. Its generation stays spent
 once it is retired. The next envelope write may leave out the record of a component that is neither
 `pending-pop` nor `active`; ids of retired components in `keeps` are ignored.
 
