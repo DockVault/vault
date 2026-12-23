@@ -411,9 +411,10 @@ DEVICE_SYNC_VAULT_CAPS = [
 def _device_mint_refusal(reason: str, http_status: int = status.HTTP_403_FORBIDDEN) -> HTTPException:
     """A typed refusal from the device mint. The `reason` is the single upstream source of the
     honest state the desktop renders: 'grant-needs-reproof' (a rotation voided the proof — re-prove
-    once, NEVER a hard deny and NEVER a limiter burn) and 'device-revoked'/'device-expired' are
-    DISTINCT recoverable/terminal states ('sso-freshness-lapsed', recoverable by a sign-in through the account's
-    identity provider, carries its own message); 'no-grant'/'vault-not-standard'/'account-inactive' are
+    once, NEVER a hard deny and NEVER a limiter burn) and 'device-revoked'/'device-expired'/
+    'device-secret-stale' are DISTINCT recoverable/terminal states ('sso-freshness-lapsed', recoverable by a
+    sign-in through the account's identity provider, carries its own message);
+    'no-grant'/'vault-not-standard'/'account-inactive' are
     should-never-happen guards an honest desktop never reaches, so they need no distinct copy. No
     password is ever tested on any of these paths, so none touches the vault-password rate limiter
     and none is a 400/429."""
@@ -1651,7 +1652,7 @@ class AuthService:
         }
 
     @_rollback_on_error
-    def mint_device_sync_credential(self, device, vault_id, validity_minutes=None) -> dict:
+    def mint_device_sync_credential(self, device, vault_id, validity_minutes=None, *, secret_hash=None) -> dict:
         """Mint a single-use SFTP sync credential for a registered device, authorized by a device
         GRANT rather than an interactive vault-password proof.
 
@@ -1668,6 +1669,8 @@ class AuthService:
           2. the vault is Standard (never zero-knowledge)                 -> else 'vault-not-standard'
           3. the owning account is active and not locked                 -> else 'account-inactive'
           4. the device is live (is_active + not expired)                -> else 'device-revoked'/'device-expired'
+             and ``secret_hash``, the stored form of the secret the request came with, would still let it in
+             -> else 'device-secret-stale'
           5. the grant's frozen vault_password_fingerprint still equals the vault's LIVE fingerprint
              -> else the DISTINCT, non-retrying 'grant-needs-reproof' (a rotation voided the proof).
 
@@ -1717,6 +1720,14 @@ class AuthService:
         # utcnow() — an aware value here would raise on the comparison.
         if device.expires_at is not None and device.expires_at <= datetime.utcnow():
             raise _device_mint_refusal("device-expired")
+        # The secret again, too, with the question the request was let in by (app/api/api_server.py
+        # get_current_device_principal): the device's present one, or the one before it inside the grace window, which
+        # is there for a request under way as the device changes its own. An owner's restore gives the outgoing secret
+        # no grace: a request that came with it before the device was suspended and restored got a credential still.
+        if secret_hash is not None and device.secret_hash != secret_hash:
+            from app.api.api_server import _device_prev_secret_within_grace
+            if device.prev_secret_hash != secret_hash or not _device_prev_secret_within_grace(device):
+                raise _device_mint_refusal("device-secret-stale")
 
         # Predicate 1 (an active grant for exactly this device+vault).
         grant = self.db.query(DeviceGrant).filter(

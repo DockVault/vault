@@ -2207,7 +2207,7 @@ class DevicePrincipal:
     rotation grace window — i.e. it has not caught up to the latest rotation. It is surfaced to the
     client in the refresh response so the client knows to ensure it holds the current secret; it
     grants no extra authority. `secret_hash` is the stored form of the secret the request came with:
-    the refresh route asks under the device's lock whether it is the device's still."""
+    the refresh and the mint ask under the device's lock whether it still counts."""
 
     def __init__(self, device, in_grace: bool = False, secret_hash: Optional[str] = None):
         self.device = device
@@ -10410,7 +10410,7 @@ async def mint_device_sync_credential_endpoint(
     auth_service = AuthService(db)
     cred = await run_offloaded(
         auth_service.mint_device_sync_credential,
-        principal.device, body.vault_id, validity_minutes=body.validity_minutes)
+        principal.device, body.vault_id, validity_minutes=body.validity_minutes, secret_hash=principal.secret_hash)
     _audit_device("device_sync_cred_mint", principal.device, vault_id=body.vault_id,
                   details={"cred_id": cred.get("id")})
 
