@@ -297,14 +297,21 @@
             el('b', null, head)), ...rows);
     }
 
+    // The place of somebody's photo, with the letters that stand there until they add one.
+    function face(letters) {
+        const node = avatar(letters, 1);
+        node.classList.add('wn-p-face');
+        return node;
+    }
+
     const PICTURES = {
         photo: () => piece('user', 'My photo',
-            add(el('div', 'wn-p-photo'), el('span', 'wn-p-face'),
+            add(el('div', 'wn-p-photo'), face('MA'),
                 add(el('span', 'wn-p-main'), el('span', 'wt-p-label', 'maria'),
-                    add(el('span', 'wt-p-btnrow'), small('Choose a picture', true), small('Remove')))),
+                    add(el('span', 'wt-p-btnrow'), small('Choose a photo', true)))),
             row(['MA', 1], 'maria', 'Beside your name, wherever it shows')),
         person: () => piece('users', 'Project Falcon',
-            add(el('div', 'wn-p-photo'), el('span', 'wn-p-face'),
+            add(el('div', 'wn-p-photo'), face('MA'),
                 add(el('span', 'wn-p-main'), el('span', 'wt-p-label', 'Maria Example'),
                     el('span', 'wn-p-sub', '@maria'),
                     add(el('span', 'wt-p-btnrow'), small('Write', true), small('Call')))),

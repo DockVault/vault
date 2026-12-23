@@ -183,16 +183,8 @@
 .wn-p-switch.is-on::after { left: 16px; }
 .wn-p-photo { display: flex; align-items: center; gap: 14px; padding: 14px; border-bottom: 1px solid var(--wt-line); }
 .wn-p-photo .wt-p-btnrow { margin-top: 8px; }
-/* Somebody's photo, drawn: a head and shoulders before a light sky. */
-.wn-p-face {
-    flex: 0 0 auto; width: 66px; height: 66px; border-radius: 50%;
-    background:
-        radial-gradient(circle at 50% 38%, #f3c9a5 0 12px, transparent 13px),
-        radial-gradient(circle at 50% 31%, #5b3a29 0 15px, transparent 16px),
-        radial-gradient(ellipse at 50% 104%, #1f6f8b 0 27px, transparent 28px),
-        linear-gradient(to bottom, #cfe8f3, #eaf5ee);
-    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08);
-}
+/* The place of somebody's photo: the tour's round initials, large. */
+.wt-p-avatar.wn-p-face { width: 66px; height: 66px; font-size: 22px; font-weight: 600; letter-spacing: 0; }
 .wn-p-pad { display: flex; align-items: flex-end; gap: 10px; padding: 12px; }
 .wn-p-pad .wt-p-field { flex: 1 1 auto; }
 .wn-p-code {
