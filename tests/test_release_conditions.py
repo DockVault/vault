@@ -147,7 +147,10 @@ def test_the_envelope_holds_text_and_query_say_what_the_code_does():
         status = zk_key_proof.REFUSALS[reason][0]
         assert f"({status} {reason})" in text or f"answers {status} {reason})" in text, reason
     router = (ROOT / "app" / "api" / "ecc_router.py").read_text(encoding="utf-8")
-    assert 'raise zk_key_proof.KeyProofRefusal("zk-envelope-hold")' in router
+    # The hold names the stored envelope by its hash, which a restore then names in replaces.
+    assert ('        raise zk_key_proof.KeyProofRefusal(\n'
+            '            "zk-envelope-hold", extra={"envelope_sha256": '
+            'hybrid_keys.envelope_sha256(keypair.encrypted_private_key)})') in router
     # No address to send the code to is the refusal without mail.
     assert ('address = (envelope_hold.code_destination(db, current_user) or "").strip()\n'
             '    if not address or not _smtp_configured(db):\n'

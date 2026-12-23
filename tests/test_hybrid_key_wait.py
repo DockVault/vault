@@ -146,9 +146,9 @@ def test_a_held_envelope_is_not_a_fetch(world, still, monkeypatch):
 
 
 def test_extra_fields_never_take_the_place_of_the_sentence_or_the_reason():
-    import asyncio
+    from _async_run import run_coroutine
     refused = zk_key_proof.KeyProofRefusal("zk-envelope-hold", extra={"reason": "x", "detail": "y", "z": 1})
-    answer = asyncio.run(zk_key_proof.refusal_handler(None, refused))
+    answer = run_coroutine(zk_key_proof.refusal_handler(None, refused))
     assert json.loads(answer.body) == {"detail": zk_key_proof.REFUSALS["zk-envelope-hold"][1],
                                        "reason": "zk-envelope-hold", "z": 1}
 
