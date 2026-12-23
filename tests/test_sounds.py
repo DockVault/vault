@@ -205,6 +205,25 @@ out(now);
     assert got == ["motif", "bells", "piano", "bells", "bells", "motif"]
 
 
+def test_a_call_that_rings_before_the_persons_choice_is_known_rings_on_with_it():
+    """The page a call's notice opens rings before the account's preferences are there. The ring in use is not begun
+    anew, and no other sound is begun. Mutations: the ring left as it was; begun at every choice; the tone of a call
+    being placed taken for a ring: caught."""
+    got = _node("""
+press(); audio.state = 'running';
+S.cue('ring'); await settle(); const motif = heard().length;
+S.choose('motif'); S.choose('vault'); const same = heard().length;
+S.choose('piano'); await settle(); const theirs = heard().length;
+pass(3000); const on = heard().length; const timers1 = timers.size;
+S.quiet(); S.choose('chime'); const over = heard().length;
+S.cue('outgoing'); heard(); S.choose('bells'); const placed = heard().length;
+out({ motif, same, theirs, on, timers1, over, placed, timers2: timers.size });
+""")
+    rings = {k: v[1]["ring"][1] for k, v in SETS.items()}
+    assert got == {"motif": rings["motif"], "same": 0, "theirs": rings["piano"], "on": rings["piano"], "timers1": 1,
+                   "over": 0, "placed": 0, "timers2": 1}
+
+
 def test_ending_a_ring_silences_what_was_set_into_the_clock_already():
     got = _node("""
 press(); audio.state = 'running';

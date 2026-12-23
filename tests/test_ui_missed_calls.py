@@ -4,7 +4,7 @@
     conversation is opened; a call the person declined, or one they placed themselves, is in no number;
   * a page opened on the conversation of a ringing call shows it before the preferences and the permissions are read,
     and never before the vault has said whose page it is; a page opened elsewhere asks for nothing early;
-  * such a call can be answered at once, and connects.
+  * such a call can be answered at once, and connects; the page does not load itself anew under it.
 """
 import re
 from urllib.parse import urlparse
@@ -155,3 +155,27 @@ def test_a_call_answered_while_the_page_still_opens_connects(media_browser, pair
     _connected(b)
     b.locator(".call-stage").get_by_role("button", name="Leave").click()
     expect(a.locator(".call-stage")).to_have_count(0, timeout=10000)
+
+
+def test_a_call_answered_while_the_page_still_opens_is_not_hung_up_by_a_changed_look(media_browser, pair):  # noqa: F811
+    """The look changed on another device is taken by loading the page once more, which hangs up the call it has: the
+    caller was told that it was declined."""
+    ada, bob = pair
+    cid = _conversation(bob, ada)
+    caller, there = ApiClient(BASE_URL), ApiClient(BASE_URL)
+    caller.login(ada["_username"], ada["_password"])
+    there.login(bob["_username"], bob["_password"])
+    errors = []
+    page = _signed_in_before(media_browser, bob, errors)
+    _ok(there.put("/users/me/preferences", json={"ui": "v1"}))
+    _rung(caller, cid)
+    later = _held(page, "/users/me/preferences")
+    page.goto(f"/#chat={cid}")
+    page.locator(".call-incoming").get_by_role("button", name="Accept", exact=True).click(timeout=10000)
+    page.wait_for_timeout(500)
+    _let_go(later)
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    page.wait_for_function("async () => (await apiRequest('/chat/calls/live')).calls.some((c) => c.state === 'active')",
+                           timeout=10000)
+    assert page.evaluate("() => localStorage.getItem('ui')") == "v1", "the look is there for the next page"
+    assert errors == []

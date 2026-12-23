@@ -30304,6 +30304,9 @@ async function applyServerPreferences() {
         let stored = false;
         try { localStorage.setItem('ui', prefs.ui); stored = localStorage.getItem('ui') === prefs.ui; } catch (_) {}
         if (stored) {
+            // A call taken on a page that still opens (static/js/calls.js askFirst) would be hung up by a reload, and
+            // the caller told that it was declined: the skin shows the next time the page is loaded.
+            if (window.Calls && Calls.inCall()) return false;
             window.location.reload();   // ui-boot.js re-applies the skin pre-paint on reload
             return true;                // reload pending — caller stops here
         }

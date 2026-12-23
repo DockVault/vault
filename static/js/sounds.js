@@ -35,7 +35,7 @@
 
     const S = {
         ctx: null,             // the AudioContext, made on a first gesture
-        loop: null,            // the ring or outgoing tone going on: {stop}
+        loop: null,            // the ring or outgoing tone going on: {stop}, with ring: true where it is the ring
         once: null,            // the lost or back sound playing: {stop}
         fallback: '',          // the vault's default, once known
         chosen: '',            // this person's choice ('' or 'vault': the vault's default)
@@ -166,6 +166,7 @@
             S.loop = set
                 ? loop(ctx, LEVEL, set.lengths.ring, (t, out) => set.schedule(ctx, 'ring', t, out))
                 : loop(ctx, 1, CUES.ring.every / 1000, (t, out) => CUES.ring.play(ctx, t, out));
+            S.loop.ring = true;
             return;
         }
         if (!set || !set.lengths[name] || ctx.state !== 'running') return;
@@ -240,7 +241,12 @@
         }
     }
 
-    function choose(key) { S.chosen = key === 'vault' ? '' : String(key || ''); }
+    function choose(key) {
+        const before = current();
+        S.chosen = key === 'vault' ? '' : String(key || '');
+        // A call can ring before the person's own choice is known (static/js/calls.js askFirst): it rings on with theirs.
+        if (S.loop && S.loop.ring && current() !== before) ofTheSet('ring');
+    }
 
     window.Sounds = {
         cue, quiet, context, sets, current, settings, choose,
