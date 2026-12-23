@@ -349,7 +349,8 @@ def test_a_redis_outage_ends_in_a_catch_up_on_every_open_page(two_pages, admin, 
         for key, each in (("bell", bell), ("activity", activity)):
             seen = _wait(each.page, each.caught_up, spread + 3, "the page to catch up after the frame")
             caught_up_at[key] = seen[0]
-            assert 0 <= seen[0] - frame_at[key] <= spread + 1, (key, seen[0] - frame_at[key])
+            # The page's clock tells milliseconds, and this process hears of the frame a moment after the page does.
+            assert -1 <= seen[0] - frame_at[key] <= spread + 1, (key, seen[0] - frame_at[key])
         missed = _shows_the_change(bell, activity, unread_before + 1, caught_up_at, changed_at)
         # No socket looped: each page opened its one socket, and it stayed open through the outage.
         bell.page.wait_for_timeout(10000)
@@ -413,7 +414,9 @@ def test_an_unplanned_close_ends_in_a_catch_up_on_every_open_page(two_pages, adm
             opened_at = each.connected()[1][0]
             seen = _wait(each.page, each.caught_up, spread + 3, "the page to catch up after it opened again")
             caught_up_at[key] = seen[0]
-            assert 0 <= seen[0] - opened_at <= spread + 1, (key, seen[0] - opened_at)
+            # Its own network came back, so it does that at once (wakeAppSocket), in the millisecond the socket opened
+            # or before this process heard of it.
+            assert -1 <= seen[0] - opened_at <= spread + 1, (key, seen[0] - opened_at)
         missed = _shows_the_change(bell, activity, unread_before + 1, caught_up_at, changed_at)
         bell.page.wait_for_timeout(10000)
         offline_for = online_at - offline_at
