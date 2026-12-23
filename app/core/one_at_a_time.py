@@ -65,6 +65,8 @@ FILE_EXPIRY = (LOCK_CLASS, 3)        # app/core/file_expiry.py
 EXPIRY_REMINDERS = (LOCK_CLASS, 4)   # app/core/expiry_reminders.py
 DEPARTMENTS = (LOCK_CLASS, 5)        # what lies under what among the departments, and which are there (the same)
 ADMIN_ADDRESSES = (LOCK_CLASS, 6)    # the administrators' addresses, and whether people sign in by them (the same)
+SHORT_LISTS = (LOCK_CLASS, 7)        # one more in a list that administrators keep and that holds so many: the images
+                                     # for mails, the sign-in providers, the detections marked expected (the same)
 
 MARK_KEY = "schema_ready"            # the row of system_settings that holds the mark
 

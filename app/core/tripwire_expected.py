@@ -192,8 +192,9 @@ def _audit(db, action: str, user, address: Optional[str], entry, extra: Optional
 def add(db, *, detector_id, match, reason, days=None, actor, address: Optional[str] = None,
         now: Optional[datetime] = None):
     """Add an entry and its audit row to ``db``'s transaction (the caller commits); the entry. A temporary
-    administrator of the administration on demand may not (403, app/core/run_admins.py refuse_expected)."""
-    from app.core import run_admins
+    administrator of the administration on demand may not (403, app/core/run_admins.py refuse_expected). The room is
+    asked for in a turn held until the commit, so two added at once cannot together pass it."""
+    from app.core import one_at_a_time, run_admins
     from app.core.models import TripwireExpected
     run_admins.refuse_expected(actor)
     detector = check_detector(detector_id)
@@ -201,6 +202,7 @@ def add(db, *, detector_id, match, reason, days=None, actor, address: Optional[s
     why = check_reason(reason)
     lasts = days_or_default(days)
     now = now or utcnow()
+    one_at_a_time.take_until_the_end(db, one_at_a_time.SHORT_LISTS)
     check_room(db, detector.id, now)
     entry = TripwireExpected(id=uuid.uuid4(), detector=detector.id, match=kept, reason=why, created_by=actor.id,
                              created_at=now, expires_at=now + timedelta(days=lasts))

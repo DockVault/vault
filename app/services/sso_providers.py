@@ -515,8 +515,10 @@ def new(db, *, name, preset_id=None) -> tuple:
 
 def create(db, *, name, preset_id=None, by=None):
     """A new draft provider named ``name``, filled in from ``preset_id`` when one is given. Added to the session,
-    not committed."""
+    not committed. Judged in a turn held until then, so two made at once cannot together pass what a vault holds."""
+    from app.core import one_at_a_time
     from app.core.models import SsoProvider
+    one_at_a_time.take_until_the_end(db, one_at_a_time.SHORT_LISTS)
     name, preset = new(db, name=name, preset_id=preset_id)
     row = SsoProvider(kind=KIND_OIDC, state=DRAFT, name=name, label=None,
                       icon=(preset or {}).get("icon") or "generic", sort_order=0, show_on_sign_in=True,

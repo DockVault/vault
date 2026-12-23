@@ -2568,8 +2568,8 @@ def test_a_room_vault_takes_no_password_even_from_an_administrator(deal):
         assert api._is_vault_owner_or_admin(vault, admin) is False
     src = open(api.__file__, encoding="utf-8").read()
     route = src[src.index('@app.put("/vaults/{vault_id}/password")'):]
-    route = route[:route.index("vault.password_hash = await _hash_off_the_loop(hash_password, new_password)")]
-    assert "if not _is_vault_owner_or_admin(vault, current_user):" in route
+    route = route[:route.index("vault.password_hash = made")]
+    assert route.count("if not _is_vault_owner_or_admin(vault, current_user):") == 2    # and after it waited
     assert "vault.owner_id != current_user.id" not in route
 
 
@@ -4627,7 +4627,8 @@ def test_what_someone_held_to_rooms_made_is_not_made_to_last_longer(deal, monkey
         item = SimpleNamespace(id=uuid.uuid4(), expires_at=datetime.utcnow() + timedelta(days=1))
         with w.factory() as db:
             api._extend_expiry(db, None, _me(db, caller), item=item, kind="public link", id_key="link_id",
-                               owner_id=maker, body=SimpleNamespace(expires_at=later.isoformat()), ceiling=None)
+                               owner_id=maker, body=SimpleNamespace(expires_at=later.isoformat()), ceiling=None,
+                               lock=lambda: None)
         return item.expires_at
 
     for caller in (w.eve, w.ada):                                      # the maker, or an administrator

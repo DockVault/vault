@@ -139,7 +139,7 @@ INCOMING_CAP = 200
 MIN_ANSWER_SECONDS = 0.12
 
 # Advisory lock (app/core/one_at_a_time.py lists every class): a pair's turn at their contact and their requests,
-# keyed by the two ids in order.
+# keyed by the two ids in order; a person's turn at asking; and one at being asked, the last a request takes.
 PAIR_LOCK = 0x6374
 
 # The states of a request.
@@ -762,11 +762,20 @@ def take_pair_turn(db, a, b) -> None:
     """The pair's turn at their contact and their requests, held until ``db``'s transaction ends: a request, an
     acceptance, a decline, a withdrawal and a removal read or change what the pair has under it. PostgreSQL only
     (its wait bounded by the connection's lock_timeout); elsewhere nothing."""
+    first, second = ordered(a, b)
+    _take_turn(db, f"{first}:{second}")
+
+
+def take_asking_turn(db, user_id) -> None:
+    """A person's turn at asking, before their waiting requests are counted against PENDING_CAP: two sent at once
+    count each other. Taken before a pair's turn, never after one."""
+    _take_turn(db, f"asks:{user_id}")
+
+
+def _take_turn(db, key: str) -> None:
     if _on_postgres(db):
         from sqlalchemy import text
-        first, second = ordered(a, b)
-        db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"),
-                   {"c": PAIR_LOCK, "k": f"{first}:{second}"})
+        db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"), {"c": PAIR_LOCK, "k": key})
         from app.core import settings_store
         settings_store.forget(db)
 
@@ -851,6 +860,7 @@ def deliver(db, me_id, target_id, *, now: Optional[datetime] = None) -> Delivery
                 return Delivery(REVIVED, mine.id)
             db.rollback()
             return Delivery(ALREADY_ASKED, mine.id)
+        _take_turn(db, f"asked:{target_id}")            # requests of several people at once count each other
         if waiting_for(db, target_id) >= INCOMING_CAP:
             db.rollback()
             return Delivery(NOT_DELIVERED)

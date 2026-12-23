@@ -25540,6 +25540,7 @@ async def send_contact_request(
     try:
         _contacts_refusal(current_user)
         _charge_contact_request(current_user)
+        contacts.take_asking_turn(db, current_user.id)
         waiting = contacts.waiting_from(db, current_user.id)
         if waiting >= contacts.PENDING_CAP:
             raise HTTPException(status_code=409, detail=contacts.TOO_MANY_WAITING.format(n=waiting))

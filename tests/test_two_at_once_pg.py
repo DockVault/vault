@@ -3,8 +3,10 @@ container (docker). Another transaction holds the rows they write until every on
 would write after it looked and before it could see what the others wrote. Each looks in a turn, so one of them sees
 the other. With each turn taken out its test fails: two folders lie inside each other and nothing in the vault leads
 to them, two departments likewise, an account that must hold a second factor has none, and more links and devices are
-made than one person may have."""
+made than one person may have, or a list may hold."""
 import asyncio
+import inspect
+import io
 import os
 import secrets
 import shutil
@@ -16,7 +18,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
@@ -27,13 +29,15 @@ set_bare_api_env()
 
 from _async_run import run_coroutine  # noqa: E402
 from _throwaway_pg import reclaim_stale  # noqa: E402
-from app.api import api_server as api  # noqa: E402
+from app.api import api_server as api, email_studio_router  # noqa: E402
 from app.core import (  # noqa: E402
-    kept_chats, kept_tables, lock_wait, models as m, one_at_a_time, otp_service, vault_access, webauthn_settings,
+    contacts, kept_chats, kept_tables, lock_wait, models as m, one_at_a_time, otp_service, tripwire_expected,
+    vault_access, webauthn_settings,
 )
 from app.core.authorization import PermissionService  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.core.security import name_blind_index  # noqa: E402
+from app.services import sso_providers  # noqa: E402
 from app.services.vault_service import FileServiceError, VaultService  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
@@ -579,3 +583,69 @@ def test_a_vaults_deletion_that_waited_looks_at_the_vault_again(sessions, engine
         assert db.query(m.Vault.id).filter_by(id=vault).count() == (meanwhile != "deleted")
         assert db.query(m.AuditLog).filter_by(action="vault_deleted", resource_id=str(vault)).count() == \
             (meanwhile == "deleted")
+
+
+# One more in a list that holds so many: two asked for at once, each of which would be the last there is room for.
+
+def _an_image(db, by):
+    return email_studio_router.upload_resource(
+        _request(), UploadFile(io.BytesIO(b"\x89PNG\r\n\x1a\n" + b"0" * 20), filename="a.png"), db.get(m.User, by), db)
+
+
+async def _a_provider(db, by):
+    row = sso_providers.create(db, name=secrets.token_hex(4), by=db.get(m.User, by))
+    db.commit()
+    return row
+
+
+async def _an_expected_detection(db, by):
+    entry = tripwire_expected.add(db, detector_id="heartbeat", match={"client_ip": "192.0.2.7"}, reason="a test",
+                                  actor=db.get(m.User, by))
+    db.commit()
+    return entry
+
+
+@pytest.mark.parametrize("one_more, table, module, most", [
+    (_an_image, m.EmailResource, email_studio_router, "_MAX_RESOURCE_COUNT"),
+    (_a_provider, m.SsoProvider, sso_providers, "MAX_PROVIDERS"),
+    (_an_expected_detection, m.TripwireExpected, tripwire_expected, "MAX_LIVE_PER_DETECTOR"),
+], ids=["images", "providers", "expected detections"])
+def test_two_that_come_at_once_do_not_pass_what_a_list_holds(sessions, engine, person, monkeypatch, one_more, table,
+                                                             module, most):
+    """Mutation: the turn taken out, or the images not counted again in it."""
+    monkeypatch.setattr(email_studio_router, "_rate_limit", lambda *a, **k: None)
+    monkeypatch.setattr(email_studio_router, "_audit", lambda *a, **k: None)
+    with sessions() as db:
+        monkeypatch.setattr(module, most, db.query(table).count() + 1)
+
+    async def ask(db):
+        try:
+            return "made" if await one_more(db, person) else None
+        except (HTTPException, sso_providers.Conflict, tripwire_expected.Refused):
+            return "refused"
+    lock = f"SELECT pg_advisory_xact_lock({one_at_a_time.SHORT_LISTS[0]}, {one_at_a_time.SHORT_LISTS[1]}) FROM users"
+    assert sorted(_at_once(sessions, engine, f"{lock} WHERE id = '{person}'", ask, ask)) == ["made", "refused"]
+
+
+@pytest.mark.parametrize("whose", ["asks", "asked"])
+def test_contact_requests_at_once_do_not_pass_how_many_may_wait(sessions, engine, person, monkeypatch, whose):
+    """Of one person to two, and of two to one. Mutation: the turn taken out."""
+    monkeypatch.setattr(contacts, "PENDING_CAP" if whose == "asks" else "INCOMING_CAP", 1)
+    others = [_person(sessions), _person(sessions)]
+    pairs = [(person, one) if whose == "asks" else (one, person) for one in others]
+
+    def ask(me, target):
+        async def one(db):
+            contacts.take_asking_turn(db, me)
+            if contacts.waiting_from(db, me) >= contacts.PENDING_CAP:
+                return "refused"
+            return contacts.deliver(db, me, target).outcome
+        return one
+    held = f"SELECT pg_advisory_xact_lock({contacts.PAIR_LOCK}, hashtext('{whose}:{person}')) FROM users"
+    said = _at_once(sessions, engine, f"{held} WHERE id = '{person}'", *(ask(*pair) for pair in pairs))
+    assert sorted(said) == sorted([contacts.DELIVERED, "refused" if whose == "asks" else contacts.NOT_DELIVERED])
+
+
+def test_a_contact_request_is_counted_in_the_askers_turn():
+    source = inspect.getsource(api.send_contact_request)
+    assert 0 < source.index("take_asking_turn(db") < source.index("waiting_from(db") < source.index("contacts.deliver(")

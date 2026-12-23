@@ -1020,6 +1020,12 @@ async def list_resources(db: Session = Depends(get_db)):
     return {"resources": [_resource_out(r) for r in rows]}
 
 
+def _refuse_more_resources(db) -> None:
+    if db.query(EmailResource.id).count() >= _MAX_RESOURCE_COUNT:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Resource limit reached ({_MAX_RESOURCE_COUNT}); delete some images first.")
+
+
 @router.post("/resources", status_code=status.HTTP_201_CREATED)
 async def upload_resource(request: Request, file: UploadFile = File(...),
                           admin: User = Depends(require_interactive_admin),
@@ -1030,9 +1036,7 @@ async def upload_resource(request: Request, file: UploadFile = File(...),
     # with the brand-asset uploader; bounding it before parsing is deferred to a middleware change.)
     _rate_limit(admin.id, limit=60, window=60, prefix="email_resource_upload",
                 detail="Too many uploads; please wait a moment.")
-    if db.query(EmailResource.id).count() >= _MAX_RESOURCE_COUNT:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
-                            detail=f"Resource limit reached ({_MAX_RESOURCE_COUNT}); delete some images first.")
+    _refuse_more_resources(db)
     # read() bounds only the handler's in-memory copy; +1 lets an over-cap upload 413 cleanly.
     data = await file.read(_MAX_RESOURCE_BYTES + 1)
     if len(data) > _MAX_RESOURCE_BYTES:
@@ -1052,6 +1056,8 @@ async def upload_resource(request: Request, file: UploadFile = File(...),
         data=data,
         uploaded_by=admin.id,
     )
+    one_at_a_time.take_until_the_end(db, one_at_a_time.SHORT_LISTS)
+    _refuse_more_resources(db)                      # counted again: another may have come while this one was read
     db.add(r)
     db.commit()
     db.refresh(r, ["filename", "content_type", "byte_size", "created_at"])         # its bytes stay where they are
