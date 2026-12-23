@@ -1,0 +1,267 @@
+"""The same request sent twice at the same moment, on a real PostgreSQL in a throwaway container (docker): what ends or
+deletes a thing does it once, says so once and records it once. Each looked for the thing, then waited for its row
+beside the other (app/core/lock_wait.py), and both went on: two answers that said done and two rows in the audit log
+for one deed. Each reads the row again under its lock now (app/core/one_at_a_time.py as_it_stands). Mutation: that
+taken out of a route, or ``populate_existing`` out of it, and the route's case here fails."""
+import os
+import uuid
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from test_two_at_once_pg import _at_once, _bare, _person, _request, engine, person, sessions  # noqa: F401
+from app.api import api_server as api, email_studio_router, push_router, user_management_api
+from app.core import chat, kept_chats, kept_tables, models as m, one_at_a_time, push_notices, vault_access
+from app.core.config import settings
+
+pytestmark = [pytest.mark.unit, pytest.mark.docker]
+_RECORDS = api._audit_change                    # what the sessions of the other file leave out
+
+SOON = datetime.utcnow() + timedelta(days=2)
+
+
+def _vault(db, owner):
+    db.add(m.Vault(id=(vault := uuid.uuid4()), name="v", owner_id=owner))
+    db.flush()
+    return vault
+
+
+def _folder(db, me):
+    db.add(m.Folder(id=(folder := uuid.uuid4()), vault_id=_vault(db, me), name="f"))
+    return folder
+
+
+def _public_link(db, me):
+    db.add(m.PublicLink(id=(link := uuid.uuid4()), owner_id=me, token_hash=os.urandom(32).hex(), token_len=20,
+                        vault_id=_vault(db, me), target_type="file", expires_at=SOON))
+    return link
+
+
+def _note_link(db, me):
+    db.add(m.NoteLink(id=(link := uuid.uuid4()), owner_id=me, token=os.urandom(16).hex(), token_len=20,
+                      expires_at=SOON))
+    return link
+
+
+def _receiver(db, me):
+    db.add(m.Receiver(id=(link := uuid.uuid4()), owner_id=me, vault_id=_vault(db, me), token_len=20,
+                      token_hash=os.urandom(32).hex()))
+    return link
+
+
+def _credential(db, me):
+    db.add(m.TemporaryCredential(id=(one := uuid.uuid4()), user_id=me, temp_username=str(one), credential_hash="x",
+                                 expires_at=SOON, deactivate_at=SOON))
+    return one
+
+
+def _one(kind, **more):
+    def make(db, me):
+        whose = {c: me for c in ("owner_id", "user_id") if hasattr(kind, c)}
+        db.add(kind(id=(one := uuid.uuid4()), **whose, **more))
+        return one
+    return make
+
+
+def _named(kind, **more):
+    return lambda db, me: _one(kind, name=str(uuid.uuid4()), **more)(db, me)
+
+
+# route, what it needs, its table, how it is asked, what the second is told, what is recorded once
+CASES = {
+    "a saved search": (api.delete_saved_search, _named(m.ActivitySavedSearch), m.ActivitySavedSearch, "search_id", 404,
+                       None),
+    "a note": (api.delete_note, _one(m.Note, title="t"), m.Note, "note_id", 404, "note_deleted"),
+    "a notification": (api.dismiss_notification, _one(m.Notification, type="t", title="t"), m.Notification,
+                       "notification_id", 404, None),
+    "an SSH key": (api.delete_ssh_key, _named(m.UserSSHKey, public_key="k", fingerprint="SHA256:x"), m.UserSSHKey,
+                   "key_id", 404, "ssh_key_remove"),
+    "a note link deleted": (api.delete_note_link, _note_link, m.NoteLink, "link_id", 404, "note_link_delete"),
+    "a note link revoked": (api.revoke_note_link, _note_link, m.NoteLink, "link_id", "done", "note_link_revoke"),
+    "a note link revoked by an administrator": (api.admin_revoke_note_link, _note_link, m.NoteLink, "link_id", "done",
+                                                "note_link_admin_revoke"),
+    "a public link deleted": (api.delete_public_link, _public_link, m.PublicLink, "link_id", 404, "public_link_delete"),
+    "a public link revoked": (api.revoke_public_link, _public_link, m.PublicLink, "link_id", "done",
+                              "public_link_revoke"),
+    "a public link revoked by an administrator": (api.admin_revoke_public_link, _public_link, m.PublicLink, "link_id",
+                                                  "done", "public_link_admin_revoke"),
+    "an upload link paused": (api.pause_receiver, _receiver, m.Receiver, "receiver_id", "done", "receiver_pause"),
+    "an email's image": (email_studio_router.delete_resource, _one(m.EmailResource, content_type="image/png",
+                                                                   data=b"x"), m.EmailResource, "resource_id", 404,
+                         "email_resource_deleted"),
+    "an email's template": (email_studio_router.delete_template, _named(m.EmailTemplate), m.EmailTemplate,
+                            "template_id", 404, "email_template_deleted"),
+    "a device": (api.delete_device_endpoint, _one(m.Device, secret_hash="x"), m.Device, "device_id", 404, None),
+    "a temporary credential by its id": (user_management_api.delete_temp_credential_by_id, _credential,
+                                         m.TemporaryCredential, "temp_cred_id", 404, "TEMP_CREDENTIAL_DELETED"),
+    "a temporary credential": (api.delete_temp_credential, _credential, m.TemporaryCredential, "temp_username", 404,
+                               "TEMP_CREDENTIAL_DELETED"),
+}
+
+
+def _asked(route, me, **more):
+    """A request for ``route`` by ``me``, for _at_once: with what its signature names of what a request brings."""
+    import inspect
+    route = _bare(route)
+    takes = inspect.signature(route).parameters
+
+    async def ask(db):
+        who = db.get(m.User, me)
+        brought = {"request": _request(), "db": db, "current_user": who, "admin": who}
+        said = route(**{k: v for k, v in brought.items() if k in takes}, **more)
+        if inspect.isawaitable(said):
+            await said
+        return "done"
+    return ask
+
+
+def _recorded(sessions, action):                                                              # noqa: F811
+    with sessions() as db:
+        return db.query(m.AuditLog).filter_by(action=action).count()
+
+
+@pytest.mark.parametrize("what", CASES)
+def test_it_is_done_once_and_recorded_once(sessions, engine, monkeypatch, what):              # noqa: F811
+    monkeypatch.setattr(api, "_audit_change", _RECORDS)
+    route, make, kind, named, second, action = CASES[what]
+    me = _person(sessions, m.RoleEnum.ADMIN)
+    with sessions() as db:
+        one = make(db, me)
+        db.commit()
+    before = _recorded(sessions, action)
+    more = {"user_id": me} if kind is m.UserSSHKey else {}
+    ask = _asked(route, me, **{named: str(one) if named in ("search_id", "temp_username") else one}, **more)
+    said = _at_once(sessions, engine, f"SELECT 1 FROM {kind.__tablename__} WHERE id = '{one}'", ask, ask)
+    assert sorted(map(str, said)) == sorted(["done", str(second)])
+    assert _recorded(sessions, action) - before == (action is not None)
+
+
+def test_a_folder(sessions, engine, person, tmp_path, monkeypatch):                          # noqa: F811
+    monkeypatch.setattr(settings, "file_storage_path", str(tmp_path))
+    monkeypatch.setattr(vault_access, "_due", lambda *a: False)
+    monkeypatch.setattr(api, "_admitted_again", lambda db, *a: (db.get(m.User, person), None))
+    monkeypatch.setattr(api, "_bearer_credentials", lambda request: SimpleNamespace(credentials="x"))
+    with sessions() as db:
+        kept_tables.install(db)
+        kept_chats.install(db)
+        folder = _folder(db, person)
+        db.commit()
+        vault = db.get(m.Folder, folder).vault_id
+    before = _recorded(sessions, "folder_delete")
+    ask = _asked(api.delete_folder, person, vault_id=vault, folder_id=folder, x_vault_password=None)
+    said = _at_once(sessions, engine, f"SELECT 1 FROM vaults WHERE id = '{vault}'", ask, ask)
+    assert sorted(map(str, said)) == ["404", "done"]
+    assert _recorded(sessions, "folder_delete") - before == 1
+
+
+def test_an_expiry_moved_later(sessions, engine, person):                                    # noqa: F811
+    with sessions() as db:
+        link = _note_link(db, person)
+        db.commit()
+
+    async def extend(db):
+        item = db.get(m.NoteLink, link)
+        api._extend_expiry(db, _request(), db.get(m.User, person), item=item, kind="note link", id_key="link_id",
+                           owner_id=person, ceiling=None,
+                           body=api.ExtendExpiryBody(expires_at=(SOON + timedelta(days=1)).isoformat() + "Z"))
+        return "moved"
+    said = _at_once(sessions, engine, f"SELECT 1 FROM note_public_links WHERE id = '{link}'", extend, extend)
+    assert sorted(map(str, said)) == ["400", "moved"]
+
+
+def test_a_persons_own_choice(sessions, engine, person, monkeypatch):                        # noqa: F811
+    monkeypatch.setattr(api, "_privacy_refusal", lambda user: None)
+    monkeypatch.setattr(api, "_privacy_answer", lambda db, user: {})
+    before = _recorded(sessions, "privacy_changed")
+    ask = _asked(api.update_account_privacy, person, payload=api.PrivacyUpdate(findable_by="nobody"))
+    assert _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id = '{person}'", ask, ask) == ["done", "done"]
+    assert _recorded(sessions, "privacy_changed") - before == 1
+
+
+def test_an_authenticator_app_is_set_up_once(sessions, engine, person, monkeypatch):         # noqa: F811
+    told = []
+    monkeypatch.setattr(api, "_factor_before_another_from_a_session", lambda *a: None)
+    monkeypatch.setattr(api, "_session_still_stands_in_the_turn", lambda db, user, request: None)
+    monkeypatch.setattr(api, "_sf_recovery_remaining", lambda db, user_id: 10)
+    monkeypatch.setattr(api, "_passkey_notice", lambda *a, **k: told.append(1))
+    monkeypatch.setattr(api, "_revoke_sessions", lambda *a, **k: 0)
+    with sessions() as db:
+        db.add(m.SecondFactorEnrollment(id=uuid.uuid4(), user_id=person, method="totp", status="unconfirmed",
+                                        confirmed_at=datetime.utcnow()))
+        db.commit()
+
+    async def ask(db):
+        await _bare(api.acknowledge_recovery_codes)(_request(), (db.get(m.User, person), None), db)
+        return "done"
+    before = _recorded(sessions, "second_factor_enrolled")
+    held = f"SELECT 1 FROM second_factor_enrollments WHERE user_id = '{person}'"
+    assert sorted(map(str, _at_once(sessions, engine, held, ask, ask))) == ["409", "done"]
+    assert _recorded(sessions, "second_factor_enrolled") - before == 1 and told == [1]
+
+
+@pytest.fixture
+def group(sessions, monkeypatch):                                                            # noqa: F811
+    monkeypatch.setattr(chat, "_gate", lambda *a: None)
+    owner, other = _person(sessions), _person(sessions)
+    with sessions() as db:
+        kept_chats.install(db)
+        db.add(m.ChatConversation(id=(one := uuid.uuid4()), kind=chat.GROUP))
+        db.flush()
+        db.add_all(m.ChatMember(conversation_id=one, user_id=who, place=place)
+                   for who, place in ((owner, "owner"), (other, "member")))
+        db.commit()
+    return one, owner, other
+
+
+def _said_in_a_chat(ask):
+    async def one(db):
+        try:
+            return ask(db)
+        except chat.ChatError as refused:
+            return refused.status
+    return one
+
+
+def test_a_group_is_left_once(sessions, engine, group):                                      # noqa: F811
+    one, owner, other = group
+    ask = _said_in_a_chat(lambda db: chat.leave(db, db.get(m.User, owner), one) or "left")
+    said = _at_once(sessions, engine, f"SELECT 1 FROM chat_conversations WHERE id = '{one}'", ask, ask)
+    assert sorted(map(str, said)) == ["404", "left"]
+    with sessions() as db:
+        assert db.query(m.ChatMessage).filter_by(conversation_id=one).count() == 1           # one line that says so
+        assert [r.user_id for r in db.query(m.ChatMember).filter_by(conversation_id=one)] == [other]
+
+
+def test_a_message_is_written_once(sessions, engine, group):                                 # noqa: F811
+    one, owner, _other = group
+    ask = _said_in_a_chat(lambda db: chat.post(db, db.get(m.User, owner), one, "hello", client_id="a" * 12).made)
+    said = _at_once(sessions, engine, f"SELECT 1 FROM chat_conversations WHERE id = '{one}'", ask, ask)
+    assert sorted(said) == [False, True]
+
+
+def test_the_choice_about_notices_is_kept_by_both(sessions, engine, person, monkeypatch):    # noqa: F811
+    """Neither found a row to change, and each made one: the second changes the first's."""
+    monkeypatch.setattr(push_router, "_refused", lambda user: None)
+    monkeypatch.setattr(push_router, "_charge", lambda *a: None)
+    monkeypatch.setattr(push_notices, "state", lambda *a: {})
+
+    def ask(hide):
+        async def one(db):
+            return push_router.push_settings_put(push_router.SettingsIn(hide_names=hide), db.get(m.User, person),
+                                                 db) == {}
+        return one
+    assert _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id = '{person}'", ask(True), ask(False)) == [True] * 2
+
+
+def test_as_it_stands_reads_the_row_again_and_locks_it(sessions, engine, person):            # noqa: F811
+    with sessions() as db, sessions() as other:
+        mine = db.get(m.User, person)
+        other.query(m.User).filter_by(id=person).update({"is_locked": True})
+        other.commit()
+        assert not mine.is_locked and one_at_a_time.as_it_stands(db, mine) is mine and mine.is_locked
+        assert other.query(m.User.id).filter_by(id=person).with_for_update(skip_locked=True, key_share=True).all() == []
+        db.rollback()
+        other.query(m.User).filter_by(id=person).delete()
+        other.commit()
+        assert one_at_a_time.as_it_stands(db, mine, to_delete=True) is None

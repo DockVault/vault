@@ -196,8 +196,8 @@ def push_settings_put(body: SettingsIn, current_user: User = Depends(get_current
                       db: Session = Depends(get_db)):
     _refused(current_user)
     _charge(current_user, push_notices.CHANGE_LIMIT)
-    push_notices.set_hide_names(db, current_user, body.hide_names)
     try:
+        push_notices.set_hide_names(db, current_user, body.hide_names)
         db.commit()
     except IntegrityError:
         # Another request made the person's preferences row first: keep the choice on it.

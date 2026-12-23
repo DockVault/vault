@@ -80,6 +80,19 @@ def take_until_the_end(db, lock) -> None:
         settings_store.forget(db)
 
 
+def as_it_stands(db, row, *, to_delete=False):
+    """``row`` read once more, under the lock that the change of it which follows would take anyway (``to_delete``: its
+    deletion); None where another request deleted it since. For a route that looked before it wrote: another request
+    may come between the two (app/core/lock_wait.py), and of two that delete or end the same thing at once the second
+    would do it, say so and record it once more. Asked right before the change, so no lock comes earlier than it did;
+    what the session holds of the row unsaved is lost."""
+    from sqlalchemy import inspect
+    there, kind = inspect(row), type(row)
+    of_it = [column == value for column, value in zip(there.mapper.primary_key, there.identity)]
+    return (db.query(kind).filter(*of_it).populate_existing()
+            .with_for_update(of=kind, key_share=not to_delete).first())
+
+
 def before_a_settings_save(db) -> None:
     """The turns of a save of the general settings, before it is checked and before the row is held: it may name
     departments, one of which is being removed, or let people sign in by address only, while the last administrator

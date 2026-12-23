@@ -456,11 +456,13 @@ def _files(n: int) -> str:
 class FolderDeletion(NamedTuple):
     """What VaultService.delete_folder_tree did: how many files it deleted, how many are still in
     the folder, and whether the folder went -- which it does only when no file is left in it.
-    ``refused``: it stopped part way because the caller may no longer do this."""
+    ``refused``: it stopped part way because the caller may no longer do this. ``by_another``: the folder is gone, and
+    another request deleted it."""
     deleted: int
     left: int
     folder_deleted: bool
     refused: bool = False
+    by_another: bool = False
 
     def refusal(self) -> str:
         """What to tell the person whose folder was kept."""
@@ -1347,11 +1349,11 @@ class VaultService:
             from app.core.authorization import PermissionDeniedError
             raise PermissionDeniedError("Only the vault owner or an admin can delete this vault")
         
-        # Commit the DB delete (cascade) BEFORE removing the physical dir: a rmtree sequenced before a
-        # FAILED commit would zombify the whole vault (rows survive, files gone). After a successful
         if opened_with is not ... and vault.password_hash != opened_with:
             raise InvalidPasswordError("Invalid vault password")
 
+        # Commit the DB delete (cascade) BEFORE removing the physical dir: a rmtree sequenced before a
+        # FAILED commit would zombify the whole vault (rows survive, files gone). After a successful
         # commit the dir is safely orphaned and best-effort removed. The database refuses to delete a
         # vault a legal hold keeps anything of (app/core/kept_tables.py); the directory's removal
         # checks it again. In a few statements, not through the ORM's cascades, which load and delete
@@ -3127,7 +3129,7 @@ class VaultService:
             if not tree:
                 # Deleted meanwhile by someone else: gone, as asked.
                 self.db.rollback()
-                return FolderDeletion(deleted, 0, True)
+                return FolderDeletion(deleted, 0, True, by_another=True)
             left = self.db.query(File.id).filter(File.folder_id.in_(tree)).count()
             if left:
                 self.db.rollback()

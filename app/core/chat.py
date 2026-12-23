@@ -43,7 +43,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.core import chat_settings as cs
-from app.core import profile_photos
+from app.core import one_at_a_time, profile_photos
 
 DIRECT = "direct"
 GROUP = "group"
@@ -832,6 +832,10 @@ def leave(db, me, conversation_id, *, uninvited: Optional[list] = None) -> None:
     if conv.kind != GROUP:
         raise ChatError(400, "You can leave a group only; delete the chat for yourself instead.")
     conv = _locked(db, conv.id)
+    # Again under the lock: they may have left already, been taken out, or come to own the group meanwhile.
+    member = one_at_a_time.as_it_stands(db, member, to_delete=True)
+    if member is None:
+        raise ChatError(404, NOT_FOUND)
     db.delete(member)
     ended = group_invites.sender_left(db, conv.id, me.id)
     if uninvited is not None:
@@ -1306,6 +1310,13 @@ def post(db, me, conversation_id, text, *, client_id=None, reply_to=None, files=
     else:
         sources = _check_files(db, me, conv, files, passwords or {})
     conv = _locked(db, conv.id)
+    if client_id is not None:
+        # Again under the lock: the same message sent twice at once is written once.
+        done = (db.query(ChatMessage).filter(ChatMessage.conversation_id == conv.id, ChatMessage.sender_id == me.id,
+                                             ChatMessage.client_id == client_id).first())
+        if done is not None:
+            db.rollback()
+            return Posted(done, conv, False, [])
     msg = ChatMessage(id=uuid.uuid4(), conversation_id=conv.id, sender_id=me.id, kind="text", client_id=client_id,
                       reply_to_id=reply_id)
     msg.enc_body = seal(msg.id, text, "body")

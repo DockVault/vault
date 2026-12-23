@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session, defer, joinedload
 from app.api.route import api_router
 from app.core.database import get_db
 from app.core.models import EmailAction, EmailProfile, EmailResource, EmailTemplate, User
-from app.core import email_sanitize, email_send, fixed_step_up, mail_relay, run_admins
+from app.core import email_sanitize, email_send, fixed_step_up, mail_relay, one_at_a_time, run_admins
 from app.core.mail_relay import REFUSED_ACTION as RELAY_CHANGE_REFUSED
 from app.core.email_actions import LOCKED, SPEC_BY_KEY, load_resource as _load_resource
 from app.core.security import encrypt_secret
@@ -743,6 +743,9 @@ async def delete_template(template_id: uuid.UUID, request: Request,
     # A template bound to an automated email is protected: a SYSTEM action's template is non-removable
     # (the vault must be able to send it); an OPTIONAL action's must be re-pointed first. This is what
     # makes the seeded system templates "non-removable" without adding a column to email_templates.
+    # Under the template's lock: no email comes to use it any more, and it may have been deleted while this waited.
+    if one_at_a_time.as_it_stands(db, t, to_delete=True) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found.")
     refs = db.query(EmailAction).filter(EmailAction.template_id == template_id).all()
     sys_ref = next((a for a in refs if a.category == "system"), None)
     if sys_ref is not None:
@@ -1083,7 +1086,8 @@ async def delete_resource(resource_id: uuid.UUID, request: Request,
                           admin: User = Depends(require_interactive_admin),
                           db: Session = Depends(get_db)):
     r = db.get(EmailResource, resource_id, options=[defer(EmailResource.data)])
-    if r is None:
+    # Under its lock too: it may have been deleted while this waited.
+    if r is None or not db.query(EmailResource.id).filter(EmailResource.id == r.id).with_for_update().first():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
     fn = r.filename
     db.delete(r)   # templates keep the data-resource-id; it simply stops resolving (dangling -> dropped)

@@ -3857,6 +3857,9 @@ def _lock_owner(db, user):
     db.query(User.id).filter(User.id == user.id).with_for_update().first()
 
 
+NO_SAVED_SEARCH = "That saved search does not exist."
+
+
 def _own_saved_search(db, user, search_id):
     from app.core.models import ActivitySavedSearch
     try:
@@ -3866,7 +3869,7 @@ def _own_saved_search(db, user, search_id):
     row = sid and db.query(ActivitySavedSearch).filter(
         ActivitySavedSearch.id == sid, ActivitySavedSearch.user_id == user.id).first()
     if not row:
-        raise HTTPException(status_code=404, detail="That saved search does not exist.")
+        raise HTTPException(status_code=404, detail=NO_SAVED_SEARCH)
     return row
 
 
@@ -3974,7 +3977,9 @@ def delete_saved_search(search_id: str,
                         current_user: User = Depends(require_activity_viewer),
                         db: Session = Depends(get_db)):
     """Delete a saved search. Deleting the default leaves the page opening on the plain list."""
-    row = _own_saved_search(db, current_user, search_id)
+    row = one_at_a_time.as_it_stands(db, _own_saved_search(db, current_user, search_id), to_delete=True)
+    if row is None:                                                              # deleted while this waited
+        raise HTTPException(status_code=404, detail=NO_SAVED_SEARCH)
     db.delete(row)
     db.commit()
     return {"ok": True}
@@ -12207,6 +12212,9 @@ async def delete_temp_credential(
     cred_id = temp_cred.id
     # Force-close any live session before the row (and its cascaded sessions) go.
     _revoke_sessions(db, temp_credential_id=temp_cred.id, actor_username=current_user.username)
+    if one_at_a_time.as_it_stands(db, temp_cred, to_delete=True) is None:        # deleted while this waited
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Temporary credential not found")
     db.delete(temp_cred)
     db.commit()
     _audit_change(db, current_user, "TEMP_CREDENTIAL_DELETED", "temporary_credential", cred_id,
@@ -12457,6 +12465,8 @@ async def revoke_device_endpoint(
     minted. The device row is KEPT (is_active=False) for the audit trail; use DELETE to remove it."""
     device = _device_for_account_or_404(db, device_id, current_user)
     result = revoke_device(db, device, actor_username=current_user.username)
+    if result["device_id"] is None:                     # deleted while this waited for its row
+        raise HTTPException(status_code=404, detail="Device not found")
     db.commit()
     _audit_device("device_revoke", device,
                   details={"revoked_credentials": result.get("revoked_credentials")})
@@ -12476,6 +12486,8 @@ async def delete_device_endpoint(
     live credential is never orphaned."""
     device = _device_for_account_or_404(db, device_id, current_user)
     result = revoke_device(db, device, actor_username=current_user.username)
+    if result["device_id"] is None:                     # deleted while this waited for its row
+        raise HTTPException(status_code=404, detail="Device not found")
     # Audit while the row is still valid (its attributes would be inaccessible after the delete);
     # best-effort on a fresh session, so it doesn't touch this transaction.
     _audit_device("device_delete", device,
@@ -14696,6 +14708,12 @@ async def acknowledge_recovery_codes(
     sign_in.refuse_enrollment_before_the_accounts_factor(db, current_user, pending)
     if pending is None:
         _session_still_stands_in_the_turn(db, current_user, request)
+    # Read again in the turn: the same request sent twice sets the app up once, and one that was replaced or taken
+    # away meanwhile is not set up at all.
+    enr = one_at_a_time.as_it_stands(db, enr)
+    if enr is None or enr.status != "unconfirmed" or enr.confirmed_at is None:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This was done already, or the set-up was started again.")
     enr.status = "active"
     # Set up again after an administrator's reset: the requirement that asked for it is met.
     current_user.second_factor_reset_at = None
@@ -17482,6 +17500,8 @@ async def delete_ssh_key(
     ).first()
     if not key:
         raise HTTPException(status_code=404, detail="SSH key not found")
+    if one_at_a_time.as_it_stands(db, key, to_delete=True) is None:              # removed while this waited
+        raise HTTPException(status_code=404, detail="SSH key not found")
     fp = key.fingerprint
     db.delete(key)
     db.commit()
@@ -19033,9 +19053,9 @@ def _extend_expiry(db, request, current_user, *, item, kind, id_key, owner_id, b
                    extra: dict = None, with_expiry=None, lock=None) -> dict:
     """Move ``item.expires_at`` later, within ``ceiling`` (None: no ceiling). A long extension (more than
     _EXTEND_LONG_DAYS from now) is under the fixed step-up. ``lock()``, when given, locks the item's rows and reads the
-    item again, after the step-up and before the expiry moves; it raises when the item may no longer be extended, and
-    the new expiry must then still be later than the item's. ``with_expiry()``, when given, runs once the expiry has
-    moved, in the same transaction. Returns the details the caller records."""
+    item again, after the step-up and before the expiry moves (otherwise its row alone); it raises when the item may no
+    longer be extended, and the new expiry must then still be later than the item's. ``with_expiry()``, when given,
+    runs once the expiry has moved, in the same transaction. Returns the details the caller records."""
     if not _may_extend(db, current_user, owner_id):
         raise HTTPException(status_code=404, detail="Not found.")
     # Made by an account from outside that the vault now holds to its secure rooms: what it made before stays until
@@ -19059,10 +19079,12 @@ def _extend_expiry(db, request, current_user, *, item, kind, id_key, owner_id, b
         _extend_long_step_up(db, current_user, request)
     if lock is not None:
         lock()
-        # Read again under the lock: an extension that committed meanwhile may have moved the expiry already.
-        current = item.expires_at
-        if current is None or new <= current:
-            raise HTTPException(status_code=400, detail="The new expiry must be later than the current one.")
+    elif one_at_a_time.as_it_stands(db, item) is None:
+        raise HTTPException(status_code=404, detail="Not found.")
+    # Read again under the lock: an extension that committed meanwhile may have moved the expiry already.
+    current = item.expires_at
+    if current is None or new <= current:
+        raise HTTPException(status_code=400, detail="The new expiry must be later than the current one.")
     item.expires_at = new
     if with_expiry is not None:
         with_expiry()
@@ -19628,6 +19650,8 @@ async def revoke_note_link(
     link = db.query(NoteLink).filter(NoteLink.id == link_id, NoteLink.owner_id == current_user.id).first()
     if not link:
         raise HTTPException(status_code=404, detail="Link not found")
+    if one_at_a_time.as_it_stands(db, link) is None:                             # deleted while this waited
+        raise HTTPException(status_code=404, detail="Link not found")
     if not link.revoked:
         link.revoked = True
         db.commit()
@@ -19653,6 +19677,8 @@ async def delete_note_link(
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
     link = db.query(NoteLink).filter(NoteLink.id == link_id, NoteLink.owner_id == current_user.id).first()
     if not link:
+        raise HTTPException(status_code=404, detail="Link not found")
+    if one_at_a_time.as_it_stands(db, link, to_delete=True) is None:             # deleted while this waited
         raise HTTPException(status_code=404, detail="Link not found")
     db.delete(link)
     db.commit()
@@ -19720,6 +19746,8 @@ async def admin_revoke_note_link(
     """Admin-revoke ANY user's public link (immediate)."""
     link = db.query(NoteLink).filter(NoteLink.id == link_id).first()
     if not link:
+        raise HTTPException(status_code=404, detail="Link not found")
+    if one_at_a_time.as_it_stands(db, link) is None:                             # deleted while this waited
         raise HTTPException(status_code=404, detail="Link not found")
     if not link.revoked:
         link.revoked = True
@@ -20686,6 +20714,8 @@ async def revoke_public_link(
                                        PublicLink.owner_id == current_user.id).first()
     if not link:
         raise HTTPException(status_code=404, detail="Link not found")
+    if one_at_a_time.as_it_stands(db, link) is None:                             # deleted while this waited
+        raise HTTPException(status_code=404, detail="Link not found")
     if not link.revoked:
         link.revoked = True
         db.commit()
@@ -20712,6 +20742,8 @@ async def delete_public_link(
     link = db.query(PublicLink).filter(PublicLink.id == link_id,
                                        PublicLink.owner_id == current_user.id).first()
     if not link:
+        raise HTTPException(status_code=404, detail="Link not found")
+    if one_at_a_time.as_it_stands(db, link, to_delete=True) is None:             # deleted while this waited
         raise HTTPException(status_code=404, detail="Link not found")
     db.delete(link)
     db.commit()
@@ -20765,6 +20797,8 @@ async def admin_revoke_public_link(
     """Admin-revoke ANY user's public file/folder link (immediate)."""
     link = db.query(PublicLink).filter(PublicLink.id == link_id).first()
     if not link:
+        raise HTTPException(status_code=404, detail="Link not found")
+    if one_at_a_time.as_it_stands(db, link) is None:                             # deleted while this waited
         raise HTTPException(status_code=404, detail="Link not found")
     if not link.revoked:
         link.revoked = True
@@ -22025,7 +22059,7 @@ async def pause_receiver(
         raise HTTPException(status_code=403, detail="A temporary session cannot manage upload links.")
     r = db.query(Receiver).filter(Receiver.id == receiver_id,
                                   Receiver.owner_id == current_user.id).first()
-    if not r:
+    if not r or one_at_a_time.as_it_stands(db, r) is None:
         raise HTTPException(status_code=404, detail="Upload link not found")
     want = bool(body.paused)
     if not want and r.paused and rooms_core.refused_outside_rooms(current_user):
@@ -24400,6 +24434,8 @@ async def dismiss_notification(
          .first())
     if not n:
         raise HTTPException(status_code=404, detail="Notification not found")
+    if one_at_a_time.as_it_stands(db, n, to_delete=True) is None:                # dismissed while this waited
+        raise HTTPException(status_code=404, detail="Notification not found")
     unread = not n.is_read
     db.delete(n)
     db.commit()
@@ -24599,7 +24635,9 @@ async def delete_note(
 ):
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
-    n = _get_owned_note(db, current_user, note_id)
+    n = one_at_a_time.as_it_stands(db, _get_owned_note(db, current_user, note_id), to_delete=True)
+    if n is None:                                                                # deleted while this waited
+        raise HTTPException(status_code=404, detail="Note not found")
     db.delete(n)
     db.commit()
     _audit_change(db, current_user, "note_deleted", "note", note_id)
@@ -25339,7 +25377,8 @@ async def update_account_privacy(
     _privacy_refusal(current_user)
     # The account's row in this request's session, as PATCH /users/me reads it.
     user = db.query(User).filter(User.id == current_user.id).first()
-    if user is None:
+    # Under its lock: of two saves of one choice at once, the second finds it made and records nothing.
+    if user is None or one_at_a_time.as_it_stands(db, user) is None:
         raise HTTPException(status_code=404, detail="User not found")
     changes = {}
     for column in contacts.PERSON_CHOICES:
@@ -26469,6 +26508,7 @@ async def delete_vault(
         # None for a zero-knowledge vault without a label: its real name is sealed in the browser and
         # the server never knows it, so neither the reply nor the audit row may claim one.
         vault_name = str(vault.name) if vault.name else None
+        opened_with = vault.password_hash
 
         # SECURITY: deletion is owner-or-admin, mirroring update_vault_info /
         # change_vault_password. get_vault() above only checks READ, so without this guard a
@@ -26508,7 +26548,6 @@ async def delete_vault(
         # holds (VaultService.delete_vaults_rows_at_once, the database's cascades): through the ORM's
         # cascades, a file at a time, a large vault's rows held the event loop for seconds.
         vault_service.delete_vault_rows(vault_id, current_user, opened_with=opened_with)
-        opened_with = vault.password_hash
 
         # Recorded as soon as the rows are gone: what follows waits for the disk, and a request stopped while
         # it waits still has its deletion recorded.
@@ -33573,6 +33612,9 @@ async def delete_folder(
         report()
         if not outcome.folder_deleted:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=outcome.refusal())
+        if outcome.by_another and not outcome.deleted:
+            # Asked twice at once, and the other request did all of it: said and recorded there.
+            raise HTTPException(status_code=404, detail="Folder not found")
 
         audit_logger.log_action(
             action='folder_delete', status='success', user=current_user,
@@ -33990,7 +34032,7 @@ async def logout(
     token, by_cookie = token_of(request)
     payload = verify_access_token(token or "")
 
-    session_invalidated = False
+    session_invalidated = ended_by_another = False
     if payload:
         session_token = payload.get("session_token")
         if session_token:
@@ -34007,7 +34049,7 @@ async def logout(
                 except Exception:  # noqa: BLE001
                     db.rollback()
             if session:
-                session_invalidated = True
+                session_invalidated, ended_by_another = True, not _ended
                 print(f"🔓 Session invalidated for user {current_user.id} (session {hash_session_token(session_token)[:8]}..., as stored)")
             else:
                 print(f"⚠️ Session not found in database for token {hash_session_token(session_token)[:8]}... (as stored)")
@@ -34029,6 +34071,9 @@ async def logout(
     if by_cookie:
         clear_session_cookie(response, request)
     
+    if ended_by_another:            # sent twice at once: the request that ended the session recorded it
+        return {"message": "Logged out successfully", "session_invalidated": True}
+
     # Log logout event
     client_ip = get_client_ip(request)
     audit_logger = AuditLogger(db)

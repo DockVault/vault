@@ -21,7 +21,7 @@ from app.api.route import api_router
 from app.core.admin_power import acts_as_admin, holds_admin_role, is_admin_role
 from app.core.database import get_db
 from app.core.auth_offload import auth_offload_slot, run_offloaded
-from app.core import hash_slots
+from app.core import hash_slots, one_at_a_time
 from app.core.email_identity import email_in_use, normalize_email
 from app.core.last_admin import removes_last_admin, why_kept
 from app.core.models import User, TemporaryCredential, RoleEnum, AuditLog, ActiveSession
@@ -1179,6 +1179,9 @@ async def delete_temp_credential_by_id(
     temp_username = temp_cred.temp_username
     # Force-close any live session before the row (and its cascaded sessions) go.
     _revoke_sessions(db, temp_credential_id=temp_cred.id, actor_username=current_user.username)
+    if one_at_a_time.as_it_stands(db, temp_cred, to_delete=True) is None:        # deleted while this waited
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Temp credential not found")
     db.delete(temp_cred)
     db.commit()
     
