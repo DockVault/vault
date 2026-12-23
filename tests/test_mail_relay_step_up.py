@@ -179,6 +179,23 @@ def test_creating_a_profile_needs_the_step_up(db, admin):
     assert out["name"] == "Relay" and len(_profiles(db)) == 1
 
 
+def test_a_profile_cleared_as_it_is_made_is_recorded_all_the_same(db, admin):
+    """The host's own command clears every profile; right after this one's commit it left an internal error and no word
+    of the profile in the record. Mutation: the row read again before it is recorded: caught."""
+    request = _request(_receipt(db, admin))
+
+    def cleared(_session):
+        with db.get_bind().begin() as c:
+            c.execute(sa.delete(EmailProfile))
+    sa.event.listen(db, "after_commit", cleared)
+    with pytest.raises(HTTPException) as gone:
+        run_coroutine(studio.create_profile(payload=_body(), request=request, admin=admin, db=db))
+    sa.event.remove(db, "after_commit", cleared)
+    assert (gone.value.status_code, gone.value.detail) == (404, "Profile not found.")
+    (row,) = db.query(AuditLog).filter(AuditLog.action == "email_profile_created").all()
+    assert row.status == "success" and row.details["profile_id"]
+
+
 def test_saving_a_profile_needs_the_step_up_even_when_nothing_moves(db, admin):
     p = _profile(db)
     with pytest.raises(HTTPException) as refused:

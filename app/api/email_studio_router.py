@@ -307,15 +307,21 @@ async def create_profile(payload: ProfileIn, request: Request,
         smtp_allow_insecure_tls=bool(payload.smtp_allow_insecure_tls),
     )
     db.add(p)
+    name = p.name
     try:
+        db.flush()              # gives the row its id
+        profile_id = p.id
         db.commit()
     except IntegrityError:
         # Two admins set a default concurrently; the partial-unique index rejected the second.
         db.rollback()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail="Another default profile was set at the same time; please retry.")
-    db.refresh(p)
-    _audit(db, request, admin, "email_profile_created", profile_id=str(p.id), name=p.name)
+    # Recorded before the row is read again: deleted by then (on the host, say), the profile was made all the same.
+    _audit(db, request, admin, "email_profile_created", profile_id=str(profile_id), name=name)
+    p = db.get(EmailProfile, profile_id, populate_existing=True)
+    if p is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile not found.")
     return _profile_out(p)
 
 
