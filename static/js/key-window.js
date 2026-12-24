@@ -1,24 +1,32 @@
 /*
  * "Set up your encryption key": one window with steps, from the passphrase to the recovery key file.
  *
- *   KeyWindow.draw(view)     -> draws the window as ``view`` says, and opens it where it is closed.
+ *   KeyWindow.draw(view)     -> draws the window as ``view`` says, and opens it where it is closed. While the step and
+ *                               its form stay the same, its fields stay too, with what is typed in them.
  *   KeyWindow.wrong(errors)  -> says { field: sentence } under the fields, which keep what is typed, and goes to the
  *                               first of them.
+ *   KeyWindow.empty()        -> hides and empties the fields: at the end of a step, a lock and a sign-out. A close
+ *                               does it by itself.
  *
  * ``view`` holds everything that is shown and nothing that was typed:
  *   steps     the steps there are: 'passphrase', 'post-quantum' where the server offers one, 'file', 'done'
  *   at        the one the person is in
- *   parts     what became of { key, 'post-quantum', file }: 'done', 'later' or 'unknown'
  *   form      of 'post-quantum': 'choice', 'working', or 'finish', which asks for the passphrase; of 'file': 'new',
  *             'saved', or 'export', which asks for it too
+ *   parts     what became of { key, 'post-quantum', file }: 'done' or 'later'; of the post-quantum key also 'begun',
+ *             and 'cannot', whose reason is ``why``; of the file also 'old', saved before the post-quantum key was
+ *             made, and 'unknown'
+ *   from      the first day on which the server takes a post-quantum key without being asked, where it has named one
  *   says      { kind, text }: what is about none of the fields
- *   busy      what the main button says while its work goes on
+ *   busy      what the main button says while its work goes on; the fields cannot be changed meanwhile, and the window
+ *             can only be closed, which does not end the work
  *   file      the name of the file the browser was given
  *   back      what the window was opened from, where the person goes on there: the words of the last button
  *
- * For whoever reads the page from outside: #key-window has data-step, data-form and aria-busy; its buttons are
- * #key-window-main, #key-window-other and #key-window-later, its fields #key-window-current, -new and -again, each with
- * its error in the same id and "-error". The last step's list has one line for each part: [data-part] with data-state.
+ * For whoever reads the page from outside: #key-window has data-step, data-form ('only' in a step that has one) and
+ * aria-busy; its buttons are #key-window-main, #key-window-other and #key-window-later, its fields #key-window-current,
+ * -new and -again, each with its error in the same id and "-error". The last step's list has one line for each part:
+ * [data-part] with data-state.
  */
 (function () {
     'use strict';
@@ -29,6 +37,8 @@
     const WHAT_FOR = 'If you forget your passphrase, this file is the only way back into your zero-knowledge vaults. '
         + 'It has a passphrase of its own.';
     const LATER = 'You can also do this later, under Your account, Encryption key.';
+
+    let dialog = null;
 
     const el = (id) => document.getElementById(`key-window-${id}`);
 
@@ -74,6 +84,24 @@
 
     // ---- fields ----------------------------------------------------------------------------------------------------
 
+    const inputs = () => (dialog ? [...dialog.body.querySelectorAll('.kw-field input')] : []);
+
+    // Show what is typed in the step's fields, or hide it.
+    function reveal(on) {
+        const show = dialog && dialog.body.querySelector('.kw-show');
+        if (show) {
+            show.setAttribute('aria-pressed', String(on));
+            show.textContent = on ? 'Hide' : 'Show';
+        }
+        inputs().forEach((input) => { input.type = on ? 'text' : 'password'; });
+    }
+
+    // Hidden first: a browser may keep for its suggestions what stands in a field that shows it.
+    function empty() {
+        reveal(false);
+        inputs().forEach((input) => { input.value = ''; });
+    }
+
     // ``shows``: this field's line has the button that shows what is typed, in every field of the step.
     function field(view, name, label, { help = null, shows = false } = {}) {
         const id = `key-window-${name}`;
@@ -82,16 +110,7 @@
             'aria-describedby': [help !== null && `${id}-help`, `${id}-error`].filter(Boolean).join(' ') });
         const show = shows && node('button', { type: 'button', id: 'key-window-show', class: 'kw-show',
             'aria-pressed': 'false', text: 'Show' });
-        if (show) {
-            show.addEventListener('click', () => {
-                const on = show.getAttribute('aria-pressed') !== 'true';
-                show.setAttribute('aria-pressed', String(on));
-                show.textContent = on ? 'Hide' : 'Show';
-                show.closest('.kw-step').querySelectorAll('.kw-field input').forEach((each) => {
-                    each.type = on ? 'text' : 'password';
-                });
-            });
-        }
+        if (show) show.addEventListener('click', () => reveal(show.getAttribute('aria-pressed') !== 'true'));
         return node('div', { class: 'kw-field' },
             node('div', { class: 'kw-label' }, node('label', { for: id, text: label }), show), input,
             help !== null && node('p',
@@ -112,19 +131,26 @@
     }
 
     // While the two are typed: what the first still lacks, and whether the second is the same. No error is said before
-    // the main button is pressed, and one that was said goes as soon as its field is changed.
+    // the main button is pressed, and one that was said goes as soon as its field is changed; that the two differ is
+    // about both, so it goes with either.
+    function typed(name) {
+        mark(name, '');
+        if (name === 'new') mark('again', '');
+        if (el('new')) ['new', 'again'].forEach(follow);
+    }
+
     function follow(name) {
         const line = el(`${name}-help`);
-        const typed = el(name).value;
+        const text = el(name).value;
         const missing = zkPassphraseProblem(el('new').value);
-        const good = !!typed && !missing && (name === 'new' || typed === el('new').value);
+        const good = !!text && !missing && (name === 'new' || text === el('new').value);
         line.dataset.good = String(good);
         if (name === 'again') {
             line.textContent = good ? 'The same.' : '';
             return;
         }
-        const left = ZkPassphrase.MIN_LENGTH - typed.length;
-        if (!typed) line.textContent = line.dataset.about;
+        const left = ZkPassphrase.MIN_LENGTH - text.length;
+        if (!text) line.textContent = line.dataset.about;
         else if (left > 0) line.textContent = `${left} more character${left === 1 ? '' : 's'}.`;
         else line.textContent = missing || 'Long enough, and not a common one.';
     }
@@ -145,6 +171,8 @@
         return node('label', { class: 'kw-choice', for: id }, radio, node('span', {},
             node('strong', { text: title }), node('span', { id: `${id}-about`, class: 'kw-about', text: about })));
     }
+
+    const byItself = (view) => (view.from ? `by itself, on ${view.from} at the earliest.` : 'by itself later.');
 
     const STEPS = {
         passphrase: (view) => ({
@@ -173,7 +201,7 @@
                     node('legend', { class: 'sr-only', text: 'When to add it' }),
                     choice(view, 'now', 'Now', 'I use DockVault only in the browser.'),
                     choice(view, 'later', 'Later', 'I also use the desktop preview, or I am not sure. DockVault then '
-                        + 'adds the key by itself, in a month at the earliest.')),
+                        + `adds the key ${byItself(view)}`)),
                     node('p', { id: 'key-window-choice-error', class: 'kw-error', role: 'alert',
                         hidden: true })],
             },
@@ -225,11 +253,15 @@
             const lines = {
                 key: { done: ['Encryption key', 'Ready. It opens with your passphrase.'] },
                 'post-quantum': { done: ['Post-quantum key', 'Ready. It opens with the same passphrase.'],
-                    later: ['Post-quantum key', 'Not added yet. DockVault adds it by itself, in a month at the '
-                        + 'earliest.', 'Add it now'] },
+                    later: ['Post-quantum key', `Not added yet. DockVault adds it ${byItself(view)}`, 'Add it now'],
+                    begun: ['Post-quantum key', 'Not finished yet. DockVault finishes it the next time you unlock your '
+                        + 'key.', 'Finish it now'],
+                    cannot: ['Post-quantum key', view.why] },
                 file: { done: ['Recovery key file', 'Saved. Keep it apart from its passphrase.'],
                     later: ['Recovery key file', 'Not saved yet. Without it, nobody can help you if you forget your '
                         + 'passphrase.', 'Save it now'],
+                    old: ['Recovery key file', 'The file you saved does not hold your post-quantum key.',
+                        'Save a new one'],
                     unknown: ['Recovery key file', 'DockVault does not know whether you saved one.', 'Save one now'] },
             };
             const open = Object.values(view.parts).some(state => state !== 'done');
@@ -256,41 +288,70 @@
 
     // ---- the window ------------------------------------------------------------------------------------------------
 
-    let dialog = null;
+    function open() {
+        dialog = Dialogs.build({ id: 'key-window', cls: 'key-window', title: 'Set up your encryption key',
+            onClose() { empty(); dialog = null; } });
+        dialog.foot.append(
+            node('button', { type: 'button', id: 'key-window-later', class: 'btn btn-secondary' }),
+            node('button', { type: 'button', id: 'key-window-other', class: 'btn btn-secondary' }),
+            node('button', { type: 'button', id: 'key-window-main', class: 'btn btn-primary' }));
+    }
+
+    const ONLY_FORM = { 'post-quantum': 'choice', file: 'new' };
 
     function draw(view) {
-        if (!dialog) {
-            dialog = Dialogs.build({ id: 'key-window', cls: 'key-window', title: 'Set up your encryption key',
-                onClose() { dialog = null; } });
-            dialog.foot.append(
-                node('button', { type: 'button', id: 'key-window-later', class: 'btn btn-secondary' }),
-                node('button', { type: 'button', id: 'key-window-other', class: 'btn btn-secondary' }),
-                node('button', { type: 'button', id: 'key-window-main', class: 'btn btn-primary' }));
-        }
+        if (!dialog) open();
+        const { dataset } = dialog.modal;
+        const form = view.form || ONLY_FORM[view.at] || 'only';
         const step = STEPS[view.at](view);
-        dialog.modal.dataset.step = view.at;
-        dialog.modal.dataset.form = view.form || '';
-        dialog.modal.setAttribute('aria-busy', String(!!view.busy || view.form === 'working'));
-        dialog.body.replaceChildren(...stepList(view), node('section', { class: 'kw-step',
-            'aria-labelledby': 'key-window-heading' }, ...step.body,
-        view.says && node('div', { id: 'key-window-says', class: `alert alert-${view.says.kind} kw-note`,
-            role: view.says.kind === 'error' ? 'alert' : 'status' }, node('p', { text: view.says.text }))));
-        ['later', 'other', 'main'].forEach((name) => {
-            el(name).textContent = (name === 'main' && view.busy) || step[name] || '';
-            el(name).hidden = !step[name];
-        });
-        el('main').disabled = view.form === 'working' || !!view.busy;
-        const inputs = [...dialog.body.querySelectorAll('.kw-field input')];
-        inputs.forEach((input) => {
-            input.addEventListener('input', () => {
-                mark(input.id.replace('key-window-', ''), '');
-                ['new', 'again'].filter((name) => el(name)).forEach(follow);
+        const busy = !!view.busy || form === 'working';
+        // The last step holds no field, and what it lists changes.
+        const stays = dataset.step === view.at && dataset.form === form && view.at !== 'done';
+        let section = dialog.body.querySelector('.kw-step');
+        if (!stays) {
+            empty();
+            section = node('section', { class: 'kw-step', 'aria-labelledby': 'key-window-heading' }, ...step.body);
+        }
+        dataset.step = view.at;
+        dataset.form = form;
+        dialog.modal.setAttribute('aria-busy', String(busy));
+
+        const old = el('says');
+        const says = view.says && node('div', { id: 'key-window-says', class: `alert alert-${view.says.kind} kw-note`,
+            role: view.says.kind === 'error' ? 'alert' : 'status' }, node('p', { text: view.says.text }));
+        if (stays) {
+            // The section is not moved: a field that is taken out of the page, even for a moment, loses the focus.
+            const [list, where] = stepList(view);
+            dialog.body.querySelector('.kw-steps').replaceWith(list);
+            dialog.body.querySelector('.kw-where').replaceWith(where);
+            if (old) old.remove();
+            if (says) section.after(says);
+        } else {
+            dialog.body.replaceChildren(...[...stepList(view), section, says].filter(Boolean));
+            inputs().forEach((input) => {
+                input.addEventListener('input', () => typed(input.id.replace('key-window-', '')));
             });
+        }
+
+        if (busy) reveal(false);
+        inputs().forEach((input) => { input.readOnly = busy; });
+        const chosen = section.querySelector('.kw-choice input:checked');
+        section.querySelectorAll('.kw-choice input').forEach((radio) => { radio.disabled = busy; });
+        const text = { ...step, main: view.busy || (chosen ? CHOSEN[chosen.value] : step.main) };
+        ['later', 'other', 'main'].forEach((name) => {
+            el(name).textContent = text[name] || '';
+            el(name).hidden = !text[name] || (busy && name !== 'main');
         });
-        // To the step's first control; a step that has none is read from its heading.
-        const to = inputs[0] || dialog.body.querySelector('.kw-choice input') || el('heading');
-        if (to === el('heading')) to.tabIndex = -1;
-        to.focus({ preventScroll: true });
+        el('main').disabled = busy;
+
+        if (!stays) {
+            // To the step's first control; a step that has none is read from its heading.
+            const to = inputs()[0] || section.querySelector('.kw-choice input') || el('heading');
+            if (to === el('heading')) to.tabIndex = -1;
+            to.focus({ preventScroll: true });
+        } else if (!busy && !dialog.modal.contains(document.activeElement)) {
+            el('main').focus({ preventScroll: true });   // it was pressed, and lost the focus while it worked
+        }
         return dialog;
     }
 
@@ -302,5 +363,5 @@
         first.scrollIntoView({ block: 'nearest' });
     }
 
-    window.KeyWindow = { draw, wrong };
+    window.KeyWindow = { draw, wrong, empty };
 }());
