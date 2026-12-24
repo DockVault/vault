@@ -94,8 +94,9 @@ html .person-avatar.us-photo { width: 56px; height: 56px; border-radius: 50%; fo
 .us-page [aria-invalid="true"] { border-color: var(--error); }
 
 .toast-action { margin-top: var(--space-sm); }
-/* The open account menu lies over the messages: one of them may stay until it is used. The bar above has 50. */
-body:has(.profile-menu.active) .toast-container { z-index: 45; }
+/* The open account menu lies over the messages: one of them may stay until it is used. The bar above has 50. Asked of
+   the bar, not of body: every press changes "active", and the browser would search the whole page for an open menu. */
+.navbar:has(.profile-menu.active) ~ div .toast-container { z-index: 45; }
 
 /* A phone, held upright or sideways: the whole screen. */
 @media (max-width: 640px), (max-height: 500px) {
