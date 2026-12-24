@@ -600,6 +600,10 @@ sent before. It is kept in the page's memory only, never in the browser's storag
 it is sent, when the person is no longer in the conversation, at sign-out and when the page is closed or loaded again.
 In a room that was closed meanwhile the text stays on the page, to be copied, until then.
 
+**New in 0.41.0:** the last 20 warnings and errors that the page showed in its corner can be read again under the bell,
+with their time. One may name a file or a person. They are kept in the page's memory only, never in the browser's
+storage and never sent to the server, and go at sign-out and when the page is closed or loaded again.
+
 A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is
 sent again while the page stays open: when the browser is back online, after the wait the server asks
 for, or after a wait that grows from 15 seconds to 5 minutes, until the server answers it or the session

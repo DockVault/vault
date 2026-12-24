@@ -12,7 +12,7 @@
     <!-- What a phone shows when the vault is added to its Home Screen, with the brand's name (app/routers/info.py). -->
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="stylesheet" href="/static/css/theme.css?v=20261213a" integrity="sha384-F0tnvO75SBCcn+g/ST7mGogq2g6FZKAYY7lGFYCztLTaBM6oc6rCeHKgkyXMUEqS">
-    <link rel="stylesheet" href="/static/css/components.css?v=20261222a" integrity="sha384-2sUwyZYxqkqMc/Ly3QRUi/8lxL7w+0TInnzlYldhBdz8hGcRQ/JmixTplUXHV22g">
+    <link rel="stylesheet" href="/static/css/components.css?v=20261222a" integrity="sha384-vG9UoQIvqgkJwVsZEwbR3ZhFOyRQW2vebJ/hU0I+cf/RLlRCD7oFcSZ25tnlrhhk">
     <link rel="stylesheet" href="/static/css/utilities.css?v=20261117a" integrity="sha384-2NkF9P/agT2PgPmYfUVMC+NdrAfRnyIgVXPRrqUgtCgX2bzqsTmPd0IXsgB4oQsD">
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2" crossorigin>
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2" crossorigin>
@@ -36,7 +36,7 @@
     <!-- The person's own pages from the account menu (static/js/account-pages.js). -->
     <link rel="stylesheet" href="/static/css/account-pages.css?v=20261222a" integrity="sha384-3cRjEPCuCiQ2IAsH1x716KmjBBCRMOCOZ1Y9JGnlp0ZMAU2RxR8xwUFv7H+bKHUI">
     <!-- "Your account" (static/js/account-window.js). -->
-    <link rel="stylesheet" href="/static/css/account-window.css?v=20261222a" integrity="sha384-mpnjkLt5tjSpiRjTUhRrX+59Yq0wH4+hnA7XgWah+9pqgfaK/zuQCbbwLNNGHRCB">
+    <link rel="stylesheet" href="/static/css/account-window.css?v=20261222a" integrity="sha384-sZ5ZBcb4OIP0JZO8l8aL/Q+xpvjXW0YiTEzdbajbHakjCDaqbpnuHV6N5uDHh9c2">
     <!-- The changes the browser makes to the person's stored data (static/js/client_task_views.js). -->
     <link rel="stylesheet" href="/static/css/client-tasks.css?v=20261213a" integrity="sha384-waQBJ7W3p7WjR++8uEJlBnlqc23hl4ply0RBR69jJv8hFPzIjjZQoP2uQQ9TbFmx">
     <link rel="stylesheet" href="/static/css/chat.css?v=20261222a" integrity="sha384-OMLv7ivbfhNKMKuvfGzmr/7j7MYQlc0J8R9BKosNjhZ11nXqwBgDHWrdkkdP1oDH">
@@ -53,7 +53,7 @@
     <!-- What's new after an update (static/js/whats-new.js). -->
     <link rel="stylesheet" href="/static/css/whats-new.css?v=20261222a" integrity="sha384-k+zKrY+LSMlxYf+ofXG3DtGpVfte4UMtgWt2IRw3CwOWAUtLq/k9WWrj822D9TzA">
     <!-- Phone-width layout shared by both skins; after them so it wins at the same specificity. -->
-    <link rel="stylesheet" href="/static/css/mobile.css?v=20261207a" integrity="sha384-A1MeSR3gc2fax1NGgZIJp2DKIvbMuAKRcm0QnGju0Ab0S8+u4hlUSr1BfjntCcy/">
+    <link rel="stylesheet" href="/static/css/mobile.css?v=20261207a" integrity="sha384-IpQtoDqI0n8wCn7jEjp3iLgIj+M8bRk8dB7UxnbpcpbqDMIsPlvvccp5+KXiGwpm">
     <script src="/static/js/ui-boot.js?v=20260703a" integrity="sha384-ZN1x31dIEuvoLZ7WsGuRpGi4QuyOE4Hgre2n88OKdtvq5NaIqAXnYwTAsZyoZz3U"></script>
     <!-- Auth boot: picks the first-paint screen from whether a session token is
          cached, so an expired/logged-out load never flashes the app shell, and stops
@@ -356,11 +356,17 @@
                     <button id="notif-btn" class="notif-btn" aria-label="Notifications" aria-haspopup="true" aria-expanded="false">
                         <svg class="icon"><use href="#i-bell"/></svg>
                         <span id="notif-badge" class="notif-badge" hidden>0</span>
+                        <span id="notif-page-dot" class="notif-page-dot" hidden></span>
                     </button>
                     <div id="notif-dropdown" class="notif-dropdown" role="menu" aria-label="Notifications">
                         <div class="notif-dropdown-header">
                             <span class="notif-dropdown-title">Notifications</span>
                             <button id="notif-mark-all" class="notif-mark-all" type="button">Mark all read</button>
+                        </div>
+                        <div id="notif-page" class="notif-page" role="group" aria-labelledby="notif-page-title" hidden>
+                            <div id="notif-page-title" class="notif-page-title">Messages from this page</div>
+                            <div id="notif-page-list" class="notif-page-list" tabindex="0"
+                                 aria-labelledby="notif-page-title"></div>
                         </div>
                         <div id="notif-list" class="notif-list"></div>
                         <div id="notif-empty" class="notif-empty">You're all caught up.</div>
@@ -4955,7 +4961,7 @@
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-8u2MF4qfz0OvTGbjE+Gh95eraNER5hcaAASoeXGhRElQwqPg2K+HuGfNYPhRsB93"></script>
     <script src="/static/js/client_task_admin.js?v=20261222a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-Zyw5rt39+SAHiNeC0RnabrZobm/hJ1KlNAwJ800n+Q3bJK3zelUX3PRL3gOy2DsY"></script>
-    <script src="/static/js/app.js?v=20261223b" integrity="sha384-jUGTKVzgUKcqqtFfcEJuR/yno5Djtz0pgfHNlRiC4mmwZrVQWjkaLHSsW6LM3Ogw"></script>
+    <script src="/static/js/app.js?v=20261223b" integrity="sha384-LGBcVguABBcS0HPhjb18GY3tWwXG1xGzarkkntPqhU+kE6F0pg2j6qel6IlraR7n"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-CEs8fRPNuuttnnOG63Pw4+LeGD/xNJyrKvTkYkZ81XTlLsIbTLfIHxto5StLPuWh"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-0kTPsd76Xg7rtCOf4O54yqiwgkQBf3dcA0US4y4XZdZhLA2tmh0Jgfcbn49mgXvZ"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-kI0cupDBhFmGo+cKHCliWZE69MKlh9PuzITjGIdz2BlbuaJHzJUbiOxGRo3YZnOf"></script>

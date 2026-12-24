@@ -804,44 +804,50 @@ const SET_UP_TWO_FACTOR = 'This asks for two-factor authentication. Set it up in
     + 'again.';
 
 // How long a message stays. A person on a phone reads about 12 characters a second in the middle of something else, and
-// takes a moment to see that a message came. A warning or an error of more than a line or two stays until it is closed:
-// it says what to do next, and nothing on the page says it again.
+// takes a moment to see that a message came. None stays for ever: it lies over the page's corner, where a button may
+// be. A warning or an error can be read again under the bell once it has gone (keepPageMessage).
 const TOAST_LEAST_MS = 5000;
 const TOAST_SEEN_AFTER_MS = 2000;
 const TOAST_CHARACTERS_A_SECOND = 12;
-const TOAST_STAYS_ABOVE = 80;       // characters
-const TOASTS_THAT_STAY = 5;         // at most: an upload of fifty files may fail file by file
+const TOAST_FAILURES_AT_ONCE = 5;   // warnings and errors: an upload of fifty files may fail file by file
 const TOAST_TICK_MS = 250;
 
-// In milliseconds, 0 for one that stays. `named`: what the caller asks for, which is never less than the text needs.
-function _toastTime(message, type, named) {
-    const length = String(message).length;
-    if (!(named > 0) || (length > TOAST_STAYS_ABOVE && (type === 'warning' || type === 'error'))) return 0;
-    return Math.max(named, TOAST_LEAST_MS, TOAST_SEEN_AFTER_MS + length / TOAST_CHARACTERS_A_SECOND * 1000);
+// In milliseconds. `named`: what the caller asks for, which is never less than the text needs.
+function _toastTime(message, named) {
+    return Math.max(named > 0 ? named : 0, TOAST_LEAST_MS,
+        TOAST_SEEN_AFTER_MS + String(message).length / TOAST_CHARACTERS_A_SECOND * 1000);
 }
 
-const _toastsThatGo = new Map();    // the message's element -> { left, held }: the time it has left, a finger on it
+// The message's element -> { left, held, said }: the time it has left, a finger on it, what it says.
+const _toastsThatGo = new Map();
 let _toastTicking = null;
 
 // The time of a message stands still while the pointer or a finger is on it, or the keyboard's focus in it, and while a
 // newer one leaves it a single line (static/css/mobile.css).
 function _toastTick() {
     _toastsThatGo.forEach((its, toast) => {
-        if (!toast.isConnected) { _toastsThatGo.delete(toast); return; }        // closed, or gone with a sign-out
+        if (!toast.isConnected) { _toastGone(toast, true); return; }            // closed by a button of its own
         const text = toast.nextElementSibling && toast.querySelector('.toast-message');
         const cut = !!text && text.scrollHeight > text.clientHeight;
         if (cut || its.held || toast.contains(document.activeElement)) return;
         its.left -= TOAST_TICK_MS;
         if (its.left > 0) return;
-        _toastsThatGo.delete(toast);
+        _toastGone(toast, false);
         toast.classList.add('toast-exit');
         setTimeout(() => toast.remove(), 300);
     });
     if (!_toastsThatGo.size) { clearInterval(_toastTicking); _toastTicking = null; }
 }
 
-function _toastGoesAfter(toast, ms) {
-    const its = { left: ms, held: false };
+// It has left the corner. `seen`: the person closed it.
+function _toastGone(toast, seen) {
+    const its = _toastsThatGo.get(toast);
+    _toastsThatGo.delete(toast);
+    if (its) keepPageMessage(its.said, seen);
+}
+
+function _toastGoesAfter(toast, ms, said) {
+    const its = { left: ms, held: false, said };
     toast.addEventListener('pointerenter', () => { its.held = true; });
     toast.addEventListener('pointerleave', () => { its.held = false; });     // a finger lifted leaves it too
     _toastsThatGo.set(toast, its);
@@ -852,17 +858,22 @@ function showToast(message, type = 'info', duration = TOAST_LEAST_MS) {
     const container = document.getElementById('toast-container');
     if (!container) return;
     
-    const time = _toastTime(message, type, duration);
-    // One that stays and is said again takes the place of the one before: they do not pile up.
-    if (!time) {
-        container.querySelectorAll(`.toast-stays.toast-${type}`).forEach((before) => {
-            if (before.querySelector('.toast-message').textContent === String(message)) before.remove();
+    const said = { type, text: String(message), at: new Date() };
+    if (type === 'warning' || type === 'error') {
+        // One that is said again takes the place of the one before: they do not pile up.
+        _toastsThatGo.forEach((its, before) => {
+            if (!_sameMessage(its.said, said)) return;
+            _toastsThatGo.delete(before);
+            before.remove();
         });
-        const staying = container.querySelectorAll('.toast-stays');
-        if (staying.length >= TOASTS_THAT_STAY) staying[0].remove();        // the oldest
+        const there = container.querySelectorAll('.toast-warning:not(.toast-exit), .toast-error:not(.toast-exit)');
+        if (there.length >= TOAST_FAILURES_AT_ONCE) {                           // the oldest goes at once
+            _toastGone(there[0], false);
+            there[0].remove();
+        }
     }
     const toast = document.createElement('div');
-    toast.className = `toast toast-${type}${time ? '' : ' toast-stays'}`;
+    toast.className = `toast toast-${type}`;
     // Announced: an error interrupts (alert), the rest wait their turn (status).
     toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
     
@@ -893,7 +904,19 @@ function showToast(message, type = 'info', duration = TOAST_LEAST_MS) {
     // page CSP (script-src 'self', no unsafe-inline), which both spammed the console and left the
     // × dead. Remove the whole toast, matching the old this.parentElement.remove().
     const closeBtn = toast.querySelector('.toast-close');
-    if (closeBtn) closeBtn.addEventListener('click', () => toast.remove());
+    if (closeBtn) {
+        // The keyboard's focus stays where it was, in a dialog's field as well: a press of the pointer does not take
+        // it, and one that came here with the keyboard goes back.
+        let from = null;
+        toast.addEventListener('focusin', (e) => { if (!toast.contains(e.relatedTarget)) from = e.relatedTarget; });
+        closeBtn.addEventListener('mousedown', (e) => e.preventDefault());
+        closeBtn.addEventListener('click', () => {
+            const had = toast.contains(document.activeElement);
+            _toastGone(toast, true);
+            toast.remove();
+            if (had && from && from.isConnected) from.focus({ preventScroll: true });
+        });
+    }
     if (String(message).includes(SET_UP_TWO_FACTOR)) {
         const go = document.createElement('button');
         go.type = 'button';
@@ -905,9 +928,51 @@ function showToast(message, type = 'info', duration = TOAST_LEAST_MS) {
 
     container.appendChild(toast);
     container.scrollTop = container.scrollHeight;       // the newest is the one in view
-    if (time) _toastGoesAfter(toast, time);
-    
+    _toastGoesAfter(toast, _toastTime(message, duration), said);
+
     return toast;
+}
+
+// ---- the messages that have gone: "Messages from this page", at the top of the bell's list ----
+
+// Newest first: { type, text, at, unseen }. In this page's memory only, for as long as this person is signed in.
+const PAGE_MESSAGES_KEPT = 20;
+let pageMessages = [];
+
+const _sameMessage = (a, b) => a.type === b.type && a.text === b.text;
+
+function keepPageMessage(said, seen) {
+    if (said.type !== 'warning' && said.type !== 'error') return;
+    const bellOpen = !!document.querySelector('.notif-menu.active');
+    pageMessages = [{ ...said, unseen: !seen && !bellOpen }, ...pageMessages.filter(m => !_sameMessage(m, said))]
+        .sort((a, b) => b.at - a.at).slice(0, PAGE_MESSAGES_KEPT);
+    renderPageMessages();
+}
+
+// What a screen reader has said as the message came is not said again: nothing here is announced.
+function renderPageMessages() {
+    const part = document.getElementById('notif-page');
+    if (!part) return;
+    part.hidden = !pageMessages.length;
+    document.getElementById('notif-page-list').replaceChildren(...pageMessages.map((m) => {
+        const row = _el('div', `notif-page-item is-${m.type}${m.unseen ? ' unread' : ''}`);
+        row.append(_el('div', 'notif-item-title', m.type === 'error' ? 'Error' : 'Warning'),
+            _el('div', 'notif-item-text', m.text), _el('div', 'notif-item-time', m.at.toLocaleString()));
+        return row;
+    }));
+    updateNotifBadge();
+}
+
+// The bell's list opens: they are seen. Their rows stay marked until the list is drawn again.
+function seePageMessages() {
+    pageMessages.forEach((m) => { m.unseen = false; });
+    updateNotifBadge();
+}
+
+function forgetPageMessages() {
+    _toastsThatGo.clear();
+    pageMessages = [];
+    renderPageMessages();
 }
 
 // Shorthand functions
@@ -12574,7 +12639,16 @@ function updateNotifBadge() {
     if (!badge) return;
     const bell = document.getElementById('notif-btn');
     const much = notifUnread > 99 ? '99+' : String(notifUnread);
-    if (bell) bell.setAttribute('aria-label', notifUnread > 0 ? `Notifications, ${much} new` : 'Notifications');
+    // A message from this page that the person has not seen has a mark of its own: the number is the server's.
+    const missed = pageMessages.some(m => m.unseen);
+    const dot = document.getElementById('notif-page-dot');
+    if (dot) dot.hidden = !missed;
+    if (bell) {
+        bell.setAttribute('aria-label', `Notifications${notifUnread > 0 ? `, ${much} new` : ''}${
+            missed ? ', and a message from this page' : ''}`);
+    }
+    const empty = document.getElementById('notif-empty');
+    if (empty) empty.style.display = notifItems.length || pageMessages.length ? 'none' : '';
     if (notifUnread > 0) { badge.textContent = notifUnread > 99 ? '99+' : String(notifUnread); badge.hidden = false; }
     else { badge.hidden = true; }
 }
@@ -12582,9 +12656,7 @@ function updateNotifBadge() {
 function renderNotifications() {
     updateNotifBadge();
     const list = document.getElementById('notif-list');
-    const empty = document.getElementById('notif-empty');
     if (!list) return;
-    if (empty) empty.style.display = notifItems.length ? 'none' : '';
     Follow.bell(() => list.replaceChildren(...notifItems.map(buildNotifRow)));
 }
 
@@ -12611,8 +12683,10 @@ function buildNotifRow(n) {
 function _showBell(on) {
     const menu = document.getElementById('notif-menu');
     const bell = document.getElementById('notif-btn');
+    if (on) renderPageMessages();       // those of an earlier look are not marked any more
     if (menu) menu.classList.toggle('active', on);
     if (bell) bell.setAttribute('aria-expanded', on ? 'true' : 'false');
+    if (on) seePageMessages();
 }
 
 async function onNotifClick(n) {
@@ -12664,6 +12738,7 @@ function resetNotifications() {
     stopNotifPoll();
     notifItems = []; notifUnread = 0;
     notifNewest = null; notifSeen = new Set();
+    forgetPageMessages();
     renderNotifications();
 }
 

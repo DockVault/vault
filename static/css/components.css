@@ -891,12 +891,20 @@ button.vault-sort-dir {
     font-weight: 700; line-height: 18px; text-align: center;
 }
 [data-theme="dark"] .notif-badge { color: #0b1220; }        /* the red is bright there */
+/* A message from this page went before it was seen: in the corner across from the number, which is the server's. */
+.notif-page-dot {
+    position: absolute; bottom: -4px; left: -4px; width: 12px; height: 12px; box-sizing: border-box;
+    border-radius: 50%; border: 2px solid var(--surface-0); background: var(--warning);
+}
 .notif-dropdown {
     position: absolute; top: calc(100% + var(--space-xs)); right: 0; width: 340px; max-width: 90vw;
     background: var(--surface-1); border: 1px solid var(--border-color); border-radius: var(--radius-lg);
     box-shadow: var(--shadow-lg); opacity: 0; visibility: hidden; transform: translateY(-8px);
     transition: all var(--transition-base); z-index: 1000; overflow: hidden;
+    display: flex; flex-direction: column;
+    max-height: calc(100vh - var(--navbar-height) - 16px); max-height: calc(100dvh - var(--navbar-height) - 16px);
 }
+.notif-dropdown > * { flex: none; }
 .notif-menu.active .notif-dropdown { opacity: 1; visibility: visible; transform: translateY(0); }
 .notif-dropdown-header {
     padding: var(--space-sm) var(--space-md); display: flex; align-items: center;
@@ -909,7 +917,22 @@ button.vault-sort-dir {
     font-size: var(--text-sm); padding: 0;
 }
 .notif-mark-all:hover { text-decoration: underline; }
-.notif-list { max-height: 380px; overflow-y: auto; }
+.notif-dropdown > .notif-list { flex: 0 1 auto; min-height: 0; max-height: 380px; overflow-y: auto; }
+/* What the corner of this page has said, at the top of the list. */
+.notif-page { border-bottom: 4px solid var(--border-color); }
+.notif-page-title {
+    padding: var(--space-sm) var(--space-md) var(--space-xs); color: var(--text-secondary); font-size: var(--text-xs);
+    font-weight: 600;
+}
+.notif-page-list { max-height: min(260px, 38vh); overflow-y: auto; }
+.notif-page-list:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: -2px; }
+.notif-page-item {
+    padding: var(--space-xs) var(--space-md) var(--space-sm) calc(var(--space-md) - 3px);
+    border-left: 3px solid var(--warning);
+}
+.notif-page-item + .notif-page-item { border-top: 1px solid var(--border-color); }
+.notif-page-item.is-error { border-left-color: var(--error); }
+.notif-page-item.unread { background: color-mix(in srgb, var(--brand-accent) 8%, transparent); }
 .notif-item {
     display: flex; gap: var(--space-sm); padding: var(--space-sm) var(--space-md);
     border-bottom: 1px solid var(--border-color); cursor: pointer;
@@ -1894,8 +1917,8 @@ details summary:hover {
     gap: var(--space-sm);
     box-sizing: border-box;
     max-width: 440px;
-    /* Some stay until they are closed: more than the window holds scroll, so each can be. The room around them is for
-       their shadows, which would be cut off, and takes no press. */
+    /* More than the window holds scroll, so each can be closed. The room around them is for their shadows, which would
+       be cut off, and takes no press. */
     max-height: calc(100vh - 72px);
     max-height: calc(100dvh - 72px);
     padding: 8px 20px 24px;

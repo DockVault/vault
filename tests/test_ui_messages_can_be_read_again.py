@@ -1,8 +1,11 @@
-"""UI: a message at the edge of the page can be read before it goes (showToast in static/js/app.js).
+"""UI: a message in the corner of the page can be read before it goes, and a warning or an error again after it.
 
-  * it stays as long as its text takes to read, never less than the caller asked for, and a warning or an error of more
-    than a line or two stays until it is closed; said again, it is there once, and of many the five newest stay;
+  * it stays as long as its text takes to read, never less than the caller asked for, and none stays for ever; a
+    warning or an error said again is there once, and of many the five newest (showToast in static/js/app.js);
   * its time stands still under the pointer, under a finger and with the keyboard in it, and goes on after;
+  * after that nothing of it lies over the page, and a warning or an error can be read at the top of the bell's list,
+    in full and with its time: the last 20, newest first, and the bell says that there is one not seen yet;
+  * one closed in a dialog leaves the keyboard in the field it was in;
   * several at once on a phone, in both looks, light and dark: the newest is read in full, each can be closed with a
     finger, and none lies over the buttons of a question or of the encryption key window;
   * while a call rings, its card lies over them;
@@ -18,6 +21,7 @@ from conftest import BASE_URL
 pytestmark = pytest.mark.ui
 
 TOAST = "#toast-container .toast"
+KEPT = "#notif-page-list .notif-page-item"
 CLOSE = "Close this message"
 PHONE = {"width": 360, "height": 640}
 KEY_WARNING = (
@@ -70,28 +74,27 @@ def _there_until(page: Page, ms, what):
 
 
 def test_a_message_stays_as_long_as_its_text_takes_to_read(signed_in):
-    """(mutations: five seconds for every text, or the caller's time as it is -> red.)"""
+    """(mutations: five seconds for every text, the caller's time as it is, or a long error for ever -> red.)"""
     page = signed_in()
     page.clock.install()
     for what, ms, *said in (
             ("a short one", 5000, "Copied", "success"),
             ("a short error", 5000, "Could not copy", "error"),
             ("two hundred characters", 18667, "x" * 200, "info"),
-            ("an error as long as goes by itself", 8667, "x" * 80, "error"),
+            ("a warning, for which nobody asks a time", 18667, "x" * 200, "warning"),
+            ("an error that is to stay for ever", 18667, "x" * 200, "error", 0),
             ("a caller that asks for less", 5000, "The server is busy.", "info", 1000),
             ("a caller that asks for more", 20000, "Open the link in a new tab.", "warning", 20000)):
         _say(page, *said)
         _there_until(page, ms, what)
 
 
-def test_a_long_warning_or_error_stays_until_it_is_closed_and_is_there_once(signed_in):
-    """(mutations: let it go by itself, with the caller's time or without, or let it pile up -> red.)"""
+def test_a_warning_or_error_said_again_is_there_once(signed_in):
+    """(mutation: let it pile up -> red.)"""
     page = signed_in()
     page.clock.install()
     _say(page, KEY_WARNING, "warning")
-    _say(page, OTHER_ERROR, "error", 12000)
-    page.clock.run_for(120000)
-    expect(page.locator(TOAST)).to_have_count(2)
+    _say(page, OTHER_ERROR, "error")
     _say(page, KEY_WARNING, "warning")
     expect(page.locator(TOAST)).to_have_count(2)
     expect(page.locator(TOAST).last).to_contain_text(KEY_WARNING)       # it is the newest now
@@ -100,9 +103,9 @@ def test_a_long_warning_or_error_stays_until_it_is_closed_and_is_there_once(sign
         expect(page.locator(TOAST)).to_have_count(left)
 
 
-def test_of_many_long_errors_the_five_newest_stay(signed_in):
-    """An upload of fifty files may fail file by file, and each message that stays wants a press. (mutation: no end to
-    how many stay -> red.)"""
+def test_of_many_errors_the_five_newest_are_in_the_corner_and_the_rest_under_the_bell(signed_in):
+    """An upload of fifty files may fail file by file. (mutations: no end to how many there are at once, or the oldest
+    gone for good -> red.)"""
     page = signed_in()
     for n in range(10):
         _say(page, f"File {n} could not be uploaded, so nothing of it was stored. Make room in the vault and add it "
@@ -110,6 +113,9 @@ def test_of_many_long_errors_the_five_newest_stay(signed_in):
     _say(page, "Copied", "success")                                     # takes the place of none
     said = page.locator(f"{TOAST} .toast-message").all_inner_texts()
     assert [text.split(" could")[0] for text in said] == [*(f"File {n}" for n in range(5, 10)), "Copied"]
+    page.click("#notif-btn")
+    said = page.locator(f"{KEPT} .notif-item-text").all_inner_texts()
+    assert [text.split(" could")[0] for text in said] == [f"File {n}" for n in range(4, -1, -1)]
 
 
 def test_the_time_stands_still_while_the_person_is_at_the_message(signed_in):
@@ -204,7 +210,7 @@ def test_a_message_cut_short_by_a_newer_one_waits_until_it_can_be_read(signed_in
     page = signed_in(viewport=PHONE, touch=True)
     page.clock.install()
     _say(page, "The group Travel was changed on another device. " * 3)          # 14 seconds
-    _say(page, KEY_WARNING, "warning")
+    _say(page, KEY_WARNING, "warning", 120000)
     page.clock.run_for(60000)
     expect(page.locator(TOAST)).to_have_count(2)
     page.locator(TOAST).last.get_by_role("button", name=CLOSE).tap()
@@ -214,10 +220,140 @@ def test_a_message_cut_short_by_a_newer_one_waits_until_it_can_be_read(signed_in
     expect(page.locator(TOAST)).to_have_count(0)
 
 
+# What was said last, under the bell: whether it is all in the window and uncut, what a press on it meets, how it is
+# drawn, and whether anything around it is announced to a screen reader, which has said it already.
+READ_AGAIN = """(text) => {
+    const row = document.querySelector('#notif-page-list .notif-page-item'), r = row.getBoundingClientRect();
+    const list = document.getElementById('notif-page-list').getBoundingClientRect();
+    const all = document.getElementById('notif-dropdown').getBoundingClientRect();
+    return { said: row.querySelector('.notif-item-text').textContent === text,
+        time: row.querySelector('.notif-item-time').textContent.length > 5,
+        inView: r.top >= list.top - 1 && r.bottom <= list.bottom + 1 && r.left >= 0 && r.right <= innerWidth,
+        panelInside: all.top >= 0 && all.bottom <= innerHeight,
+        press: row.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)),
+        announced: !!row.closest('[aria-live], [role=alert], [role=status], [role=log]') };
+}"""
+
+
+@pytest.mark.parametrize("size", [{"width": 1280, "height": 800}, PHONE], ids=["1280", "360"])
+@pytest.mark.parametrize("skin", ["v1", "v2"])
+def test_after_its_time_it_lies_over_nothing_and_can_be_read_under_the_bell(signed_in, skin, size):
+    """At the page's main button, which the messages lie over on a wide window. (mutations: let a long one stay for
+    ever, or do not keep it -> red.)"""
+    page = signed_in(skin, viewport=size)
+    page.evaluate("() => navigateToSection('settings')")
+    page.clock.install()
+    assert page.locator("#notif-btn").get_attribute("aria-label") == "Notifications"
+    expect(page.locator("#notif-page-dot")).to_be_hidden()
+    _say(page, OTHER_ERROR, "error")
+    page.clock.run_for(3000)
+    _say(page, KEY_WARNING, "warning")
+    _say(page, "Copied", "success")
+    page.clock.run_for(60000)
+    assert page.locator("#toast-container > *").count() == 0
+    expect(page.locator("#notif-page-dot")).to_be_visible()
+    expect(page.locator("#notif-badge")).to_be_hidden()                     # its number is the server's
+    assert page.locator("#notif-btn").get_attribute("aria-label") == "Notifications, and a message from this page"
+
+    page.click("#notif-btn")
+    expect(page.locator("#notif-page-title")).to_have_text("Messages from this page")
+    expect(page.locator(KEPT)).to_have_count(2)                             # the newest first; "Copied" is not kept
+    expect(page.locator(KEPT).last).to_contain_text(OTHER_ERROR)
+    page.clock.run_for(1000)
+    assert page.evaluate(READ_AGAIN, KEY_WARNING) == {
+        "said": True, "time": True, "inView": True, "panelInside": True, "press": True, "announced": False}
+    expect(page.locator(f"{KEPT}.unread")).to_have_count(2)
+    # Seen now. They are still there at the next look, and are marked no more.
+    expect(page.locator("#notif-page-dot")).to_be_hidden()
+    assert page.locator("#notif-btn").get_attribute("aria-label") == "Notifications"
+    page.keyboard.press("Escape")
+    page.click("#notif-btn")
+    expect(page.locator(KEPT)).to_have_count(2)
+    expect(page.locator(f"{KEPT}.unread")).to_have_count(0)
+
+
+# Which of two is seen where they lie over each other.
+LIES_OVER = """(ids) => {
+    const [a, b] = ids.map((id) => document.getElementById(id).getBoundingClientRect());
+    const [left, right] = [Math.max(a.left, b.left), Math.min(a.right, b.right)];
+    const [top, bottom] = [Math.max(a.top, b.top), Math.min(a.bottom, b.bottom)];
+    if (right - left < 20 || bottom - top < 20) return 'they lie apart';
+    const seen = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+    return ['the first', 'the second'][ids.findIndex((id) => seen.closest(`#${id}`))] || 'neither';
+}"""
+
+
+def test_one_that_was_closed_is_in_the_list_and_counts_as_seen(signed_in):
+    """So does one that comes while the list is open, which lies over the corner then. (mutations: a dot for it too, not
+    in the list, or the messages over the open list -> red.)"""
+    page = signed_in()
+    page.clock.install()
+    _say(page, KEY_WARNING, "warning")
+    page.locator(TOAST).get_by_role("button", name=CLOSE).click()
+    expect(page.locator(KEPT)).to_have_count(1)
+    expect(page.locator("#notif-page-dot")).to_be_hidden()
+    # A message with a button of its own, which was used.
+    page.evaluate("() => { showToast(SET_UP_TWO_FACTOR, 'error'); }")
+    page.locator(f"{TOAST} .toast-action").click()
+    expect(page.locator(".modal.active")).to_be_visible()
+    page.clock.run_for(1000)
+    page.keyboard.press("Escape")
+    expect(page.locator(".modal.active")).to_have_count(0)
+    expect(page.locator(KEPT)).to_have_count(2)
+    expect(page.locator("#notif-page-dot")).to_be_hidden()
+
+    page.click("#notif-btn")
+    _say(page, OTHER_ERROR, "error")
+    page.clock.run_for(1000)
+    assert page.evaluate(LIES_OVER, ["notif-dropdown", "toast-container"]) == "the first"
+    page.clock.run_for(60000)
+    expect(page.locator(KEPT)).to_have_count(3)
+    expect(page.locator(KEPT).first).to_contain_text(OTHER_ERROR)
+    expect(page.locator("#notif-page-dot")).to_be_hidden()
+
+
+def test_the_last_twenty_are_kept_and_one_said_again_once(signed_in):
+    """(mutations: no end to the list, or each time it is said -> red.)"""
+    page = signed_in()
+    page.clock.install()
+    for n in range(23):
+        _say(page, f"File {n} could not be uploaded.", "error")
+        page.clock.run_for(1000)
+    page.clock.run_for(60000)
+    _say(page, "File 20 could not be uploaded.", "error")
+    page.clock.run_for(60000)
+    said = [text.split()[1] for text in page.locator(f"{KEPT} .notif-item-text").all_text_contents()]
+    assert said == [str(n) for n in (20, 22, 21, *range(19, 2, -1))]
+
+
+def test_closing_one_leaves_the_keyboard_in_the_dialogs_field(signed_in):
+    """(mutation: let the press take the focus -> red.)"""
+    page = signed_in()
+    page.evaluate("() => showCreateVault()")
+    field = page.locator("#vault-name")
+    field.fill("Contracts")
+    for closes in ("the pointer", "the keyboard"):
+        _say(page, KEY_WARNING, "warning")
+        cross = page.locator(TOAST).get_by_role("button", name=CLOSE)
+        if closes == "the pointer":
+            cross.click()
+        else:
+            cross.focus()
+            page.keyboard.press("Enter")
+        expect(page.locator(TOAST)).to_have_count(0)
+        expect(field).to_be_focused()
+        expect(field).to_have_value("Contracts")
+        expect(page.locator("#create-vault-modal")).to_be_visible()
+
+
 def test_a_sign_out_takes_the_messages_away(signed_in):
     """One may name a file or a person, and would stay for the next person on this computer. The page is not replaced
-    here, as while the server is not reached. (mutation: leave the signed-in page in the document -> red.)"""
+    here, as while the server is not reached. (mutations: leave the signed-in page in the document, or what the page
+    has kept of the messages -> red.)"""
     page = signed_in()
+    _say(page, "Annual report 2025.pdf could not be uploaded.", "error")
+    page.locator(TOAST).get_by_role("button", name=CLOSE).click()
+    expect(page.locator(KEPT)).to_have_count(1)
     page.route(re.compile(r"/health$"), lambda route: route.abort())
     _say(page, "Annual report 2026.pdf could not be uploaded: " + "the vault is full. " * 4, "error")
     _say(page, "Moved to Reports", "success")
@@ -226,5 +362,7 @@ def test_a_sign_out_takes_the_messages_away(signed_in):
     expect(page.locator("#login-screen")).to_be_visible()
     expect(page.locator(".toast")).to_have_count(0)
     assert "Annual report" not in page.content()
-    _say(page, "Annual report 2026.pdf was moved", "success")               # from work that ends only now
+    assert page.evaluate("() => [pageMessages.length, _toastsThatGo.size]") == [0, 0]
+    _say(page, "Annual report 2026.pdf could not be moved", "error")        # from work that ends only now
     expect(page.locator(".toast")).to_have_count(0)
+    assert page.evaluate("() => pageMessages.length") == 0

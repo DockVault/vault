@@ -194,6 +194,6 @@
 @media (max-width: 860px), (hover: none) and (pointer: coarse) {
     input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select, textarea,
     [contenteditable="true"] { font-size: 16px !important; }
-    /* A finger closes a toast, also one that stays until then. */
+    /* A finger closes a toast. */
     .toast-close { flex: none; width: 44px; height: 44px; margin: 0 -8px; }
 }
