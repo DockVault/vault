@@ -6018,6 +6018,7 @@ function logout(how, reason) {
     clientTasksSession += 1;
     if (typeof ClientTaskAdmin !== 'undefined') { try { ClientTaskAdmin.close(); } catch (_) {} }
     zkResetKeys();  // drop the in-memory ECC private key + per-vault DEKs
+    if (typeof NotesPage !== 'undefined') NotesPage.signedOut();   // and what notes are encrypted with
     // An unlock of the account key (or its setup, change, recovery export or restore) still running belongs to this
     // person: it stops at its next step without keeping the key, and the next person's first unlock is their own, not
     // this one.
@@ -6136,6 +6137,7 @@ function logout(how, reason) {
     if (window.Tables) { Tables.reset(); Tables.setDensity('comfortable', { quiet: true }); }
     state.notesHideText = undefined;
     state.notesRevealed = new Set();
+    state.notes = state.notesReceived = state.noteLinks = state.noteEdited = null;
 
     // Drop what vaults gave for their passwords + restored-view so they can't leak to
     // another user who logs in on this same tab without a refresh.
@@ -20292,7 +20294,7 @@ function loadPqLibrary() {
 // teamKeyMatches: vaultId -> { [team_epoch]: {pem, matches} } whether the unwrapped team key is the pair of
 // the vault's team public key, compared while it was unwrapped (true, false, or null: it could not be compared)
 const zkState = { privateKey: null, vaultDeks: {}, teamKeys: {}, pinnedHier: {}, vaultIndexKeys: {}, keyProofKeys: {}, keyChecks: {}, teamKeyMatches: {} };
-function zkResetKeys() { zkState.privateKey = null; zkState.vaultDeks = {}; zkState.teamKeys = {}; zkState.pinnedHier = {}; zkState.vaultIndexKeys = {}; zkState.keyProofKeys = {}; zkState.keyChecks = {}; zkState.teamKeyMatches = {}; if (typeof zkHybridForget === 'function') zkHybridForget(); if (typeof KeySetUp !== 'undefined') KeySetUp.locked(); }
+function zkResetKeys() { zkState.privateKey = null; zkState.vaultDeks = {}; zkState.teamKeys = {}; zkState.pinnedHier = {}; zkState.vaultIndexKeys = {}; zkState.keyProofKeys = {}; zkState.keyChecks = {}; zkState.teamKeyMatches = {}; if (typeof zkHybridForget === 'function') zkHybridForget(); if (typeof KeySetUp !== 'undefined') KeySetUp.locked(); if (typeof NotesPage !== 'undefined') NotesPage.keyLocked(); }
 
 // --- ZK idle auto-lock -------------------------------------------------------------------------
 // Optional org policy (zk_idle_lock_minutes, from /zk-enabled): drop the in-memory ZK key after N
@@ -20336,6 +20338,7 @@ function zkLockAndHide() {
 // The key is in memory: by an unlock, or by a new passphrase, a recovery file or a key made just now.
 function zkKeyIsOpen() {
     zkArmIdleLock();
+    notesKeyOpened();
     try { zkNamesOutsideTheVault(); } catch (_) { /* a list drawn again */ }
     _ciNamesAgain().catch(() => {});
     if (state.vaultCovered === 'key') uncoverSealedVault().catch(() => {});
@@ -20765,6 +20768,16 @@ function zkBeside(kitFormat) {
     };
 }
 
+// The account key `pem` was just opened, or made, in this tab: notes are encrypted for the public key that belongs to
+// it, worked out here and not taken from the server.
+async function notesKeyIs(pem) {
+    if (typeof NotesPage !== 'undefined' && currentUser) await NotesPage.keyIs(pem, currentUser.id);
+}
+
+function notesKeyOpened() {
+    if (typeof NotesPage !== 'undefined') NotesPage.keyOpened();
+}
+
 async function _zkUnlockOnce(why) {
     const step = _zkSteps();   // every await below: a sign-out meanwhile ends the unlock (see _zkSignOuts)
     const beside = zkBeside();
@@ -20820,6 +20833,7 @@ async function _zkUnlockOnce(why) {
             'This is not a passphrase problem — nothing has been unlocked.'
         ), { notItsKey: true });
     }
+    await step(() => notesKeyIs(pem));
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));  // non-extractable runtime key
     zkKeyIsOpen();
     try { zkAfterUnlock(); } catch (_) { /* background work only (static/js/zk-background.js) */ }
@@ -20864,6 +20878,7 @@ async function zkRegisterNewKeypair(pass, tries = []) {
     // Hold a NON-extractable runtime copy (the generated key was extractable only so we could export and
     // password-encrypt it).
     const hold = async (one) => {
+        await step(() => notesKeyIs(one.privatePem));
         zkState.privateKey = await step(() => lib.importPrivateKeyPEM(one.privatePem, false));
         zkKeyIsOpen();
         return one.pass;
@@ -20975,6 +20990,7 @@ async function zkChangePassphrase() {
     await step(() => zkPutPrivateEnvelope(enc, provingKey, pubForChange.public_key,
                                           pubForChange.user_id, next, pem, replaces));
     // Keep a NON-extractable runtime copy so the session stays unlocked with the same key.
+    await step(() => notesKeyIs(pem));
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));
     zkKeyIsOpen();
 }
@@ -21104,6 +21120,7 @@ async function zkRestoreFromRecoveryKey(kitText) {
     const recoveredKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));
     await step(() => zkPutPrivateEnvelope(enc, recoveredKey, pub.public_key,
                                           pub.user_id, next, pem, beside.replaces));
+    await step(() => notesKeyIs(pem));
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));
     zkKeyIsOpen();
 }
@@ -21293,8 +21310,14 @@ async function refreshEncryptionKeyStatus({ notOwn = false } = {}) {
         }
         const hybridRow = document.createElement('div');
         hybridRow.className = 'text-tertiary text-sm';
+        const drawn = [zkBeside().status(hybridRow)];
         lines.push(hybridRow);
-        await zkBeside().status(hybridRow);
+        if (typeof NotesPage !== 'undefined') {
+            const notesRow = document.createElement('div');
+            lines.push(notesRow);
+            drawn.push(NotesPage.drawChoice(notesRow));
+        }
+        await Promise.all(drawn);
         if (over()) return;
         say(lines, 'change', 'recovery', 'buttons');    // a passphrase change, a recovery file saved or restored from
     } else {
@@ -30795,21 +30818,24 @@ async function loadNotes() {
         // the links are not there, never that there are none. Whether the account has a key, which the links' cards
         // say, is asked beside the lists: asked after them, a tab pressed meanwhile drew the lists, and they were
         // drawn again a moment later, under the pointer.
-        const [a, b, c] = await Promise.all([
+        const [a, b, c, zk] = await Promise.all([
             wholeList('/notes', 'notes', how),
             wholeList('/notes/received', 'notes', how),
             wholeList('/note-links', 'links', { ...how, silent: true }).catch((e) => {
                 if (isGivenUp(e)) throw e;
                 return null;
             }),
+            apiRequest('/zk-enabled', { silent: true }).catch(() => null),
             _refreshAccountKeypairFlag(),
         ]);
         if (q.gone) return;
+        if (zk && typeof NotesPage !== 'undefined') NotesPage.policyIs(zk.notes_encryption);
         state.notes = a;
         state.notesReceived = b;
         state.noteLinksMissing = !c;
         state.noteLinks = c || state.noteLinks || [];
         renderNotes();
+        if (typeof NotesPage !== 'undefined') NotesPage.came();     // asks where there is something to ask
     } catch (e) {
         if (isGivenUp(e)) return;
         if (had) {
@@ -30822,6 +30848,16 @@ async function loadNotes() {
     } finally {
         q.over();
     }
+}
+
+// A note as it is shown: an encrypted one with the title and text this tab opened, or with none
+// (static/js/notes-encrypted.js).
+function _noteShown(n) {
+    return typeof EncryptedNotes === 'undefined' ? n : EncryptedNotes.view(n);
+}
+
+function _noteName(shown) {
+    return shown.title || (shown.sealedState ? 'Encrypted note' : 'Untitled note');
 }
 
 function renderNotes() {
@@ -30864,6 +30900,7 @@ function renderNotes() {
     // empties says so instead of looking like a list with nothing in it.
     const needle = (state.notesQuery || '').trim().toLowerCase();
     const byTitle = (title) => !needle || String(title || 'Untitled note').toLowerCase().includes(needle);
+    const byName = (shown) => !needle || _noteName(shown).toLowerCase().includes(needle);
     const nothingMatches = () => _el('p', 'text-secondary p-md notes-search-empty', `No note title holds \u201c${state.notesQuery.trim()}\u201d.`);
     // Shared (by me)
     const shared = document.getElementById('notes-shared-list');
@@ -30887,7 +30924,7 @@ function renderNotes() {
     // My notes
     const mine = document.getElementById('notes-list');
     if (mine) {
-        const shownMine = state.notes.filter(n => byTitle(n.title));
+        const shownMine = state.notes.map(_noteShown).filter(byName);
         if (!state.notes.length) {
             mine.replaceChildren(_el('p', 'text-secondary p-md', 'No notes yet. Create one to get started.'));
         } else if (!shownMine.length) {
@@ -30899,7 +30936,7 @@ function renderNotes() {
     // Received
     const recv = document.getElementById('notes-received-list');
     if (recv) {
-        const shownRecv = state.notesReceived.filter(n => byTitle(n.title));
+        const shownRecv = state.notesReceived.map(_noteShown).filter(byName);
         if (!state.notesReceived.length) {
             recv.replaceChildren(_el('p', 'text-secondary p-md', 'Notes other people send you will appear here.'));
         } else if (!shownRecv.length) {
@@ -30909,6 +30946,7 @@ function renderNotes() {
         }
     }
     setupNotesSearch();
+    if (typeof NotesPage !== 'undefined') NotesPage.drawn();
 }
 
 // The notes search box, wired once: every keystroke redraws the lists from what is already loaded.
@@ -30922,6 +30960,7 @@ function setupNotesSearch() {
     });
 }
 
+// `n`: the note as it is shown (_noteShown).
 function _noteCard(n, received) {
     const source = received ? 'received' : 'mine';
     const card = _el('div', 'card note-card');
@@ -30938,7 +30977,7 @@ function _noteCard(n, received) {
     // a mouse convenience. A heading wrapping a button keeps both semantics and focusability without
     // making the whole card a (nested-interactive) button.
     const titleH = _el('h3', 'text-lg font-bold note-title');
-    const titleBtn = _el('button', 'note-open-title', n.title || 'Untitled note');
+    const titleBtn = _el('button', 'note-open-title', _noteName(n));
     titleBtn.type = 'button';
     titleBtn.addEventListener('click', () => openNoteView(n.id, source));
     titleH.appendChild(titleBtn);
@@ -30962,6 +31001,23 @@ function _noteCard(n, received) {
         from.appendChild(People.chip({ id: n.sent_from_user_id, username: n.sent_from }, { small: true, row: true }));
         bodyWrap.appendChild(from);
     }
+
+    if (n.sealedState) {
+        // Nothing of it can be shown: when it was saved tells one from another.
+        const saved = n.updated_at || n.created_at;
+        if (saved) bodyWrap.appendChild(_el('div', 'text-tertiary text-sm', `Saved ${formatServerTime(saved)}`));
+        const words = NotesPage.wordsFor(n);
+        if (words) bodyWrap.appendChild(_el('p', 'text-secondary text-sm note-unreadable', words));
+        const row = _el('div', 'flex gap-sm mt-md note-actions');
+        const del = _el('button', 'btn btn-ghost btn-sm', 'Delete');
+        del.type = 'button';
+        del.addEventListener('click', () => deleteNoteItem(n.id, _noteName(n)));
+        row.appendChild(del);
+        bodyWrap.appendChild(row);
+        card.appendChild(bodyWrap);
+        return card;
+    }
+    if (n.older) bodyWrap.appendChild(_el('p', 'text-sm note-older', NotesPage.wordsForOlder(n)));
 
     // Body — masked when the global hide is on and this note isn't individually revealed.
     const masked = state.notesHideText && !state.notesRevealed.has(n.id);
@@ -30995,7 +31051,7 @@ function _noteCard(n, received) {
     } else {
         const edit = _el('button', 'btn btn-secondary btn-sm', 'Edit');
         edit.type = 'button';
-        edit.addEventListener('click', () => openNoteEditor(n));
+        edit.addEventListener('click', () => editNote(n));
         actions.appendChild(edit);
         const share = _el('button', 'btn btn-ghost btn-sm', 'Share');
         share.type = 'button';
@@ -31282,17 +31338,25 @@ function _noteViewList() {
     return state.noteViewSource === 'received' ? (state.notesReceived || []) : (state.notes || []);
 }
 
-function openNoteView(id, source) {
+async function openNoteView(id, source) {
     _notesState();
     state.noteViewSource = source === 'received' ? 'received' : 'mine';
+    if (!await _noteCanBeShown(id)) return;
     state.noteViewId = id;
     openModal('note-view-modal');
     renderNoteView();
 }
 
+// An encrypted note that is still closed is opened first, with the passphrase where the key is locked.
+async function _noteCanBeShown(id) {
+    const n = _noteViewList().find(x => x.id === id);
+    return !n || !n.encrypted || !!(await NotesPage.readable(n));
+}
+
 function renderNoteView() {
     const list = _noteViewList();
-    const cur = list.find(n => n.id === state.noteViewId) || list[0] || null;
+    const found = list.find(n => n.id === state.noteViewId) || list[0] || null;
+    const cur = found && _noteShown(found);
     if (cur) state.noteViewId = cur.id;
     // Left rail: every note from this source, current one highlighted.
     const rail = document.getElementById('note-view-rail');
@@ -31300,25 +31364,30 @@ function renderNoteView() {
         rail.replaceChildren();
         list.forEach(n => {
             const item = _el('button', 'note-view-rail-item' + (cur && n.id === cur.id ? ' active' : ''),
-                             n.title || 'Untitled note');
+                             _noteName(_noteShown(n)));
             item.type = 'button';
-            item.addEventListener('click', () => { state.noteViewId = n.id; renderNoteView(); });
+            item.addEventListener('click', async () => {
+                if (!await _noteCanBeShown(n.id)) return;
+                state.noteViewId = n.id;
+                renderNoteView();
+            });
             rail.appendChild(item);
         });
         if (!list.length) rail.appendChild(_el('p', 'text-tertiary text-sm p-sm', 'No notes'));
     }
     const titleEl = document.getElementById('note-view-title');
-    if (titleEl) titleEl.textContent = cur ? (cur.title || 'Untitled note') : 'Note';
+    if (titleEl) titleEl.textContent = cur ? _noteName(cur) : 'Note';
     const meta = document.getElementById('note-view-meta');
     if (meta) {
         meta.replaceChildren();
         if (cur && state.noteViewSource === 'received' && cur.sent_from) {
             meta.append('Sent from ', People.name(cur.sent_from, cur.sent_from_user_id));
         }
+        if (cur && cur.older) meta.append(_el('p', 'note-older', NotesPage.wordsForOlder(cur)));
         meta.style.display = meta.textContent ? '' : 'none';
     }
     const bodyEl = document.getElementById('note-view-content-body');
-    if (bodyEl) bodyEl.textContent = cur ? (cur.body || '') : '';
+    if (bodyEl) bodyEl.textContent = !cur ? '' : cur.sealedState ? NotesPage.wordsFor(cur) : (cur.body || '');
     // Footer actions depend on the source.
     const actions = document.getElementById('note-view-actions');
     if (actions) {
@@ -31329,10 +31398,10 @@ function renderNoteView() {
             adopt.type = 'button';
             adopt.addEventListener('click', async () => { await adoptNote(cur.id); closeModal(); });
             actions.appendChild(adopt);
-        } else {
+        } else if (!cur.sealedState) {
             const edit = _el('button', 'btn btn-secondary', 'Edit');
             edit.type = 'button';
-            edit.addEventListener('click', () => { closeModal(); openNoteEditor(cur); });
+            edit.addEventListener('click', () => { closeModal(); editNote(cur); });
             actions.appendChild(edit);
             const share = _el('button', 'btn btn-ghost', 'Share');
             share.type = 'button';
@@ -31346,12 +31415,27 @@ function renderNoteView() {
     }
 }
 
+// Open the editor for a note as it is shown, or for a new one (null). Where the text will be encrypted, the key is
+// needed: it is asked for before anything is written.
+async function editNote(note) {
+    const encrypts = typeof NotesPage !== 'undefined' && ((note && note.encrypted) || NotesPage.sealsNew());
+    if (encrypts && !await NotesPage.mayWrite()) return;
+    if (note && note.older) {
+        const sure = await showConfirm(`${NotesPage.wordsForOlder(note)} If you change and save it, this version `
+            + 'replaces the later one.', 'Edit this version?', null, 'Edit it');
+        if (!sure) return;
+        NotesPage.accept(note);
+    }
+    openNoteEditor(note);
+}
+
 // What the editor holds: the note's id (null: a new one) and the revision of the text it was opened with. It is the
 // editor's own, one for each opening: a list read again meanwhile (static/js/follow.js) does not change it, so a save
 // always says what it began from.
 function openNoteEditor(note) {
     _notesState();
-    state.noteEdited = { id: note ? note.id : null, revision: note ? note.revision : undefined, saving: false };
+    state.noteEdited = { id: note ? note.id : null, revision: note ? note.revision : undefined, saving: false,
+                         sealed: !!(note && note.encrypted), hash: (note && note.hash) || '' };
     _noteFieldsRest(false);
     const t = document.getElementById('note-editor-title-input');
     const b = document.getElementById('note-editor-body-input');
@@ -31389,11 +31473,7 @@ async function saveNote() {
     edited.saving = true;
     _noteFieldsRest(true);
     try {
-        const saved = edited.id
-            ? await apiRequest('/notes/' + edited.id,
-                { method: 'PATCH', body: JSON.stringify({ ...typed, revision: edited.revision }) })
-            : await apiRequest('/notes', { method: 'POST', body: JSON.stringify(typed) });
-        await _noteSaved(edited, saved, 'Note saved');
+        await _noteSaved(edited, await _sendNote(edited, typed), 'Note saved');
     } catch (e) {
         const why = edited.id && e && (e.reason === 'note_changed' ? 'changed' : e.status === 404 && 'deleted');
         if (why === 'changed') await _noteChangedMeanwhile(edited, typed);
@@ -31403,6 +31483,15 @@ async function saveNote() {
         edited.saving = false;
         if (state.noteEdited === edited) _noteFieldsRest(false);
     }
+}
+
+// The save itself, encrypted or not, and the server's answer (static/js/notes-encrypted-page.js). Without that file
+// nothing is saved: a note that is to be encrypted would go out readable.
+function _sendNote(edited, typed) {
+    if (typeof NotesPage === 'undefined') {
+        throw new Error('Part of this page did not load, and saving a note needs it. Reload the page.');
+    }
+    return NotesPage.send(edited, typed);
 }
 
 // The row of a note in the list as the server has it now, also where the list cannot be read again.
@@ -31440,7 +31529,10 @@ async function _noteChangedMeanwhile(edited, typed) {
     try { now = await _noteFromServer(edited.id); } catch (_) { /* asked all the same */ }
     if (now === null) { await _noteDeletedMeanwhile(edited, typed); return; }
     // The very same text is there: this save came through before, and its answer was lost.
-    if (now && now.title === typed.title.trim() && now.body === typed.body) {
+    const there = now && (now.encrypted ? await NotesPage.readable(now, false) : now);
+    const same = there && !there.sealedState && (now.encrypted ? NotesPage.kept(typed, true)
+        : { title: typed.title.trim(), body: typed.body });
+    if (same && there.title === same.title && there.body === same.body) {
         await _noteSaved(edited, now, 'Note saved');
         return;
     }
@@ -31461,7 +31553,8 @@ async function _noteDeletedMeanwhile(edited, typed) {
 async function _keepAsNewNote(edited, typed, said) {
     let kept;
     try {
-        kept = await apiRequest('/notes', { method: 'POST', body: JSON.stringify(typed) });
+        const copy = { id: null, sealed: edited.sealed };
+        kept = await _sendNote(copy, typed);
     } catch (e) {
         showError(serverSaid(e, 'The new note could not be saved.') + ' What you typed is still in the editor.');
         return;
@@ -31484,9 +31577,12 @@ async function _showTheOtherNote(edited, typed) {
     const sure = await showConfirm(`What you typed in "${typed.title.trim() || 'Untitled note'}" is not saved. `
         + 'If you show the other version, your text is lost.', 'Show the other version?', null, 'Lose my text');
     if (!sure) { await _noteChangedMeanwhile(edited, typed); return; }
+    const shown = now.encrypted ? await NotesPage.readable(now) : now;
+    if (!shown) return;                                         // still closed: what was typed stays
+    if (shown.sealedState) { showError(NotesPage.wordsFor(shown) + ' What you typed is still in the editor.'); return; }
     _noteIsNow(now);
     renderNotes();
-    openNoteEditor(now);
+    openNoteEditor(shown);
     Dialogs.retake(document.getElementById('note-editor-modal'));
 }
 
@@ -31501,7 +31597,12 @@ async function toggleNoteFavorite(id, on) {
 async function deleteNoteItem(id, title) {
     const ok = await showConfirm('This cannot be undone.', `Delete the note "${title || 'Untitled'}"?`, null, 'Delete');
     if (!ok) return;
-    try { await apiRequest('/notes/' + id, { method: 'DELETE' }); showSuccess('Note deleted'); await loadNotes(); }
+    try {
+        await apiRequest('/notes/' + id, { method: 'DELETE' });
+        if (typeof EncryptedNotes !== 'undefined') EncryptedNotes.deleted(id, currentUser.id);
+        showSuccess('Note deleted');
+        await loadNotes();
+    }
     catch (e) { showError((e && e.message) || 'Could not delete the note'); }
 }
 
@@ -33310,7 +33411,7 @@ function wireNotesOnce() {
     if (state._notesWired) return;
     state._notesWired = true;
     const nw = document.getElementById('note-new-btn');
-    if (nw) nw.addEventListener('click', () => openNoteEditor(null));
+    if (nw) nw.addEventListener('click', () => editNote(null));
     document.querySelectorAll('#notes-section .tab-btn[data-notes-tab]').forEach(b =>
         b.addEventListener('click', () => {
             state.notesTab = b.getAttribute('data-notes-tab');
@@ -33668,6 +33769,7 @@ async function loadZkRules() {
         const zk = await apiRequest('/zk-enabled', { silent: true });
         setZkIdleLockMinutes(zk && zk.zk_idle_lock_minutes);
         window.KeyReminder?.update(zk && zk.encryption_key);
+        if (typeof NotesPage !== 'undefined') NotesPage.policyIs(zk && zk.notes_encryption);
         // Where this account's decrypted downloads go, already resolved server-side: the
         // organisation's policy, this user's preference when the organisation delegates, and
         // whether the browser can register a worker here at all. Absent or unreadable means the

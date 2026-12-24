@@ -1,0 +1,295 @@
+/*
+ * Notes the server cannot read (docs/design/vault-note-encryption-v1.md), as the web app keeps and shows them.
+ *
+ * The rows of the list stay as the server sent them. What was opened of them is kept here, by the note's id and its
+ * revision, and view() lays the two together for whatever draws a note. So a list that is read again shows what is
+ * open without opening it again, and one call to forget() takes every opened text away.
+ *
+ * What a browser remembers of an account when nobody is signed in: the last revision of each encrypted note it has
+ * opened or saved, and the first bytes of a hash of its encrypted text. A server that later sends an older version of a
+ * note, or another one under the same number, is told by it. It says nothing of what is in a note, and only a note that
+ * opened is written down: a number alone could be any.
+ *
+ * No text is ever encrypted for a public key the server just named. holdKey() is called with the key the unlock
+ * compared with the account's private key, and only that one is used. Writing needs the private key too, which this
+ * file never keeps: it is given to each call, and a lock takes it away.
+ *
+ * Uses eccLib() of app.js at call time; loaded before it.
+ */
+'use strict';
+
+const EncryptedNotes = (() => {
+    const SEEN_KEY = 'dv-note-revisions:';
+    const SEEN_MOST = 2000;
+    const MARK_DIGITS = 32;         // what is remembered of a hash: 16 bytes
+    const AT_ONCE = 8;
+    const TITLE_MOST = 255;
+
+    let account = null;             // the id of the person whose notes these are
+    let publicKey = null;           // their P-384 key, checked at the unlock
+    let keyHash = '';               // its SHA-384 in hex, by which the server says which key a note is for
+    let turn = 0;                   // raised by every forget(): work begun before it drops what it finds
+    // note id -> {revision, wrap, hash, title, body, savedAt} or {revision, wrap, failed: code}. `wrap`, the note's
+    // wrapped key, is another one at each save; `hash` is of the encrypted text.
+    const opened = new Map();
+
+    // ---- the revisions this browser has seen ------------------------------------------------------------------
+
+    function readSeen(who) {
+        try {
+            const kept = JSON.parse(localStorage.getItem(SEEN_KEY + who));
+            return new Map((Array.isArray(kept) ? kept : []).filter((one) => Array.isArray(one)
+                && typeof one[0] === 'string' && Number.isInteger(one[1]) && typeof one[2] === 'string')
+                .map(([id, revision, mark]) => [id, { revision, mark }]));
+        } catch (_) {
+            return new Map();       // no storage, or not ours: nothing is remembered
+        }
+    }
+
+    // Read again before each write: another tab writes here too.
+    function changeSeen(change, who = account) {
+        if (!who) return;
+        const seen = readSeen(who);
+        change(seen);
+        try {
+            const rows = Array.from(seen, ([id, one]) => [id, one.revision, one.mark]).slice(-SEEN_MOST);
+            if (rows.length) localStorage.setItem(SEEN_KEY + who, JSON.stringify(rows));
+            else localStorage.removeItem(SEEN_KEY + who);
+        } catch (_) { /* full or refused: the next one may fit */ }
+    }
+
+    // `anyway`: also a lower number, or another text under the same one.
+    function sawAll(rows, anyway = false) {
+        if (rows.length) {
+            changeSeen((seen) => rows.forEach(([id, revision, hash]) => {
+                const mark = hash.slice(0, MARK_DIGITS);
+                const last = seen.get(id);
+                seen.delete(id);            // the last used stay longest
+                seen.set(id, anyway || !last || revision > last.revision ? { revision, mark } : last);
+            }));
+            seenCache = null;
+        }
+    }
+
+    // ---- keys ---------------------------------------------------------------------------------------------------
+
+    // `pem`: the public key the unlock compared with the private key it opened.
+    async function holdKey(pem, accountId) {
+        const key = await eccLib().importPublicKeyPEM(pem);
+        const hash = await digest('SHA-384', await crypto.subtle.exportKey('raw', key));
+        if (account !== String(accountId)) opened.clear();
+        account = String(accountId);
+        publicKey = key;
+        keyHash = hash;
+    }
+
+    // The key was locked: nothing that was opened stays.
+    function forget() {
+        turn += 1;
+        opened.clear();
+    }
+
+    function signedOut() {
+        forget();
+        publicKey = null;
+        keyHash = '';
+        account = null;
+    }
+
+    // ---- what a note shows --------------------------------------------------------------------------------------
+
+    function heldFor(note) {
+        const one = opened.get(note.id);
+        return one && one.revision === note.revision && one.wrap === wrapOf(note) ? one : null;
+    }
+
+    const wrapOf = (note) => (note.sealed && note.sealed.key) || '';
+
+    // The note as it is to be drawn. `sealedState`: '' (readable, or open), 'closed', or 'failed' with `failed`, the
+    // library's code, and `otherKey` where the server says the note was encrypted for another key than the person's.
+    // `older`: 'older' where this browser has seen a later revision than the one the server sent, 'other' where it has
+    // seen another text under the same number, '' where all is well.
+    function view(note) {
+        if (!note || !note.encrypted) return { ...note, sealedState: '', older: '' };
+        const one = heldFor(note);
+        const nothing = { ...note, title: '', body: '', older: '' };
+        if (!one) return { ...nothing, sealedState: 'closed' };
+        if (one.failed) return { ...nothing, sealedState: 'failed', failed: one.failed, otherKey: isForAnother(note) };
+        const last = seenNow().get(note.id);
+        const older = !last || last.revision < note.revision ? '' : last.revision > note.revision ? 'older'
+            : one.hash.startsWith(last.mark) ? '' : 'other';
+        const { title, body, savedAt, hash } = one;
+        return { ...note, title, body, savedAt, hash, sealedState: '', older };
+    }
+
+    // One reading for all the rows of a drawing.
+    let seenCache = null;
+    function seenNow() {
+        if (!seenCache) {
+            seenCache = readSeen(account);
+            Promise.resolve().then(() => { seenCache = null; });
+        }
+        return seenCache;
+    }
+
+    const isForAnother = (note) => !!(note.sealed && note.sealed.key_sha384 && keyHash
+        && note.sealed.key_sha384 !== keyHash);
+
+    // The person took the version the server sent, knowing that it is an older or another one.
+    function accept(note) {
+        const one = heldFor(note);
+        if (one && !one.failed) sawAll([[note.id, note.revision, one.hash]], true);
+    }
+
+    const isClosed = (note) => !!note && !!note.encrypted && !heldFor(note);
+
+    // ---- opening ------------------------------------------------------------------------------------------------
+
+    function bytesOf(base64) {
+        const text = atob(base64);
+        const out = new Uint8Array(text.length);
+        for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i);
+        return out;
+    }
+
+    function base64Of(bytes) {
+        let text = '';
+        for (let i = 0; i < bytes.length; i += 32768) {
+            text += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+        }
+        return btoa(text);
+    }
+
+    async function digest(name, bytes) {
+        const got = new Uint8Array(await crypto.subtle.digest(name, bytes));
+        return Array.from(got, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    }
+
+    // What the library makes of the note's sealed parts, or its error, with the hash of the encrypted text. Bytes that
+    // are no base64 are no note.
+    async function openParts(sealed, id, revision, privateKey) {
+        let sealedText;
+        try {
+            sealedText = bytesOf(sealed.text);
+        } catch (_) {
+            throw Object.assign(new Error('not base64'), { code: 'CONTENT_INVALID' });
+        }
+        const read = await eccLib().openNote({ sealedKey: sealed.key, sealedText },
+            { noteId: id, ownerId: account, revision }, { privateKey, publicKey });
+        const hash = await digest('SHA-256', sealedText);
+        return { title: read.title, body: read.text, savedAt: read.savedAt, hash };
+    }
+
+    // An error that says something of the note, not of this browser or of the moment.
+    const ABOUT_THE_NOTE = ['WRAP_UNSUPPORTED', 'WRAP_INVALID', 'WRAP_FAILED', 'CONTENT_INVALID', 'CONTENT_UNSUPPORTED',
+        'CONTENT_AUTH_FAILED'];
+
+    // Open the closed ones of `notes`, in their order, some at a time. `each(ids)` is told of what was opened (or found
+    // not to open) a few at a time, so that a list fills in as it goes. Ends at once when the key is locked meanwhile.
+    // Rejects where the browser itself could not: then nothing is said of the notes.
+    async function open(notes, privateKey, each) {
+        const mine = turn;
+        const todo = notes.filter(isClosed);
+        const saw = [];
+        let fresh = [];
+        let next = 0;
+        let trouble = null;
+        let told = Date.now();
+        const tell = () => {
+            if (fresh.length && turn === mine && each) each(fresh);
+            fresh = [];
+            told = Date.now();
+        };
+        async function worker() {
+            while (next < todo.length && turn === mine && !trouble) {
+                const note = todo[next++];
+                const { id, revision } = note;
+                const wrap = wrapOf(note);
+                let one;
+                try {
+                    one = { revision, wrap, ...await openParts(note.sealed || {}, id, revision, privateKey) };
+                } catch (error) {
+                    if (!error || !ABOUT_THE_NOTE.includes(error.code)) {
+                        trouble = trouble || error;
+                        return;
+                    }
+                    one = { revision, wrap, failed: error.code };
+                }
+                if (turn !== mine) return;
+                opened.set(id, one);
+                if (!one.failed) saw.push([id, revision, one.hash]);
+                fresh.push(id);
+                if (Date.now() - told > 50) tell();
+            }
+        }
+        await Promise.all(Array.from({ length: Math.min(AT_ONCE, todo.length) }, worker));
+        if (turn !== mine) return;
+        sawAll(saw);
+        tell();
+        if (trouble) throw trouble;
+    }
+
+    // ---- writing ------------------------------------------------------------------------------------------------
+
+    // Half of a character's pair, as a text cut in the middle leaves it, becomes the usual mark for a lost one.
+    function wholeCharacters(text) {
+        return new TextDecoder('utf-8', { ignoreBOM: true }).decode(new TextEncoder().encode(text));
+    }
+
+    const lengthOf = (text) => {
+        let count = 0;
+        for (const _ of text) count += 1;       // characters, as the server counts them
+        return count;
+    };
+
+    // The title and the text as a readable note would keep them, or an Error with what the server would have said.
+    function cleaned(title, body, most) {
+        // eslint-disable-next-line no-control-regex
+        const name = wholeCharacters(String(title || '')).trim().replace(/[\u0000-\u001f\u007f]/g, '');
+        const text = wholeCharacters(String(body || ''));
+        if (!name && !text) throw new Error('A note needs a title or some text');
+        if (lengthOf(name) > TITLE_MOST) throw new Error(`Title is too long (max ${TITLE_MOST} characters)`);
+        if (most && lengthOf(text) > most) throw new Error(`Note is too long (max ${most} characters)`);
+        return { title: name, body: text };
+    }
+
+    const canSeal = () => !!publicKey;
+
+    // The note encrypted by its owner for themselves as revision `revision`: `sealed`, {key, text, key_sha384} for a
+    // request, and `hash`, of the encrypted text. The library has opened it again and found the same words
+    // (sealNote); where it could not, this rejects and there is nothing to send.
+    async function seal({ title, body }, id, revision, privateKey) {
+        if (!publicKey || !privateKey) throw new Error('Unlock your encryption key first.');
+        const mine = turn;
+        const made = await eccLib().sealNote({ title, text: body },
+            { noteId: id, ownerId: account, revision }, { privateKey, publicKey });
+        return { sealed: { key: made.sealedKey, text: base64Of(made.sealedText), key_sha384: keyHash },
+            hash: await digest('SHA-256', made.sealedText), turn: mine };
+    }
+
+    // What was just saved, so that it need not be opened: `made` by seal(), and the answer's revision. It is the last
+    // one seen, whatever number was there: after a restored backup the numbers go on from a lower one. Locked since,
+    // the words are not kept.
+    function saved(id, revision, made, { title, body }) {
+        const { hash, sealed } = made;
+        if (made.turn === turn) opened.set(id, { revision, wrap: sealed.key, hash, title, body, savedAt: Date.now() });
+        else opened.delete(id);
+        sawAll([[id, revision, hash]], true);
+    }
+
+    // The hash of a note's encrypted text as the server sent it.
+    const hashOf = async (note) => digest('SHA-256', bytesOf(note.sealed.text));
+
+    // Said with the account, as a note can be deleted while the key is locked.
+    function deleted(id, accountId) {
+        opened.delete(id);
+        changeSeen((seen) => seen.delete(id), String(accountId));
+    }
+
+    return Object.freeze({
+        holdKey, forget, signedOut, view, isClosed, open, openParts, cleaned, canSeal, seal, saved, deleted, accept,
+        hashOf, bytesOf, account: () => account,
+    });
+})();
+
+if (typeof module !== 'undefined' && module.exports) module.exports = EncryptedNotes;

@@ -378,6 +378,7 @@ function zkHybridSaid(e, flow = 'unlock') {
 // --- The passphrase, the recovery file and the restore ---------------------------------------------------------------
 
 async function zkHybridKeep(step, pem) {
+    await step(() => notesKeyIs(pem));
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));   // non-extractable
     zkKeyIsOpen();
 }

@@ -1,0 +1,199 @@
+"""What the notes page does with encrypted notes (static/js/notes-encrypted-page.js), run in Node by
+tests/js/notes_encrypted_page.js against a server in memory. The whole page is in tests/test_ui_notes_encrypted.py."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = [pytest.mark.unit]
+
+HARNESS = Path(__file__).parent / "js" / "notes_encrypted_page.js"
+FOR_NOTES = "Enter your encryption passphrase to open your encrypted notes."
+FOR_SAVING = "Enter your encryption passphrase to save this note encrypted."
+FOR_ALL = "Enter your encryption passphrase to encrypt your notes."
+QUESTION = "Encrypt your notes?"
+
+
+@pytest.fixture(scope="module")
+def did() -> dict:
+    node = shutil.which("node")
+    assert node, "Node is required: the browser module cannot be skipped into passing"
+    done = subprocess.run([node, str(HARNESS)], capture_output=True, text=True, timeout=180, encoding="utf-8")
+    assert done.returncode == 0, done.stderr[-2000:]
+    return json.loads(done.stdout)
+
+
+def test_a_new_note_goes_out_encrypted(did):
+    assert did["a_new_note_goes_out_encrypted"] == {
+        "may": True, "sent": ["POST", "/notes", ["id", "sealed"]], "leaks": False,
+        "kept": ["secret title", "secret text", 1], "passphrases": [FOR_SAVING],
+        "cards": ["open: secret title|secret text"]}
+
+
+def test_an_edit_goes_out_for_the_next_revision(did):
+    assert did["an_edit_goes_out_for_the_next_revision"] == {
+        "sent": ["revision", "sealed", "was_sha256"], "kept": ["secret two", "y", 4], "leaks": False}
+
+
+def test_an_encrypted_note_stays_so_whatever_was_chosen(did):
+    """The offer is off and the person said "Not now": the encrypted note stays encrypted, the readable one readable."""
+    assert did["an_encrypted_note_stays_so_whatever_was_chosen"] == {
+        "kept": ["secret two", "", 2], "plain": "plain two", "leaks": False}
+
+
+def test_a_readable_note_becomes_encrypted_when_saved(did):
+    assert did["a_readable_note_becomes_encrypted_when_saved"] == {
+        "before": 0, "passphrases": [FOR_SAVING], "kept": ["secret", "secret", 5], "leaks": False}
+
+
+def test_nothing_goes_out_readable_when_the_key_stays_locked(did):
+    assert did["nothing_goes_out_readable_when_the_key_stays_locked"] == {
+        "may": False, "error": "Unlock cancelled.", "sent": 0, "said": []}
+
+
+def test_the_passphrase_is_asked_for_once(did):
+    """Closed, that dialog does not come again by itself in this tab; the button brings it, and locks again."""
+    got = did["the_passphrase_is_asked_for_once"]
+    assert got["closed"] == {"cards": ["closed: |"] * 2, "lock": "lock Unlock",
+                             "state": "2 notes are encrypted. Unlock them to read and search them."}
+    assert got["times"] == 1 and got["said"] == []
+    assert got["open"] == {"cards": ["open: one|x", "open: two|y"], "hidden": True, "lock": "unlock Lock"}
+    assert got["locked"] == ["closed: |"] * 2
+
+
+def test_nobody_without_an_encrypted_note_is_asked(did):
+    assert did["nobody_without_an_encrypted_note_is_asked"] == {
+        "passphrases": 0, "asked": [], "lock": True, "state": True, "sent": {"title": "another", "body": ""}}
+
+
+def test_a_lock_leaves_no_text_behind(did):
+    assert did["a_lock_leaves_no_text_behind"] == {
+        "open": ["open: secret one|secret text"], "dialog": False, "drawn": True, "left": False, "again": None,
+        "said": []}
+
+
+def test_an_open_editor_asks_for_the_passphrase_at_the_save(did):
+    """Writing needs the private key, which a lock took away. Given up there, nothing is sent and the editor keeps what
+    was typed (static/js/app.js saveNote)."""
+    assert did["an_open_editor_saves_after_a_lock"] == {
+        "passphrases": 2, "kept": ["secret two", "typed before the lock", 2], "leaks": False}
+    assert did["a_save_the_person_gives_up_at_the_passphrase"] == {
+        "error": "Unlock cancelled.", "sent": 0, "passphrases": 2}
+
+
+def test_what_does_not_read_back_is_not_sent(did):
+    assert did["what_does_not_read_back_is_not_sent"] == {"error": True, "sent": 0}
+
+
+def test_another_text_under_the_same_number_is_not_saved_over(did):
+    """Mutations: the hash left out of the save, the number alone compared."""
+    assert did["another_text_under_the_same_number_is_not_saved_over"] == {
+        "error": "note_changed", "kept": ["one of another device", "x", 1],
+        "shown": "open: one of another device|xThe server sent another version of this note than the one you last "
+                 "opened here.",
+        "after": ["open: one of another device|x"]}
+
+
+def test_a_save_whose_answer_was_lost_is_looked_for_before_the_next(did):
+    """Mutations: not asked for, the number alone or the text alone compared, taken as saved with other words typed
+    since, the late one not looked for."""
+    assert did["an_edit_whose_answer_was_lost"] == {
+        "error": "No answer from the server", "again": [2, 0], "kept": ["secret four", "", 4], "leaks": False}
+    assert did["an_edit_that_never_arrived"] == {"error": "note_changed", "kept": ["theirs", "", 3]}
+    assert did["an_edit_that_arrived_late"] == {"kept": ["two, and more", "", 3]}
+    assert did["a_readable_save_whose_answer_was_lost"] == {"once": [1, 2], "title": "three"}
+
+
+def test_a_note_changed_meanwhile_is_refused_and_can_be_read(did):
+    assert did["a_note_changed_meanwhile_is_refused_and_can_be_read"] == {
+        "error": "note_changed", "there": ["other", "theirs"], "kept": ["other", "theirs", 2]}
+
+
+def test_a_new_note_whose_answer_was_lost_is_not_made_twice(did):
+    assert did["a_new_note_whose_answer_was_lost"] == {
+        "error": "No answer from the server", "notes": 1, "kept": ["secret new", "x, and more", 2]}
+
+
+def test_a_note_encrypted_while_its_editor_was_open(did):
+    assert did["encrypted_in_the_background_while_edited"] == {
+        "kept": ["now", "", 2], "last": ["revision", "sealed"]}
+
+
+def test_an_older_version_is_told(did):
+    assert did["an_older_version_is_told"] == {
+        "latest": ["open: two|second"],
+        "card": "open: one|firstThe server sent an older version of this note. This one was saved on ..."}
+
+
+def test_a_note_that_does_not_open_says_why(did):
+    assert did["a_note_that_does_not_open"] == {"cards": [
+        "failed: |This note is damaged or was changed on the server, so it does not open.", "open: two|y",
+        "failed: |This note was saved by a newer version of DockVault than this page. Reload the page or update the "
+        "DockVault desktop app."], "state": True, "said": []}
+
+
+def test_a_browser_that_cannot_is_told_once(did):
+    assert did["a_browser_that_cannot_is_told_once"] == {
+        "said": [["error", "CRYPTO_UNAVAILABLE"]], "cards": ["closed: |"],
+        "state": "Some notes could not be opened in this browser."}
+
+
+def test_the_rows_on_the_screen_open_first_where_they_stand(did):
+    """Nothing is drawn whole for it, so the keyboard stays on the card it was on."""
+    assert did["those_on_the_screen_open_first_and_keep_the_keyboard"] == {
+        "order": [8, 9, 10, 0, 1, 2, 3, 4, 5, 6, 7, 11], "draws": 0, "keyboard": "open: n3|"}
+
+
+def test_a_search_finds_what_is_open(did):
+    assert did["a_search_finds_what_is_open"] == {"closed": [], "open": ["open: alpha|"]}
+
+
+def test_the_question_is_asked_once_and_the_answer_kept(did):
+    """Closed without an answer it is not asked again in this visit; "Not now" is kept on the account."""
+    assert did["the_question_is_asked_once_and_kept"] == {
+        "closed": {"asked": 1, "sent": 0}, "asked": [QUESTION] * 2, "choice": "later", "passphrases": 0}
+
+
+def test_a_recovery_key_comes_first_where_wanted(did):
+    assert did["a_recovery_key_comes_first_where_wanted"] == {"said": [["key page"]], "sent": 0, "asked": 2}
+
+
+def test_yes_starts_with_the_notes_there_are(did):
+    assert did["yes_starts_with_the_notes_there_are"] == {
+        "choice": "on", "passphrases": [FOR_ALL], "asked": [QUESTION],
+        "said": [["success", "Your notes will be encrypted"], ["tasks", "unlock"]]}
+
+
+def test_the_question_waits_for_an_open_dialog_and_for_notes(did):
+    assert did["the_question_waits_for_an_open_dialog_and_for_notes"] == {
+        "without": 0, "under": 0, "asked": [QUESTION]}
+
+
+def test_notes_are_made_readable_again_and_what_is_left_is_said(did):
+    got = did["made_readable_again"]
+    assert got["before"].startswith("Your notes are encrypted in your browser. 3 notes are encrypted.")
+    assert got["without"] == 0                          # not before the person said yes
+    assert got["choice"] == "later" and got["one"] == ["one", "x", False, 2] and got["bad"] is True
+    assert got["after"].startswith("New notes are not encrypted. 1 note is encrypted.")
+    assert got["said"] == [["warning",
+                            "1 note stays encrypted: it could not be opened or was changed meanwhile."]]
+
+
+def test_an_older_version_is_never_made_readable(did):
+    got = did["an_older_version_is_never_made_readable"]
+    assert got["sealed"] is True and got["said"][0][0] == "warning"
+
+
+def test_a_browser_that_cannot_work_out_the_key_still_unlocks(did):
+    assert did["a_browser_that_cannot_work_out_the_key_still_unlocks"] == {
+        "unlocked": True, "cards": ["closed: |"], "said": "Some notes could not be opened in this browser.",
+        "may": False, "error": "Notes cannot be encrypted in this browser.", "sent": 0}
+
+
+def test_a_text_too_long_is_told_before_it_is_sent(did):
+    assert did["a_text_too_long_is_told_here"] == {"error": "Note is too long (max 5 characters)", "sent": 0}

@@ -56,6 +56,7 @@ const zkBeside = () => ({ loadedFor() {}, open: held('derive'), afterUnlock() { 
 const safeMessageForCode = () => 'could not unlock';
 let armed = 0;
 const zkKeyIsOpen = () => { armed++; };
+const notesKeyIs = async () => {};      // notes have their own tests (test_notes_encrypted_page_js.py)
 const zkAfterUnlock = () => {};
 const zkNudgeWeakPassphrase = () => {};
 const tasksAsked = [];
@@ -304,6 +305,7 @@ const zkPassphraseProblem = () => null;
 const zkIsPossessionChallengeRefusal = () => false;
 let armed = 0;
 const zkKeyIsOpen = () => { armed++; };
+const notesKeyIs = async () => {};      // notes have their own tests (test_notes_encrypted_page_js.py)
 const ANSWER = {
   prompt: 'a long enough passphrase',
   envelope: { has_keypair: true, encrypted_private_key: 'sealed' },

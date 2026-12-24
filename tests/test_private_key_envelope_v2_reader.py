@@ -525,6 +525,7 @@ const safeMessageForCode = (code, operation) => code + ' @ ' + operation;
 const zkPassphraseProblem = () => null;
 let armed = 0;
 const zkKeyIsOpen = () => { armed++; };
+const notesKeyIs = async () => {};      // notes have their own tests (test_notes_encrypted_page_js.py)
 const zkAfterUnlock = () => {};
 const zkNudgeWeakPassphrase = () => {};
 const tasksAsked = [];

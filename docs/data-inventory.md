@@ -731,6 +731,15 @@ the person and the browser, which asks; with its question for a new vault's pass
 with their time. One may name a file or a person. They are kept in the page's memory only, never in the browser's
 storage and never sent to the server, and go at sign-out and when the page is closed or loaded again.
 
+**New in 0.42.0:** for a person with encrypted notes, `dv-note-revisions:<account id>` in local storage: the id of each
+encrypted note this browser opened or saved, the last revision it saw of it and the first 16 bytes of the SHA-256 of
+that revision's encrypted text, at most 2,000. By it the page tells when the vault sends an older version of a note, or
+another one under the same number. It stays after signing out, or it would tell nothing at the next sign-in.
+Whoever uses the browser next can read from it that this account has encrypted notes, how many were opened here and how
+often each was changed; never a title, a text or a time. Deleting a note removes its line; clearing the site's data in
+the browser removes them all. The opened titles and texts are in the page's memory only and go when the encryption key
+is locked, at sign-out and when the page is closed.
+
 A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is said on the
 sign-in screen (**new in 0.41.0**) and sent again while the page stays open: when the browser is back online, after
 the wait the server asks for, or after 15 seconds, each further wait at least twice the last and none longer than 5
@@ -1880,3 +1889,10 @@ What the encryption of calls adds (from 0.42.1, for every call):
   settings page. No personal data. Entering, removing and testing one is recorded in the audit log, without the secret.
 - With `CALL_MEDIA_INNER_ADDRESS` everybody in a group call can see that address of the server inside its own network.
 - Never stored: a secret or a sealed one, what was read aloud, and whether it was the same.
+
+## What 0.43.0 added
+
+Notes encrypted in the browser, off unless an administrator offers them:
+
+- In the browser: `dv-note-revisions:<account id>`, by the id of each encrypted note the last revision number this
+  browser has seen and the first bytes of a hash of its encrypted text. No title, no text.

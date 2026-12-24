@@ -22,7 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 PAGE = r"""
 (async () => {
-const { document, print } = require('./tests/js/whole_page.js').load({ scripts: ['follow.js'] });
+const { document, print } = require('./tests/js/whole_page.js').load(
+    { scripts: ['notes-encrypted.js', 'notes-encrypted-page.js', 'follow.js'] });
 const $ = (id) => document.getElementById(id);
 const copy = (v) => JSON.parse(JSON.stringify(v));
 const notes = new Map([['n1', { id: 'n1', title: 'plan', body: 'one', revision: 1 }]]);

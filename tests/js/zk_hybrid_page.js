@@ -91,7 +91,7 @@ const SHIPPED = ['ZK_MISMATCH_SENTENCE', 'ZK_AUTH_SENTENCE', 'SET_UP_TWO_FACTOR'
     'authHeaders', '_listKept', '_keepList', '_consoleAddress',
     'apiRequest', '_apiRequestNow', '_fetchWhenFree', 'vaultHeaderNames', '_zkLeftBehind',
     '_zkSteps', 'zkResetKeys', 'zkEnsureUnlocked',
-    'zkFetchPrivateEnvelope', '_zkUnlockOnce', 'zkRegisterNewKeypair', 'zkChangePassphrase', 'zkExportRecoveryKey',
+    'zkFetchPrivateEnvelope', 'notesKeyIs', '_zkUnlockOnce', 'zkRegisterNewKeypair', 'zkChangePassphrase', 'zkExportRecoveryKey',
     'zkRestoreFromRecoveryKey', 'zkPutPrivateEnvelope', 'zkWrapPrivateKey', 'zkIsPossessionChallengeRefusal',
     'errorKind', 'safeMessageForCode', 'isCodedCryptoError', 'formatBytes', 'zkBeside', 'refreshEncryptionKeyStatus',
     'zkIsPublicHalfOf', 'showOwnSecurityCode',
