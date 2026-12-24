@@ -70,11 +70,15 @@ services:
     # the image's own entrypoint starts the server. The hba file replaces the data folder's only while this is on:
     # the socket inside this container keeps the image's trust (pg_isready, psql run here), the network takes TLS
     # and the password. Off (or no line), the server starts exactly as before.
+    # The two log options: by default the server writes each statement that fails into its container's log, whole, with
+    # every value in it (a username, an email address, a password's hash), and the value that broke a rule. With them a
+    # failure leaves its time and its reason, no value.
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         set -eu
-        set -- postgres -c idle_in_transaction_session_timeout=600000
+        set -- postgres -c idle_in_transaction_session_timeout=600000 \
+          -c log_min_error_statement=panic -c log_error_verbosity=terse
         case "$$(printf %s "$${INTERNAL_TLS:-off}" | tr 'A-Z' 'a-z')" in
           on|true|1|yes)
             for f in server.pem server-key.pem; do

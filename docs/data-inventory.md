@@ -425,6 +425,15 @@ In a vault with `KEEP_NO_ADDRESSES=true` (**new in 0.42.0**) no line below holds
   up with, which never rotate it, until it updates its checkout. A host whose Docker sends container output
   to journald, syslog or a log shipper keeps it there only once the block is removed (README,
   "Container logs").
+- **The database container's output** (`docker logs` of `vault-db`): the server's start, its checkpoints and the
+  statements that failed, such as one that broke a uniqueness rule or waited too long for a lock. Up to 0.41, each
+  failed statement stood there whole, with its values: a username, an email address, a password's hash, a stored
+  token's hash, a client address. **Changed in 0.42.0:** the shipped compose files start the server with
+  `log_min_error_statement=panic` and `log_error_verbosity=terse`, so that a failure leaves its time and its reason,
+  without the statement and without the value. Lines written before stay until they rotate out, or until the
+  container is made anew, which the change itself does. A deployment that updates only by pulling images keeps the
+  compose files it was set up with, and a database of your own has settings of its own: set the two there. The app
+  never shows this output, and Log access does not serve it.
 - **The log-access file** (volume `vault_logs`, `LOG_PULL_SINK_PATH`): the same web lines, and the
   SFTP server's in the combined single-container mode. It rotates at a third of `LOG_PULL_SINK_MAX_MB`
   (**new in 0.34.0**; 15 by default, so 5 MB) and keeps two older files, `LOG_PULL_SINK_MAX_MB` in all,

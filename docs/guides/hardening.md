@@ -147,6 +147,9 @@ newest.
   account's. The bundled PostgreSQL, as the setup files make it (the image's default locale provider, libc), folds A
   to Z the same whatever its locale; a database made with an ICU locale such as Turkish (for example through
   `POSTGRES_INITDB_ARGS`) folds the capital I to a dotless i in the same way, and is not supported.
+- **The log of a PostgreSQL of your own** keeps each statement that fails, with its values (names, addresses, password
+  hashes), unless it is told not to. The bundled one is started with `log_min_error_statement=panic` and
+  `log_error_verbosity=terse`; set the two in yours too.
 - **Watch SFTP sign-ins in Activity.** Password guesses over SFTP count against the account's own sign-in locks and
   are kept in the security records, but the brute-force alerts (many failed sign-ins for one account or from one
   address) come from the web sign-in only.

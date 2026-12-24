@@ -85,6 +85,12 @@ def _run(tmp_path, service, environment, certs=CERTS):
     return r.returncode, r.stderr, said, run
 
 
+# What the database is started with, whatever INTERNAL_TLS says. The last two keep the values of a statement that failed
+# out of its container's log: the statement itself, and the line that names the value that broke a rule.
+AS_ALWAYS = ["postgres", "-c", "idle_in_transaction_session_timeout=600000",
+             "-c", "log_min_error_statement=panic", "-c", "log_error_verbosity=terse"]
+
+
 def _mode(path):
     return stat.S_IMODE(os.stat(path).st_mode)
 
@@ -96,7 +102,7 @@ def test_the_database_serves_tls_only_with_it_on(tmp_path, path, word):
     code, err, said, run = _run(tmp_path, _services(path)["vault-db"], {"INTERNAL_TLS": word})
     assert code == 0, err
     d = run / "postgresql-tls"
-    assert said == ["postgres", "-c", "idle_in_transaction_session_timeout=600000", "-c", "ssl=on",
+    assert said == [*AS_ALWAYS, "-c", "ssl=on",
                     "-c", "ssl_cert_file=%s/server.pem" % d, "-c", "ssl_key_file=%s/server-key.pem" % d,
                     "-c", "ssl_min_protocol_version=TLSv1.3", "-c", "hba_file=%s/pg_hba.conf" % d]
     # Its own rules: its local socket as before (the health check uses it), and every network connection over TLS
@@ -114,7 +120,7 @@ def test_the_database_starts_as_before_with_it_off(tmp_path, path, word):
     code, err, said, run = _run(tmp_path, _services(path)["vault-db"], {} if word is None else {"INTERNAL_TLS": word},
                                 certs={})
     assert code == 0, err
-    assert said == ["postgres", "-c", "idle_in_transaction_session_timeout=600000"]
+    assert said == AS_ALWAYS
     assert list((run / "postgresql-tls").iterdir()) == []
 
 
