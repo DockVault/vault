@@ -2322,7 +2322,8 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             try:
                 # vault_id pins the rename to the resolved vault (cross-vault guard).
                 vault_service.rename_file(target_id, new_name, user, vault_id=vault.id,
-                                          replace_same_name=replaced_id is not None)
+                                          replace_same_name=replaced_id is not None,
+                                          may_replace=frozenset({replaced_id}))
             except PermissionDeniedError:
                 return paramiko.SFTP_PERMISSION_DENIED
             except (VaultFileNotFoundError, FileNotFoundError):

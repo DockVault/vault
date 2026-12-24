@@ -3214,7 +3214,8 @@ class VaultService:
                     zk_name_bi: Optional[str] = None,
                     zk_name_bi_candidates: Optional[list] = None,
                     zk_name_key_version: Optional[int] = None,
-                    replace_same_name: bool = False, still_to_remove: Optional[List[str]] = None):
+                    replace_same_name: bool = False, may_replace=None,
+                    still_to_remove: Optional[List[str]] = None):
         """
         Rename a file or folder.
 
@@ -3230,6 +3231,9 @@ class VaultService:
                 new name in its folder: that row is deleted in the transaction the rename commits
                 in, and its bytes only after, so the name always has one of the two files behind
                 it. The CALLER must have checked that the principal may delete it.
+            may_replace: the ids of the files the caller looked at for that, before the vault's row was held here: any
+                other file that has the name by now stays, and the rename is refused. None of them there any more:
+                an ordinary rename.
             still_to_remove: a list, from a caller on the event loop. A file that made way for the name is not
                 removed here, which takes seconds for a large one: its stored path is put in the list once the rename
                 is committed, for removal_of. Never read when this raises.
@@ -3331,6 +3335,12 @@ class VaultService:
         # both would be there, and a program would see the folder and read the file. A pair that is there already stays
         # as it is: either can be renamed, and a file of it saved or replaced.
         taken = f"A file or folder named '{new_name}' already exists in this location"
+        if replace_same_name and may_replace is not None:
+            there = set(self.files_in_the_way(fvault, file.vault_id, file.folder_id, frozenset({file.id}),
+                                              filename=new_name)) - {file.id}
+            if there - may_replace:
+                raise ValueError(taken)
+            replace_same_name = bool(there)
         if new_name != (folder.name if folder is not None else file.original_name) and not replace_same_name:
             if folder is not None:
                 other = self.db.query(File.id).filter(File.vault_id == folder.vault_id,
@@ -3401,7 +3411,8 @@ class VaultService:
         replaced_blobs: List[str] = []
         if replace_same_name:
             replaced_blobs = self._stage_same_name_replacement(
-                fvault, file.vault_id, file.folder_id, filename=new_name, actor=user, but_not=file_id)
+                fvault, file.vault_id, file.folder_id, filename=new_name, actor=user, but_not=file_id,
+                may_replace=may_replace)
             if self.db.query(File.id).filter(File.id == file_id).with_for_update().first() is None:
                 self.db.rollback()
                 raise FileNotFoundError("File or folder not found. It may have been deleted.")
