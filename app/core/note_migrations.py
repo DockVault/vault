@@ -98,7 +98,8 @@ def drop_versions_kept_beside(db) -> int:
     Returns how many. The caller commits."""
     from app.core.models import Note
     return db.query(Note).filter(Note.sealed_key.isnot(None), Note.sealed_at.is_(None)).update(
-        {Note.sealed_key: None, Note.sealed_text: None, Note.updated_at: Note.updated_at}, synchronize_session=False)
+        {Note.sealed_key: None, Note.sealed_text: None, Note.sealed_revision: None, Note.updated_at: Note.updated_at},
+        synchronize_session=False)
 
 
 def keep_what_was_written_over(db) -> int:
@@ -107,7 +108,8 @@ def keep_what_was_written_over(db) -> int:
 
     Only a release started by force on encrypted notes can have done it (app/core/note_encryption_marker.py): it shows
     the words as if they were the note. A field left as it was is empty in the new note, and words only taken away make
-    none. A value that does not decrypt is left alone, as in backfill_note_content. Returns how many notes were made.
+    none. Such a release also counts its change as a revision, under which the encrypted text does not open: the note
+    gets back the one it was encrypted for. A value that does not decrypt is left alone, as in backfill_note_content. Returns how many notes were made.
     The caller commits."""
     from app.core import note_encryption as ne
     from app.core.database import carries
@@ -116,6 +118,8 @@ def keep_what_was_written_over(db) -> int:
 
     made, words = 0, {"title": ne.PLACEHOLDER_TITLE, "body": ne.PLACEHOLDER_BODY}
     encrypted = (Note.sealed_key.isnot(None), Note.sealed_at.isnot(None))
+    db.query(Note).filter(*encrypted, Note.revision != Note.sealed_revision).update(
+        {Note.revision: Note.sealed_revision, Note.updated_at: Note.updated_at}, synchronize_session=False)
     for ids in _a_few_at_a_time(db, Note, (Note.title, Note.body), *encrypted):
         for row_id, owner_id, *values in db.query(Note.id, Note.owner_id, Note.title, Note.body).filter(
                 Note.id.in_(ids)).all():

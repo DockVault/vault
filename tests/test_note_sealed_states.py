@@ -54,7 +54,7 @@ def _person(db):
 
 
 def _note(db, owner, state="readable", **values):
-    kept = {} if state == "readable" else {"sealed_key": sn.key(), "sealed_text": sn.text()}
+    kept = {} if state == "readable" else {"sealed_key": sn.key(), "sealed_text": sn.text(), "sealed_revision": 1}
     if state == "encrypted":
         kept.update(sealed_at=WHEN, **WORDS)
     n = m.Note(id=uuid.uuid4(), owner_id=owner.id, updated_at=WHEN,
@@ -70,7 +70,9 @@ def _marked(db):
     return rbm._row_there(db, marker.KEY)
 
 
-@pytest.mark.parametrize("columns", [{"sealed_key": "k"}, {"sealed_text": b"t"}, {"sealed_at": WHEN}])
+@pytest.mark.parametrize("columns", [
+    {"sealed_key": "k"}, {"sealed_text": b"t"}, {"sealed_at": WHEN}, {"sealed_revision": 1},
+    {"sealed_key": "k", "sealed_text": b"t"}, {"sealed_key": "k", "sealed_revision": 1}])
 def test_no_note_is_kept_with_half_of_what_makes_it_encrypted(db, columns):
     """Mutation: either constraint left out of the model: caught."""
     owner = _person(db)
@@ -104,7 +106,7 @@ def test_the_row_is_there_exactly_while_a_note_is_encrypted(db):
     beside.sealed_at, beside.title, beside.body = WHEN, *WORDS.values()
     db.commit()
     assert _marked(db)
-    beside.sealed_at = beside.sealed_key = beside.sealed_text = None
+    beside.sealed_at = beside.sealed_key = beside.sealed_text = beside.sealed_revision = None
     db.commit()
     assert not _marked(db)
     first, second = _note(db, owner, "encrypted"), _note(db, owner, "encrypted")
@@ -199,6 +201,20 @@ def test_the_words_never_become_part_of_a_note(db, fields, made):
     old = notes.pop(hers.id)
     assert (old.title, old.body) == tuple(WORDS.values())
     assert [(n.title, n.body) for n in notes.values()] == ([made] if made else [])
+
+
+def test_the_revision_an_older_release_counted_is_taken_back(db):
+    """The encrypted text opens under the revision it was made for and no other, also where the words stand as they
+    did. Mutation: the revision left as it was found: caught."""
+    ann = _person(db)
+    hers, untouched = _note(db, ann, "encrypted"), _note(db, ann, revision=7)
+    db.execute(text("UPDATE notes SET revision = 3 WHERE id = :id"), {"id": hers.id.hex})
+    db.commit()
+    assert keep_what_was_written_over(db) == 0
+    db.commit()
+    notes = _all(db, ann)
+    assert (notes[hers.id].revision, notes[hers.id].updated_at) == (1, WHEN)
+    assert notes[untouched.id].revision == 7
 
 
 def test_a_note_that_reads_like_the_words_and_one_that_does_not_open_are_left_alone(db):

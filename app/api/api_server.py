@@ -38272,6 +38272,27 @@ from app.core.models import VAULT_MEMBER_KEY_V2_LABEL, VAULT_MEMBER_INDEX_KEY_V2
 from app.core.models import KEY_WRAP_USER_COMPONENT_STATE, KEY_WRAP_TEAM_COMPONENT_STATE  # noqa: E402
 
 
+# A note encrypted in the browser (Note.sealed_key and what stands beside it). Nullable, no default, so nothing is
+# written anew; an older release ignores the columns.
+NOTE_SEALED_DDL = (
+    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS sealed_key TEXT",
+    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS sealed_text BYTEA",
+    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS sealed_revision INTEGER",
+    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS sealed_at TIMESTAMP WITHOUT TIME ZONE",
+    "CREATE INDEX IF NOT EXISTS idx_note_sealed ON notes (owner_id) WHERE sealed_key IS NOT NULL",
+    """DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_note_sealed_pair'
+                 AND conrelid = 'notes'::regclass) THEN
+    ALTER TABLE notes ADD CONSTRAINT ck_note_sealed_pair CHECK ((sealed_key IS NULL) = (sealed_text IS NULL)
+                                                               AND (sealed_key IS NULL) = (sealed_revision IS NULL));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_note_sealed_at'
+                 AND conrelid = 'notes'::regclass) THEN
+    ALTER TABLE notes ADD CONSTRAINT ck_note_sealed_at CHECK (sealed_at IS NULL OR sealed_key IS NOT NULL);
+  END IF;
+END $$;""",
+)
+
 # Post-quantum key wraps (docs/design/vault-zk-hybrid-wrap-v3.md, sections 3 and 16.2). The new tables come from
 # create_all; these reach the tables an earlier release made. A vault's two epochs, when its version-2 forms were
 # removed and its cached state, nullable; when a member's version-2 wrap was retired, and an index of the vaults
@@ -38285,25 +38306,6 @@ from app.core.models import KEY_WRAP_USER_COMPONENT_STATE, KEY_WRAP_TEAM_COMPONE
 # component was retired, a wrap's hash worked out from its blob, a report's vault and the indexes of its limits, the
 # index of the kept rows, a person's first envelope fetch kept in a row of its own, and a member row's label kept
 # with its version-2 wrap; last, a wrap's place unique per side and its component named with its status.
-# A note encrypted in the browser (Note.sealed_key and what stands beside it). Nullable, no default, so nothing is
-# written anew; an older release ignores the columns.
-NOTE_SEALED_DDL = (
-    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS sealed_key TEXT",
-    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS sealed_text BYTEA",
-    "ALTER TABLE notes ADD COLUMN IF NOT EXISTS sealed_at TIMESTAMP WITHOUT TIME ZONE",
-    "CREATE INDEX IF NOT EXISTS idx_note_sealed ON notes (owner_id) WHERE sealed_key IS NOT NULL",
-    """DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_note_sealed_pair'
-                 AND conrelid = 'notes'::regclass) THEN
-    ALTER TABLE notes ADD CONSTRAINT ck_note_sealed_pair CHECK ((sealed_key IS NULL) = (sealed_text IS NULL));
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_note_sealed_at'
-                 AND conrelid = 'notes'::regclass) THEN
-    ALTER TABLE notes ADD CONSTRAINT ck_note_sealed_at CHECK (sealed_at IS NULL OR sealed_key IS NOT NULL);
-  END IF;
-END $$;""",
-)
-
 PQ_KEY_WRAPS_DDL = (
     "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS pq_state VARCHAR(64)",
     "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS v3_only_epoch INTEGER",
