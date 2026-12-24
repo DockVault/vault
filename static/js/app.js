@@ -858,7 +858,8 @@ function showToast(message, type = 'info', duration = TOAST_LEAST_MS) {
     const container = document.getElementById('toast-container');
     if (!container) return;
     
-    const said = { type, text: String(message), at: new Date() };
+    // Whose it is: said on the sign-in screen it is nobody's, and is not kept for the next person to sign in there.
+    const said = { type, text: String(message), at: new Date(), whose: authToken ? _sessionsEnded : null };
     if (type === 'warning' || type === 'error') {
         // One that is said again takes the place of the one before: they do not pile up.
         _toastsThatGo.forEach((its, before) => {
@@ -935,14 +936,15 @@ function showToast(message, type = 'info', duration = TOAST_LEAST_MS) {
 
 // ---- the messages that have gone: "Messages from this page", at the top of the bell's list ----
 
-// Newest first: { type, text, at, unseen }. In this page's memory only, for as long as this person is signed in.
+// Newest first: { type, text, at, unseen }. In this page's memory only, for as long as this person is signed in: a
+// sign-out takes the page away with what is in the corner (_removeSignedInPage), and the next person gets a new one.
 const PAGE_MESSAGES_KEPT = 20;
 let pageMessages = [];
 
 const _sameMessage = (a, b) => a.type === b.type && a.text === b.text;
 
 function keepPageMessage(said, seen) {
-    if (said.type !== 'warning' && said.type !== 'error') return;
+    if ((said.type !== 'warning' && said.type !== 'error') || said.whose !== _sessionsEnded) return;
     const bellOpen = !!document.querySelector('.notif-menu.active');
     pageMessages = [{ ...said, unseen: !seen && !bellOpen }, ...pageMessages.filter(m => !_sameMessage(m, said))]
         .sort((a, b) => b.at - a.at).slice(0, PAGE_MESSAGES_KEPT);

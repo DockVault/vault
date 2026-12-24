@@ -9,7 +9,7 @@
   * several at once on a phone, in both looks, light and dark: the newest is read in full, each can be closed with a
     finger, and none lies over the buttons of a question or of the encryption key window;
   * while a call rings, its card lies over them;
-  * a sign-out takes them all away.
+  * a sign-out takes them all away, and the next person in the tab finds none, nor what was said on the sign-in screen.
 """
 import re
 
@@ -38,6 +38,21 @@ def person(admin):
     admin.delete_user(user["id"])
 
 
+@pytest.fixture(scope="module")
+def the_next_person(admin):
+    user = admin.create_user(role="user")
+    yield user
+    admin.delete_user(user["id"])
+
+
+def _sign_in(page: Page, person):
+    page.fill("#username", person["_username"])
+    page.fill("#password", person["_password"])
+    page.click("#login-form button[type=submit]")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    page.wait_for_load_state("networkidle")
+
+
 @pytest.fixture
 def signed_in(browser: Browser, person):
     contexts = []
@@ -49,11 +64,7 @@ def signed_in(browser: Browser, person):
         page = context.new_page()
         page.add_init_script(f"localStorage.setItem('ui', '{skin}'); localStorage.setItem('theme', '{theme}');")
         page.goto("/")
-        page.fill("#username", person["_username"])
-        page.fill("#password", person["_password"])
-        page.click("#login-form button[type=submit]")
-        expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-        page.wait_for_load_state("networkidle")
+        _sign_in(page, person)
         return page
 
     yield one
@@ -346,23 +357,65 @@ def test_closing_one_leaves_the_keyboard_in_the_dialogs_field(signed_in):
         expect(page.locator("#create-vault-modal")).to_be_visible()
 
 
-def test_a_sign_out_takes_the_messages_away(signed_in):
-    """One may name a file or a person, and would stay for the next person on this computer. The page is not replaced
-    here, as while the server is not reached. (mutations: leave the signed-in page in the document, or what the page
-    has kept of the messages -> red.)"""
+@pytest.mark.parametrize("how", ["by hand", "by the server"])
+def test_a_sign_out_takes_the_messages_away(signed_in, admin, person, the_next_person, how):
+    """One may name a file or a person, and would stay for the next person on this computer. The page is held after the
+    sign-out, as while the server is not reached: what work of the session says late is not shown and not kept either.
+    Then somebody else signs in, in the same tab. (mutations: leave the signed-in page in the document, or what the
+    page has kept of the messages -> red.)"""
     page = signed_in()
     _say(page, "Annual report 2025.pdf could not be uploaded.", "error")
     page.locator(TOAST).get_by_role("button", name=CLOSE).click()
     expect(page.locator(KEPT)).to_have_count(1)
-    page.route(re.compile(r"/health$"), lambda route: route.abort())
+    held = re.compile(r"/health$")
+    page.route(held, lambda route: route.abort())
+    page.evaluate("() => { window.__oldPage = true; }")
     _say(page, "Annual report 2026.pdf could not be uploaded: " + "the vault is full. " * 4, "error")
-    _say(page, "Moved to Reports", "success")
+    _say(page, "Annual report 2024.pdf was moved", "success")
     expect(page.locator(TOAST)).to_have_count(2)
-    page.evaluate("() => { logout(SIGN_OUT_ASKED); }")
-    expect(page.locator("#login-screen")).to_be_visible()
+    if how == "by hand":
+        page.click("#profile-btn")
+        page.click("#dropdown-logout-btn")
+    else:
+        assert admin.post(f"/users/{person['id']}/terminate-sessions").status_code == 200
+        page.evaluate("() => { refreshNotifUnread(); }")
+    expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+    if how == "by the server":
+        # Why, on the sign-in screen's own line and in nobody's list.
+        expect(page.locator("#login-error")).to_have_text("You were signed out on all your devices. Sign in again.")
     expect(page.locator(".toast")).to_have_count(0)
     assert "Annual report" not in page.content()
     assert page.evaluate("() => [pageMessages.length, _toastsThatGo.size]") == [0, 0]
     _say(page, "Annual report 2026.pdf could not be moved", "error")        # from work that ends only now
     expect(page.locator(".toast")).to_have_count(0)
+    assert page.evaluate("() => [pageMessages.length, _toastsThatGo.size]") == [0, 0]
+    page.unroute(held)
+    page.evaluate("() => { window.dispatchEvent(new Event('online')); }")
+    page.wait_for_function("() => !window.__oldPage", timeout=15000)
+    _sign_in(page, the_next_person)
+    expect(page.locator("#notif-page-dot")).to_be_hidden()
+    assert "Annual report" not in page.content()
     assert page.evaluate("() => pageMessages.length") == 0
+
+
+def test_what_is_said_on_the_sign_in_screen_is_kept_for_nobody(browser: Browser, the_next_person):
+    """Nobody is signed in there: whoever signs in next in that page may be somebody else. (mutation: keep it as any
+    other -> red.)"""
+    context = browser.new_context(base_url=BASE_URL)
+    try:
+        page = context.new_page()
+        page.clock.install()
+        page.goto("/")
+        expect(page.locator("#login-screen")).to_be_visible()
+        _say(page, "The invitation of ana@example.com could not be used.", "error")
+        assert page.locator(TOAST).count() == 1
+        page.clock.run_for(30000)
+        assert page.locator(TOAST).count() == 0
+        _sign_in(page, the_next_person)
+        assert page.evaluate("() => pageMessages.length") == 0
+        expect(page.locator("#notif-page-dot")).to_be_hidden()
+        _say(page, "Could not copy", "error")                               # one of their own is
+        page.clock.run_for(30000)
+        expect(page.locator(KEPT)).to_have_count(1)
+    finally:
+        context.close()
