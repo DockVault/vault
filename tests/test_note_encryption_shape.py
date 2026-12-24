@@ -45,8 +45,9 @@ def test_the_constants_are_the_formats():
     part = ref.PARTS["note"]
     assert ne.WRAP_HEADER == ref.header(part.p384_suite, part.purpose)
     assert ne.WRAP_BYTES == ref.P384_WRAP_BYTES == REGISTRY.by_name(part.p384_name).params["length"]
-    assert (ne.BLOCK_FIXED_BYTES, ne.SMALL_BLOCKS, ne.BLOCK_STEP, ne.MAX_BLOCK) == (
-        ref.BLOCK_FIXED, ref.SMALL_SIZES, ref.SIZE_STEP, ref.MAX_BLOCK)
+    # The fixed bytes, who has a copy, when it was saved, and the lengths of title, text and message (section 3).
+    assert ne.BLOCK_FIXED_BYTES == 32 + 1 + 8 + 3 * 4
+    assert (ne.SMALL_BLOCKS, ne.BLOCK_STEP, ne.MAX_BLOCK) == (ref.SMALL_SIZES, ref.SIZE_STEP, ref.MAX_BLOCK)
     for length in (0, 1, *(size + step for size in (*ref.SMALL_SIZES, 5 * ref.SIZE_STEP) for step in (-1, 0, 1)),
                    ref.MAX_BLOCK):
         assert ne.block_for(length) == ref.smallest_size(length), length

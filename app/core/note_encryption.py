@@ -20,7 +20,7 @@ WRAP_HEADER = b"DVZ2" + bytes([0x04, 0x08, 0x02, 0x61])
 WRAP_BYTES = 165
 
 # The block that is encrypted (section 3): what it holds beside its fields, and the sizes it has.
-BLOCK_FIXED_BYTES = 24
+BLOCK_FIXED_BYTES = 53
 SMALL_BLOCKS = (512, 1024, 2048, 4096)
 BLOCK_STEP = 4096
 MAX_BLOCK = 8_388_608

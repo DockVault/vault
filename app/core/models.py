@@ -2705,16 +2705,17 @@ class Note(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
     # The note as its owner's browser encrypted it (app/core/note_encryption.py): its key, wrapped, as base64, and its
-    # text, both as they came, and the revision they were made for, without which they do not open: the note's current
-    # one, unless an older release changed the note (app/core/note_migrations.py). The server opens neither. Three
-    # states:
-    # - readable: all four NULL, title and body are the note;
+    # text, both as they came; which key of the owner it was wrapped for, the SHA-384 of the public one; and the
+    # revision they were made for, without which they do not open: the note's current one, unless an older release
+    # changed the note (app/core/note_migrations.py). The server opens neither. Three states:
+    # - readable: all five NULL, title and body are the note;
     # - beside: key and text are there and sealed_at is NULL: title and body are still the note, and the encrypted one
     #   waits for its browser to have read it back;
     # - encrypted: sealed_at is set, and title and body hold the words of PLACEHOLDER_TITLE and PLACEHOLDER_BODY.
     # Read only where they are asked for: a text can be megabytes long.
     sealed_key = deferred(Column(Text, nullable=True), group='sealed')
     sealed_text = deferred(Column(LargeBinary, nullable=True), group='sealed')
+    sealed_key_sha384 = Column(String(96), nullable=True)
     sealed_revision = Column(Integer, nullable=True)
     sealed_at = Column(DateTime, nullable=True)
 
@@ -2722,7 +2723,8 @@ class Note(Base):
         Index('idx_note_owner_adopted', 'owner_id', 'adopted'),
         Index('idx_note_sealed', 'owner_id', postgresql_where=text('sealed_key IS NOT NULL')),
         CheckConstraint('(sealed_key IS NULL) = (sealed_text IS NULL) AND (sealed_key IS NULL) = '
-                        '(sealed_revision IS NULL)', name='ck_note_sealed_pair'),
+                        '(sealed_revision IS NULL) AND (sealed_key IS NULL) = (sealed_key_sha384 IS NULL)',
+                        name='ck_note_sealed_pair'),
         CheckConstraint('sealed_at IS NULL OR sealed_key IS NOT NULL', name='ck_note_sealed_at'),
     )
 

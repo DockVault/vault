@@ -98,7 +98,8 @@ def drop_versions_kept_beside(db) -> int:
     Returns how many. The caller commits."""
     from app.core.models import Note
     return db.query(Note).filter(Note.sealed_key.isnot(None), Note.sealed_at.is_(None)).update(
-        {Note.sealed_key: None, Note.sealed_text: None, Note.sealed_revision: None, Note.updated_at: Note.updated_at},
+        {Note.sealed_key: None, Note.sealed_text: None, Note.sealed_key_sha384: None, Note.sealed_revision: None,
+         Note.updated_at: Note.updated_at},
         synchronize_session=False)
 
 

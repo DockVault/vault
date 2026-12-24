@@ -54,7 +54,7 @@ def _person(db):
 
 
 def _note(db, owner, state="readable", **values):
-    kept = {} if state == "readable" else {"sealed_key": sn.key(), "sealed_text": sn.text(), "sealed_revision": 1}
+    kept = {} if state == "readable" else sn.kept()
     if state == "encrypted":
         kept.update(sealed_at=WHEN, **WORDS)
     n = m.Note(id=uuid.uuid4(), owner_id=owner.id, updated_at=WHEN,
@@ -72,7 +72,8 @@ def _marked(db):
 
 @pytest.mark.parametrize("columns", [
     {"sealed_key": "k"}, {"sealed_text": b"t"}, {"sealed_at": WHEN}, {"sealed_revision": 1},
-    {"sealed_key": "k", "sealed_text": b"t"}, {"sealed_key": "k", "sealed_revision": 1}])
+    {"sealed_key": "k", "sealed_text": b"t"}, {"sealed_key": "k", "sealed_revision": 1}, {"sealed_key_sha384": "h"},
+    {"sealed_key": "k", "sealed_text": b"t", "sealed_revision": 1}])
 def test_no_note_is_kept_with_half_of_what_makes_it_encrypted(db, columns):
     """Mutation: either constraint left out of the model: caught."""
     owner = _person(db)
@@ -106,7 +107,8 @@ def test_the_row_is_there_exactly_while_a_note_is_encrypted(db):
     beside.sealed_at, beside.title, beside.body = WHEN, *WORDS.values()
     db.commit()
     assert _marked(db)
-    beside.sealed_at = beside.sealed_key = beside.sealed_text = beside.sealed_revision = None
+    beside.sealed_at = beside.sealed_key = beside.sealed_text = None
+    beside.sealed_key_sha384 = beside.sealed_revision = None
     db.commit()
     assert not _marked(db)
     first, second = _note(db, owner, "encrypted"), _note(db, owner, "encrypted")

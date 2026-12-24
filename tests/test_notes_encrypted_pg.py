@@ -28,7 +28,7 @@ def ann(sessions, person, monkeypatch):                                         
     """Somebody who may encrypt their notes, and chose to."""
     monkeypatch.setattr(note_encryption_settings, "offered", lambda: True)
     with sessions() as db:
-        db.add(m.UserKeyPair(user_id=person, public_key="p", encrypted_private_key="e", fingerprint="f" * 64))
+        db.add(m.UserKeyPair(user_id=person, public_key=sn.PUBLIC_KEY, encrypted_private_key="e", fingerprint="f" * 64))
         db.add(m.UserPreference(user_id=person, preferences={api.NOTES_ENCRYPTION_CHOICE: "on"}))
         db.commit()
     return person
@@ -36,8 +36,8 @@ def ann(sessions, person, monkeypatch):                                         
 
 def _note(sessions, owner, state="readable", block=ne.SMALL_BLOCKS[0], **more):               # noqa: F811
     """(the id, the bytes beside or in place of the text)."""
-    raw = sn.text(block)
-    kept = {} if state == "readable" else {"sealed_key": sn.key(), "sealed_text": raw, "sealed_revision": 1}
+    kept = {} if state == "readable" else sn.kept(block)
+    raw = kept.get("sealed_text")
     if state == "encrypted":
         kept.update(sealed_at=api.datetime.utcnow(), title=WORDS[0], body=WORDS[1])
     with sessions() as db:
@@ -105,7 +105,7 @@ def test_a_save_that_came_first_ends_the_confirmation(sessions, engine, ann):   
     """The order forced: the text changes in the transaction the confirmation waits for."""
     note, raw = _note(sessions, ann, "beside")
     saved = text("UPDATE notes SET body = 'two', revision = 2, sealed_key = NULL, sealed_text = NULL, "
-                 f"sealed_revision = NULL WHERE id = '{note}'")
+                 f"sealed_key_sha384 = NULL, sealed_revision = NULL WHERE id = '{note}'")
     assert _at_once(sessions, engine, _held(note), _confirm(note, ann, raw),
                     then=lambda on: on.execute(saved)) == [409]
     assert _stands(sessions, note) == ("plan", "two", 2, False, None, None)
@@ -165,6 +165,18 @@ def test_of_two_encrypted_saves_from_one_revision_exactly_one_is_kept(sessions, 
     assert (revision, of) == (2, 2) and answered in (mine, yours) and sn.b64(stands) == answered["text"]
 
 
+def test_the_text_a_save_began_from_is_compared_after_the_wait(sessions, engine, ann):         # noqa: F811
+    """Another text of the same revision comes in the transaction the save waits for. Mutation: the note compared as it
+    was read before the lock: caught."""
+    note, raw = _note(sessions, ann, "encrypted")
+    other = sn.text()
+    said = _at_once(sessions, engine, _held(note),
+                    _save(note, ann, sealed=sn.sealed(), revision=1, was_sha256=ne.digest(raw)),
+                    then=lambda on: on.execute(text(f"UPDATE notes SET sealed_text = :t WHERE id = '{note}'"),
+                                               {"t": other}))
+    assert said == [409] and _stands(sessions, note) == (*WORDS, 1, True, other, 1)
+
+
 def test_a_note_made_readable_beside_an_encrypted_save_keeps_one_of_the_two(sessions, engine, ann):  # noqa: F811
     note, _raw = _note(sessions, ann, "encrypted")
     sealed = sn.sealed()
@@ -221,7 +233,7 @@ def test_a_list_reads_each_note_with_its_own_text_and_knows_how_long_it_is(sessi
 
 # --------------------------------------------------------------------------------------------- a database from before
 
-COLUMNS = "sealed_key", "sealed_text", "sealed_revision", "sealed_at"
+COLUMNS = "sealed_key", "sealed_text", "sealed_key_sha384", "sealed_revision", "sealed_at"
 
 
 def _shape(on):
@@ -269,7 +281,8 @@ def test_the_statements_of_a_start_hold_these(sessions, engine):                
 
 
 @pytest.mark.parametrize("values", ["sealed_key = 'k'", "sealed_text = 'k'", "sealed_revision = 1",
-                                    "sealed_at = now()", "sealed_key = 'k', sealed_text = 'k'"])
+                                    "sealed_at = now()", "sealed_key = 'k', sealed_text = 'k'",
+                                    "sealed_key = 'k', sealed_text = 'k', sealed_revision = 1"])
 def test_the_database_refuses_half_an_encrypted_note(sessions, engine, ann, values):          # noqa: F811
     note, _raw = _note(sessions, ann)
     with pytest.raises(IntegrityError), engine.begin() as on:

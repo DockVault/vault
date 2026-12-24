@@ -218,6 +218,8 @@ NOT_STORES: Tuple[NotAStore, ...] = (
     NotAStore("notes", "body", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("notes", "sealed_text", "content-zk",
               "The text of a note its owner's browser encrypted, under the note's own key."),
+    NotAStore("notes", "sealed_key_sha384", None,
+              "Which of its owner's keys the note's key is wrapped for: the SHA-384 of the public key."),
     NotAStore("note_public_links", "title_snapshot", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("note_public_links", "body_snapshot", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("email_profiles", "smtp_password", "sealed-secret",

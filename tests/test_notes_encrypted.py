@@ -9,7 +9,8 @@ from datetime import datetime
 import pytest
 from fastapi import Depends
 
-from test_hybrid_key_routes import _asgi, person, world  # noqa: F401  (a fixture and what drives a request)
+from test_hybrid_key_routes import _asgi, world  # noqa: F401  (a fixture and what drives a request)
+from test_hybrid_key_routes import person as _person
 
 import _sealed_notes as sn
 
@@ -17,7 +18,7 @@ from app.api import api_server as api
 from app.core import database
 from app.core import models as m
 from app.core import note_encryption as ne
-from app.core import note_encryption_settings, note_migrations
+from app.core import live_session, note_encryption_settings, note_migrations
 
 pytestmark = pytest.mark.unit
 
@@ -40,6 +41,18 @@ def ann(w):
     assert ask(w, who, "PUT", "/notes/encryption-choice", choice="on")[0] == 200
     w.audits.clear()
     return who
+
+
+def person(w, **made):
+    who = _person(w, **made)
+    has_key(w, who, sn.PUBLIC_KEY)
+    return who
+
+
+def has_key(w, who, public_key):
+    with w.factory() as db:
+        db.query(m.UserKeyPair).filter_by(user_id=who).update({"public_key": public_key})
+        db.commit()
 
 
 def ask(w, who, method, path, **body):
@@ -99,7 +112,8 @@ def row(w, note):
     with w.factory() as db:
         n = db.get(m.Note, uuid.UUID(note))
         return n and dict(title=n.title, body=n.body, revision=n.revision, key=n.sealed_key, text=n.sealed_text,
-                          of=n.sealed_revision, at=n.sealed_at, updated=n.updated_at, star=n.is_favorite)
+                          whose=n.sealed_key_sha384, of=n.sealed_revision, at=n.sealed_at, updated=n.updated_at,
+                          star=n.is_favorite)
 
 
 def actions(w):
@@ -170,7 +184,7 @@ def test_a_new_encrypted_note_is_kept_and_answered_as_it_came(w, ann):
     assert ask(w, ann, "GET", "/notes")[1]["notes"] == [note]
     assert ask(w, ann, "GET", "/notes?limit=5")[1]["notes"] == [note]
     kept = row(w, one)
-    assert (kept["of"], bool(kept["at"])) == (1, True)
+    assert (kept["whose"], kept["of"], bool(kept["at"])) == (sn.KEY_SHA384, 1, True)
     assert actions(w) == ["note_created"]
 
 
@@ -314,7 +328,7 @@ def test_an_encrypted_note_becomes_readable_again_whatever_is_set_by_then(w, ann
     assert status == 200 and "sealed" not in note
     assert (note["title"], note["body"], note["revision"], note["encrypted"]) == ("plan", "buy bread", 2, False)
     kept = row(w, one)
-    assert [kept[k] for k in ("key", "text", "of", "at")] == [None] * 4
+    assert [kept[k] for k in ("key", "text", "whose", "of", "at")] == [None] * 5
     assert actions(w) == ["note_made_readable"]
     assert ask(w, ann, "PATCH", f"/notes/{one}", body="more")[1]["body"] == "more"
 
@@ -341,8 +355,8 @@ def test_a_note_is_taken_over_only_after_its_browser_read_it_back(w, ann):
     before = ask(w, ann, "GET", f"/notes/{one}")[1]
     assert reason(ask(w, ann, "GET", f"/notes/{one}/beside"), 404) == "nothing_beside"
     assert reason(confirm(w, ann, one, sealed)) == "nothing_beside"
-    assert beside(w, ann, one, sealed=first) == (200, {"revision": 1})
-    assert beside(w, ann, one, sealed=sealed) == (200, {"revision": 1})
+    for each in (first, sealed):
+        assert beside(w, ann, one, sealed=each) == (200, {"revision": 1, "sha256": digest(each)})
     assert ask(w, ann, "GET", f"/notes/{one}")[1] == before, "the text is still the note"
     assert ask(w, ann, "GET", "/notes")[1]["notes"] == [before], "and no list sends the version beside it"
     assert ask(w, ann, "GET", f"/notes/{one}/beside") == (200, {"revision": 1, "sealed": sealed})
@@ -367,7 +381,7 @@ def test_what_waits_beside_goes_with_a_change_of_the_text_and_stays_with_none(w,
     for got in (confirm(w, ann, one, sealed),
                 ask(w, ann, "PUT", f"/notes/{one}/beside", revision=1, sealed=sealed)):
         assert reason(got) == "note_changed" and got[1]["revision"] == 2
-    assert row(w, one)["body"] == "two" and row(w, one)["key"] is None
+    assert row(w, one)["body"] == "two" and row(w, one)["key"] is None and row(w, one)["whose"] is None
 
 
 def test_an_encrypted_note_takes_nothing_beside_it(w, ann):
@@ -419,7 +433,7 @@ def test_what_no_browser_wrote_is_refused_at_every_way_in(w, ann, spoil):
     """Mutation: the check left out of one of the three: caught."""
     sealed = sn.sealed()
     bad = {"key": {**sealed, "key": sealed["key"][:-4]}, "text": {**sealed, "text": sealed["text"][:-4]},
-           "swapped": {"key": sealed["text"], "text": sealed["key"]}}[spoil]
+           "swapped": {**sealed, "key": sealed["text"], "text": sealed["key"]}}[spoil]
     one, other = readable(w, ann), encrypted(w, ann)
     before = row(w, one), row(w, other)
     for got in (ask(w, ann, "POST", "/notes", id=str(uuid.uuid4()), sealed=bad),
@@ -428,6 +442,129 @@ def test_what_no_browser_wrote_is_refused_at_every_way_in(w, ann, spoil):
                 ask(w, ann, "PATCH", f"/notes/{other}", revision=1, sealed=bad)):
         assert reason(got, 400) == "note_not_sealed"
     assert (row(w, one), row(w, other)) == before
+
+
+def test_a_note_encrypted_for_another_key_than_the_account_has_is_not_kept(w, ann):
+    """A page that was open before the account got its key would leave a note nobody can open, and take the
+    readable text away. Mutation: the key not compared at one of the four ways in, or at the confirmation: caught."""
+    one, other = readable(w, ann), encrypted(w, ann)
+    w.note, w.waits = readable(w, ann), sn.sealed()
+    beside(w, ann, w.note, sealed=w.waits)
+    before = [row(w, note) for note in (one, other, w.note)]
+    theirs, name = sn.account_key()
+    for_another = sn.sealed(key_sha384=name)
+    changes = (("PUT", f"/notes/{one}/beside"), ("PATCH", f"/notes/{one}"), ("PATCH", f"/notes/{other}"))
+
+    def refused(sealed):
+        got = ask(w, ann, "POST", "/notes", id=str(uuid.uuid4()), sealed=sealed)
+        assert reason(got) == "note_key_changed" and "revision" not in got[1]
+        for method, path in changes:
+            got = ask(w, ann, method, path, revision=1, sealed=sealed)
+            assert reason(got) == "note_key_changed" and got[1]["revision"] == 1, (method, path)
+    refused(for_another)
+    has_key(w, ann, theirs)
+    refused(sn.sealed())
+    got = _confirm(w, ann)                      # what waits was made for the key the account had then
+    assert reason(got) == "note_key_changed" and got[1]["revision"] == 1
+    assert [row(w, note) for note in (one, other, w.note)] == before
+    assert len(ask(w, ann, "GET", "/notes")[1]["notes"]) == 3
+    # The same key in another spelling is the same key.
+    has_key(w, ann, theirs.replace("\n", "\r\n") + "\n")
+    assert ask(w, ann, "PATCH", f"/notes/{other}", revision=1, sealed=for_another)[1]["sealed"] == for_another
+
+
+@pytest.mark.parametrize("gone", ["pair", "unreadable"])
+def test_an_encrypted_note_is_not_saved_for_an_account_without_a_key(w, ann, gone):
+    one = encrypted(w, ann)
+    before = row(w, one)
+    with w.factory() as db:
+        pairs = db.query(m.UserKeyPair)
+        pairs.delete() if gone == "pair" else pairs.update({"public_key": "no key"})
+        db.commit()
+    got = ask(w, ann, "PATCH", f"/notes/{one}", revision=1, sealed=sn.sealed())
+    assert reason(got) == "no_encryption_key" and row(w, one) == before
+
+
+def test_which_key_a_note_is_for_must_be_said(w, ann):
+    sealed = sn.sealed()
+    for wrong in (None, "", sn.KEY_SHA384.upper(), sn.KEY_SHA384[:-1], sn.KEY_SHA384 + "0", sn.KEY_SHA384 + "\n"):
+        assert ask(w, ann, "POST", "/notes", id=str(uuid.uuid4()), sealed={**sealed, "key_sha384": wrong})[0] == 422
+    del sealed["key_sha384"]
+    assert ask(w, ann, "POST", "/notes", id=str(uuid.uuid4()), sealed=sealed)[0] == 422
+
+
+def test_a_field_this_release_does_not_know_is_refused_and_named(w, ann):
+    """A later page that sends a copy of the key along must not believe that it was kept. Mutation: unknown fields
+    passed over in any of the five: caught."""
+    one, sealed = readable(w, ann), sn.sealed()
+    beside(w, ann, one, sealed=sealed)
+    before, more = row(w, one), {"copies": ["x"]}
+    new = {"id": str(uuid.uuid4())}
+    for method, path, body in (
+            ("POST", "/notes", {**new, "sealed": sealed, **more}), ("POST", "/notes", {"title": "a", **more}),
+            ("POST", "/notes", {**new, "sealed": {**sealed, **more}}),
+            ("PATCH", f"/notes/{one}", {"revision": 1, "sealed": sealed, **more}),
+            ("PATCH", f"/notes/{one}", {"revision": 1, "sealed": {**sealed, **more}}),
+            ("PUT", f"/notes/{one}/beside", {"revision": 1, "sealed": sealed, **more}),
+            ("POST", f"/notes/{one}/beside/confirm", {"revision": 1, "sha256": digest(sealed), **more})):
+        status, answer = ask(w, ann, method, path, **body)
+        assert status == 422 and answer["detail"][0]["loc"][-1] == "copies", (method, path, answer)
+        assert "not permitted" in answer["detail"][0]["msg"]
+    assert row(w, one) == before and len(ask(w, ann, "GET", "/notes")[1]["notes"]) == 1
+
+
+# --------------------------------------------------------------------------------------------- which text it was
+
+@pytest.mark.parametrize("change", ["sealed", "readable"])
+def test_a_save_that_names_the_text_it_began_from_is_refused_when_another_stands_there(w, ann, change):
+    """A restored backup, or two devices, can bring one revision with two texts. Mutation: the revision asked for alone:
+    caught."""
+    opened, stands = sn.sealed(), sn.sealed()
+    one = encrypted(w, ann, **stands)
+    what = {"sealed": sn.sealed()} if change == "sealed" else {"readable": True, "title": "a", "body": "b"}
+    before = row(w, one)
+    got = ask(w, ann, "PATCH", f"/notes/{one}", revision=1, was_sha256=digest(opened), **what)
+    assert reason(got) == "note_changed" and got[1]["revision"] == 1 and row(w, one) == before
+    status, note = ask(w, ann, "PATCH", f"/notes/{one}", revision=1, was_sha256=digest(stands), **what)
+    assert (status, note["revision"], note["encrypted"]) == (200, 2, change == "sealed")
+
+
+def test_an_encrypted_text_was_not_what_stands_in_a_readable_note(w, ann):
+    """The backup is from before the note was encrypted: what is there now was never opened by that page."""
+    one = readable(w, ann)
+    before = row(w, one)
+    got = ask(w, ann, "PATCH", f"/notes/{one}", revision=1, was_sha256=digest(sn.sealed()), sealed=sn.sealed())
+    assert reason(got) == "note_changed" and row(w, one) == before
+    for wrong in ("", "0" * 63, "G" * 64):
+        assert ask(w, ann, "PATCH", f"/notes/{one}", revision=1, was_sha256=wrong, sealed=sn.sealed())[0] == 422
+
+
+def test_what_is_kept_beside_is_told_from_the_database_and_not_from_the_request(w, ann):
+    """The readable text goes on the word of this answer. Mutation: the digest of what was sent: caught."""
+    one = readable(w, ann)
+    with w.engine.begin() as on:
+        on.exec_driver_sql("CREATE TRIGGER another AFTER UPDATE OF sealed_text ON notes BEGIN "
+                           "UPDATE notes SET sealed_text = X'00' WHERE id = NEW.id; END")
+    assert beside(w, ann, one)[1] == {"revision": 1, "sha256": ne.digest(bytes(1))}
+
+
+def test_a_note_from_under_a_higher_limit_can_be_encrypted(w, ann, monkeypatch):
+    """Mutation: today's limit asked for: caught. Longer than any deployment ever allowed is still refused."""
+    one = readable(w, ann)
+    w.blob = {"note_max_chars": 100}
+    sealed = sn.sealed(8 * ne.BLOCK_STEP)
+    beside(w, ann, one, sealed=sealed)
+    assert confirm(w, ann, one, sealed)[0] == 200
+    most = ne.block_of(ne.most_sealed_bytes(1_000_000 + 255))
+
+    async def signed_in(_authorization):                # asked before a body this long is read
+        return live_session.LIVE
+    monkeypatch.setattr(live_session, "caller_state", signed_in)
+    two = readable(w, ann)
+    beside(w, ann, two, sealed=sn.sealed(most))
+    before = row(w, two)
+    got = ask(w, ann, "PUT", f"/notes/{two}/beside", revision=1, sealed=sn.sealed(most + ne.BLOCK_STEP))
+    assert reason(got, 400) == "note_too_long" and row(w, two) == before
 
 
 def test_an_encrypted_note_is_held_to_the_length_limit_as_far_as_its_block_tells(w, ann):

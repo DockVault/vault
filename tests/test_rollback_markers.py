@@ -1028,8 +1028,8 @@ def _all_rows_written(make, monkeypatch):
     db.add(m.KeyWrap(kind="direct", subject_type="vault", subject_id=v3_only.id, vault_id=v3_only.id,
                      recipient_type="user", recipient_id=eve.id, recipient_user_component_id=hybrid.id, epoch=1,
                      wrap_suite_id=0x0204, blob="eA=="))
-    db.add(m.Note(owner_id=eve.id, title="t", body="b", sealed_key="k", sealed_text=b"t", sealed_revision=1,
-                  sealed_at=NOW))
+    db.add(m.Note(owner_id=eve.id, title="t", body="b", sealed_key="k", sealed_text=b"t", sealed_key_sha384="h",
+                  sealed_revision=1, sealed_at=NOW))
     db.commit()
     monkeypatch.setattr(settings, "share_with_contacts_only", True)
     monkeypatch.setattr(settings, "admin_allowed_networks", "gateway")

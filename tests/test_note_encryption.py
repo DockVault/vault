@@ -310,8 +310,7 @@ def _encrypted(i, at):
     import _sealed_notes as sn
     if i % 6 > 3:
         return {}
-    return {"sealed_key": sn.key(), "sealed_text": sn.text(), "sealed_revision": 1,
-            "sealed_at": at if i % 6 < 2 else None}
+    return {**sn.kept(), "sealed_at": at if i % 6 < 2 else None}
 
 
 def _some_notes(session):
