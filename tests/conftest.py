@@ -3772,6 +3772,21 @@ def end_push_workers() -> list:
     return [t.name for t in threading.enumerate() if t.name.startswith("push-")]
 
 
+def forget_the_tests_databases() -> None:
+    """Drop what two libraries keep of a test's database for as long as the program runs: SQLAlchemy, with each model,
+    the statements it compiled to save its objects, by the engine's dialect; FastAPI, by the function itself, what kind
+    of function a dependency is, and a test's own dependency holds the test's database. The app has one engine and its
+    own dependencies. Many unit tests make theirs, so thousands of databases that were gone stayed in memory, and a
+    worker of the offline lane grew by gigabytes. What is dropped is worked out again when it is next needed."""
+    models = sys.modules.get("app.core.models")
+    for base in (getattr(models, "Base", None), getattr(models, "KeptBase", None)):
+        for mapper in base.registry.mappers if base is not None else ():
+            mapper.__dict__.pop("_compiled_cache", None)
+    for kept in list(vars(sys.modules.get("fastapi.dependencies.models", object)).values()):
+        if hasattr(kept, "cache_clear"):
+            kept.cache_clear()
+
+
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_teardown(item):
     """The push workers a test started end with it, before what it stands in for (its database, its sends) is put back.
@@ -3779,6 +3794,7 @@ def pytest_runtest_teardown(item):
     prints lands in that test's output."""
     left = end_push_workers()
     result = yield
+    forget_the_tests_databases()
     assert not left, f"a push worker outlived its test: {left}"
     return result
 
