@@ -222,18 +222,26 @@ class SecurityMonitor:
         )
 
         if recent_deletions >= self.bulk_deletion_threshold:
-            self._raise_alert(
-                event_type=SecurityEventType.BULK_FILE_DELETION,
-                severity=SecurityAlertLevel.WARNING,
-                user_id=user_id,
-                details={
-                    'deletions': recent_deletions,
-                    'vault_id': vault_id,
-                    'window_seconds': self.bulk_deletion_window_seconds
-                },
-                message=(f"WARNING: Bulk file deletion detected - {recent_deletions} files deleted or replaced in "
-                         f"vault {vault_id} by user {user_id} in {self.bulk_deletion_window_seconds} seconds")
-            )
+            try:
+                self._raise_alert(
+                    event_type=SecurityEventType.BULK_FILE_DELETION,
+                    severity=SecurityAlertLevel.WARNING,
+                    user_id=user_id,
+                    details={
+                        'deletions': recent_deletions,
+                        'vault_id': vault_id,
+                        'window_seconds': self.bulk_deletion_window_seconds
+                    },
+                    message=(f"WARNING: Bulk file deletion detected - {recent_deletions} files deleted or replaced in "
+                             f"vault {vault_id} by user {user_id} in {self.bulk_deletion_window_seconds} seconds")
+                )
+            except Exception as e:  # noqa: BLE001
+                from app.core.safe_log import safe_event
+                safe_event('bulk-deletion.alert-failed', e)
+                try:
+                    self.db.rollback()   # what was done is done: its caller goes on with this session
+                except Exception:
+                    pass
         
         logger.info(f"File deletion recorded: {file_count} file(s) from vault {vault_id} by user {user_id}")
 

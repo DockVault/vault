@@ -268,6 +268,23 @@ def test_a_warning_that_fails_fails_no_write(web, monkeypatch, way):
     assert write(replaces=[old]) in {**_files(w), **_files(w, w.there)}
 
 
+@pytest.mark.parametrize("way", WAYS)
+def test_an_alert_that_cannot_be_written_fails_no_write(web, monkeypatch, way):
+    """The database refused it, and the request goes on with the same session. Mutation: not rolled back: a move is
+    answered as failed that was done."""
+    from app.services.security_monitor import SecurityMonitor
+    w, tried = web, []
+    old, write = _standing(w, monkeypatch, way)
+
+    def refused(self, **alert):
+        tried.append(alert["event_type"])
+        self.db.execute(text("SELECT 1 / 0"))
+    monkeypatch.setattr(SecurityMonitor, "_windowed_count", lambda *a, **k: 1000)
+    monkeypatch.setattr(SecurityMonitor, "_raise_alert", refused)
+    assert write(replaces=[old]) in {**_files(w), **_files(w, w.there)}
+    assert tried == ["bulk_file_deletion"]
+
+
 def test_of_two_that_went_the_one_that_was_named_counts(counted, signed_in):  # noqa: F811
     """An encrypted vault can have two files of one name."""
     one, two = str(uuid.uuid4()), str(uuid.uuid4())
