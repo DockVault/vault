@@ -37,6 +37,10 @@ import requests
 from zk_proof_harness import (  # noqa: F401
     client_username, identity_private_key, post_zk, put_zk, team_public_key,
 )
+from _shared_texts import SharedTexts
+
+# Before any test file is imported: those that read app.js and the like into a name all get one text.
+SharedTexts(Path(__file__).resolve().parents[1]).install()
 
 
 def _random_ip() -> str:
