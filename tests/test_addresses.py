@@ -7,7 +7,7 @@ Three parts:
 - the source, read: a new reader of an address that goes round the module fails here, with a control that proves the
   reading finds one.
 
-tests/live/test_keep_no_addresses.py looks for the addresses themselves in a vault that ran a day's use.
+tests/test_keep_no_addresses_live.py looks for the addresses themselves in a vault that ran a day's use.
 """
 import ast
 import os
