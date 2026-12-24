@@ -9,6 +9,7 @@ private-key envelope that the owner previously encrypted in the browser.
 """
 
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 import subprocess
@@ -431,6 +432,8 @@ def _assert_private_envelope(temp, envelope: str, case: str) -> None:
     assert response.json() == {
         "has_keypair": True,
         "encrypted_private_key": envelope,
+        # What the page names when it replaces the envelope; it says nothing the envelope beside it does not.
+        "envelope_sha256": hashlib.sha256(envelope.encode("utf-8")).hexdigest(),
     }, case
 
 
