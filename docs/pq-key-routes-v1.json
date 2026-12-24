@@ -58,7 +58,7 @@
     },
     "no_new_keys": "The word for \"this server makes no new keys now\" is the state of envelope-wait: waiting and off both mean that the server takes no first post-quantum key and no first envelope of the new format for this person now (ready and converted mean it does, or did). A page reads it before it writes a first envelope of the new format, and writes none unless the state is ready. A refusal pq-key-waiting or pq-key-writes-off means the same: the page does not send that write again until the person signs in again. No page writes its one stored envelope again at every unlock.",
     "tests_with_the_first_routes": "The server tests that land in the same commit as the first route of this file: a person with a retired key and a new one gets the new one only, and no list names a retired key (hybrid-keys-own); a write of envelope-replace without replaces over an envelope of the new format is refused (replaces-required); a write that leaves out a key in use is refused (components-not-kept). A page relies on them: it never writes over a stored post-quantum key without an answer it understands.",
-    "kept_rows": "A row sealed to a key that is given up or retired is always kept, whoever else holds a row of its epoch or generation, until its person has opened their row to their new key (v3 design, section 3.3). A kept row is served to nobody for use, counts toward nothing, and is never verified, reported, closed or written again; its person reads it on kept-rows-own. A write that replaces a generation's components takes that generation's kept rows with it, without naming them.",
+    "kept_rows": "A direct or team private-key row sealed to a key that is given up or retired is kept, whoever else holds one, where its epoch, or its generation or any epoch of it, keeps no version-2 form (v3 design, section 3.3); every other row sealed to that key, a name-index or link-token row among them, is deleted. In this release a kept row stays until its vault or its person's account goes: nothing takes it when its person opens their row to their new key, since the verified statement is not taken yet. A kept row is served to nobody for use, counts toward nothing, and is never verified, reported, closed or written again; its person reads it on kept-rows-own. A write that replaces a generation's components takes that generation's kept rows with it, without naming them.",
     "loss_other_holder": "In a loss answer and in the set the server compares with lost_vaults, another holder of an epoch or generation counts only if they may manage the vault and have opened their own row of it, sealed to their key in use, with an account statement (0x08); or if a version-2 wrap of it is left. Any other holder is not counted (envelope design, section 10).",
     "removal_warning": {
       "field": {
@@ -979,7 +979,7 @@
       "path": "/ecc/account/statements",
       "change": "new",
       "part": "server routes",
-      "purpose": "Record one account statement: a kit saved, the early web-only choice, a check of key records passed or failed, a manager closing a failure report, a link token's key, or a link token key checked.",
+      "purpose": "Record one account statement: a kit saved, the early web-only choice, a check of key records failed, a manager closing a failure report, a link token's key, or a link token key checked.",
       "callers": {
         "sessions": [
           "page (cookie)",
@@ -1027,52 +1027,6 @@
                 "required": true,
                 "values": [
                   "web-only"
-                ]
-              }
-            ],
-            "verified": [
-              {
-                "name": "statement",
-                "type": "string",
-                "required": true,
-                "values": [
-                  "verified"
-                ]
-              },
-              {
-                "name": "vault_id",
-                "type": "string",
-                "encoding": "uuid",
-                "required": true,
-                "chars": 36
-              },
-              {
-                "name": "rows",
-                "type": "array",
-                "required": true,
-                "notes": "1 to 1,024 rows; no row twice.",
-                "items": [
-                  {
-                    "name": "row_id",
-                    "type": "string",
-                    "encoding": "uuid",
-                    "required": true,
-                    "chars": 36
-                  },
-                  {
-                    "name": "epoch",
-                    "type": "integer",
-                    "required": true
-                  },
-                  {
-                    "name": "wrap_sha256",
-                    "type": "string",
-                    "encoding": "hex-lower",
-                    "required": true,
-                    "chars": 64,
-                    "bytes": 32,
-                    "notes": "SHA-256 of the decoded wrap, header included, as the server served it in a later request than the one that wrote it."
-                  }
                 ]
               }
             ],
@@ -1293,6 +1247,7 @@
         "A wrap_sha256 is of the decoded bytes the reporter read back from the server in a later request.",
         "The caller is checked first: a person who holds no key of the vault gets not-reportable, and a person who does not own the link gets not-link-owner, before any row is looked up or compared.",
         "Row checks are made under the vault row lock; a row replaced meanwhile gives row-changed.",
+        "This release takes kit-acknowledged and web-only. It answers failed, failure-closed, link-wrap and verified-link as a server without the route does (route-absent), before any challenge is spent, and the page sends none of them. The verified statement is not part of this file yet: it comes with the release that writes version-3 wraps, and with it a person's kept rows go once they have opened their row to their new key.",
         "web-only is offered to a person with no recorded fetch at all (a new account) and to a person whose every recorded fetch listed 0x0503; never while the server writes nothing new, and under the administrator-run setting only after a run has started.",
         "A link wrap is tied to the link's present address. When an upload link's address is replaced, the server deletes its post-quantum wrap in the same transaction as it empties the classical copy.",
         "A link wrap is written for the link's present address: the server records the SHA-256 of the link's token as it is when the wrap is stored, and a wrap whose recorded hash is not the link's present one is read as no wrap. When an upload link's address is replaced, the server deletes its post-quantum wrap in the same transaction as it empties the classical copy. The link and kind must match a live link the caller owns."
@@ -2696,7 +2651,7 @@
       "path": "/ecc/keys/kept-rows",
       "change": "new",
       "part": "server routes",
-      "purpose": "The caller's own kept rows: rows sealed to a key the caller gave up or retired, kept until they have opened their row to their new key, so that a newer recovery kit found later still opens them (conventions.kept_rows).",
+      "purpose": "The caller's own kept rows: rows sealed to a key the caller gave up or retired, kept so that a newer recovery kit found later still opens them; in this release a kept row stays until its vault or the caller's account goes (conventions.kept_rows).",
       "callers": {
         "sessions": [
           "page (cookie)",

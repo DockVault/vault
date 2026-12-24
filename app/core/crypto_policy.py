@@ -52,6 +52,13 @@ REGISTRY = crypto_suites.REGISTRY
 # change that ships it.
 ENVELOPE_V2_WRITER = False
 # The wraps of a post-quantum level: the web app reads them, and nothing in this release makes a vault use them.
+# It is not turned on before all three of these are built (tests/test_wrap_writer_conditions.py fails if it is):
+# (1) the "verified" account statement, and with it a person's kept rows going once they have opened their row to
+#     their new key;
+# (2) a loss read under the locks of a giving up that costs less than the whole read (app/services/key_loss.py,
+#     lost_vaults), which takes about two of the five seconds a giving up of 2,000 vaults of 50 epochs holds them;
+# (3) a giving up that keeps a person's row of an epoch (or generation) unless the person's own active key row of it
+#     holds the version-2 form: today any active row with that form, a colleague's too, lets the row go unnamed.
 WRAP_V3_WRITER = False
 SIGNED_KEY_BUNDLES = False
 # The suites no writer uses yet, by name.

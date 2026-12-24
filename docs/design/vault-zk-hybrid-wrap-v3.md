@@ -1670,6 +1670,19 @@ envelopes; the request header keeps both from it (10.2), and a person with a cli
 the envelope without the header in the last 30 days, signed out since or not, is not moved; they see which client, its
 last fetch and the date the wait ends (`docs/design/vault-private-key-envelope-v2.md`, section 14).
 
+The writer of version-3 wraps (`WRAP_V3_WRITER` in `app/core/crypto_policy.py`) stays off in 0.41.0, and is
+not turned on before three things are built: (1) the "verified" account statement, and with it a person's kept rows
+going once they have opened their row to their new key (3.3); (2) a loss read under the locks of a giving up that
+costs less than the whole one, which takes about two of the five seconds a giving up of 2,000 vaults of 50 epochs
+holds its locks; (3) a giving up that keeps a person's row of an epoch, or of a generation, unless the person's own
+active key row of it holds the version-2 form (for a generation, of each of its epochs). Today the read, the write
+and the wire reference count any active key row of the epoch with that form, a colleague's too, even one who may
+not manage the vault: a person who holds the epoch only in the new form is told nothing is lost and their row is
+deleted. No row in the new form only is written while the writer is off; a retiring vault may grant one later
+(key-proof design, 16.2, with 10.1). `tests/test_wrap_writer_conditions.py` asks the build whether each is there,
+and fails if the writer is on while any is missing. Until then a kept row counts toward nothing, is served to
+nobody for use, and stands in the way of nothing (`tests/test_kept_rows_inert_pg.py`).
+
 Body A is chosen on the evidence above; body B (section 7) stays the fallback, under new suite ids, if a
 vector or a library forces it.
 
