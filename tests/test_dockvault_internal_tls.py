@@ -588,6 +588,7 @@ def test_a_renewal_that_a_failed_restart_follows_leaves_the_running_deployment_t
     running = {folder: (tls / folder / "server.pem").read_bytes() for folder in ("db", "redis")}
     monkeypatch.setattr(tool, "_app_running", lambda: True)
     monkeypatch.setattr(tool, "_refuse_incomplete_restore", lambda *a, **k: None)
+    monkeypatch.setattr(tool, "_refuse_beside_another", lambda *a, **k: None)
     monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
 
     def restart_fails():

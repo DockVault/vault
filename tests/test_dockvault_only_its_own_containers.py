@@ -242,12 +242,12 @@ def test_setup_in_a_new_folder_stops_before_it_writes_a_env(tmp_path, monkeypatc
 @unit
 @pytest.mark.parametrize("how, stands_apart", [
     ("another set's .env", True), ("a sealed .env", True), ("no .env: moved from there", False),
-    ("the same keys: copied from there", False), ("not running", False), ("this folder", False)])
+    ("the same keys: copied from there", False), ("one of the two keys", True), ("not running", False), ("this folder", False)])
 def test_which_folder_counts_as_another_one(tmp_path, monkeypatch, how, stands_apart):
     """A folder that was moved or copied manages its vault as before."""
     more = {"a sealed .env": {"name": ".env.enc"}, "no .env: moved from there": {"theirs": None},
             "the same keys: copied from there": {"theirs": "WEB_HOST_PORT=8443\n" + MINE},
-            "not running": {"state": "exited"}}.get(how, {})
+            "one of the two keys": {"theirs": KEYS % ("k1", "p2")}, "not running": {"state": "exited"}}.get(how, {})
     tool, docker, there = _beside(tmp_path, monkeypatch, **more)
     if how == "this folder":
         docker.folder = tool.root + os.sep

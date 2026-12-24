@@ -1,7 +1,8 @@
 """An account deleted while a folder it asked to delete is on its way, on a real PostgreSQL in a throwaway container
 (docker): the files that went are recorded, under the name the account had, over the web and over SFTP. The record
 named the account itself: the web answered with an internal error and SFTP said nothing, and no row told of the files.
-Mutation: the record written with ``user`` alone, or ``began_as`` left out of rmdir."""
+The same for a deletion that is done when the account goes, before it is recorded.
+Mutation: the record written with ``user`` alone, or ``began_as`` left out of rmdir, in either record."""
 import contextlib
 import inspect
 import uuid
@@ -32,8 +33,9 @@ def world(sessions, person, tmp_path, monkeypatch):                             
     monkeypatch.setattr(vault_access, "_due", lambda *a: False)
     monkeypatch.setattr(PermissionService, "can_access_vault", lambda *a, **k: True)
     monkeypatch.setattr(PermissionService, "require_vault_permission", lambda *a, **k: None)
+    told = []                                           # what happens when the deletion is counted, before its record
     monkeypatch.setattr(security_monitor, "get_security_monitor", lambda db: SimpleNamespace(
-        record_file_deletion=lambda *a, **k: None))
+        record_file_deletion=lambda *a, **k: [f() for f in told]))
     who = _person(sessions)
     vault, folder = uuid.uuid4(), uuid.uuid4()
     with sessions() as db:
@@ -65,12 +67,16 @@ def world(sessions, person, tmp_path, monkeypatch):                             
         with sessions() as db:
             assert db.get(m.User, who) is None, "the account still stands: the test shows nothing"
             (row,) = db.query(m.AuditLog).filter_by(action="folder_delete", resource_id=str(folder)).all()
-            return row.status, row.username, row.user_id, row.details["files_deleted"], row.details["files_left"]
-    return SimpleNamespace(who=who, name=name, vault=vault, folder=folder, shut_out=shut_out, recorded=recorded)
+            return row.status, row.username, row.user_id, row.details.get("files_deleted"), row.details.get("files_left")
+    return SimpleNamespace(told=told, who=who, name=name, vault=vault, folder=folder, shut_out=shut_out, recorded=recorded)
 
 
-def test_over_the_web(sessions, world, monkeypatch):                                         # noqa: F811
+@pytest.mark.parametrize("done", [False, True], ids=["part way", "all of it gone"])
+def test_over_the_web(sessions, world, monkeypatch, done):                                   # noqa: F811
     stands = world.shut_out(after=2)
+    if done:
+        world.told.append(stands)
+        stands = lambda: True  # noqa: E731
 
     def admitted_again(db, *a):
         if not stands():
@@ -78,16 +84,28 @@ def test_over_the_web(sessions, world, monkeypatch):                            
         return db.get(m.User, world.who), None
     monkeypatch.setattr(api, "_admitted_again", admitted_again)
     monkeypatch.setattr(api, "_bearer_credentials", lambda request: SimpleNamespace(credentials="x"))
-    with sessions() as db, pytest.raises(HTTPException) as answered:
-        run_coroutine(inspect.unwrap(api.delete_folder)(
-            vault_id=world.vault, folder_id=world.folder, request=_request(), current_user=db.get(m.User, world.who),
-            db=db, x_vault_password=None))
+
+    def delete():
+        with sessions() as db:
+            return run_coroutine(inspect.unwrap(api.delete_folder)(
+                vault_id=world.vault, folder_id=world.folder, request=_request(),
+                current_user=db.get(m.User, world.who), db=db, x_vault_password=None))
+    if done:
+        assert "deleted" in delete()["message"]
+        assert world.recorded() == ("success", world.name, None, None, None)
+        return
+    with pytest.raises(HTTPException) as answered:
+        delete()
     assert answered.value.status_code == 401, answered.value.detail
     assert world.recorded() == ("failure", world.name, None, 2, 2)
 
 
-def test_over_sftp(sessions, world, monkeypatch):                                            # noqa: F811
+@pytest.mark.parametrize("done", [False, True], ids=["part way", "all of it gone"])
+def test_over_sftp(sessions, world, monkeypatch, done):                                      # noqa: F811
     stands = world.shut_out(after=2)
+    if done:
+        world.told.append(stands)
+        stands = lambda: True  # noqa: E731
 
     @contextlib.contextmanager
     def session():
@@ -101,5 +119,9 @@ def test_over_sftp(sessions, world, monkeypatch):                               
     interface._has_cap = lambda user, vault_id, cap: True
     interface._resolve_folder = lambda db, vault_id, segments: world.folder
     interface._scope_ok_folder = lambda db, user, vault_id, folder_id: True
-    assert interface.rmdir("/v/old") == paramiko.SFTP_PERMISSION_DENIED
+    answer = interface.rmdir("/v/old")
+    if done:
+        assert (answer, world.recorded()) == (paramiko.SFTP_OK, ("success", world.name, None, None, None))
+        return
+    assert answer == paramiko.SFTP_PERMISSION_DENIED
     assert world.recorded() == ("failure", world.name, None, 2, 2)
