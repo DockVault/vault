@@ -96,7 +96,7 @@ class _World:
                     assert hold.wait(10)
                 if fail_with is not None:
                     raise fail_with
-                return SimpleNamespace(id=uuid.uuid4())
+                return SimpleNamespace(id=uuid.uuid4(), replaced=())
 
             def copy_file(self, *a, **k):
                 return self._work("copy")

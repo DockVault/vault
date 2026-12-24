@@ -36,14 +36,14 @@ pytestmark = [pytest.mark.unit, pytest.mark.docker]
 
 @pytest.fixture
 def counted(signed_in, monkeypatch):  # noqa: F811
-    """The deleted files the warning about many of them was told of, one entry a call."""
+    """What the warning about many deleted files was told, one entry a call: (who, which vault, how many)."""
     from app.services import security_monitor
     told = []
 
     def record(who, vault, file_count=1):
         with signed_in.engine.begin() as other:          # the write holds the vault from nobody by now
             other.execute(text("SELECT 1 FROM vaults WHERE id = :v FOR UPDATE NOWAIT"), {"v": vault})
-        told.append(file_count)
+        told.append((who, vault, file_count))
     monkeypatch.setattr(security_monitor, "get_security_monitor",
                         lambda db: SimpleNamespace(record_file_deletion=record))
     return told
@@ -98,7 +98,8 @@ def test_a_file_the_rename_did_not_look_at_stays(signed_in, program, counted, mo
     assert program.posix_rename(program.at("plan.partial"), program.at("plan.txt")) == sftp.paramiko.SFTP_FAILURE
     assert "already exists" in program._sftp_server._pending_status_desc
     assert _files(w) == {theirs[0]: ("plan.txt", b"a colleague's"), new: ("plan.partial", b"the program's")}
-    assert program.logged == [] and counted == [1], "the one the colleague chose to replace"
+    assert program.logged == []
+    assert counted == [(str(w.owner), str(w.vault), 1)], "the one the colleague chose to replace"
 
 
 def _a_folder(w, name):
@@ -138,7 +139,7 @@ def test_the_file_looked_at_is_replaced(signed_in, program, counted):  # noqa: F
     assert program.posix_rename(program.at("plan.partial"), program.at("plan.txt")) == sftp.paramiko.SFTP_OK
     assert _files(w) == {new: ("plan.txt", b"the program's")}
     assert program.logged == [("file_rename", new, {"vault_id": str(w.vault), "via": "sftp", "replaced": old})]
-    assert counted == [1]
+    assert counted == [(str(w.owner), str(w.vault), 1)]
 
 
 @pytest.mark.parametrize("as_it_comes", [True, False])
@@ -195,7 +196,8 @@ def _rows(w):
 @pytest.mark.parametrize("way", WAYS)
 def test_the_log_names_the_file_that_went(web, counted, monkeypatch, way, named):
     """One row, that of the write. Mutations: the row says nothing of it; a write that named no file counted, or
-    one that did not; counted while the write still holds the vault."""
+    one that did not; counted for somebody else, or for the vault it came from; counted while the write still
+    holds the vault."""
     w = web
     old, write = _standing(w, monkeypatch, way)
     before = len(_rows(w))
@@ -203,7 +205,7 @@ def test_the_log_names_the_file_that_went(web, counted, monkeypatch, way, named)
     assert old not in {**_files(w), **_files(w, w.there)}
     (action, details), = _rows(w)[before:]
     assert (action, details["replaced"]) == (ACTIONS.get(way, "file_upload"), old) and new != old
-    assert counted == ([1] if named else [])
+    assert counted == ([(str(w.owner), str(w.there if way in ACTIONS else w.vault), 1)] if named else [])
 
 
 @pytest.mark.parametrize("way", WAYS)
@@ -271,9 +273,10 @@ def test_a_warning_that_fails_fails_no_write(web, monkeypatch, way):
 @pytest.mark.parametrize("way", WAYS)
 def test_an_alert_that_cannot_be_written_fails_no_write(web, monkeypatch, way):
     """The database refused it, and the request goes on with the same session. Mutation: not rolled back: a move is
-    answered as failed that was done."""
+    answered as failed that was done; the server's log silent about it."""
+    from app.core import safe_log
     from app.services.security_monitor import SecurityMonitor
-    w, tried = web, []
+    w, tried, said = web, [], []
     old, write = _standing(w, monkeypatch, way)
 
     def refused(self, **alert):
@@ -281,8 +284,9 @@ def test_an_alert_that_cannot_be_written_fails_no_write(web, monkeypatch, way):
         self.db.execute(text("SELECT 1 / 0"))
     monkeypatch.setattr(SecurityMonitor, "_windowed_count", lambda *a, **k: 1000)
     monkeypatch.setattr(SecurityMonitor, "_raise_alert", refused)
+    monkeypatch.setattr(safe_log, "safe_event", lambda code, *a, **k: said.append(code))
     assert write(replaces=[old]) in {**_files(w), **_files(w, w.there)}
-    assert tried == ["bulk_file_deletion"]
+    assert tried == ["bulk_file_deletion"] and "bulk-deletion.alert-failed" in said
 
 
 def test_of_two_that_went_the_one_that_was_named_counts(counted, signed_in):  # noqa: F811
@@ -290,7 +294,7 @@ def test_of_two_that_went_the_one_that_was_named_counts(counted, signed_in):  # 
     one, two = str(uuid.uuid4()), str(uuid.uuid4())
     assert vs.made_way((one, two)) == {"replaced": f"{one}, {two}"} and vs.made_way(()) == {}
     api._count_replaced(None, signed_in.owner, signed_in.vault, (one, two), frozenset({uuid.UUID(two)}))
-    assert counted == [1]
+    assert counted == [(str(signed_in.owner), str(signed_in.vault), 1)]
 
 
 def test_the_warning_is_true_of_replaced_files_too():

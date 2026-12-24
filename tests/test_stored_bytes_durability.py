@@ -490,7 +490,7 @@ def _sftp_fakes(monkeypatch, tmp_path, disk):
             raise vault_service.insert_error
         disk.mark("commit")
         committed.append(kw)
-        return SimpleNamespace(id="F")
+        return SimpleNamespace(id="F", replaced=())
 
     vault_service = SimpleNamespace(storage_path=tmp_path, finalize_streaming_upload=finalize,
                                     insert_error=None,

@@ -131,7 +131,7 @@ class _World:
                 world.db.checked_out()
                 world.log.append(("work", user.username))
                 world.worked.append((name, threading.current_thread().name, k.get("replace_same_name")))
-                return SimpleNamespace(id=uuid.uuid4())
+                return SimpleNamespace(id=uuid.uuid4(), replaced=())
 
             def copy_file(self, file_id, user, *a, **k):
                 return self._work("copy", user, **k)
