@@ -167,7 +167,7 @@ def test_the_table_of_what_the_server_keeps_is_what_this_build_writes_for_every_
     rows = TABLE_ROW.findall(policy)
     exchanged = {kind for store in crypto_stores.STORES if store.made_by == crypto_stores.CLIENT
                  for kind in store.kinds if any(_kem_algs(s) for s in REGISTRY.of_kind(kind))}
-    assert exchanged == {"wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken"}
+    assert exchanged == {"wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken", "wrap-note"}
     expected = {s.name for kind in sorted(exchanged | {"key"}) for s in REGISTRY.preferred(kind)}
     assert {name for name, _status in rows} == expected
     assert len(rows) == len(expected)
@@ -230,7 +230,9 @@ def test_the_wraps_the_text_calls_classical_are_ecdh_p384_hkdf_sha256_and_aes_25
         if name == "dv-key-p384":
             assert algs == {"ECDH P-384"}
         else:
-            assert algs == {"ECDH P-384", "HKDF-SHA256", "AES-256-GCM"}, name
+            # A note's wrap has a design of its own, which the text names for it: the hash is told there.
+            hashes = {"HKDF-SHA256", "HKDF-SHA384"} if name == "dv-wrap-note-p384-gcm-v4" else {"HKDF-SHA256"}
+            assert algs - hashes == {"ECDH P-384", "AES-256-GCM"} and algs & hashes, name
 
 
 def test_the_envelopes_figures_are_the_codes(policy):

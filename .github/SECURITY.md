@@ -298,6 +298,10 @@ and AES-256-GCM, to a P-384 key pair.
 | A team's private key, wrapped to one member | `dv-wrap-teampriv-p384-gcm-v2` | preferred |
 | A vault's name-index key, wrapped to one member | `dv-wrap-index-p384-gcm-v2` | preferred |
 | A link's address token, wrapped to its owner | `dv-wrap-linktoken-p384-gcm-v2` | preferred |
+| The key of a note encrypted in the browser, wrapped to its owner | `dv-wrap-note-p384-gcm-v4` | preferred |
+
+A note's key exists only where an administrator offers the encryption of notes and the note's owner turned it
+on. [docs/design/vault-note-encryption-v1.md](../docs/design/vault-note-encryption-v1.md) says how it is wrapped.
 
 Hybrid wraps, ML-KEM-1024 combined with P-384, are specified with frozen test vectors in
 [docs/design/vault-zk-hybrid-wrap-v3.md](../docs/design/vault-zk-hybrid-wrap-v3.md). The web app's crypto

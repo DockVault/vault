@@ -53,7 +53,6 @@ from pydantic import (BaseModel, ConfigDict, EmailStr, Field, RootModel, StrictB
                       model_validator)
 import sqlalchemy
 from sqlalchemy.orm import Session, defer
-from sqlalchemy.orm.attributes import flag_modified
 import io
 import os
 import shutil
@@ -26749,10 +26748,10 @@ async def update_note(
     that one, which it becomes, always. A readable note becomes an encrypted one so, under what POST /notes asks; an
     encrypted one is saved so, whatever the setting and the person's choice are by then. ``was_sha256``, the SHA-256 of
     the encrypted text that was opened: 409 ``note_changed`` as well when that is not the note's any more, though the
-    revision is the same. 409 ``note_key_changed`` when it was encrypted for another key than the account has. Title or
-    body for an encrypted
-    note is a page's that does not know it is one: 409 ``note_encrypted``; with ``readable``, ``revision`` and both of
-    them the note becomes readable again."""
+    revision is the same. 409 ``note_key_changed`` when it was encrypted for another key than the account has.
+
+    Title or body for an encrypted note is a page's that does not know it is one: 409 ``note_encrypted``; with
+    ``readable``, ``revision`` and both of them the note becomes readable again."""
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
     edited = body.title is not None or body.body is not None
@@ -26838,7 +26837,7 @@ async def keep_note_beside(
     _refuse_encrypting_a_note(db, current_user)
     _refuse_another_key(db, current_user, body.sealed.key_sha384, revision=n.revision)
     n.sealed_key, n.sealed_text, n.sealed_key_sha384, n.sealed_revision = *sealed, n.revision
-    flag_modified(n, "updated_at")                      # as it stands: nothing the person sees was changed
+    note_encryption.keep_its_time(n)                    # nothing the person sees was changed
     db.flush()
     db.refresh(n, ["sealed_text"])                      # what is told is what the database has, not what was sent
     answer = {"revision": n.revision, "sha256": note_encryption.digest(n.sealed_text)}
@@ -26881,6 +26880,7 @@ async def confirm_note_beside(
     text is gone. ``sha256`` names the bytes of the text it opened. Only for the same revision and the same bytes, under
     the note's lock; asked again after it was done, it answers the same and does nothing. Answers ``{"revision",
     "encrypted": true}``."""
+    from app.core import note_encryption
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
     n = _get_owned_note(db, current_user, note_id, to_change=True)
@@ -26899,7 +26899,7 @@ async def confirm_note_beside(
     _refuse_encrypting_a_note(db, current_user)
     _refuse_another_key(db, current_user, n.sealed_key_sha384, revision=revision)
     _make_encrypted(n, n.sealed_key, n.sealed_text, n.sealed_key_sha384)
-    flag_modified(n, "updated_at")
+    note_encryption.keep_its_time(n)
     db.commit()
     _audit_change(db, current_user, "note_encrypted", "note", note_id)
     return answer

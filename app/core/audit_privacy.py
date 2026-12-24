@@ -274,6 +274,8 @@ _IDENTIFIER_KEYS = (
     "dirs_left", "dirs_unexplained",
     # how a sign-in proved who the person is: the session's amr values (pwd, totp, a passkey, ...)
     "methods",
+    # what a person chose for the encryption of their notes ("on" or "later")
+    "choice",
     # an administrator's clean-up of unfinished uploads
     "scanned_dirs", "dirs_removed", "files_removed", "bytes_reclaimed", "rows_pruned", "active_sessions_kept",
     "idle_minutes",

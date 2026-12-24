@@ -30,6 +30,7 @@ def capabilities(monkeypatch):
     monkeypatch.setattr(S, "_zk_entitled", lambda db, user: True)
     monkeypatch.setattr(S, "_zk_vault_count", lambda db: 0)
     monkeypatch.setattr(S, "_zk_idle_lock_minutes", lambda db: 0)
+    monkeypatch.setattr(S, "_notes_encryption", lambda db, user: {})
     monkeypatch.setattr(S, "_resolved_download_sink", lambda request, db, user: {"sink": "buffered"})
 
     def read():

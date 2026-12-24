@@ -118,12 +118,12 @@ def keep_what_was_written_over(db) -> int:
     from app.core.security import decrypt_note_field, encrypt_note_field, is_note_sealed
 
     made, words = 0, {"title": ne.PLACEHOLDER_TITLE, "body": ne.PLACEHOLDER_BODY}
+    columns = [getattr(Note, field) for field in words]         # as they are stored, as in backfill_note_content
     encrypted = (Note.sealed_key.isnot(None), Note.sealed_at.isnot(None))
     db.query(Note).filter(*encrypted, Note.revision != Note.sealed_revision).update(
         {Note.revision: Note.sealed_revision, Note.updated_at: Note.updated_at}, synchronize_session=False)
-    for ids in _a_few_at_a_time(db, Note, (Note.title, Note.body), *encrypted):
-        for row_id, owner_id, *values in db.query(Note.id, Note.owner_id, Note.title, Note.body).filter(
-                Note.id.in_(ids)).all():
+    for ids in _a_few_at_a_time(db, Note, columns, *encrypted):
+        for row_id, owner_id, *values in db.query(Note.id, Note.owner_id, *columns).filter(Note.id.in_(ids)).all():
             there = {}
             for field, value in zip(words, values):
                 carries(db, value)
@@ -138,7 +138,7 @@ def keep_what_was_written_over(db) -> int:
                 db.add(Note(owner_id=owner_id, adopted=True, **written))
                 made += 1
             db.query(Note).filter(Note.id == row_id).update(
-                {**{getattr(Note, field): encrypt_note_field(row_id, words[field], field) for field in words},
+                {**{column: encrypt_note_field(row_id, words[column.key], column.key) for column in columns},
                  Note.updated_at: Note.updated_at}, synchronize_session=False)
         db.flush()
         db.expunge_all()

@@ -350,6 +350,7 @@ def test_zk_enabled_tells_a_temporary_credential_whether_it_may_never_the_owners
     monkeypatch.setattr(api, "_zk_vault_count", lambda db: 0)
     monkeypatch.setattr(api, "_zk_idle_lock_minutes", lambda db: 0)
     monkeypatch.setattr(api, "_resolved_download_sink", lambda request, db, user: {})
+    monkeypatch.setattr(api, "_notes_encryption", lambda db, user: {})
     said = {who: run_coroutine(api.get_zk_enabled(SimpleNamespace(), actor, db))
             for who, actor in (("owner", ada), ("temporary", _temp_of(ada)))}
     assert said["owner"]["entitled"] is False and said["owner"]["zero_knowledge_enabled"] is False

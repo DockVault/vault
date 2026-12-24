@@ -120,3 +120,9 @@ def digest(text: bytes) -> str:
 def is_placeholder(title, body) -> bool:
     """Whether title and body are the two words that stand in an encrypted note's place."""
     return title == PLACEHOLDER_TITLE and body == PLACEHOLDER_BODY
+
+
+def keep_its_time(note) -> None:
+    """The change about to be written is not one its owner made: ``updated_at`` stays as it is."""
+    from sqlalchemy.orm.attributes import flag_modified
+    flag_modified(note, "updated_at")
