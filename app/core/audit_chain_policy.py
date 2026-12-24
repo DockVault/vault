@@ -27,6 +27,7 @@ DELAY_ENTRY = "reduction_delay_days"
 DELAY_INPUT = "RETENTION_REDUCTION_DELAY_DAYS"
 MAX_DAYS = "audit_max_days"
 MAX_DAYS_INPUT = "AUDIT_LOG_RETENTION_DAYS"
+NO_ADDRESSES_INPUT = "KEEP_NO_ADDRESSES"
 
 SOURCES = ("env", "default", "setting", "clamped", "held")
 CAUSES = ("genesis", "env", "request", "applies", "database", "restore")
@@ -70,10 +71,20 @@ def input_names() -> tuple:
 
 def raw_inputs(environ=None) -> Dict[str, Optional[str]]:
     """Every input as the process environment gives it (names compared without case, as the app's
-    configuration reads them), or None when unset."""
+    configuration reads them), or None when unset. NO_ADDRESSES_INPUT is there only while it is on: it sets no
+    entry of the state, and a vault that never turned it on has the inputs it always had."""
     environ = os.environ if environ is None else environ
     lowered = {k.lower(): v for k, v in environ.items()}
-    return {name: lowered.get(name.lower()) for name in input_names()}
+    inputs = {name: lowered.get(name.lower()) for name in input_names()}
+    if no_addresses({NO_ADDRESSES_INPUT: lowered.get(NO_ADDRESSES_INPUT.lower())}):
+        inputs[NO_ADDRESSES_INPUT] = "true"
+    return inputs
+
+
+def no_addresses(inputs: Dict[str, Optional[str]]) -> bool:
+    """Whether these inputs are those of a vault that keeps no addresses (app/core/addresses.py). Only then may the
+    server itself ask for a removal, of the addresses in the audit log (audit_rewrite.no_addresses_problem)."""
+    return str(inputs.get(NO_ADDRESSES_INPUT) or "").strip().lower() in _TRUE
 
 
 def _field_types() -> Dict[str, Any]:

@@ -76,6 +76,7 @@ _SINK_PATH = os.environ.get("LOG_PULL_SINK_PATH", "./logs/combined.log")
 # The file and its two older copies hold LOG_PULL_SINK_MAX_MB in all (15 by default), split evenly: the same
 # limits the API's own writer uses (app/services/log_sink.py), which imports only the standard library, and
 # pydantic to read the line as the app's configuration reads it.
+from app.core.address_text import clean_log_files  # noqa: E402
 from app.services.log_sink import sink_limits  # noqa: E402
 
 _SINK_MAX_BYTES, _SINK_BACKUPS = sink_limits()
@@ -95,6 +96,7 @@ def _init_sink() -> None:
     try:
         d = os.path.dirname(_SINK_PATH) or "."
         os.makedirs(d, exist_ok=True)
+        clean_log_files(_SINK_PATH, _SINK_BACKUPS)      # in a vault told to keep no addresses, once
         handler = logging.handlers.RotatingFileHandler(
             _SINK_PATH, maxBytes=_SINK_MAX_BYTES, backupCount=_SINK_BACKUPS, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(message)s"))  # store the raw tagged line

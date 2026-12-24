@@ -274,7 +274,10 @@ def request_problem(view, seal) -> Optional[str]:
         not_before = fmt.parse_time_text(d.get("not_before"))
     except (TypeError, ValueError):
         return "a request with no not_before"
-    if not_before < seal.sealed_at + delay:
+    # A removal of addresses .env asks for waits for nothing (audit_rewrite.no_addresses_problem, below, holds it to
+    # that).
+    by_configuration = what == "removal" and d.get("by") == "server"
+    if not_before < seal.sealed_at + (timedelta(0) if by_configuration else delay):
         return "a request whose not_before is short of the delay in force"
     if what == "setting":
         if d.get("setting") not in pol.chain_setting_keys():
@@ -295,6 +298,8 @@ def request_problem(view, seal) -> Optional[str]:
         for other in view.requests.values():
             if other.get("placeholder") == ph:
                 return "an erase request sharing another's placeholder"
+    if by_configuration:
+        return audit_rewrite.no_addresses_problem(d, prev[1].get("inputs") or {})
     if d.get("by") == "server":
         state = prev[1].get("state") or {}
         inputs = prev[1].get("inputs") or {}

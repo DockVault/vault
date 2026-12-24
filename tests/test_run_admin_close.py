@@ -148,7 +148,7 @@ def test_the_administration_count_is_of_changes(linked, capsys):
 # and no account of a run writes one.
 COUNTED = {
     "administration": (
-        "admin_surface_ended", "admin_surface_started", "admin_surface_stopped", "audit_archive_restored",
+        "address_keeping_changed", "admin_surface_ended", "admin_surface_started", "admin_surface_stopped", "audit_archive_restored",
         "audit_chain_key_changed", "audit_chain_restored", "audit_integrity_acknowledged", "audit_privacy_changed",
         "audit_removal_acknowledged", "audit_seals_accepted", "audit_seals_discarded", "audit_values_removal_cancelled",
         "audit_values_removal_requested", "audit_values_removed", "brand_asset_reset", "brand_asset_uploaded",

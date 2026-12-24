@@ -1,0 +1,373 @@
+"""What a vault stored of addresses before it was told to keep none goes (app/core/address_removal.py), offline, on a
+throwaway SQLite database with a chain of its own (tests/_removal_env.py).
+
+- The record: none in a vault that never turned the switch on; one Activity row for each change; a new database has
+  nothing to take out and says nothing of it.
+- What is no record goes with the first pass: beside sessions, uploads and sign-ins under way, counts and locks under
+  an address in the database and in the cache, the words of notices, a saved search, a detection marked expected.
+- Alerts and failed sign-ins kept in full go in the held job, but for those a rule keeps, which are named.
+- The audit log's go through a removal the server asks for, and the chain still verifies: no waiting time, of
+  addresses alone, only while .env keeps none, and nobody cancels it on a page.
+- With the switch off nothing of all this runs.
+"""
+import json
+import uuid
+from datetime import timedelta
+
+import pytest
+
+from _audit_chain_env import T0, failures
+from _erase_env import add_tables
+from _removal_env import RemovalEnv, until
+from app.core import address_removal as gone
+from app.core import audit_chain_policy as pol
+from app.core import audit_privacy as ap
+from app.core import audit_rewrite as rw
+from app.core import audit_value_removal as vr
+from app.core import retention
+from app.core.config import settings
+from app.core.models import (ActiveSession, ActivitySavedSearch, AuditLog, Notification, PendingLogin, RateLimitRecord,
+                             ReceiverUploadSession, SecurityAlert, SecurityRecord, SignInLockout, SignInPhantom,
+                             TripwireExpected)
+
+pytestmark = pytest.mark.unit
+
+V4, V6 = "203.0.113.77", "2001:db8:aa:bb::1"
+PLACE = "place-" + "0a" * 16
+
+
+class Cache:
+    """The few calls of the cache the job makes."""
+
+    def __init__(self, texts=(), hashes=None):
+        self.texts, self.hashes = set(texts), dict(hashes or {})
+
+    def scan_iter(self, count=None, _type=None, match=None):
+        names = list(self.hashes) if _type == "HASH" else [*self.texts, *self.hashes]
+        return iter([n.encode() for n in names])
+
+    def delete(self, raw):
+        name = raw.decode()
+        known = name in self.texts or name in self.hashes
+        self.texts.discard(name)
+        self.hashes.pop(name, None)
+        return int(known)
+
+    def hkeys(self, raw):
+        return [f.encode() for f in self.hashes[raw.decode()]]
+
+    def hdel(self, raw, *fields):
+        for f in fields:
+            self.hashes[raw.decode()].pop(f.decode())
+        return len(fields)
+
+
+@pytest.fixture
+def cache(monkeypatch):
+    from app.core import database
+    store = Cache()
+    monkeypatch.setattr(database, "redis_client", store)
+    return store
+
+
+@pytest.fixture
+def env(monkeypatch, tmp_path, cache):
+    monkeypatch.delenv(pol.NO_ADDRESSES_INPUT, raising=False)
+    monkeypatch.setattr(settings, "keep_no_addresses", False)
+    e = RemovalEnv(monkeypatch, tmp_path, audit_archive_start_after_days=0)
+    add_tables(e.engine, (ActiveSession, PendingLogin, RateLimitRecord, ReceiverUploadSession, SignInLockout,
+                          SignInPhantom, TripwireExpected))
+    e.said = []
+    monkeypatch.setattr(retention, "_say", e.said.append)
+    yield e
+    e.close()
+
+
+def switch(env, on):
+    """.env as the next start finds it: the app's configuration and the environment the chain reads."""
+    env.monkeypatch.setattr(settings, "keep_no_addresses", on)
+    if on:
+        env.monkeypatch.setenv(pol.NO_ADDRESSES_INPUT, "true")
+    else:
+        env.monkeypatch.delenv(pol.NO_ADDRESSES_INPUT, raising=False)
+
+
+def start(env, new_database=False):
+    with env.session() as db:
+        return gone.record(db, new_database=new_database, now=env.clock())
+
+
+def status(env):
+    with env.session() as db:
+        return gone.status(db)
+
+
+def add(env, *rows):
+    with env.session() as db:
+        db.add_all(rows)
+        db.commit()
+
+
+def all_of(env, model):
+    with env.session() as db:
+        return db.query(model).all()
+
+
+def changes(env):
+    with env.session() as db:
+        return [r.details for r in db.query(AuditLog).filter(AuditLog.action == gone.CHANGED_ACTION)
+                .order_by(AuditLog.timestamp).all()]
+
+
+# --------------------------------------------------------------------------- the record of the switch
+
+def test_a_vault_that_keeps_addresses_records_nothing(env):
+    assert start(env) is None and changes(env) == [] and status(env) == {"kept": True}
+    with env.session() as db:
+        assert gone.recorded(db) is None
+    assert gone.start_line(status(env)) is None
+
+
+def test_each_change_of_the_switch_stands_in_the_activity_log_once(env):
+    switch(env, True)
+    assert start(env) == (gone.KEPT, gone.NONE_KEPT)
+    assert start(env) is None                                             # the next start finds it recorded
+    state = status(env)
+    assert state["kept"] is False and state["cleared_at"] is None and state["since"] == "2026-10-20T09:00:00Z"
+    assert "are being taken out" in gone.start_line(state)
+    switch(env, False)
+    env.clock.advance(hours=1)
+    assert start(env) == (gone.NONE_KEPT, gone.KEPT) and start(env) is None
+    assert changes(env) == [{"old": gone.KEPT, "new": gone.NONE_KEPT}, {"old": gone.NONE_KEPT, "new": gone.KEPT}]
+    assert status(env) == {"kept": True}
+
+
+def test_a_new_vault_has_nothing_to_take_out(env):
+    switch(env, True)
+    assert start(env, new_database=True) is None and changes(env) == []
+    state = status(env)
+    assert state["fresh"] and state["cleared_at"] and state["waits"] == []
+    assert gone.start_line(state) == "KEEP_NO_ADDRESSES is on: this vault keeps no addresses."
+
+
+def test_the_action_is_one_the_activity_page_knows():
+    from app.core import audit_catalog
+    assert audit_catalog.lookup(gone.CHANGED_ACTION).category == "administration"
+
+
+# --------------------------------------------------------------------------- what is no record
+
+def _stored(env, cache):
+    user = uuid.uuid4()
+    add(env,
+        ActiveSession(id=uuid.uuid4(), user_id=user, session_token="t", ip_address=V4),
+        ReceiverUploadSession(session_id=uuid.uuid4(), client_ip=V6),
+        PendingLogin(id=uuid.uuid4(), client_ip=V4),
+        SignInLockout(id=uuid.uuid4(), user_id=user, source=V4, failed_attempts=3),
+        SignInLockout(id=uuid.uuid4(), user_id=user, source="*", failed_attempts=3),
+        SignInLockout(id=uuid.uuid4(), user_id=user, source=PLACE, failed_attempts=1),
+        SignInPhantom(key=f"{V4}:abcd", state="1"), SignInPhantom(key="*:abcd", state="1"),
+        RateLimitRecord(id=uuid.uuid4(), identifier="2001:db8:aa:bb::/64", action="login", attempt_count=2),
+        RateLimitRecord(id=uuid.uuid4(), identifier=PLACE, action="login", attempt_count=2),
+        Notification(id=uuid.uuid4(), user_id=user, type="temp_login", title="t",
+                     body=f"Your temporary credential was used from {V4}."),
+        Notification(id=uuid.uuid4(), user_id=user, type="message", title="t", body=f"Ada wrote: from {V4}"),
+        ActivitySavedSearch(id=uuid.uuid4(), user_id=user, name="s", filters={"ip": V4, "q": "x"}),
+        TripwireExpected(id=uuid.uuid4(), detector="d", match={"client_ip": V4, "user": "a"}),
+        TripwireExpected(id=uuid.uuid4(), detector="d", match={"user": "a"}))
+    cache.texts |= {f"rate:{V4}:login", "chat:room:1", f"rate:{PLACE}"}
+    cache.hashes["link:1:wrong"] = {V4: 1, PLACE: 1}
+
+
+def _pass(env, job):
+    return job(retention.Pass(env.session, now=env.clock()))
+
+
+def test_what_is_no_record_goes_with_the_first_pass(env, cache):
+    _stored(env, cache)
+    switch(env, True)
+    start(env)
+    _pass(env, gone.run_stored)
+    assert [r.ip_address for r in all_of(env, ActiveSession)] == [""]
+    assert [r.client_ip for r in all_of(env, ReceiverUploadSession) + all_of(env, PendingLogin)] == [None, None]
+    assert sorted(r.source for r in all_of(env, SignInLockout)) == ["*", PLACE]
+    assert [r.key for r in all_of(env, SignInPhantom)] == ["*:abcd"]
+    assert [r.identifier for r in all_of(env, RateLimitRecord)] == [PLACE]
+    said = {r.type: r.body for r in all_of(env, Notification)}
+    assert said == {"temp_login": "Your temporary credential was used.", "message": f"Ada wrote: from {V4}"}
+    assert [r.filters for r in all_of(env, ActivitySavedSearch)] == [{"q": "x"}]
+    assert [r.match for r in all_of(env, TripwireExpected)] == [{"user": "a"}]
+    assert cache.texts == {"chat:room:1", f"rate:{PLACE}"} and cache.hashes == {"link:1:wrong": {PLACE: 1}}
+    with env.session() as db:
+        assert gone.recorded(db)["stored"] is True
+    add(env, ActiveSession(id=uuid.uuid4(), user_id=uuid.uuid4(), session_token="u", ip_address=V4))
+    assert _pass(env, gone.run_stored).cleared == 0                      # over: nothing is read again
+
+
+def test_a_cache_that_cannot_be_read_is_asked_again(env, cache, monkeypatch):
+    switch(env, True)
+    start(env)
+    monkeypatch.setattr(cache, "scan_iter", lambda **k: (_ for _ in ()).throw(ConnectionError("down")))
+    _pass(env, gone.run_stored)
+    with env.session() as db:
+        assert not gone.recorded(db).get("stored")
+    assert len(env.said) == 1 and "the next pass tries again" in env.said[0]
+
+
+def test_with_the_switch_off_neither_job_touches_anything(env, cache):
+    _stored(env, cache)
+    add(env, SecurityRecord(id=uuid.uuid4(), at=T0, kind="login_failure", name="x", address=V4))
+    before = (set(cache.texts), dict(cache.hashes))
+    for job in (gone.run_stored, gone.run_recorded):
+        done = _pass(env, job)
+        assert (done.cleared, done.deleted) == (0, 0)
+    assert all_of(env, ActiveSession)[0].ip_address == V4 and all_of(env, SecurityRecord)[0].address == V4
+    assert (cache.texts, cache.hashes) == before
+
+
+# --------------------------------------------------------------------------- the records
+
+def test_alerts_and_failed_sign_ins_lose_theirs(env):
+    add(env,
+        SecurityAlert(id=uuid.uuid4(), event_type="a", severity="warning", ip_address=V4, message="3 from {ip_address}",
+                      details={"client_ip": V4, "n": 3}),
+        SecurityAlert(id=uuid.uuid4(), event_type="b", severity="warning", ip_address=None, message=f"seen from {V6}",
+                      details=None),
+        SecurityRecord(id=uuid.uuid4(), at=T0, kind="login_failure", name="x", address=V4))
+    env.put(T0 - timedelta(hours=30), ip_address=V4)
+    env.run_until_sealed()
+    switch(env, True)
+    start(env)
+    _pass(env, gone.run_recorded)
+    alerts = {a.event_type: a for a in all_of(env, SecurityAlert)}
+    assert alerts["a"].ip_address is None and V4 not in json.dumps(alerts["a"].details) and alerts["a"].details["n"] == 3
+    assert alerts["a"].message == "3 from {ip_address}" and alerts["b"].message == "seen from {ip_address}"
+    assert [r.address for r in all_of(env, SecurityRecord)] == [None]
+
+
+def test_a_row_a_rule_keeps_stays_and_is_named(env, monkeypatch):
+    kept, free = uuid.uuid4(), uuid.uuid4()
+    monkeypatch.setattr(retention, "deletable", lambda model, now, *also: [*also, model.id != kept])
+    add(env, *(SecurityRecord(id=i, at=T0, kind="login_failure", name="x", address=V4) for i in (kept, free)))
+    env.put(T0 - timedelta(hours=30), ip_address=V4)
+    env.run_until_sealed()
+    switch(env, True)
+    start(env)
+    _pass(env, gone.run_recorded)
+    assert {r.id: r.address for r in all_of(env, SecurityRecord)} == {kept: V4, free: None}
+    assert "1 failed sign-ins a hold keeps as they are" in status(env)["waits"]
+    assert status(env)["cleared_at"] is None
+
+
+def _with_history(env, days=3):
+    """Rows of some days before and the day of T0, sealed; one with addresses in its details."""
+    ids = [env.put(T0 - timedelta(days=d, hours=h), ip_address=address)
+           for d in range(1, days + 1) for h, address in ((2, V4), (3, V6), (4, None))]
+    ids.append(env.put(T0 - timedelta(hours=5), ip_address=None, recorded={"ip": "203.0.113.0/24"}))
+    env.run_until_sealed()
+    return ids
+
+
+def test_the_audit_logs_addresses_go_within_the_day_and_its_chain_verifies(env):
+    ids = _with_history(env)
+    switch(env, True)
+    start(env)
+    asked_at = env.clock()
+    assert until(env, lambda: status(env)["cleared_at"] is not None, step=0.25, hours=24)
+    assert env.clock() - asked_at <= timedelta(hours=2, minutes=45)       # the hour it was asked in, sealed, and a pass
+    for i in ids:
+        row = env.get(i)
+        assert row.ip_address is None and "ip" not in (row.recorded or {})
+        assert row.user_agent == "Mozilla/5.0 test" and row.username == "alice"     # and nothing else goes
+    assert failures(env.verify()) == []
+    with env.session() as db:
+        record = gone.recorded(db)
+        assert record["removal"] is True and record["waits"] == []
+    assert any("are gone" in line for line in env.said)
+    assert "are gone since" in gone.start_line(status(env))
+    # Once over it is over: the next passes ask for nothing more.
+    asked = [s.seq for s in env.seals() if s.kind == "request"]
+    env.passes(24)
+    assert [s.seq for s in env.seals() if s.kind == "request"] == asked and len(asked) == 1
+
+
+def test_a_hold_stops_the_records_and_says_so(env, monkeypatch):
+    ids = _with_history(env, days=1)
+    switch(env, True)
+    start(env)
+    env.settings.retention_hold = True
+    monkeypatch.setenv("RETENTION_HOLD", "true")
+    env.passes(12, step=3)
+    assert env.get(ids[0]).ip_address == V4
+    assert status(env)["cleared_at"] is None and gone.HELD in status(env)["waits"]
+    assert gone.HELD in gone.start_line(status(env))
+
+
+def _asked(env):
+    ids = _with_history(env, days=1)
+    switch(env, True)
+    start(env)
+    assert until(env, lambda: any(s.kind == "request" for s in env.seals()), step=1, hours=6)
+    return ids, [s for s in env.seals() if s.kind == "request"][-1]
+
+
+def test_the_servers_removal_waits_for_nothing_and_nobody_cancels_it(env):
+    _, seal = _asked(env)
+    assert seal.detail["by"] == "server" and seal.detail["what"] == "removal"
+    assert seal.detail["new"]["levels"] == rw.no_address_levels() == {
+        key: ap.NONE if key == ap.IP else ap.FULL for key in ap.POLICY_KEYS}
+    assert seal.detail["not_before"][:16] == seal.sealed_at.isoformat()[:16]
+    with pytest.raises(vr.Refused, match="KEEP_NO_ADDRESSES"):
+        env.cancel_removal(seal.detail["request"], env.admin("bo"))
+
+
+def test_it_does_not_wait_behind_an_administrators_own_removal(env):
+    ids = _with_history(env, days=1)
+    env.levels[ap.EMAILS] = ap.NONE
+    asked = env.ask_removal()                                             # due in seven days
+    switch(env, True)
+    start(env)
+    assert until(env, lambda: status(env)["cleared_at"] is not None, step=0.25, hours=6)
+    assert env.get(ids[0]).ip_address is None and env.removal_row(asked["id"]).status == vr.PENDING
+    assert failures(env.verify()) == []
+    env.week()
+    assert env.removal_row(asked["id"]).status == vr.COMPLETED and failures(env.verify()) == []
+
+
+@pytest.mark.parametrize("change, why", [
+    (lambda d, inputs: inputs.pop(pol.NO_ADDRESSES_INPUT), "whose .env keeps addresses"),
+    (lambda d, inputs: d["new"]["levels"].update({ap.EMAILS: ap.NONE}), "of more than addresses"),
+])
+def test_the_chain_takes_the_servers_removal_only_from_a_vault_that_keeps_none_and_of_addresses(env, change, why):
+    _, seal = _asked(env)
+    detail, inputs = json.loads(json.dumps(seal.detail)), dict(env.view().newest_policy()[1]["inputs"])
+    assert rw.no_addresses_problem(detail, inputs) is None
+    change(detail, inputs)
+    assert why in rw.no_addresses_problem(detail, inputs)
+    # And the check of the chain asks it: a request without the waiting time is taken for this reason alone.
+    env.monkeypatch.setattr(rw, "no_addresses_problem", lambda d, i: "refused here")
+    assert any("refused here" in f.get("message", str(f)) if isinstance(f, dict) else "refused here" in str(f)
+               for f in env.verify().findings)
+
+
+def test_a_removal_is_asked_for_again_when_the_switch_went_off_and_on(env):
+    _, first = _asked(env)
+    assert until(env, lambda: status(env)["cleared_at"] is not None, step=1, hours=24)
+    switch(env, False)
+    start(env)
+    env.passes(3, step=1)
+    between = env.put(env.clock() - timedelta(minutes=30), ip_address=V4)
+    env.passes(3, step=1)
+    switch(env, True)
+    env.clock.advance(minutes=5)
+    assert start(env) == (gone.KEPT, gone.NONE_KEPT)
+    assert until(env, lambda: status(env)["cleared_at"] is not None, step=1, hours=24)
+    assert env.get(between).ip_address is None
+    assert len([s for s in env.seals() if s.kind == "request"]) == 2 and failures(env.verify()) == []
+
+
+def test_the_switch_leaves_the_chains_inputs_as_they_were_while_it_is_off(monkeypatch):
+    for value in (None, "false", "0", "no"):
+        environ = {} if value is None else {pol.NO_ADDRESSES_INPUT: value}
+        assert pol.NO_ADDRESSES_INPUT not in pol.raw_inputs(environ)
+    assert pol.raw_inputs({"keep_no_addresses": "True"})[pol.NO_ADDRESSES_INPUT] == "true"

@@ -1115,6 +1115,10 @@ def bootstrap_entrypoint(component: str, *, dotenv_path=None, master_password=No
         )
         raise SystemExit(1) from None
 
+    from app.core.addresses import keeps_addresses
+    if not keeps_addresses(active):
+        from app.core.container_output import errors_without_addresses
+        errors_without_addresses()
     if active.plan_log_pull and len((active.log_token_pepper or "").strip()) < 32:
         print(
             "DockVault startup warning: log-pull remains disabled until a strong token pepper is configured.",

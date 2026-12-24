@@ -238,7 +238,7 @@ def test_the_retention_settings_are_configured_documented_and_kept_by_the_tool(m
 def test_the_jobs_and_which_the_hold_switch_stops():
     assert [(j.name, j.held) for j in retention.JOBS] == [
         ("rollback_markers", False), ("run_administrators", False),
-        ("audit_seals", False), ("setting_changes", False), ("sessions", False), ("push_devices", False),
+        ("audit_seals", False), ("setting_changes", False), ("stored_addresses", False), ("sessions", False), ("push_devices", False),
         ("key_proof_challenges", False),
         ("possession_challenges", False), ("credential_changes", False), ("auditor_grants", False), ("compliance_cases", False),
         ("legal_holds", False), ("sso_freshness", False), ("owner_notices", True),
@@ -249,7 +249,7 @@ def test_the_jobs_and_which_the_hold_switch_stops():
         ("rooms_closing", False), ("rooms_erasure", True), ("retired_passkeys", False),
         ("security_alerts", True), ("security_records", True),
         ("security_alert_values", True), ("audit_env_retention", False), ("person_erase", True),
-        ("audit_value_removal", True), ("audit_ip_shortening", True), ("audit_logs", True), ("audit_archive", False),
+        ("recorded_addresses", True), ("audit_value_removal", True), ("audit_ip_shortening", True), ("audit_logs", True), ("audit_archive", False),
         ("tripwire_expected", False), ("tripwire_digest", False),
         ("deleted_files", False), ("part_files", False), ("deleted_vault_dirs", False)]
 

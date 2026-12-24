@@ -128,6 +128,9 @@ _REGISTRY = {
     "core/session_end.py": {                     # why an account's sessions ended, for the sign-in page: each behind
         "_write": ("D", 1), "_marked": ("D", 1),     # the guard, skipped while open (the page says that it ended)
     },
+    "core/address_removal.py": {                 # a vault told to keep no addresses: the sweep of the counts kept
+        "_cache": ("E", 5),                      # under one, by the pruner's own thread, never on the loop; one that
+    },                                           # fails is told and tried again by the next pass
     "core/internal_tls.py": {                    # the proof that the vault reaches the cache over TLS: a command
         "probe": ("E", 1),                       # of its own (python -m app.core.internal_tls probe), one ping
     },                                           # in that process, never on the server's loop

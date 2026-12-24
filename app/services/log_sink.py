@@ -18,6 +18,8 @@ import queue
 import threading
 from datetime import datetime, timezone
 
+from app.core.address_text import clean_log_files
+
 # The whole sink (the file and its two older copies) holds at most LOG_PULL_SINK_MAX_MB: 15 by default, 3 to 1000
 # (app/core/working_records.py lists it; a value outside that, or one the app's configuration cannot read as a
 # whole number, refuses to start the web app, and is read here as the default). run_combined.py reads the same
@@ -122,6 +124,7 @@ def init_sink() -> bool:
     try:
         d = os.path.dirname(_SINK_PATH) or "."
         os.makedirs(d, exist_ok=True)
+        clean_log_files(_SINK_PATH, _SINK_BACKUPS)
         handler = logging.handlers.RotatingFileHandler(
             _SINK_PATH, maxBytes=_SINK_MAX_BYTES, backupCount=_SINK_BACKUPS, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(message)s"))  # store the raw tagged line

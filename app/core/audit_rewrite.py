@@ -948,6 +948,24 @@ def removal_request_problem(d: Mapping, sealed_at: datetime) -> Optional[str]:
     return None
 
 
+def no_address_levels() -> Dict[str, str]:
+    """The levels a removal asked for by the server has: addresses at none, every other kind in full."""
+    ap = _ap()
+    return {key: ap.NONE if key == ap.IP else ap.FULL for key in ap.POLICY_KEYS}
+
+
+def no_addresses_problem(d: Mapping, inputs: Mapping) -> Optional[str]:
+    """Why a removal the server itself asked for is not one it may ask for, or None. It may in a vault whose .env keeps
+    no addresses (``inputs``: those of the policy seal in force), and for the addresses alone. Such a request waits for
+    no delay: the delay gives administrators the time to stop another account's request, and this one is .env's."""
+    from app.core import audit_chain_policy as pol
+    if not pol.no_addresses(inputs):
+        return "a removal asked for by the server, whose .env keeps addresses"
+    if removal_scope(d)[0] != no_address_levels():
+        return "a removal asked for by the server of more than addresses"
+    return None
+
+
 def rewrite_problem(view, seal) -> Optional[str]:
     """Step 4 for a rewrite seal, beyond what every prune or rewrite seal is held to (each hour follows its root seal
     and keeps its stable root and ids; one day; the policy seal in force; outside a restore's grace): a shortening of

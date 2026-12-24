@@ -112,6 +112,7 @@ NO_STORED_BYTES = {
     ("app/core/page_files.py", "pack"): (["copy.parent.mkdir", "copy.write_bytes"], PAGE_COPIES),
     ("app/core/durable_write.py", "make_directories"): (["directory.mkdir"], HELPER),
     ("app/services/log_sink.py", "init_sink"): (["os.makedirs", "logging.handlers.RotatingFileHandler"], LOG),
+    ("app/core/address_text.py", "clean_log_files"): (["open", "open", "os.replace"], LOG),
     ("app/sftp/heartbeat.py", "beat"): (["os.open"], LIVENESS),
     ("app/core/hash_slots.py", "_shared_directory"): (["os.mkdir"], TURNS),
     ("app/services/encrypted_file_storage.py", "_locked"): (["os.open", "os.open"], TURNS),

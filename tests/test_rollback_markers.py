@@ -776,7 +776,8 @@ def test_downgrade_blockers_names_it(make, monkeypatch):
 
 LATER = {rbm.RUN_ADMINISTRATORS: "0.39.0", rbm.SECURE_ROOMS: "0.40.0", rbm.FROM_OUTSIDE: "0.40.0",
          rbm.CASE_CHATS: "0.40.0", rbm.GROUP_CHOICES: "0.41.0", rbm.PQ_WRAPS: "0.41.0",
-         rbm.PQ_ONLY_VAULTS: "0.43.0", rbm.PQ_KEY_WRAPS: "0.43.0"}
+         rbm.PQ_ONLY_VAULTS: "0.43.0", rbm.PQ_KEY_WRAPS: "0.43.0",
+         rbm.NO_ADDRESSES: "0.41.0", rbm.ADDRESSES_REMOVED: "0.41.0"}
 
 
 def _guest(db, *, room_guest=True, active=True):
@@ -944,12 +945,30 @@ def test_people_from_outside_narrowed_keep_an_earlier_release_from_starting(make
     assert rbm.FROM_OUTSIDE not in _rows(make)
 
 
+def test_a_vault_that_keeps_no_addresses_is_refused_until_it_keeps_them_and_its_removal_for_good(make):
+    """The record each start writes (app/core/address_removal.py) moves both rows: the first goes when the vault keeps
+    addresses again, the second stays once a removal stands in the audit log's chain. Mutation: the row asking for
+    "keeps" alone, or the removal forgotten: caught."""
+    db = make()
+    settings_store.write(db, "address_keeping", {"keeps": False, "waits": []})
+    db.commit()
+    assert rbm.NO_ADDRESSES in _rows(make) and rbm.ADDRESSES_REMOVED not in _rows(make)
+    settings_store.write(db, "address_keeping", {"keeps": True})
+    db.commit()
+    assert not {rbm.NO_ADDRESSES, rbm.ADDRESSES_REMOVED} & set(_rows(make))
+    settings_store.write(db, "address_keeping", {"keeps": False, "removal": True})
+    db.commit()
+    settings_store.write(db, "address_keeping", {"keeps": True, "removal": True})
+    db.commit()
+    assert rbm.NO_ADDRESSES not in _rows(make) and rbm.ADDRESSES_REMOVED in _rows(make)
+
+
 def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
     """Built as 0.41.0, every row asks for the release that introduced it and says so, so 0.37.0 and 0.38.1 still
     start on the first rows' state; the temporary administrators' asks for 0.39.0, the two of the rooms for 0.40.0,
-    people's choice about groups and the hybrid keys for 0.41.0, the version-3 wraps and the vaults only they open
-    for 0.43.0, which this build, older than that, writes as its own version. Mutation: required_version answering
-    one version for every row, or texts naming it: caught."""
+    people's choice about groups, the hybrid keys and a vault without addresses for 0.41.0, the version-3 wraps and the
+    vaults only they open for 0.43.0, which this build, older than that, writes as its own version. Mutation:
+    required_version answering one version for every row, or texts naming it: caught."""
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.41.0")
     db = _all_rows_written(make, monkeypatch)
     rows = _rows(make)
@@ -967,9 +986,10 @@ def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
         assert unmet & set(rbm.KEYS) == set(LATER), target
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.39.0")}
     assert unmet & set(rbm.KEYS) == {rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.CASE_CHATS, rbm.GROUP_CHOICES,
-                                     rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS}
+                                     rbm.NO_ADDRESSES, rbm.ADDRESSES_REMOVED, rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS}
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.40.0")}
-    assert unmet & set(rbm.KEYS) == {rbm.GROUP_CHOICES, rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS}
+    assert unmet & set(rbm.KEYS) == {rbm.GROUP_CHOICES, rbm.NO_ADDRESSES, rbm.ADDRESSES_REMOVED,
+                                     rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS}
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.38.1")
     assert rbm.required_version(rbm.RUN_ADMINISTRATORS) == "0.38.1", "a build before the release starts on its data"
     assert rbm.required_version(rbm.CREDENTIALS) == "0.37.0"
@@ -982,6 +1002,7 @@ def _all_rows_written(make, monkeypatch):
     db = make()
     settings_store.write(db, "admin_surface_mode", {"mode": "on_demand"})
     settings_store.write(db, "deployment_profile", {"profile": "personal"})
+    settings_store.write(db, "address_keeping", {"keeps": False, "removal": True})
     _credential(db, _person(db, "ada", m.RoleEnum.ADMIN))
     eve = _person(db, "eve")
     eve.findable_by = "contacts"

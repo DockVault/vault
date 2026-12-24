@@ -64,6 +64,7 @@ bootstrap_entrypoint("API")
 from app.core.database import get_db, init_db, check_db_connection, redis_probe_ping
 from app.api.route import Route
 from app.core import account_targets
+from app.core import addresses
 from app.core import vault_attempt_throttle
 from app.core import link_terminal
 from app.core import page_files
@@ -11706,6 +11707,8 @@ async def get_session_access(
         "accessible_sections": sections,
         "admin_on_demand": _serving_admin_on_demand(),
         "may_make_temp_credentials": _may_make_temp_credentials(db, current_user),
+        # Only where it is so: the Activity page then has no column of addresses (app/core/addresses.py).
+        **({} if addresses.keeps_addresses() else {"keeps_no_addresses": True}),
     }
     # An administrator's account where the administration is not served to this request: why (the web app says so
     # in a line), and on the user surface the administration's own address when ADMIN_SURFACE_URL names one. Only
@@ -37971,6 +37974,28 @@ def _record_the_deployment_profile(bootstrap_status):
             print(f"⚠ {warning}")
 
 
+def _record_whether_addresses_are_kept(bootstrap_status):
+    """Each start records whether the vault keeps client addresses (KEEP_NO_ADDRESSES, app/core/address_removal.py): a
+    start that changes it says so in Activity, and the pruner then takes out what was stored before. Never stops the
+    start: what is written down follows .env, never the record."""
+    from app.core import address_removal
+    from app.core.database import get_db_context
+    from app.core.settings_bootstrap import should_seed_settings
+    try:
+        with get_db_context() as db:
+            new_database = should_seed_settings(bootstrap_status) or db.query(User.id).first() is None
+            changed = address_removal.record(db, new_database=new_database)
+            said = address_removal.start_line(address_removal.status(db))
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ Whether this vault keeps addresses was not recorded ({type(e).__name__}); the next start tries again")
+        return
+    if said:
+        print(f"[OK] {said}")
+    elif changed is not None:
+        print("[OK] KEEP_NO_ADDRESSES is off from this start: this vault keeps addresses again, as its other settings "
+              "say")
+
+
 def _close_an_administration_left_open():
     """A run of the administration on demand never outlives the launcher's start that ran it: at the start, close a
     run's record another start left open, with its Activity row and the end of its sessions (app/core/admin_run.py).
@@ -38462,7 +38487,7 @@ async def _on_demand_administration_lifespan(app: FastAPI):
                            "finished its start")
     from app.core.health import refresh_schema_state
     refresh_schema_state(recorded=True)
-    from app.core import addresses, audit_privacy
+    from app.core import audit_privacy
     audit_privacy.start()
     addresses.follow()
     _verify_encryption_key_canary()
@@ -38570,7 +38595,6 @@ async def lifespan(app: FastAPI):
         ensure_host_key(settings.sftp_host_key_path)
         # In a vault that keeps no addresses: the keys of the stand-ins its counts by place use, made here, in memory
         # only, and given to the SFTP server and the administration on demand (app/core/addresses.py).
-        from app.core import addresses
         addresses.serve()
         _verify_encryption_key_canary()     # refuse to boot under a mismatched ENCRYPTION_KEY, BEFORE any seal migration
         if _boot_done:
@@ -38628,6 +38652,9 @@ async def lifespan(app: FastAPI):
             # The deployment profile this start runs is recorded; a start that runs another says so in Activity, and
             # one that leaves personal warns what opens again (app/core/deployment_profile.py).
             _record_the_deployment_profile(_admin_bootstrap_status)
+            # Whether this vault keeps client addresses is recorded, and a change of it said in Activity
+            # (app/core/address_removal.py).
+            _record_whether_addresses_are_kept(_admin_bootstrap_status)
             # A run of the administration on demand another start left open is closed (app/core/admin_run.py).
             _close_an_administration_left_open()
             # While this release holds state an earlier one would open again (the records just written, .env, the

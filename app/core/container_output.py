@@ -8,9 +8,14 @@ both with PYTHONUNBUFFERED, under which nothing waits, but each piece of a print
 two threads can mix.
 
 line_by_line makes both the same: what is printed waits for the end of its line and then goes out whole, at once.
+
+errors_without_addresses is for a vault that keeps no addresses (app/core/addresses.py). Nothing of ours writes one
+there, but a library's own words may name the other end of a connection that failed; they go to the error output.
 Stdlib only.
 """
 import sys
+
+from app.core.address_text import without_addresses
 
 
 def line_by_line() -> None:
@@ -23,3 +28,28 @@ def line_by_line() -> None:
             stream.reconfigure(line_buffering=True, write_through=False)
         except Exception:  # noqa: BLE001 -- a log line a little late is no reason not to start
             pass
+
+
+class _WithoutAddresses:
+    """A stream that takes the addresses out of what is written to it. What it is asked besides, the stream answers."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, text) -> int:
+        self._stream.write(without_addresses(text))
+        return len(text)
+
+    def writelines(self, lines) -> None:
+        for line in lines:
+            self.write(line)
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def errors_without_addresses() -> None:
+    """From now on, this process's error output names no address. Only the stream the process started with, as in
+    line_by_line. The standard output is left as it is: it shows the networks the deployment itself configured."""
+    if sys.stderr is not None and sys.stderr is sys.__stderr__:
+        sys.stderr = _WithoutAddresses(sys.stderr)

@@ -503,6 +503,10 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # give the old profile and the new.
     AuditAction("deployment_profile_changed", "administration", "Deployment profile changed", "warning",
                 automatic=True),
+    # At the first start with another KEEP_NO_ADDRESSES (app/core/address_removal.py): the details give what was so
+    # before and what is now.
+    AuditAction("address_keeping_changed", "administration", "Keeping of addresses turned on or off", "warning",
+                automatic=True),
     # A change that deletes records sooner waits (app/core/setting_changes.py): asked for, cancelled by any
     # administrator (or kept at the value in force), and applied by the server once it is due.
     AuditAction("setting_change_applied", "administration", "Waiting setting change applied", "warning",

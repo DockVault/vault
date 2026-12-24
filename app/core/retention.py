@@ -600,6 +600,19 @@ def clear_alert_values(p: Pass) -> JobResult:
     return security_records.clear_alert_values(p)
 
 
+def clear_stored_addresses(p: Pass) -> JobResult:
+    """The addresses beside sessions, counts and notices, in a vault told to keep none (app/core/address_removal.py)."""
+    from app.core import address_removal
+    return address_removal.run_stored(p)
+
+
+def clear_recorded_addresses(p: Pass) -> JobResult:
+    """The addresses in security records and, through a removal of its own, in the audit log, in a vault told to keep
+    none (app/core/address_removal.py). Held by the hold switch."""
+    from app.core import address_removal
+    return address_removal.run_recorded(p)
+
+
 def schedule_env_audit_retention(p: Pass) -> JobResult:
     """Once, after an upgrade: a positive AUDIT_LOG_RETENTION_DAYS waits like a change that deletes sooner
     (app/core/audit_retention.py)."""
@@ -774,6 +787,7 @@ JOBS: list[Job] = [
     Job("run_administrators", "Temporary administrators of a run that is no longer open", sweep_run_administrators),
     Job("audit_seals", "Sealing of audit rows", seal_audit_rows),
     Job("setting_changes", "Waiting settings changes that are due", apply_waiting_changes),
+    Job("stored_addresses", "Addresses stored before the vault was told to keep none", clear_stored_addresses),
     Job("sessions", "Finished sessions and sign-ins", prune_sessions),
     Job("push_devices", "Devices' permissions for notices past their renewal limit", prune_push_devices),
     Job("key_proof_challenges", "Expired key-proof challenges", prune_key_proof_challenges),
@@ -807,6 +821,8 @@ JOBS: list[Job] = [
     Job("security_alert_values", "Names and addresses in old security alerts", clear_alert_values, held=True),
     Job("audit_env_retention", "A retention set in .env before timed deletion", schedule_env_audit_retention),
     Job("person_erase", "Per-person erases that are due", run_person_erases, held=True),
+    Job("recorded_addresses", "Addresses in the records made before the vault was told to keep none",
+        clear_recorded_addresses, held=True),
     Job("audit_value_removal", "Removals of values recorded under earlier levels", run_value_removals, held=True),
     Job("audit_ip_shortening", "Full addresses in audit rows past their days", shorten_audit_addresses, held=True),
     Job("audit_logs", "Audit rows", prune_audit_logs, held=True),

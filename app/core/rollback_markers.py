@@ -56,6 +56,11 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 - ``cases-asking-for-chats``: a compliance case that is not closed (pending, active, suspended, or keeping only its
   hold) asks for a person's chats or a room's channels. A release before 0.40.0 knows no chats: a case approved or
   held there records none of them, so its auditor reads none and its hold keeps none.
+- ``keeps-no-addresses``: the last start kept no client addresses (KEEP_NO_ADDRESSES=true, recorded by
+  app/core/address_removal.py). An earlier release ignores the setting and writes them down again.
+- ``addresses-taken-out-of-the-audit-log``: a removal of the addresses in the audit log that .env asked for stands in
+  the log's chain (app/core/audit_value_removal.py, request_no_addresses). A release before 0.41.0 takes no removal
+  from the server and none without a waiting time: its check of the audit log fails. For good, as the chain is.
 - ``older-releases-refuse-pq-wraps``: a person's hybrid key, or a private-key envelope of version 2 or later
   exists (app/core/pq_wrap_marker.py). A release before 0.41.0 reads neither.
 - ``older-releases-refuse-pq-only-vaults``: a zero-knowledge vault keeps a file or a name under a key epoch with no
@@ -66,11 +71,12 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 
 Each row asks for the release that introduced it (Row.introduced): 0.37.0 for the first rows, 0.39.0 for
 ``run-administrators``, 0.40.0 for the two of the rooms and ``cases-asking-for-chats``, 0.41.0 for
-``people-group-choices`` and the hybrid keys. A build made before that release asks for its own version instead, so
-it starts on its own data (required_version). A row about records no release up to 0.42 reads (the version-3 wraps and
-the vaults that only they open) asks for 0.43.0, so that none of them starts on data a later release wrote; a release
-without the reader raises it, the one that brings the reader makes it its own version (see ROWS). A build older than
-the version a row already asks for leaves that row as it is, also when ALLOW_START_ON_NEWER_DATA started it
+``people-group-choices``, the hybrid keys and the two of addresses. A build made before that release asks for its own
+version instead, so it starts on its own data (required_version). A row about records no release up to 0.42 reads (the
+version-3 wraps and the vaults that only they open) asks for 0.43.0, so that none of them starts on data a later
+release wrote; a release without the reader raises it, the one that brings the reader makes it its own version (see
+ROWS). A build older than the version a row already asks for leaves that row as it is, also when
+ALLOW_START_ON_NEWER_DATA started it
 (recording_marker.asks_above_this_build).
 
 How a row keeps in step with its state. sync(db, key) answers the question in the caller's transaction and writes
@@ -127,6 +133,8 @@ SECURE_ROOMS = "secure-rooms"
 FROM_OUTSIDE = "people-from-outside-narrowed"
 CASE_CHATS = "cases-asking-for-chats"
 GROUP_CHOICES = "people-group-choices"
+NO_ADDRESSES = "keeps-no-addresses"
+ADDRESSES_REMOVED = "addresses-taken-out-of-the-audit-log"
 PQ_WRAPS = pq_wrap_marker.KEY
 PQ_ONLY_VAULTS = pq_retire_marker.KEY
 PQ_KEY_WRAPS = pq_key_wraps_marker.KEY
@@ -315,6 +323,16 @@ def _group_choices(db, now) -> bool:
     return _has_column(db, "users", "group_addable_by") and db.execute(text(GROUP_CHOICES_SQL)).first() is not None
 
 
+def _no_addresses(db, now) -> bool:
+    from app.core import address_removal
+    return (address_removal.recorded(db) or {}).get("keeps") is False
+
+
+def _addresses_removed(db, now) -> bool:
+    from app.core import address_removal
+    return bool((address_removal.recorded(db) or {}).get("removal"))
+
+
 def _from_outside(db, now) -> bool:
     from sqlalchemy import select
     from app.core.models import ManagedSetting, RoleEnum, User
@@ -482,6 +500,20 @@ ROWS = (
         Each(pq_retire_marker.vaults_of, pq_retire_marker.holds_among, pq_retire_marker.holds_beside)),
     Row(PQ_KEY_WRAPS, pq_key_wraps_marker.REASON, pq_key_wraps_marker.UNDO, pq_key_wraps_marker.holds,
         pq_key_wraps_marker.TABLES, "0.43.0"),
+    Row(NO_ADDRESSES,
+        "This vault keeps no client addresses (KEEP_NO_ADDRESSES=true). A release before {introduced} ignores the "
+        "setting and writes addresses down again: beside sessions, in Activity, in alerts, in notices and in its log.",
+        "Set KEEP_NO_ADDRESSES=false, or remove the line, " + _THEN_START + " Addresses are written down from that "
+        "start on, as the other settings say.",
+        _no_addresses, ("system_settings",), "0.41.0"),
+    Row(ADDRESSES_REMOVED,
+        "The addresses recorded before KEEP_NO_ADDRESSES was turned on were taken out of the audit log, and the log's "
+        "chain of seals says so. A release before {introduced} does not know a removal .env asks for: its check of the "
+        "audit log fails, and it seals and deletes no audit rows.",
+        "nothing undoes it, since the chain is never rewritten. Only a restore of a backup made before "
+        "KEEP_NO_ADDRESSES was turned on goes back; ALLOW_START_ON_NEWER_DATA starts this version all the same, with "
+        "its check of the audit log failing while it runs.",
+        _addresses_removed, ("system_settings",), "0.41.0"),
 )
 BY_KEY = {row.key: row for row in ROWS}
 KEYS = tuple(row.key for row in ROWS)
@@ -741,7 +773,7 @@ _CHANGES = {
 # The rows of system_settings whose value moves a row's state, by key: the records of the last start, and the general
 # settings (the four discovery settings saved there).
 _SETTINGS = {"admin_surface_mode": (ADMIN_ON_DEMAND,), "deployment_profile": (PERSONAL_PROFILE, DISCOVERY, LINKS),
-             "global": (DISCOVERY, LINKS)}
+             "address_keeping": (NO_ADDRESSES, ADDRESSES_REMOVED), "global": (DISCOVERY, LINKS)}
 # The tables of settings kept one row per key, and the rows of data_requirements each key's value moves: the settings
 # above, and the registry's two lists that narrow where the administration answers from and the three settings that
 # narrow what accounts from outside may do.

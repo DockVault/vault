@@ -33,6 +33,11 @@ the scope, the same in every seal of the run). When no unit is left, a last ``re
 ``audit_values_removed`` audit row; then a plain VACUUM of the tables it changed, within a time budget, so the old
 values leave the live tables' pages sooner (backups keep them).
 
+One removal is asked for by the server itself: in a vault told to keep no addresses (KEEP_NO_ADDRESSES,
+app/core/address_removal.py), of the addresses recorded before, and of nothing else (request_no_addresses()). The chain
+takes it only while .env's own seal says so, it waits for no delay, and no administrator cancels it. It may wait beside
+an administrator's own.
+
 Rows a compliance case keeps as they are (retention.register_keep_as_is) are left by every unit, and noted as the
 run passes them. While any in the scope would change, the last seal waits: at the end of the scope the removal stays
 running and says so on its row. Once the case lets them go (each noted row looked at again, an archived day read
@@ -62,6 +67,10 @@ REQUESTED_ACTION = "audit_values_removal_requested"
 CANCELLED_ACTION = "audit_values_removal_cancelled"
 REMOVED_ACTION = "audit_values_removed"
 RESOURCE_TYPE = "value_removal"
+
+# What a cancel of the removal .env asks for (request_no_addresses) is told.
+NOT_CANCELLED_HERE = ("KEEP_NO_ADDRESSES=true in .env asked for this removal: this vault keeps no addresses, and nothing "
+                      "on this page stops that.")
 
 # The email every administrator gets (app/core/email_actions.py); the in-app notice is a records notice.
 EMAIL_ACTION = "recorded_values_removal"
@@ -294,6 +303,58 @@ def request(w, actor, *, now: Optional[datetime] = None, expected: Optional[Dict
     return entry_of(row, view, extra_seal=seal)
 
 
+def asked_for_no_addresses(view) -> Optional[int]:
+    """The seq of the newest removal the server asked for since .env began to keep no addresses, waiting, running or
+    completed; None when there is none, one that was cancelled included."""
+    from app.core import audit_chain_policy as pol
+    since = None
+    for seq, d in view.policies:                  # in order: since when the input has stood without a break
+        if not pol.no_addresses(d.get("inputs") or {}):
+            since = None
+        elif since is None:
+            since = seq
+    if since is None:
+        return None
+    asked = [seq for seq, d in view.requests.items() if seq > since and d.get("what") == "removal"
+             and d.get("by") == "server" and seq not in view.cancels]
+    return max(asked) if asked else None
+
+
+def request_no_addresses(w, *, now: Optional[datetime] = None) -> Optional[dict]:
+    """Ask, in the server's name and in the chain writer ``w``'s transaction, for the removal of the addresses the audit
+    log recorded before KEEP_NO_ADDRESSES was turned on (app/core/address_removal.py): the row, the request seal and
+    the audit row, as request() writes them. It is due at once, and may stand beside an administrator's own removal.
+    None when the chain does not hold the switch yet: the sealing writes that first."""
+    from app.core import audit_chain_policy as pol
+    from app.core.models import AuditValueRemoval
+    from app.services.audit_logger import AuditLogger
+    st, db = w.st, w.db
+    newest = st.view.newest_policy()
+    if newest is None or not pol.no_addresses(newest[1].get("inputs") or {}):
+        return None
+    now = now or st.clock()
+    levels = rw.no_address_levels()
+    request_id = uuid.uuid4()
+    audit = AuditLogger(db).build_row(
+        action=REQUESTED_ACTION, status="success", user=None, resource_type=RESOURCE_TYPE,
+        resource_id=str(request_id),
+        details={"request_id": str(request_id), "levels": levels, "effective_at": fmt.time_text(now)})
+    db.add(audit)
+    row = AuditValueRemoval(id=request_id, status=PENDING, levels=levels, before=scope_end(now),
+                            requested_by_name=_ap().SERVER_CONFIGURATION, requested_at=now, effective_at=now)
+    db.add(row)
+    db.flush()
+    seal = w.append("request", detail=lambda seq, sealed_at: {
+        "what": "removal", "request": str(request_id), "setting": None, "old": None,
+        "new": {"levels": levels, "before": fmt.hour_text(scope_end(sealed_at))}, "subject": None,
+        "placeholder": None, "not_before": fmt.time_text(sealed_at), "audit_row": str(audit.id),
+        "by": "server", "user_id": None})
+    row.request_seq = seal.seq
+    row.before = fmt.parse_time_text(seal.detail["new"]["before"])
+    row.effective_at = fmt.parse_time_text(seal.detail["not_before"])
+    return entry_of(row, st.view, extra_seal=seal)
+
+
 def ended_as(view, seq: int) -> str:
     if seq in view.cancels:
         return "cancelled"
@@ -323,6 +384,8 @@ def _cancellable(view, request_id) -> int:
         raise Refused(f"This removal is no longer waiting: it was {ended_as(view, seq)}.")
     if seq in view.rewrite_through:
         raise Refused("This removal has begun: it completes, and cannot be cancelled now.")
+    if view.requests[seq].get("by") == "server":
+        raise Refused(NOT_CANCELLED_HERE)
     return seq
 
 
@@ -409,7 +472,7 @@ def entry_of(row, view, extra_seal=None) -> dict:
         "decided_at": _iso(row.decided_at) if row is not None else None,
         "waiting": without_numbers(row.waiting) if row is not None and status in (PENDING, RUNNING) else None,
         "counts": row.counts if row is not None else None,
-        "cancellable": status == PENDING,
+        "cancellable": status == PENDING and chain.get("by") != "server",
     }
 
 
