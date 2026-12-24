@@ -9,6 +9,7 @@ from playwright.sync_api import Page, expect
 
 MENU = "#sidebar .sidebar-settings-nav"
 SWITCH = "#settings-advanced-switch"
+SAVE = "#save-all-settings-btn"
 
 
 def is_phone(page: Page) -> bool:
@@ -105,10 +106,18 @@ def change_something(page: Page) -> str:
     }""")
 
 
+def settings_are_there(page: Page) -> None:
+    """Wait until the settings are on the page, Settings being open. Before that the form is empty, and what is put
+    into it is lost when they come: the page keeps its Save button off until then."""
+    expect(page.locator(SAVE)).to_have_attribute("data-settings-ready", "true", timeout=15000)
+
+
 def show_advanced(page: Page, tab: str = "") -> None:
     """Turn the Advanced switch on (it shows the advanced settings on every page), Settings being open. A switch
     already on is left as it is. ``tab``, a page's data-tab name, is kept for the callers that name the page
-    they work on: once the switch is on, none of that page's settings is hidden by its level."""
+    they work on: once the switch is on, none of that page's settings is hidden by its level. The settings are on
+    the page then."""
+    settings_are_there(page)
     switch = page.locator(SWITCH)
     if switch.get_attribute("aria-checked") != "true":
         open_drawer(page)
