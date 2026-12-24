@@ -109,8 +109,8 @@ def keep_what_was_written_over(db) -> int:
     Only a release started by force on encrypted notes can have done it (app/core/note_encryption_marker.py): it shows
     the words as if they were the note. A field left as it was is empty in the new note, and words only taken away make
     none. Such a release also counts its change as a revision, under which the encrypted text does not open: the note
-    gets back the one it was encrypted for. A value that does not decrypt is left alone, as in backfill_note_content. Returns how many notes were made.
-    The caller commits."""
+    gets back the one it was encrypted for. A value that does not decrypt is left alone, as in backfill_note_content.
+    Returns how many notes were made. The caller commits."""
     from app.core import note_encryption as ne
     from app.core.database import carries
     from app.core.models import Note

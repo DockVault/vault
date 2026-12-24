@@ -80,7 +80,7 @@ def test_the_answer_is_what_this_save_left_not_a_later_one(sessions, engine, per
 
 def _start_statement():
     source = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
-    (found,) = re.findall(r'"(ALTER TABLE notes ADD COLUMN [^"]+)"', source)
+    (found,) = re.findall(r'"(ALTER TABLE notes ADD COLUMN IF NOT EXISTS revision [^"]+)"', source)
     return found
 
 

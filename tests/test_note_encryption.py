@@ -305,6 +305,15 @@ def _whole(_pg, monkeypatch):
     return ask
 
 
+def _encrypted(i, at):
+    """Every sixth of the notes and the one after it is encrypted in the browser, and the two after them wait for it."""
+    import _sealed_notes as sn
+    if i % 6 > 3:
+        return {}
+    return {"sealed_key": sn.key(), "sealed_text": sn.text(), "sealed_revision": 1,
+            "sealed_at": at if i % 6 < 2 else None}
+
+
 def _some_notes(session):
     """Somebody's notes, those sent to them, and their links; and somebody else's beside them."""
     from datetime import datetime, timedelta
@@ -316,7 +325,7 @@ def _some_notes(session):
             session.add(Note(owner_id=owner.id, title=f"\u00e9 {i}",
                              body="" if i == 3 else "\U0001f600\"\\\n\t" * (i * 9),
                              adopted=i % 2 == 0, is_favorite=i in (4, 8), sent_from_name="ann",
-                             created_at=at, updated_at=at + timedelta(days=i // 3)))
+                             created_at=at, updated_at=at + timedelta(days=i // 3), **_encrypted(i, at)))
             session.add(NoteLink(owner_id=owner.id, token=secrets.token_hex(8), token_len=16, title_snapshot=f"t{i}",
                                  body_snapshot="x" * (i * 40), secret_kind="none", created_at=at))
     session.commit()
@@ -339,6 +348,7 @@ def test_a_long_list_is_answered_in_parts_and_to_the_letter_as_a_short_one(_pg, 
     rows = next(iter(json.loads(short).values()))
     assert len(rows) == (12 if name == "list_note_links" else 6), "their own, and only the list asked for"
     if name != "list_note_links":
+        assert [n["encrypted"] for n in rows].count(True) == 2 == sum("sealed" in n for n in rows)
         for page in (Page(0, 4), Page(4, 4), Page(50, 4)):
             assert _whole(route, me, long=True, page=page)[0] == _whole(route, me, long=False, page=page)[0]
 

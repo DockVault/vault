@@ -25,6 +25,7 @@ if __name__ == "__main__":
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, NamedTuple, Optional, Union
 import asyncio
+import base64
 import contextlib
 import dataclasses
 import errno
@@ -52,6 +53,7 @@ from pydantic import (BaseModel, EmailStr, Field, RootModel, StrictBool, Validat
                       model_validator)
 import sqlalchemy
 from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm.attributes import flag_modified
 import io
 import os
 import shutil
@@ -11197,7 +11199,10 @@ async def get_zk_enabled(
           zero-knowledge vault into an ordinary one (app/core/carried_files.py), so the UI
           offers it only then.
       - run_as_a_service: whether this is a managing operator's deployment, where the people
-          who can open an ordinary vault's files are the operator's: the UI's words for it."""
+          who can open an ordinary vault's files are the operator's: the UI's words for it.
+      - notes_encryption: whether the caller's notes can be encrypted in the browser, what
+          they chose and how many are (_notes_encryption); left out for a temporary
+          credential."""
     allowed = _allowed_vault_types()
     zk_allowed = "zero_knowledge" in allowed
     entitled = _zk_entitled(db, current_user)
@@ -11214,7 +11219,8 @@ async def get_zk_enabled(
         # The account's own extra: never to a temporary credential, which reads only whether it may make one
         # (zero_knowledge_enabled), not what its owner's account includes.
         **({} if account_limits.temporary(current_user) else {
-            "entitled": entitled, "encryption_key": key_notice.state(db, current_user, offered)}),
+            "entitled": entitled, "encryption_key": key_notice.state(db, current_user, offered),
+            "notes_encryption": _notes_encryption(db, current_user)}),
         "plan_zero_knowledge": bool(settings.plan_zero_knowledge),
         # Whether the PLAN itself mandates zero-knowledge (Enterprise tier) — distinct from
         # the local admin 'force_zero_knowledge' toggle. Lets the Settings page show that the
@@ -15144,14 +15150,17 @@ _PREF_NOT_FOR_TEMP_SESSIONS = frozenset({"hide_note_text", "activity_page_size",
 # POST /settings/catalogue/seen, app/api/settings_catalogue_router.py), when the account first closed the web
 # app's welcome tour (written only by POST /users/me/welcome-tour/seen, below), whether the person's notices
 # on phones and computers leave names out (written only by PUT /push/settings, app/api/push_router.py, which
-# refuses what notices refuse), and the versions whose What's new was opened, also with the administrators' highlights in
-# it, and whose card was dismissed (written only by POST /users/me/whats-new, app/api/whats_new_router.py), and what
-# they answered to the offer of a passkey (written only by PUT /users/me/passkeys/offer, app/api/passkey_offer_router.py).
-# PUT /users/me/preferences sets none of them.
+# refuses what notices refuse), whether the person has their notes encrypted in the browser (written only by
+# PUT /notes/encryption-choice, below), and the versions whose What's new was opened, also with the administrators'
+# highlights in it, and whose card was dismissed (written only by POST /users/me/whats-new,
+# app/api/whats_new_router.py), and what they answered to the offer of a passkey (written only by
+# PUT /users/me/passkeys/offer, app/api/passkey_offer_router.py). PUT /users/me/preferences sets none of them.
 WELCOME_TOUR_SEEN = "welcome_tour_seen_at"
+NOTES_ENCRYPTION_CHOICE = "notes_encryption_choice"
 _PREF_PATTERNS = {"settings_seen": re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}"),
                   WELCOME_TOUR_SEEN: re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"),
                   "push_hide_names": re.compile(r"on|off"),
+                  NOTES_ENCRYPTION_CHOICE: re.compile(r"on|later"),
                   whats_new.SEEN: whats_new.VERSION_SHAPE, whats_new.DISMISSED: whats_new.VERSION_SHAPE,
                   whats_new.SEEN_AS_ADMINISTRATOR: whats_new.VERSION_SHAPE,
                   passkey_offer.PREFERENCE: passkey_offer.SHAPE}
@@ -17949,6 +17958,21 @@ def _keep_welcome_tour_seen(db: Session, user_id, when: str) -> str:
     else:
         row.preferences = stored          # a new dict, so the change is tracked
     return when
+
+
+def _keep_notes_encryption_choice(db: Session, user_id, choice: str) -> bool:
+    """Keep ``choice`` as what the person chose for their notes, on the locked row and beside their other preferences
+    (as _keep_welcome_tour_seen); whether it was another one before."""
+    row = db.query(UserPreference).filter(UserPreference.user_id == user_id).with_for_update().first()
+    stored = dict(row.preferences) if row is not None and isinstance(row.preferences, dict) else {}
+    if stored.get(NOTES_ENCRYPTION_CHOICE) == choice:
+        return False
+    stored[NOTES_ENCRYPTION_CHOICE] = choice
+    if row is None:
+        db.add(UserPreference(user_id=user_id, preferences=stored))
+    else:
+        row.preferences = stored          # a new dict, so the change is tracked
+    return True
 
 
 @app.post("/users/me/welcome-tour/seen")
@@ -20893,6 +20917,10 @@ async def create_note_link(
     note = db.query(Note).filter(Note.id == payload.note_id, Note.owner_id == current_user.id).first()
     if not note:
         raise HTTPException(status_code=404, detail="Note not found")
+    if note.sealed_at is not None:
+        raise _note_refused("note_encrypted",
+                            "An encrypted note cannot be shared by a link. Make it readable again first.")
+    title, text = note.title or "", note.body or ""     # as they were read with that, not the words that stand in later
 
     tag = db.query(NoteLinkTag).filter(NoteLinkTag.id == payload.tag_id).first()
     if not tag or not tag.is_active:
@@ -20941,7 +20969,7 @@ async def create_note_link(
     link = NoteLink(
         owner_id=current_user.id, tag_id=tag.id, token_hash=_notelink_token_hash(token),
         token_len=pol["token_len"],
-        title_snapshot=note.title or "", body_snapshot=note.body or "",
+        title_snapshot=title, body_snapshot=text,
         secret_kind=pol["secret_kind"], password_hash=password_hash,
         expires_at=expires_at, max_uses=pol["max_uses"], message=_link_message(payload.message))
     account_limits.take_public_links_turn(db, current_user.id)
@@ -26334,9 +26362,18 @@ _NOTE_TITLE_MAX = 255
 _NOTE_BODY_MAX = 100_000
 
 
+class NoteSealed(BaseModel):
+    """A note as its owner's browser encrypted it (app/core/note_encryption.py), both in base64."""
+    key: str
+    text: str
+
+
 class NoteIn(BaseModel):
     title: str = ""
     body: str = ""
+    # An encrypted note instead of the two: its text is bound to the note's id, so the browser chooses that too.
+    id: Optional[uuid.UUID] = None
+    sealed: Optional[NoteSealed] = None
 
 
 class NoteUpdate(BaseModel):
@@ -26345,6 +26382,23 @@ class NoteUpdate(BaseModel):
     is_favorite: Optional[bool] = None
     # The note's revision this change of its title or text began from. A whole number: true is none.
     revision: Optional[int] = Field(None, strict=True, ge=1, le=_INT4_MAX)
+    # The note encrypted, for the revision after ``revision``; or, with title and body, that it is to be readable.
+    sealed: Optional[NoteSealed] = None
+    readable: bool = False
+
+
+class NoteBeside(BaseModel):
+    revision: int = Field(strict=True, ge=1, le=_INT4_MAX)
+    sealed: NoteSealed
+
+
+class NoteBesideConfirm(BaseModel):
+    revision: int = Field(strict=True, ge=1, le=_INT4_MAX)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class NotesEncryptionChoice(BaseModel):
+    choice: Literal["on", "later"]
 
 
 class NoteSend(BaseModel):
@@ -26357,6 +26411,7 @@ def _notes_denied_for_temp(current_user) -> bool:
     return bool(getattr(current_user, "_is_temp_session", False))
 
 
+_NOTE_TWO_TEXTS = "Send the note either readable or encrypted, not both."
 _NOTE_BODY_MAX_FLOOR = 100         # smallest an admin may set the note-size cap to
 _NOTE_BODY_MAX_CEILING = 1_000_000  # largest (guards memory / payload size)
 
@@ -26385,12 +26440,97 @@ def _clean_note_fields(title, body, max_body=_NOTE_BODY_MAX):
     return title, body
 
 
-def _note_dict(n) -> dict:
+def _note_refused(reason: str, detail: str, status_code: int = status.HTTP_409_CONFLICT, **more) -> RefusedWithMore:
+    return RefusedWithMore(status_code, detail=detail, more={"reason": reason, **more})
+
+
+def _note_changed(n) -> RefusedWithMore:
+    return _note_refused("note_changed", "This note was changed meanwhile. Nothing was saved.", revision=n.revision)
+
+
+def _notes_encryption(db, user) -> dict:
+    """What the page needs to know before it encrypts a note: whether it is ``offered`` to this person (the setting
+    says so and they have an encryption key), their ``choice`` (None until they made one), how many characters a note
+    may have, and how many of the notes GET /notes lists are ``readable`` and ``encrypted``."""
+    from sqlalchemy import func
+    from app.core import note_encryption_settings
+    from app.core.models import Note
+    row = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
+    encrypted = Note.sealed_at.isnot(None)
+    counted = {bool(is_so): n for is_so, n in db.query(encrypted, func.count()).filter(
+        Note.owner_id == user.id, Note.adopted.is_(True)).group_by(encrypted)}
+    return {
+        "offered": note_encryption_settings.offered() and _has_key_pair(db, user),
+        "choice": _sanitize_preferences(row.preferences if row else {}).get(NOTES_ENCRYPTION_CHOICE),
+        "max_chars": _note_max_chars(db),
+        "readable": counted.get(False, 0),
+        "encrypted": counted.get(True, 0),
+    }
+
+
+def _has_key_pair(db, user) -> bool:
+    from app.core.models import UserKeyPair
+    return db.query(UserKeyPair.id).filter(UserKeyPair.user_id == user.id).first() is not None
+
+
+def _refuse_encrypting_a_note(db, user) -> None:
+    """Before a note that is readable, or not there yet, becomes an encrypted one: the deployment offers it, and the
+    person can open it again and asked for it. A note already encrypted needs none of the three."""
+    from app.core import note_encryption_settings
+    if not note_encryption_settings.offered():
+        raise _note_refused("notes_encryption_off", "Encrypted notes are turned off here.", status.HTTP_403_FORBIDDEN)
+    if not _has_key_pair(db, user):
+        raise _note_refused("no_encryption_key", "Set up your encryption key first.")
+    row = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
+    if _sanitize_preferences(row.preferences if row else {}).get(NOTES_ENCRYPTION_CHOICE) != "on":
+        raise _note_refused("notes_encryption_not_chosen", "Turn on encryption for your notes first.")
+
+
+def _checked_sealed(db, sealed: NoteSealed):
+    """What the browser encrypted, as it is kept, or the refusal of what no browser wrote."""
+    from app.core import note_encryption
+    most = _note_max_chars(db)
+    try:
+        return note_encryption.checked(sealed.key, sealed.text, most + _NOTE_TITLE_MAX)
+    except note_encryption.TooLong:
+        raise _note_refused("note_too_long", f"Note is too long (max {most} characters)", status.HTTP_400_BAD_REQUEST)
+    except note_encryption.ShapeError:
+        raise _note_refused("note_not_sealed", "This is not an encrypted note. Nothing was saved.",
+                            status.HTTP_400_BAD_REQUEST)
+
+
+def _make_encrypted(n, key, text) -> None:
+    """``key`` and ``text`` are the note from here on, of the revision it has, and the words stand where its title and
+    text were."""
+    from app.core import note_encryption
+    n.sealed_key, n.sealed_text, n.sealed_revision = key, text, n.revision
+    if n.sealed_at is None:
+        n.sealed_at = datetime.utcnow()
+        n.title, n.body = note_encryption.PLACEHOLDER_TITLE, note_encryption.PLACEHOLDER_BODY
+
+
+def _sealed_where_encrypted() -> tuple:
+    """The key and the text of an encrypted note, for the statement that reads the note: they are of its revision only
+    when one statement reads all three. Nothing for a version that stands beside a readable text."""
+    from sqlalchemy import case
+    from app.core.models import Note
+    encrypted = Note.sealed_at.isnot(None)
+    return case((encrypted, Note.sealed_key)), case((encrypted, Note.sealed_text))
+
+
+def _note_dict(n, key=None, text=None) -> dict:
+    """``key`` and ``text``: of an encrypted note, as _sealed_where_encrypted read them with it. Without them they are
+    read now, which only whoever holds the note's lock may do."""
+    encrypted = n.sealed_at is not None
+    if encrypted and text is None:
+        key, text = n.sealed_key, n.sealed_text
     return {
         "id": str(n.id),
         "title": n.title or "",
         "body": n.body or "",
         "revision": n.revision,
+        "encrypted": encrypted,
+        **({"sealed": {"key": key, "text": base64.b64encode(text).decode("ascii")}} if encrypted else {}),
         "is_favorite": bool(n.is_favorite),
         "adopted": bool(n.adopted),
         "sent_from": n.sent_from_name if n.sent_from_user_id else None,
@@ -26400,15 +26540,19 @@ def _note_dict(n) -> dict:
     }
 
 
-def _answer_long(db, name: str, query, model, texts, page, as_rows, account_id, request=None):
+def _answer_long(db, name: str, query, model, texts, page, as_rows, account_id, request=None, also=(),
+                 weighs=None):
     """The answer of a list whose rows carry long texts (app/core/long_lists.py), whole or the page asked for.
     ``query`` says whose rows, which and in what order, and says it again for each part of a long one. ``as_rows``:
-    (session, the rows of a part) -> what is answered for them. Whoever is signed out or switched off while a long one
-    is on its way gets no further part (app/core/live_session.py)."""
+    (session, the rows of a part) -> what is answered for them. ``also``: columns read with each row, which is then (the
+    row, *them); ``weighs``: how many bytes of an answer they make. Whoever is signed out or switched off while a
+    long one is on its way gets no further part (app/core/live_session.py)."""
     from sqlalchemy import func
     from app.core import long_lists
     stored = sum((func.coalesce(func.octet_length(text), 0) for text in texts[1:]),
                  func.coalesce(func.octet_length(texts[0]), 0))
+    if weighs is not None:
+        stored = stored + func.coalesce(weighs, 0)
     sized = query.with_entities(model.id, stored)
     rows, total = (sized.all(), None) if page is None else paging.take(sized, page)
     rest = {} if page is None else {k: v for k, v in paging.envelope(name, [], total, page).items() if k != name}
@@ -26416,10 +26560,19 @@ def _answer_long(db, name: str, query, model, texts, page, as_rows, account_id, 
                 if request is not None else None)
 
     def read(session, ids):
-        there = {row.id: row for row in query.with_session(session).order_by(None).filter(model.id.in_(ids))}
+        asked = query.with_session(session).order_by(None).filter(model.id.in_(ids))
+        there = ({row[0].id: row for row in asked.add_columns(*also)} if also else {row.id: row for row in asked})
         return as_rows(session, [there[one] for one in ids if one in there])
     return long_lists.answer(db, name, [tuple(row) for row in rows], read, rest, account_id,
                              ended=asked_in and asked_in.ended, view=long_lists.its_own)
+
+
+def _notes_with_sealed():
+    """For _answer_long: the encrypted notes of a list go out as base64, a third longer than they are kept."""
+    from sqlalchemy import Integer, case, func
+    from app.core.models import Note
+    kept = func.octet_length(Note.sealed_text, type_=Integer)
+    return {"also": _sealed_where_encrypted(), "weighs": case((Note.sealed_at.isnot(None), kept * 4 // 3))}
 
 
 def _get_owned_note(db, current_user, note_id, *, to_change=False):
@@ -26451,7 +26604,8 @@ async def list_notes(
              .filter(Note.owner_id == current_user.id, Note.adopted.is_(True))
              .order_by(Note.is_favorite.desc(), Note.updated_at.desc(), Note.id))
     return _answer_long(db, "notes", query, Note, (Note.title, Note.body), page,
-                        lambda _session, rows: [_note_dict(n) for n in rows], current_user.id, request)
+                        lambda _session, rows: [_note_dict(*row) for row in rows], current_user.id, request,
+                        **_notes_with_sealed())
 
 
 @app.get("/notes/received")
@@ -26471,7 +26625,8 @@ async def list_received_notes(
              .filter(Note.owner_id == current_user.id, Note.adopted.is_(False))
              .order_by(Note.created_at.desc(), Note.id))
     return _answer_long(db, "notes", query, Note, (Note.title, Note.body), page,
-                        lambda _session, rows: [_note_dict(n) for n in rows], current_user.id, request)
+                        lambda _session, rows: [_note_dict(*row) for row in rows], current_user.id, request,
+                        **_notes_with_sealed())
 
 
 @app.post("/notes")
@@ -26480,17 +26635,37 @@ async def create_note(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """A new note of mine: ``title`` and ``body``, or ``id`` and ``sealed`` for one encrypted in the browser, for the
+    note's revision 1. An encrypted one is refused with a ``reason``: ``notes_encryption_off`` (403),
+    ``no_encryption_key``, ``notes_encryption_not_chosen`` or ``note_id_taken`` (409), and ``note_two_texts``,
+    ``note_id_needed``, ``note_not_sealed`` or ``note_too_long`` (400)."""
     from app.core.models import Note
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
-    title, text = _clean_note_fields(body.title, body.body, _note_max_chars(db))
-    if not title and not text:
-        raise HTTPException(status_code=400, detail="A note needs a title or some text")
-    n = Note(owner_id=current_user.id, title=title, body=text, adopted=True)
+    if body.sealed is not None:
+        if body.title or body.body:
+            raise _note_refused("note_two_texts", _NOTE_TWO_TEXTS, status.HTTP_400_BAD_REQUEST)
+        if body.id is None:
+            raise _note_refused("note_id_needed", "An encrypted note needs its id.", status.HTTP_400_BAD_REQUEST)
+        _refuse_encrypting_a_note(db, current_user)
+        n = Note(id=body.id, owner_id=current_user.id, revision=1, adopted=True)
+        _make_encrypted(n, *_checked_sealed(db, body.sealed))
+    else:
+        title, text = _clean_note_fields(body.title, body.body, _note_max_chars(db))
+        if not title and not text:
+            raise HTTPException(status_code=400, detail="A note needs a title or some text")
+        n = Note(owner_id=current_user.id, title=title, body=text, adopted=True)
     db.add(n)
-    db.commit()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        if body.sealed is None or db.query(Note.id).filter(Note.id == body.id).first() is None:
+            raise
+        raise _note_refused("note_id_taken", "There is a note with this id already. Nothing was saved.")
     db.refresh(n)
     out = _note_dict(n)
+    db.commit()
     _audit_change(db, current_user, "note_created", "note", n.id)
     return out
 
@@ -26501,9 +26676,14 @@ async def get_note(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from app.core.models import Note
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
-    return _note_dict(_get_owned_note(db, current_user, note_id))
+    row = db.query(Note, *_sealed_where_encrypted()).filter(
+        Note.id == note_id, Note.owner_id == current_user.id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Note not found")
+    return _note_dict(*row)
 
 
 @app.patch("/notes/{note_id}")
@@ -26517,17 +26697,50 @@ async def update_note(
     ``revision`` as it was read before the change, keeps two changes of the title or the text from undoing each other:
     when it is not the current one any more, nothing is changed and the answer is 409 with ``reason``
     ``note_changed`` and the current ``revision``. Without it the change replaces whatever is there. Every change of
-    the title or the text raises the revision by one; the star neither raises it nor asks for it."""
+    the title or the text raises the revision by one; the star neither raises it nor asks for it.
+
+    ``sealed`` instead of title and body, with ``revision``: the note encrypted in the browser for the revision after
+    that one, which it becomes, always. A readable note becomes an encrypted one so, under what POST /notes asks; an
+    encrypted one is saved so, whatever the setting and the person's choice are by then. Title or body for an encrypted
+    note is a page's that does not know it is one: 409 ``note_encrypted``; with ``readable``, ``revision`` and both of
+    them the note becomes readable again."""
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
     edited = body.title is not None or body.body is not None
+    if body.sealed is not None and (edited or body.readable):
+        raise _note_refused("note_two_texts", _NOTE_TWO_TEXTS, status.HTTP_400_BAD_REQUEST)
+    if body.readable and (body.title is None or body.body is None):
+        raise _note_refused("note_text_needed", "Send the title and the text of the note.",
+                            status.HTTP_400_BAD_REQUEST)
+    if (body.sealed is not None or body.readable) and body.revision is None:
+        raise _note_refused("note_revision_needed", "Say which revision of the note this is.",
+                            status.HTTP_400_BAD_REQUEST)
+    sealed = _checked_sealed(db, body.sealed) if body.sealed is not None else None
     max_chars = _note_max_chars(db) if edited else None
-    n = _get_owned_note(db, current_user, note_id, to_change=edited)
-    if edited:
-        if body.revision is not None and body.revision != n.revision:
-            raise RefusedWithMore(
-                status.HTTP_409_CONFLICT, detail="This note was changed meanwhile. Nothing was saved.",
-                more={"reason": "note_changed", "revision": n.revision})
+    # Under its lock for the star too: the answer may hold an encrypted text, which must be of the revision beside it.
+    n = _get_owned_note(db, current_user, note_id, to_change=True)
+    encrypted = n.sealed_at is not None
+    done = "note_updated" if edited or sealed is not None else None         # starring a note is not recorded
+    if edited and encrypted and not body.readable:
+        raise _note_refused("note_encrypted", "This note is encrypted. Reload the page.")
+    if done and body.revision is not None and body.revision != n.revision:
+        raise _note_changed(n)
+    if sealed is not None:
+        if not encrypted:
+            _refuse_encrypting_a_note(db, current_user)
+            done = "note_encrypted"
+        n.revision += 1
+        _make_encrypted(n, *sealed)
+    elif edited and encrypted:
+        # What was encrypted under a higher limit must not be kept from its owner by a lower one: a text that came out
+        # of the block has at most as many characters as the block has bytes.
+        from app.core import note_encryption
+        n.title, n.body = _clean_note_fields(
+            body.title, body.body, max(max_chars, note_encryption.block_of(len(n.sealed_text)) or 0))
+        n.sealed_key = n.sealed_text = n.sealed_revision = n.sealed_at = None
+        n.revision += 1
+        done = "note_made_readable"
+    elif edited:
         title, text = _clean_note_fields(
             n.title if body.title is None else body.title,
             n.body if body.body is None else body.body,
@@ -26536,6 +26749,7 @@ async def update_note(
             n.title = title
             n.body = text
             n.revision += 1
+            n.sealed_key = n.sealed_text = n.sealed_revision = None     # what stood beside it was of that text
     if body.is_favorite is not None:
         n.is_favorite = bool(body.is_favorite)
     # Read back before the lock goes: after it, the answer could be the text and the revision of a later save.
@@ -26543,9 +26757,127 @@ async def update_note(
     db.refresh(n)
     out = _note_dict(n)
     db.commit()
-    if edited:  # starring a note is not recorded
-        _audit_change(db, current_user, "note_updated", "note", note_id)
+    if done:
+        _audit_change(db, current_user, done, "note", note_id)
     return out
+
+
+@app.put("/notes/{note_id}/beside")
+async def keep_note_beside(
+    note_id: uuid.UUID,
+    body: NoteBeside,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Keep the encrypted version of a readable note's current revision beside its text, which stays the note until
+    the browser read this back and confirmed it. Another one replaces it, and a change of the text drops it. Answers
+    ``{"revision"}``. Refused as an encrypted new note is, and 409 ``note_changed`` or ``note_already_encrypted``."""
+    if _notes_denied_for_temp(current_user):
+        raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
+    sealed = _checked_sealed(db, body.sealed)
+    n = _get_owned_note(db, current_user, note_id, to_change=True)
+    if n.sealed_at is not None:
+        raise _note_refused("note_already_encrypted", "This note is encrypted already.", revision=n.revision)
+    if n.revision != body.revision:
+        raise _note_changed(n)
+    _refuse_encrypting_a_note(db, current_user)
+    n.sealed_key, n.sealed_text, n.sealed_revision = *sealed, n.revision
+    flag_modified(n, "updated_at")                      # as it stands: nothing the person sees was changed
+    revision = n.revision
+    db.commit()
+    return {"revision": revision}
+
+
+@app.get("/notes/{note_id}/beside")
+async def get_note_beside(
+    note_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """What PUT kept beside a readable note, to be opened and compared before it is confirmed: ``{"revision",
+    "sealed": {"key", "text"}}``. 404 ``nothing_beside`` when there is none, 409 ``note_already_encrypted`` when it is
+    the note by now."""
+    from app.core.models import Note
+    if _notes_denied_for_temp(current_user):
+        raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
+    row = db.query(Note.revision, Note.sealed_at, Note.sealed_key, Note.sealed_text).filter(
+        Note.id == note_id, Note.owner_id == current_user.id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Note not found")
+    if row.sealed_at is not None:
+        raise _note_refused("note_already_encrypted", "This note is encrypted already.", revision=row.revision)
+    if row.sealed_text is None:
+        raise _note_refused("nothing_beside", "There is no encrypted version of this note.",
+                            status.HTTP_404_NOT_FOUND)
+    return {"revision": row.revision,
+            "sealed": {"key": row.sealed_key, "text": base64.b64encode(row.sealed_text).decode("ascii")}}
+
+
+@app.post("/notes/{note_id}/beside/confirm")
+async def confirm_note_beside(
+    note_id: uuid.UUID,
+    body: NoteBesideConfirm,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The browser opened what GET answered and found the note in it: from here on it is the note, and the readable
+    text is gone. ``sha256`` names the bytes of the text it opened. Only for the same revision and the same bytes, under
+    the note's lock; asked again after it was done, it answers the same and does nothing. Answers ``{"revision",
+    "encrypted": true}``."""
+    from app.core import note_encryption
+    if _notes_denied_for_temp(current_user):
+        raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
+    n = _get_owned_note(db, current_user, note_id, to_change=True)
+    if n.revision != body.revision:
+        raise _note_changed(n)
+    revision, same = n.revision, n.sealed_text is not None and note_encryption.digest(n.sealed_text) == body.sha256
+    answer = {"revision": revision, "encrypted": True}
+    if n.sealed_at is not None:
+        if same:
+            return answer
+        raise _note_refused("note_already_encrypted", "This note is encrypted already.", revision=revision)
+    if n.sealed_text is None:
+        raise _note_refused("nothing_beside", "There is no encrypted version of this note.")
+    if not same:
+        raise _note_refused("beside_changed", "The encrypted version of this note was replaced meanwhile.")
+    _refuse_encrypting_a_note(db, current_user)
+    _make_encrypted(n, n.sealed_key, n.sealed_text)
+    flag_modified(n, "updated_at")
+    db.commit()
+    _audit_change(db, current_user, "note_encrypted", "note", note_id)
+    return answer
+
+
+@app.put("/notes/encryption-choice")
+async def choose_notes_encryption(
+    body: NotesEncryptionChoice,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Whether my notes are encrypted in the browser: ``on``, or ``later`` for not now. ``on`` needs that the deployment
+    offers it and that I have an encryption key. No note changes by it. Answers what GET /zk-enabled says of it."""
+    from app.core import note_encryption_settings
+    if _notes_denied_for_temp(current_user):
+        raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
+    if body.choice == "on":
+        if not note_encryption_settings.offered():
+            raise _note_refused("notes_encryption_off", "Encrypted notes are turned off here.",
+                                status.HTTP_403_FORBIDDEN)
+        if not _has_key_pair(db, current_user):
+            raise _note_refused("no_encryption_key", "Set up your encryption key first.")
+    user_id = current_user.id
+    changed = _keep_notes_encryption_choice(db, user_id, body.choice)
+    try:
+        db.commit()
+    except IntegrityError:
+        # Another request made the account's row first: keep the choice on it.
+        db.rollback()
+        changed = _keep_notes_encryption_choice(db, user_id, body.choice)
+        db.commit()
+    answer = _notes_encryption(db, current_user)
+    if changed:
+        _audit_change(db, current_user, "note_encryption_choice", "user", user_id, {"choice": body.choice})
+    return answer
 
 
 @app.delete("/notes/{note_id}")
@@ -26574,11 +26906,12 @@ async def adopt_note(
     """Add a received note to my own notes (it becomes a normal, editable note of mine)."""
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
-    n = _get_owned_note(db, current_user, note_id)
+    n = _get_owned_note(db, current_user, note_id, to_change=True)
     n.adopted = True
-    db.commit()
+    db.flush()
     db.refresh(n)
     out = _note_dict(n)
+    db.commit()
     _audit_change(db, current_user, "note_adopted", "note", note_id)
     return out
 
@@ -26597,6 +26930,9 @@ async def send_note(
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
     src = _get_owned_note(db, current_user, note_id)
+    if src.sealed_at is not None:
+        raise _note_refused("note_encrypted", "An encrypted note cannot be sent. Make it readable again first.")
+    title, text = src.title, src.body           # as they were read with that: later they may be the words that stand in
     if str(body.recipient_user_id) == str(current_user.id):
         raise HTTPException(status_code=400, detail="You cannot send a note to yourself")
     # Active, not external, and someone the sender may reach (app/core/contacts.py), from one statement: nobody by
@@ -26606,7 +26942,7 @@ async def send_note(
     if recipient is None:
         raise HTTPException(status_code=404, detail="Recipient not found")
     sender_name = current_user.username or (current_user.email or "Someone")
-    copy = Note(owner_id=recipient.id, title=src.title, body=src.body,
+    copy = Note(owner_id=recipient.id, title=title, body=text,
                 sent_from_user_id=current_user.id, sent_from_name=sender_name, adopted=False)
     db.add(copy)
     db.commit()

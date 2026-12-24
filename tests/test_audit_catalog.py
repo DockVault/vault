@@ -85,6 +85,7 @@ COMPUTED = {
      "if leaves else 'file_copy'"): ("file_moved_to_ordinary", "file_move", "file_copied_to_ordinary", "file_copy"),
     # A file that a browser begins to copy or move to another vault (POST .../carry).
     ("app/api/api_server.py", "carry_file", "action"): ("file_leaving_zero_knowledge", "file_download"),
+    ("app/api/api_server.py", "update_note", "done"): ("note_updated", "note_encrypted", "note_made_readable"),
     ("app/sftp/sftp_server.py", "rename",
      "'file_rename' if f is not None else 'folder_rename'"): ("file_rename", "folder_rename"),
     # The audit of a request on a link, made by _link_audit for the action it is given.
