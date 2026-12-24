@@ -1355,13 +1355,13 @@ def envelope_retire_transcript(**values) -> bytes:
 def check_envelope_retire(*, challenges: dict, account: ProofAccount, header: str, body: bytes, now: int,
                           stored_envelope_sha256: Optional[bytes], loss: list) -> str:
     """The server's check of operation 0x0A (14.5), in its order: the header, with the identity MAC alone; the signed
-    body, written again, with exactly the six keys, a component to retire, and ``gives_up`` null or one of those it
-    retires; a live challenge of the caller's from the account table, issued for 0x0A; the identity MAC. It is the
-    one proof of such a write: the envelope proof is absent. Then, under the account row lock
-    (``envelope_retire_decision``): ``replaces``, the key given up, the keys retired, the keys kept and the vaults
-    lost. The caller's key components are ``account.components``, by id with their status as read under that lock;
-    ``loss`` holds what the server finds that giving up the caller's key in use would lose, in the form of
-    ``lost_vaults`` (``lost_vaults``, the function, read under the locks)."""
+    body, written again, with exactly the six keys, a component to retire, none both kept and retired, and
+    ``gives_up`` null or one of those it retires; a live challenge of the caller's from the account table, issued
+    for 0x0A; the identity MAC. It is the one proof of such a write: the envelope proof is absent. Then, under the
+    account row lock (``envelope_retire_decision``): ``replaces``, the key given up, the keys retired, the keys kept
+    and the vaults lost. The caller's key components are ``account.components``, by id with their status as read
+    under that lock; ``loss`` holds what the server finds that giving up the caller's key in use would lose, in the
+    form of ``lost_vaults`` (``lost_vaults``, the function, read under the locks)."""
     try:
         challenge_id, mac_identity, mac_current, mac_new = parse_proof_header(header)
     except ValueError:
@@ -1370,6 +1370,7 @@ def check_envelope_retire(*, challenges: dict, account: ProofAccount, header: st
         return PROOF_MALFORMED
     value = signed_body_value(body)
     if value is None or tuple(value) != ENVELOPE_RETIRE_BODY_KEYS or not value["retires"] or \
+            set(value["keeps"]) & set(value["retires"]) or \
             (value["gives_up"] is not None and value["gives_up"] not in value["retires"]):
         return PROOF_MALFORMED
     row = _live_challenge(challenges, challenge_id, account.person_id, now, None)

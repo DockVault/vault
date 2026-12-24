@@ -1143,7 +1143,7 @@ async def _retire_private_key(http_request: Request, raw: bytes, current_user: U
     """The retire form of PUT /ecc/keys/private (key-proof design, 14.5): its shape before anything is spent (a pop,
     or no proof of 0x0A; the key proof's header; the body read as signed; the envelope's size and spelling); then
     the account challenge is spent; then, under the locks, the proof and what the write may do
-    (hybrid_keys.retire_envelope)."""
+    (hybrid_keys.retire_envelope). A proof that fails writes zk_key_update_pop_failed, as the replace form's does."""
     from app.api.api_server import _in_a_worker_thread
     from app.api.hybrid_key_routes import _identity_mac, _proof_challenge, _write
     from app.core import pq_wrap_marker
@@ -1170,10 +1170,20 @@ async def _retire_private_key(http_request: Request, raw: bytes, current_user: U
     if value["gives_up"] is not None:
         # Before anything is spent or written: busy there spends nothing.
         await _in_a_worker_thread(db, hybrid_keys.look_ahead, db, user_id)
-    captured = await _write(db, lambda: hybrid_keys.consume_account_challenge(
-        db, user_id, challenge_id, hybrid_keys.OP_ENVELOPE_RETIRE, at))
-    return await _write(db, lambda: hybrid_keys.retire_envelope(
-        db, user_id, username, value, raw, captured, identity_mac, at))
+    try:
+        captured = await _write(db, lambda: hybrid_keys.consume_account_challenge(
+            db, user_id, challenge_id, hybrid_keys.OP_ENVELOPE_RETIRE, at))
+        return await _write(db, lambda: hybrid_keys.retire_envelope(
+            db, user_id, username, value, raw, captured, identity_mac, at))
+    except zk_key_proof.KeyProofRefusal as refused:
+        # A proof that fails is recorded as the replace form records one, with its reason: the rate limit lets
+        # everything through while its store is away, and this row is what shows a burst then.
+        if refused.reason != "zk-key-proof-failed":
+            raise
+        db.rollback()
+        _audit_zk(db, current_user, "zk_key_update_pop_failed", resource_id=user_id, resource_type="user",
+                  details={"reason": getattr(refused, "why", "bad_proof")}, status="failure")
+        raise
 
 
 # NOTE: POST /ecc/vaults (create_vault_with_ecc) was REMOVED. It was a dead,

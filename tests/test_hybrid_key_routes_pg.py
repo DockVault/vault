@@ -721,15 +721,19 @@ BLOB = "eA=="
 
 
 def _retiring(monkeypatch, loss=()):
-    """The identity proof taken as passed (the offline tests check it), the loss read stood in for unless ``loss`` is
-    None (then the loss read's own function answers), and the audit rows queued for after the commit collected."""
+    """The identity proof taken as passed (the offline tests check it), and the loss read stood in for unless ``loss``
+    is None (then the loss read's own function answers)."""
     from app.services import key_loss
     monkeypatch.setattr(hybrid_keys, "check_identity", lambda *a: None)
     if loss is not None:
         monkeypatch.setattr(key_loss, "lost_vaults", lambda db, user_id: list(loss))
-    audits = []
-    monkeypatch.setitem(after_commit._HANDLERS, hybrid_keys.RETIRE_AUDIT, lambda items: audits.extend(items))
-    return audits
+
+
+def _recorded(pg, who) -> list:
+    """The account's audit rows, as (action, details), by action: the retirement writes them in its own commit."""
+    with pg.factory() as db:
+        return sorted((row.action, row.details) for row in db.query(m.AuditLog).filter(
+            m.AuditLog.resource_id == str(who)))
 
 
 def _retire(pg, who, *, keeps=(), retires=(), gives_up=None, lost=(), replaces=SEEDS_SHA256):
@@ -822,7 +826,7 @@ def _giving_up_world(pg) -> SimpleNamespace:
             db.flush()
             team_rows.append(row.id)
         w = SimpleNamespace(ada=ada.id, bob=bob.id, in_use=in_use.id, waiting=waiting.id, direct=direct.id,
-                            hier=hier.id, team_rows=team_rows)
+                            hier=hier.id, team_rows=team_rows, theirs=theirs.id)
         w.direct_1 = _wrap_row(db, direct.id, ada.id, in_use.id, "direct", 1)
         w.direct_2 = _wrap_row(db, direct.id, ada.id, in_use.id, "direct", 2)
         w.theirs_2 = _wrap_row(db, direct.id, bob.id, theirs.id, "direct", 2)
@@ -847,7 +851,7 @@ def test_giving_up_a_key_changes_its_rows_its_status_and_the_envelope_and_nothin
     as it was. Each row that changed is named."""
     from app.services import key_loss
     w = _giving_up_world(pg)
-    audits = _retiring(monkeypatch, loss=None)
+    _retiring(monkeypatch, loss=None)
     with pg.factory() as db:
         assert key_loss.lost_vaults(db, w.ada) == _loss(w)
         hybrid_keys.look_ahead(db, w.ada)
@@ -855,7 +859,8 @@ def test_giving_up_a_key_changes_its_rows_its_status_and_the_envelope_and_nothin
     answer = _retire(pg, w.ada, keeps=[w.waiting], retires=[w.in_use], gives_up=w.in_use, lost=_loss(w))
     assert answer["retired"] == [str(w.in_use)]
     changes = _changes(before, _every_table(pg))
-    assert sorted(changes) == ["key_wraps", "user_key_components", "user_keypairs"], sorted(changes)
+    assert sorted(changes) == ["audit_logs", "key_wraps", "user_key_components", "user_keypairs"], sorted(changes)
+    assert not changes["audit_logs"][0] and len(changes["audit_logs"][1]) == 2
     gone, came = (_rows_by_id(rows) for rows in changes["key_wraps"])
     deleted = {str(i) for i in (w.direct_1, w.index, w.teampriv_1, w.link)}
     kept = {str(i) for i in (w.direct_2, w.teampriv_2)}
@@ -871,7 +876,85 @@ def test_giving_up_a_key_changes_its_rows_its_status_and_the_envelope_and_nothin
     (pair,) = came
     assert came[pair]["encrypted_private_key"] == SEEDS_NEXT and came[pair]["updated_at"] != gone[pair]["updated_at"]
     assert {**came[pair], "encrypted_private_key": SEEDS, "updated_at": gone[pair]["updated_at"]} == gone[pair]
-    assert [a["retired"] for a in audits] == [[str(w.in_use)]] and audits[0]["rows_kept"] == 2
+    assert _recorded(pg, w.ada) == [
+        ("zk_key_components_retired", {"retired": [str(w.in_use)], "gave_up": str(w.in_use), "vaults_lost": 2,
+                                       "rows_kept": 2, "rows_deleted": 4}),
+        ("zk_passphrase_changed", None)]
+
+
+def _no_audit_row(monkeypatch):
+    """The retirement's audit row built without its action, so that the database refuses it."""
+    from app.services import audit_logger
+    real = audit_logger.AuditLogger.build_row
+
+    def build_row(self, **row):
+        made = real(self, **row)
+        if row.get("action") == hybrid_keys.RETIRED_ACTION:
+            made.action = None
+        return made
+    monkeypatch.setattr(audit_logger.AuditLogger, "build_row", build_row)
+
+
+def test_a_giving_up_whose_audit_row_the_database_refuses_changes_nothing_and_is_busy(pg, monkeypatch):
+    """The audit row goes in the write's own commit: refused, nothing of the giving up is left in any table, and the
+    answer is busy."""
+    from app.core import hash_slots
+    w = _giving_up_world(pg)
+    _retiring(monkeypatch, loss=None)
+    _no_audit_row(monkeypatch)
+    before = _every_table(pg)
+    with pytest.raises(hash_slots.Busy):
+        _retire(pg, w.ada, keeps=[w.waiting], retires=[w.in_use], gives_up=w.in_use, lost=_loss(w))
+    assert _changes(before, _every_table(pg)) == {}
+
+
+def test_a_deadlock_after_the_audit_rows_are_added_writes_them_once(pg, monkeypatch):
+    """A deadlock after the rows are added rolls them back with the giving up; the rerun writes each once."""
+    from sqlalchemy.exc import OperationalError
+    w = _giving_up_world(pg)
+    _retiring(monkeypatch, loss=None)
+    real, tries = hybrid_keys.record_retirement, []
+
+    def deadlocks_once(db, *args, **kwargs):
+        tries.append(1)
+        real(db, *args, **kwargs)
+        if len(tries) == 1:
+            raise OperationalError("SELECT 1", {}, SimpleNamespace(pgcode="40P01"))
+    monkeypatch.setattr(hybrid_keys, "record_retirement", deadlocks_once)
+    _retire(pg, w.ada, keeps=[w.waiting], retires=[w.in_use], gives_up=w.in_use, lost=_loss(w))
+    assert len(tries) == 2
+    assert [action for action, _d in _recorded(pg, w.ada)] == ["zk_key_components_retired", "zk_passphrase_changed"]
+
+
+def test_another_persons_key_named_to_retire_locks_none_of_their_vaults(pg, monkeypatch):
+    """A key of somebody else's named in retires is refused under the locks (key-in-use), as before, and until then it
+    holds none of that person's vaults: the vaults it locks are the caller's own."""
+    from app.services import kept_rows
+    w = _giving_up_world(pg)
+    _retiring(monkeypatch, loss=None)
+    with pg.factory() as db:
+        theirs = m.Vault(id=uuid.uuid4(), name="b", owner_id=w.bob, type="zero_knowledge")
+        db.add(theirs)
+        db.flush()
+        _member(db, theirs.id, w.bob, 1, "ECDH-P384-AES-GCM-DIRECT-V2")
+        _wrap_row(db, theirs.id, w.bob, w.theirs, "direct", 1)
+        theirs_id = str(theirs.id)
+        db.commit()
+    real, locked = kept_rows.lock_vaults, []
+
+    def lock_vaults(db, vault_ids):
+        ids = {str(v) for v in vault_ids}
+        locked.append(ids)
+        # Stopped before the lock, so that a write that would wait for that person's vault fails here at once.
+        assert theirs_id not in ids, "another person's vault is locked"
+        return real(db, vault_ids)
+    monkeypatch.setattr(kept_rows, "lock_vaults", lock_vaults)
+    before = _every_table(pg)
+    with pytest.raises(hybrid_keys.HybridKeyRefusal) as refused:
+        _retire(pg, w.ada, keeps=[w.in_use, w.waiting], retires=[w.theirs])
+    assert refused.value.reason == "key-in-use"
+    assert locked and all(ids == {str(w.direct), str(w.hier)} for ids in locked)
+    assert _changes(before, _every_table(pg)) == {}
 
 
 def test_each_row_is_judged_by_its_own_kind_whatever_the_vault_is_now(pg, monkeypatch):
@@ -905,7 +988,7 @@ def test_retiring_a_waiting_key_deletes_nothing_and_keeps_nothing(pg, monkeypatc
     before = _every_table(pg)
     _retire(pg, w.ada, keeps=[w.in_use], retires=[w.waiting])
     changes = _changes(before, _every_table(pg))
-    assert sorted(changes) == ["user_key_components", "user_keypairs"] and asked == []
+    assert sorted(changes) == ["audit_logs", "user_key_components", "user_keypairs"] and asked == []
     gone, came = (_rows_by_id(rows) for rows in changes["user_key_components"])
     assert list(came) == [str(w.waiting)] and came[str(w.waiting)]["status"] == "retired"
 

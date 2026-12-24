@@ -38,7 +38,7 @@ set_bare_api_env()
 
 import _app_on_postgres as app_pg  # noqa: E402
 from app.api import api_server as api  # noqa: E402
-from app.core import after_commit, database, deadlock_retry, hash_slots  # noqa: E402
+from app.core import database, deadlock_retry, hash_slots  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.services import hybrid_keys, key_loss, kept_rows, signed_bodies  # noqa: E402
@@ -205,7 +205,6 @@ def test_forty_writers_beside_a_giving_up_are_served_or_busy_and_the_rest_waits_
         vault_engine, watcher, monkeypatch):
     w = _seed(vault_engine)
     monkeypatch.setattr(hybrid_keys, "check_identity", lambda *a: None)
-    monkeypatch.setitem(after_commit._HANDLERS, hybrid_keys.RETIRE_AUDIT, lambda items: None)
     capacity = vault_engine.pool.size() + vault_engine.pool._max_overflow
     factory = database._require_session_factory()
 

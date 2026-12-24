@@ -11,7 +11,8 @@ Every write here runs in one transaction under the account row lock (FOR NO KEY 
 order's step 4, app/services/sign_in.py), and the rows of the key tables only after it. The rollback marker of keys
 (app/core/pq_wrap_marker.py) is written by the session's listeners in the same transaction as the first key
 (app/core/rollback_markers.py). A deadlock reruns the whole transaction (app/core/deadlock_retry.py); what is done
-once the write landed (the audit row) is queued with app/core/after_commit.py, so a rerun repeats nothing.
+once the write landed (the audit row) is queued with app/core/after_commit.py, so a rerun repeats nothing; the audit
+rows of an envelope write that retires keys are written in its own transaction instead (``record_retirement``).
 """
 
 from __future__ import annotations
@@ -214,29 +215,32 @@ def _write_statement_audit(items) -> None:
 after_commit.handler(STATEMENT_AUDIT, _write_statement_audit)
 
 
-RETIRE_AUDIT = "hybrid_key_retire_audit"
+RETIRED_ACTION = "zk_key_components_retired"
+PASSPHRASE_CHANGED_ACTION = "zk_passphrase_changed"
 
 
-def _write_retire_audit(items) -> None:
-    """The audit rows of the envelope writes that retired keys and committed, each in its own session."""
-    from app.core import database
+def record_retirement(db, user_id, username: str, value: dict, rows: dict) -> None:
+    """The audit rows of an envelope write that retires keys, added to its own transaction (AuditLogger.build_row),
+    so that its commit writes them with the change and its rollback drops them, and a rerun after a deadlock writes
+    them once: the keys retired, the key given up, how many vaults it lost and how many rows sealed to the keys it
+    kept and deleted; and, since the write replaces the envelope, the passphrase change every envelope write is
+    recorded as. A row that cannot be written stops the write: nothing is retired, and the answer is busy."""
+    from app.core import deadlock_retry, hash_slots
     from app.services.audit_logger import AuditLogger
-    for item in items:
-        session = database.SessionLocal()
-        username = item["username"]
-        try:
-            AuditLogger(session).log_action(
-                action="zk_key_components_retired", status="success", user_id=uuid.UUID(item["user_id"]),
-                username=username, resource_type="user", resource_id=item["user_id"],
-                details={"retired": item["retired"], "gave_up": item["gave_up"],
-                         "vaults_lost": item["vaults_lost"], "rows_kept": item["rows_kept"]})
-        except Exception:  # noqa: BLE001 -- an audit row never undoes the change it records
-            session.rollback()
-        finally:
-            session.close()
-
-
-after_commit.handler(RETIRE_AUDIT, _write_retire_audit)
+    try:
+        logger = AuditLogger(db)
+        named = dict(status="success", user_id=user_id, username=username, resource_type="user",
+                     resource_id=str(user_id))
+        db.add(logger.build_row(action=RETIRED_ACTION, details={
+            "retired": rows["retired"], "gave_up": value["gives_up"], "vaults_lost": len(value["lost_vaults"]),
+            "rows_kept": rows["kept"], "rows_deleted": rows["deleted"]}, **named))
+        db.add(logger.build_row(action=PASSPHRASE_CHANGED_ACTION, **named))
+        db.flush()
+    except Exception as exc:  # noqa: BLE001 -- whatever stops the row stops the write it records
+        if deadlock_retry.is_deadlock(exc):
+            raise
+        db.rollback()
+        raise hash_slots.Busy("the audit row") from None
 
 
 def _audit_later(db, user_id, username, row, status: str) -> None:
@@ -753,9 +757,13 @@ WEB_ONLY, KIT_ACKNOWLEDGED, VERIFIED = "web-only", "kit-acknowledged", "verified
 NOT_TAKEN_YET = ("failed", "failure-closed", "link-wrap", "verified-link")
 
 
-def proof_failed():
+def proof_failed(why: str = "bad_proof"):
+    """The one refusal of a proof that fails; ``why`` is the short reason the retire form's audit row names
+    (no_live_challenge, expired or bad_proof, the reasons of the replace form's), never told to the caller."""
     from app.services.zk_key_proof import KeyProofRefusal
-    return KeyProofRefusal("zk-key-proof-failed", ACCOUNT_PROOF_FAILED)
+    refused = KeyProofRefusal("zk-key-proof-failed", ACCOUNT_PROOF_FAILED)
+    refused.why = why
+    return refused
 
 
 def issue_account_challenge(db, user_id, op: int, at: datetime) -> dict:
@@ -788,10 +796,12 @@ def consume_account_challenge(db, user_id, challenge_id: str, op: int, at: datet
     lock_account(db, user_id)
     row = (db.query(ZkAccountChallenge).filter(ZkAccountChallenge.id == uuid.UUID(challenge_id))
            .with_for_update().first())
-    if row is None or row.user_id != user_id or at >= row.expires_at:
-        raise proof_failed()
+    if row is None or row.user_id != user_id:
+        raise proof_failed("no_live_challenge")
+    if at >= row.expires_at:
+        raise proof_failed("expired")
     if row.op != op:
-        raise proof_failed()
+        raise proof_failed("no_live_challenge")
     try:
         captured = {"server_private_pem": decrypt_secret_strict(row.server_private_key_sealed,
                                                                 SecretPurpose.ACCOUNT_CHALLENGE_KEY, row=str(row.id))}
@@ -801,7 +811,7 @@ def consume_account_challenge(db, user_id, challenge_id: str, op: int, at: datet
     db.delete(row)
     db.commit()
     if captured is None:
-        raise proof_failed()
+        raise proof_failed("no_live_challenge")
     return captured
 
 
@@ -947,13 +957,15 @@ def names_keys_to_retire(raw: bytes) -> bool:
 
 def read_retire_body(raw: bytes) -> dict:
     """The retire form's body, read as signed (key-proof design, 14.5): compact JSON with exactly its six keys in
-    their order, a key to retire, and ``gives_up`` null or one of those it retires. Checked before any challenge is
-    looked up, so a request of the wrong shape spends nothing."""
+    their order, a key to retire, no key both kept and retired, and ``gives_up`` null or one of those it retires.
+    Checked before any challenge is looked up, so a request of the wrong shape spends nothing."""
     from app.services import signed_bodies
     from app.services.zk_key_proof import malformed
     value = signed_bodies.value_of(raw)
     if value is None or tuple(value) != RETIRE_BODY_KEYS or not value["retires"]:
         raise malformed("the body is not the signed body of an envelope write that retires a key")
+    if set(value["keeps"]) & set(value["retires"]):
+        raise malformed("the body names a key both to keep and to retire")
     if value["gives_up"] is not None and value["gives_up"] not in value["retires"]:
         raise HybridKeyRefusal("gives-up-not-retired")
     return value
@@ -1026,8 +1038,8 @@ def retire_envelope(db, user_id, username: str, value: dict, raw: bytes, capture
     """The retire form's transaction (PUT /ecc/keys/private), once its challenge was spent: the locks of
     kept_rows.lock_for_giving_up, taken again while the set of vaults grows under them; the identity proof over the
     body as it arrived; ``retire_decision`` on rows read under those locks; then the rows sealed to the keys retired
-    are kept or deleted, the keys retired by an UPDATE, and the envelope stored, in one commit. The audit row is
-    written after it."""
+    are kept or deleted, the keys retired by an UPDATE, the envelope stored and the audit rows added
+    (``record_retirement``), in one commit."""
     from fastapi import HTTPException
     from app.core import deadlock_retry
     from app.core.models import UserKeyComponent, UserKeyPair
@@ -1053,9 +1065,7 @@ def retire_envelope(db, user_id, username: str, value: dict, raw: bytes, capture
     rows = kept_rows.give_up(db, user_id, retires, at)
     pair.encrypted_private_key = value["encrypted_private_key"]
     pair.updated_at = datetime.now(timezone.utc)
-    after_commit.later(db, RETIRE_AUDIT, {
-        "user_id": str(user_id), "username": username, "retired": rows["retired"], "gave_up": value["gives_up"],
-        "vaults_lost": len(value["lost_vaults"]), "rows_kept": rows["kept"]})
+    record_retirement(db, user_id, username, value, rows)
     db.commit()
     return {"ok": True, "message": "Encryption key saved.", "envelope_sha256": envelope_sha256(value[
         "encrypted_private_key"]), "retired": rows["retired"]}

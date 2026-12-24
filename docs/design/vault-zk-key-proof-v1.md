@@ -1249,7 +1249,8 @@ generations (hierarchical) of it that are lost, as the loss read named them (an 
 `gives_up` the component in use that the person agreed to give up, one of those in `retires`, or `null`,
 written out, when the write gives up none and retires only waiting keys. A body with five keys or seven, a
 key twice, `gives_up` left out, the string `"null"`, or a uuid in capitals or without its hyphens is
-malformed, and so is a `gives_up` that is not `null` and is not in `retires`.
+malformed, and so is a `gives_up` that is not `null` and is not in `retires`, and a component named both in
+`keeps` and in `retires` (no page sends one).
 `replaces` is `null`, written out, only while nothing is stored (a restore from an older kit by an account
 with a key in use and no envelope); `null` while an envelope is stored, or a hash while none is, is
 `envelope-changed`.
@@ -1347,9 +1348,18 @@ key it gave up (now retired) is looked at.
 A write with `retires` that carries a `pop` or no `0x0A` proof is refused (`retires-needs-retire-proof`), and
 so is a `0x0A` proof on a write without `retires` (`retire-proof-without-retires`). The second-factor check of
 the envelope write is asked before the challenge is consumed. A restore from a recovery kit that leaves out a
-`pending-pop` component retires it with this proof too, with `gives_up` `null`. A rewrite and a passphrase
-change retire nothing: they carry the envelope-change proof and name every component in `keeps`. A server that
-predates this operation refuses such a write, because it has no `pop`.
+`pending-pop` component retires it with this proof too, with `gives_up` `null`, and so does a passphrase
+change or a set-up that finds a `pending-pop` component: it leaves that component's seed out. A passphrase
+change whose envelope lacks the seed of the component in use gives it up, once the person has agreed, as a
+restore does. A rewrite retires nothing, and neither does a passphrase change while no component waits and the
+envelope holds every seed: they carry the envelope-change proof and name every component in `keeps`. A server
+that predates this operation refuses such a write, because it has no `pop`.
+
+The write's audit rows go in its own commit, so that both are written or neither: `zk_key_components_retired`
+(the components retired, the one given up, and how many vaults it lost and rows it kept and deleted) and
+`zk_passphrase_changed`, as every envelope write is recorded. A row that cannot be written stops the write,
+which is then busy. A proof that fails writes `zk_key_update_pop_failed` with its reason, as the envelope-change
+proof's failures do.
 
 ### 14.6 What the first text of section 14 said that no longer holds
 

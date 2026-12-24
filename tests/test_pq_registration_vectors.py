@@ -3935,8 +3935,10 @@ PINS = {
     ],
     (ENVELOPE_DOC, "## 9. ") + ("the kept kinds",): [
         "A rewrite retires nothing, and names every component in `keeps`. A passphrase change retires the person's "
-        "waiting key, if there is one, and nothing else: it leaves that key's seed out (section 8) and names it in "
-        "`retires`, with `gives_up` null, and every other component in `keeps`.",
+        "waiting key, if there is one: it leaves that key's seed out (section 8) and names it in `retires`, with "
+        "`gives_up` null, and every other component in `keeps`; where its envelope lacks the seed of the component "
+        "in use, it gives that one up too, once the person has agreed, as a restore does. A component in both "
+        "`keeps` and `retires` is malformed.",
         "but a direct or team private-key row whose epoch (direct) keeps no version-2 form, or whose generation "
         "(team private key) keeps none or has an epoch that keeps none. That row it keeps, whoever else holds a row "
         "of it, until the person states that they opened the row written to their new component (v3 design, section "

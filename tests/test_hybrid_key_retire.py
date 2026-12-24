@@ -72,6 +72,17 @@ def keys(w, who):
                 .filter(m.UserKeyComponent.user_id == who)}
 
 
+def recorded(w, who) -> list:
+    """The account's audit rows that the write's own transaction wrote, as (action, details), by action. The rows
+    the route writes after it (a failed proof's) go through log_action and are in ``w.audits``."""
+    with w.factory() as db:
+        return sorted((row.action, row.details) for row in db.query(m.AuditLog).filter(
+            m.AuditLog.resource_id == str(who)))
+
+
+RETIRED, PASSPHRASE = hybrid_keys.RETIRED_ACTION, hybrid_keys.PASSPHRASE_CHANGED_ACTION
+
+
 def a_person(w, owner, *, stored=SEEDS, waiting=True):
     """A person with a key in use and, unless asked otherwise, a waiting one."""
     who, public = owner(stored)
@@ -92,10 +103,12 @@ def test_a_restore_retires_a_waiting_key_by_name_and_keeps_the_key_in_use(world,
     assert keys(world, who) == {str(in_use): ("active", False), str(pending): ("retired", True)}
     # Retiring a waiting key loses nothing, so the loss is never asked for, before the locks or under them.
     assert loss.order == [] and account_challenges(world, who) == 0
-    [audit] = world.audits
-    assert (audit["action"], audit["resource_id"], audit["details"]) == (
-        "zk_key_components_retired", str(who),
-        {"retired": [str(pending)], "gave_up": None, "vaults_lost": 0, "rows_kept": 0})
+    # The write's audit rows are in its own commit: the keys removed, and the passphrase change every envelope write
+    # is recorded as. Nothing is written after it.
+    assert recorded(world, who) == [
+        (RETIRED, {"retired": [str(pending)], "gave_up": None, "vaults_lost": 0, "rows_kept": 0, "rows_deleted": 0}),
+        (PASSPHRASE, None)]
+    assert world.audits == []
 
 
 def test_giving_up_the_key_in_use_takes_the_loss_it_was_shown(world, owner, still, loss):
@@ -106,8 +119,8 @@ def test_giving_up_the_key_in_use_takes_the_loss_it_was_shown(world, owner, stil
     assert status == 200 and answer["retired"] == [str(in_use)]
     assert keys(world, who) == {str(in_use): ("retired", True), str(pending): ("pending-pop", False)}
     assert loss.asked == [who] and loss.order == ["before the locks", "under the locks"]
-    assert world.audits[0]["details"] == {"retired": [str(in_use)], "gave_up": str(in_use), "vaults_lost": 2,
-                                          "rows_kept": 0}
+    assert recorded(world, who)[0] == (RETIRED, {"retired": [str(in_use)], "gave_up": str(in_use), "vaults_lost": 2,
+                                                 "rows_kept": 0, "rows_deleted": 0})
 
 
 def test_giving_up_with_no_place_free_to_look_ahead_is_busy_and_spends_nothing(world, owner, still, loss,
@@ -147,7 +160,7 @@ def _refused(world, who, public, sent, reason, before):
     assert retire(world, who, public, sent)[::2] == refusal(reason), reason
     assert stored_envelope(world, who) == before[0] and keys(world, who) == before[1], reason
     assert account_challenges(world, who) == 0, "the challenge is spent whatever follows"
-    assert world.audits == []
+    assert world.audits == [] and recorded(world, who) == []
 
 
 def test_each_check_under_the_locks_refuses_and_writes_nothing(world, owner, still, loss):
@@ -282,6 +295,19 @@ def test_a_body_with_spaces_is_malformed(world, owner, still, loss):
     assert retire(world, who, public, sent)[0] == 400 and account_challenges(world, who) == 1
 
 
+def test_a_key_both_kept_and_retired_is_malformed_before_the_challenge_and_the_locks(world, owner, still, loss,
+                                                                                    monkeypatch):
+    who, public, in_use, pending = a_person(world, owner)
+    locked = []
+    monkeypatch.setattr(kept_rows, "lock_for_giving_up", lambda *a: locked.append(a))
+    for sent in (body(replaces=_sha(SEEDS), keeps=[in_use, pending], retires=[pending]),
+                 body(replaces=_sha(SEEDS), keeps=[pending, in_use], retires=[in_use], gives_up=in_use)):
+        status, _h, answer = retire(world, who, public, sent)
+        assert (status, answer["reason"]) == (400, "zk-key-proof-malformed")
+    assert account_challenges(world, who) == 2 and locked == [] and recorded(world, who) == []
+    assert keys(world, who) == {str(in_use): ("active", False), str(pending): ("pending-pop", False)}
+
+
 def test_a_key_given_up_that_it_does_not_retire_is_refused_before_the_challenge(world, owner, still, loss):
     who, public, in_use, pending = a_person(world, owner)
     sent = body(replaces=_sha(SEEDS), keeps=[in_use], retires=[pending], gives_up=in_use)
@@ -326,7 +352,11 @@ def test_a_failed_proof_spends_the_challenge_and_changes_nothing(world, owner, s
     assert retire(world, who, public, sent, issued=issued, mac=_mac(issued, server, who, public, sent, op=0x0A)
                   )[::2] == failed
     assert account_challenges(world, who) == 1 and keys(world, who)[str(pending)][0] == "pending-pop"
-    assert stored_envelope(world, who) == SEEDS and world.audits == []
+    assert stored_envelope(world, who) == SEEDS and recorded(world, who) == []
+    # Each failed proof is recorded as the replace form records one, with its reason and never the proof.
+    assert [(a["action"], a["status"], a["details"]) for a in world.audits] == [
+        ("zk_key_update_pop_failed", "failure", {"reason": why}) for why in ("bad_proof", "bad_proof",
+                                                                              "no_live_challenge")]
 
 
 def test_a_challenge_past_its_time_is_refused(world, owner, still, loss):
@@ -337,6 +367,7 @@ def test_a_challenge_past_its_time_is_refused(world, owner, still, loss):
     assert retire(world, who, public, sent, issued=issued, mac=_mac(issued, server, who, public, sent, op=0x0A)
                   )[::2] == proof_refusal("zk-key-proof-failed", hybrid_keys.ACCOUNT_PROOF_FAILED)
     assert keys(world, who)[str(pending)][0] == "pending-pop"
+    assert [a["details"] for a in world.audits] == [{"reason": "expired"}]
 
 
 # ------------------------------------------------------------------------------------- reruns and the busy answer
@@ -346,7 +377,7 @@ def _deadlock():
     return OperationalError("SELECT 1", {}, SimpleNamespace(pgcode="40P01"))
 
 
-def test_a_deadlock_reruns_the_whole_write_and_its_audit_is_sent_once(world, owner, still, loss, monkeypatch):
+def test_a_deadlock_reruns_the_whole_write_and_writes_its_audit_rows_once(world, owner, still, loss, monkeypatch):
     who, public, in_use, pending = a_person(world, owner)
     real, tries = kept_rows.give_up, []
 
@@ -358,7 +389,74 @@ def test_a_deadlock_reruns_the_whole_write_and_its_audit_is_sent_once(world, own
         return answer
     monkeypatch.setattr(kept_rows, "give_up", deadlocks_once)
     status, _h, answer = retire(world, who, public, body(replaces=_sha(SEEDS), keeps=[in_use], retires=[pending]))
-    assert status == 200 and answer["retired"] == [str(pending)] and len(tries) == 2 and len(world.audits) == 1
+    assert status == 200 and answer["retired"] == [str(pending)] and len(tries) == 2
+    assert [action for action, _d in recorded(world, who)] == [RETIRED, PASSPHRASE]
+
+
+def test_a_deadlock_after_the_audit_rows_are_added_drops_them_with_the_rest(world, owner, still, loss, monkeypatch):
+    """The rows are added before the commit: a deadlock then rolls them back with the change, and the rerun writes
+    them once."""
+    who, public, in_use, pending = a_person(world, owner)
+    real, tries = hybrid_keys.record_retirement, []
+
+    def deadlocks_once(db, *args, **kwargs):
+        tries.append(1)
+        real(db, *args, **kwargs)
+        if len(tries) == 1:
+            raise _deadlock()
+    monkeypatch.setattr(hybrid_keys, "record_retirement", deadlocks_once)
+    status, _h, answer = retire(world, who, public, body(replaces=_sha(SEEDS), keeps=[in_use], retires=[pending]))
+    assert status == 200 and len(tries) == 2
+    assert [action for action, _d in recorded(world, who)] == [RETIRED, PASSPHRASE]
+
+
+def test_a_deadlock_while_the_audit_rows_are_added_reruns_the_write_and_is_not_busy(world, owner, still, loss,
+                                                                                   monkeypatch):
+    """A deadlock is not a row that cannot be written: the whole write runs again, and writes each row once."""
+    from app.services import audit_logger
+    who, public, in_use, pending = a_person(world, owner)
+    real, tries = audit_logger.AuditLogger.build_row, []
+
+    def build_row(self, **row):
+        if row.get("action") == RETIRED:
+            tries.append(1)
+            if len(tries) == 1:
+                raise _deadlock()
+        return real(self, **row)
+    monkeypatch.setattr(audit_logger.AuditLogger, "build_row", build_row)
+    status, _h, answer = retire(world, who, public, body(replaces=_sha(SEEDS), keeps=[in_use], retires=[pending]))
+    assert status == 200 and len(tries) == 2
+    assert [action for action, _d in recorded(world, who)] == [RETIRED, PASSPHRASE]
+
+
+def _no_row(monkeypatch, how):
+    """The audit row of the retirement made impossible to write: built with an error, or built without its action, so
+    that the database refuses it."""
+    from app.services import audit_logger
+    real = audit_logger.AuditLogger.build_row
+
+    def build_row(self, **row):
+        if row.get("action") != RETIRED:
+            return real(self, **row)
+        if how == "not built":
+            raise RuntimeError("the audit row could not be built")
+        made = real(self, **row)
+        made.action = None
+        return made
+    monkeypatch.setattr(audit_logger.AuditLogger, "build_row", build_row)
+
+
+@pytest.mark.parametrize("how", ["not built", "refused by the database"])
+def test_a_retirement_whose_audit_row_cannot_be_written_retires_nothing_and_is_busy(world, owner, still, loss,
+                                                                                     monkeypatch, how):
+    who, public, in_use, pending = a_person(world, owner)
+    _no_row(monkeypatch, how)
+    loss.vaults = [{"vault_id": V1, "epochs": [1]}]
+    sent = body(replaces=_sha(SEEDS), keeps=[pending], retires=[in_use], gives_up=in_use, lost=loss.vaults)
+    status, headers, answer = retire(world, who, public, sent)
+    assert (status, answer["reason"], headers.get("retry-after")) == (503, "busy", "5")
+    assert keys(world, who) == {str(in_use): ("active", False), str(pending): ("pending-pop", False)}
+    assert stored_envelope(world, who) == SEEDS and recorded(world, who) == [] and world.audits == []
 
 
 def test_a_set_of_vaults_that_keeps_growing_under_the_locks_answers_busy(world, owner, still, loss, monkeypatch):
@@ -389,6 +487,32 @@ def test_a_set_of_vaults_that_grew_once_is_locked_again_and_the_write_goes_on(wo
     monkeypatch.setattr(kept_rows, "lock_for_giving_up", grows_once)
     status, _h, answer = retire(world, who, public, body(replaces=_sha(SEEDS), keeps=[in_use], retires=[pending]))
     assert status == 200 and len(grew) == 2
+
+
+def test_the_write_that_retires_asks_the_second_factor_before_its_budget_and_its_challenge(world, owner, still,
+                                                                                          loss, monkeypatch):
+    """The retire form is the envelope write: its second factor is asked before its rate budget is charged and before
+    its challenge is spent, and once passed the write is charged to the envelope write's own budget."""
+    import app.api.api_server as api
+    from fastapi import HTTPException
+    who, public, in_use, pending = a_person(world, owner)
+    issued, server = _challenge(world, who, "envelope_retire")
+    sent = body(replaces=_sha(SEEDS), keeps=[in_use], retires=[pending])
+    header = _header(issued["challenge_id"], _mac(issued, server, who, public, sent, op=0x0A))
+    asked = []
+
+    def step_up(_db, _user, _request, action):
+        asked.append(action)
+        raise HTTPException(status_code=403, detail={"second_factor_required": True, "action": action})
+    monkeypatch.setattr(api, "_enforce_step_up", step_up)
+    world.limits.clear()
+    assert retire(world, who, public, sent, header=header)[0] == 403
+    assert asked == ["account.encryption_key.replace"] and world.limits == []
+    assert account_challenges(world, who) == 1 and stored_envelope(world, who) == SEEDS
+    assert keys(world, who)[str(pending)][0] == "pending-pop"
+    monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    assert retire(world, who, public, sent, header=header)[0] == 200
+    assert [prefix for prefix, _limit, _window in world.limits] == ["ecc:key_update"]
 
 
 def test_a_temporary_sign_in_is_refused_before_anything(world, owner, still, loss):

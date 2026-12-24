@@ -27,7 +27,7 @@ set_bare_api_env()
 import _app_on_postgres as app_pg  # noqa: E402
 import _key_loss_worlds as kw  # noqa: E402
 from app.api import api_server as api  # noqa: E402
-from app.core import after_commit, database, deadlock_retry, deployment_profile, pq_retire_marker  # noqa: E402
+from app.core import database, deadlock_retry, deployment_profile, pq_retire_marker  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.services import hybrid_keys, key_loss, signed_bodies  # noqa: E402
 
@@ -245,7 +245,6 @@ def test_a_second_giving_up_leaves_the_kept_rows_of_the_first_as_they_are(app, m
     """The member gives up their key in use too: it goes, with the rows sealed to it, and the row kept from the first
     giving up stays as it was."""
     monkeypatch.setattr(hybrid_keys, "check_identity", lambda *a: None)
-    monkeypatch.setitem(after_commit._HANDLERS, hybrid_keys.RETIRE_AUDIT, lambda items: None)
     w, _plain = _twins(app)
     before = _rows(app, recipient_id=w["member"])
     with app() as db:

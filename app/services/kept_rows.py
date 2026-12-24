@@ -55,12 +55,16 @@ def team_generations_without_version_2(db, pairs) -> list:
 
 def vaults_touched(db, user_id, component_ids) -> list:
     """The vaults a retirement reads: those where the person holds a key row, and those of the rows sealed to the
-    components it retires; in id order, the order their rows are locked in."""
-    from app.core.models import KeyWrap, VaultMemberKey
+    components it retires that are the person's own; in id order, the order their rows are locked in. Another
+    person's key named in a write is refused under the locks (key-in-use), and until then it holds none of their
+    vaults."""
+    from app.core.models import KeyWrap, UserKeyComponent, VaultMemberKey
     ids = {v for (v,) in db.query(VaultMemberKey.vault_id).filter(VaultMemberKey.user_id == user_id).distinct()}
     if component_ids:
         ids |= {v for (v,) in db.query(KeyWrap.vault_id)
-                .filter(KeyWrap.recipient_user_component_id.in_(list(component_ids)), KeyWrap.vault_id.isnot(None))
+                .join(UserKeyComponent, UserKeyComponent.id == KeyWrap.recipient_user_component_id)
+                .filter(UserKeyComponent.user_id == user_id, UserKeyComponent.id.in_(list(component_ids)),
+                        KeyWrap.vault_id.isnot(None))
                 .distinct()}
     return sorted(ids, key=str)
 

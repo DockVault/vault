@@ -160,6 +160,8 @@ class Server {
             throw refusal(409, `pq-key-${this.state === 'off' ? 'writes-off' : 'waiting'}`);
         }
         const gives = given.gives_up || null;
+        // A key named both to keep and to retire is malformed: no write of the page names one.
+        if ((given.keeps || []).some(id => retires.includes(id))) throw refusal(400, 'zk-key-proof-malformed');
         if (gives !== null && !retires.includes(gives)) throw refusal(422, undefined, 'body.gives_up: not retired');
         const used = this.live().filter(r => r.status === 'active').map(r => r.id);
         if (gives !== null && !used.includes(gives)) throw refusal(409, 'gives-up-not-in-use');

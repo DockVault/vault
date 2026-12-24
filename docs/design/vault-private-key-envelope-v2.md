@@ -468,8 +468,10 @@ temporary credential. A write carries, beside the new text and its proof:
   lose. That proof also names the component in use the person gives up (`gives_up`), or none: only the
   component in use is given up, and any other component it retires must be waiting. A rewrite retires
   nothing, and names every component in `keeps`. A passphrase change retires the person's waiting key, if
-  there is one, and nothing else: it leaves that key's seed out (section 8) and names it in `retires`, with
-  `gives_up` null, and every other component in `keeps`. Giving up a component that is a
+  there is one: it leaves that key's seed out (section 8) and names it in `retires`, with `gives_up` null,
+  and every other component in `keeps`; where its envelope lacks the seed of the component in use, it gives
+  that one up too, once the person has agreed, as a restore does. A component in both `keeps` and `retires`
+  is malformed. Giving up a component that is a
   vault's only way to some of its keys needs the confirmation of section 10; retiring a waiting one loses
   nothing, since nothing is sealed to it. Outside a restore from a recovery kit the page does not ask the
   person: it keeps a component whose seed its envelope holds, and retires a `pending-pop` one whose seed it
