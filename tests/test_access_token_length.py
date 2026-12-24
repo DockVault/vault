@@ -126,7 +126,8 @@ def test_a_signed_in_route_answers_it_as_any_invalid_token(decodes, make):
     over = _refusal(S.get_current_user, make())
     assert over[0] == 401
     assert over == _refusal(S.get_current_user, "not-a-token")
-    assert decodes == ["not-a-token"]
+    # The short one twice: for who it names, then for whether it only ran out (only_ran_out). The long one never.
+    assert decodes == ["not-a-token"] * 2
 
 
 @pytest.mark.parametrize("make", [_signed_over_the_limit, lambda: FLAT], ids=["signed", "flat"])
