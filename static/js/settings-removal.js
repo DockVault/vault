@@ -121,7 +121,7 @@
             const said = el('p', 'text-secondary text-sm', 'Asked for by ');
             said.append(People.name(r.requested_by || 'an administrator', r.requested_by_id));
             let text = ` on ${when(r.requested_at)}`;
-            if (r.status === 'pending') text += `; runs on ${when(r.effective_at)} unless it is cancelled.`;
+            if (r.status === 'pending') text += `; runs on ${when(r.effective_at)}${r.cancellable ? ' unless it is cancelled' : ''}.`;
             else if (r.status === 'running') text += `; running since ${when(r.started_at)}.`;
             else if (r.status === 'completed') text += `; completed on ${when(r.completed_at)}.`;
             else if (r.status === 'cancelled') {

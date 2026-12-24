@@ -110,6 +110,8 @@
 .act-integrity-warning { color: var(--warning, #d68910); }
 /* What the list and the band say of archived days (static/js/activity-archive.js). */
 .act-archive-note { margin: 6px 0 10px; overflow-wrap: anywhere; }
+.act-no-addresses { margin: 0 0 10px; color: var(--text-secondary); }
+#activity-section.no-addresses .activity-table .act-c-ip { display: none; }
 #activity-section.is-blocked .act-band, #activity-section.is-blocked .act-toolbar,
 #activity-section.is-blocked .act-body, #activity-section.is-blocked .act-live,
 #activity-section.is-blocked .act-head-tools { display: none; }

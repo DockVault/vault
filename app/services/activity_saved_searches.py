@@ -9,7 +9,7 @@ import unicodedata
 import uuid
 from typing import Any, Dict, Optional
 
-from app.core import audit_catalog
+from app.core import addresses, audit_catalog
 from app.services import activity_events as ev
 
 # The most saved searches one person keeps.
@@ -76,7 +76,7 @@ def clean_name(name: Any) -> str:
 
 def clean_filters(raw: Any, held_in_full=None) -> Dict[str, Any]:
     """The filters to store: only the listed keys, each checked; empty values left out. A typed name is kept
-    as typed_as_recorded says (``held_in_full``: see there)."""
+    as typed_as_recorded says (``held_in_full``: see there). An address is left out in a vault that keeps none."""
     if raw is None:
         return {}
     if not isinstance(raw, dict):
@@ -87,7 +87,7 @@ def clean_filters(raw: Any, held_in_full=None) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     for key, (kind, bound) in FIELDS.items():
         value = raw.get(key)
-        if value in (None, "", []):
+        if value in (None, "", []) or (key == "ip" and not addresses.keeps_addresses()):
             continue
         if kind == "choices":
             if isinstance(value, str):

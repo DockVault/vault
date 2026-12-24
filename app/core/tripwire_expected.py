@@ -30,7 +30,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
-from app.core import tripwire
+from app.core import addresses, tripwire
 
 DEFAULT_DAYS = 90
 MIN_DAYS, MAX_DAYS = 1, 90
@@ -102,6 +102,8 @@ def normalize_match(match) -> Dict[str, Any]:
     for key, value in match.items():
         if key not in MATCH_FIELDS:
             raise Refused(f"a match names only these fields: {', '.join(MATCH_FIELDS)}")
+        if key == "client_ip" and not addresses.keeps_addresses():
+            raise Refused("this vault keeps no addresses, so a match cannot name one")
         try:
             out[key] = tripwire.FIELDS[key](value)
         except tripwire._Refusal as refusal:

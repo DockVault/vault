@@ -26,6 +26,7 @@ from typing import Optional
 
 from sqlalchemy import or_
 
+from app.core import addresses
 from app.core import settings_registry as registry
 
 WINDOW_KEY = "security_record_days"
@@ -40,6 +41,7 @@ NAME_TOKEN = "{username}"
 ADDRESS_TOKEN = "{ip_address}"
 CLEARED_NAME = "(name removed)"
 CLEARED_ADDRESS = "(address removed)"
+NO_ADDRESS = "an address this vault does not keep"
 
 registry.register(registry.SettingSpec(
     level=registry.ADVANCED, since="0.34.0", step_up=registry.MANAGED_STEP_UP,
@@ -131,7 +133,8 @@ def render_message(alert) -> str:
     if NAME_TOKEN in text:
         text = text.replace(NAME_TOKEN, alert.username if alert.username else CLEARED_NAME)
     if ADDRESS_TOKEN in text:
-        text = text.replace(ADDRESS_TOKEN, alert.ip_address if alert.ip_address else CLEARED_ADDRESS)
+        cleared = CLEARED_ADDRESS if addresses.keeps_addresses() else NO_ADDRESS
+        text = text.replace(ADDRESS_TOKEN, alert.ip_address if alert.ip_address else cleared)
     return text
 
 

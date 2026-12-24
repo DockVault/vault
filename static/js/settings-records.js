@@ -108,14 +108,43 @@
         renderNote();
     }
 
+    // A vault told to keep no addresses (KEEP_NO_ADDRESSES in .env): that it is on, that no page turns it off, what
+    // it changes, and how far the addresses stored before have gone.
+    function renderNoAddresses() {
+        const box = byId('recording-no-addresses');
+        if (!box) return;
+        const state = S.data.addresses;
+        box.hidden = !state;
+        box.replaceChildren();
+        if (!state) return;
+        const said = box.appendChild(el('div'));
+        const on = el('p');
+        on.appendChild(el('strong', null, 'This vault keeps no addresses.'));
+        on.appendChild(document.createTextNode(' KEEP_NO_ADDRESSES=true in .env asks for it, and no page turns it off.'));
+        said.append(on, el('p', null, 'No event, session, alert, notice, email, export or log of this vault says which ' +
+            'address somebody connected from. Wrong passwords and other tries are still limited by place, under a ' +
+            'random code that is only in memory and new every day. An event can no longer be traced to a network.'));
+        const when = (text) => { const at = new Date(text); return Number.isNaN(at.getTime()) ? text : at.toLocaleString(); };
+        if (state.fresh) return;
+        if (state.cleared_at) {
+            said.appendChild(el('p', null, `The addresses it stored before are gone since ${when(state.cleared_at)}. ` +
+                'Older backups still hold them.'));
+        } else {
+            said.appendChild(el('p', null, 'The addresses it stored before are being taken out' +
+                (state.since ? ` since ${when(state.since)}` : '') +
+                (state.waits && state.waits.length ? `. Still to do: ${state.waits.join('; ')}.` : ', within a day.')));
+        }
+    }
+
     function renderNote() {
+        renderNoAddresses();
         const note = byId('recording-levels-note');
         if (!note) return;
         const parts = [];
         if (S.data.locked) {
             parts.push(`The deployment sets these levels (${S.data.lock_line}): each is its .env limit.`);
         }
-        if (S.data.ip_full_days > 0) {
+        if (S.data.ip_full_days > 0 && !S.data.addresses) {
             parts.push(`An address recorded in full is shortened to its network once its row is ${S.data.ip_full_days} ` +
                 `day${S.data.ip_full_days === 1 ? '' : 's'} old, and in a day the archive holds once the whole ` +
                 'day is that old (up to a day later; "Keep full addresses in audit rows for", under Retention).');

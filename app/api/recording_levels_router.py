@@ -146,7 +146,15 @@ def describe(db: Session) -> dict:
                     for name, levels in PRESETS.items()],
         "sftp": {"same_version": check.ok, "explain": check.explain()},
         "history": _history(db),
+        **_no_addresses(db),
     }
+
+
+def _no_addresses(db: Session) -> dict:
+    """In a vault told to keep no addresses, how far those it stored before have gone; else nothing."""
+    from app.core import address_removal
+    state = address_removal.status(db)
+    return {} if state["kept"] else {"addresses": state}
 
 
 @router.get("/settings/recording")

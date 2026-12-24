@@ -3313,7 +3313,9 @@
 
     // ---- Most active ----
 
-    function mostActiveMode() { return storeGet('activity.mostActive') === 'addresses' ? 'addresses' : 'people'; }
+    function mostActiveMode() {
+        return !S.noAddresses && storeGet('activity.mostActive') === 'addresses' ? 'addresses' : 'people';
+    }
 
     function renderActivePanel() {
         const panel = $('act-p-active');
@@ -3332,7 +3334,7 @@
             toggle.appendChild(b);
         });
         roving(toggle, 'button', 'x');
-        head.appendChild(toggle);
+        if (!S.noAddresses) head.appendChild(toggle);
         panel.appendChild(head);
         const plot = el('div', 'act-plot act-rank');
         panel.appendChild(plot);
@@ -4200,7 +4202,7 @@
         aInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); applyIp(); } });
         aInput.addEventListener('blur', applyIp);
         addr.append(aInput, aErr);
-        body.appendChild(addr);
+        if (!S.noAddresses) body.appendChild(addr);
 
         // Temporary credential
         const tc = fpSection('tc', 'Temporary credential');
@@ -4966,6 +4968,10 @@
             } catch (_) { info = null; }
         }
         if (info && (info.is_temp_session || info.is_scoped_temp)) { block('temp'); return false; }
+        // A vault that keeps no addresses says so once; no column, filter or chart of them is left.
+        S.noAddresses = !!(info && info.keeps_no_addresses === true);
+        $('activity-section').classList.toggle('no-addresses', S.noAddresses);
+        $('act-no-addresses').hidden = !S.noAddresses;
         if (S.blocked) unblock();
         return true;
     }
