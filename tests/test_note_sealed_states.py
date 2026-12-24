@@ -102,7 +102,7 @@ def test_the_row_is_there_exactly_while_a_note_is_encrypted(db):
     owner = _person(db)
     _note(db, owner)
     beside = _note(db, owner, "beside")
-    assert not _marked(db)
+    assert not marker.holds(db) and not _marked(db)
     beside.sealed_at, beside.title, beside.body = WHEN, *WORDS.values()
     db.commit()
     assert _marked(db)

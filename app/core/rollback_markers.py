@@ -73,11 +73,11 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 
 Each row asks for the release that introduced it (Row.introduced): 0.37.0 for the first rows, 0.39.0 for
 ``run-administrators``, 0.40.0 for the two of the rooms and ``cases-asking-for-chats``, 0.41.0 for
-``people-group-choices`` and the hybrid keys, 0.42.0 for the two of addresses, 0.43.0 for the
-encrypted notes. A build made before that release asks for its own version instead, so it starts on its own data
-(required_version). A row about records no release up to 0.42
-reads (the version-3 wraps and the vaults that only they open) asks for 0.43.0, so that none of them starts on data a
-later release wrote; a release without the reader raises it, the one that brings the reader makes it its own version
+``people-group-choices`` and the hybrid keys, 0.42.0 for the two of addresses, 0.43.0 for the encrypted notes. A build
+made before that release asks for its own version instead, so it starts on its own data (required_version). A row about
+records no release up to 0.42 reads (the version-3 wraps and the vaults that only they open) asks for 0.43.0, so that
+none of them starts on data a later release wrote; a release without the reader raises it, the one that brings the
+reader makes it its own version
 (see ROWS). A build older than the version a row already asks for leaves that row as it is, also when
 ALLOW_START_ON_NEWER_DATA started it (recording_marker.asks_above_this_build).
 
