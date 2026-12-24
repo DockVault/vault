@@ -7,7 +7,9 @@ notices name nobody by then (app/core/push_notices.py), the look, and the script
 the person: what a sign-out by the button leaves, and the id the address was given for.
 
   * the same person signs in again: the switch stands as they left it, and the server has the same address again;
-  * another person signs in: the address of the first is given up.
+  * another person signs in: the address of the first is given up;
+  * somebody signs in with a temporary credential of the first person, which carries that person's id: the same, with
+    the notices shown, and the server deletes the device; so do the notices go where the browser gave the address up.
 
 The push service is not reached (tests/test_ui_push.py's stand-in answers for it); the worker's registration is the
 browser's own, which is what the header Clear-Site-Data would end.
@@ -20,7 +22,7 @@ from playwright.sync_api import expect
 
 from _sf_helpers import put_settings_allowing_longer_sessions
 from _ui_hand_over import expect_reason_once, mark_old, sign_in_on_the_tab, wait_replaced
-from conftest import BASE_URL, unique
+from conftest import ApiClient, BASE_URL, unique
 from test_ui_push import FAKE_PUSH, _endpoints, _fake, _sign_out_through_the_menu, _turn_on, _until
 
 pytestmark = pytest.mark.ui
@@ -181,3 +183,98 @@ def test_notices_and_the_kept_scripts_outlast_a_session_that_ran_out(browser_tha
     pressed = page.evaluate(HELD)
     assert set(held["local"]) - set(pressed["local"]) == {OWNER}, (sorted(held["local"]), sorted(pressed["local"]))
     assert set(held["session"]) <= set(pressed["session"]), (sorted(held["session"]), sorted(pressed["session"]))
+
+
+# One that stays until somebody closes it: Chromium puts any other away by itself after half a minute where the system
+# has no list of notices. Playwright's Firefox, without a screen, can show none.
+SHOW = """async (body) => {
+  const reg = await navigator.serviceWorker.ready;
+  await reg.showNotification('ada', { body, tag: 'chat-1', requireInteraction: true, data: { url: '/', ring: false } });
+}"""
+SHOWN = """async () => {
+  const reg = await navigator.serviceWorker.getRegistration('/');
+  return reg ? (await reg.getNotifications()).map((n) => n.title + ': ' + n.body) : null;
+}"""
+
+
+def _temporary_credential_of(person):
+    owner = ApiClient(BASE_URL)
+    owner.login(person["_username"], person["_password"])
+    made = owner.post("/auth/temp-credentials", json={"validity_minutes": 30})
+    assert made.status_code == 200, made.text
+    return {"_username": made.json()["temp_username"], "_password": made.json()["credential"]}
+
+
+def _shows_nothing_of_the_last_person(page):
+    _until(lambda: page.evaluate(SHOWN) == [], "a notice of the last person is still on the screen")
+    _until(lambda: _fake(page)["sub"] is None, "the last person's push address is still held")
+    assert page.evaluate("(k) => localStorage.getItem(k)", OWNER) is None
+
+
+def test_somebody_else_sees_none_of_the_notices_a_session_that_ran_out_left(browser_that_shows_notices, people, admin,
+                                                                            admin_creds):
+    """The person who signs in next: with a temporary credential of the first person, or with an account of their own in
+    a browser that gave the first one's address up by itself."""
+    first, other = people["open"], people["closed"]
+    left = ["ada: New message"] if browser_that_shows_notices.engine == "chromium" else []
+    handed_on = [_temporary_credential_of(first), _temporary_credential_of(first)]
+    before = admin.get("/settings").json().get("session_timeout") or 0
+    tabs, errors = [], []
+    assert admin.put("/settings", json={"session_timeout": 2}).status_code in (200, 204)
+    try:
+        for person in (first, other):
+            context = browser_that_shows_notices.new_context(base_url=BASE_URL, permissions=["notifications"])
+            context.add_init_script(FAKE_PUSH)
+            page = context.new_page()
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            sign_in_on_the_tab(page, person)
+            _turn_on(page)
+            page.locator("#push-notices-modal .modal-close").click()
+            if left:
+                page.evaluate(SHOW, "New message")
+            assert page.evaluate(SHOWN) == left
+            mark_old(page)
+            tabs.append(page)
+    finally:
+        restored = put_settings_allowing_longer_sessions(admin, admin_creds["password"], {"session_timeout": before})
+        assert restored.status_code in (200, 204), restored.text
+    for page, person in zip(tabs, (first, other)):
+        wait_replaced(page, timeout=150000)
+        assert page.evaluate(SHOWN) == left, "the run-out took the notice from the person's own screen"
+        assert page.evaluate("(k) => localStorage.getItem(k)", OWNER) == str(person["id"])
+        assert len(_endpoints(person["id"])) == 1
+
+    # Their own temporary credential, twice, each time somebody they gave it to.
+    page = tabs[0]
+    for credential in handed_on:
+        sign_in_on_the_tab(page, credential)
+        _shows_nothing_of_the_last_person(page)
+        _until(lambda: _endpoints(first["id"]) == [], "the server kept the device of the first person")
+        page.click("#profile-btn")
+        page.click("#push-notices-btn")
+        dialog = page.locator("#push-notices-modal")
+        expect(dialog).to_contain_text("A temporary credential cannot turn on notices.")
+        expect(dialog.get_by_role("checkbox", name="Notices on this device")).to_have_count(0)
+        refused = page.evaluate("() => Push.turnOn().then(() => 'turned on', (e) => e.message)")
+        assert refused == "Notices cannot be turned on here."
+        assert _fake(page)["subscribed"] == 1 and _endpoints(first["id"]) == []
+        _sign_out_through_the_menu(page)
+
+    # The first person again: off, as nobody turned them on for this sign-in, and turned on again as at first.
+    sign_in_on_the_tab(page, first)
+    page.click("#profile-btn")
+    page.click("#push-notices-btn")
+    device = page.locator("#push-notices-modal").get_by_role("checkbox", name="Notices on this device")
+    expect(device).to_be_enabled(timeout=15000)
+    expect(device).not_to_be_checked()
+    page.locator("#push-notices-modal .modal-close").click()
+    _turn_on(page)
+    _until(lambda: _endpoints(first["id"]) == [_fake(page)["sub"]["endpoint"]], "notices did not come on again")
+
+    # The browser gave the other person's address up by itself, and somebody else signs in.
+    page = tabs[1]
+    page.evaluate("""() => { const fake = JSON.parse(localStorage.getItem('__fake_push'));
+                             fake.sub = null; localStorage.setItem('__fake_push', JSON.stringify(fake)); }""")
+    sign_in_on_the_tab(page, people["next"])
+    _shows_nothing_of_the_last_person(page)
+    assert errors == [], errors

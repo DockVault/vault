@@ -11,9 +11,10 @@
  * After a sign-out the person asks for, or once another account signs in here, a shared computer shows none of the
  * last person's notices: the sign-out turns them off in the browser too and closes the notices it shows (the server
  * deletes the device with the session), and a sign-in finding the browser's push address given for another account
- * turns it off and closes them before anything else. A session that runs out, or that the server refuses, keeps the
- * browser's subscription and the notices shown: the server keeps the device, its notices naming nobody, until the
- * sign-in's renewal limit, and the same person's next sign-in here gives it again.
+ * turns it off and closes them before anything else. A sign-in with a temporary credential is somebody else's too,
+ * whoever's account it is of. A session that runs out, or that the server refuses, keeps the browser's subscription
+ * and the notices shown: the server keeps the device, its notices naming nobody, until the sign-in's renewal limit,
+ * and the same person's next sign-in here gives it again.
  *
  * While a page of the vault is in front of the person (visible, with the focus and used in the last three minutes, or
  * in a call: static/js/live.js there), it says so to the server every few seconds, so messages and calls are not pushed
@@ -74,6 +75,12 @@
         try {
             return (typeof currentUser !== 'undefined' && currentUser && currentUser.id) ? String(currentUser.id) : null;
         } catch (_) { return null; }
+    }
+
+    // Whether this sign-in is a temporary credential's. It carries the id of the account it is of, and is somebody
+    // else's all the same: nobody whose notices this browser holds.
+    function temporary() {
+        try { return !!(_tokenClaims(authToken) || {}).is_temporary; } catch (_) { return false; }
     }
 
     function toast(text, kind) {
@@ -363,13 +370,20 @@
         if (turn !== P.turn) return;
         const sub = await existing();
         if (turn !== P.turn) return;
-        const mine = me();
-        if (sub && (!mine || owner() !== mine)) {
+        const account = me();
+        const mine = temporary() ? null : account;
+        const last = owner();
+        if ((sub || last) && (!mine || last !== mine)) {
             // The browser's push address was given for someone else on this device, or for nobody known here: it
-            // goes, with the notices shown, so this person never sees the last one's.
-            try { await sub.unsubscribe(); } catch (_) { /* gone already */ }
+            // goes, with the notices shown, so this person never sees the last one's. The notices go also where the
+            // browser gave the address up by itself. They wait for nothing: a push service may be slow to answer.
             setOwner(null);
-            await closeShown();
+            const going = [closeShown()];
+            if (sub) going.push(sub.unsubscribe().catch(() => { /* gone already */ }));
+            // The account a temporary credential is of: the server lets this sign-in delete that device at once. Any
+            // other account's goes when its next notice is refused.
+            if (sub && last && last === account) going.push(forgetAtTheServer(sub.endpoint).catch(() => {}));
+            await Promise.all(going);
         } else if (sub && config && config.available) {
             // Given again for this sign-in, so the server ties it to the session in force.
             try {
@@ -419,13 +433,17 @@
         watchHere();
     }
 
+    function forgetAtTheServer(endpoint) {
+        return request('/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint }) });
+    }
+
     async function turnOff() {
         const sub = await existing();
         if (sub) {
             const endpoint = sub.endpoint;
             try { await sub.unsubscribe(); } catch (_) { /* gone */ }
             try {
-                const out = await request('/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint }) });
+                const out = await forgetAtTheServer(endpoint);
                 if (P.config) Object.assign(P.config, out || {});
             } catch (_) { /* the push service now refuses the address: the server deletes it at its next notice */ }
         }

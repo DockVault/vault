@@ -1694,6 +1694,8 @@ PERSONAL_SKIPS = {
     "[kill switch]": FILE_LINKS_PINNED,
     "tests/test_api_public_links_redeem.py::test_kill_switch_stops_redeem_and_download": FILE_LINKS_PINNED,
     "tests/test_api_rate_limit_classes.py::test_rate_limit_settings_require_interactive_admin": NOT_SERVED_HERE,
+    "tests/test_api_push.py::test_a_temporary_credential_turns_no_device_on_and_may_end_the_one_it_finds":
+        NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_receiver_upload.py::test_master_switch_off_blocks_open": RECEIVERS_PINNED,
     "tests/test_api_receiver_upload_finalize.py::test_kill_switch_between_open_and_finalize": RECEIVERS_PINNED,
     "tests/test_api_receivers.py::test_admin_oversight": NOT_SERVED_HERE,
@@ -2222,6 +2224,8 @@ PERSONAL_SKIPS = {
     "they_are_off": RECEIVERS_PINNED,
     "tests/test_ui_note_share.py::test_public_tile_hidden_when_feature_off": NOTE_LINKS_PINNED,
     "tests/test_ui_notes.py::test_temp_session_has_no_notes_nav": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_notices_outlast_the_session.py::test_somebody_else_sees_none_of_the_notices_a_session_that_ran_out_"
+    "left": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_people_chips.py": NO_SHARE_BY_LINK,
     "tests/test_ui_password_rule_on_admin_forms.py::test_create_user_shows_the_rule_and_accepts_what_it_allows":
         NO_CREATE_USER_BUTTON,

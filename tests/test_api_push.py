@@ -138,6 +138,28 @@ def test_names_hidden_and_notices_turned_off_on_one_device(person):
     assert c.post("/push/here", json={"page": "no spaces here", "here": True}).status_code == 422
 
 
+def test_a_temporary_credential_turns_no_device_on_and_may_end_the_one_it_finds(person):
+    """Of the account it is of: the page tells the server so when somebody signs in with one in a browser that still
+    held that person's push address (static/js/push.js startTurn)."""
+    c = _signed_in(person)
+    found, elsewhere = _browser(), _browser()
+    _ok(c.post("/push/subscriptions", json=found))
+    _ok(c.post("/push/subscriptions", json=elsewhere))
+    made = _ok(c.post("/auth/temp-credentials", json={"validity_minutes": 30}))
+    t = ApiClient(BASE_URL)
+    t.login(made["temp_username"], made["credential"])
+    config = _ok(t.get("/push/config"))
+    assert (config["available"], config["reason"]) == (False, "A temporary credential cannot turn on notices.")
+    for given in (_browser(), found):
+        assert t.post("/push/subscriptions", json=given).status_code == 403
+    assert _endpoints(person["id"]) == sorted([found["endpoint"], elsewhere["endpoint"]])
+    _ok(t.post("/push/unsubscribe", json={"endpoint": found["endpoint"]}))
+    assert _endpoints(person["id"]) == [elsewhere["endpoint"]]
+    # The person's own next sign-in turns them on there again.
+    _ok(_signed_in(person).post("/push/subscriptions", json=found))
+    assert _devices(person["id"]) == 2
+
+
 def test_hiding_names_needs_no_device_and_outlives_them(person):
     """The person's choice, kept with their preferences: made with no device, kept through a save of the display
     preferences and through turning a device on and off, and back in the configuration of a new sign-in."""

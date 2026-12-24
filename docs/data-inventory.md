@@ -565,9 +565,12 @@ gave it (the browser keeps it, not the page), and the page keeps `dockvault.push
 was given for, in local storage. A sign-out the person asks for turns the subscription off in the browser, removes
 that note and closes the vault's notices the browser shows; a sign-in that finds a subscription given for another
 account turns it off and closes them before anything else, so after a sign-out the person asked for, or once another
-account signs in, a shared computer shows none of the last person's notices. A session that ran out or that the server refused leaves the subscription and the note, for the same
-person's next sign-in on that browser; the server keeps the device until the sign-in's renewal limit, its notices
-naming nobody. Otherwise the
+account signs in, a shared computer shows none of the last person's notices. **From 0.41.0** so does a sign-in with a
+temporary credential, also one of the same account, whose device the server then deletes at once; and the notices shown
+go also where the browser had given the address up by itself. A session that ran out or that the server refused leaves
+the subscription and the note, for the same person's next sign-in on that browser; the server keeps the device until
+the sign-in's renewal limit, its notices naming nobody.
+Otherwise the
 notices are shown by the browser and stay in its notification list until the person dismisses them.
 **Changed in 0.41.0:** a notice also goes once the conversation it is about was read, on this device or on another: at
 once where a page of the vault is open in the browser, and where none is, a few times a day in browsers whose push

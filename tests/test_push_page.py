@@ -3,7 +3,8 @@
 
   * a sign-in that finds the browser subscribed for another account, or for nobody known on this device, turns the
     subscription off before anything else and gives the server nothing (a shared computer never shows the last
-    person's notices);
+    person's notices), and so does one with a temporary credential, also of that very account, whose device the
+    server then deletes; where the browser gave the address up by itself, the notices shown go all the same;
   * the same person's subscription is given again to the server for this sign-in; one made for another key of the
     vault is turned off;
   * a full sign-out of the person who turned notices on turns the browser's subscription off too; another tab's sign-out
@@ -39,6 +40,9 @@ const fs = require('fs');
 const vm = require('vm');
 const SOURCE = fs.readFileSync(process.argv[2], 'utf8');
 const CID = process.argv[3];
+// The page's own reading of a session's claims (static/js/app.js).
+const CLAIMS = /^function _tokenClaims\(token\) \{[\s\S]*?^\}\n/m
+    .exec(fs.readFileSync('static/js/app.js', 'utf8').replace(/\r\n/g, '\n'))[0];
 const b64url = (bytes) => Buffer.from(bytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const KEY = b64url(Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 7)]));
 const OTHER_KEY = b64url(Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 9)]));
@@ -54,7 +58,8 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
 // the sign-in that ended; the answer to the subscribe gives it). subscribed: a promise the answer to the subscribe
 // waits for (a slow answer).
 function page({ owner = null, sub = null, user = 'u1', permission = 'granted', hang = false,
-                configKey = CALL_TAG_KEY, subscribed = null, worker = null, screen = null, live = null } = {}) {
+                configKey = CALL_TAG_KEY, subscribed = null, worker = null, screen = null, live = null,
+                temporary = false, visited = false } = {}) {
     const log = [];
     const store = new Map(owner ? [['dockvault.push.owner', owner]] : []);
     const state = { sub: null, registered: false };
@@ -70,6 +75,7 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted', h
         },
     });
     if (sub) { state.sub = subscription(sub.endpoint, sub.key); state.registered = true; }
+    if (visited) state.registered = true;                  // the vault's worker, without a push address
     // ``screen``: [tag, address, what else the notice knows of itself] of each notice shown (``ago``: how long, in ms),
     // closed under its tag; else two nobody looks into.
     const shown = screen
@@ -143,6 +149,7 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted', h
             removeItem: (k) => { store.delete(k); },
         },
         currentUser: user ? { id: user } : null,
+        authToken: 'session.' + b64url(JSON.stringify({ sub: user, is_temporary: temporary })) + '.s1',
         apiRequest: async (path, o) => {
             log.push(['api', path, (o && o.method) || 'GET', o && o.body ? JSON.parse(o.body) : null,
                       !!(o && o.keepalive)]);
@@ -155,7 +162,7 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted', h
     };
     ctx.window = ctx;
     vm.createContext(ctx);
-    new vm.Script(SOURCE, { filename: 'push.js' }).runInContext(ctx);
+    new vm.Script(CLAIMS + SOURCE, { filename: 'push.js' }).runInContext(ctx);
     const owned = () => (store.has('dockvault.push.owner') ? store.get('dockvault.push.owner') : null);
     return { Push: ctx.Push, log, owned, state, heard, ctx, answer: () => state.answer() };
 }
@@ -172,11 +179,25 @@ const out = {};
         same: { owner: 'u1', sub: { endpoint: OLD, key: KEY } },
         new_key: { owner: 'u1', sub: { endpoint: OLD, key: OTHER_KEY } },
         nobody_signed_in: { owner: 'u1', sub: { endpoint: OLD, key: KEY }, user: null },
+        temporary_of_the_owner: { owner: 'u1', sub: { endpoint: OLD, key: KEY }, temporary: true },
+        temporary_of_another: { owner: 'someone-else', sub: { endpoint: OLD, key: KEY }, temporary: true },
+        address_gone_other_owner: { owner: 'someone-else', visited: true },
+        address_gone_temporary: { owner: 'u1', visited: true, temporary: true },
+        address_gone_same: { owner: 'u1', visited: true },
+        never_on: { visited: true },
+        never_on_temporary: { visited: true, temporary: true },
     })) {
         const p = page(opts);
         await p.Push.start();
         out['start_' + name] = { unsubscribed: calls(p.log, 'unsubscribe').length, posts: posts(p.log), owner: p.owned(),
                                  closed: calls(p.log, 'close').length };
+    }
+
+    {
+        const p = page({ owner: 'u1', sub: { endpoint: OLD, key: KEY }, temporary: true, hang: true });
+        p.Push.start();
+        for (let i = 0; i < 5; i += 1) await tick();
+        out.start_slow = { closed: calls(p.log, 'close').length, posts: posts(p.log).length, owner: p.owned() };
     }
 
     for (const [name, opts, mode, asked, stillHere] of [
@@ -397,6 +418,30 @@ def seen():
 def test_a_sign_in_finding_a_subscription_given_for_someone_else_turns_it_off_and_tells_the_server_nothing(seen, case):
     """... and closes the notices the browser shows, the last person's."""
     assert seen[f"start_{case}"] == {"unsubscribed": 1, "posts": [], "owner": None, "closed": 2}
+
+
+def test_a_temporary_credential_of_the_same_account_is_somebody_else_and_the_server_deletes_the_device(seen):
+    """Its sign-in carries the id of the account it is of, so the notices of that account's owner, names and all, stayed
+    on the screen for whoever was given the credential, and their later ones came."""
+    assert seen["start_temporary_of_the_owner"] == {
+        "unsubscribed": 1, "owner": None, "closed": 2,
+        "posts": [["/push/unsubscribe", {"endpoint": "https://fcm.googleapis.com/fcm/send/old"}]]}
+    assert seen["start_temporary_of_another"] == {"unsubscribed": 1, "posts": [], "owner": None, "closed": 2}
+
+
+def test_the_last_persons_notices_go_at_once_even_while_the_push_service_has_not_answered(seen):
+    assert seen["start_slow"] == {"closed": 2, "posts": 1, "owner": None}
+
+
+@pytest.mark.parametrize("case", ["other_owner", "temporary"])
+def test_the_last_persons_notices_go_also_where_the_browser_gave_the_address_up_by_itself(seen, case):
+    assert seen[f"start_address_gone_{case}"] == {"unsubscribed": 0, "posts": [], "owner": None, "closed": 2}
+
+
+def test_a_sign_in_that_finds_nobody_elses_notices_closes_none(seen):
+    assert seen["start_address_gone_same"] == {"unsubscribed": 0, "posts": [], "owner": "u1", "closed": 0}
+    for case in ("never_on", "never_on_temporary"):
+        assert seen[f"start_{case}"] == {"unsubscribed": 0, "posts": [], "owner": None, "closed": 0}
 
 
 def test_the_same_persons_subscription_is_given_again_for_this_sign_in(seen):

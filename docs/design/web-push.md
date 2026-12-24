@@ -217,7 +217,9 @@ person's notices by typing wrong passwords). In the browser, a sign-out the pers
 subscription was given for the person signing out (`dockvault.push.owner` in local storage) and closes the notices it
 shows, and a sign-in that finds one given for another account unsubscribes it and closes them first: after a
 sign-out the person asked for, or once another account signs in, a shared computer shows none of the last person's
-notices. A session that ran out (the warning unanswered) or that the server
+notices. A sign-in with a temporary credential counts as another account's, although it carries the id of the account
+it is of (the page reads `is_temporary` in the session's claims); being of that account, it may tell the server to
+delete that device, and does. A session that ran out (the warning unanswered) or that the server
 refused keeps the browser's subscription and its owner: the server keeps the device, its notices naming nobody, until
 the renewal limit, and the same person's next sign-in on that browser gives it again (moving it to the new sign-in,
 with names), so notices resume without asking the browser again. A sign-out the person asked for whose call never reaches the server
