@@ -1284,8 +1284,9 @@ as the `default` bundle — no data is moved.
 
 The volume **names** carry a `VAULT_VOLUME_PREFIX` (default `dockvault-vault`, which reproduces the
 historical names). Changing the prefix points the stack at a **different set of volumes**, so several
-sets can sit side by side on one host — each paired with its own `.env` (which holds that set's
-secrets). Don't edit the prefix by hand; the management tool's **Volumes** menu manages sets safely:
+sets can sit side by side on one host, one of them running — each paired with its own `.env` (which
+holds that set's secrets). Don't edit the prefix by hand; the management tool's **Volumes** menu manages
+sets safely:
 
 - **Reuse** — keep the current set (the default).
 - **Create new** — author a fresh set (new volume names) *and* a fresh paired `.env`, born together;
@@ -1297,9 +1298,9 @@ secrets). Don't edit the prefix by hand; the management tool's **Volumes** menu 
   and lists them when run interactively.
 
 One Docker runs one vault of this tool: its containers have fixed names, whichever folder it was set up
-in. While a vault runs from another folder, `setup`, `start`, `restart`, `stop`, `down`, `update` and
-`reset` change nothing and name that folder. For a second vault, use another computer or virtual machine.
-To manage the same vault from a new folder, copy its `.env` there first.
+in. While a vault runs from another folder, `setup`, `start`, `restart`, `stop`, `down`, `update`,
+`reset`, a restore and a repoint change nothing and name that folder. For a second vault, use another
+computer or virtual machine. To manage the same vault from a new folder, copy its `.env` there first.
 
 The secret check opens the set's database with the `.env`'s `VAULT_DB_PASSWORD`, then checks its
 `ENCRYPTION_KEY` against the key check the vault keeps in that database: a `.env` with the right

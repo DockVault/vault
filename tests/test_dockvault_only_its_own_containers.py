@@ -165,6 +165,22 @@ def test_a_vault_that_runs_from_another_folder_is_left_alone(tmp_path, monkeypat
 
 
 @unit
+@pytest.mark.parametrize("command, args", [("backup", {"backup_action": "restore", "force": True}),
+                                           ("volumes", {"volume_action": "repoint", "target_prefix": "x"})])
+def test_a_restore_or_a_repoint_beside_it_is_refused_before_anything_is_looked_for(tmp_path, monkeypatch, capsys,
+                                                                                  command, args):
+    """With --force a restore stopped the running vault, and could write a backup over its volumes; a repoint stopped
+    it. Mutation: _refuse_beside_another left out of either."""
+    tool, docker, there = _beside(tmp_path, monkeypatch)
+    monkeypatch.setattr(tool, "_volumes_overview", lambda *a, **k: None, raising=False)
+    with pytest.raises(SystemExit) as ended:
+        getattr(tool, command)(argparse.Namespace(non_interactive=True, bundle_dir=str(tmp_path / "none"), **args))
+    said = capsys.readouterr().out
+    assert ended.value.code == 1 and str(there) in said and "backup bundle not found" not in said, said
+    assert docker.containers and docker.composed() == []
+
+
+@unit
 def test_setup_in_a_new_folder_stops_before_it_writes_a_env(tmp_path, monkeypatch):
     tool, docker, _there = _beside(tmp_path, monkeypatch)
     (Path(tool.root) / ".env").unlink()

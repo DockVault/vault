@@ -11915,6 +11915,7 @@ class DockVault:
             self._fail(".env is locked (sealed in .env.enc): unlock it first (python dockvault.py unlock), then restore "
                        "again, so that the restore can keep it before it installs the backup's .env (a lock after the "
                        "restore would seal the backup's .env over it). Nothing changed.")
+        self._refuse_beside_another("restore")
         interactive = not (args and getattr(args, "non_interactive", False))
         bundle = getattr(args, "bundle_dir", None) if args else None
         if not bundle and interactive:
@@ -12635,6 +12636,7 @@ class DockVault:
         sealed (_refuse_while_locked)."""
         pal = self.pal
         self._refuse_while_locked("volumes --action repoint")
+        self._refuse_beside_another("volumes --action repoint")
         interactive = not (args and getattr(args, "non_interactive", False))
         cur_prefix = volume_prefix(env)
         others = [p for p, _ in group_volumes_by_prefix(list_managed_volumes()) if p and p != cur_prefix]
