@@ -288,7 +288,7 @@ def test_a_call_nobody_answered_is_not_read_by_the_conversation_left_open(device
     ada.post(f"/chat/conversations/{cid}/messages", json={"text": "call me back"})
     expect(page.locator(".chat-main")).to_contain_text("call me back", timeout=10000)
     page.wait_for_timeout(1500)
-    assert _unread(server, cid) == 1, "the page read the message after the missed call by itself"
+    assert _unread(server, cid) == 2, "the page read the missed call or the message after it by itself"
     page.keyboard.press("Shift")
     _until(lambda: _read_to_the_end(server, cid), "somebody is back, and what came stays unread", page=page)
 
