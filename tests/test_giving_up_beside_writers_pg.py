@@ -8,8 +8,10 @@ owners of those vaults each rename one of them, which takes the same vault row.
 
 What is true in this release, and what this test holds it to:
 
-- No request is answered 500. A rename is served once the locks are given back, or answered as the vault answers a
-  lock held too long: 503 busy, with the time to wait.
+- No request is answered 500. Each is served, or told that the vault is busy: 503, with the time to wait. A rename is
+  told so when the lock was held too long, and any of them when every connection is out, 38 for the 40 and the rest:
+  the loop waits for none (app/core/database.py LoopSafeQueuePool). Whoever was told so asks again after that time and
+  is served.
 - The rename takes the vault's row on the event loop, so while it waits for the row every request of that worker
   waits with it: someone renaming a vault of their own elsewhere, a sign-in and /health are answered within the time
   the giving up held its locks and a margin, not as fast as without the giving up. The stall is bounded by the hold
@@ -41,7 +43,7 @@ from app.api import api_server as api  # noqa: E402
 from app.core import database, deadlock_retry, hash_slots  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
-from app.services import hybrid_keys, key_loss, kept_rows, signed_bodies  # noqa: E402
+from app.services import hybrid_keys, key_loss, kept_rows, sign_in, signed_bodies  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
 
@@ -57,6 +59,10 @@ SLACK_S = 2.0
 MARGIN_S = 3.0
 # How long the giving up waits, holding its locks, for a rename to wait on one of them.
 WAITER_WITHIN_S = 20.0
+# How often somebody told busy asks again at most, and how many of the forty are served in the rush itself at least,
+# with only each other in the way.
+ASKED_AGAIN = 2
+SERVED_IN_THE_RUSH = WRITERS // 2
 
 
 @pytest.fixture(scope="module")
@@ -173,6 +179,28 @@ async def _all_at_once(requests, within=60):
                                   for kind, method, path, body, who in requests))
 
 
+def _told_busy(kind, status, headers, answer):
+    """Whether the vault answered busy, and served otherwise. /health asks the database off the loop: never busy."""
+    if status == 200:
+        return False
+    busy = {"detail": sign_in.BUSY if kind == "sign-in" else api.BUSY_TRY_AGAIN, "reason": "busy"}
+    assert (status, answer, headers.get("retry-after")) == (503, busy, "5") and kind != "health", (kind, status, answer)
+    return True
+
+
+def _served_in_the_end(asked, answers):
+    """Whoever was told busy asks again after the time the answer names, and is served."""
+    for again in range(ASKED_AGAIN + 1):
+        asked = [one for one, (status, headers, answer, *_) in zip(asked, answers)
+                 if _told_busy(one[0], status, headers, answer)]
+        if not asked:
+            return
+        if again < ASKED_AGAIN:
+            time.sleep(5)
+            answers = run_coroutine(_all_at_once(asked), timeout=120)
+    raise AssertionError(f"still told busy after asking again {ASKED_AGAIN} times: {[one[0] for one in asked]}")
+
+
 class _PoolWatch:
     """The most connections the pool had checked out at once, read from a thread of its own every 10 ms (the event
     loop may be the thing that is stopped)."""
@@ -212,6 +240,7 @@ def test_forty_writers_beside_a_giving_up_are_served_or_busy_and_the_rest_waits_
     with _PoolWatch(vault_engine) as pool_before:
         before = run_coroutine(_all_at_once(_the_others(w, 0)), timeout=120)
     kinds = [kind for kind, *_ in _the_others(w, 0)]
+    _served_in_the_end(_the_others(w, 0), before)
 
     db = factory()
     try:
@@ -279,21 +308,16 @@ def test_forty_writers_beside_a_giving_up_are_served_or_busy_and_the_rest_waits_
               "pool_most_before": pool_before.most, "pool_most": pool.most, "before": summed(before),
               "during": summed(during)}
     print("BESIDE " + json.dumps(report))
-    for kind, (status, _h, answer, _took, _at) in zip(kinds, before):
-        assert status == 200, (kind, status, answer, report)
-    for kind, (status, headers, body, took, answered) in zip(kinds, during):
-        assert status is not None and status != 500, (kind, status, body, report)
+    assert report["before"]["writer"]["statuses"].get("200", 0) >= SERVED_IN_THE_RUSH, report
+    for kind, (status, _h, _answer, took, answered) in zip(kinds, during):
+        assert status is not None and status != 500, (kind, status, report)
         if kind == "writer":
-            assert status in (200, 503), (status, body, report)
-            if status == 503:
-                assert body == {"detail": api.BUSY_TRY_AGAIN, "reason": "busy"}, body
-                assert headers.get("retry-after") == "5", headers
             assert took <= held + LOCK_WAIT_S + SLACK_S, (took, report)
         else:
-            assert status == 200, (kind, status, body, report)
             # Within the hold and the margin: the stall this release accepts, and no more.
             assert took <= held + MARGIN_S, (kind, round(took, 2), report)
             assert answered - times["committed"] <= MARGIN_S, (kind, report)
+    _served_in_the_end(_the_others(w, 1), during)
     # Nothing left behind: every connection back in the pool, no session waiting or in a transaction.
     assert vault_engine.pool.checkedout() == 0
     assert _sessions(watcher, "(wait_event_type = 'Lock' OR state LIKE 'idle in transaction%')") == 0
