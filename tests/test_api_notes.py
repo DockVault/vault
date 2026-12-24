@@ -174,6 +174,11 @@ def test_a_long_list_comes_whole_and_so_does_each_of_its_pages(admin):
             answer = client.get(path)
             assert answer.status_code == 200 and answer.headers["content-type"] == "application/json"
             assert "content-length" not in answer.headers, "the control: sent in parts"
+            short = client.get(path, params={"limit": 1})
+            assert "content-length" in short.headers, "the control: sent in one"
+            own = {"content-length", "transfer-encoding", "date"}
+            assert {k: v for k, v in answer.headers.items() if k.lower() not in own and "ratelimit" not in k.lower()} \
+                == {k: v for k, v in short.headers.items() if k.lower() not in own and "ratelimit" not in k.lower()}
             assert list(answer.json()) == ["notes"]
             assert {n["title"]: n["body"] for n in answer.json()["notes"]} == {n["title"]: n["body"] for n in made}
             page = client.get(path, params={"limit": 4, "skip": 1})

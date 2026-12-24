@@ -107,8 +107,11 @@ const _el = (tag, cls, text) => ({ tag, text });
 const _notesState = () => {}, wireNotesOnce = () => {}, _markCurrentTab = () => {}, setupNotesSearch = () => {};
 const _refreshAccountKeypairFlag = async () => {};
 const _noteCard = (n) => ({ text: n.title }), _noteLinkCard = _noteCard;
-let links = null;
+let links = null, whole = true, tries = 0, shownError = null;
+const showError = (text) => { shownError = text; };
 const apiRequest = async (path, options) => { asked.push([path, !!(options && options.whenFree)]);
+    if (path === '/notes' && !whole) { tries++; if (whole === null) return null;
+        throw Object.assign(new SyntaxError('Unterminated'), { unanswered: true }); }
     if (path !== '/note-links') return { notes: [{ title: path }] };
     if (!links) throw new Error('busy');
     return { links }; };
@@ -118,16 +121,26 @@ await loadNotes(); out.asked = asked.slice(); out.missing = shared(); out.mine =
 links = []; await loadNotes(); out.none = shared();
 links = [{ title: 'one', status: 'active' }]; await loadNotes(); out.one = shared();
 links = null; await loadNotes(); out.kept = shared();
+for (const how of [false, null]) {
+    whole = how; tries = 0; shownError = null; await loadNotes();
+    out['cut ' + how] = [tries, boxes['notes-list'].shown, shownError];
+}
+state.noteLinks = undefined; await loadNotes(); out.first = boxes['notes-list'].shown;
 process.stdout.write(JSON.stringify(out)); })();
 """
 
 
 def test_the_lists_of_notes_wait_too_and_links_that_could_not_be_read_are_never_shown_as_none():
     done = subprocess.run([shutil.which("node"), "-"], capture_output=True, text=True, encoding="utf-8", timeout=60,
-                          input=NOTES_PAGE % (_function("loadNotes") + _function("renderNotes")))
+                          input=NOTES_PAGE % (_function("wholeList") + _function("loadNotes")
+                                                       + _function("renderNotes")))
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
     assert out["asked"] == [["/notes", True], ["/notes/received", True], ["/note-links", True]]
     assert out["mine"] == ["/notes"], "the notes are there without the links"
     assert "could not be loaded" in out["missing"][0] and "No public links" in out["none"][0]
     assert out["one"] == out["kept"] == ["one"], "what was read before stays"
+    for how in ("cut false", "cut null"):                             # broken JSON, and a body a proxy left empty
+        tries, shown, said = out[how]
+        assert tries == 2 and shown == ["/notes"] and "as they were before" in said, how
+    assert "Failed to load notes" in out["first"][0], "never an empty list"

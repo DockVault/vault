@@ -130,34 +130,42 @@ def test_one_part_is_made_at_a_time_and_the_next_only_when_this_one_was_taken():
     assert made[0] == 8                                               # 40 of 100 KiB, five in 512 KiB
     lists, places = _lists()
     run_coroutine(together())
-    assert most[0] == 1 and len(places.taken) == 6 and places.held == 0
-    assert places.taken[0] == (500 * KiB, "lists:0", ll.LISTED), "a place for the largest part"
+    assert most[0] == 1 and len(places.taken) == 6 * 8 and places.held == 0
+    assert places.taken[0] == (500 * KiB, "lists:0", ll.LISTED), "a place for the part that is made"
+
+
+def _held_up(hold):
+    """A client that takes the first piece of a list only once ``hold`` is set."""
+    async def slow(message):
+        if message["type"] == "http.response.body":
+            await hold.wait()
+    return slow
 
 
 def test_an_account_has_three_on_their_way_and_another_waits_without_keeping_others_out():
     async def go():
         lists, places = _lists()
         hold = asyncio.Event()
-
-        async def slow(message):
-            if message["type"] == "http.response.start":
-                await hold.wait()
-        mine = [asyncio.ensure_future(_sent(_long(lists=lists), send=slow)) for _ in range(5)]
+        mine = [asyncio.ensure_future(_sent(_long(lists=lists), send=_held_up(hold))) for _ in range(5)]
         await asyncio.sleep(0.2)
-        assert places.held == ll.OPEN_OF_ONE == 3
+        assert len(lists._out) == ll.OPEN_OF_ONE == 3 and len(lists._line) == 2
+        assert places.held == 0, "a client that reads slowly keeps no place in the memory a note or a file waits for"
         await asyncio.wait_for(_sent(_long(lists=lists, account="ben")), 5)
         hold.set()
         await asyncio.gather(*mine)
-        assert places.held == 0 and len(places.taken) == 6 and not lists._open
+        assert places.held == 0 and len(places.taken) == 6 * 8 and not lists._out and not lists._line
     run_coroutine(go())
 
 
-@pytest.mark.parametrize("short_of", ["memory", "the account's own"])
+@pytest.mark.parametrize("short_of", ["memory", "the account's own", "everybody's"])
 def test_a_list_that_gets_no_place_is_busy_before_anything_is_read_or_sent(short_of, monkeypatch):
-    monkeypatch.setattr(fm, "WAIT_SECONDS", 0.05)
-    if short_of != "memory":
-        monkeypatch.setattr(ll, "OPEN_OF_ONE", 0)
+    monkeypatch.setattr(ll, "WAIT_SECONDS", 0.05)
     lists, places = _lists(none=short_of == "memory")
+    if short_of == "the account's own":
+        lists._out = [ll.GoingOut(lists, "ada", 1) for _ in range(3)]
+    if short_of == "everybody's":
+        lists._out = [ll.GoingOut(lists, str(n), ll.ONE_ACCOUNT) for n in range(4)]
+    before = list(lists._out)
     read, sent = [], []
 
     async def send(message):
@@ -165,7 +173,106 @@ def test_a_list_that_gets_no_place_is_busy_before_anything_is_read_or_sent(short
     with pytest.raises(hash_slots.Busy) as busy:
         run_coroutine(_sent(_long(read=read.append, lists=lists), send=send))
     assert busy.value.status_code == 503 and busy.value.headers["Retry-After"]
-    assert not read and not sent and not places.held and not lists._open
+    assert not read and not sent and not places.held and lists._out == before and not lists._line
+
+
+async def _tries(lists, account, size, seconds=0.05):
+    """Whether ``account`` gets room for ``size`` bytes now."""
+    async def go():
+        async with lists.going_out(account, size):
+            return True
+    try:
+        return await asyncio.wait_for(go(), seconds)
+    except asyncio.TimeoutError:
+        return False
+
+
+def test_one_account_takes_a_quarter_of_the_room_and_one_large_answer_counts_as_no_more():
+    async def go():
+        lists, _ = _lists()
+        MiB = 1024 * KiB
+        async with lists.going_out("ada", 3 * MiB):
+            assert not await _tries(lists, "ada", 2 * MiB) and await _tries(lists, "ada", MiB)
+            assert await _tries(lists, "ben", 4 * MiB)
+        async with lists.going_out("ada", 40 * MiB) as large:
+            assert not await _tries(lists, "ada", 1), "nothing beside a large one of its own account"
+            assert not await _tries(lists, "ben", 5 * MiB), "one large one at a time"
+            async with lists.going_out("ben", 4 * MiB), lists.going_out("cy", 4 * MiB), lists.going_out("di", 4 * MiB):
+                assert not await _tries(lists, "eve", MiB)
+                large.holds(MiB)                                    # most of it was taken and let go
+                assert await _tries(lists, "eve", 3 * MiB)
+            assert await _tries(lists, "ben", 5 * MiB)
+        assert await _tries(lists, "ben", 40 * MiB) and not lists._out and not lists._line
+    run_coroutine(go())
+
+
+def test_who_was_served_longest_ago_is_next_and_one_that_does_not_fit_keeps_nobody_out():
+    async def go():
+        lists, _ = _lists()
+        MiB, order = 1024 * KiB, []
+
+        async def one(account, size):
+            async with lists.going_out(account, size):
+                order.append(account)
+        for account in ("cy", "ada", "ben"):
+            await one(account, 1)
+        order.clear()
+        async with lists.going_out("w", 4 * MiB), lists.going_out("x", 4 * MiB), lists.going_out("y", 4 * MiB):
+            async with lists.going_out("z", 4 * MiB):
+                waiting = [asyncio.ensure_future(one(*of)) for of in
+                           (("ada", MiB), ("ada", MiB), ("large", 9 * MiB), ("ben", MiB), ("cy", MiB))]
+                await asyncio.sleep(0.05)
+                assert not order
+                lists._out[0].holds(3 * MiB)                        # room for one of a MiB, never for the large one
+                await asyncio.sleep(0.05)
+                assert order == ["cy", "ben", "ada", "ada"] or order == ["cy", "ada", "ben", "ada"]
+                assert order[0] == "cy", "the one served longest ago"
+        await asyncio.gather(*waiting)
+        assert order[-1] == "large"
+    run_coroutine(go())
+
+
+def test_a_client_that_hardly_takes_anything_gives_way_only_when_somebody_waits_for_its_room(monkeypatch):
+    monkeypatch.setattr(ll, "_LOOK_SECONDS", 0.01)
+    monkeypatch.setattr(ll, "SLOW_AFTER_SECONDS", 0.1)
+    lists, _ = _lists()
+    MiB = 1024 * KiB
+
+    async def slowly(account, size, seconds):
+        async def send(message):
+            await asyncio.sleep(seconds)
+        async with lists.going_out(account, size) as out:
+            await out.taken(send, {"type": "http.response.body", "body": b"x"})
+
+    async def go():
+        await slowly("ada", 4 * MiB, 0.3)                           # nobody waits
+        async with lists.going_out("w", 4 * MiB), lists.going_out("x", 4 * MiB):
+            async def others(account):
+                async with lists.going_out(account, 4 * MiB):
+                    pass
+            slow = asyncio.ensure_future(slowly("ada", 4 * MiB, 0.3))
+            await asyncio.sleep(0.02)
+            await others("ben")                                      # there is room: ada stays
+            await slow
+            slow = asyncio.ensure_future(slowly("ada", 4 * MiB, 5))
+            await asyncio.sleep(0.02)
+            async with lists.going_out("y", 4 * MiB):
+                await asyncio.wait_for(others("ben"), 1)             # there is none: ada gives way
+            with pytest.raises(ConnectionError):
+                await slow
+    run_coroutine(go())
+
+
+def test_a_large_answer_has_to_go_faster_than_a_small_one_while_another_large_one_waits():
+    lists, _ = _lists()
+    MiB = 1024 * KiB
+    for size, gives_way in ((4 * MiB, False), (60 * MiB, True)):
+        out = ll.GoingOut(lists, "ada", size)
+        out._waited, out._sent = 60.0, 60 * 512 * KiB                # half a MiB a second
+        lists._out, lists._line = [out], [("ben", 40 * MiB, None)]
+        assert out._gives_way() is gives_way
+    out._sent = 60 * MiB
+    assert not out._gives_way()
 
 
 def test_a_part_that_cannot_be_read_breaks_the_answer_off():

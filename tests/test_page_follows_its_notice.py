@@ -524,6 +524,29 @@ out.tab = state.notesTab;
     assert got == {"received": ["n2"], "links": ["l1"], "tab": "received"}
 
 
+@pytest.mark.parametrize("came", ["null", "{ notes: 1 }", "new Error('No answer.')"])
+def test_a_list_of_notes_that_did_not_come_whole_leaves_the_page_as_it_is(came):
+    """A proxy may turn an answer that broke off into one without a body: that is no empty list."""
+    got = _page(r"""
+state.notes = [{ id: 'n1', title: 'One' }, { id: 'n2', title: 'Two' }]; state.notesReceived = [];
+state.noteLinks = []; state.notesTab = 'mine'; state.notesQuery = '';
+open('notes'); renderNotes();
+answers['/notes/received'] = { notes: [] }; answers['/note-links'] = { links: [] };
+const came = CAME;
+if (came instanceof Error) refused['/notes'] = Object.assign(came, { unanswered: true });
+else answers['/notes'] = came;
+frame('#notes'); await pass(0);
+out.shown = rows('notes-list', '[data-note-id]').map((n) => n.dataset.noteId).sort();
+out.kept = state.notes.length;
+out.asked = since().filter((p) => p === '/notes').length;
+delete refused['/notes'];
+answers['/notes'] = { notes: [{ id: 'n3', title: 'Three' }] };
+frame('#notes'); await pass(9000);
+out.after = rows('notes-list', '[data-note-id]').map((n) => n.dataset.noteId);
+""".replace("CAME", came))
+    assert got == {"shown": ["n1", "n2"], "kept": 2, "asked": 2, "after": ["n3"]}
+
+
 def test_the_dashboards_lane_follows_the_bell():
     got = _page(r"""
 state.dashboardShared = [];

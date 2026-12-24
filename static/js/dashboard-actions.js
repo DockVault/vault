@@ -222,7 +222,8 @@
         if (!scoped) {
             // Upload links switched off: their page is not asked for, here as anywhere else.
             const [shares, publicLinks, noteLinks, receivers] = await Promise.all([
-                quiet('/shares'), quiet('/public-links'), quiet('/note-links'),
+                quiet('/shares'), quiet('/public-links'),
+                wholeList('/note-links', 'links', { silent: true }).catch(() => null),
                 receiversSwitchedOn().then(on => (on ? quiet('/receivers') : null))]);
             if (gone(who)) return;
             // Each expiry row opens the place its Extend button is: the "Shared by me" tab and the card, the

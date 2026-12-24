@@ -27928,7 +27928,23 @@ function _notesState() {
     }
 }
 
+// A list that the server sends in parts when it is long (app/core/long_lists.py), whole: its rows, at most two tries.
+// One that broke off on its way, or came through a proxy that cut it, is no whole answer and is asked for once more;
+// after that it is an error. It is never taken for an empty list or a shorter one.
+async function wholeList(path, name, options = {}) {
+    for (let again = false; ; again = true) {
+        try {
+            const got = await apiRequest(path, { ...options, whenFree: true });
+            if (got && Array.isArray(got[name])) return got[name];
+            throw Object.assign(new Error('The list did not come whole. Try again.'), { unanswered: true });
+        } catch (e) {
+            if (again || !(e && e.unanswered)) throw e;
+        }
+    }
+}
+
 async function loadNotes() {
+    const had = !!state.noteLinks;                        // read before: what it shows stays when this read fails
     _notesState();
     wireNotesOnce();
     const mine = document.getElementById('notes-list');
@@ -27937,18 +27953,22 @@ async function loadNotes() {
         // Public links are best-effort: if the endpoint is unavailable the notes still render, and Shared says that
         // the links are not there, never that there are none.
         const [a, b, c] = await Promise.all([
-            apiRequest('/notes', { whenFree: true }),
-            apiRequest('/notes/received', { whenFree: true }),
-            apiRequest('/note-links', { silent: true, whenFree: true }).catch(() => null),
+            wholeList('/notes', 'notes'),
+            wholeList('/notes/received', 'notes'),
+            wholeList('/note-links', 'links', { silent: true }).catch(() => null),
         ]);
-        state.notes = (a && a.notes) || [];
-        state.notesReceived = (b && b.notes) || [];
+        state.notes = a;
+        state.notesReceived = b;
         state.noteLinksMissing = !c;
-        if (c) state.noteLinks = c.links || [];
-        else state.noteLinks = state.noteLinks || [];
+        state.noteLinks = c || state.noteLinks || [];
         await _refreshAccountKeypairFlag();
         renderNotes();
     } catch (e) {
+        if (had) {
+            renderNotes();
+            showError('Your notes could not be loaded again. You see them as they were before.');
+            return;
+        }
         if (mine) mine.replaceChildren(_el('div', 'alert alert-error', 'Failed to load notes: ' + ((e && e.message) || '')));
     }
 }

@@ -797,9 +797,11 @@ twelve files of 60 MB took as long as before.
 
 **Long lists of notes go out in parts.** A person's notes, the notes sent to them and their note links are answered
 whole, but a list with more than 256 KiB of text, or more than 1,000 rows, is read, decrypted and sent 512 KiB at a
-time, the next part when the client has taken the last. One part is made at a time, one account has three such lists on
-their way at most, and each takes a place as above. One that gets none within 20 seconds is answered `503` with the
-reason `busy`. A client that takes more than a minute for 256 KiB loses the connection.
+time, the next part when the client has taken the last. One part is made at a time, and takes a place as above for that
+moment only, however slowly its client reads. What waits for the clients is counted apart: 16 MiB together, 4 MiB and
+three lists for one account; one larger answer counts as 4 MiB, one such at a time. A list that gets no room within 20
+seconds is answered `503` with the reason `busy`. A client that takes nothing for a minute loses the connection; one
+that takes less than 64 KiB a second does after half a minute, if somebody else waits for its room.
 
 The other two forms the framework writes to `/tmp`, a brand's logo and an email image, take places among the small
 ones. A file sent to an upload link with `curl` does not go through `/tmp`: it is read as it arrives and stored in

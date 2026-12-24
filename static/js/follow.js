@@ -289,11 +289,11 @@
         id: (el) => el.dataset.noteId || el.dataset.linkId,
         have: () => ({ mine: state.notes, received: state.notesReceived, links: state.noteLinks }),
         read: async () => {
-            const [mine, received, links] = await Promise.all([ask('/notes'), ask('/notes/received'),
-                ask('/note-links').catch(() => null)]);
+            const whole = (path, name) => wholeList(path, name, { silent: true });
+            const [mine, received, links] = await Promise.all([whole('/notes', 'notes'),
+                whole('/notes/received', 'notes'), whole('/note-links', 'links').catch(() => null)]);
             if (links) state.noteLinksMissing = false;
-            return { mine: list(mine && mine.notes), received: list(received && received.notes),
-                links: links ? list(links.links) : state.noteLinks };
+            return { mine, received, links: links || state.noteLinks };
         },
         items: (all) => [].concat(list(all.mine), list(all.received), list(all.links)),
         draw: (now) => {
