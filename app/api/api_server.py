@@ -4236,6 +4236,7 @@ def activity_export(
     recorded or sent (activity_archive.Unread)."""
     import contextlib
     from starlette.background import BackgroundTask
+    from app.api.activity_viewer import reads_by_right
     from app.core import audit_range
     from app.core.database import SessionLocal
     from app.core.models import AuditLog
@@ -4318,7 +4319,20 @@ def activity_export(
         nxt = (got[-1].timestamp, got[-1].id) if len(got) == ev.EXPORT_BATCH else None
         return views_of(src.db, got), nxt
 
+    # Whoever is signed out, switched off or no longer reads the log while it runs gets no further batch
+    # (app/core/live_session.py): the export breaks off there.
+    asked_in = live_session.DownloadSession(_bearer_credentials(request).credentials) if request is not None else None
+
+    def still_let():
+        if asked_in is None:
+            return
+        with contextlib.closing(SessionLocal()) as s:
+            viewer = s.get(User, viewer_id)
+            if asked_in.ended() or viewer is None or not (holds_admin_role(viewer) or reads_by_right(s, viewer)):
+                raise PermissionDeniedError("The export stopped: it may no longer be read.")
+
     def fetch(after):
+        still_let()
         if searched:                      # every batch from the search's one transaction, until it is closed
             return held.read(lambda: from_search(after)) or ([], None)
         s = SessionLocal()
