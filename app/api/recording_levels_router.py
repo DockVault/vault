@@ -31,6 +31,7 @@ from app.api.route import api_router
 from app.api.user_management_api import require_interactive_admin
 from app.core import audit_privacy as ap
 from app.core import fixed_step_up, run_admins
+from app.core.addresses import KEEPS_NONE
 from app.core.database import get_db
 from app.core.models import AuditPrivacyPolicy, User
 
@@ -72,6 +73,9 @@ def limit_statements(db: Session, timeout_ms: int = STATEMENT_TIMEOUT_MS) -> Non
 
 
 def env_line(key: str, level: str) -> str:
+    """The .env line that lets ``key`` be recorded at ``level``."""
+    if ap.limit_name(key) == ap.NO_ADDRESSES_ENV:
+        return f"{ap.NO_ADDRESSES_ENV}=false"
     return f"{ap.ENV_NAMES[key]}={level}"
 
 
@@ -121,8 +125,8 @@ def describe(db: Session) -> dict:
                             "env_line": None if ap.rank(level) <= ap.rank(limits[key]) else env_line(key, level),
                             "sample": sample_value(key, level)})
         kinds.append({"key": key, "label": ap.LABELS[key], "level": in_force[key], "stored": latest.levels.get(key),
-                      "limit": limits[key], "env": ap.ENV_NAMES[key],
-                      "limit_source": "env" if settings_registry._env_is_set(ap.ENV_NAMES[key]) else "default",
+                      "limit": limits[key], "env": ap.limit_name(key),
+                      "limit_source": "env" if settings_registry._env_is_set(ap.limit_name(key)) else "default",
                       "choices": choices})
     from app.api.managed_settings_router import with_chain
     from app.core.sftp_versions import sftp_same_version
@@ -165,6 +169,9 @@ def refusal(db: Session, latest: ap.Policy, asked: Dict[str, str]):
     limits = ap.env_limits()
     for key in ap.POLICY_KEYS:
         if ap.rank(asked[key]) > ap.rank(limits[key]):
+            if ap.limit_name(key) == ap.NO_ADDRESSES_ENV:
+                return 400, (f"{KEEPS_NONE} It is set by {ap.NO_ADDRESSES_ENV}=true in .env, and nothing on this page "
+                             "turns it off.")
             return 400, (f"{ap.LABELS[key]}: .env allows at most {limits[key]}. To record {asked[key]}, add "
                          f"{env_line(key, asked[key])} to .env, then restart the vault (python dockvault.py restart).")
     if stricter_than_earlier_releases(asked):

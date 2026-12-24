@@ -33,7 +33,8 @@ REASON = ("The recording levels record less than releases before {introduced} do
 # version:", so it names the release that removes the marker ({version}: the one the marker asks for), never "this
 # version", which there reads as the older release that refuses.
 UNDO = ("Set the recording levels back to Full for names typed at sign-in, email addresses, IP addresses and browser "
-        "descriptions (Settings, Activity and records), and remove any AUDIT_MAX_* line in .env that lowers one, then "
+        "descriptions (Settings, Activity and records), and remove any AUDIT_MAX_* line in .env that lowers one, and "
+        "KEEP_NO_ADDRESSES=true, then "
         "start DockVault {version} or later once so it removes this marker.")
 
 # The detect query of the upgrade condition: a row when the newest version records less than earlier releases.

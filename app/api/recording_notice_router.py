@@ -78,7 +78,9 @@ def recording_history(current_user: User = Depends(get_current_user), db: Sessio
     reasons = {"initial": "What the vault recorded before the levels existed",
                "admin": "Changed by an administrator",
                "limit": "Brought within a lowered limit of the server's configuration",
-               "locked": "Set by the server's configuration"}
+               "locked": "Set by the server's configuration",
+               ap.NO_ADDRESSES: "The server's configuration was set to keep no addresses",
+               ap.ADDRESSES_KEPT: "The server's configuration was set to keep addresses again"}
     return {"versions": [{"version": r.version, "since": r.created_at.isoformat() + "Z" if r.created_at else None,
                           "why": reasons.get(r.reason, r.reason),
                           "levels": [{"key": key, "label": ap.LABELS[key], "level": getattr(r, key),

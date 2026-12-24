@@ -21,6 +21,9 @@ kept in their own table, ``audit_privacy_policies``, which only grows: each chan
 write applies, for each kind, the lower of the .env limit and the stored level, so neither the panel nor a
 direct edit of the table records more than .env allows. With ``audit_levels`` in SETTINGS_LOCKED_KEYS the
 limit is also the level. Policy 1 is what earlier releases recorded: no names, everything else in full.
+KEEP_NO_ADDRESSES=true (app/core/addresses.py) is a limit too: no address, whatever AUDIT_MAX_IP says. The start that
+finds it on writes a version that records none (NO_ADDRESSES), and the start that finds it off again one with the
+level addresses had before it (ADDRESSES_KEPT).
 
 This module is the one place that decides. AuditLogger.build_row calls ``apply`` for every audit row, for the
 web app and the SFTP server alike (app/services/audit_row_hooks.py), and the row then holds:
@@ -96,6 +99,10 @@ POLICY_ONE: Dict[str, str] = {NAMES: NONE, SIGNIN_NAMES: FULL, EMAILS: FULL, IP:
 FALLBACK_VERSION = -1
 # SETTINGS_LOCKED_KEYS names this group to make each .env limit also the level.
 LOCK_GROUP = "audit_levels"
+# .env's KEEP_NO_ADDRESSES, and the reasons of the versions its two changes write (AuditPrivacyPolicy.reason holds 16).
+NO_ADDRESSES_ENV = "KEEP_NO_ADDRESSES"
+NO_ADDRESSES = "no addresses"
+ADDRESSES_KEPT = "addresses kept"
 # Who a version written by the server itself (a level brought down to a new limit) is signed by.
 SERVER_CONFIGURATION = "server configuration"
 # The action of the audit row each new version writes.
@@ -438,7 +445,19 @@ def env_limits(settings=None) -> Dict[str, str]:
     for key in POLICY_KEYS:
         value = _env_value(settings, key)
         out[key] = value if value in CHOICES[key] else NONE
+    if keeps_no_addresses(settings):
+        out[IP] = NONE
     return out
+
+
+def keeps_no_addresses(settings=None) -> bool:
+    from app.core import addresses
+    return not addresses.keeps_addresses(settings if settings is not None else _settings())
+
+
+def limit_name(key: str, settings=None) -> str:
+    """The .env line that limits ``key`` now: AUDIT_MAX_*, or KEEP_NO_ADDRESSES for addresses while it is on."""
+    return NO_ADDRESSES_ENV if key == IP and keeps_no_addresses(settings) else ENV_NAMES[key]
 
 
 def locked(settings=None) -> bool:
@@ -686,10 +705,33 @@ def target_levels(stored: Mapping[str, str], settings=None) -> Dict[str, str]:
     return effective(stored, settings)
 
 
+def _addresses_version(db, latest: Policy) -> Optional[Policy]:
+    """The version a change of KEEP_NO_ADDRESSES asks for, written, or None when it asks for none: turned on, the
+    levels as they are but for addresses, no longer recorded; turned off again, the level addresses had before it was
+    turned on (within .env's limit now), unless a later version changed it. The caller holds lock_policies."""
+    from app.core.models import AuditPrivacyPolicy
+    stored = dict(latest.levels)
+    if keeps_no_addresses():
+        if stored.get(IP) == NONE:
+            return None
+        return write_version(db, {**stored, IP: NONE}, previous=latest, reason=NO_ADDRESSES,
+                             by_name=SERVER_CONFIGURATION)
+    if stored.get(IP) != NONE:
+        return None
+    row = (db.query(AuditPrivacyPolicy).filter(AuditPrivacyPolicy.reason.in_((NO_ADDRESSES, ADDRESSES_KEPT)))
+           .order_by(AuditPrivacyPolicy.version.desc()).first())
+    if row is None or row.reason != NO_ADDRESSES:
+        return None
+    before = db.query(AuditPrivacyPolicy).filter(AuditPrivacyPolicy.version == row.version - 1).first()
+    level = lower(env_limits()[IP], getattr(before, IP) if before is not None else POLICY_ONE[IP])
+    return write_version(db, {**stored, IP: level}, previous=latest, reason=ADDRESSES_KEPT,
+                         by_name=SERVER_CONFIGURATION)
+
+
 def prepare(session_factory=None) -> Policy:
-    """At a process's start: write policy 1 when the table is empty, bring the stored levels within the
-    .env limits (writing a new version signed by the server's configuration when they were above), and
-    hold the result as the policy in force. Under the policies' lock, so the web app and the SFTP server
+    """At a process's start: write policy 1 when the table is empty, follow a change of KEEP_NO_ADDRESSES, bring the
+    stored levels within the .env limits (writing a new version signed by the server's configuration when they were
+    above), and hold the result as the policy in force. Under the policies' lock, so the web app and the SFTP server
     starting together write each version once."""
     factory = session_factory or _default_session_factory
     db = factory()
@@ -699,12 +741,15 @@ def prepare(session_factory=None) -> Policy:
         latest = read_latest(db)
         if latest is None:
             latest = write_version(db, POLICY_ONE, previous=None, reason="initial", by_name=SERVER_CONFIGURATION)
+        followed = _addresses_version(db, latest)
+        if followed is not None:
+            latest, changed = followed, True
         wanted = target_levels(latest.levels)
         if wanted != dict(latest.levels):
             reason = "locked" if locked() else "limit"
             latest = write_version(db, wanted, previous=latest, reason=reason, by_name=SERVER_CONFIGURATION)
             changed = True
-        else:
+        elif not changed:
             # Checked at every start too: a database restored from a backup, or a marker an operator removed.
             from app.core import recording_marker
             try:

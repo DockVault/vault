@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from app.core import addresses
 from app.core import audit_privacy as ap
 
 # --------------------------------------------------------------------------- the stores
@@ -70,7 +71,8 @@ def _security_record_kept() -> str:
 
 def _alerts_kept() -> str:
     from app.core import security_records, settings_registry
-    return (f"Names and addresses are removed after {_days(settings_registry.resolve(security_records.WINDOW_KEY))}; "
+    removed = "Names and addresses" if addresses.keeps_addresses() else "Names"
+    return (f"{removed} are removed after {_days(settings_registry.resolve(security_records.WINDOW_KEY))}; "
             f"resolved alerts are deleted after "
             f"{_days(settings_registry.resolve(security_records.ALERT_RETENTION_KEY))}.")
 
@@ -159,6 +161,32 @@ STORES = (
     Store("backups", "Backups of the database and its settings, made by the operator.",
           lambda: "As long as the operator keeps them."),
 )
+
+# In a vault that keeps no addresses (KEEP_NO_ADDRESSES, app/core/addresses.py), what these stores hold instead.
+_PLACE = "a random code for the place, made with a key that is only in the server's memory and new every day"
+WITHOUT_ADDRESSES = {
+    "audit_logs": "Every event: who acted (the username), what happened, when and its outcome, with the personal data "
+                  "the recording levels keep: names, a name typed at a failed sign-in, email addresses and the browser "
+                  "description.",
+    "security_records": "Each failed sign-in in full, but for where it came from: the name exactly as typed (which can "
+                        "be a password typed into the wrong box), for blocking and investigating attacks.",
+    "security_alerts": "Security alerts, with the name that raised them.",
+    "active_sessions": "Each sign-in session and its browser, so you can see where you are signed in.",
+    "pending_logins": "A sign-in waiting for its second factor.",
+    "sign_in_lockouts": f"Failed sign-ins counted towards a lock, by {_PLACE}.",
+    "sign_in_phantoms": "While the cache is down, failed sign-ins for a name that is no account, counted as an "
+                        f"account's are (the name only as a keyed stand-in), by {_PLACE}.",
+    "rate_limit_records": f"What the request limits count when the cache is down: an account, or {_PLACE}.",
+    "receiver_upload_sessions": "An upload through an upload link, without a word of who sends it.",
+    "activity_saved_searches": "Searches administrators saved on the Activity page: the account or text they search "
+                               "for. A name typed at a failed sign-in is kept as the recording levels keep it.",
+    "notifications": "Your notifications, including one telling you of a sign-in or a change to your account.",
+    "cache": f"Counts of requests and failed sign-ins by account and by {_PLACE}, in the cache.",
+    "container_output": "The server's output, which shows each request's route.",
+}
+NO_ADDRESSES = ("This vault keeps no addresses: it does not write down where a sign-in or a request comes from. To "
+                "stop somebody who guesses passwords it counts by " + _PLACE + ", which nobody can turn back into an "
+                "address.")
 
 # Tables with an address or a name column that are not a store of personal data, and why.
 NOT_STORES = {
@@ -293,12 +321,14 @@ def build_notice(db) -> dict:
     except Exception:  # noqa: BLE001 -- a setting that cannot be read: the section says to ask the operator
         compliance = {"enabled": None, "lines": ["Ask the operator whether compliance access is on."]}
     stores = []
+    kept_addresses = addresses.keeps_addresses()
     for store in STORES:
         try:
             kept = store.kept()
         except Exception:  # noqa: BLE001 -- a store whose lifetime cannot be read is still listed
             kept = "See the operator."
-        stores.append({"key": store.key, "what": store.what, "kept": kept, "follows_levels": store.follows_levels})
+        what = store.what if kept_addresses else WITHOUT_ADDRESSES.get(store.key, store.what)
+        stores.append({"key": store.key, "what": what, "kept": kept, "follows_levels": store.follows_levels})
     return {
         "version": policy.version,
         "levels": [{"key": key, "label": ap.LABELS[key], "level": levels[key], "words": _level_words(key, levels[key])}
@@ -307,6 +337,7 @@ def build_notice(db) -> dict:
                   "Passwords, codes and link tokens are never recorded.",
         "fingerprints": FINGERPRINT_CAVEAT if any(levels[k] == ap.FINGERPRINT for k in ap.POLICY_KEYS) else None,
         "who_can_see": list(WHO_CAN_SEE) + ([AUDITORS_CAN_SEE] if compliance["enabled"] else []),
+        **({} if kept_addresses else {"addresses": NO_ADDRESSES}),
         "compliance": compliance,
         "legal_basis": stated["recording_notice_legal_basis"],
         "contact": stated["recording_notice_contact"] or _contact_fallback(db),
