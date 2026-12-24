@@ -15,6 +15,7 @@ from playwright.sync_api import Page, expect
 
 from browser_crypto_vectors import READ_PINNED_FORMATS, expected_readings, load_browser_vectors
 from conftest import ADMIN_PASS, ADMIN_USER, ApiClient, BASE_URL
+from _ui_encryption_key import without_a_post_quantum_key
 from test_live_crypto_compatibility import _inspect_exact_candidate
 
 
@@ -233,6 +234,7 @@ def _set_up_account_key(page: Page, passphrase: str) -> None:
         expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=5_000)
         page.fill("#confirm-modal-input", value)
         page.click("#confirm-modal-confirm-btn")
+    without_a_post_quantum_key(page)
     expect(page.locator("#encryption-key-status")).to_contain_text(
         "set up and active", timeout=15_000
     )

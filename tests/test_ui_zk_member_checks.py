@@ -25,6 +25,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from conftest import BASE_URL, ApiClient
+from _ui_encryption_key import without_a_post_quantum_key
 from test_ui_e2e import _create_zk_vault_via_ui, _login
 from test_ui_zk_rekey_notice import _open_vault
 
@@ -78,6 +79,7 @@ def _set_up_key(page: Page, passphrase: str):
         expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=5000)
         page.fill("#confirm-modal-input", passphrase)
         page.click("#confirm-modal-confirm-btn")
+    without_a_post_quantum_key(page)
     expect(page.locator("#encryption-key-status")).to_contain_text("set up and active", timeout=15000)
     page.locator("#encryption-key-modal .close-modal-btn").first.click()
     expect(page.locator("#encryption-key-modal")).to_be_hidden(timeout=5000)

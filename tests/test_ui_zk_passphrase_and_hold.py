@@ -16,6 +16,7 @@ from playwright.sync_api import Page, expect
 from conftest import BASE_URL, ApiClient
 from test_ui_e2e import _login
 from _account_change_helpers import MAILPIT_URL, mail_sink, mail_to
+from _ui_encryption_key import without_a_post_quantum_key
 
 pytestmark = pytest.mark.ui
 
@@ -55,6 +56,7 @@ def _set_up(page: Page, passphrase: str):
     _open_key_setup(page)
     _type(page, passphrase)
     _type(page, passphrase)
+    without_a_post_quantum_key(page)
     expect(page.locator("#encryption-key-status")).to_contain_text("set up and active", timeout=15000)
     page.locator("#encryption-key-modal .close-modal-btn").first.click()
     expect(page.locator("#encryption-key-modal")).to_be_hidden(timeout=5000)

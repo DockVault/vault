@@ -12,6 +12,7 @@ from playwright.sync_api import Page, expect
 from _account_menu import open_account_menu, open_appearance
 from _ui_hand_over import sign_out
 from conftest import ApiClient, ensure_ecc_keypair, personal, unique
+from _ui_encryption_key import without_a_post_quantum_key
 from test_ui_accessibility import _findings, _said
 from test_ui_zk_passphrase_and_hold import _type
 
@@ -213,6 +214,7 @@ def test_an_answer_from_before_the_key_changes_nothing(page: Page, person):
     page.click("#confirm-modal-confirm-btn")
     _type(page, "orchid-lantern-72")
     _type(page, "orchid-lantern-72")
+    without_a_post_quantum_key(page)
     expect(page.locator("#encryption-key-status")).to_contain_text("set up and active", timeout=20000)
     _not_told(page)
     route, answer = held[0]
@@ -232,6 +234,7 @@ def test_the_key_ends_it_at_once(page: Page, person):
     page.click("#confirm-modal-confirm-btn")
     _type(page, "orchid-lantern-72")
     _type(page, "orchid-lantern-72")
+    without_a_post_quantum_key(page)
     expect(page.locator("#encryption-key-status")).to_contain_text("set up and active", timeout=20000)
     _not_told(page)
     # The dialog gives the focus back to something that is still there.

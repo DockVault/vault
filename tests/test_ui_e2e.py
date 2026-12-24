@@ -17,6 +17,7 @@ from _settings_ui import leave_settings, open_settings, show_advanced
 from _sf_helpers import confirm_a_credential_made_in_the_page
 from _ui_hand_over import expect_reason, replaced
 from _users_ui import search_users
+from _ui_encryption_key import without_a_post_quantum_key
 
 pytestmark = pytest.mark.ui
 
@@ -799,6 +800,7 @@ def test_zero_knowledge_vault_end_to_end(page: Page, admin):
             expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=5000)
             page.fill("#confirm-modal-input", passphrase)
             page.click("#confirm-modal-confirm-btn")
+        without_a_post_quantum_key(page)
         expect(page.locator("#encryption-key-status")).to_contain_text(
             "set up and active", timeout=15000
         )
@@ -1953,6 +1955,7 @@ def _create_zk_vault_via_ui(page: Page, owner_client, passphrase: str) -> str:
             expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=5000)
             page.fill("#confirm-modal-input", passphrase)
             page.click("#confirm-modal-confirm-btn")
+        without_a_post_quantum_key(page)
         expect(page.locator("#encryption-key-status")).to_contain_text(
             "set up and active", timeout=15000
         )
@@ -2318,6 +2321,7 @@ def test_set_up_encryption_key_from_profile_menu(page: Page, admin):
         page.fill("#confirm-modal-input", passphrase)
         page.click("#confirm-modal-confirm-btn")
 
+        without_a_post_quantum_key(page)
         # Status flips to active and the setup button is hidden (no re-setup).
         expect(page.locator("#encryption-key-status")).to_contain_text("set up and active", timeout=15000)
         expect(page.locator("#encryption-key-setup-btn")).to_be_hidden()
