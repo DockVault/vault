@@ -559,13 +559,15 @@
         const user = typeof currentUser !== 'undefined' ? currentUser : null;
         if (!user || user.role !== 'admin') return;
         const asked = ++S.asked;
+        let data;
         try {
-            S.data = await apiRequest('/settings/managed', { silent: true });
+            data = await apiRequest('/settings/managed', { silent: true });
         } catch (e) {
             showToast(`The retention settings could not be read: ${e.message}`, 'error');
             return;
         }
-        if (asked !== S.asked) return;               // asked again since: that answer is drawn, not this one
+        if (asked !== S.asked) return;               // asked again since: that answer is kept and drawn, not this one
+        S.data = data;
         // The other pages these settings stand on show neither the storage nor the integrity, and wait for neither.
         if (!document.querySelector('#settings-tab-records.active')) { render(); return; }
         try { S.storage = await apiRequest('/settings/managed/storage', { silent: true }); } catch (_) { S.storage = null; }
