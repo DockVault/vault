@@ -31,9 +31,10 @@ def _services(path):
 class _Docker:
     """Docker with containers of one project, as (service, name, state); what it is asked to do is kept."""
 
-    def __init__(self, *containers, silent=False, stuck=(), folder=""):
+    def __init__(self, *containers, silent=False, stuck=(), folder="", mounts=()):
         self.containers, self.silent, self.stuck, self.asked = list(containers), silent, set(stuck), []
         self.folder = folder                    # where Compose noted that they were started from
+        self.mounts = mounts                    # the volumes of the database's container
 
     def __call__(self, cmd, **kw):
         self.asked.append(cmd)
@@ -41,8 +42,11 @@ class _Docker:
         if cmd[:3] == ["docker", "ps", "-a"]:
             out, code = "\n".join("\t".join(c) for c in self.containers), int(self.silent)
         elif cmd[:3] == ["docker", "ps", "--filter"]:
-            out = "\n".join("%s\t%s" % (c[0], self.folder) for c in self.containers if c[2] == "running")
+            out = "\n".join("%s\t%s" % (c[0], self.folder) for c in self.containers
+                            if c[2] == "running" or cmd[-1] == "-a")
             code = int(self.silent)
+        elif cmd[:2] == ["docker", "inspect"]:
+            out = " ".join(self.mounts)
         elif cmd[:2] == ["docker", "rm"]:
             code = int(cmd[-1] in self.stuck)
             self.containers = [c for c in self.containers if c[1] != cmd[-1] or code]
@@ -305,6 +309,29 @@ def test_the_data_of_a_running_vault_is_not_called_a_previous_deployments(tmp_pa
     monkeypatch.setattr(dv, "ask", lambda *a, **k: "5")
     assert tool._resolve_existing_volume({}, "x_vault_pg_data", ()) is False
     assert said in capsys.readouterr().out
+
+
+@unit
+@pytest.mark.parametrize("how, named", [
+    ("stopped", True), ("sealed", True), ("no .env there", False), ("another volume", False), ("this folder", False)])
+def test_the_data_of_a_stopped_vault_is_named_by_its_folder(tmp_path, monkeypatch, capsys, how, named):
+    """After a restart of the server, or stopped for an update: it was "from a previous deployment", and the question
+    before its data is deleted did not say whose it is. Mutation: either sentence without _stopped_elsewhere."""
+    more = {"sealed": {"name": ".env.enc"}, "no .env there": {"theirs": None}}.get(how, {})
+    tool, docker, there = _beside(tmp_path, monkeypatch, state="exited", **more)
+    vol = "%s_vault_pg_data" % dv.volume_prefix(tool._load_env())
+    docker.mounts = ["y_vault_pg_data" if how == "another volume" else vol]
+    if how == "this folder":
+        docker.folder = tool.root
+    asked, answers = [], iter("45")
+    monkeypatch.setattr(dv, "ask", lambda *a, **k: next(answers))
+    monkeypatch.setattr(dv, "confirm", lambda question, *a, **k: asked.append(question) or False)
+    assert tool._resolve_existing_volume(tool._load_env(), vol, ()) is False
+    said = capsys.readouterr().out
+    assert ("Found the data of the vault in %s, which is stopped now" % there in said) is named
+    assert ("previous deployment" in said) is not named
+    assert len(asked) == 1 and vol in asked[0] and (str(there) in asked[0]) is named
+    assert docker.containers and not [cmd for cmd in docker.asked if "down" in cmd]
 
 
 @unit

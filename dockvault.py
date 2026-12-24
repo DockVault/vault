@@ -1285,13 +1285,14 @@ def project_containers(project, run=subprocess.run):
             for service, name, state in (row for row in rows if len(row) == 3)]
 
 
-def running_folders(project, run=subprocess.run):
-    """The folders the running vault containers of a Compose project were started from, as Compose noted them; [] when
-    none runs or there is no Docker to ask, None when Docker did not answer in time."""
+def running_folders(project, run=subprocess.run, stopped=False):
+    """The folders the running vault containers of a Compose project were started from (with ``stopped``, the stopped
+    ones' too), as Compose noted them; [] when there is none or no Docker to ask, None when Docker did not answer in
+    time."""
     fmt = '{{.Label "com.docker.compose.service"}}\t{{.Label "com.docker.compose.project.working_dir"}}'
     try:
-        r = run(["docker", "ps", "--filter", "label=com.docker.compose.project=%s" % project, "--format", fmt],
-                capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        r = run(["docker", "ps", "--filter", "label=com.docker.compose.project=%s" % project, "--format", fmt]
+                + ["-a"] * stopped, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return None
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -10943,6 +10944,19 @@ class DockVault:
             return "unknown"
         return "ok" if fernet_token_signed_by(env.get("ENCRYPTION_KEY", ""), token) else "mismatch"
 
+    def _stopped_elsewhere(self, vol):
+        """The other folder whose vault, stopped now, keeps its data in ``vol``: the database's container has it mounted,
+        and a .env is there still, or may be. For the words of a question only; None when it cannot be told."""
+        if vol not in (container_mounts(DB_CONTAINER, run=subprocess.run) or ()):
+            return None
+        names = [os.path.basename(p) for p in (self._env_path(), self._env_lock_path())]
+        for folder in running_folders(compose_project(self._load_env()), run=subprocess.run, stopped=True) or ():
+            near = folder_from_here(folder)
+            if near is None or (os.path.realpath(near) != os.path.realpath(self.root) and any(
+                    file_is_there(os.path.join(near, name)) is not False for name in names)):
+                return folder
+        return None
+
     def _resolve_existing_volume(self, env, vol, hooks, env_is_fresh=False):
         """Interactive menu shown when an existing data volume is found. NOTHING starts until the
         operator chooses; only 1/2 run the slow DB probe. Returns True to PROCEED (after acting) or
@@ -10955,7 +10969,9 @@ class DockVault:
         pal = self.pal
         # From here, or from a folder that was moved: a vault that runs from another one stopped setup at its start.
         running = any(up and service in OWN_SERVICES for service, _name, up in self._project_containers() or [])
+        there = None if running else self._stopped_elsewhere(vol)
         print(pal.paint("\n  Found the data volume of the vault that is running now:" if running else
+                        "\n  Found the data of the vault in %s, which is stopped now:" % there if there else
                         "\n  Found an existing data volume from a previous deployment:", "yellow"))
         print("    %s" % vol)
         print("  Postgres bakes the DB password into it on first init, so the CURRENT .env may not open")
@@ -11123,7 +11139,9 @@ class DockVault:
                             "volumes of the set .env names. Nothing was deleted." % (named, vol), "red"))
             return False
         flush_stdin()
-        if not confirm("This PERMANENTLY deletes the data in %s. Continue?" % vol, pal, default=False):
+        there = self._stopped_elsewhere(vol)
+        whose = "%s, the data of the vault in %s" % (vol, there) if there else vol
+        if not confirm("This PERMANENTLY deletes the data in %s. Continue?" % whose, pal, default=False):
             print(pal.paint("  Nothing was deleted.", "yellow"))
             return False
         try:
