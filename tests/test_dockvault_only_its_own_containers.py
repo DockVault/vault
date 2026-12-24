@@ -307,7 +307,7 @@ def test_what_each_command_does_while_another_folders_vault_runs(tmp_path, monke
         code = ended.code
     said, does = capsys.readouterr().out, BESIDE[line]
     reached = [cmd for cmd in docker.asked if cmd[:2] == ["docker", "compose"]
-               or cmd[1] in ("exec", "run", "cp", "stop", "rm", "start", "restart", "pause", "kill")]
+               or cmd[1] in "exec run cp stop rm start restart pause kill".split()]
     if does is ASKS:
         assert code == 1 and "from another folder, %s." % there in said and "Nothing was changed" in said, said
         reached = [cmd for cmd in reached if args.command != "storage" or not {"exec", "ps"} & set(cmd)]   # its figures
