@@ -208,7 +208,7 @@ def _temporary_credential_of(person):
 def _shows_nothing_of_the_last_person(page):
     _until(lambda: page.evaluate(SHOWN) == [], "a notice of the last person is still on the screen")
     _until(lambda: _fake(page)["sub"] is None, "the last person's push address is still held")
-    assert page.evaluate("(k) => localStorage.getItem(k)", OWNER) is None
+    _until(lambda: page.evaluate("(k) => localStorage.getItem(k)", OWNER) is None, "the last person's id is still kept")
 
 
 def test_somebody_else_sees_none_of_the_notices_a_session_that_ran_out_left(browser_that_shows_notices, people, admin,
