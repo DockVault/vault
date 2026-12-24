@@ -7,9 +7,10 @@ conventions, ``vault-zk-hybrid-wrap-v3.md`` for the hybrid wrap) and not from th
 imports it.
 
 What an earlier reference already holds is used from there: the content format of version 2 and HKDF-SHA256
-(``tests/crypto_reference_vectors.py``), and P-384 points, the hybrid key type, the context's fields and the HPKE key
-schedule (``tests/hybrid_wrap_v3_reference.py``). What is new is here: the block (section 3), the wraps of version 4
-(section 4), a whole note, a whole link, and the key in a link's address (section 6).
+(``tests/crypto_reference_vectors.py``), and P-384 points, the hybrid key type, the context's fields and HKDF-SHA384
+with HPKE's labels (``tests/hybrid_wrap_v3_reference.py``). What is new is here: the block (section 3), the wraps of
+version 4 with HPKE's key schedule in PSK mode (section 4), a whole note, a whole link, and the key in a link's address
+(section 6).
 
 Every value a writer draws is an argument, so a vector can be made again byte for byte. A real writer draws each of
 them fresh; ``fresh_wrap`` and ``fresh_text`` do.
@@ -43,11 +44,13 @@ CONTENT_INVALID = "CONTENT_INVALID"
 CONTENT_UNSUPPORTED = "CONTENT_UNSUPPORTED"
 CONTENT_AUTH_FAILED = "CONTENT_AUTH_FAILED"
 INVALID_INPUT = "INVALID_INPUT"
+KEY_UNUSABLE = "KEY_UNUSABLE"
+KEY_MISMATCH = "KEY_MISMATCH"
 ANSWERS = (WRAP_UNSUPPORTED, WRAP_INVALID, WRAP_FAILED, CONTENT_INVALID, CONTENT_UNSUPPORTED,
-           CONTENT_AUTH_FAILED, INVALID_INPUT)
+           CONTENT_AUTH_FAILED, INVALID_INPUT, KEY_UNUSABLE, KEY_MISMATCH)
 
-WRAP_STEPS = ("version", "purpose", "suite", "length and spelling", "point", "context", "seal")
-STEPS = ("address", *WRAP_STEPS, "text size", "text framing", "text seal", "block")
+STEPS = ("address", "input", "own key", "version", "purpose", "suite", "length and spelling", "text version",
+         "text size", "point", "context", "seal", "text framing", "text seal", "block")
 
 Refused = v3.Refused
 
@@ -56,12 +59,13 @@ Refused = v3.Refused
 # 3. The block
 # ----------------------------------------------------------------------------------------------------------------
 
-BLOCK_MAGIC = b"DVN1"
+BLOCK_START = b"DVN1" + bytes(28)
+NO_COPIES = 0
 MAX_TIME = 8_640_000_000_000_000
 SMALL_SIZES = (512, 1024, 2048, 4096)
 SIZE_STEP = 4096
 MAX_BLOCK = 8_388_608
-BLOCK_FIXED = 4 + 8 + 3 * 4         # the bytes a block has with three empty fields
+BLOCK_FIXED = 32 + 1 + 8 + 3 * 4    # the bytes a block has with three empty fields
 
 
 def is_block_size(size: int) -> bool:
@@ -85,7 +89,7 @@ def build_block(saved_at: int, title: str, text: str, message: str = "", *, size
     ``size`` makes a block larger than the smallest that holds the fields, as a later writer may."""
     if isinstance(saved_at, bool) or not isinstance(saved_at, int) or not 0 <= saved_at <= MAX_TIME:
         raise ValueError("a time is a whole number of milliseconds from 0 to the bound")
-    out = BLOCK_MAGIC + struct.pack(">Q", saved_at)
+    out = BLOCK_START + bytes([NO_COPIES]) + struct.pack(">Q", saved_at)
     for value in (title, text, message):
         raw = value.encode("utf-8")
         out += struct.pack(">I", len(raw)) + raw
@@ -97,13 +101,23 @@ def build_block(saved_at: int, title: str, text: str, message: str = "", *, size
     return out + bytes(size - len(out))
 
 
+class NewerBlock(Exception):
+    """A block of a layout this version does not know: intact as far as anybody here can tell."""
+
+
 def parse_block(block: bytes, *, message_allowed: bool) -> dict:
     """The fields of a block, held to every rule of section 3; ValueError names the rule a block breaks."""
+    if block[:3] == BLOCK_START[:3] and block[3:4] not in (b"", BLOCK_START[3:4]):
+        raise NewerBlock("a later layout")
     if not is_block_size(len(block)):
         raise ValueError("not a size of a block")
-    if block[:4] != BLOCK_MAGIC:
+    if block[:4] != BLOCK_START[:4]:
         raise ValueError("it does not begin with DVN1")
-    saved_at, at = struct.unpack(">Q", block[4:12])[0], 12
+    if block[4:32] != BLOCK_START[4:]:
+        raise ValueError("a byte after DVN1 is not zero")
+    if block[32] != NO_COPIES:
+        raise NewerBlock("a copy of the key is held in a way this version does not know")
+    saved_at, at = struct.unpack(">Q", block[33:41])[0], 41
     if saved_at > MAX_TIME:
         raise ValueError("the time is above the bound")
     fields = []
@@ -141,6 +155,11 @@ HYBRID_WRAP_BYTES = HEADER_BYTES + v3.ENC_BYTES + SEALED_KEY_BYTES
 MIN_REVISION = 1
 MAX_REVISION = 2 ** 31 - 1
 SALT = b"dockvault-zk-envelope-v2-salt-01"
+TEXT_HASH_BYTES = 48
+PSK_INFO = b"dockvault-zk-self-psk-v4"
+PSK_ID = b"dv-w4-self"
+PSK_BYTES = 48
+MODE_PSK = 0x01
 RECIPIENT_USER = 0x01
 
 
@@ -185,9 +204,20 @@ def p384_context(part: Part, subject_id: str, recipient_id: str, revision: int) 
             + revision_bytes(part, revision))
 
 
+def text_hash(sealed: bytes) -> bytes:
+    """The SHA-384 of the whole sealed text, which every wrap of its key is bound to."""
+    return hashlib.sha384(sealed).digest()
+
+
+def _check_text_hash(value: bytes) -> bytes:
+    if len(value) != TEXT_HASH_BYTES:
+        raise ValueError("a SHA-384 is 48 bytes")
+    return value
+
+
 def hybrid_context(part: Part, subject_id: str, recipient_id: str, revision: int, public_key: bytes,
-                   generation: int) -> bytes:
-    """Section 4.2: version 3's ten fields, each after its two-byte length."""
+                   generation: int, sealed_hash: bytes) -> bytes:
+    """Section 4.2: version 3's ten fields and the hash of the sealed text, each after its two-byte length."""
     whole = v3._whole(generation, v3.MIN_GENERATION, v3.MAX_GENERATION, "a generation")
     return b"".join(v3.field(value) for value in (
         v3.check_label(part.hybrid_label),
@@ -200,6 +230,7 @@ def hybrid_context(part: Part, subject_id: str, recipient_id: str, revision: int
         struct.pack(">I", whole),
         hashlib.sha384(public_key).digest(),
         revision_bytes(part, revision),
+        _check_text_hash(sealed_hash),
     ))
 
 
@@ -213,66 +244,129 @@ def _check_key(key: bytes) -> bytes:
     return key
 
 
-def seal_p384(part_name: str, key: bytes, public_key: bytes, subject_id: str, recipient_id: str, revision: int, *,
-              one_time_scalar: bytes, nonce: bytes) -> dict:
-    """The P-384 wrap of section 4.1 and every value on the way to it."""
+def own_agreement(own_key) -> bytes:
+    """What only the holder of a P-384 key can work out: the ECDH of the key with itself, for a wrap to oneself."""
+    private = v3.p384_private(own_key)
+    return private.exchange(ec.ECDH(), private.public_key())
+
+
+def own_psk(own_key: v3.HybridKey, seed: bytes) -> bytes:
+    """The same for a hybrid key: HKDF-SHA384 of its 32-byte seed."""
+    if v3.HybridKey.from_seed(seed).public_key != own_key.public_key:
+        raise ValueError("not the seed of this key")
+    return v3.hkdf_expand(v3.hkdf_extract(b"", seed), PSK_INFO, PSK_BYTES)
+
+
+def p384_info(part: Part, context: bytes, point: bytes, recipient: bytes, sender: bytes, sealed_hash: bytes) -> bytes:
+    """Section 4.1: the label and its zero, then parts of one length each."""
+    return part.info_label + b"\x00" + context + point + recipient + sender + _check_text_hash(sealed_hash)
+
+
+def p384_wrap_key(z: bytes, s: bytes, info: bytes) -> bytes:
+    return v3.hkdf_expand(v3.hkdf_extract(SALT, z + s), info, KEY_BYTES)
+
+
+def seal_p384(part_name: str, key: bytes, own_key: bytes, subject_id: str, recipient_id: str, revision: int,
+              sealed_hash: bytes, *, one_time_scalar: bytes, nonce: bytes, recipient_key: bytes | None = None,
+              agreed: bytes | None = None, named_sender: bytes | None = None) -> dict:
+    """The P-384 wrap of section 4.1 and every value on the way to it. The sender is the recipient.
+
+    The last three arguments make what no honest writer does, for the refusals: a wrap to ``recipient_key`` by
+    somebody else, one with another ``agreed`` in the place of S, or one that names another sender."""
     part = PARTS[part_name]
     if len(nonce) != NONCE_BYTES:
         raise ValueError("a nonce is 12 bytes")
     head = header(part.p384_suite, part.purpose)
     context = p384_context(part, subject_id, recipient_id, revision)
+    sender = v3.p384_point(v3.p384_private(own_key).public_key())
+    recipient = sender if recipient_key is None else recipient_key
     one_time = v3.p384_private(one_time_scalar)
     point = v3.p384_point(one_time.public_key())
-    z = one_time.exchange(ec.ECDH(), v3.check_point(public_key))
-    info = part.info_label + b"\x00" + context
-    wrap_key = content._hkdf(z, salt=SALT, info=info)
+    z = one_time.exchange(ec.ECDH(), v3.check_point(recipient))
+    s = v3.p384_private(own_key).exchange(ec.ECDH(), v3.check_point(recipient)) if agreed is None else agreed
+    info = p384_info(part, context, point, recipient, sender if named_sender is None else named_sender, sealed_hash)
+    wrap_key = p384_wrap_key(z, s, info)
     aad = head + context
     sealed = AESGCM(wrap_key).encrypt(nonce, _check_key(key), aad)
-    return {"header": head, "context": context, "info": info, "aad": aad, "one_time_point": point, "z": z,
-            "wrap_key": wrap_key, "sealed_key": sealed, "wrap": head + point + nonce + sealed}
+    return {"header": head, "context": context, "one_time_point": point, "recipient": recipient,
+            "text_sha384": sealed_hash, "info": info, "aad": aad, "z": z, "s": s, "wrap_key": wrap_key,
+            "sealed_key": sealed, "wrap": head + point + nonce + sealed}
 
 
-def seal_hybrid(part_name: str, key: bytes, public_key: bytes, subject_id: str, recipient_id: str, revision: int, *,
-                generation: int, kem: dict) -> dict:
+def key_schedule_psk(shared_secret: bytes, info_bytes: bytes, psk: bytes) -> dict:
+    """RFC 9180 section 5.1, PSK mode: the AEAD key and nonce of the one message a wrap seals."""
+    context = (bytes([MODE_PSK]) + v3.labeled_extract(b"", v3.LABEL_PSK_ID_HASH, PSK_ID)
+               + v3.labeled_extract(b"", v3.LABEL_INFO_HASH, info_bytes))
+    secret = v3.labeled_extract(shared_secret, v3.LABEL_SECRET, psk)
+    return {"key": v3.labeled_expand(secret, v3.LABEL_KEY, context, v3.NK),
+            "base_nonce": v3.labeled_expand(secret, v3.LABEL_BASE_NONCE, context, v3.NN)}
+
+
+def seal_hybrid(part_name: str, key: bytes, public_key: bytes, subject_id: str, recipient_id: str, revision: int,
+                sealed_hash: bytes, *, generation: int, kem: dict, psk: bytes | None) -> dict:
     """The hybrid wrap of section 4.2 and every value on the way to it. ``kem`` is an encapsulation to the
-    recipient's key: its output ``enc`` and its ``shared_secret``. Version 3's body has no associated data."""
+    recipient's key: its output ``enc`` and its ``shared_secret``. No ``psk`` makes what somebody without the seed
+    can: a wrap in HPKE's base mode, for the refusals. Version 3's body has no associated data."""
     part = PARTS[part_name]
     v3.check_public_key(public_key)
     head = header(part.hybrid_suite, part.purpose)
-    context = hybrid_context(part, subject_id, recipient_id, revision, public_key, generation)
+    context = hybrid_context(part, subject_id, recipient_id, revision, public_key, generation, sealed_hash)
     info = v3.info_for(part.hybrid_label, context)
-    schedule = v3.key_schedule(kem["shared_secret"], info)
+    schedule = (v3.key_schedule(kem["shared_secret"], info) if psk is None
+                else key_schedule_psk(kem["shared_secret"], info, psk))
     sealed = AESGCM(schedule["key"]).encrypt(schedule["base_nonce"], _check_key(key), b"")
-    return {"header": head, "context": context, "context_sha384": hashlib.sha384(context).digest(), "info": info,
-            "aad": b"", "kem_output": kem["enc"], "shared_secret": kem["shared_secret"],
-            "wrap_key": schedule["key"], "base_nonce": schedule["base_nonce"], "sealed_key": sealed,
-            "wrap": head + kem["enc"] + sealed}
+    return {"header": head, "context": context, "context_sha384": hashlib.sha384(context).digest(),
+            "text_sha384": sealed_hash, "info": info, "aad": b"", "kem_output": kem["enc"],
+            "shared_secret": kem["shared_secret"], "psk": psk or b"", "wrap_key": schedule["key"],
+            "base_nonce": schedule["base_nonce"], "sealed_key": sealed, "wrap": head + kem["enc"] + sealed}
 
 
-def fresh_wrap(part_name: str, key: bytes, public_key: bytes, subject_id: str, recipient_id: str, revision: int, *,
-               generation: int | None = None) -> str:
-    """A wrap as a writer makes one, everything drawn fresh, in its stored spelling: P-384 for a 97-byte key,
-    hybrid for one with a generation."""
-    if generation is None:
+@dataclass(frozen=True)
+class OwnHybrid:
+    """A reader's hybrid key: its two halves, and the seed they come from, which the PSK is made of."""
+
+    key: v3.HybridKey
+    seed: bytes
+
+    @classmethod
+    def from_seed(cls, seed: bytes) -> OwnHybrid:
+        return cls(v3.HybridKey.from_seed(seed), seed)
+
+    @property
+    def public_key(self) -> bytes:
+        return self.key.public_key
+
+    @property
+    def psk(self) -> bytes:
+        return own_psk(self.key, self.seed)
+
+
+def fresh_wrap(part_name: str, key: bytes, own_key, subject_id: str, recipient_id: str, revision: int,
+               sealed: bytes, *, generation: int | None = None) -> str:
+    """A wrap as a writer makes one for its own key, everything drawn fresh, in its stored spelling. It takes the
+    sealed text and not a hash of it: a hash somebody else gives may be another text's."""
+    if isinstance(own_key, OwnHybrid):
+        made = seal_hybrid(part_name, key, own_key.public_key, subject_id, recipient_id, revision, text_hash(sealed),
+                           generation=generation, kem=v3.encapsulate(own_key.public_key), psk=own_key.psk)
+    else:
         one_time = ec.generate_private_key(ec.SECP384R1()).private_numbers().private_value
-        made = seal_p384(part_name, key, public_key, subject_id, recipient_id, revision,
+        made = seal_p384(part_name, key, own_key, subject_id, recipient_id, revision, text_hash(sealed),
                          one_time_scalar=one_time.to_bytes(v3.P384_SCALAR_BYTES, "big"),
                          nonce=os.urandom(NONCE_BYTES))
-    else:
-        made = seal_hybrid(part_name, key, public_key, subject_id, recipient_id, revision, generation=generation,
-                           kem=v3.encapsulate(public_key))
     return b64(made["wrap"])
 
 
 _BASE64 = re.compile(r"(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?")
+_FIRST_CHARACTERS = re.compile(r"[A-Za-z0-9+/]{11}")
 
 
 def _first_bytes(text: str) -> bytes:
-    """The bytes the first 12 characters give, decoded alone: the version is judged before the rest is read."""
-    first = text[:12]
-    if not _BASE64.fullmatch(first):
+    """The header, from the first 11 characters alone: the version is judged before the rest is read. Each of them is
+    of the alphabet, or there is no header; none is passed over."""
+    first = text[:11]
+    if not _FIRST_CHARACTERS.fullmatch(first):
         return b""
-    return base64.b64decode(first)
+    return base64.b64decode(first + "A")[:HEADER_BYTES]
 
 
 def decode_wrap(text: str) -> bytes:
@@ -285,13 +379,24 @@ def decode_wrap(text: str) -> bytes:
     return raw
 
 
-def open_wrap(part_name: str, suite: int, text: str, subject_id: str, recipient_id: str, revision: int, own_key, *,
-              generation: int | None = None) -> bytes:
+def _check_own_key(part: Part, suite: int, own_key, stored_public_key: bytes | None) -> None:
+    """A key of the stated suite's type, and the one the server keeps for the person, where the caller knows that."""
+    if not isinstance(own_key, OwnHybrid if suite == part.hybrid_suite else bytes):
+        raise Refused(KEY_UNUSABLE, "own key", "no key of the type the suite is for")
+    if stored_public_key is not None and suite == part.hybrid_suite and own_key.public_key != stored_public_key:
+        raise Refused(KEY_MISMATCH, "own key", "not the key the server keeps")
+
+
+def open_wrap(part_name: str, suite: int, text: str, subject_id: str, recipient_id: str, revision: int, own_key,
+              hash_of_text, *, generation: int | None = None, stored_public_key: bytes | None = None) -> bytes:
     """K, from a wrap in its stored spelling, in the order of section 7.
 
     ``part_name``, ``suite`` and the three bound values are the caller's own. ``own_key`` is the reader's private
-    key: the 48-byte P-384 scalar for the P-384 suites, a ``HybridKey`` with its ``generation`` for the hybrid ones."""
+    key: the 48-byte P-384 scalar for the P-384 suites, an ``OwnHybrid`` with its ``generation`` for the hybrid ones.
+    ``hash_of_text`` gives the SHA-384 of the sealed text; it is called once the wrap's header and length are right,
+    and may refuse the text itself."""
     part = PARTS[part_name]
+    _check_own_key(part, suite, own_key, stored_public_key)
     head = _first_bytes(text)
     # A payload shorter than the header is no member of the family, so it has no version to be later.
     if len(head) < HEADER_BYTES or head[:4] != MAGIC:
@@ -305,7 +410,8 @@ def open_wrap(part_name: str, suite: int, text: str, subject_id: str, recipient_
     if struct.unpack(">H", head[6:8])[0] != suite:
         raise Refused(WRAP_INVALID, "suite", "not the suite the caller stated")
     if suite not in (part.p384_suite, part.hybrid_suite):
-        if v3.implemented_elsewhere(suite):
+        listed = v3.registry_suites().get(suite)
+        if listed is not None and listed[1] != "reserved":
             raise Refused(WRAP_INVALID, "suite", "not a suite of this kind")
         raise Refused(WRAP_UNSUPPORTED, "suite", "a suite this build does not have")
     hybrid = suite == part.hybrid_suite
@@ -315,6 +421,7 @@ def open_wrap(part_name: str, suite: int, text: str, subject_id: str, recipient_
         raise Refused(WRAP_INVALID, "length and spelling", str(exc)) from exc
     if len(blob) != (HYBRID_WRAP_BYTES if hybrid else P384_WRAP_BYTES):
         raise Refused(WRAP_INVALID, "length and spelling", "not the length of this suite")
+    sealed_hash = hash_of_text()
     body = blob[HEADER_BYTES:]
     point = body[v3.MLKEM1024_CT_BYTES:v3.ENC_BYTES] if hybrid else body[:v3.P384_POINT_BYTES]
     try:
@@ -323,18 +430,21 @@ def open_wrap(part_name: str, suite: int, text: str, subject_id: str, recipient_
         raise Refused(WRAP_INVALID, "point", "not an uncompressed point on P-384") from exc
     try:
         if hybrid:
-            context = hybrid_context(part, subject_id, recipient_id, revision, own_key.public_key, generation)
+            context = hybrid_context(part, subject_id, recipient_id, revision, own_key.public_key, generation,
+                                     sealed_hash)
         else:
             context = p384_context(part, subject_id, recipient_id, revision)
     except ValueError as exc:
         raise Refused(WRAP_INVALID, "context", str(exc)) from exc
     try:
         if hybrid:
-            kem = v3.decapsulate(own_key, body[:v3.ENC_BYTES])
-            schedule = v3.key_schedule(kem["shared_secret"], v3.info_for(part.hybrid_label, context))
+            kem = v3.decapsulate(own_key.key, body[:v3.ENC_BYTES])
+            schedule = key_schedule_psk(kem["shared_secret"], v3.info_for(part.hybrid_label, context), own_key.psk)
             return AESGCM(schedule["key"]).decrypt(schedule["base_nonce"], body[v3.ENC_BYTES:], b"")
-        z = v3.p384_private(own_key).exchange(ec.ECDH(), one_time)
-        wrap_key = content._hkdf(z, salt=SALT, info=part.info_label + b"\x00" + context)
+        private = v3.p384_private(own_key)
+        own = v3.p384_point(private.public_key())
+        wrap_key = p384_wrap_key(private.exchange(ec.ECDH(), one_time), own_agreement(own_key),
+                                 p384_info(part, context, point, own, own, sealed_hash))
         nonce, sealed = body[len(point):len(point) + NONCE_BYTES], body[len(point) + NONCE_BYTES:]
         return AESGCM(wrap_key).decrypt(nonce, sealed, header(suite, part.purpose) + context)
     except InvalidTag as exc:
@@ -387,13 +497,19 @@ def fresh_text(part_name: str, key: bytes, block: bytes, subject_id: str, recipi
                      nonces=nonces)["sealed"]
 
 
-def open_text(part_name: str, key: bytes, sealed: bytes, subject_id: str, recipient_id: str | None,
-              revision: int) -> dict:
-    """The fields of a sealed text: its size, its framing, its seal, then its block."""
+def check_sealed(sealed: bytes) -> bytes:
+    """What is judged of a sealed text before anything is opened: its version, then its size. Gives it back."""
+    if len(sealed) >= HEADER_BYTES and sealed[:4] == MAGIC and sealed[4] > content.V2_VERSION:
+        raise Refused(CONTENT_UNSUPPORTED, "text version", "a later version of the content format")
     if len(sealed) > MAX_SEALED:
         raise Refused(CONTENT_INVALID, "text size", "above the bound")
-    if len(sealed) >= HEADER_BYTES and sealed[:4] == MAGIC and sealed[4] > content.V2_VERSION:
-        raise Refused(CONTENT_UNSUPPORTED, "text framing", "a later version of the content format")
+    return sealed
+
+
+def open_text(part_name: str, key: bytes, sealed: bytes, subject_id: str, recipient_id: str | None,
+              revision: int) -> dict:
+    """The fields of a sealed text: its version and size, its framing, its seal, then its block."""
+    check_sealed(sealed)
     slots = text_slots(part_name, subject_id, recipient_id, revision)
     try:
         block = content.decode_zk_content_v2(sealed, dek_hex=_check_key(key).hex(), **slots)
@@ -403,6 +519,8 @@ def open_text(part_name: str, key: bytes, sealed: bytes, subject_id: str, recipi
         raise Refused(CONTENT_INVALID, "text framing", str(exc)) from exc
     try:
         return parse_block(block, message_allowed=part_name == "link")
+    except NewerBlock as exc:
+        raise Refused(CONTENT_UNSUPPORTED, "block", str(exc)) from exc
     except ValueError as exc:
         raise Refused(CONTENT_INVALID, "block", str(exc)) from exc
 
@@ -421,7 +539,7 @@ def address_key(key: bytes) -> str:
 
 def read_address_key(text: str) -> bytes:
     """K, from the part of a link's address after the ``#``, in its one spelling."""
-    if not _ADDRESS_KEY.fullmatch(text):
+    if not isinstance(text, str) or not _ADDRESS_KEY.fullmatch(text):
         raise Refused(INVALID_INPUT, "address", "not 43 characters in the one spelling")
     return base64.urlsafe_b64decode(text + "=")
 
@@ -431,21 +549,32 @@ def read_address_key(text: str) -> bytes:
 # ----------------------------------------------------------------------------------------------------------------
 
 def open_note(suite: int, wrap: str, sealed: bytes, note_id: str, owner_id: str, revision: int, own_key, *,
-              generation: int | None = None) -> dict:
-    """A note's fields: the wrap, then the sealed text, then the block. All of it, or a refusal."""
-    key = open_wrap("note", suite, wrap, note_id, owner_id, revision, own_key, generation=generation)
+              generation: int | None = None, stored_public_key: bytes | None = None) -> dict:
+    """A note's fields: the wrap, over the hash of the bytes that came, then the sealed text, then the block. All of
+    it, or a refusal."""
+    key = open_wrap("note", suite, wrap, note_id, owner_id, revision, own_key,
+                    lambda: text_hash(check_sealed(sealed)), generation=generation,
+                    stored_public_key=stored_public_key)
     return open_text("note", key, sealed, note_id, owner_id, revision)
 
 
 def open_link(address: str, sealed: bytes, link_id: str) -> dict:
     """What whoever has a link's address reads."""
-    return open_text("link", read_address_key(address), sealed, link_id, None, 1)
+    key = read_address_key(address)
+    try:
+        v3.uuid_text(link_id)
+    except ValueError as exc:
+        raise Refused(INVALID_INPUT, "input", "the stated link id is no UUID") from exc
+    return open_text("link", key, sealed, link_id, None, 1)
 
 
-def open_link_key(suite: int, wrap: str, link_id: str, owner_id: str, revision: int, own_key, *,
-                  generation: int | None = None) -> str:
-    """The address key of a link, from the copy its owner keeps."""
-    return address_key(open_wrap("link", suite, wrap, link_id, owner_id, revision, own_key, generation=generation))
+def open_link_key(suite: int, wrap: str, sealed_hash: bytes, link_id: str, owner_id: str, revision: int, own_key, *,
+                  generation: int | None = None, stored_public_key: bytes | None = None) -> str:
+    """The address key of a link, from the copy its owner keeps and the hash of the link's text."""
+    if len(sealed_hash) != TEXT_HASH_BYTES:
+        raise Refused(INVALID_INPUT, "input", "a SHA-384 is 48 bytes")
+    return address_key(open_wrap("link", suite, wrap, link_id, owner_id, revision, own_key, lambda: sealed_hash,
+                                 generation=generation, stored_public_key=stored_public_key))
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -465,41 +594,48 @@ def unhex(value) -> bytes:
 
 def file_keys(keys: list) -> dict:
     """The private keys of the vector file, by name, as ``open_wrap`` takes them."""
-    return {k["name"]: v3.HybridKey.from_seed(unhex(k["seed"])) if k["type"] == "hybrid" else unhex(k["scalar"])
+    return {k["name"]: OwnHybrid.from_seed(unhex(k["seed"])) if k["type"] == "hybrid" else unhex(k["scalar"])
             for k in keys}
 
 
 def case_steps(case: dict, keys: list) -> dict:
-    """A case made again from its content and its drawn values: the block, the wrap's steps, the text's steps. It
+    """A case made again from its content and its drawn values: the block, the text's steps, the wrap's steps. It
     is how the bytes of a case that is stored by its SHA-256 alone are had."""
     import pq_registration_reference as fixed_kem
 
     given, drawn, part = case["inputs"], case["drawn"], case["part"]
     fields = {name: joined(case["content"][name]) for name in ("title", "text", "message")}
+    if part == "note" and fields["message"]:
+        raise ValueError("a note has no message")
     block = build_block(case["content"]["saved_at"], **fields, size=case["block_size"])
-    (public,) = [unhex(k["public_key"]) for k in keys if k["name"] == given["recipient_key"]]
+    own = file_keys([k for k in keys if k["name"] == given["recipient_key"]])[given["recipient_key"]]
     ids = (given["subject_id"], given["recipient_id"], given["revision"])
     key = unhex(drawn["K"])
-    if "recipient_generation" in given:
-        kem = fixed_kem.kem_output(public, unhex(drawn["mlkem_message"]), unhex(drawn["one_time_scalar"]))
-        wrap = seal_hybrid(part, key, public, *ids, generation=given["recipient_generation"], kem=kem)
-        wrap.update(ss_pq=kem["ss_pq"], ss_t=kem["ss_t"])
-    else:
-        wrap = seal_p384(part, key, public, *ids, one_time_scalar=unhex(drawn["one_time_scalar"]),
-                         nonce=unhex(drawn["wrap_nonce"]))
     text = seal_text(part, key, block, *ids, token=unhex(drawn["attempt_token"]),
                      nonces=[unhex(n) for n in drawn["chunk_nonces"]], chunk_size=case["chunk_size"])
+    sealed_hash = text_hash(text["sealed"])
+    if "recipient_generation" in given:
+        kem = fixed_kem.kem_output(own.public_key, unhex(drawn["mlkem_message"]), unhex(drawn["one_time_scalar"]))
+        wrap = seal_hybrid(part, key, own.public_key, *ids, sealed_hash, generation=given["recipient_generation"],
+                           kem=kem, psk=own.psk)
+        wrap.update(ss_pq=kem["ss_pq"], ss_t=kem["ss_t"])
+    else:
+        wrap = seal_p384(part, key, own, *ids, sealed_hash, one_time_scalar=unhex(drawn["one_time_scalar"]),
+                         nonce=unhex(drawn["wrap_nonce"]))
     return {"block": block, "wrap": wrap, "text": text}
 
 
 def call(name: str, given: dict, keys: dict):
     """One call of a reader with the inputs of a vector: ``note``, ``link`` or ``link-key``. ``given`` holds the
-    sealed text as bytes under ``sealed`` where the call reads one."""
+    sealed text as bytes under ``sealed``; a link's owner gives its hash alone. A key named null is no key."""
     if name == "link":
         return open_link(joined(given["address_key"]), given["sealed"], given["subject_id"])
     wrap_args = (int(given["suite"], 16), joined(given["wrap"]))
-    ids = (given["subject_id"], given["recipient_id"], given["revision"], keys[given["recipient_key"]])
-    generation = given.get("recipient_generation")
+    own = given["recipient_key"]
+    ids = (given["subject_id"], given["recipient_id"], given["revision"], None if own is None else keys[own])
+    stored = given.get("stored_public_key")
+    more = {"generation": given.get("recipient_generation"),
+            "stored_public_key": None if stored is None else keys[stored].public_key}
     if name == "link-key":
-        return open_link_key(*wrap_args, *ids, generation=generation)
-    return open_note(*wrap_args, given["sealed"], *ids, generation=generation)
+        return open_link_key(*wrap_args, text_hash(given["sealed"]), *ids, **more)
+    return open_note(*wrap_args, given["sealed"], *ids, **more)

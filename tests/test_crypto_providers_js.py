@@ -63,6 +63,9 @@ UNLISTED = {
     **{use: {"mac": "HMAC-SHA384", "hash": "SHA-384"} for use in HYBRID_WRAPS},
     "proof.possession": {"hash": "SHA-384"},
     "call.half": {"mac": "HMAC-SHA384"},
+    # A note's wrap is bound to the hash of the text its key opens.
+    "wrap.note": {"hash": "SHA-384"},
+    "wrap.notelink": {"hash": "SHA-384"},
 }
 
 # A use whose suite the registry still reserves: the code is here, and nothing reaches it until the registry says so.
@@ -221,11 +224,13 @@ def test_the_self_tests_draw_nothing_from_the_page_and_make_one_key_pair(seen):
 def test_a_platform_that_answers_wrongly_loses_that_family_and_only_that_one(seen, lie):
     result = seen["lies"][lie]
     family = result["family"]
-    # The hybrid key type agrees by the platform's ECDH and hashes by its SHA-384, and HKDF has a provider for each
-    # hash, so an answer that is wrong in what they share stops each of them.
+    # The hybrid key type agrees by the platform's ECDH, hashes by its SHA-384 and derives a pre-shared key by its
+    # HKDF-SHA384, and HKDF has a provider for each hash, so an answer that is wrong in what they share stops each of
+    # them.
     also = {"SHA-384 gives another hash": ["kem-hybrid"], "ECDH gives another secret": ["kem-hybrid"],
             "ECDSA verifies a signature under any key": ["kem-hybrid"],
-            "HKDF is not there": ["kdf-sha384"]}.get(lie, [])
+            "HKDF-SHA384 gives other bits": ["kem-hybrid"],
+            "HKDF is not there": ["kdf-sha384", "kem-hybrid"]}.get(lie, [])
     assert result["also"] == also
     assert result["families"] == {f: ("failed" if f in (family, *also) else "passed") for f in PLACES}
     # Fails closed, every time, and never falls back to anything: no second provider exists.

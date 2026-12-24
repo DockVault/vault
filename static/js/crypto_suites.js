@@ -700,34 +700,34 @@ const CryptoSuites = (() => {
     },
     {
       "id": "0x0261", "name": "dv-wrap-note-p384-gcm-v4", "kind": "wrap-note", "status": "preferred",
-      "summary": "A note's key wrapped to its owner: a DVZ2 header, the ephemeral public key, ECDH, HKDF over the note, the owner and the note's revision, then AES-256-GCM.",
+      "summary": "A note's key wrapped by its owner to themselves: a DVZ2 header, the ephemeral public key, then AES-256-GCM under a key HKDF derives from two ECDH secrets, the ephemeral key's and the owner's own, over the note, the owner, the note's revision, both public keys and the SHA-384 of the note's sealed text.",
       "key_suite": "dv-key-p384", "body": "kem-dem",
-      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"version": 4, "purpose": 8, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-note-key-v4", "length": 165},
       "source": ["static/js/ecc_crypto.js"]
     },
     {
       "id": "0x0262", "name": "dv-wrap-note-mlkem1024-p384-v4", "kind": "wrap-note", "status": "allowed",
-      "summary": "A note's key sealed to its owner's hybrid key with HPKE, bound to the note, the owner, the owner's key and the note's revision.",
+      "summary": "A note's key sealed by its owner to their own hybrid key with HPKE and a pre-shared key derived from that key's seed, bound to the note, the owner, the owner's key, the note's revision and the SHA-384 of the note's sealed text.",
       "key_suite": "dv-key-mlkem1024-p384-cg", "body": "hpke",
       "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
-      "params": {"version": 4, "purpose": 8, "info_label": "dv-w4-note", "length": 1721},
+      "params": {"version": 4, "purpose": 8, "info_label": "dv-w4-note", "psk_id": "dv-w4-self", "psk_info": "dockvault-zk-self-psk-v4", "length": 1721},
       "source": ["static/js/ecc_crypto.js"]
     },
     {
       "id": "0x0271", "name": "dv-wrap-notelink-p384-gcm-v4", "kind": "wrap-notelink", "status": "preferred",
-      "summary": "The key of a public link to a note wrapped to the link's owner, so the owner's browser can show the address again: a DVZ2 header, the ephemeral public key, ECDH, HKDF over the link and the owner, then AES-256-GCM.",
+      "summary": "The key of a public link to a note wrapped by the link's owner to themselves, so their browser can show the address again: built as a note's own, bound to the link, the owner and the SHA-384 of the link's sealed text.",
       "key_suite": "dv-key-p384", "body": "kem-dem",
-      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"version": 4, "purpose": 9, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-note-link-key-v4", "length": 165},
       "source": ["static/js/ecc_crypto.js"]
     },
     {
       "id": "0x0272", "name": "dv-wrap-notelink-mlkem1024-p384-v4", "kind": "wrap-notelink", "status": "allowed",
-      "summary": "The key of a public link to a note sealed to the link's owner's hybrid key with HPKE, bound to the link, the owner and the owner's key.",
+      "summary": "The key of a public link to a note sealed by the link's owner to their own hybrid key: built as a note's own, bound to the link, the owner, the owner's key and the SHA-384 of the link's sealed text.",
       "key_suite": "dv-key-mlkem1024-p384-cg", "body": "hpke",
       "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
-      "params": {"version": 4, "purpose": 9, "info_label": "dv-w4-link", "length": 1721},
+      "params": {"version": 4, "purpose": 9, "info_label": "dv-w4-link", "psk_id": "dv-w4-self", "psk_info": "dockvault-zk-self-psk-v4", "length": 1721},
       "source": ["static/js/ecc_crypto.js"]
     },
     {
@@ -1304,26 +1304,38 @@ const CryptoSuites = (() => {
     },
     {
       "name": "p384-v2", "post_quantum": false,
-      "summary": "Version-2 wraps to a P-384 key, and the version-4 wraps of notes to one: a DVZ2 header, ECDH, HKDF and AES-256-GCM. What this build writes.",
+      "summary": "Version-2 wraps to a P-384 key: a DVZ2 header, ECDH, HKDF and AES-256-GCM. What this build writes.",
       "suites": [
         "dv-wrap-direct-p384-gcm-v2",
         "dv-wrap-team-p384-gcm-v2",
         "dv-wrap-teampriv-p384-gcm-v2",
         "dv-wrap-index-p384-gcm-v2",
-        "dv-wrap-linktoken-p384-gcm-v2",
+        "dv-wrap-linktoken-p384-gcm-v2"
+      ]
+    },
+    {
+      "name": "note-p384-v4", "post_quantum": false,
+      "summary": "Version-4 wraps of a note, or of a link to one, by its owner to their own P-384 key. No setting of a vault names it.",
+      "suites": [
         "dv-wrap-note-p384-gcm-v4",
         "dv-wrap-notelink-p384-gcm-v4"
       ]
     },
     {
       "name": "mlkem1024-p384-v3", "post_quantum": true,
-      "summary": "Version-3 wraps to an ML-KEM-1024 and P-384 key, and the version-4 wraps of notes to one: a DVZ2 header, then an HPKE seal. The web app's library reads and writes them; no vault and no note is given one yet.",
+      "summary": "Version-3 wraps to an ML-KEM-1024 and P-384 key: a DVZ2 header, then an HPKE seal. The web app's library reads and writes them; no vault is given one yet.",
       "suites": [
         "dv-wrap-direct-mlkem1024-p384-v3",
         "dv-wrap-team-mlkem1024-p384-v3",
         "dv-wrap-teampriv-mlkem1024-p384-v3",
         "dv-wrap-index-mlkem1024-p384-v3",
-        "dv-wrap-linktoken-mlkem1024-p384-v3",
+        "dv-wrap-linktoken-mlkem1024-p384-v3"
+      ]
+    },
+    {
+      "name": "note-mlkem1024-p384-v4", "post_quantum": true,
+      "summary": "Version-4 wraps of a note, or of a link to one, by its owner to their own ML-KEM-1024 and P-384 key. The web app's library reads and writes them; no note is given one yet, and no setting of a vault names it.",
+      "suites": [
         "dv-wrap-note-mlkem1024-p384-v4",
         "dv-wrap-notelink-mlkem1024-p384-v4"
       ]

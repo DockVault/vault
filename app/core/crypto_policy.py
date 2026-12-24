@@ -85,6 +85,12 @@ BROWSER_CRYPTO = "static/js/ecc_crypto.js"
 # The suites no writer uses yet, by name.
 NO_WRITER = frozenset(suite.name for suite in uses.NOT_WRITTEN)
 
+# The wraps of a person's notes, which have levels of their own in the registry. These settings say how a vault's keys
+# are wrapped and name none of those levels, so what a vault may ask for never waits for a note's writer or moves it.
+# No page writes a note's hybrid wrap yet: the constant below says when one does, and WRAP_V3_WRITER says nothing of it.
+NOTE_KINDS = ("wrap-note", "wrap-notelink")
+NOTE_HYBRID_WRITER = False
+
 # Whether anything reads these settings to choose what to write. Not in this release.
 IN_EFFECT = False
 
@@ -154,8 +160,8 @@ def _not_written(suite) -> Optional[str]:
         return "is a key type this release does not make"
     if suite.name in NO_WRITER or (suite.kind == ENVELOPE_KIND and suite.status != "preferred" and not made):
         return "is a format this release does not write"
-    if not WRAP_V3_WRITER and any(suite.name in level.suites for level in _registry().wrap_order
-                                  if level.post_quantum):
+    written = NOTE_HYBRID_WRITER if suite.kind in NOTE_KINDS else WRAP_V3_WRITER
+    if not written and any(suite.name in level.suites for level in _registry().wrap_order if level.post_quantum):
         return "is a wrap this release reads and does not write"
     return None
 
@@ -180,15 +186,22 @@ def kdf_writer_floor() -> Optional[int]:
     return None
 
 
+def _vault_levels() -> tuple:
+    """The wrap levels a setting may name: those of a vault's keys, in the registry's order."""
+    reg = _registry()
+    return tuple(level for level in reg.wrap_order
+                 if not any(reg.by_name(name).kind in NOTE_KINDS for name in level.suites))
+
+
 def wrap_levels() -> Tuple[str, ...]:
-    return tuple(level.name for level in _registry().wrap_order)
+    return tuple(level.name for level in _vault_levels())
 
 
 def pq_level_usable() -> bool:
-    """Whether a post-quantum wrap level could be written: every suite of it, by this build."""
+    """Whether a post-quantum wrap level could be written for a vault: every suite of it, by this build."""
     reg = _registry()
     return any(level.post_quantum and all(_not_written(reg.by_name(n)) is None for n in level.suites)
-               for level in reg.wrap_order)
+               for level in _vault_levels())
 
 
 def _named(value) -> Tuple[str, ...]:

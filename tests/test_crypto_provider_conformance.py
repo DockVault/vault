@@ -267,22 +267,6 @@ def _frozen_wraps() -> dict:
             out.append(_frozen(path, "dv-wrap-team-p384-gcm-v2", 2, reference.V2_INFO_DEK_TEAM, context,
                                bytes.fromhex(i["dek_hex"]), i["team_private_scalar_hex"], i,
                                e["wrapped_dek_b64"], e["ephemeral_public_key_b64"]))
-    # The wraps of notes name their suite in the header; their vectors hold every value on the way.
-    path = FIXTURES / "note-v1" / "note-v1.json"
-    v = reference.load_unreleased_vector(path)
-    scalars = {k["name"]: "".join(k.get("scalar", ())) for k in v["keys"]}
-    for case in v["cases"]:
-        i, drawn, steps = case["inputs"], case["drawn"], case["wrap_steps"]
-        if not scalars[i["recipient_key"]] or case["reader_only"]:
-            continue
-        header = bytes.fromhex(steps["header"])
-        wrap = reference.b64d("".join(i["wrap"]))
-        out.append(FrozenWrap(
-            vector=path.relative_to(FIXTURES).as_posix(),
-            suite=REG.by_id(i["suite"]).name, recipient=_scalar(scalars[i["recipient_key"]]),
-            entropy=_scalar("".join(drawn["one_time_scalar"])) + bytes.fromhex(drawn["wrap_nonce"]),
-            info=bytes.fromhex("".join(steps["info"])), aad=bytes.fromhex("".join(steps["aad"])), header=header,
-            plaintext=bytes.fromhex(drawn["K"]), point=wrap[8:105], stored=header + wrap[105:]))
     grouped = {}
     for wrap in out:
         grouped.setdefault(wrap.suite, []).append(wrap)
@@ -448,7 +432,7 @@ def test_the_server_grid_runs_every_provider_and_every_claim(files):
     assert cp.PROVIDERS.dropped == ()
     assert {r.provider for r in runs} == {p.name for providers in families.values() for p in providers}
     frozen = {w.vector for wraps in FROZEN_WRAPS.values() for w in wraps}
-    assert len(frozen) == 8
+    assert len(frozen) == 7
     assert {r.vector for r in runs} == {ECDH, HKDF, HMAC, GCM} | frozen
     # What a provider claims and no vector reaches is a wrap suite owed its frozen wrap, and nothing else.
     reached = {(r.provider, r.bound) for r in runs}
@@ -458,6 +442,9 @@ def test_the_server_grid_runs_every_provider_and_every_claim(files):
     assert unreached == {("wrap", name) for name in owed_bodies}
     assert {(family, suite, item) for family, _, suite, item in unrun} == {
         ("wrap", name, KEM_DEM_BODY) for name in owed_bodies}
+    # No provider of the server makes or opens a note's wrap: only its owner's browser can.
+    notes = {s.name for s in REG.suites if s.kind in ("wrap-note", "wrap-notelink")}
+    assert notes and not {claim for p in families["wrap"] for claim in _claims("wrap", p)} & notes
 
 
 # ----------------------------------------------------------------------------------- the second lane

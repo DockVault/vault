@@ -51,7 +51,7 @@ const CryptoProviders = (() => {
         'kem-hybrid': Object.freeze([
             'suites', 'generate', 'keyFromSeed', 'seedOf', 'publicOf', 'forget', 'checkPublic', 'checkKemOutput',
             'encapsulate', 'decapsulate', 'kemOutputLength', 'publicLength', 'classicalFromPkcs8',
-            'classicalToPkcs8',
+            'classicalToPkcs8', 'pskOf',
         ]),
         kdf: Object.freeze(['algorithms', 'derive', 'deriveKey']),
         mac: Object.freeze(['algorithms', 'importRaw', 'compute']),
@@ -100,9 +100,9 @@ const CryptoProviders = (() => {
         'wrap.teampriv.v3': { suite: 'dv-wrap-teampriv-mlkem1024-p384-v3', unlisted: HPKE_PARTS },
         'wrap.index.v3': { suite: 'dv-wrap-index-mlkem1024-p384-v3', unlisted: HPKE_PARTS },
         'wrap.linktoken.v3': { suite: 'dv-wrap-linktoken-mlkem1024-p384-v3', unlisted: HPKE_PARTS },
-        // The key of a note, and of a public link to one, for its owner.
-        'wrap.note': { suite: 'dv-wrap-note-p384-gcm-v4' },
-        'wrap.notelink': { suite: 'dv-wrap-notelink-p384-gcm-v4' },
+        // The key of a note, and of a public link to one, for its owner. Each is bound to a digest of its text.
+        'wrap.note': { suite: 'dv-wrap-note-p384-gcm-v4', unlisted: { hash: 'SHA-384' } },
+        'wrap.notelink': { suite: 'dv-wrap-notelink-p384-gcm-v4', unlisted: { hash: 'SHA-384' } },
         'wrap.note.hybrid': { suite: 'dv-wrap-note-mlkem1024-p384-v4', unlisted: HPKE_PARTS },
         'wrap.notelink.hybrid': { suite: 'dv-wrap-notelink-mlkem1024-p384-v4', unlisted: HPKE_PARTS },
         // The sealed proof key binds a digest of its public point.
@@ -272,6 +272,10 @@ const CryptoProviders = (() => {
             shared: '8c028c6ea72a1c59408e2b15dd8fed8008517e861cd2329b159bda1919ea656c',
             // Made for this file with OpenSSL's SHAKE256 and SHA3-256: the secret when bit 0 of the output is changed.
             rejected: 'ecf232bd4e677e33c590f1f32f7adfef9e5fe5306c2ad5d51730ae9ec2e85491',
+            // Made with Python's hmac: HKDF-SHA384 of the seed, with no salt, under this label.
+            pskLabel: 'dockvault-zk-self-psk-v4',
+            psk: 'a601284091e62d519bf840449b160bc016ffd57ef148480e7a34fe6d88919835'
+                + 'd8589c7b6b04e5add322de8a6d33ebdf',
         }),
     });
 
@@ -1020,6 +1024,18 @@ const CryptoProviders = (() => {
                     for (const secret of held) secret.fill(0);
                 }
             },
+            // What only the holder of this key can work out, for a wrap to oneself in HPKE's mode with a pre-shared
+            // key: HKDF-SHA384 of the seed under the label given, 48 bytes. The seed is copied before any wait.
+            async pskOf(suite, key, label) {
+                const seed = secretOf(key).seed.slice();
+                try {
+                    const base = await subtle().importKey('raw', seed, 'HKDF', false, ['deriveBits']);
+                    return new Uint8Array(await subtle().deriveBits(
+                        { name: 'HKDF', hash: 'SHA-384', salt: new Uint8Array(0), info: ascii(label) }, base, 384));
+                } finally {
+                    seed.fill(0);
+                }
+            },
             // A classical P-384 private key that is stored beside a hybrid seed has one form, so that two readers
             // never take two keys from the same bytes. Reading works the point out from the scalar and compares the
             // whole encoding; writing makes that encoding from a key the platform wrote out in its own way.
@@ -1073,6 +1089,7 @@ const CryptoProviders = (() => {
                 const fresh = await provider.encapsulate(suite, recipient, () => hex(a.message));
                 expect(same(await provider.decapsulate(suite, key, fresh.kemOutput), fresh.shared),
                     'a hybrid KEM output with a fresh pair');
+                expect(same(await provider.pskOf(suite, key, a.pskLabel), hex(a.psk)), 'the pre-shared key of a seed');
                 provider.forget(suite, key);
             },
         };

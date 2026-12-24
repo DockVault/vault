@@ -27,7 +27,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF as HKDF_
 
 import crypto_kat_vectors as vectors
 from app.core import crypto_suites
@@ -85,6 +87,15 @@ def _text(case: dict, name: str) -> str:
 def _sha384(case: dict, name: str) -> str:
     """What the browser's module keeps of a value of 1,665 bytes: its SHA-384."""
     return hashlib.sha384(_b(case, name)).hexdigest()
+
+
+PSK_LABEL = b"dockvault-zk-self-psk-v4"
+
+
+def _psk(c) -> bytes:
+    """The pre-shared key a note's hybrid wrap is made with, from the draft's seed: HKDF-SHA384 by the server's library,
+    held to RFC 5869's construction by its own file. No draft has an answer for it."""
+    return HKDF_(hashes.SHA384(), 48, None, PSK_LABEL).derive(bytes.fromhex(c["seed"]))
 
 
 def _rejected(case: dict) -> str:
@@ -183,6 +194,8 @@ BROWSER = {
     ("mlkem1024P384", "kemOutputSha384"): (HYBRID, lambda c: _sha384(c, "kem_output")),
     ("mlkem1024P384", "shared"): (HYBRID, lambda c: c["shared_secret"]),
     ("mlkem1024P384", "rejected"): (HYBRID, _rejected),
+    ("mlkem1024P384", "pskLabel"): (HYBRID, lambda c: PSK_LABEL.decode("ascii")),
+    ("mlkem1024P384", "psk"): (HYBRID, lambda c: _psk(c).hex()),
 }
 
 

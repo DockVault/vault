@@ -73,7 +73,8 @@ def _crypto_problems():
 READ_AND_NOT_WRITTEN = {"dv-envelope-v1",
                         "dv-sealed-secret-aes256gcm-v1", "dv-fingerprint-sha384", "dv-wrap-direct-none-label",
                         "dv-wrap-teampriv-none-label", "dv-wrap-index-none-label",
-                        *crypto_suites.REGISTRY.wrap_level("mlkem1024-p384-v3").suites}
+                        *crypto_suites.REGISTRY.wrap_level("mlkem1024-p384-v3").suites,
+                        *crypto_suites.REGISTRY.wrap_level("note-mlkem1024-p384-v4").suites}
 
 
 def _refused(key, value) -> str:
@@ -144,8 +145,8 @@ def test_the_defaults_are_the_suites_the_vault_writes_today(env):
     assert policy.required_key_suites == ("dv-key-p384",)
     # The wrap level new wraps use, and the floor, are the level of the wraps the vault writes.
     assert policy.preferred_wrap_level == policy.min_wrap_level == "p384-v2"
-    written = {s.name for kind in ("wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken",
-                                   "wrap-note", "wrap-notelink") for s in r.preferred(kind)}
+    written = {s.name for kind in ("wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken")
+               for s in r.preferred(kind)}
     assert set(r.wrap_level("p384-v2").suites) == written
     assert policy.envelope_kdf_cost == 600000 == r.by_name("dv-envkdf-pbkdf2-sha256").params["iterations"]
     assert cp.kdf_writer_floor() == 600000
@@ -393,11 +394,28 @@ def test_what_the_web_app_only_reads_is_offered_to_no_writer_until_a_build_write
     assert [rule() for rule in rules] == [True] * 6
 
 
+def test_the_wraps_of_notes_are_no_vaults_level_and_wait_for_a_writer_of_their_own(env, monkeypatch):
+    """Turning on the vaults' hybrid writer says nothing of a note's, and a note's unwritten wraps never keep a vault
+    from a post-quantum level. Mutations: the notes' suites in a vault's level, or one constant for both writers."""
+    levels = ("note-p384-v4", "note-mlkem1024-p384-v4")
+    hybrid = set(crypto_suites.REGISTRY.wrap_level(levels[1]).suites)
+    assert cp.wrap_levels() == ("p384-v1", "p384-v2", "mlkem1024-p384-v3")
+    for name in levels:
+        assert _refused(cp.PREFERRED_WRAP_SUITE, name) and _refused(cp.MIN_WRAP_SUITE, name)
+    monkeypatch.setattr(cp, "WRAP_V3_WRITER", True)
+    assert cp.pq_level_usable() and cp.preferred_level_mismatch("mlkem1024-p384-v3") is None
+    assert not hybrid & set(cp.default_allowed())
+    monkeypatch.setattr(cp, "NOTE_HYBRID_WRITER", True)
+    assert hybrid <= set(cp.default_allowed())
+    monkeypatch.setattr(cp, "WRAP_V3_WRITER", False)
+    assert not cp.pq_level_usable()
+
+
 def test_a_post_quantum_level_is_usable_only_with_every_suite_of_it(env, monkeypatch):
     """A vault would otherwise get direct wraps of the level and find no way to write a link's."""
     monkeypatch.setattr(cp, "WRAP_V3_WRITER", True)
     data = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))
-    [level] = [entry for entry in data["wrap_order"] if entry.get("post_quantum")]
+    [level] = [entry for entry in data["wrap_order"] if entry["name"] == "mlkem1024-p384-v3"]
     assert len(level["suites"]) > 1
     for name in level["suites"]:
         changed = copy.deepcopy(data)

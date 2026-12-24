@@ -106,7 +106,7 @@ sealed by a suite of their own) sets `single_writer` to `false`.
 | `label` | no | The text the vault writes into the suite's data to name it (section 6). |
 | `label_field` | with `label` | Where that text is written. |
 | `key_suite` | no | For a wrap or a proof: the name of the `key` suite the recipient or prover holds. |
-| `body` | for a wrap in use that names a `key_suite` | How the wrap is sealed to the recipient's key: `hpke` is one HPKE base-mode seal (RFC 9180), `kem-dem` a key encapsulation followed by the vault's own key derivation and cipher. It picks the code that seals and opens the suite's wraps. Every wrap of the version-1 and version-2 families is `kem-dem`. A body of `hpke` also holds the params of `docs/design/vault-zk-hybrid-wrap-v3.md` section 12, and both readers refuse a registry that leaves one out. The half of a call's secret is sealed the same way and says `hpke` too. |
+| `body` | for a wrap in use that names a `key_suite` | How the wrap is sealed to the recipient's key: `hpke` is one HPKE seal (RFC 9180), in base mode, or with a pre-shared key for the wraps a note's owner makes for themselves; `kem-dem` is a key encapsulation followed by the vault's own key derivation and cipher. It picks the code that seals and opens the suite's wraps. Every wrap of the version-1 and version-2 families is `kem-dem`. A body of `hpke` also holds the params of `docs/design/vault-zk-hybrid-wrap-v3.md` section 12, and both readers refuse a registry that leaves one out. The half of a call's secret is sealed the same way and says `hpke` too. |
 | `params` | no | Labels and numbers the construction uses (section 7). |
 | `source` | not when reserved | Repository paths of the files that implement it (section 7). |
 
@@ -124,8 +124,10 @@ level before it in the list; the order is the list's, never the names'.
 | `suites` | A non-empty list of suite names, each a wrap (a suite of a `wrap-` kind) that names a `key_suite`, each ranked in one level only. |
 
 Every wrap that names a `key_suite`, in use or reserved, is ranked in one level. The shipped levels
-are `p384-v1` (version-1 wraps, read and never written), `p384-v2` (the wraps this build writes) and
-`mlkem1024-p384-v3` (the hybrid wraps, read and not yet written). A new level is added where it ranks.
+are `p384-v1` (version-1 wraps, read and never written), `p384-v2` (the wraps this build writes for a vault),
+`note-p384-v4` (those it writes for a note), `mlkem1024-p384-v3` (a vault's hybrid wraps, read and not yet written)
+and `note-mlkem1024-p384-v4` (a note's). A new level is added where it ranks. The settings of the crypto policy name
+the levels of a vault's keys alone (section 8).
 
 ## 4. Ids and names
 
@@ -264,7 +266,8 @@ every time, plus the second factor when one is enrolled). `.env` alone sets the 
 registry's floor cannot rank. Each rule reads the registry: a suite list
 names suites of the registry that this release may write (or `default`, all of them: `preferred` and `allowed`
 ones, less those it only reads, such as the hybrid wraps),
-a wrap setting names a level of `wrap_order`, and the work factor is at least the `iterations` of the
+a wrap setting names a level of `wrap_order` that is a vault's (the levels of notes are no
+answer to it, and none of them counts when the policy asks whether a post-quantum level can be used), and the work factor is at least the `iterations` of the
 preferred `envelope-kdf` suite. A value that breaks a rule stops the start, naming the `.env` line, with one
 exception while nothing reads the policy: a value that is well formed but only stops matching this build's registry
 (a list that leaves out a suite the vault writes or names one it may not write, a wrap level holding such a suite, a
@@ -310,9 +313,10 @@ suite, if it is not reserved. Neither reader changes, and no view changes: a tes
 the registry and shows both readers and the key-wrap view take it with no code edit.
 
 **Adding a wrap level** is an entry in `wrap_order`, placed where it ranks, and its line in the drift
-test's `WRAP_ORDER`. A shipped level keeps its place and its suites. A suite of a new kind joins the
-level of its construction and key type, after those there, as the wraps of notes did: nothing stored under an earlier
-suite ranks differently for it, and a level stays the whole of what a build writes to one key type.
+test's `WRAP_ORDER`. A shipped level keeps its place and its suites. A suite of a new kind that wraps a vault's key
+joins the level of its construction and key type, after those there. Suites that wrap something else have levels of
+their own, as those of notes do: a level holds what is written together, so that "every suite of it is written" stays
+a question about one thing.
 
 **Adding a kind** is a line in `kinds`. A view that serves the kind is code. A kind that protects a
 key, and any new column that stores one, also needs its entry in `app/core/crypto_stores.py`.
@@ -320,7 +324,8 @@ key, and any new column that stores one, also needs its entry in `app/core/crypt
 **The purposes of the `DVZ2` family.** A payload that begins with `DVZ2` says in its sixth byte what it is for. This is the
 one list of those bytes. A number has one meaning in every version and is never given again; a new one takes the next
 free line here and comes with a new version of its header (`vault-client-crypto-errors-v1.md`, the amendment of
-2026-11-25). `tests/test_crypto_suites_drift.py` holds the list to the registry.
+2026-11-25). `tests/test_crypto_suites_drift.py` holds the list to the registry. A number of the second list is held:
+nothing writes it, no suite has it and there are no vectors for it, so a reader that meets one refuses it.
 
 | Purpose | Kind | Versions |
 |---|---|---|
@@ -333,6 +338,30 @@ free line here and comes with a new version of its header (`vault-client-crypto-
 | `0x07` | `wrap-proofkey` | 2 |
 | `0x08` | `wrap-note` | 4 |
 | `0x09` | `wrap-notelink` | 4 |
+
+| Held | For | Subject, recipient and number | Text it opens |
+|---|---|---|---|
+| `0x0a` | An event of a calendar. | the event; a person invited to it, or its organiser; the event's revision | `DVC1` |
+| `0x0b` | An answer to an invitation. | the event; the organiser, and in a second wrap the person who answered; the count of that person's answers | `DVA1` |
+| `0x0c` | A person's own address book. | the person; the person; the book's revision | `DVB1` |
+| `0x0d` | A copy of a key for the vault itself. | | |
+| `0x0e` | A copy of a key for a key the organisation holds outside the vault. | | |
+| `0x0f` | A copy of a note sent to another person. | | `DVN1` |
+| `0x10` | A share of a key that is released in a compliance case. | | |
+
+What holds for all of them when they are built:
+
+- Each is a wrap of version 4 as `vault-note-encryption-v1.md` section 4 defines it: bound to the text it opens and to
+  the sender's key, with the sender's own secret in it. `0x0d` and `0x0e` serve every feature, so their context holds
+  the type of the subject too.
+- A wrap made later for a text somebody else can also open, such as one for a person added to an event, is made over
+  the text its writer has opened, never over a hash the server gives (section 4.4 of that document).
+- **Only the P-384 form is defined for them.** A hybrid wrap to somebody else has no proof of who sealed it yet, so
+  there is none for `0x0a` to `0x10`, and no reader accepts one.
+- The first four bytes of a text's block are the feature's own, with 28 zero bytes after them. The byte after those says
+  who holds a copy of the key: 0 means that nobody but the people themselves has a copy. A page that finds anything else
+  is too old for this item: it does not write over it, and it says that a newer version wrote it.
+- A server that keeps a copy can hide it, and cannot make one.
 
 **Changing a status** is a change to the file, held to the same bar as any release change, and it
 follows the order that keeps stored data readable: a reader ships one release before any writer can

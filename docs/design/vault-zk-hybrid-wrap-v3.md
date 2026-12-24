@@ -1445,7 +1445,8 @@ All six are `allowed`: the web app's library reads and writes them, and no vault
 | `0x0242` | `dv-wrap-linktoken-mlkem1024-p384-v3` | `wrap-linktoken` | `0x06` | `dv-w3-link` | 0 |
 
 Version 4 of the family, the wraps of notes, uses this body and this context with labels, a header and a subject type of
-its own, and with a note's revision in the place of the epoch: `vault-note-encryption-v1.md`, section 4.2.
+its own, with a note's revision in the place of the epoch, one field more, and HPKE's mode for a pre-shared key:
+`vault-note-encryption-v1.md`, section 4.2.
 
 The hybrid KEM and the HPKE construction follow two drafts that may still change:
 `draft-irtf-cfrg-concrete-hybrid-kems` revision 04 and `draft-ietf-hpke-pq` revision 05, the revisions whose

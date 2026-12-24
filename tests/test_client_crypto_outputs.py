@@ -71,7 +71,7 @@ HELD_BY_VECTORS = {
     "account_proof.js": {"computeAccountProof"},
     "zk_content_v2_open.js": {"openContentV2"},
     "note_format.js": {"sealNote", "openNote", "sealNoteLink", "openNoteLink", "openNoteLinkKey", "isNoteLinkKey",
-                       "noteWrapSuite"},
+                       "noteWrapSuite", "noteTextHash"},
 }
 
 # The harness's fixed inputs, restated here so the frozen answers can be checked against them.

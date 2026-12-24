@@ -46,8 +46,9 @@ x-coordinate the exchange yields. A wrap provider seals to a recipient's key wha
 - `kem-dem` (`kem_dem.py`): a KEM, then HKDF under the suite's `hkdf_salt` and the caller's `info`, then
   an AEAD with the caller's associated data. Its output is the KEM output, the 12-byte nonce, then
   ciphertext and tag. It implements a wrap suite whose components are exactly a KEM, a KDF and an AEAD
-  its parts implement and whose params name an `hkdf_salt`; that is every version-2 wrap. The
-  first-generation wraps (AES key wrap, or no salt) are not that construction and are refused.
+  its parts implement and whose params name an `hkdf_salt`; that is every version-2 wrap. The wraps of
+  notes (version 4) take a second secret, the owner's own, and no provider here has them: only the
+  browser that holds the private key makes or opens one. The first-generation wraps (AES key wrap, or no salt) are not that construction and are refused.
 - `hpke`: one HPKE base-mode seal (RFC 9180), where `aad` must be empty and the binding goes into
   `info`. No build has one yet; a test seals and opens through the same interface with a test-only HPKE
   provider, so the interface does not change when one is added.

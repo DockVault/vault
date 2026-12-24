@@ -6,11 +6,11 @@
   "vectors": [
     {
       "path": "note-v1.json",
-      "sha256": "84cc3467bd7007208de373e13311bbbce3915e07662a4229d9880abf586e4a87"
+      "sha256": "6a2e1d2cfa3bd1990a1228aea7d80e88f8d3cf2fd6d46e7bfd5a8ea1ca063c4d"
     },
     {
       "path": "note-v1-refusals.json",
-      "sha256": "bb0634431371ae04b35b3b941c2f5e371a416b01ff30b253a172a37343bda094"
+      "sha256": "f8ec0c24f071c7bed5f539bebf10451e302745fc5e85f38f8d1078b7ccc269b9"
     }
   ]
 }

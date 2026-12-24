@@ -241,16 +241,18 @@ IN_USE = {
     "0x0251": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
                {"version": 2, "purpose": 7, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
                 "hkdf_info": "dockvault-zk-key-proof-key-v2"}),
-    "0x0261": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+    "0x0261": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA384"), ("aead", "AES-256-GCM")),
                {"version": 4, "purpose": 8, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
                 "hkdf_info": "dockvault-zk-note-key-v4", "length": 165}),
     "0x0262": ("dv-key-mlkem1024-p384-cg", (("kem", "MLKEM1024-P384"), ("kdf", "HKDF-SHA384"), ("aead", "AES-256-GCM")),
-               {"version": 4, "purpose": 8, "info_label": "dv-w4-note", "length": 1721}),
-    "0x0271": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"version": 4, "purpose": 8, "info_label": "dv-w4-note", "length": 1721,
+                "psk_id": "dv-w4-self", "psk_info": "dockvault-zk-self-psk-v4"}),
+    "0x0271": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA384"), ("aead", "AES-256-GCM")),
                {"version": 4, "purpose": 9, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
                 "hkdf_info": "dockvault-zk-note-link-key-v4", "length": 165}),
     "0x0272": ("dv-key-mlkem1024-p384-cg", (("kem", "MLKEM1024-P384"), ("kdf", "HKDF-SHA384"), ("aead", "AES-256-GCM")),
-               {"version": 4, "purpose": 9, "info_label": "dv-w4-link", "length": 1721}),
+               {"version": 4, "purpose": 9, "info_label": "dv-w4-link", "length": 1721,
+                "psk_id": "dv-w4-self", "psk_info": "dockvault-zk-self-psk-v4"}),
     "0x0301": (None, (("aead", "AES-256-GCM"),), {}),
     "0x0302": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
                {"version": 2, "purpose": 4, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
@@ -430,12 +432,12 @@ WRAP_ORDER = {
     "p384-v1": (False, ("dv-wrap-direct-default-label", "dv-wrap-direct-p384-aeskw-v1", "dv-wrap-team-p384-aeskw-v1",
                         "dv-wrap-teampriv-p384-gcm-v1")),
     "p384-v2": (False, ("dv-wrap-direct-p384-gcm-v2", "dv-wrap-team-p384-gcm-v2", "dv-wrap-teampriv-p384-gcm-v2",
-                        "dv-wrap-index-p384-gcm-v2", "dv-wrap-linktoken-p384-gcm-v2",
-                        "dv-wrap-note-p384-gcm-v4", "dv-wrap-notelink-p384-gcm-v4")),
+                        "dv-wrap-index-p384-gcm-v2", "dv-wrap-linktoken-p384-gcm-v2")),
+    "note-p384-v4": (False, ("dv-wrap-note-p384-gcm-v4", "dv-wrap-notelink-p384-gcm-v4")),
     "mlkem1024-p384-v3": (True, ("dv-wrap-direct-mlkem1024-p384-v3", "dv-wrap-team-mlkem1024-p384-v3",
                                 "dv-wrap-teampriv-mlkem1024-p384-v3", "dv-wrap-index-mlkem1024-p384-v3",
-                                "dv-wrap-linktoken-mlkem1024-p384-v3", "dv-wrap-note-mlkem1024-p384-v4",
-                                "dv-wrap-notelink-mlkem1024-p384-v4")),
+                                "dv-wrap-linktoken-mlkem1024-p384-v3")),
+    "note-mlkem1024-p384-v4": (True, ("dv-wrap-note-mlkem1024-p384-v4", "dv-wrap-notelink-mlkem1024-p384-v4")),
 }
 
 
@@ -776,14 +778,20 @@ def test_every_wrap_to_a_key_is_ranked_in_one_level():
     assert len(set(ranked)) == len(ranked)
 
 
-def test_the_level_this_build_writes_holds_exactly_the_preferred_wraps_to_a_key():
+def test_the_levels_this_build_writes_hold_exactly_the_preferred_wraps_to_a_key():
+    """One level for a vault's keys and one for a note's, and no level that holds both."""
     r = crypto_suites.REGISTRY
-    preferred = {s.name for s in r.suites
-                 if s.kind.startswith("wrap-") and s.key_suite is not None and s.status == "preferred"}
-    written = [level for level in r.wrap_order if set(level.suites) == preferred]
-    assert [level.name for level in written] == ["p384-v2"]
-    assert not written[0].post_quantum
-    assert [level.name for level in r.wrap_order if level.post_quantum] == ["mlkem1024-p384-v3"]
+    notes = ("wrap-note", "wrap-notelink")
+    assert all(len({r.by_name(n).kind in notes for n in level.suites}) == 1 for level in r.wrap_order)
+    for of_notes, name, hybrid in ((False, "p384-v2", "mlkem1024-p384-v3"),
+                                   (True, "note-p384-v4", "note-mlkem1024-p384-v4")):
+        preferred = {s.name for s in r.suites if s.kind.startswith("wrap-") and s.key_suite is not None
+                     and s.status == "preferred" and (s.kind in notes) == of_notes}
+        written = [level for level in r.wrap_order if set(level.suites) == preferred]
+        assert [(level.name, level.post_quantum) for level in written] == [(name, False)]
+        assert r.wrap_level(hybrid).post_quantum
+    assert [level.name for level in r.wrap_order if level.post_quantum] == ["mlkem1024-p384-v3",
+                                                                            "note-mlkem1024-p384-v4"]
 
 
 def test_the_list_of_purposes_is_the_registrys():
@@ -798,3 +806,6 @@ def test_the_list_of_purposes_is_the_registrys():
     assert listed == {key: sorted(versions) for key, versions in used.items()}
     numbers = [number for number, _ in listed]
     assert numbers == list(range(1, len(numbers) + 1)) and len(numbers) == len(rows)
+    # The numbers held for later follow them, and no suite has one.
+    held = [int(number, 16) for number in re.findall(r"^\| `0x([0-9a-f]{2})` \| [A-Z]", text, re.M)]
+    assert held == list(range(len(numbers) + 1, 0x11))

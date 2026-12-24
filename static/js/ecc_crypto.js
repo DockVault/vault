@@ -237,8 +237,9 @@ class ECCCryptoLibrary {
         this.HYBRID_SEED_BYTES = 32;
 
         // --- Version 4 of the key wraps, and what they are for: docs/design/vault-note-encryption-v1.md. A note's key,
-        // and the key of a public link to a note, wrapped to its owner. Each has a suite to a P-384 key (its id, use
-        // and info string) and one to a hybrid key (its id, use and label), whose body is version 3's.
+        // and the key of a public link to a note, wrapped by its owner for themselves. Each has a suite to a P-384 key
+        // (its id, use and info string) and one to a hybrid key (its id, use and label), whose body is version 3's in
+        // HPKE's mode with a pre-shared key: one only the holder of the hybrid key can work out.
         this.V4_VERSION = 0x04;
         this.V4_INFO_NOTE = 'dockvault-zk-note-key-v4';
         this.V4_INFO_NOTE_LINK = 'dockvault-zk-note-link-key-v4';
@@ -249,9 +250,15 @@ class ECCCryptoLibrary {
                 hybrid: [0x0272, 'wrap.notelink.hybrid', 'dv-w4-link'] }),
         });
         this.V4_SUBJECT_TYPES = Object.freeze({ note: 6, 'note-link': 2 });
-        // The block a note is encrypted as: "DVN1", the time, three texts each after its length, zeros.
+        this.V4_PSK_INFO = 'dockvault-zk-self-psk-v4';
+        this.V4_PSK_ID = 'dv-w4-self';
+        this.TEXT_HASH_BYTES = 48;
+        // The block a note is encrypted as: "DVN1" and 28 zeros, who else holds a copy of its key (0: nobody), the
+        // time, three texts each after its length, zeros.
         this.NOTE_MAGIC = Object.freeze([0x44, 0x56, 0x4e, 0x31]);
-        this.NOTE_FIXED_BYTES = 24;
+        this.NOTE_START_BYTES = 32;
+        this.NOTE_NO_COPIES = 0;
+        this.NOTE_FIXED_BYTES = 53;
         this.NOTE_SMALL_BLOCKS = Object.freeze([512, 1024, 2048]);
         this.NOTE_BLOCK_STEP = 4096;
         this.NOTE_MAX_BLOCK = 8388608;
@@ -1226,11 +1233,15 @@ class ECCCryptoLibrary {
         if (alg.name !== this.AES_ALGORITHM) {
             this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, 'content.dekAlgorithm');
         }
-        const raw = await this._crypto().aead('name').exportRaw(dekCryptoKey);
-        if (raw.byteLength !== 32) {
-            this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, 'content.dekLength');
+        const raw = new Uint8Array(await this._crypto().aead('name').exportRaw(dekCryptoKey));
+        try {
+            if (raw.length !== 32) {
+                this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, 'content.dekLength');
+            }
+            return await this._deriveV2WrappingKey('content', raw, info);
+        } finally {
+            raw.fill(0);
         }
-        return this._deriveV2WrappingKey('content', raw, info);
     }
 
     /** @private */
@@ -1564,7 +1575,8 @@ class ECCCryptoLibrary {
 
     /**
      * HPKE's info for a wrap: the label with its length, and the SHA-384 of the ten context fields, each with its
-     * length. Every value is checked before it is encoded, and so is the shape: which subject and which recipient
+     * length; a wrap of version 4 has one more, the SHA-384 of the text its key opens. Every value is checked before
+     * it is encoded, and so is the shape: which subject and which recipient
      * this wrap is between. The hash of the recipient's key is of the bytes in hand, never one the server sent.
      * @private
      */
@@ -1597,6 +1609,7 @@ class ECCCryptoLibrary {
             new Uint8Array(await this._crypto().hash(use).digest(recipientPublicKey)),
             whole(c.epoch, link ? 0 : 1, link ? 0 : most),
         ];
+        if (note) fields.push(this._isTextHash(c.textHash) ? c.textHash : bad());
         const team = wrap.kind === 'team';
         const subjectOk = note ? c.subjectType === this.V4_WRAPS[wrap.kind].subject
             : (c.subjectType === 'vault') !== link;
@@ -1615,28 +1628,33 @@ class ECCCryptoLibrary {
     }
 
     /**
-     * HPKE's key schedule in base mode (RFC 9180, section 5.1), for the one message a wrap seals: the AES-256-GCM
-     * key and the nonce. The extract from the shared secret and the expand after it are one HKDF.
+     * HPKE's key schedule (RFC 9180, section 5.1), for the one message a wrap seals: the AES-256-GCM key and the
+     * nonce. Base mode, or with a pre-shared key where one is given. The extract from the shared secret and the expand
+     * after it are one HKDF.
      * @private
      */
-    async _hpkeSchedule(use, shared, info) {
+    async _hpkeSchedule(use, shared, info, psk = null) {
         const ascii = text => new TextEncoder().encode(text);
         const suite = this._concatBytes([ascii('HPKE-v1'), ascii('HPKE'), this.V3_HPKE_IDS]);
         const mac = this._crypto().mac(use);
         const noSalt = await mac.importRaw(new Uint8Array(48));
         const extract = async (label, bytes) => new Uint8Array(await mac.compute(
             noSalt, this._concatBytes([suite, ascii(label), bytes])));
-        const context = this._concatBytes([new Uint8Array([0]),
-            await extract('psk_id_hash', new Uint8Array(0)), await extract('info_hash', info)]);
-        const secret = this._concatBytes([suite, ascii('secret')]);
+        const context = this._concatBytes([new Uint8Array([psk ? 1 : 0]),
+            await extract('psk_id_hash', ascii(psk ? this.V4_PSK_ID : '')), await extract('info_hash', info)]);
+        const secret = this._concatBytes([suite, ascii('secret'), psk || new Uint8Array(0)]);
         const expand = (label, length) => ({
             salt: shared, info: this._concatBytes([new Uint8Array([0, length]), suite, ascii(label), context]) });
         const kdf = this._crypto().kdf(use);
-        return {
-            key: await kdf.deriveKey(secret, expand('key', 32), this._crypto().aead(use).algorithm, false,
-                ['encrypt', 'decrypt']),
-            nonce: new Uint8Array(await kdf.derive(secret, expand('base_nonce', 12), 12)),
-        };
+        try {
+            return {
+                key: await kdf.deriveKey(secret, expand('key', 32), this._crypto().aead(use).algorithm, false,
+                    ['encrypt', 'decrypt']),
+                nonce: new Uint8Array(await kdf.derive(secret, expand('base_nonce', 12), 12)),
+            };
+        } finally {
+            secret.fill(0);
+        }
     }
 
     /**
@@ -1739,14 +1757,19 @@ class ECCCryptoLibrary {
         }
     }
 
-    /** Steps 0 to 7 of the reader: what a wrap holds, for the caller to judge and to overwrite. @private */
+    /**
+     * Steps 0 to 7 of the reader: what a wrap holds, for the caller to judge and to overwrite. `context` may be a
+     * function, for a wrap bound to something the caller looks at once the wrap's own bytes are in order.
+     * @private
+     */
     async _unsealV3(wrap, wrapped, options, W) {
         const E = CRYPTO_ERROR_CODES;
-        const { suiteId, context, privateKey, storedPublicKey, teamKeys } = options;
+        const { suiteId, privateKey, storedPublicKey, teamKeys } = options;
         const { kind, use } = wrap;
         const kem = await this._crypto().hybridKem(use).ready();
         const own = await this._v3OwnKey(kem, privateKey, storedPublicKey, W);
         const bytes = this._wrapBytes(wrap, wrapped, suiteId, W);
+        const context = typeof options.context === 'function' ? await options.context() : options.context;
         // 5. The KEM output's one-time point.
         const sealedFrom = 8 + kem.kemOutputLength();
         const kemOutput = bytes.subarray(8, sealedFrom);
@@ -1762,7 +1785,9 @@ class ECCCryptoLibrary {
         if (kind === 'teampriv' && !(teamKeys && listed(teamKeys.classical, 97)
             && listed(teamKeys.hybrid, kem.publicLength()))) this._fail(E.WRAP_INVALID, W + '.context');
         // 7. Opening.
-        return { plain: await this._v3Open(use, privateKey, kemOutput, bytes.subarray(sealedFrom), info, W), use };
+        const toOneself = wrap.version === this.V4_VERSION;
+        return { plain: await this._v3Open(use, privateKey, kemOutput, bytes.subarray(sealedFrom), info, W, toOneself),
+                 use };
     }
 
     /**
@@ -1774,7 +1799,7 @@ class ECCCryptoLibrary {
         const E = CRYPTO_ERROR_CODES;
         // 1. The family and the version, from the first bytes alone.
         const encoded = typeof wrapped === 'string' ? wrapped : '';
-        const head = this._base64Head(encoded);
+        const head = this._wrapHead(encoded);
         if (head.length < 8 || !this._sameBytes(head.subarray(0, 4), this.V2_MAGIC)) {
             this._fail(E.WRAP_INVALID, W + '.version');
         }
@@ -1806,15 +1831,19 @@ class ECCCryptoLibrary {
     /**
      * One HPKE opening. Which half or which byte is at fault does not show, and is not said. Only the seal's own
      * refusal says something of the wrap, and lets a page call it damaged; a step before it that fails does not.
+     * `toOneself` is a wrap its reader made: it was sealed with what only the holder of the key can work out.
      * @private
      */
-    async _v3Open(use, privateKey, kemOutput, sealed, info, where) {
+    async _v3Open(use, privateKey, kemOutput, sealed, info, where, toOneself = false) {
         const E = CRYPTO_ERROR_CODES;
-        const shared = await this._v3Step(where + '.decapsulate', where,
-            () => this._crypto().hybridKem(use).decapsulate(privateKey, kemOutput));
+        const kem = this._crypto().hybridKem(use);
+        const secret = run => this._v3Step(where + '.decapsulate', where, run);
+        const shared = await secret(() => kem.decapsulate(privateKey, kemOutput));
+        let psk = null;
         try {
+            if (toOneself) psk = await secret(() => kem.pskOf(privateKey, this.V4_PSK_INFO));
             const { key, nonce } = await this._v3Step(where + '.key-schedule', where,
-                () => this._hpkeSchedule(use, shared, info));
+                () => this._hpkeSchedule(use, shared, info, psk));
             return new Uint8Array(await this._crypto().aead(use).open(key, nonce, sealed, new Uint8Array(0)));
         } catch (error) {
             if (error && error.isCryptoError === true) throw error;
@@ -1822,6 +1851,7 @@ class ECCCryptoLibrary {
             return this._fail(refused ? E.WRAP_FAILED : E.CRYPTO_OPERATION_FAILED, where + '.open', error);
         } finally {
             shared.fill(0);
+            if (psk) psk.fill(0);
         }
     }
 
@@ -2040,8 +2070,8 @@ class ECCCryptoLibrary {
         }
     }
 
-    /** One seal, from checked parts. @private */
-    async _sealV3(wrap, plain, recipient, context, where) {
+    /** One seal, from checked parts; with `psk` in HPKE's mode for one. @private */
+    async _sealV3(wrap, plain, recipient, context, where, psk = null) {
         const { use } = wrap;
         const kem = this._crypto().hybridKem(use);
         const info = await this._v3Info(wrap, context, recipient, where, CRYPTO_ERROR_CODES.INVALID_INPUT);
@@ -2053,7 +2083,7 @@ class ECCCryptoLibrary {
         try {
             // What a reader refuses before it opens anything, looked at before it is sent.
             await kem.checkKemOutput(kemOutput);
-            const { key, nonce } = await this._hpkeSchedule(use, shared, info);
+            const { key, nonce } = await this._hpkeSchedule(use, shared, info, psk);
             const sealed = new Uint8Array(await this._crypto().aead(use).seal(key, nonce, plain, new Uint8Array(0)));
             const bytes = this._concatBytes([wrap.header, kemOutput, sealed]);
             if (bytes.length !== length) this._fail(CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED, where + '.length');
@@ -2129,102 +2159,168 @@ class ECCCryptoLibrary {
 
     // --- Notes: docs/design/vault-note-encryption-v1.md ----------------------------------------------------------
 
+    /** The SHA-384 of the whole sealed text, which every wrap of its key is bound to. @private */
+    async _textHash(use, sealedText) {
+        return new Uint8Array(await this._crypto().hash(use).digest(sealedText));
+    }
+
+    /** @private */
+    _isTextHash(value) {
+        return value instanceof Uint8Array && value.length === this.TEXT_HASH_BYTES;
+    }
+
     /**
      * What the caller of a note's wrap states, checked and copied: the suite, the note or link, its owner, the
-     * revision (a link's is always 1), and which key. `code` is what a bad value answers. @private
+     * revision (a link's is always 1), and one's own key. `code` is what a bad value answers. @private
      */
     _v4Given(kind, options, where, code) {
         if (!Object.prototype.hasOwnProperty.call(this.V4_WRAPS, kind)) {
             this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, where + '.kind');
         }
         const known = this.V4_WRAPS[kind];
-        const { suiteId = '0x' + known.p384[0].toString(16).padStart(4, '0'), subjectId, recipientId, revision,
-                recipientGeneration, privateKey, storedPublicKey, recipientPublicKey } = options || {};
+        const named = table => '0x' + table[0].toString(16).padStart(4, '0');
+        const { suiteId = named(known.p384), subjectId, recipientId, revision, ownKey } = options || {};
+        const { privateKey, publicKey, recipientGeneration, storedPublicKey } = ownKey || {};
         return {
-            kind, known, suiteId, privateKey, code, where,
-            storedPublicKey: this._ownBytes(storedPublicKey), recipientPublicKey: this._ownBytes(recipientPublicKey),
-            subjectId, recipientId, revision: kind === 'notelink' ? 1 : revision, recipientGeneration,
+            kind, known, suiteId, code, where, hybrid: suiteId === named(known.hybrid),
+            p384: suiteId === named(known.p384),
+            own: { privateKey, publicKey, recipientGeneration, storedPublicKey: this._ownBytes(storedPublicKey) },
+            subjectId, recipientId, revision: kind === 'notelink' ? 1 : revision,
         };
     }
 
-    /** The context of a hybrid wrap of a note, in version 3's words. @private */
-    _v4HybridContext(given) {
+    /** The context of a hybrid wrap of a note, in version 3's words, with the hash of its text. @private */
+    _v4HybridContext(given, textHash) {
         return {
             subjectType: given.known.subject, subjectId: given.subjectId, recipientType: 'user',
             recipientId: given.recipientId, recipientKeySuite: this.V3_KEY_SUITE_ID,
-            recipientGeneration: given.recipientGeneration, epoch: given.revision,
+            recipientGeneration: given.own.recipientGeneration, epoch: given.revision, textHash,
         };
     }
 
-    /** HKDF info and associated data of a wrap to a P-384 key. @private */
-    _v4Transcript(wrap, given) {
+    /** The context of a wrap to a P-384 key: the note or link, its owner, the revision. @private */
+    _v4Context(given) {
         const where = given.where + '.context';
         if (typeof given.subjectId !== 'string' || typeof given.recipientId !== 'string'
             || typeof given.revision !== 'number') this._fail(given.code, where);
         const z = new Uint8Array([0]);
-        const context = this._concatBytes([
+        return this._concatBytes([
             this._v2Uuid(given.subjectId, where, given.code), z, this._v2Uuid(given.recipientId, where, given.code), z,
             this._v2Epoch(given.revision, where, given.code),
         ]);
-        return { info: this._concatBytes([new TextEncoder().encode(wrap.label), z, context]),
-                 aad: this._concatBytes([wrap.header, context]) };
     }
 
     /**
-     * Wrap a key of 32 bytes for a note's or a link's owner. Written to a P-384 key unless `suiteId` names the hybrid
-     * suite; `recipientPublicKey` is a CryptoKey for the first and 1,665 bytes for the second.
+     * One's own P-384 pair, or `code`: both halves, since a private key that cannot leave the browser shows no public
+     * one. @private
+     */
+    _ownPair({ privateKey, publicKey }, where, code) {
+        const is = (key, type) => key && key.type === type && key.algorithm && key.algorithm.name === 'ECDH'
+            && key.algorithm.namedCurve === 'P-384';
+        if (!is(privateKey, 'private') || !privateKey.usages.includes('deriveBits')
+            || !is(publicKey, 'public') || !publicKey.extractable) this._fail(code, where + '.own-key');
+        return { privateKey, publicKey };
+    }
+
+    /**
+     * The AES key of a wrap to one's own P-384 key. Two secrets go in: `agreed`, which the one-time key gives, and
+     * what one's own pair agrees on with itself, which nobody else can work out. The info names everything the wrap
+     * is bound to: the context, the one-time point, the recipient, the sender, and the text the key opens.
+     * `agreed` is overwritten, and so is every other secret made here.
      * @private
      */
-    async _sealWrapV4(kind, raw, options, W) {
+    async _v4WrapKey(wrap, context, agreed, oneTimePoint, own, textHash) {
+        const kem = this._crypto().kem(wrap.use);
+        const secrets = [new Uint8Array(agreed)];
+        try {
+            secrets.push(new Uint8Array(await kem.decapsulate(own.privateKey, own.publicKey)));
+            secrets.push(this._concatBytes(secrets));
+            const point = new Uint8Array(await kem.publicToRaw(own.publicKey));
+            const info = this._concatBytes([new TextEncoder().encode(wrap.label), new Uint8Array([0]), context,
+                oneTimePoint, point, point, textHash]);
+            return await this._deriveV2WrappingKey(wrap.use, secrets[2], info);
+        } finally {
+            for (const secret of secrets) secret.fill(0);
+        }
+    }
+
+    /**
+     * Wrap a key of 32 bytes for a note's or a link's owner, who makes the wrap: to their P-384 key, or to their hybrid
+     * key where `suiteId` names that suite. It takes the sealed text and no hash of it: a hash somebody else gives
+     * may be another text's, and this wrap would vouch for it.
+     * @private
+     */
+    async _sealWrapV4(kind, raw, options, sealedText, W) {
         const E = CRYPTO_ERROR_CODES;
         const given = this._v4Given(kind, options, W, E.INVALID_INPUT);
-        const { known, suiteId } = given;
-        const named = table => '0x' + table[0].toString(16).padStart(4, '0');
-        if (suiteId === named(known.hybrid)) {
+        const { known, own } = given;
+        if (!(sealedText instanceof Uint8Array)) this._fail(E.INVALID_INPUT, W + '.sealedText');
+        if (given.hybrid) {
             const wrap = this._suiteWrap(kind, this.V4_VERSION, known.hybrid, W);
-            const recipient = await this._v3Recipient(wrap.use, given.recipientPublicKey, W);
-            return (await this._sealV3(wrap, raw, recipient, this._v4HybridContext(given), W)).wrapped;
+            const kem = this._crypto().hybridKem(wrap.use);
+            const recipient = await this._v3OwnKey(kem, own.privateKey, own.storedPublicKey, W);
+            const context = this._v4HybridContext(given, await this._textHash(wrap.use, sealedText));
+            const psk = await this._v3Step(W + '.own-key', W, () => kem.pskOf(own.privateKey, this.V4_PSK_INFO));
+            try {
+                return (await this._sealV3(wrap, raw, recipient, context, W, psk)).wrapped;
+            } finally {
+                psk.fill(0);
+            }
         }
-        if (suiteId !== named(known.p384)) this._fail(E.INVALID_INPUT, W + '.suite');
+        if (!given.p384) this._fail(E.INVALID_INPUT, W + '.suite');
         const wrap = this._suiteWrap(kind, this.V4_VERSION, known.p384, W);
-        const { info, aad } = this._v4Transcript(wrap, given);
-        const { kemOutput, shared } = await this._crypto().kem(wrap.use).encapsulate(given.recipientPublicKey);
-        const key = await this._deriveV2WrappingKey(wrap.use, shared, info);
+        const pair = this._ownPair(own, W, E.INVALID_INPUT);
+        const context = this._v4Context(given);
+        const textHash = await this._textHash(wrap.use, sealedText);
+        const { kemOutput, shared } = await this._crypto().kem(wrap.use).encapsulate(pair.publicKey);
+        const point = new Uint8Array(kemOutput);
+        const key = await this._v4WrapKey(wrap, context, shared, point, pair, textHash);
         const nonce = this._randomBytes(12);
-        const sealed = await this._crypto().aead(wrap.use).seal(key, nonce, raw, aad);
-        const bytes = this._concatBytes([wrap.header, new Uint8Array(kemOutput), nonce, new Uint8Array(sealed)]);
+        const sealed = await this._crypto().aead(wrap.use).seal(key, nonce, raw,
+            this._concatBytes([wrap.header, context]));
+        const bytes = this._concatBytes([wrap.header, point, nonce, new Uint8Array(sealed)]);
         if (bytes.length !== wrap.most || bytes[8] !== 0x04) this._fail(E.CRYPTO_OPERATION_FAILED, W + '.length');
         return this._arrayBufferToBase64(bytes.buffer);
     }
 
-    /** The 32 bytes a wrap of a note or a link holds; the caller overwrites them. @private */
-    async _openWrapV4(kind, wrapped, options, W) {
+    /**
+     * The 32 bytes a wrap of a note or a link holds; the caller overwrites them. `hashOfText(use)` gives the SHA-384 of
+     * the sealed text once the wrap's own bytes are in order, and may refuse the text itself. WRAP_FAILED says that
+     * something does not fit: another key, another place, or a wrap or a text that was changed.
+     * @private
+     */
+    async _openWrapV4(kind, wrapped, options, hashOfText, W) {
         const E = CRYPTO_ERROR_CODES;
         const given = this._v4Given(kind, options, W, E.WRAP_INVALID);
-        const { known, suiteId, privateKey, storedPublicKey } = given;
-        if (suiteId === '0x' + known.hybrid[0].toString(16).padStart(4, '0')) {
+        const { known, suiteId, own } = given;
+        if (given.hybrid) {
             const wrap = this._suiteWrap(kind, this.V4_VERSION, known.hybrid, W);
-            const { plain } = await this._unsealV3(
-                wrap, wrapped, { suiteId, context: this._v4HybridContext(given), privateKey, storedPublicKey }, W);
+            const { plain } = await this._unsealV3(wrap, wrapped, {
+                suiteId, privateKey: own.privateKey, storedPublicKey: own.storedPublicKey,
+                context: async () => this._v4HybridContext(given, await hashOfText(wrap.use)),
+            }, W);
             return plain;     // 32 bytes: the wrap's one length leaves no other
         }
         const wrap = this._suiteWrap(kind, this.V4_VERSION, known.p384, W);
+        const pair = this._ownPair(own, W, E.KEY_UNUSABLE);
         const bytes = this._wrapBytes(wrap, wrapped, suiteId, W);
+        const textHash = await hashOfText(wrap.use);
+        const point = bytes.slice(8, 105);
         let oneTimeKey;
         try {
             // Not every engine refuses the point's other spellings, 06 and 07 first.
-            if (bytes[8] !== 0x04) this._fail(E.WRAP_INVALID, W + '.point');
-            oneTimeKey = await this._importRawPublicKey(bytes.slice(8, 105).buffer);
+            if (point[0] !== 0x04) this._fail(E.WRAP_INVALID, W + '.point');
+            oneTimeKey = await this._importRawPublicKey(point.buffer);
         } catch (error) {
             if (_isUnavailable(error)) throw error;
             this._fail(E.WRAP_INVALID, W + '.point', error);
         }
-        const { info, aad } = this._v4Transcript(wrap, given);
-        const shared = await this._crypto().kem(wrap.use).decapsulate(privateKey, oneTimeKey);
-        const key = await this._deriveV2WrappingKey(wrap.use, shared, info);
+        const context = this._v4Context(given);
+        const agreed = await this._crypto().kem(wrap.use).decapsulate(pair.privateKey, oneTimeKey);
+        const key = await this._v4WrapKey(wrap, context, agreed, point, pair, textHash);
         try {
-            return new Uint8Array(
-                await this._crypto().aead(wrap.use).open(key, bytes.slice(105, 117), bytes.slice(117), aad));
+            return new Uint8Array(await this._crypto().aead(wrap.use).open(
+                key, bytes.slice(105, 117), bytes.slice(117), this._concatBytes([wrap.header, context])));
         } catch (error) {
             if (_isUnavailable(error)) throw error;
             return this._fail(E.WRAP_FAILED, W + '.open', error);
@@ -2254,8 +2350,10 @@ class ECCCryptoLibrary {
         const block = new Uint8Array(size);
         const view = new DataView(block.buffer);
         block.set(this.NOTE_MAGIC, 0);
-        block.set(this._v2U64(savedAt, where + '.savedAt', CRYPTO_ERROR_CODES.INVALID_INPUT), 4);
-        let at = 12;
+        block[this.NOTE_START_BYTES] = this.NOTE_NO_COPIES;
+        block.set(this._v2U64(savedAt, where + '.savedAt', CRYPTO_ERROR_CODES.INVALID_INPUT),
+            this.NOTE_START_BYTES + 1);
+        let at = this.NOTE_START_BYTES + 9;
         for (const field of fields) {
             view.setUint32(at, field.length, false);
             block.set(field, at + 4);
@@ -2264,17 +2362,28 @@ class ECCCryptoLibrary {
         return block;
     }
 
-    /** What a block holds, or CONTENT_INVALID where it breaks any rule of its section. @private */
+    /**
+     * What a block holds. CONTENT_INVALID where it breaks any rule of its section; CONTENT_UNSUPPORTED where a later
+     * version wrote it, which is looked at before anything that version may have changed.
+     * @private
+     */
     _readNoteBlock(block, where) {
         const bad = cause => this._fail(CRYPTO_ERROR_CODES.CONTENT_INVALID, where + '.block', cause);
+        const later = () => this._fail(CRYPTO_ERROR_CODES.CONTENT_UNSUPPORTED, where + '.block');
         const size = block.length;
+        const magic = new Uint8Array(this.NOTE_MAGIC);
+        if (size > 3 && this._sameBytes(block.subarray(0, 3), magic.subarray(0, 3)) && block[3] !== magic[3]) later();
         if (!size || size > this.NOTE_MAX_BLOCK || this._noteBlockSize(size) !== size) bad();
-        if (!this._sameBytes(block.subarray(0, 4), new Uint8Array(this.NOTE_MAGIC))) bad();
+        const start = new Uint8Array(this.NOTE_START_BYTES);
+        start.set(magic, 0);
+        if (!this._sameBytes(block.subarray(0, start.length), start)) bad();
+        if (block[start.length] !== this.NOTE_NO_COPIES) later();
         const view = new DataView(block.buffer, block.byteOffset, size);
-        const savedAt = view.getUint32(4, false) * 0x100000000 + view.getUint32(8, false);
+        const time = start.length + 1;
+        const savedAt = view.getUint32(time, false) * 0x100000000 + view.getUint32(time + 4, false);
         if (savedAt > this.NOTE_MAX_TIME) bad();
         const texts = [];
-        let at = 12;
+        let at = time + 8;
         for (let i = 0; i < 3; i++) {
             if (size - at < 4) bad();
             const length = view.getUint32(at, false);
@@ -2292,29 +2401,66 @@ class ECCCryptoLibrary {
         return { title: texts[0], text: texts[1], message: texts[2], savedAt };
     }
 
-    /** Seal a block under a new key, and hand that key to `keep`; the key is overwritten after. @private */
-    async _sealNoteText(texts, savedAt, context, keep, W) {
-        const block = this._noteBlock(texts, savedAt === undefined ? Date.now() : savedAt, W);
+    /**
+     * Seal the words of a note or a link under a key made here for this once, then wrap that key for their owner: the
+     * wrap is bound to the sealed text, so the text comes first. The key and the block are overwritten.
+     * @private
+     */
+    async _sealNoteText(kind, texts, savedAt, { subjectId, ownerId, revision }, ownKey, W) {
+        const code = CRYPTO_ERROR_CODES.INVALID_INPUT;
+        const given = { subjectId, recipientId: ownerId, revision, ownKey: this._p384Reader(ownKey) };
+        // Looked at before anything is made, under this writer's own name.
+        this._v4Context(this._v4Given(kind, given, W, code));
+        this._ownPair(given.ownKey, W, code);
+        const block = this._noteBlock(texts, savedAt, W);
         const raw = this._randomBytes(32);
         try {
             const key = await this._crypto().aead('name').importRaw(raw, true, ['encrypt', 'decrypt']);
-            const kept = await keep(raw);
-            return { ...kept, sealedText: (await this.encryptFileV2(block, key, context)).bytes };
+            const sealedText = (await this.encryptFileV2(block, key, this._noteSlots(kind, given))).bytes;
+            const wrapped = await this._sealWrapV4(kind, raw, given, sealedText, W);
+            return { wrapped, sealedText, address: kind === 'notelink' ? this._noteLinkKeyText(raw) : null };
         } finally {
             raw.fill(0);
             block.fill(0);
         }
     }
 
-    /** Open a sealed text under the 32 bytes of its key, which are overwritten. @private */
-    async _openNoteText(sealedText, raw, context, W) {
+    /** What the content format is told in place of a vault, a file and an epoch. @private */
+    _noteSlots(kind, { subjectId, recipientId, revision }) {
+        return kind === 'notelink' ? { vaultId: subjectId, objectId: subjectId, dekEpoch: 1 }
+            : { vaultId: recipientId, objectId: subjectId, dekEpoch: revision };
+    }
+
+    /** One's own P-384 pair, whatever else the caller's object says: these writers write to no other key. @private */
+    _p384Reader(ownKey) {
+        const { privateKey, publicKey } = ownKey || {};
+        return { privateKey, publicKey };
+    }
+
+    /**
+     * The bytes of a sealed text, once they are bytes, of a version this build reads and of a size a note can have.
+     * @private
+     */
+    _sealedTextBytes(sealedText, W) {
+        const bytes = sealedText instanceof ArrayBuffer ? new Uint8Array(sealedText) : sealedText;
+        if (!(bytes instanceof Uint8Array)) this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.sealedText');
+        return bytes;
+    }
+
+    /** What is judged of a sealed text before anything is opened: its version, then its size. @private */
+    _checkSealedText(bytes, W) {
+        if (this._isNewerFamilyVersion(bytes)) {
+            this._fail(CRYPTO_ERROR_CODES.CONTENT_UNSUPPORTED, W + '.text-version');
+        }
+        if (bytes.length > this.NOTE_MAX_SEALED) this._fail(CRYPTO_ERROR_CODES.CONTENT_INVALID, W + '.length');
+    }
+
+    /** Open a checked sealed text under the 32 bytes of its key, which are overwritten. @private */
+    async _openNoteText(bytes, raw, slots, W) {
         let block = null;
         try {
-            const bytes = sealedText instanceof Uint8Array ? sealedText : new Uint8Array(sealedText || []);
-            if (bytes.length > this.NOTE_MAX_SEALED) this._fail(CRYPTO_ERROR_CODES.CONTENT_INVALID, W + '.length');
-            this.refuseNewerContent(bytes);
             const key = await this._crypto().aead('name').importRaw(raw, true, ['encrypt', 'decrypt']);
-            block = new Uint8Array(await this.decryptFileV2(bytes, key, context));
+            block = new Uint8Array(await this.decryptFileV2(bytes, key, slots));
             return this._readNoteBlock(block, W);
         } finally {
             raw.fill(0);
@@ -2323,91 +2469,130 @@ class ECCCryptoLibrary {
     }
 
     /**
-     * Encrypt a note for its owner, under a key made here for this save alone.
+     * Read what was just sealed the way a reader will, and compare. A mistake of this code, or of the machine it runs
+     * on, is found while the words are still in the page, and nothing was sent.
+     * @private
+     */
+    async _readBack(want, read, W) {
+        let got;
+        try {
+            got = await read();
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            this._fail(CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED, W + '.read-back', error);
+        }
+        if (Object.keys(want).some(name => got[name] !== want[name])) {
+            this._fail(CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED, W + '.read-back');
+        }
+    }
+
+    /**
+     * Encrypt a note for its owner, under a key made here for this save alone. What comes back was opened again and
+     * compared with what was given.
      *
      * @param {{title: string, text: string}} note
      * @param {{noteId: string, ownerId: string, revision: number, savedAt: (number|undefined)}} context what the server
      *   will keep it under; `savedAt` in milliseconds, now where it is left out
-     * @param {CryptoKey} ownerPublicKey the owner's P-384 key
+     * @param {{privateKey: CryptoKey, publicKey: CryptoKey}} ownKey the owner's P-384 pair: a note is sealed by its
+     *   owner, and nobody without the private key can make one that opens as theirs
      * @returns {Promise<{sealedKey: string, sealedText: Uint8Array}>}
      */
-    async sealNote(note, context, ownerPublicKey) {
+    async sealNote(note, context, ownKey) {
         const W = 'sealNote';
-        const { noteId, ownerId, revision, savedAt } = context || {};
-        const { title, text } = note || {};
-        return this._sealNoteText([title, text, ''], savedAt,
-            { vaultId: ownerId, objectId: noteId, dekEpoch: revision },
-            async raw => ({ sealedKey: await this._sealWrapV4('note', raw,
-                { subjectId: noteId, recipientId: ownerId, revision, recipientPublicKey: ownerPublicKey }, W) }), W);
+        const { noteId, ownerId, revision, savedAt = Date.now() } = context || {};
+        const { title, text, message = '' } = note || {};
+        if (message !== '') this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.message');
+        const { wrapped: sealedKey, sealedText } = await this._sealNoteText('note', [title, text, ''], savedAt,
+            { subjectId: noteId, ownerId, revision }, ownKey, W);
+        await this._readBack({ title, text, savedAt },
+            () => this.openNote({ sealedKey, sealedText }, { noteId, ownerId, revision }, this._p384Reader(ownKey)), W);
+        return { sealedKey, sealedText };
     }
 
     /**
      * Open a note. The context is what the caller asked for and what the server says of it, never what the bytes say.
      *
-     * @param {{sealedKey: string, sealedText: Uint8Array}} sealed
+     * @param {{sealedKey: string, sealedText: (Uint8Array|ArrayBuffer)}} sealed the text exactly as it came
      * @param {{noteId: string, ownerId: string, revision: number}} context
-     * @param {CryptoKey|{privateKey: object, suiteId: string, recipientGeneration: number,
-     *   storedPublicKey: (Uint8Array|undefined)}} reader the owner's P-384 key, or their hybrid key and its suite
+     * @param {{privateKey: CryptoKey, publicKey: CryptoKey}|{privateKey: object, suiteId: string,
+     *   recipientGeneration: number, storedPublicKey: (Uint8Array|undefined)}} ownKey the owner's P-384 pair, or their
+     *   hybrid key and the suite of the wrap
      * @returns {Promise<{title: string, text: string, savedAt: number}>}
      */
-    async openNote(sealed, context, reader) {
+    async openNote(sealed, context, ownKey) {
         const W = 'openNote';
         const { noteId, ownerId, revision } = context || {};
         const { sealedKey, sealedText } = sealed || {};
-        const raw = await this._openWrapV4('note', sealedKey,
-            { ...this._noteReader(reader), subjectId: noteId, recipientId: ownerId, revision }, W);
-        const { title, text, message, savedAt } = await this._openNoteText(sealedText, raw,
-            { vaultId: ownerId, objectId: noteId, dekEpoch: revision }, W);
+        const bytes = this._sealedTextBytes(sealedText, W);
+        const given = { suiteId: (ownKey || {}).suiteId, subjectId: noteId, recipientId: ownerId, revision, ownKey };
+        const raw = await this._openWrapV4('note', sealedKey, given, async (use) => {
+            this._checkSealedText(bytes, W);
+            return this._textHash(use, bytes);
+        }, W);
+        const { title, text, message, savedAt } = await this._openNoteText(
+            bytes, raw, this._noteSlots('note', given), W);
         if (message !== '') this._fail(CRYPTO_ERROR_CODES.CONTENT_INVALID, W + '.block');
         return { title, text, savedAt };
     }
 
-    /** A reader of a wrap: a P-384 key alone, or an object that names the suite. @private */
-    _noteReader(reader) {
-        return reader && reader.suiteId ? reader : { privateKey: reader };
-    }
-
     /**
      * Encrypt a copy of a note for a public link. `key` is the part of the address after the #: it goes to the person
-     * who makes the link and into no request.
+     * who makes the link and into no request. What comes back was opened again, as a visitor and as its owner will.
      *
      * @param {{title: string, text: string, message: (string|undefined)}} copy
      * @param {{linkId: string, ownerId: string, savedAt: (number|undefined)}} context
-     * @param {CryptoKey} ownerPublicKey
+     * @param {{privateKey: CryptoKey, publicKey: CryptoKey}} ownKey the owner's P-384 pair
      * @returns {Promise<{key: string, ownerKey: string, sealedText: Uint8Array}>}
      */
-    async sealNoteLink(copy, context, ownerPublicKey) {
+    async sealNoteLink(copy, context, ownKey) {
         const W = 'sealNoteLink';
-        const { linkId, ownerId, savedAt } = context || {};
+        const { linkId, ownerId, savedAt = Date.now() } = context || {};
         const { title, text, message = '' } = copy || {};
-        return this._sealNoteText([title, text, message], savedAt,
-            { vaultId: linkId, objectId: linkId, dekEpoch: 1 },
-            async raw => ({
-                key: this._noteLinkKeyText(raw),
-                ownerKey: await this._sealWrapV4('notelink', raw,
-                    { subjectId: linkId, recipientId: ownerId, recipientPublicKey: ownerPublicKey }, W),
-            }), W);
+        const { wrapped: ownerKey, sealedText, address: key } = await this._sealNoteText('notelink',
+            [title, text, message], savedAt, { subjectId: linkId, ownerId }, ownKey, W);
+        await this._readBack({ title, text, message, savedAt, key }, async () => ({
+            ...await this.openNoteLink(sealedText, key, { linkId }),
+            key: await this.openNoteLinkKey(ownerKey, await this.noteTextHash(sealedText), { linkId, ownerId },
+                this._p384Reader(ownKey)),
+        }), W);
+        return { key, ownerKey, sealedText };
     }
 
     /** Open a link's copy with the key from its address. Gives title, text, message and savedAt. */
     async openNoteLink(sealedText, key, context) {
         const W = 'openNoteLink';
-        if (!this.isNoteLinkKey(key)) this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.key');
-        const raw = new Uint8Array(this._base64ToArrayBuffer(key.replace(/-/g, '+').replace(/_/g, '/') + '='));
+        const E = CRYPTO_ERROR_CODES;
+        const bytes = this._sealedTextBytes(sealedText, W);
+        if (!this.isNoteLinkKey(key)) this._fail(E.INVALID_INPUT, W + '.key');
         const { linkId } = context || {};
-        return this._openNoteText(sealedText, raw, { vaultId: linkId, objectId: linkId, dekEpoch: 1 }, W);
+        if (typeof linkId !== 'string') this._fail(E.INVALID_INPUT, W + '.context');
+        this._v2Uuid(linkId, W + '.context', E.INVALID_INPUT);
+        this._checkSealedText(bytes, W);
+        const raw = new Uint8Array(this._base64ToArrayBuffer(key.replace(/-/g, '+').replace(/_/g, '/') + '='));
+        return this._openNoteText(bytes, raw, this._noteSlots('notelink', { subjectId: linkId }), W);
     }
 
-    /** The key of one's own link, as it stands in the address, from the copy kept for the owner. */
-    async openNoteLinkKey(ownerKey, context, reader) {
+    /**
+     * The key of one's own link, as it stands in the address, from the copy kept for the owner. `textHash` is the
+     * SHA-384 of the link's sealed text (noteTextHash): the server may give it, since the wrap opens with no other.
+     */
+    async openNoteLinkKey(ownerKey, textHash, context, ownKey) {
+        const W = 'openNoteLinkKey';
         const { linkId, ownerId } = context || {};
+        if (!this._isTextHash(textHash)) this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.textHash');
         const raw = await this._openWrapV4('notelink', ownerKey,
-            { ...this._noteReader(reader), subjectId: linkId, recipientId: ownerId }, 'openNoteLinkKey');
+            { suiteId: (ownKey || {}).suiteId, subjectId: linkId, recipientId: ownerId, ownKey },
+            async () => textHash.slice(), W);
         try {
             return this._noteLinkKeyText(raw);
         } finally {
             raw.fill(0);
         }
+    }
+
+    /** The SHA-384 of a sealed text, 48 bytes. */
+    async noteTextHash(sealedText) {
+        return this._textHash('wrap.note', this._sealedTextBytes(sealedText, 'noteTextHash'));
     }
 
     /** Whether the part of an address after the # is a whole key: 43 characters, the last with nothing to spare. */
@@ -2417,13 +2602,24 @@ class ECCCryptoLibrary {
 
     /** @private */
     _noteLinkKeyText(raw) {
-        return this._arrayBufferToBase64(raw.slice().buffer).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        const own = raw.slice();
+        try {
+            return this._arrayBufferToBase64(own.buffer).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        } finally {
+            own.fill(0);
+        }
     }
 
-    /** The suite a note's wrap names in its header, as "0x0261", to choose which of one's keys to read it with. */
+    /**
+     * The suite a note's wrap names in its header, as "0x0261", to choose which of one's keys to read it with. Null
+     * where the text is no wrap of version 4.
+     */
     noteWrapSuite(wrapped) {
-        const head = this._base64Head(typeof wrapped === 'string' ? wrapped : '');
-        return head.length < 8 ? null : '0x' + ((head[6] << 8) | head[7]).toString(16).padStart(4, '0');
+        const head = this._wrapHead(typeof wrapped === 'string' ? wrapped : '');
+        if (head.length < 8 || !this._sameBytes(head.subarray(0, 4), this.V2_MAGIC) || head[4] !== this.V4_VERSION) {
+            return null;
+        }
+        return '0x' + ((head[6] << 8) | head[7]).toString(16).padStart(4, '0');
     }
 
     /** A link token's text: UTF-8, checked, with no byte-order mark before it. @private */
@@ -2601,6 +2797,17 @@ class ECCCryptoLibrary {
         } catch (_) {
             return new Uint8Array(0);
         }
+    }
+
+    /**
+     * The eight bytes of a wrap's header, from the first eleven characters alone. Each of them is of the alphabet, or
+     * there is no header: the platform's own decoder passes over white space, and a wrap has one spelling.
+     * @private
+     */
+    _wrapHead(encoded) {
+        const first = encoded.slice(0, 11);
+        if (!/^[A-Za-z0-9+/]{11}$/.test(first)) return new Uint8Array(0);
+        return new Uint8Array(this._base64ToArrayBuffer(first + 'A')).slice(0, 8);
     }
 
     /**
@@ -4784,6 +4991,7 @@ class ECCCryptoLibrary {
             }
             out.set(p, written);
             written += p.length;
+            p.fill(0);
         }
         return out.buffer;
     }
@@ -5694,6 +5902,7 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
     openNoteLink: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     openNoteLinkKey: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     // Answers of their own, and no failure: listed so the table stays the whole public surface.
+    noteTextHash: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     isNoteLinkKey: CRYPTO_ERROR_CODES.INVALID_INPUT,
     noteWrapSuite: CRYPTO_ERROR_CODES.WRAP_INVALID,
 

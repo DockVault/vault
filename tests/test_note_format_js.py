@@ -35,15 +35,10 @@ WORDS = {"title": "\u0394\u03bf\u03ba\u03b9\u03bc\u03ae", "text": "line\n\U0001f
 # The step of a refusal, as the page's operation names it after the function's own name.
 STEP = {
     "version": r"version", "purpose": r"purpose", "suite": r"suite", "length and spelling": r"header-and-length",
-    "point": r"(point|kem-output)", "context": r"context", "seal": r"open", "address": r"key", "text size": r"length",
-    "block": r"block",
+    "point": r"(point|kem-output)", "context": r"context", "seal": r"open", "address": r"key", "input": r"context",
+    "own key": r"own-key", "text version": r"text-version", "text size": r"length", "block": r"block",
 }
 CALLED = {"note": "openNote", "link": "openNoteLink", "link-key": "openNoteLinkKey"}
-
-
-def _public(name: str) -> bytes:
-    (key,) = [k for k in CASES["keys"] if k["name"] == name]
-    return ref.unhex(key["public_key"])
 
 
 def _sealed_elsewhere() -> list:
@@ -57,12 +52,13 @@ def _sealed_elsewhere() -> list:
             fields = {**WORDS, "message": "for you" if part == "link" else ""}
             key = os.urandom(32)
             block = ref.build_block(1_800_000_000_123, **fields)
+            sealed = ref.fresh_text(part, key, block, subject, owner, revision)
             out.append({
                 "name": f"{part}, {name}", "part": part, "recipient_key": name, "recipient_generation": 7,
                 "suite": f"0x{row.hybrid_suite if hybrid else row.p384_suite:04x}",
                 "subject_id": subject, "recipient_id": owner, "revision": revision, "fields": fields,
-                "wrap": ref.fresh_wrap(part, key, _public(name), subject, owner, revision, **more),
-                "sealed": ref.b64(ref.fresh_text(part, key, block, subject, owner, revision)),
+                "wrap": ref.fresh_wrap(part, key, KEYS[name], subject, owner, revision, sealed, **more),
+                "sealed": ref.b64(sealed),
             })
     return out
 
@@ -117,7 +113,7 @@ def test_the_page_refuses_every_refusal_with_its_answer_at_its_step(seen):
         looked.add(r["step"])
         code, operation = got.split(" @ ")
         if r["step"] in ("text framing", "text seal"):
-            right = re.fullmatch(r"(decryptFileV2(\..+)?|refuseNewerContent)", operation)
+            right = re.fullmatch(r"decryptFileV2(\..+)?", operation)
         else:
             right = re.fullmatch(rf"{CALLED[r['call']]}\.{STEP[r['step']]}", operation)
         if code != r["answer"] or not right:
@@ -127,7 +123,8 @@ def test_the_page_refuses_every_refusal_with_its_answer_at_its_step(seen):
 
 def test_the_page_writes_nothing_it_could_not_read_back(seen):
     names = {r["name"] for r in REFUSALS["writer_refusals"]}
-    assert names <= set(seen["writer"]) and len(names) >= 11
+    assert names <= set(seen["writer"]) and len(names) >= 12
+    assert {"no key", "the public half alone", "a hybrid key", "a wrap for a hash and no text"} <= set(seen["writer"])
     assert {name: got for name, got in seen["writer"].items() if not got.startswith("INVALID_INPUT @ sealNote")} == {}
 
 
@@ -149,8 +146,9 @@ def test_another_implementation_opens_what_the_page_seals_now(seen):
         one, given, part = seen["sealed"][case["name"]], case["inputs"], case["part"]
         ids = (given["subject_id"], given["recipient_id"], given["revision"])
         row = ref.PARTS[part]
-        key = ref.open_wrap(part, row.p384_suite, one["wrap"], *ids, KEYS[one["recipient_key"]])
         sealed = base64.b64decode(one["sealed"])
+        key = ref.open_wrap(part, row.p384_suite, one["wrap"], *ids, KEYS[one["recipient_key"]],
+                            lambda: ref.text_hash(sealed))
         opened = ref.open_text(part, key, sealed, *ids)
         assert opened == {"saved_at": case["content"]["saved_at"],
                           **{k: ref.joined(case["content"][k]) for k in ("title", "text", "message")}}, case["name"]
@@ -159,27 +157,62 @@ def test_another_implementation_opens_what_the_page_seals_now(seen):
         assert one.get("key") == (ref.address_key(key) if part == "link" else None)
         hybrid = one["hybrid"]
         assert ref.open_wrap(part, row.hybrid_suite, hybrid["wrap"], *ids, KEYS[hybrid["recipient_key"]],
+                             lambda: ref.text_hash(sealed),
                              generation=hybrid["recipient_generation"]) == bytes.fromhex(hybrid["K"])
 
 
 def test_every_save_has_a_key_of_its_own(seen):
-    assert seen["fresh"] == {"keys": 2, "drawn": 2, "wraps": 2, "texts": 2}
+    assert seen["fresh"] == {"keys": 2, "drawn": 2, "wraps": 2, "texts": 2, "points": 2, "nonces": 2}
 
 
 def test_no_key_and_no_text_stays_in_memory(seen):
-    """Mutation: any of the overwrites taken out, or moved out of its finally."""
-    assert {name: one["still"] for name, one in seen["left"].items() if one["still"]} == {}
-    looked = {name: set(one["looked"]) for name, one in seen["left"].items()}
-    assert looked == {
-        "a note sealed": {"_randomBytes", "_noteBlock"},
-        "a note that could not be wrapped": {"_randomBytes", "_noteBlock"},
-        "a note opened": {"_openWrapV4", "_readNoteBlock"},
-        "a note whose text does not open": {"_openWrapV4"},
-        "a link sealed": {"_randomBytes", "_noteBlock"},
-        "the key of a link": {"_openWrapV4"},
-    }
+    """Mutation: any of the overwrites taken out, or moved out of its finally. What the words themselves were made
+    from, and a platform's own copies, no page can overwrite."""
+    left = seen["left"]
+    assert {name: one["still"] for name, one in left.items() if one["still"]} == {}
+    ended = {name: one["ended"].split(" @ ")[0] for name, one in left.items() if one["ended"] != "well"}
+    assert ended == {"a note whose wrap does not open": "WRAP_FAILED",
+                     "a note whose text does not open": "CONTENT_AUTH_FAILED",
+                     "a note whose block is none": "CONTENT_INVALID"}
+    looked = {name: set(one["looked"]) for name, one in left.items()}
+    wrap = {"kem.decapsulate", "kdf.deriveKey"}
+    opened = wrap | {"aead.open", "aead.exportRaw"}
+    made = {"the key drawn", "the block made", "kem.encapsulate"}
+    assert looked["a note sealed"] == opened | made | {"the block read"}
+    assert looked["a note opened"] == looked["a note whose block is none"] == opened | {"the block read"}
+    assert looked["a note whose wrap does not open"] == wrap
+    assert looked["a note whose text does not open"] == opened
+    assert looked["a hybrid wrap sealed"] == {"hybridKem.pskOf", "hybridKem.encapsulate", "kdf.derive",
+                                              "kdf.deriveKey", "the key drawn"}
+    assert looked["a hybrid note opened"] >= {"hybridKem.pskOf", "hybridKem.decapsulate", "aead.open", "kdf.derive"}
+    assert looked["a link sealed"] >= looked["a note sealed"] | {"the key spelled", "the key of an address"}
+    assert looked["a link opened"] >= {"the key of an address", "aead.open", "the block read"}
+    assert looked["the key of a link"] == wrap | {"aead.open", "the key spelled"}
 
 
 def test_a_links_key_and_a_wraps_suite_are_told_from_their_text(seen):
     assert seen["spelled"] == {"keys": [True] + [False] * 7,
-                               "suites": [CASES["cases"][0]["inputs"]["suite"]] * 2 + [None] * 4}
+                               "suites": [CASES["cases"][0]["inputs"]["suite"]] * 2 + [None] * 8}
+
+
+def test_the_readers_take_bytes_and_a_writer_fills_in_the_time_and_an_empty_message(seen):
+    """Mutations: a text turned into an empty array in silence, savedAt with another default, a message required."""
+    given = seen["given"]
+    assert given["refusals"] and all(
+        got == ["INVALID_INPUT @ openNote.sealedText", "INVALID_INPUT @ openNoteLink.sealedText",
+                "INVALID_INPUT @ noteTextHash.sealedText"] for got in given["refusals"].values()), given["refusals"]
+    assert given["buffer"] is True and given["now"] == [True, True] and given["message"] == ""
+    assert given["hash"] == "INVALID_INPUT @ openNoteLinkKey.textHash"
+
+
+def test_nothing_is_handed_over_that_does_not_read_as_what_was_given(seen):
+    """Mutations: the reading back left out, or one of title, text, message, time or address not compared."""
+    assert len(seen["readBack"]) == 8
+    wrong = {name: got for name, got in seen["readBack"].items()
+             if not re.fullmatch(r"CRYPTO_OPERATION_FAILED @ sealNote(Link)?\.read-back", got)}
+    assert wrong == {}
+
+
+def test_the_other_spellings_of_a_point_are_refused_where_the_engine_would_take_them(seen):
+    """Mutation: the point's first byte not looked at, and left to the engine."""
+    assert seen["lenient"] == {"answer": "WRAP_INVALID @ openNote.point", "asked": 0}

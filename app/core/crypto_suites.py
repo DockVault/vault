@@ -45,9 +45,9 @@ STATUSES = (
     "reserved",
 )
 
-# How a wrap suite seals to its recipient's key: "hpke" is one HPKE base-mode seal (RFC 9180);
-# "kem-dem" is a key encapsulation, then the vault's own key derivation and cipher. It picks the code
-# that seals and opens the suite's wraps.
+# How a wrap suite seals to its recipient's key: "hpke" is one HPKE seal (RFC 9180), in base mode, or for a note's
+# kinds, which their owner seals to themselves, with a pre-shared key; "kem-dem" is a key encapsulation, then the
+# vault's own key derivation and cipher. It picks the code that seals and opens the suite's wraps.
 BODIES = ("hpke", "kem-dem")
 
 # A body of "hpke" is a hybrid wrap (docs/design/vault-zk-hybrid-wrap-v3.md, section 12): only these kinds have

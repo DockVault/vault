@@ -155,7 +155,7 @@ const LIES = {
     'HMAC-SHA384 gives another tag': {
         family: 'mac-sha384', change: { sign: flipHmac('SHA-384') } },
     'HKDF-SHA384 gives other bits': {
-        family: 'kdf-sha384',
+        family: 'kdf-sha384', also: ['kem-hybrid'],
         change: { deriveBits: flipWhen('HKDF', 'SHA-384') } },
     'HKDF-SHA384 gives another key': {
         family: 'kdf-sha384',
@@ -255,7 +255,7 @@ const LIES = {
         family: 'kdf',
         change: { deriveBits: changeWhen('PBKDF2', { iterations: 1 }) } },
     'HKDF is not there': {
-        family: 'kdf', also: ['kdf-sha384'], change: { importKey: missing('HKDF') } },
+        family: 'kdf', also: ['kdf-sha384', 'kem-hybrid'], change: { importKey: missing('HKDF') } },
     'AES key wrap is not there': {
         family: 'key-wrap', change: { importKey: missing('AES-KW') } },
 };
