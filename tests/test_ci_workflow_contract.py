@@ -166,7 +166,7 @@ def test_the_configuration_scenarios_run_in_their_own_job_on_the_same_stack():
             if s.get("uses", "").startswith("actions/upload-artifact@")
         ]
     # Artifact names are unique within a run: a second upload under a taken name fails its step. The
-    # shards are one job run six times, so each of their names carries the shard's number.
+    # shards are one job run once for each, so each of their names carries the shard's number.
     assert artifacts == [
         "lane-results-shard-${{ matrix.shard }}",
         "ui-failure-screenshots-shard-${{ matrix.shard }}",

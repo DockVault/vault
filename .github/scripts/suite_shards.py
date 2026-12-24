@@ -23,6 +23,11 @@ Usage:
   suite_shards.py count               how many shards there are
   suite_shards.py balance             each shard's files and recorded time, and what the data names
                                       that is no longer there
+  suite_shards.py plan COLLECTED OFFLINE
+                                      in Markdown, for the run's summary: how many files with stack
+                                      tests have no recorded time, and what the longest shard is
+                                      expected to take. Reads the names of every collected test and
+                                      of the offline lane's
   suite_shards.py record REPORT       write the seconds again, from the joined report of a full run
                                       (the `pytest-results` artifact)
 """
@@ -37,6 +42,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(".github") / "suite-shards.json"
+
+# Seconds of tests a shard may have. Its job ends after 60 minutes, and setting the stack up takes two of them.
+LONGEST = 45 * 60
 
 # Directories pytest does not look for tests in (its `norecursedirs` default), as far as they can
 # occur under tests/: a hidden directory is where a local virtual environment usually lives.
@@ -116,6 +124,39 @@ def balance(files: list[str], seconds: dict[str, float], shards: int) -> list[di
     return rows
 
 
+def stack_files(collected: str, offline: str) -> set[str]:
+    """The files that have a test the offline lane leaves out, from two `pytest --collect-only -q` lists."""
+    names = [{line.strip() for line in text.splitlines() if "::" in line} for text in (collected, offline)]
+    return {name.split("::", 1)[0] for name in names[0] - names[1]}
+
+
+def plan(files: list[str], seconds: dict[str, float], shards: int, stack: set[str]) -> tuple[str, float]:
+    """What the run's summary says of the split, and the seconds the longest shard is expected to take. A file whose
+    stack tests have no recorded time is counted at the average of the recorded files: nothing better is known of it."""
+    unknown = sorted(stack - set(seconds))
+    average = sum(seconds.values()) / len(seconds) if seconds else 0.0
+    rows = balance(files, seconds, shards)
+    expected = {row["shard"]: row["seconds"] for row in rows}
+    assigned = assign(files, seconds, shards)
+    for name in unknown:
+        expected[assigned.get(name) or hashed_shard(name, shards)] += average
+    longest = max(expected, key=lambda shard: (expected[shard], -shard))
+    recorded = rows[longest - 1]["seconds"]
+    lines = [
+        "### The shards of the full suite", "",
+        f"- {len(stack)} test files need a stack; **{len(unknown)} of them have no recorded time**"
+        + (f" and are dealt out by their names, each counted here at the average of the others ({average:.0f} s)."
+           if unknown else "."),
+        f"- The longest of the {shards} shards is number {longest}: **about {expected[longest] / 60:.0f} minutes** of "
+        f"tests expected, {recorded / 60:.0f} of them recorded.",
+    ]
+    if unknown:
+        lines += ["", "<details><summary>Without a recorded time</summary>", "",
+                  *(f"- `{name}` (shard {assigned.get(name) or hashed_shard(name, shards)})" for name in unknown),
+                  "", "</details>"]
+    return "\n".join(lines) + "\n", expected[longest]
+
+
 def recorded_seconds(report: Path, files: list[str]) -> tuple[dict[str, float], int]:
     """Seconds of stack tests per test file, from the shards' suites of a joined report.
 
@@ -154,6 +195,9 @@ def main(argv: list[str] | None = None) -> int:
     files_command.add_argument("--shard", type=int, required=True)
     commands.add_parser("count", help="how many shards there are")
     commands.add_parser("balance", help="each shard's files and recorded time")
+    plan_command = commands.add_parser("plan", help="the split in Markdown, with what it does not know")
+    plan_command.add_argument("collected", type=Path)
+    plan_command.add_argument("offline", type=Path)
     record_command = commands.add_parser("record", help="write the seconds again from a joined report")
     record_command.add_argument("report", type=Path)
     args = parser.parse_args(argv)
@@ -179,6 +223,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"recorded {len(seconds)} file(s), {sum(seconds.values()) / 60:.1f} min of stack tests")
         if unplaced:
             print(f"{unplaced} case(s) of a file that is not there were left out")
+        return 0
+
+    if args.command == "plan":
+        said, expected = plan(files, seconds, shards, stack_files(
+            args.collected.read_text(encoding="utf-8"), args.offline.read_text(encoding="utf-8")))
+        print(said)
+        if expected > LONGEST:
+            print(f"::warning::the longest shard is expected to take {expected / 60:.0f} minutes: record the times "
+                  "again and see how many shards they need (tests/README.md)", file=sys.stderr)
         return 0
 
     if args.command == "count":

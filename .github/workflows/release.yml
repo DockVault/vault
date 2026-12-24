@@ -141,7 +141,7 @@ jobs:
             --out "$RUNNER_TEMP/release-body.md"
 
   # Every job of the Tests workflow, not one of them: the suite runs there as the offline lane and
-  # six shards on six stacks, joined by a job that checks every test ran exactly once, beside the
+  # shards on stacks of their own, joined by a job that checks every test ran exactly once, beside the
   # configuration scenarios on a stack of their own, and this call succeeds only when all of them
   # have.
   tests:

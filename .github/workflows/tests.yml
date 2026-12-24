@@ -1337,8 +1337,13 @@ jobs:
           pattern: lane-results-*
           path: reports
 
+      # The run's summary says how many files have no recorded time and what the longest shard is
+      # expected to take, so a split that no longer fits is seen before a shard reaches its limit.
       - name: Show the shards' recorded balance
-        run: python .github/scripts/suite_shards.py balance
+        run: |
+          set -euo pipefail
+          python .github/scripts/suite_shards.py balance
+          python .github/scripts/suite_shards.py plan collected.txt collected-offline.txt >> "$GITHUB_STEP_SUMMARY"
 
       - name: Join the lanes' reports and check that every test ran exactly once
         run: |

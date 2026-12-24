@@ -179,7 +179,7 @@ CI runs every collected test once, split into lanes. Each lane writes a JUnit re
 |------|-------|--------------|
 | Offline | `preflight.yml`, on Linux with the production lock | `-m "unit and not docker"`, stopping at the first failure, across the runner's CPUs (`-n auto --dist worksteal`) |
 | Fast | `fast-tests.yml`, on Linux and on Windows with the test lock only | the same command, with a report of its own |
-| Shards | `tests.yml`, job `integration`: six jobs, each on a stack of its own | `-m "not (unit and not docker)"`, which is everything the offline lane leaves out; a shard stops after 25 failures and does not stop the others |
+| Shards | `tests.yml`, job `integration`: a job for each shard, on a stack of its own | `-m "not (unit and not docker)"`, which is everything the offline lane leaves out; a shard stops after 25 failures and does not stop the others |
 | Scenarios | `tests.yml`, job `scenarios` | the few files that need a reconfigured stack, a second time |
 | Report | `tests.yml`, job `suite-report` | no tests: it joins the reports and checks them |
 
@@ -208,15 +208,20 @@ The list is written with `Out-File -Encoding ascii`, not with `>`: in Windows Po
 UTF-16 or puts a byte-order mark first, and pytest then looks for a file whose name starts with
 that mark. In a POSIX shell, `> shard-files.txt` is fine.
 
-The report job prints how long each shard really took. When they have drifted apart, record the
-times again from that run's `pytest-results` artifact:
+A shard's job ends after 60 minutes. The report job prints how long each shard really took, and the
+run's summary says how many files with stack tests have no recorded time and what the longest shard
+is expected to take. When that is above 45 minutes, or the shards have drifted apart, record the
+times again from the run's `pytest-results` artifact:
 
 ```powershell
 python .github/scripts/suite_shards.py record pytest-results.xml
 ```
 
+If `balance` then shows a shard above 40 minutes, raise `shards` in the same file, and the numbers in
+`tests.yml`, job `integration`, with it: its name and its `matrix`.
+
 **Every test ran exactly once.** The report job collects the suite, downloads the offline lane's
-report and the six shards', and runs `.github/scripts/join_suite_reports.py`: every collected test
+report and every shard's, and runs `.github/scripts/join_suite_reports.py`: every collected test
 must be in exactly one report, by name. It fails on a test in two reports, a test in none, a
 missing report, and a report case the collection does not list. The joined report is kept as the
 `pytest-results` artifact and goes through the audit the single full-suite job's report went

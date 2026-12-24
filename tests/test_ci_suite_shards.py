@@ -119,17 +119,59 @@ def test_listed_files_are_dealt_heaviest_first_to_the_lightest_shard():
         "tests/test_x.py": 1, "tests/test_y.py": 2, "tests/test_z.py": 3}
 
 
-def test_no_shard_is_above_35_minutes_on_the_recorded_times():
+def test_no_shard_is_above_45_minutes_on_the_recorded_times():
+    """Red when the times are recorded again and need more shards. A file somebody adds has no time and turns nothing
+    red: what the split does not know is in the run's summary (the script's plan)."""
     shards, seconds = _SHARDS.load(_DATA)
     rows = _SHARDS.balance(_SHARDS.suite_files(_ROOT), seconds, shards)
 
     assert [row["shard"] for row in rows] == list(range(1, shards + 1))
     longest = max(row["seconds"] for row in rows)
-    assert longest <= 35 * 60, f"the longest shard has {longest / 60:.1f} minutes of recorded tests"
+    assert _SHARDS.LONGEST == 45 * 60
+    assert longest <= _SHARDS.LONGEST, f"the longest shard has {longest / 60:.1f} minutes of recorded tests"
     # Even, not merely under the limit: a shard far under the others means the split is not doing
     # its work and the next slow file tips one over.
     assert min(row["seconds"] for row in rows) >= 0.8 * longest
     assert sum(row["files"] for row in rows) == len(_SHARDS.suite_files(_ROOT))
+
+
+def _plan(tmp_path, capsys, seconds: dict, collected: list[str], offline: list[str]):
+    files = sorted({name.split("::")[0] for name in collected})
+    root = _repository(tmp_path, files, {"shards": 2, "seconds": seconds})
+    for name, tests in (("all.txt", collected), ("offline.txt", offline)):
+        (tmp_path / name).write_text("\n".join([*tests, "", f"{len(tests)} tests collected in 1.00s"]) + "\n",
+                                     encoding="utf-8")
+    assert _SHARDS.main(["--root", str(root), "plan", str(tmp_path / "all.txt"), str(tmp_path / "offline.txt")]) == 0
+    return capsys.readouterr()
+
+
+def test_the_plan_says_what_has_no_recorded_time_and_how_long_the_longest_shard_takes(tmp_path, capsys):
+    """Files are added without a time, and enough of them take a shard to its limit. The plan names each one that needs
+    a stack, not the ones the offline lane runs, and counts it at the average of the recorded ones."""
+    said = _plan(tmp_path, capsys, {"tests/test_a.py": 1200, "tests/test_b.py": 600},
+                 ["tests/test_a.py::test_1", "tests/test_b.py::test_1", "tests/test_example.py::test_live",
+                  "tests/test_example.py::test_offline", "tests/test_quiet.py::test_offline"],
+                 ["tests/test_example.py::test_offline", "tests/test_quiet.py::test_offline"])
+    shard = _SHARDS.hashed_shard("tests/test_example.py", 2)
+    recorded = {1: 20, 2: 10}
+    expected = {number: minutes + (15 if number == shard else 0) for number, minutes in recorded.items()}
+    longest = max(expected, key=expected.get)
+    assert "3 test files need a stack; **1 of them have no recorded time**" in said.out
+    assert f"number {longest}: **about {expected[longest]} minutes**" in said.out
+    assert f"expected, {recorded[longest]} of them recorded" in said.out
+    assert f"- `tests/test_example.py` (shard {shard})" in said.out and "test_quiet" not in said.out
+    assert said.err == ""
+
+
+def test_the_plan_warns_before_a_shard_reaches_its_limit(tmp_path, capsys):
+    tests = [f"tests/test_{n}.py::test_live" for n in range(4)]
+    known = {"tests/test_0.py": 1500, "tests/test_1.py": 1500}
+    said = _plan(tmp_path / "over", capsys, known, tests, [])
+    assert said.err.startswith("::warning::the longest shard is expected to take ")
+    assert "record the times" in said.err and "2 of them have no recorded time" in said.out
+    # The recorded times alone are under the bound: what is not known took it over.
+    said = _plan(tmp_path / "under", capsys, known, tests[:2], [])
+    assert said.err == "" and "0 of them have no recorded time**." in said.out and "<details>" not in said.out
 
 
 def test_the_data_names_no_missing_file_without_the_script_saying_so(tmp_path, capsys):

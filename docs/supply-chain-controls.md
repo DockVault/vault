@@ -144,7 +144,7 @@ production lock on top, so a test that imports a package only the production loc
 there and fails only here. Pull requests and pushes to `main` run the Fast workflow on their own.
 
 The Tests workflow runs the suite in lanes: strict collection and the offline tests in the preflight
-job, and the tests that need a stack in six shards, each on a disposable stack built from the commit
+job, and the tests that need a stack in shards, each on a disposable stack built from the commit
 under test. A last job joins every lane's JUnit report and fails unless each collected test is in
 exactly one of them, by name, and then applies the result audit (no failure, the collected count,
 the skip ceiling). The same job checks that the tests of every test file changed since the last

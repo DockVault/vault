@@ -1,6 +1,6 @@
 """Offline checks that the workflows run the whole suite once, in lanes whose reports are joined.
 
-The suite runs as the offline lane (preflight) and six shards on six stacks. What makes that the
+The suite runs as the offline lane (preflight) and shards, each on a stack of its own. What makes that the
 same check as one job running everything:
 
 - the offline lane and the shards select every test, and none twice;
@@ -180,14 +180,13 @@ def test_the_shards_are_the_recorded_ones_and_none_cancels_another():
     assert command.endswith("-o faulthandler_timeout=300")
 
 
-def test_a_shards_time_limit_is_twice_what_the_recorded_times_need():
-    """The limit ends a hang. It must leave about twice the recorded time, because runners differ and
-    the suite grows, and stay far under the 240 minutes the single job needed."""
-    rows = _SHARDS.balance(_SHARDS.suite_files(_ROOT), _SECONDS, _SHARD_COUNT)
-    longest_minutes = max(row["seconds"] for row in rows) / 60
+def test_a_shards_time_limit_leaves_room_above_the_longest_a_shard_may_be():
+    """The limit ends a hang. It must leave room above the most the recorded times may give a shard
+    (tests/test_ci_suite_shards.py), because runners differ and files are added without a time, and stay far under
+    the 240 minutes the single job needed."""
     setup_minutes = 2
     limit = _SHARD["timeout-minutes"]
-    assert limit >= 2 * (longest_minutes + setup_minutes), (limit, longest_minutes)
+    assert limit >= 1.25 * (_SHARDS.LONGEST / 60 + setup_minutes), limit
     assert limit <= 90
 
 
@@ -296,6 +295,15 @@ def test_the_suite_report_reads_every_lane_and_cannot_be_skipped():
     assert {name for name in artifacts if fnmatch.fnmatchcase(name, fetch["with"]["pattern"])} == lanes
     assert artifacts - lanes == {
         "pytest-results", "ui-failure-screenshots-shard-${{ matrix.shard }}", "ui-failure-screenshots-scenarios"}
+
+    # What the split does not know is in the run's summary, on every run.
+    balance = _step(_REPORT, "Show the shards' recorded balance")
+    assert balance["run"].splitlines() == [
+        "set -euo pipefail",
+        "python .github/scripts/suite_shards.py balance",
+        'python .github/scripts/suite_shards.py plan collected.txt collected-offline.txt >> "$GITHUB_STEP_SUMMARY"',
+    ]
+    assert "if" not in balance
 
     # The join and the audit have no condition: each runs only if all went well before it, and its
     # failure fails the job. The audit is the one the single job's report went through.
