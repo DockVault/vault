@@ -205,15 +205,17 @@ def test_the_stack_is_never_recreated_beside_it_whatever_asked(tmp_path, monkeyp
 
 
 @unit
-def test_no_command_starts_stops_or_removes_containers_without_asking():
-    """Every public command, followed through what it calls: a new one that reaches Docker's containers is red here."""
+def test_no_command_reaches_a_container_without_asking():
+    """Every public command, followed through what it calls: a new one that starts, stops or removes a container, or
+    runs something inside one, is red here. status only shows, and says whose they are."""
     text = Path(dv.__file__).read_text(encoding="utf-8")
     tool = next(n for n in ast.parse(text).body if isinstance(n, ast.ClassDef) and n.name == "DockVault")
     source = {n.name: ast.get_source_segment(text, n) for n in tool.body if isinstance(n, ast.FunctionDef)}
     calls = {name: set(re.findall(r"self\.(\w+)\(", code)) & set(source) for name, code in source.items()}
     acts = {name for name, code in source.items()
-            if re.search(r'_run_dc\([^\n]*\n?[^\n]*"(up|stop|down|restart|rm|kill)"', code)
-            or re.search(r'"docker", "(stop|rm|restart|start|kill)"', code)}
+            if re.search(r'_run_dc\([^\n]*\n?[^\n]*"(up|stop|down|restart|rm|kill|exec|pause|unpause)"', code)
+            or re.search(r'"docker", "(stop|rm|restart|start|kill|exec|cp)"', code)
+            or re.search(r"\b(un)?tar_volume\(|\bclear_volume\(", code)}
     asks = {name for name, code in source.items() if re.search(r"self\._(refuse_)?beside_another\(", code)}
     assert {"_compose_down", "stop"} <= acts and {"setup", "_recreate_stack"} <= asks
 
@@ -222,7 +224,130 @@ def test_no_command_starts_stops_or_removes_containers_without_asking():
             return []
         seen.add(name)
         return [name] if name in acts else next(([name] + way for way in (reached(c, seen) for c in calls[name]) if way), [])
-    assert [way for way in (reached(n, set()) for n in sorted(source) if not n.startswith("_")) if way] == []
+    assert [way for way in (reached(n, set()) for n in sorted(source) if n[0] != "_" and n != "status")
+            if way] == []
+
+
+# What every command does while another folder's vault runs here. ASKS: refused before anything is changed, asked or
+# shown. SHOWS: it only shows, and says first whose containers those are. HERE: it is about this folder's own files (the
+# reason beside it), and reaches no container.
+ASKS, SHOWS, HERE = "asks", "shows", "here"
+BESIDE = {
+    "setup --non-interactive": ASKS, "start": ASKS, "stop": ASKS, "down --yes": ASKS, "restart": ASKS,
+    "reset --confirm --non-interactive": ASKS, "update --tag v0.40.0 --yes --non-interactive": ASKS,
+    "update --tag v0.40.0 --dry-run --non-interactive": ASKS,
+    "status": SHOWS,
+    "lock": HERE,                                                       # seals this folder's .env
+    "unlock": HERE,                                                     # opens it
+    "change-passphrase": HERE,                                          # gives its seal another passphrase
+    "backup --action backup --non-interactive": ASKS, "backup --action restore --force --non-interactive": ASKS,
+    "backup --action list": HERE,                                       # reads the backup folders
+    "volumes --action repoint --target-prefix x --non-interactive": ASKS,
+    "volumes --action reuse --non-interactive": SHOWS,
+    "volumes --action new --non-interactive": SHOWS,                    # and writes a .env here; nothing starts
+    "storage --set-gb 7 --non-interactive": ASKS, "storage --non-interactive": SHOWS,
+    "logs --enable --non-interactive": ASKS,
+    "logs --non-interactive": HERE,                                     # shows two lines of .env
+    "verify-web https://127.0.0.1:1 --list none.json": HERE,            # asks the address it is given, and prints it
+    "tls status": SHOWS, "tls on": ASKS, "tls off": ASKS, "tls renew": ASKS,
+    **{"accounts --non-interactive --action " + action: ASKS for action, _ in dv.ACCOUNT_ACTIONS},
+    **{"cases --non-interactive --action " + action: ASKS for action, _ in dv.CASE_ACTIONS},
+    **{"admin --non-interactive " + action: ASKS for action in ("start", "stop", "status", "account", "access")},
+    **{"audit " + action: ASKS for action in (
+        "verify", "acknowledge", "rekey", "after-record", "accept-database-head", "accept-restore",
+        "acknowledge-removed-before", "change-key", "unarchive", "compact", "retention")},
+    "crypto inventory": ASKS, "tripwire --non-interactive test": ASKS,
+}
+
+
+def _parsed(line):
+    return dv.build_parser().parse_args(line.split())
+
+
+def _action(args):
+    """The part of a command that says what it does: ``backup --action list`` is not ``backup --action restore``."""
+    return next((v for k, v in sorted(vars(args).items()) if k.endswith("_action") and v), None)
+
+
+@unit
+def test_every_command_is_in_the_list_of_what_it_does_beside_another_vault():
+    """A new command, or a new action of one, is red here until somebody has said what it does then."""
+    known = {(args.command, _action(args)) for args in map(_parsed, BESIDE)}
+    sub = next(a for a in dv.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+    there = {(name, choice) for name, parser in sub.choices.items()
+             for choices in [[c for a in parser._actions if a.dest.endswith("_action") for c in a.choices or ()]]
+             for choice in choices or [None]}
+    assert set(sub.choices) == {key for key, _label in dv.MENU} and there == known
+
+
+@unit
+@pytest.mark.parametrize("line", BESIDE)
+def test_what_each_command_does_while_another_folders_vault_runs(tmp_path, monkeypatch, capsys, line):
+    """A backup saved that vault's data beside this folder's .env, whose keys do not open it, and said that it was made;
+    accounts reset a password there, and audit said that vault's log was in order. Mutation: any one command without its
+    line."""
+    tool, docker, there = _beside(tmp_path, monkeypatch)
+    here = {p.name: p.read_bytes() for p in Path(tool.root).iterdir() if p.is_file()}
+    monkeypatch.setenv("DOCKVAULT_BACKUP_DIR", str(tmp_path / "backups"))
+    asked = []
+
+    def answer(what):
+        def given(*a, **k):
+            asked.append(a)
+            assert len(asked) < 9, "it goes on asking: %s" % asked[-1:]
+            return what
+        return given
+    for place, what in (("builtins.input", ""), ("dockvault.ask", ""), ("dockvault.confirm", False),
+                        ("getpass.getpass", "Throwaway-Pass-125!x")):
+        monkeypatch.setattr(place, answer(what))
+    args, code = _parsed(line), 0
+    try:
+        tool.handler(args.command)(args)
+    except SystemExit as ended:
+        code = ended.code
+    said, does = capsys.readouterr().out, BESIDE[line]
+    reached = [cmd for cmd in docker.asked if cmd[:2] == ["docker", "compose"]
+               or cmd[1] in ("exec", "run", "cp", "stop", "rm", "start", "restart", "pause", "kill")]
+    if does is ASKS:
+        assert code == 1 and "from another folder, %s." % there in said and "Nothing was changed" in said, said
+        reached = [cmd for cmd in reached if args.command != "storage" or not {"exec", "ps"} & set(cmd)]   # its figures
+        assert "so a start here" not in said and not asked and not reached
+        assert {p.name: p.read_bytes() for p in Path(tool.root).iterdir() if p.is_file()} == here
+    elif does is SHOWS:
+        assert said.lstrip().startswith("The vault on this computer runs from another folder, %s." % there), said
+        assert not [cmd for cmd in reached if not {"exec", "ps"} & set(cmd)], reached
+    else:
+        assert str(there) not in said and not reached
+
+
+@unit
+@pytest.mark.parametrize("command", ["accounts", "admin", "cases", "crypto", "audit", "tripwire", "backup"])
+def test_the_menu_is_refused_before_it_asks_for_a_name_or_a_password(tmp_path, monkeypatch, capsys, command):
+    tool, _docker, there = _beside(tmp_path, monkeypatch)
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda *a: asked.append(a) or "1")
+    monkeypatch.setattr(dv, "ask", lambda *a, **k: asked.append(a) or "1")
+    monkeypatch.setattr(dv, "confirm", lambda *a, **k: asked.append(a) or True)
+    with pytest.raises(SystemExit):
+        tool.handler(command)()
+    assert str(there) in capsys.readouterr().out and len(asked) == (command == "backup")       # backup, restore or list
+
+
+@unit
+@pytest.mark.parametrize("how, refused", [("another set's .env", True), ("copied with its .env", False),
+                                          ("another volume", False)])
+def test_a_backup_does_not_take_a_stopped_vaults_data_for_this_folders(tmp_path, monkeypatch, capsys, how, refused):
+    """Stopped, nothing runs that the refusal above would see, and the data is as much the other folder's. Mutation:
+    _do_backup without _stopped_elsewhere."""
+    tool, docker, there = _beside(tmp_path, monkeypatch, state="exited",
+                                  theirs=MINE if how.startswith("copied") else THEIRS)
+    docker.mounts = ["y_vault_pg_data" if how == "another volume" else "%s_vault_pg_data" % dv.DEFAULT_PROJECT]
+    folder = tmp_path / "backups"
+    with pytest.raises(SystemExit):                                     # without a refusal: no volume to save here
+        tool.backup(_parsed("backup --action backup --non-interactive --backup-dir %s" % folder))
+    said = capsys.readouterr().out
+    assert ("that of the vault in %s, which is stopped now" % there in said) is refused, said
+    assert ("Backup will be written" in said) is not refused and folder.exists() is not refused
 
 
 @unit

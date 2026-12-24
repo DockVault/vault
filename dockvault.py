@@ -7891,13 +7891,13 @@ class DockVault:
                        "again. A .env written beside the sealed one, and sealed over it by a later lock, would lose "
                        "the sealed set's keys. Nothing changed." % what)
 
-    def _runs_from_elsewhere(self):
-        """The other folder on this computer whose vault runs under this deployment's project; None when there is none,
-        and "" when Docker did not say in time. Every folder has
-        the same project and container names, so what is done here is done to that vault. A folder that is gone or holds
-        no .env was moved, and one whose .env has this one's keys was copied: this is the same deployment. One that this
+    def _runs_from_elsewhere(self, stopped=False):
+        """The other folder on this computer whose vault runs under this deployment's project (with ``stopped``, a
+        stopped one too); None when there is none, and "" when Docker did not say in time. Every folder has the same
+        project and container names, so what is done here is done to that vault. A folder that is gone or holds no .env
+        was moved, and one whose .env has this one's keys was copied: this is the same deployment. One that this
         account may not look into is another."""
-        folders = running_folders(compose_project(self._admin_env(lenient=True)), run=subprocess.run)
+        folders = running_folders(compose_project(self._admin_env(lenient=True)), run=subprocess.run, stopped=stopped)
         if folders is None:
             return ""
         for folder in folders:
@@ -7938,10 +7938,20 @@ class DockVault:
                 % (folder, command, changed, folder))
 
     def _refuse_beside_another(self, command):
-        """Stop ``command`` before it writes, starts, stops or deletes anything (_beside_another)."""
+        """Stop ``command`` before it writes, starts, stops or deletes anything, and before it asks a container, whose
+        answer would be about that other vault (_beside_another)."""
         why = self._beside_another(command, " Nothing was changed.")
         if why:
             self._fail(why)
+
+    def _say_beside_another(self):
+        """For a command that only shows: whose containers and volumes it is about to show, when they are not this
+        folder's."""
+        folder = self._runs_from_elsewhere()
+        if folder:
+            print(self.pal.paint("\n  The vault on this computer runs from another folder, %s. What is shown here of "
+                                 "containers and volumes is about that one; what is shown of .env is about this folder."
+                                 % folder, "yellow"))
 
     def _atomic_write_secret(self, path, data):
         """Write `data` to `path` atomically (temp in the same dir -> fsync -> os.replace) and tighten
@@ -8640,6 +8650,7 @@ class DockVault:
     def status(self, args=None):
         """Show credential lock state + container/health/port status, and the key exchange a default
         client negotiates with the web server's own HTTPS (read-only)."""
+        self._say_beside_another()
         profiles = self._load_env().get("COMPOSE_PROFILES", "combined")
         if self._print_status(profiles):
             self._print_web_tls(profiles)
@@ -10510,6 +10521,7 @@ class DockVault:
         if lines > 1:
             self._fail(internal_tls_twice_said(lines) + " Nothing was changed.")
         if action == "status":
+            self._say_beside_another()
             return self._tls_status()
         ok, msg = docker_available()
         if not ok:
@@ -10945,17 +10957,10 @@ class DockVault:
         return "ok" if fernet_token_signed_by(env.get("ENCRYPTION_KEY", ""), token) else "mismatch"
 
     def _stopped_elsewhere(self, vol):
-        """The other folder whose vault, stopped now, keeps its data in ``vol``: the database's container has it mounted,
-        and a .env is there still, or may be. For the words of a question only; None when it cannot be told."""
-        if vol not in (container_mounts(DB_CONTAINER, run=subprocess.run) or ()):
-            return None
-        names = [os.path.basename(p) for p in (self._env_path(), self._env_lock_path())]
-        for folder in running_folders(compose_project(self._load_env()), run=subprocess.run, stopped=True) or ():
-            near = folder_from_here(folder)
-            if near is None or (os.path.realpath(near) != os.path.realpath(self.root) and any(
-                    file_is_there(os.path.join(near, name)) is not False for name in names)):
-                return folder
-        return None
+        """The other folder whose vault, stopped now, keeps its data in ``vol``: the database's container has it mounted
+        (_runs_from_elsewhere). None when it cannot be told."""
+        mounted = container_mounts(DB_CONTAINER, run=subprocess.run) or ()
+        return (self._runs_from_elsewhere(stopped=True) or None) if vol in mounted else None
 
     def _resolve_existing_volume(self, env, vol, hooks, env_is_fresh=False):
         """Interactive menu shown when an existing data volume is found. NOTHING starts until the
@@ -11303,6 +11308,8 @@ class DockVault:
         if action == "restore":
             self._do_restore(args)
         else:
+            # It would pause that vault, and put its data beside this folder's .env, whose keys do not open it.
+            self._refuse_beside_another("backup")
             # Offer sealing only for the EXPLICIT backup command (this path). The pre-upgrade
             # auto-backup calls _do_backup directly, so it is never prompted and never sealed.
             if interactive and not (args and getattr(args, "lock", False)):
@@ -11435,6 +11442,11 @@ class DockVault:
                        "if it were the whole set. Nothing was written."
                        % (prefix, self._incomplete_restore_text(prefix, found[prefix])))
         names = set_volume_names(prefix)
+        there = self._stopped_elsewhere(names["pg"])
+        if there:
+            self._fail("the data in %s is that of the vault in %s, which is stopped now. A backup from here would keep "
+                       "it with this folder's .env, whose keys may not open it. Nothing was written. Back it up in %s."
+                       % (names["pg"], there, there))
         ts = _timestamp()
         # Absolute: the archives are written by a container through `-v <bundle>:/dest`, and Docker takes a source
         # that is not an absolute path for the name of a volume.
@@ -12653,6 +12665,7 @@ class DockVault:
             print(pal.paint("\n  %s\n" % msg, "yellow"))
             return
         env = self._load_env()
+        self._say_beside_another()
         self._volumes_overview(env)
         interactive = not (args and getattr(args, "non_interactive", False))
         action = getattr(args, "volume_action", None) if args else None
@@ -13716,6 +13729,7 @@ class DockVault:
         stored is refused; setting it above what the disk holds is only a warning, since a volume
         can be grown under a running deployment."""
         pal = self.pal
+        self._say_beside_another()
         env = self._load_env()
         # The older PLAN_MAX_STORAGE_GB spelling still configures a deployment, so read it as a
         # fallback and report which key is actually in force.
@@ -13924,6 +13938,7 @@ class DockVault:
         """The crypto inventory of the running deployment: how many stored keys each suite and kind wrote, where they
         are stored, and the crypto providers in use with their libraries and versions. It reads only. With --json, the
         host tool's answer as JSON (its schema_version says its shape); otherwise as text."""
+        self._refuse_beside_another("crypto")
         as_json = bool(args is not None and getattr(args, "json", False))
         ok, why = docker_available()
         if not ok:
@@ -13993,6 +14008,7 @@ class DockVault:
 
         From the top menu (no arguments) it asks first: how long records are kept, verify, unarchive or
         compact. The other actions are commands only (audit <action>)."""
+        self._refuse_beside_another("audit")
         pal = self.pal
         if args is None:
             print(pal.paint("\n  Audit log", "cyan"))
@@ -14564,6 +14580,7 @@ class DockVault:
         the host against the deployment's own container. Each change is recorded and audited as the
         host operator's, and the user is told. The account's username must be typed twice. A reset
         link or temporary password is shown on this terminal only, never written to a file or log."""
+        self._refuse_beside_another("accounts")
         pal = self.pal
         interactive = not (args and getattr(args, "non_interactive", False))
         action = getattr(args, "account_action", None) if args else None
@@ -14825,6 +14842,7 @@ class DockVault:
         web container (python -m app.core.host_tripwire). A self-test is recorded as one, never as a detection: an
         audit row, an alert of its own and an email to every active administrator. The exit status is 1 when an
         output of a self-test failed, or the tool refused or did not answer."""
+        self._refuse_beside_another("tripwire")
         pal = self.pal
         interactive = not (args and getattr(args, "non_interactive", False))
         action = getattr(args, "tripwire_action", None) if args else None
@@ -14936,6 +14954,7 @@ class DockVault:
         confirmed by typing its name. Each runs the host command in the web container (python -m
         app.core.host_operator); a refusal, the vault's or this tool's before the vault is asked, prints its sentence
         and exits with status 2."""
+        self._refuse_beside_another("admin")
         pal = self.pal
         interactive = not (args and getattr(args, "non_interactive", False))
         action = getattr(args, "admin_action", None) if args else None
@@ -15327,6 +15346,7 @@ class DockVault:
         independent enough to (the approval is recorded as the host operator's), revoke a right, or list what is
         open. Approving is refused while an administrator who can approve exists. An auditor right is approved
         by typing the account's username again, a case by typing its reference again."""
+        self._refuse_beside_another("cases")
         pal = self.pal
         interactive = not (args and getattr(args, "non_interactive", False))
         action = getattr(args, "case_action", None) if args else None
