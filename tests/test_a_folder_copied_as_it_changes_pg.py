@@ -82,6 +82,25 @@ def test_what_is_deleted_meanwhile_is_missing_and_it_is_said(tree, monkeypatch, 
     assert len(holds) == {"the next files": 2, "the whole folder": 1}.get(what, 3)
 
 
+@pytest.mark.parametrize("what", ["deleted", "replaced"])
+def test_something_new_further_down_does_not_make_up_for_what_is_missing(tree, monkeypatch, what):
+    """One file went, another came to a folder not reached yet: as many were copied as there had been, and the copy was
+    called whole. Mutation: what was left out not counted."""
+    w, went = tree, []
+
+    def meanwhile(service, me, first):
+        name = next(n for n in ("a.txt", "b.txt", "c.txt") if w.files[n] != first)
+        went.append(name)
+        if what == "deleted":
+            service.delete_file(w.files[name], me)
+        else:
+            _finish(w, _open(w, name, b"a newer text", folder_id=w.top), replaces=[str(w.files[name])])
+        _finish(w, _open(w, "extra.txt", b"extra", folder_id=w.sub))
+    raised, holds = _copied(w, monkeypatch, meanwhile)
+    assert isinstance(raised, vs.SourceChangedError) and (raised.copied, raised.found) == (6, 7)
+    assert holds == sorted({"a.txt", "b.txt", "c.txt", "s.txt", "extra.txt"} - set(went))
+
+
 def test_a_folder_deleted_as_the_one_before_it_is_copied_is_left_out(tree, monkeypatch):
     """Both had been listed: the second is looked for again as its turn comes."""
     w, real, gone = tree, vs.VaultService._copy_folder_recursive, []

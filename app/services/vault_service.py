@@ -3942,14 +3942,15 @@ class VaultService:
             # As the first file's own check would ask, with the bytes of them all, and the largest of them against
             # the vault owner's file size. A tree of folders alone copies no bytes, and is not asked, as before.
             self._refuse_a_copy_without_room(dest_vault_id, size, largest=largest, user=user)
-        counter = [0]
+        counter = [0, 0]                            # copied; gone before their turn came
         copy_id = said_when_its_vault_went(self.db, dest_vault_id)(self._copy_folder_recursive)(
             folder, user, dest_vault_id, dest_parent_folder_id, counter)
         copy = self.db.query(Folder).filter(Folder.id == copy_id).first()
         if copy is None:
             raise self._the_copy_went(dest_vault_id)
-        if counter[0] < folders + files:            # never answered as a whole copy: the original may be gone
-            raise SourceChangedError(copy_id, counter[0], folders + files)
+        # Never answered as a whole copy: the original may be gone. Something new further down makes up for nothing.
+        if counter[1] or counter[0] < folders + files:
+            raise SourceChangedError(copy_id, counter[0], max(folders + files, sum(counter)))
         return copy
 
     def _folder_tree_size(self, folder):
@@ -3970,8 +3971,8 @@ class VaultService:
         return folders, files, size, largest
 
     def _copy_folder_recursive(self, folder, user, dest_vault_id, dest_parent_folder_id, counter):
-        """The id of the copy of ``folder``; ``counter`` counts the folders and files copied. Each is read again as its
-        turn comes: one that went while those before it were copied is left out, and the count says so (copy_folder)."""
+        """The id of the copy of ``folder``. ``counter``: how many folders and files were copied, and how many left out.
+        Each is read again as its turn comes, and one may have gone while those before it were copied (copy_folder)."""
         counter[0] += 1
         if counter[0] > self._COPY_MAX_ITEMS:
             raise FileServiceError("Folder is too large to copy (item limit reached).")
@@ -3984,6 +3985,7 @@ class VaultService:
             standing = self.db.query(File).filter(File.id == file_id, file_expiry.live_clause())
             f = standing.first()
             if f is None:
+                counter[1] += 1
                 continue
             if counter[0] >= self._COPY_MAX_ITEMS:
                 raise FileServiceError("Folder is too large to copy (item limit reached).")
@@ -3993,14 +3995,17 @@ class VaultService:
                 self.db.rollback()
                 if standing.first() is not None:    # not that it went: its bytes are missing, for one
                     raise
+                counter[1] += 1
                 continue
             counter[0] += 1
         # Recurse into subfolders.
         for (sub_id,) in self.db.query(Folder.id).filter(
                 Folder.vault_id == source_vault, Folder.parent_folder_id == source_id).all():
             sub = self.db.query(Folder).filter(Folder.id == sub_id).first()
-            if sub is not None:
-                self._copy_folder_recursive(sub, user, dest_vault_id, new_id, counter)
+            if sub is None:
+                counter[1] += 1
+                continue
+            self._copy_folder_recursive(sub, user, dest_vault_id, new_id, counter)
         return new_id
 
     def _get_vault_path(self, vault_id: uuid.UUID) -> Path:
