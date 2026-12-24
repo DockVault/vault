@@ -22,7 +22,9 @@ The socket carries these frames, and nothing else:
   can take such a call, whose page is too old for one, and for a group call each change to its numbered list, the
   sealed messages about its keys and the steps of the check that nobody is in the middle (``about_keys``:
   app/core/call_keys.py, app/core/call_list.py), each rebuilt by the server; never a secret, which only the browsers
-  can open.
+  can open;
+- a calendar nudge, to each person of an event that changed (app/core/calendar.py), carrying the event's id and
+  nothing else: the page fetches the event itself.
 
 Besides these, a socket that stayed open while its process's subscription was down is sent one CATCH_UP frame
 when the subscription stands again (app/core/live_feed.py): it carries nothing, and the page fetches again
@@ -81,6 +83,7 @@ _KEYS = {
              "to_device", "signal", "answered_at", "now", "about_keys", "owner_user_id"),
     "group_call": ("type", "call_event", "call_id", "conversation_id", "kind", "state", "actor_id", "device",
                    "to_device", "signal", "count", "waits", "about_keys", "owner_user_id"),
+    "calendar": ("type", "event_id", "owner_user_id"),
 }
 
 
@@ -115,7 +118,7 @@ def _forwardable_kind(inner) -> Optional[str]:
     if inner.get("owner_user_id") is None:
         return None
     kind = inner.get("type")
-    if kind == "notification" or (kind == "login" and inner.get("is_temporary")):
+    if kind in ("notification", "calendar") or (kind == "login" and inner.get("is_temporary")):
         return kind
     if kind == "chat" and inner.get("chat_event") in CHAT_EVENTS:
         return kind

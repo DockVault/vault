@@ -22,7 +22,20 @@ APP = ROOT / "app"
 MUTATING = {"post", "put", "patch", "delete"}
 
 # (file, "METHOD path") -> why the route writes no audit row.
+CALENDAR = ("what people have in their calendars is theirs: the audit log gets nothing about single events; a copy of a key "
+            "that the server opens is recorded where it is opened (app/core/readers.py)")
 NOT_RECORDED = {
+    ("app/api/calendar_router.py", "POST /calendar/read"):
+        "a read of events, posted because it names up to 50 of them",
+    ("app/api/calendar_router.py", "POST /calendar/events"): CALENDAR,
+    ("app/api/calendar_router.py", "PUT /calendar/events/{event_id}"): CALENDAR,
+    ("app/api/calendar_router.py", "DELETE /calendar/events/{event_id}"): CALENDAR,
+    ("app/api/calendar_router.py", "POST /calendar/events/{event_id}/cancel"): CALENDAR,
+    ("app/api/calendar_router.py", "POST /calendar/events/{event_id}/people"): CALENDAR,
+    ("app/api/calendar_router.py", "PUT /calendar/events/{event_id}/answer"): CALENDAR,
+    ("app/api/calendar_router.py", "PUT /calendar/events/{event_id}/mine"): CALENDAR,
+    ("app/api/calendar_router.py", "PUT /calendar/book"): CALENDAR,
+    ("app/api/calendar_router.py", "PUT /calendar/habits"): CALENDAR,
     ("app/api/rooms_router.py", "POST /room-invitations/look"):
         "reads what an invitation's page shows (a POST only to keep the token out of the address); nothing changes",
     ("app/api/chat_router.py", "PATCH /chat/conversations/{conversation_id}"):

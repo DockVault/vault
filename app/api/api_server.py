@@ -1437,6 +1437,9 @@ from app.api.media_passage_router import router as media_passage_router  # noqa:
 app.include_router(media_passage_router)
 from app.api.media_server_router import router as media_server_router  # noqa: E402
 app.include_router(media_server_router)
+# The calendar: events, their people and answers, and each person's own calendar (app/api/calendar_router.py).
+from app.api.calendar_router import router as calendar_router  # noqa: E402
+app.include_router(calendar_router)
 # Secure rooms: their people, roles and allow list (app/api/rooms_router.py).
 from app.api.rooms_router import router as rooms_router  # noqa: E402
 app.include_router(rooms_router)
