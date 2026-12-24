@@ -18751,7 +18751,7 @@ function zkBeside(kitFormat) {
     return {
         replaces: null, loadedFor, ask() {}, async takes(v2) { loadedFor(v2); return false; },
         open: (...given) => eccLib().decryptPrivateEnvelope(...given), afterUnlock() {}, async setUp() {}, status() {},
-        async stillStored() {},
+        making: () => null, async stillStored() {},
     };
 }
 
@@ -19171,6 +19171,7 @@ async function zkKeyFingerprint(pem) {
     } catch (_) { return ''; }
 }
 
+let _encryptionKeyDraws = 0;   // the window may be opened, or its work end, while an earlier look is on its way
 async function refreshEncryptionKeyStatus() {
     const statusEl = document.getElementById('encryption-key-status');
     const hintEl = document.getElementById('encryption-key-hint');
@@ -19178,11 +19179,26 @@ async function refreshEncryptionKeyStatus() {
     const changeBtn = document.getElementById('encryption-key-change-passphrase-btn');
     const recoveryEl = document.getElementById('encryption-key-recovery');
     if (!statusEl) return;
+    const draw = ++_encryptionKeyDraws;
     statusEl.replaceChildren();
     if (changeBtn) changeBtn.style.display = 'none';   // only shown once a key exists
     if (recoveryEl) recoveryEl.style.display = 'none'; // ditto for the recovery-key actions
+    const making = zkBeside().making();
+    if (making) {
+        // The account key stands already, so nothing here may ask for one.
+        window.KeyReminder?.update('set');
+        const work = document.createElement('div');
+        work.className = 'alert alert-info';
+        work.setAttribute('role', 'status');
+        statusEl.appendChild(work);
+        work.textContent = making;
+        if (hintEl) hintEl.style.display = 'none';
+        if (setupBtn) setupBtn.style.display = 'none';
+        return;
+    }
     let pub = null, lookupFailed = false;
     try { pub = await apiRequest('/ecc/keys/public', { silent: true }); } catch (_) { lookupFailed = true; }
+    if (draw !== _encryptionKeyDraws) return;
 
     if (lookupFailed) {
         // Couldn't determine status — do NOT imply "no key" (that would push the
@@ -19203,6 +19219,7 @@ async function refreshEncryptionKeyStatus() {
         badge.textContent = 'Your encryption key is set up and active.';
         statusEl.appendChild(badge);
         const fp = await zkKeyFingerprint(pub.public_key);
+        if (draw !== _encryptionKeyDraws) return;
         if (fp) {
             const fpRow = document.createElement('div');
             fpRow.className = 'text-tertiary text-sm';

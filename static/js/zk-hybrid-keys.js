@@ -153,10 +153,11 @@ const ZkHybridKeys = (() => {
      *             of a restore, newerKit(about), knowsPassphrase(about) and newPassphrase(the recovery passphrase);
      *             of a new passphrase, goOnWithout(about); of both, loss({ ...about, vaults, links_lost, identityPem,
      *             fromFile })
+     *   making    called where setUp() begins to make a key, or to finish one
      *   server    what is known of the server, for as long as the person is signed in: { makes }, whether it makes
      *             post-quantum keys. null until it has given an answer this page understands
      */
-    function create({ lib, request, pause, release, ask, server = { makes: null } }) {
+    function create({ lib, request, pause, release, ask, making = () => {}, server = { makes: null } }) {
         // The private keys these flows hold. A sign-out leaves a flow where it stood, so what it held is overwritten
         // from outside: forgetAll().
         const alive = new Set();
@@ -631,6 +632,7 @@ const ZkHybridKeys = (() => {
                 }
                 if (account.envelope.text === null) return { state: 'held' };
                 await mustBeAbleTo();
+                making();
                 const opened = await openAgain(account, passphrase, mine);
                 const unanswered = e => Object.assign(e, unknown(e) ? { again: true } : {});
                 let { sha256 } = account.envelope;

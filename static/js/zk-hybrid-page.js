@@ -47,6 +47,7 @@ function zkHybrid(beside = false) {
                 setTimeout(resolve, ms);
             })),
             release: () => step(() => zkReleaseEnvelopeHold()),
+            making: () => { if (!beside) zkHybridMakingBegins(); },
             ask: {
                 newerKit: about => step(() => zkHybridAskNewerKit(about)),
                 knowsPassphrase: about => step(() => zkHybridAskKnown(about)),
@@ -64,6 +65,21 @@ function zkHybrid(beside = false) {
 function zkHybridForget() {
     for (const flows of Object.values(_zkHybridFlows)) flows.forgetAll();
     _zkHybridFlows = {};
+}
+
+// The sign-in in which a key is being made that the person waits for. It goes on when the key window is closed.
+let _zkHybridMaking = null;
+
+function zkHybridMakingBegins() {
+    if (_zkHybridMaking === _zkSignOuts) return;
+    _zkHybridMaking = _zkSignOuts;
+    refreshEncryptionKeyStatus();
+}
+
+function zkHybridMakingEnds() {
+    if (_zkHybridMaking !== _zkSignOuts) return;
+    _zkHybridMaking = null;
+    refreshEncryptionKeyStatus();
 }
 
 // What app.js's flows ask of this file (zkBeside). `kitFormat`: the format of the recovery key file to restore from.
@@ -125,6 +141,9 @@ function zkHybridBeside(kitFormat = null) {
         afterUnlock: passphrase => zkHybridAfterUnlock(passphrase),
         setUp: passphrase => zkHybridSetUp(passphrase),
         status: row => zkHybridStatus(row),
+        // What the key window says instead of everything else while such a key is being made, or null.
+        making: () => (_zkHybridMaking === _zkSignOuts
+            ? 'Adding your post-quantum key. This takes a few seconds.' : null),
     };
     return beside;
 }
@@ -334,11 +353,14 @@ async function zkHybridSetUp(passphrase) {
     const step = _zkSteps();
     const flows = zkHybrid();
     try {
-        if (await step(() => flows.mayChooseEarly()) && await step(() => showConfirm(
-            'DockVault can add a post-quantum key now, if you use DockVault only in the browser. Your vaults need it '
-            + 'to be protected against future quantum computers. The DockVault desktop preview will not unlock your '
-            + 'vaults until its next version. The web app keeps working. Nothing is lost.',
-            'Do you use DockVault only in the browser?', null, 'Only in the browser'))) {
+        if (await step(() => flows.mayChooseEarly())) {
+            refreshEncryptionKeyStatus();   // the encryption key stands: said behind the question
+            if (!await step(() => showConfirm(
+                'DockVault can add a post-quantum key now, if you use DockVault only in the browser. Your vaults need '
+                + 'it to be protected against future quantum computers. The DockVault desktop preview will not unlock '
+                + 'your vaults until its next version. The web app keeps working. Nothing is lost.',
+                'Do you use DockVault only in the browser?', null, 'Only in the browser'))) return;   // it comes later
+            zkHybridMakingBegins();
             await step(() => flows.chooseEarly(passphrase));
         }
         const { state: now, kitSavedAt } = await step(() => flows.setUp(passphrase));
@@ -346,9 +368,11 @@ async function zkHybridSetUp(passphrase) {
     } catch (e) {
         showWarning(e && e.begun ? 'Your encryption key is ready. A post-quantum key may have been added to it, but '
             + 'the server did not say so. DockVault looks again, and finishes what is left, the next time you unlock '
-            + 'your key.' : 'Your encryption key is ready, but a post-quantum key could not be added to it. '
-            + zkHybridSaid(e));
+            + 'your key.' : 'Your encryption key is ready, but a post-quantum key could not be added to it. DockVault '
+            + `tries again at a later unlock. ${zkHybridSaid(e)}`);
         return;
+    } finally {
+        zkHybridMakingEnds();
     }
     try {
         _zkFileReminded = _zkSignOuts;

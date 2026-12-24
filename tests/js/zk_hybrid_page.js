@@ -62,6 +62,7 @@ const SHIPPED = ['ZK_MISMATCH_SENTENCE', 'ZK_AUTH_SENTENCE', 'SET_UP_TWO_FACTOR'
     'zkFetchPrivateEnvelope', '_zkUnlockOnce', 'zkRegisterNewKeypair', 'zkChangePassphrase', 'zkExportRecoveryKey',
     'zkRestoreFromRecoveryKey', 'zkPutPrivateEnvelope', 'zkWrapPrivateKey', 'zkIsPossessionChallengeRefusal',
     'errorKind', 'safeMessageForCode', 'isCodedCryptoError', 'formatBytes', 'zkBeside', 'refreshEncryptionKeyStatus',
+    'openEncryptionKeyModal', 'setupEncryptionKey',
 ].map(shipped).join('');
 
 /** The server with the routes an account begins with, its list of vaults and the keys of those. */
@@ -126,11 +127,15 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
     }
     const left = {};
     const p = { status: { inside: [], appendChild(e) { this.inside.push(e); },
-        replaceChildren() { this.inside = []; } } };
+        replaceChildren() { this.inside = []; } },
+    button: { style: {} }, modal: { classList: { add() {}, remove() {} } } };
+    const elements = { 'encryption-key-status': p.status, 'encryption-key-setup-btn': p.button,
+        'encryption-key-modal': p.modal };
     let stop;
     p.stopped = new Promise((resolve) => { stop = resolve; });
     const event = (name) => {
         events.push(name);
+        if (p.at) p.at(name);
         if (stopAt === events.length) {
             p.signOut();
             stop();
@@ -175,6 +180,8 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
         showWarning: message => shown.push(['warning', message]),
         showToast: message => shown.push(['warning', message]),
         showPermissionDenied: message => shown.push(['denied', message]),
+        showSuccess: message => shown.push(['success', message]), showInfo: message => shown.push(['info', message]),
+        showError: message => shown.push(['error', message]),
         zkPassphraseProblem: passphraseRule, zkNudgeWeakPassphrase() {}, zkAfterUnlock() {}, clientTasksAt() {},
         // The person closes the window that asks for a second factor.
         requestStepUpReceipt: async () => null,
@@ -184,19 +191,21 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
         parseServerTime: text => new Date(text),
         setTimeout: (work, ms) => { waits.push(ms); return setTimeout(work, 1); },
         URL: { createObjectURL: blob => blob.parts.join(''), revokeObjectURL() {} },
-        zkKeyFingerprint: async () => null,
+        zkKeyFingerprint: async () => (p.fingerprint ? p.fingerprint() : null),
         Blob: function Blob(parts) { this.parts = parts; },
         document: {
             createElement: () => ({ style: {}, inside: [], remove() {}, appendChild(e) { this.inside.push(e); },
+                setAttribute(name, value) { this[name] = value; },
                 append(...all) { this.inside.push(...all); }, replaceChildren(...all) { this.inside = all; },
                 click() { files.push([this.download, this.href]); } }),
             body: { appendChild() {} },
-            getElementById: id => (id === 'encryption-key-status' ? p.status : null),
+            getElementById: id => elements[id] || null,
         },
     };
     const names = Object.keys(env);
     Object.assign(p, new Function(...names, `
         let authToken = 'session.x.y', _sessionsEnded = 0, _zkUnlockInFlight = null, _zkSignOuts = 0;
+        let _encryptionKeyDraws = 0, _reopenCreateVaultAfterKey = false;
         ${SHIPPED}
         ${lacks === 'page' ? '' : glue.replace("'use strict';", '')}
         let looked = null;
@@ -205,6 +214,7 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
         return {
             zkState, zkEnsureUnlocked, zkRegisterNewKeypair, zkChangePassphrase, zkExportRecoveryKey,
             zkRestoreFromRecoveryKey, zkResetKeys, refreshEncryptionKeyStatus, safeMessageForCode, isCodedCryptoError,
+            openEncryptionKeyModal, setupEncryptionKey,
             lock() { zkResetKeys(); },
             looked: () => looked, apiRequest,
             signOut() { zkResetKeys(); _zkSignOuts += 1; _sessionsEnded += 1; _zkUnlockInFlight = null; },
@@ -897,6 +907,89 @@ const scenarios = {
         await from('waiting', { hybrid: false, state: 'waiting' });
         await from('older server', { hybrid: false, older: true });
         await from('no answer', { fault: (n, m, r) => (r === '/ecc/keys/public' ? null : 'before') });
+        return out;
+    },
+
+    /**
+     * What the key window says at each request and question while its button sets the key up, and at the end. `then`
+     * happens at the event `on`, before what the window says there is read.
+     */
+    async working() {
+        const out = {};
+        const EARLY = 'Do you use DockVault only in the browser?';
+        const offered = { state: 'waiting', offered: true };
+        const chosen = { [EARLY]: true, 'Save a recovery key': false };
+        const window = p => p.status.inside.map(e => e.textContent).filter(Boolean);
+        const from = async (name, given, says, { on = null, then = null } = {}) => {
+            const server = new Account(checks, given);
+            const p = tab(server, { ...NEW_KEY, ...says });
+            await p.openEncryptionKeyModal();
+            const seen = [];
+            const after = [];
+            p.at = (event) => {
+                if (event === on && then) after.push(then(p));
+                seen.push([event, window(p), p.status.inside.map(e => e.role || null), p.button.style.display]);
+            };
+            const got = await run(p, 'unlock', () => p.setupEncryptionKey());
+            await Promise.all(after);
+            await settled();
+            out[name] = { got, seen, warned: p.warned(), end: window(p), rows: rows(server) };
+        };
+        await Promise.all([
+            from('chosen', offered, chosen),
+            from('due already', {}, { 'Save a recovery key': false }),
+            from('opened again', offered, chosen,
+                { on: 'POST /ecc/keys/hybrid', then: p => p.openEncryptionKeyModal() }),
+            // The answer to this look comes when the work has begun.
+            from('opened at the question', offered, { ...chosen, [EARLY]: (p) => {
+                p.openEncryptionKeyModal();
+                return true;
+            } }),
+            from('not chosen', offered, { [EARLY]: false }),
+            from('off', { state: 'off' }, {}),
+            from('older server', { older: true }, {}),
+            from('refused', { ...offered, fault: (n, m, r) => (r === '/ecc/keys/hybrid' && m === 'POST'
+                ? refusal(409, 'pq-key-writes-off', 'Not made here now.') : null) }, chosen),
+            from('the choice is refused', { ...offered, fault: (n, m, r) => (r.endsWith('/statements')
+                ? refusal(409, 'something-new', 'Not taken now.') : null) }, chosen),
+            from('no answer at the end', { ...offered, fault: (n, m, r) => (r.endsWith('/pop')
+                ? refusal(503, undefined, 'busy', { retryAfterMs: 90000 }) : null) }, chosen),
+        ]);
+        // The person signs out while the key is being made, and somebody else opens the window.
+        const server = new Account(checks, offered);
+        const p = tab(server, { ...NEW_KEY, ...chosen });
+        p.at = (event) => { if (event === 'POST /ecc/keys/hybrid') p.signOut(); };
+        run(p, 'unlock', () => p.setupEncryptionKey());
+        await settled();
+        await p.openEncryptionKeyModal();
+        out.somebodyElse = window(p);
+        // An unlock makes the key beside the person's work, and the window is looked at meanwhile.
+        const { server: due } = await account({ hybrid: false });
+        const one = tab(due, UNLOCK);
+        const said = [];
+        one.at = (event) => {
+            if (event !== 'POST /ecc/keys/hybrid') return;
+            said.push(one.openEncryptionKeyModal().then(() => window(one)));
+        };
+        await one.zkEnsureUnlocked();
+        await one.looked();
+        out.unlock = { said: await Promise.all(said), rows: rows(due) };
+        // The window is opened a second time while the first look is on its way, or just before it is drawn to the end.
+        const { server: twice } = await account({});
+        const two = tab(twice);
+        two.openEncryptionKeyModal();
+        await two.openEncryptionKeyModal();
+        await settled();
+        out.twice = [two.status.inside.length];
+        const late = tab(twice);
+        late.fingerprint = () => {
+            late.fingerprint = () => 'AB CD';
+            late.openEncryptionKeyModal();
+            return 'AB CD';
+        };
+        await late.openEncryptionKeyModal();
+        await settled();
+        out.twice.push(late.status.inside.length);
         return out;
     },
 };

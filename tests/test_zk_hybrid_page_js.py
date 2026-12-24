@@ -47,7 +47,7 @@ def _run(*names) -> dict:
 @pytest.fixture(scope="module")
 def page() -> dict:
     return _run("setUp", "unlock", "change", "restore", "exported", "window", "names", "unanswered",
-                "later")
+                "later", "working")
 
 
 def _undated(text: str) -> str:
@@ -577,6 +577,85 @@ def test_what_the_key_window_says(page):
     assert said["no file saved"][1:] == [
         "Export a recovery key: a file from before this key was made does not hold it."]
     assert said["waiting"] == said["older server"] == said["no answer"] == []
+
+
+WORKING = "Adding your post-quantum key. This takes a few seconds."
+STANDS = "Your encryption key is set up and active."
+
+
+def _made(got, first):
+    """What the window says from the event ``first`` to the last request of the key's making, and before and after."""
+    at = [event for event, *_ in got["seen"]]
+    begin, end = at.index(first), at.index("POST /ecc/keys/hybrid/pop") + 1
+    return got["seen"][begin:end], got["seen"][:begin], got["seen"][end:]
+
+
+@pytest.mark.parametrize("name, first", [("chosen", "POST /ecc/account/challenge"),
+                                         ("due already", "POST /ecc/keys/private/challenge")])
+def test_the_key_window_says_that_a_key_is_being_made(page, name, first):
+    """From the press on, or from where a key that is due is begun, until the next question: that, to a screen reader
+    too, and no button to set a key up."""
+    got = page["working"][name]
+    made, before, after = _made(got, first)
+    if name == "chosen":
+        since = next(i for i, (_, said, *_) in enumerate(before) if said == [WORKING])
+        pressed = [event for event, *_ in before].index(EARLY) + 1
+        # Before it, at most the end of the look the window had begun when the question came.
+        assert {event for event, *_ in before[pressed:since]} <= {"GET /ecc/keys/hybrid", "GET /ecc/keys/envelope-wait"}
+        made, before = before[since:] + made, before[:since]
+        assert len(made) > 5, "the press is not where it begins"
+    assert [said for _, said, *_ in made] == [[WORKING]] * len(made)
+    assert [(roles, button) for *_, roles, button in made] == [(["status"], "none")] * len(made)
+    assert OFFER in [event for event, *_ in after]
+    assert all(WORKING not in said for _, said, *_ in before + after)
+    assert (got["got"], got["end"], got["rows"], got["warned"]) == ("done", [STANDS], ["1 active"], [])
+
+
+@pytest.mark.parametrize("name", ["opened again", "opened at the question"])
+def test_the_key_window_says_it_when_it_is_opened_while_a_key_is_being_made(page, name):
+    """Also where the window asked for the key's status before the work began and gets the answer in the middle."""
+    got = page["working"][name]
+    made, _, after = _made(got, "POST /ecc/account/statements")
+    assert "GET /ecc/keys/public" in [event for event, *_ in made] and OFFER in [event for event, *_ in after]
+    assert [said for _, said, *_ in made] == [[WORKING]] * len(made)
+    assert (got["end"], got["rows"]) == ([STANDS], ["1 active"])
+
+
+@pytest.mark.parametrize("name, says, rows", [
+    ("refused", "Not made here now.", []), ("the choice is refused", "Not taken now.", []),
+    ("no answer at the end", None, ["1 pending-pop"]),
+])
+def test_after_a_key_that_was_not_made_the_window_says_what_is_true(page, name, says, rows):
+    """The encryption key stands, and the post-quantum key comes at a later unlock."""
+    got = page["working"][name]
+    assert any(said == [WORKING] for _, said, *_ in got["seen"])
+    assert (got["got"], got["end"], got["rows"], len(got["warned"])) == ("done", [STANDS], rows, 1)
+    told = got["warned"][0]
+    assert told.startswith("Your encryption key is ready")
+    assert ("tries again at a later unlock" in told and told.endswith(says)) if says else (
+        "finishes what is left, the next time you unlock" in told)
+
+
+@pytest.mark.parametrize("name", ["not chosen", "off", "older server"])
+def test_the_key_window_says_nothing_of_a_key_that_is_not_made(page, name):
+    got = page["working"][name]
+    assert got["seen"] and all(WORKING not in said for _, said, *_ in got["seen"])
+    assert (got["got"], got["end"], got["rows"], got["warned"]) == ("done", [STANDS], [], [])
+    if name == "not chosen":   # what the window itself asks, and nothing for a key that comes later
+        asked = [event for event, *_ in got["seen"]]
+        assert set(asked[asked.index(EARLY) + 1:]) == {
+            "GET /ecc/keys/public", "GET /ecc/keys/hybrid", "GET /ecc/keys/envelope-wait"}
+
+
+def test_the_key_window_says_it_to_the_person_who_waits_and_to_nobody_else(page):
+    """Not to the next person on the tab, and not where an unlock makes the key beside the person's work."""
+    assert page["working"]["somebodyElse"] == [STANDS]
+    assert page["working"]["unlock"] == {"said": [[STANDS]], "rows": ["1 active"]}
+
+
+def test_the_key_window_opened_twice_at_once_says_everything_once(page):
+    """The badge and the line about the post-quantum key, and the fingerprint between them where there is one."""
+    assert page["working"]["twice"] == [2, 3]
 
 
 @pytest.mark.parametrize("name, least, uses", [("setUp", 34, 30), ("unlock", 4, 6), ("finish", 15, 19),
