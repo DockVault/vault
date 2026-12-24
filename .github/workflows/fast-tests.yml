@@ -97,8 +97,8 @@ jobs:
 
       # Across the runner's CPUs, with pytest-xdist: `-n auto` starts one worker per CPU, four on GitHub's
       # standard Linux and Windows runners, and follows the runner if its size changes. The report holds the
-      # same tests as a run in one process. --maxfail=1 still ends the lane after the first failure, once
-      # each worker has finished the tests already handed to it. The tests are handed out in long pieces, and
+      # same tests as a run in one process. --maxfail=1 ends the lane after the first failure, once
+      # each worker has finished the test it is in (tests/_first_failure.py). The tests are handed out in long pieces, and
       # with `--dist worksteal` a worker that has none left takes some of another's: without it one worker
       # ran the slowest file alone for the last ten minutes. A test timed against the clock gives an
       # ordinary operation a limit with room for a machine loaded by every worker, and proves a limit's own

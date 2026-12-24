@@ -193,8 +193,9 @@ jobs:
 
       # Across the runner's CPUs, with pytest-xdist, as in the Fast workflow: `-n auto` starts one worker
       # per CPU, and one with no tests left takes some of another's. The report holds the same tests as a
-      # run in one process, so the suite report joins it with the shards' as before. --maxfail=1 still ends
-      # the lane after the first failure, once each worker has finished the tests already handed to it.
+      # run in one process, so the suite report joins it with the shards' as before. --maxfail=1 ends
+      # the lane after the first failure, once each worker has finished the test it is in
+      # (tests/_first_failure.py).
       - name: Run the offline fast lane
         run: python -m pytest -m "unit and not docker" --maxfail=1 --junitxml=offline-results.xml -n auto --dist worksteal
 

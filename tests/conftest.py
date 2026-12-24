@@ -37,6 +37,7 @@ import requests
 from zk_proof_harness import (  # noqa: F401
     client_username, identity_private_key, post_zk, put_zk, team_public_key,
 )
+import _first_failure
 from _shared_texts import SharedTexts
 
 # Before any test file is imported: those that read app.js and the like into a name all get one text.
@@ -3746,6 +3747,10 @@ def _require_running_container(request):
 STACK_GONE_EXIT_STATUS = 2      # pytest's own status for a run that was cut short
 
 _a_phase_failed = pytest.StashKey[bool]()
+
+
+def pytest_configure(config):
+    config.pluginmanager.register(_first_failure)
 
 
 def _why_the_stack_is_gone():
