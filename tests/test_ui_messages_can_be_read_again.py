@@ -125,7 +125,8 @@ def test_of_many_errors_the_five_newest_are_in_the_corner_and_the_rest_under_the
     said = page.locator(f"{TOAST} .toast-message").all_inner_texts()
     assert [text.split(" could")[0] for text in said] == [*(f"File {n}" for n in range(5, 10)), "Copied"]
     page.click("#notif-btn")
-    said = page.locator(f"{KEPT} .notif-item-text").all_inner_texts()
+    expect(page.locator(KEPT).first).to_be_visible()
+    said = page.locator(f"{KEPT} .notif-item-text").all_text_contents()
     assert [text.split(" could")[0] for text in said] == [f"File {n}" for n in range(4, -1, -1)]
 
 
@@ -133,7 +134,8 @@ def test_the_time_stands_still_while_the_person_is_at_the_message(signed_in):
     """(mutation: take one of the three conditions out -> red.)"""
     page = signed_in(touch=True)
     page.clock.install()
-    finger = page.context.new_cdp_session(page)
+    chromium = page.context.browser.browser_type.name == "chromium"         # the others have no finger for a test
+    finger = page.context.new_cdp_session(page) if chromium else None
 
     def touch(kind, *points):
         finger.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": list(points)})
@@ -148,6 +150,8 @@ def test_the_time_stands_still_while_the_person_is_at_the_message(signed_in):
         "the keyboard": (lambda: page.get_by_role("button", name=CLOSE).focus(),
                          lambda: page.evaluate("() => document.activeElement.blur()")),
     }
+    if not chromium:
+        del at_it["a finger"]
     for who, (comes, goes) in at_it.items():
         _say(page, "Moved to Reports", "success")
         page.clock.run_for(3000)
@@ -162,6 +166,7 @@ def test_the_time_stands_still_while_the_person_is_at_the_message(signed_in):
 # scrolled to, whether the newest is all in the window and uncut, how many lines each before it takes, so that the pile
 # stays short, and which of ``buttons`` a message covers.
 SEEN = """async (buttons) => {
+    await new Promise((done) => { setTimeout(done, 200); });        // Safari's engine draws a change a moment later
     const toasts = [...document.querySelectorAll('#toast-container .toast')];
     await Promise.all(toasts.flatMap((t) => t.getAnimations()).map((a) => a.finished));
     const at = (box) => document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
@@ -271,6 +276,7 @@ def test_after_its_time_it_lies_over_nothing_and_can_be_read_under_the_bell(sign
     expect(page.locator(KEPT)).to_have_count(2)                             # the newest first; "Copied" is not kept
     expect(page.locator(KEPT).last).to_contain_text(OTHER_ERROR)
     page.clock.run_for(1000)
+    expect(page.locator(KEPT).first).to_be_visible()
     assert page.evaluate(READ_AGAIN, KEY_WARNING) == {
         "said": True, "time": True, "inView": True, "panelInside": True, "press": True, "announced": False}
     expect(page.locator(f"{KEPT}.unread")).to_have_count(2)
@@ -314,6 +320,7 @@ def test_one_that_was_closed_is_in_the_list_and_counts_as_seen(signed_in):
     expect(page.locator("#notif-page-dot")).to_be_hidden()
 
     page.click("#notif-btn")
+    expect(page.locator("#notif-dropdown")).to_be_visible()
     _say(page, OTHER_ERROR, "error")
     page.clock.run_for(1000)
     assert page.evaluate(LIES_OVER, ["notif-dropdown", "toast-container"]) == "the first"
