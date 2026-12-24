@@ -1,0 +1,108 @@
+/* "Set up your encryption key" (static/js/key-window.js): the steps at the top and what is inside each, over both
+   looks. The window itself, its header and its footer are Dialogs.build's. */
+
+/* ---- the steps: a bar and a name for each, side by side ------------------------------------------------------------ */
+.kw-steps { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(max-content, 1fr); gap: .5rem; margin: 0 0 1.25rem; padding: 0; list-style: none; }
+.kw-steps li {
+    display: flex; align-items: center; gap: .4rem; min-width: 0; padding-top: .5rem;
+    border-top: 3px solid var(--surface-3); color: var(--text-tertiary); font-size: var(--text-xs); line-height: 1.3;
+}
+.kw-steps li[data-state="now"] { border-top-color: var(--brand-secondary); color: var(--text-primary); font-weight: 600; }
+.kw-steps li[data-state="done"] { border-top-color: var(--brand-secondary); color: var(--text-secondary); }
+/* Passed, and not done. */
+.kw-steps li[data-state="later"] { border-top-color: color-mix(in srgb, var(--brand-secondary) 40%, var(--surface-3)); }
+.kw-mark {
+    display: inline-flex; align-items: center; justify-content: center; flex: none; width: 18px; height: 18px;
+    border: 1px solid currentColor; border-radius: 50%; font-size: 11px; font-weight: 600; line-height: 1;
+}
+.kw-mark .icon { width: 11px; height: 11px; }
+.kw-steps li[data-state="now"] .kw-mark, .kw-steps li[data-state="done"] .kw-mark {
+    border-color: var(--brand-secondary); background: var(--brand-secondary); color: var(--surface-0);
+}
+.kw-icon { display: inline-flex; }
+.kw-where { display: none; }
+
+/* ---- what is inside a step ------------------------------------------------------------------------------------------ */
+.kw-heading:focus { outline: none; }
+.kw-heading { margin: 0 0 .35rem; color: var(--text-primary); font-size: var(--text-lg); font-weight: 600; line-height: 1.3; }
+.modal-body .kw-words { margin: 0 0 .75rem; color: var(--text-secondary); font-size: var(--text-sm); line-height: 1.5; }
+.kw-field { margin: 0 0 .9rem; }
+/* A field that is scrolled to stands clear of the footer, with its error. */
+.kw-field .form-control { scroll-margin: 4rem 0 10rem; }
+.kw-label { display: flex; align-items: baseline; justify-content: space-between; gap: .75rem; margin: 0 0 .3rem; }
+.kw-label label { margin: 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: 500; }
+.kw-show {
+    flex: none; margin: 0 -.35rem; padding: .1rem .35rem; border: 0; border-radius: var(--radius-sm); background: none;
+    color: var(--brand-secondary); font: inherit; font-size: var(--text-sm); font-weight: 500; cursor: pointer;
+}
+.kw-show:hover { background: var(--hover-overlay); }
+.kw-show:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.kw-field .form-control { width: 100%; }
+.kw-field .form-control[aria-invalid="true"] { border-color: var(--error); }
+.modal-body .kw-help { margin: .3rem 0 0; }
+.modal-body .kw-help:empty { display: none; }
+.modal-body .kw-help[data-good="true"] { color: var(--success-strong); font-weight: 500; }
+.modal-body .kw-error { margin: .3rem 0 0; color: var(--error); font-size: var(--text-sm); font-weight: 500; line-height: 1.4; }
+.modal-body .kw-error[hidden] { display: none; }
+.kw-note { display: flex; align-items: flex-start; gap: .6rem; margin: 0 0 .75rem; padding: .65rem .8rem; }
+.modal-body .kw-note p { margin: 0; color: var(--text-primary); font-size: var(--text-sm); line-height: 1.5; }
+.kw-note .kw-icon { flex: none; margin-top: .15rem; }
+.kw-note .icon { width: 16px; height: 16px; }
+.kw-file { overflow-wrap: anywhere; font-weight: 600; }
+
+.kw-choices { display: grid; gap: .5rem; margin: 0; padding: 0; border: 0; }
+.kw-choice {
+    display: flex; align-items: flex-start; gap: .65rem; margin: 0; padding: .7rem .8rem;
+    border: 1px solid var(--surface-3); border-radius: var(--radius-md); cursor: pointer;
+}
+@media (hover: hover) { .kw-choice:hover { background: var(--hover-overlay); } }
+.kw-choice:has(input:checked) { border-color: var(--brand-secondary); box-shadow: inset 0 0 0 1px var(--brand-secondary); }
+.kw-choice:has(input:focus-visible) { box-shadow: var(--focus-ring); }
+.kw-choice input { flex: none; width: 16px; height: 16px; margin: .15rem 0 0; accent-color: var(--brand-secondary); }
+[data-theme="dark"] .kw-choice input { color-scheme: dark; }
+.kw-choice strong, .kw-part strong { display: block; color: var(--text-primary); font-size: var(--text-sm); font-weight: 600; }
+.kw-about { display: block; margin-top: .1rem; color: var(--text-secondary); font-size: var(--text-sm); line-height: 1.45; }
+
+/* While the work goes on: a bar that moves, for nobody knows how long it takes. */
+.kw-bar { height: 4px; margin: 1rem 0 .5rem; overflow: hidden; border-radius: 2px; background: var(--surface-3); }
+.kw-bar span { display: block; width: 35%; height: 100%; border-radius: 2px; background: var(--brand-secondary); animation: kw-goes-on 1.6s ease-in-out infinite; }
+@keyframes kw-goes-on { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+
+.kw-done { margin: 0; padding: 0; border: 1px solid var(--surface-3); border-radius: var(--radius-md); list-style: none; }
+.kw-done li { display: flex; align-items: center; gap: .65rem; padding: .7rem .8rem; }
+.kw-done li + li { border-top: 1px solid var(--surface-3); }
+.kw-done .kw-mark { align-self: flex-start; margin-top: .05rem; }
+.kw-done li[data-state="done"] .kw-mark { border-color: var(--success-strong); background: var(--success-strong); color: var(--surface-0); }
+.kw-done li:not([data-state="done"]) .kw-mark { border-color: var(--warning-strong); color: var(--warning-strong); }
+.kw-part { flex: 1 1 auto; min-width: 0; }
+.kw-done .btn { flex: none; }
+
+/* ---- the footer: "Later" on its own at the left ---------------------------------------------------------------------- */
+.key-window #key-window-later { margin-right: auto; }
+.key-window .modal-footer .btn[hidden] { display: none; }
+
+@media (max-width: 640px) {
+    /* The bars stay, and one line under them says where the person is. */
+    .kw-steps { gap: .3rem; margin-bottom: .5rem; }
+    .kw-steps li { padding: 0; }
+    .kw-steps .kw-mark { display: none; }
+    .kw-steps .kw-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .modal-body .kw-where { display: block; margin: 0 0 .9rem; color: var(--text-tertiary); font-size: var(--text-xs); font-weight: 500; }
+    .kw-show { min-height: 44px; margin-block: -12px; padding-inline: .75rem; margin-right: -.75rem; }
+    .kw-field .form-control { min-height: 44px; }
+    .kw-choice { padding: .8rem; }
+    .kw-done li { flex-wrap: wrap; }
+    .kw-done .kw-part { flex: 1 1 calc(100% - 3rem); }
+    .kw-done .btn { min-height: 44px; margin-left: calc(18px + .65rem); }
+    .key-window .modal-footer { gap: .5rem; }
+    .key-window .modal-footer .btn { flex: 1 1 auto; min-height: 44px; margin: 0; }
+    .key-window #key-window-main { order: -1; flex-basis: 100%; }
+    .key-window .modal-header .modal-close { width: 44px; height: 44px; margin: -8px -10px -8px 0; }
+}
+/* The phone's keyboard is open, or it lies on its side: the buttons in one row. */
+@media (max-width: 640px) and (max-height: 560px) {
+    .key-window #key-window-main { order: 1; flex: 2 1 auto; }
+    .key-window .modal-footer .btn { flex: 1 1 auto; padding-inline: .6rem; }
+    .key-window .modal-footer { flex-wrap: nowrap; padding-block: .5rem; }
+}
+@media (prefers-reduced-motion: reduce) { .kw-bar span { width: 100%; opacity: .5; animation: none; } }
