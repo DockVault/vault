@@ -303,7 +303,7 @@ def test_a_removal_whose_key_check_fails_removes_nobody(browser, admin):
                 status=500, content_type="application/json", body='{"detail": "unavailable"}'),
         }
         for how, fail in failures.items():
-            expect(toasts).to_have_count(0, timeout=15000)
+            expect(toasts).to_have_count(0)
             page.route(keys_url, fail)
             revoke.click()
             expect(page.locator("#toast-container .toast-error")).to_contain_text(
@@ -311,6 +311,7 @@ def test_a_removal_whose_key_check_fails_removes_nobody(browser, admin):
             expect(page.locator("#confirm-modal")).to_be_hidden()
             page.unroute(keys_url)
             assert writes == [], f"when {how}, the app still acted: {writes}"
+            toasts.get_by_role("button", name="Close this message").click()      # it says too much to go by itself
         assert {member["id"], other["id"]} <= _listed(co, vid)
         assert cx.get(f"/ecc/vaults/{vid}/keys").json()["has_access"] is True
 

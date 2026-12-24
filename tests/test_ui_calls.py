@@ -343,6 +343,25 @@ def test_a_declined_call_tells_the_caller_and_both_read_the_line(media_browser, 
     assert errors == [], errors
 
 
+def test_a_ringing_call_can_be_answered_over_a_message_that_stays(media_browser, pair):
+    """Such a message has the card's place in the corner, and lies on top again once nothing rings.
+    (mutation: leave the message on top -> red.)"""
+    ada, bob = pair
+    _conversation(bob, ada)
+    a, b = _page(media_browser, ada, []), _page(media_browser, bob, [])
+    _open_conversation(a, bob["_username"])
+    for n in range(3):
+        b.evaluate("(n) => showError('A file could not be uploaded: the vault is full. '.repeat(4) + n)", n)
+    a.locator("#chat-main-head .chat-call-btn[data-call=audio]").click()
+    card = b.locator(".call-incoming")
+    expect(card).to_be_visible(timeout=10000)
+    card.get_by_role("button", name="Decline", exact=True).click(timeout=5000)
+    expect(card).to_have_count(0, timeout=10000)
+    for left in (2, 1, 0):
+        b.get_by_role("button", name="Close this message").first.click(timeout=5000)
+        expect(b.locator("#toast-container .toast-stays")).to_have_count(left)
+
+
 def test_a_person_who_signs_in_while_rung_sees_the_call(media_browser, pair):
     ada, bob = pair
     _conversation(bob, ada)

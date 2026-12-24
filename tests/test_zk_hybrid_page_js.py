@@ -106,6 +106,16 @@ def test_a_key_that_may_have_been_made_is_not_said_to_be_missing(page, name, row
     assert "may have been added" in got["warned"][0] and "the next time you unlock" in got["warned"][0]
 
 
+@pytest.mark.parametrize("name, noted", [
+    ("made at once", []), ("off", []), ("refused", ["pq-key-writes-off HTTP 409"]),
+    ("without the library", ["library"]),
+    ("a part does not work", ["cannotMake, from CRYPTO_UNAVAILABLE provider.reserved"]),
+])
+def test_the_console_is_told_why_a_key_was_not_made(page, name, noted):
+    """In names of the program's own, which help whoever looks into it, and never a text."""
+    assert page["setUp"][name]["console"] == [f"post-quantum key set-up: {what}" for what in noted]
+
+
 def test_a_saved_file_whose_note_is_lost_is_still_good(page):
     got = page["setUp"]["the note of the file is lost"]
     assert got["got"] == "done" and got["acknowledged"] is False

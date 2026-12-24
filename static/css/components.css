@@ -1885,14 +1885,22 @@ details summary:hover {
 
 .toast-container {
     position: fixed;
-    top: 80px;
-    right: 20px;
-    /* Above everything, the stay-or-sign-out warning (10500) included: a toast is small and passing. */
+    top: 72px;
+    right: 0;
+    /* Above everything, the stay-or-sign-out warning (10500) included: a toast is small, passes or can be closed. */
     z-index: 11000;
     display: flex;
     flex-direction: column;
     gap: var(--space-sm);
-    max-width: 400px;
+    box-sizing: border-box;
+    max-width: 440px;
+    /* Some stay until they are closed: more than the window holds scroll, so each can be. The room around them is for
+       their shadows, which would be cut off, and takes no press. */
+    max-height: calc(100vh - 72px);
+    max-height: calc(100dvh - 72px);
+    padding: 8px 20px 24px;
+    overflow: hidden auto;
+    pointer-events: none;
 }
 
 .toast {
@@ -1906,6 +1914,8 @@ details summary:hover {
     animation: slideInRight 0.3s ease-out;
     border-left: 4px solid;
     min-width: 300px;
+    flex: none;
+    pointer-events: auto;
 }
 
 .toast.toast-success {
@@ -2488,6 +2498,6 @@ details summary:hover {
 }
 .toast-open .toast-title { margin: 0; }
 .toast-open:hover .toast-message { text-decoration: underline; }
-.toast-open:focus-visible, .toast-news .toast-close:focus-visible {
+.toast-open:focus-visible, .toast-close:focus-visible {
     outline: none; box-shadow: var(--focus-ring); border-radius: var(--radius-sm);
 }

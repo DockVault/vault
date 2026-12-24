@@ -331,7 +331,7 @@ async function zkHybridAfterUnlock(passphrase) {
             showToast(`DockVault could not make your post-quantum key. ${e.message} Your encryption key works as `
                 + 'before.', 'warning', 15000);
         }
-        console.error('post-quantum key after an unlock:', (e && (e.code || e.reason || e.problem)) || 'UNCODED');
+        zkHybridNote('after an unlock', e);
     }
 }
 
@@ -366,6 +366,7 @@ async function zkHybridSetUp(passphrase) {
         const { state: now, kitSavedAt } = await step(() => flows.setUp(passphrase));
         if (now !== 'active' || kitSavedAt) return;
     } catch (e) {
+        zkHybridNote('set-up', e);
         showWarning(e && e.begun ? 'Your encryption key is ready. A post-quantum key may have been added to it, but '
             + 'the server did not say so. DockVault looks again, and finishes what is left, the next time you unlock '
             + 'your key.' : 'Your encryption key is ready, but a post-quantum key could not be added to it. DockVault '
@@ -385,6 +386,18 @@ async function zkHybridSetUp(passphrase) {
         if (/cancelled/i.test((e && e.message) || '')) return;
         showWarning(`Your encryption key is ready, but no recovery key was saved. ${zkHybridSaid(e, 'export')}`);
     }
+}
+
+// For the browser's console: what a failure was and what it came from, in the program's own names. Never its text.
+function zkHybridNote(what, e) {
+    const names = [];
+    for (let one = e; one && names.length < 3; one = one.cause) {
+        const reason = one.reason || one.problem;
+        const kind = errorKind(one);
+        names.push([reason, reason && /^(Error|UNCODED)$/.test(kind) ? null : kind, one.isCryptoError && one.operation]
+            .filter(Boolean).join(' '));
+    }
+    console.error(`post-quantum key ${what}:`, names.join(', from ') || 'UNCODED');
 }
 
 function zkHybridSaid(e, flow = 'unlock') {
@@ -466,7 +479,7 @@ async function zkHybridStatus(row) {
             lines.push('Export a recovery key: a file from before this key was made does not hold it.');
         }
     } catch (e) {
-        console.error('post-quantum key status:', (e && (e.code || e.reason || e.problem)) || 'UNCODED');
+        zkHybridNote('status', e);
     }
     if (lines.length) row.style.marginTop = '8px';
     row.replaceChildren(...lines.map((text) => {

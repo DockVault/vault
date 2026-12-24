@@ -70,6 +70,8 @@
 }
 
 /* ---- the incoming call -------------------------------------------------------------------- */
+/* While a call rings, its card lies over the page's messages: one of them may stay, and would cover its buttons. */
+.toast-container.is-under-a-call { z-index: 1399; }
 .call-incoming-stack {
     position: fixed; top: calc(var(--navbar-height, 3rem) + .75rem); right: 1rem; z-index: 1400;
     display: flex; flex-direction: column; gap: .6rem; pointer-events: none;

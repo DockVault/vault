@@ -323,6 +323,7 @@ const scenarios = {
             out[name] = { got, titles: p.titles().slice(3), rows: rows(server), format: formatOf(server.text),
                 unlocked: !!p.zkState.privateKey, warned: p.warned(), left: p.left(), files: p.files.map(f => f[0]),
                 acknowledged: server.rows.some(r => !!r.kit),
+                console: p.shown.filter(([kind]) => kind === 'console').map(([, text]) => text),
                 kit: p.files.length ? lib.parseRecoveryKitFile(p.files[0][1]).kit.version : null,
                 named: p.headers.every(([url, reads]) => reads === (url.startsWith('/ecc/') ? '0x0503' : undefined)) };
         };

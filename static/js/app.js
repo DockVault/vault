@@ -803,12 +803,63 @@ function iconSvg(name, extraClass = '') {
 const SET_UP_TWO_FACTOR = 'This asks for two-factor authentication. Set it up in Your account, under Sign-in, and try '
     + 'again.';
 
-function showToast(message, type = 'info', duration = 5000) {
+// How long a message stays. A person on a phone reads about 12 characters a second in the middle of something else, and
+// takes a moment to see that a message came. A warning or an error of more than a line or two stays until it is closed:
+// it says what to do next, and nothing on the page says it again.
+const TOAST_LEAST_MS = 5000;
+const TOAST_SEEN_AFTER_MS = 2000;
+const TOAST_CHARACTERS_A_SECOND = 12;
+const TOAST_STAYS_ABOVE = 80;       // characters
+const TOAST_TICK_MS = 250;
+
+// In milliseconds, 0 for one that stays. `named`: what the caller asks for, which is never less than the text needs.
+function _toastTime(message, type, named) {
+    const length = String(message).length;
+    if (!(named > 0) || (length > TOAST_STAYS_ABOVE && (type === 'warning' || type === 'error'))) return 0;
+    return Math.max(named, TOAST_LEAST_MS, TOAST_SEEN_AFTER_MS + length / TOAST_CHARACTERS_A_SECOND * 1000);
+}
+
+const _toastsThatGo = new Map();    // the message's element -> { left, held }: the time it has left, a finger on it
+let _toastTicking = null;
+
+// The time of a message stands still while the pointer or a finger is on it, or the keyboard's focus in it, and while a
+// newer one leaves it a single line (static/css/mobile.css).
+function _toastTick() {
+    _toastsThatGo.forEach((its, toast) => {
+        if (!toast.isConnected) { _toastsThatGo.delete(toast); return; }        // closed, or gone with a sign-out
+        const text = toast.nextElementSibling && toast.querySelector('.toast-message');
+        const cut = !!text && text.scrollHeight > text.clientHeight;
+        if (cut || its.held || toast.contains(document.activeElement)) return;
+        its.left -= TOAST_TICK_MS;
+        if (its.left > 0) return;
+        _toastsThatGo.delete(toast);
+        toast.classList.add('toast-exit');
+        setTimeout(() => toast.remove(), 300);
+    });
+    if (!_toastsThatGo.size) { clearInterval(_toastTicking); _toastTicking = null; }
+}
+
+function _toastGoesAfter(toast, ms) {
+    const its = { left: ms, held: false };
+    toast.addEventListener('pointerenter', () => { its.held = true; });
+    toast.addEventListener('pointerleave', () => { its.held = false; });     // a finger lifted leaves it too
+    _toastsThatGo.set(toast, its);
+    if (!_toastTicking) _toastTicking = setInterval(_toastTick, TOAST_TICK_MS);
+}
+
+function showToast(message, type = 'info', duration = TOAST_LEAST_MS) {
     const container = document.getElementById('toast-container');
     if (!container) return;
     
+    const time = _toastTime(message, type, duration);
+    // One that stays and is said again takes the place of the one before: they do not pile up.
+    if (!time) {
+        container.querySelectorAll(`.toast-stays.toast-${type}`).forEach((before) => {
+            if (before.querySelector('.toast-message').textContent === String(message)) before.remove();
+        });
+    }
     const toast = document.createElement('div');
-    toast.className = `toast toast-${type}`;
+    toast.className = `toast toast-${type}${time ? '' : ' toast-stays'}`;
     // Announced: an error interrupts (alert), the rest wait their turn (status).
     toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
     
@@ -832,7 +883,7 @@ function showToast(message, type = 'info', duration = 5000) {
             <div class="toast-title">${titles[type]}</div>
             <div class="toast-message">${escapeHtml(message)}</div>
         </div>
-        <button class="toast-close" type="button">×</button>
+        <button class="toast-close" type="button" aria-label="Close this message">×</button>
     `;
 
     // Wire the close button programmatically — an inline onclick= attribute is blocked by the
@@ -850,14 +901,8 @@ function showToast(message, type = 'info', duration = 5000) {
     }
 
     container.appendChild(toast);
-    
-    // Auto-remove after duration
-    if (duration > 0) {
-        setTimeout(() => {
-            toast.classList.add('toast-exit');
-            setTimeout(() => toast.remove(), 300);
-        }, duration);
-    }
+    container.scrollTop = container.scrollHeight;       // the newest is the one in view
+    if (time) _toastGoesAfter(toast, time);
     
     return toast;
 }

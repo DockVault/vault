@@ -168,8 +168,20 @@
     }
 
     /* Toasts span the screen between even margins instead of a 300px box pinned to the right. */
-    .toast-container { top: calc(var(--navbar-height) + var(--space-sm)); left: var(--space-md); right: var(--space-md); max-width: none; }
+    .toast-container {
+        top: var(--navbar-height); left: 0; right: 0; max-width: none; padding: var(--space-sm) var(--space-md) 24px;
+    }
     .toast { min-width: 0; }
+}
+
+/* A phone, held upright or sideways: toasts keep to the upper part of the screen, for a dialog's buttons and the box a
+   chat message is written in are below it. Of several, the newest is there to read in full, and each before it once
+   those after it are gone. */
+@media (max-width: 640px), (max-height: 500px) {
+    .toast-container { max-height: calc(40vh + 24px); max-height: calc(40dvh + 24px); }
+    .toast:not(:last-child) .toast-message {
+        display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; line-clamp: 1; overflow: hidden;
+    }
 }
 
 @media (max-width: 860px) and (prefers-reduced-motion: reduce) {
@@ -182,4 +194,6 @@
 @media (max-width: 860px), (hover: none) and (pointer: coarse) {
     input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select, textarea,
     [contenteditable="true"] { font-size: 16px !important; }
+    /* A finger closes a toast, also one that stays until then. */
+    .toast-close { flex: none; width: 44px; height: 44px; margin: 0 -8px; }
 }

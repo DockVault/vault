@@ -902,6 +902,7 @@
         stack().appendChild(card);
         requestAnimationFrame(() => card.classList.add('is-in'));
         C.incoming.set(info.id, { info: Object.assign({}, info, { peer }), node: card });
+        overTheMessages();
         C.rang.add(String(info.id));
         if (C.rang.size > 50) C.rang.delete(C.rang.values().next().value);
         tellLive();
@@ -925,6 +926,12 @@
         return s;
     }
 
+    // The card has the messages' place in the corner, and lies over them while it rings (static/css/calls.css).
+    function overTheMessages() {
+        const messages = document.getElementById('toast-container');
+        if (messages) messages.classList.toggle('is-under-a-call', C.incoming.size > 0);
+    }
+
     // The call's ringing notice on this device goes too (static/js/push.js): the person took the call in the page.
     function closeNotice(id) {
         if (window.Push && typeof window.Push.closeCall === 'function') {
@@ -939,6 +946,7 @@
         const r = C.incoming.get(id);
         if (!r) return;
         C.incoming.delete(id);
+        overTheMessages();
         tellLive();
         r.node.classList.remove('is-in');
         setTimeout(() => r.node.remove(), 200);
