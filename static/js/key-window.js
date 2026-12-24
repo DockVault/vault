@@ -157,18 +157,18 @@
 
     // ---- each step -------------------------------------------------------------------------------------------------
 
-    const CHOSEN = { now: 'Add it now', later: 'Go on without it' };
+    const CHOSEN = { now: 'Add it now', later: 'Continue without it' };
 
-    function choice(view, value, title, about) {
+    // Nothing is chosen beforehand: "now" is something the person says about themselves.
+    function choice(value, title, about) {
         const id = `key-window-choose-${value}`;
         const radio = node('input', { type: 'radio', name: 'key-window-choice', id, value,
             'aria-describedby': `${id}-about` });
-        radio.checked = view.choice === value;
         radio.addEventListener('change', () => {
             el('main').textContent = CHOSEN[value];
             mark('choice', '');
         });
-        return node('label', { class: 'kw-choice', for: id }, radio, node('span', {},
+        return node('label', { class: 'kw-choice', for: id }, node('span', { class: 'kw-dot' }, radio), node('span', {},
             node('strong', { text: title }), node('span', { id: `${id}-about`, class: 'kw-about', text: about })));
     }
 
@@ -190,7 +190,7 @@
 
         'post-quantum': (view) => ({
             choice: {
-                main: CHOSEN[view.choice] || 'Go on',
+                main: 'Continue',
                 body: [heading('Add a post-quantum key'),
                     words('Your vaults will need it to stay protected against a future quantum computer. It stands '
                         + 'beside the key you have just made, under the same passphrase.'),
@@ -199,8 +199,8 @@
                     node('fieldset', { id: 'key-window-choice', class: 'kw-choices',
                         'aria-describedby': 'key-window-choice-error' },
                     node('legend', { class: 'sr-only', text: 'When to add it' }),
-                    choice(view, 'now', 'Now', 'I use DockVault only in the browser.'),
-                    choice(view, 'later', 'Later', 'I also use the desktop preview, or I am not sure. DockVault then '
+                    choice('now', 'Now', 'I use DockVault only in the browser.'),
+                    choice('later', 'Later', 'I also use the desktop preview, or I am not sure. DockVault then '
                         + `adds the key ${byItself(view)}`)),
                     node('p', { id: 'key-window-choice-error', class: 'kw-error', role: 'alert',
                         hidden: true })],
@@ -334,6 +334,8 @@
         }
 
         if (busy) reveal(false);
+        const show = section.querySelector('.kw-show');
+        if (show) show.disabled = busy;
         inputs().forEach((input) => { input.readOnly = busy; });
         const chosen = section.querySelector('.kw-choice input:checked');
         section.querySelectorAll('.kw-choice input').forEach((radio) => { radio.disabled = busy; });
