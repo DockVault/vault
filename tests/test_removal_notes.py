@@ -32,7 +32,8 @@ from app.services.vault_service import VaultService  # noqa: E402
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent.parent
-noted = pytest.mark.skipif(os.name == "nt", reason="Windows renames no file that is open, so no deletion writes a note")
+noted = pytest.mark.skipif(os.name == "nt", reason="Windows neither renames nor removes a file that is open, and a "
+                                                   "deletion does both with its note")
 
 
 class _Stopped(BaseException):

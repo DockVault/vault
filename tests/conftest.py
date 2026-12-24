@@ -1200,8 +1200,9 @@ def _window_entries(patterns) -> set:
 def forget_earlier_step_ups():
     """Take the step-ups charged before the running test began out of every account's sf_step_up window. Ten in five
     minutes an account and address is a person's measure, and a shard's page tests confirm more often than that with
-    one administrator. The test's own stay, so within a test the limit is reached as a person reaches it. Asked once
-    a test, by the first confirmation it answers in the page."""
+    one administrator. The test's own stay, so within a test the limit is reached as a person reaches it: an action
+    that charged more than its one confirmation shows in a test that makes many, and no longer across a file. Asked
+    once a test, by the first confirmation it answers in the page."""
     if _BEGAN["step_ups_from"] == _BEGAN["at"]:
         return
     each = (f"for k in $(redis-cli --scan --pattern 'sf_step_up:*'); do "
