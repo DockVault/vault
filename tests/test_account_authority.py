@@ -803,3 +803,27 @@ def test_the_refusal_is_catalogued():
     from app.core import audit_catalog
     entry = audit_catalog.lookup("account_change_refused_role")
     assert entry is not None and entry.category == "security" and entry.severity == "warning"
+
+
+@pytest.mark.parametrize("role", [RoleEnum.USER, RoleEnum.EXTERNAL])
+def test_the_whole_vaults_numbers_are_an_administrators(role):
+    """GET /api/user-management/metrics counts every account, lock, temporary credential and session of the vault, so
+    the permission to view users is not enough for it, as it is not for the list of all users."""
+    from app.api import user_management_api as um
+    with pytest.raises(HTTPException) as refused:
+        run_coroutine(inspect.unwrap(um.get_user_metrics)(current_user=_who(role), db=None))
+    assert refused.value.status_code == 403
+
+
+def test_an_administrator_is_given_the_whole_vaults_numbers():
+    from app.api import user_management_api as um
+
+    class _Three:
+        def query(self, *_):
+            return self
+        filter = query
+
+        def scalar(self):
+            return 3
+    got = run_coroutine(inspect.unwrap(um.get_user_metrics)(current_user=_who(RoleEnum.ADMIN), db=_Three()))
+    assert got.total_users == 3 and got.total_sessions == 3

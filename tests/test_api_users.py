@@ -101,6 +101,13 @@ def test_user_management_metrics(admin):
         assert key in body
 
 
+def test_the_permission_to_view_users_does_not_give_the_whole_vaults_numbers(admin, temp_user, temp_user_client):
+    r = admin.post(f"/permissions/users/{temp_user['id']}/grant", json={"endpoint_group": "USER_VIEW"})
+    assert r.status_code == 200, r.text
+    assert temp_user_client.get(f"/api/user-management/users/{temp_user['id']}").status_code == 200
+    assert temp_user_client.get("/api/user-management/metrics").status_code == 403
+
+
 def test_user_management_list_with_search(admin, temp_user):
     r = admin.get("/api/user-management/users", params={"search": temp_user["_username"]})
     assert r.status_code == 200

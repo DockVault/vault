@@ -278,8 +278,12 @@ async def get_user_metrics(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Get user metrics for dashboard"""
-    
+    """How many accounts, temporary credentials and sessions the whole vault has. For an administrator, as the list
+    of the accounts is (list_users): the numbers are the whole vault's, whoever was given the permission to view
+    users."""
+    if not acts_as_admin(current_user):
+        raise HTTPException(status_code=403, detail="The numbers of all users require an administrator")
+
     # Total users
     total_users = db.query(func.count(User.id)).scalar()
     
