@@ -1,11 +1,13 @@
 """A real uvicorn with the vault's own settings for it, in a thread, and a client that writes and reads bytes. Holds
 no tests."""
 import asyncio
+import os
 import socket
 import ssl
 import tempfile
 import threading
 import time
+from unittest import mock
 
 import uvicorn
 
@@ -116,8 +118,18 @@ class Server:
         self.loop = None
         self.thread = threading.Thread(target=self._run, daemon=True)
 
+    def _new_loop(self):
+        """As on Linux, where the server runs: there a loop reads no more than a protocol has room for. The one Windows
+        starts with reads on and hands it over in pieces, so on Windows this is the other one."""
+        new = self.config.get_loop_factory()
+        if os.name != "nt":
+            return new()
+        with mock.patch.multiple(asyncio, new_event_loop=asyncio.SelectorEventLoop,
+                                 ProactorEventLoop=asyncio.SelectorEventLoop):
+            return new()
+
     def _run(self):
-        with asyncio.Runner(loop_factory=self.config.get_loop_factory()) as runner:
+        with asyncio.Runner(loop_factory=self._new_loop) as runner:
             self.loop = runner.get_loop()
             runner.run(self.server.serve())
 
