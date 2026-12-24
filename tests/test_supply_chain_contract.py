@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import importlib.metadata
 import importlib.util
 import json
 import re
@@ -211,6 +213,7 @@ def test_cross_platform_test_lock_tracks_the_explicit_host_import_subset():
         "redis",
         "sqlalchemy",
         "starlette",
+        "uvicorn",
     }
     production_pins = _direct_pins(_ROOT / "requirements.txt")
     test_input_pins = _direct_pins(_ROOT / "tests" / "requirements-test.txt")
@@ -243,9 +246,100 @@ def test_cross_platform_test_lock_tracks_the_explicit_host_import_subset():
         name: production_lock_pins[name] for name in common_packages
     }
 
-    forbidden_packages = {"keyring", "uvicorn", "uvloop"}
+    # uvloop has no Windows wheel. uvicorn is there since the guards build on its classes (see the test below).
+    forbidden_packages = {"keyring", "uvloop"}
     assert forbidden_packages.isdisjoint(test_input_pins)
     assert forbidden_packages.isdisjoint(test_lock_pins)
+
+
+def _imported_at_module_level(path: Path, module: str) -> set[str]:
+    """What this file imports when it is imported itself, in full names ("a.b" and "a.b.name" for "from a.b import
+    name"). Not what a function imports, a type checker, or a try that catches the ImportError."""
+    around = module.split(".") if path.name == "__init__.py" else module.split(".")[:-1]
+    found, look = set(), list(ast.parse(path.read_text(encoding="utf-8")).body)
+    while look:
+        node = look.pop()
+        if isinstance(node, ast.Import):
+            found |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            base = [node.module] if node.module else []
+            if node.level:
+                base = around[: len(around) - node.level + 1] + base
+            found |= {".".join(base)} | {".".join([*base, alias.name]) for alias in node.names}
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        elif isinstance(node, ast.If) and ast.unparse(node.test).endswith("TYPE_CHECKING"):
+            look += node.orelse
+        elif isinstance(node, ast.Try) and any(
+            handler.type is None
+            or re.search(r"\b(ImportError|ModuleNotFoundError|Exception)\b", ast.unparse(handler.type))
+            for handler in node.handlers
+        ):
+            look += [*node.handlers, *node.orelse, *node.finalbody]
+        else:
+            look += ast.iter_child_nodes(node)
+    return found
+
+
+def _file_of(module: str) -> Path | None:
+    top, *rest = module.split(".")
+    if top == "app":
+        around = _ROOT / "app"
+    else:
+        spec = importlib.util.find_spec(top)
+        if spec is None or not spec.submodule_search_locations:
+            return None
+        around = Path(next(iter(spec.submodule_search_locations)))
+    path = around.joinpath(*rest)
+    for file in (path / "__init__.py", path.with_suffix(".py")):
+        if file.is_file():
+            return file
+    return None  # a name in a module, or a module not written in Python
+
+
+def _needed_to_import(modules: list[str]) -> dict[str, str]:
+    """The packages, neither the vault's nor Python's own, without which these modules of the vault cannot be imported,
+    each with the module that asks for it. Read from the source: through the vault's modules, and in the module of
+    another package that the vault names, which may ask for one its package does not install (uvicorn's protocols)."""
+    needed, seen, look = {}, set(), list(modules)
+    while look:
+        name = look.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        ours = name.partition(".")[0] == "app"
+        if ours and "." in name:
+            look.append(name.rpartition(".")[0])  # a package runs before what is in it
+        path = _file_of(name)
+        for target in _imported_at_module_level(path, name) if path else ():
+            top = target.partition(".")[0]
+            if top == "app":
+                look.append(target)
+            elif top not in sys.stdlib_module_names:
+                needed.setdefault(top, name)
+                if ours:
+                    look.append(target)
+    return needed
+
+
+def test_the_test_lock_holds_what_the_vault_imports():
+    """The Fast lanes install the test lock and nothing else, and hundreds of their files import the web application.
+    Every other environment has the production lock too, so a package missing here shows nowhere else."""
+    files = [path.relative_to(_ROOT).with_suffix("") for path in (_ROOT / "app").rglob("*.py")]
+    needed = _needed_to_import([".".join(file.parts).removesuffix(".__init__") for file in files])
+    assert {"fastapi", "sqlalchemy", "cryptography", "paramiko", "uvicorn"} <= needed.keys()
+    locked = _direct_pins(_ROOT / "tests" / "requirements-test.lock").keys()
+    providers = importlib.metadata.packages_distributions()
+    missing = {
+        package: module
+        for package, module in needed.items()
+        # Not installed: nothing here provides it, and its own name is all there is to look for.
+        if not any(re.sub(r"[-_.]+", "-", name).lower() in locked for name in providers.get(package, [package]))
+    }
+    assert not missing, (
+        "a module of the vault cannot be imported with tests/requirements-test.lock alone; add these to "
+        f"tests/requirements-test.txt at the production lock's versions and resolve it again: {missing}"
+    )
 
 
 def test_preflight_reproduces_installs_checks_and_audits_the_lock():
