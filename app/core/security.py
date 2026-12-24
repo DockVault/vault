@@ -18,6 +18,7 @@ import uuid
 
 from argon2 import PasswordHasher, extract_parameters
 from argon2.exceptions import VerifyMismatchError, InvalidHash
+from cryptography.exceptions import InvalidTag
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives import hashes
@@ -1182,6 +1183,55 @@ def decrypt_chat_field(row_id, token: str, field: str) -> str:
     nonce, ct = raw[:_GCM_NONCE_SIZE], raw[_GCM_NONCE_SIZE:]
     aesgcm = AESGCM(_chat_object_key(row_id))
     return aesgcm.decrypt(nonce, ct, aad).decode('utf-8')
+
+
+# --- The server's copy of an item's key --------------------------------------------------------------
+# An item sealed in the browser has a key of its own; where the vault may read it too, the browser hands the server that
+# key, and app/core/readers.py keeps it sealed: HKDF(item-key-root, item id) -> AES-256-GCM. The AAD binds the kind of
+# item, its id, its number (the revision), who holds the copy and the SHA-384 of the sealed text it opens, taken here
+# from the text itself: a copy moved to another row, or put beside another text, does not open. Self-describing (a
+# marker prefix). Rotating ENCRYPTION_KEY must re-seal these keys.
+_ITEM_KEY_PREFIX = 'ikey1:'
+
+
+def _item_key_object_key(item_id) -> bytes:
+    root = HKDF(
+        algorithm=hashes.SHA256(), length=32,
+        salt=b'dockvault-item-key-enc-key-v1', info=b'item-key',
+    ).derive(_runtime_settings().encryption_key.encode())
+    return HKDF(
+        algorithm=hashes.SHA256(), length=32,
+        salt=b'dockvault-item-key-obj-v1', info=_uuid_bytes(item_id),
+    ).derive(root)
+
+
+def _item_key_aad(text: bytes, kind: str, item_id, number: int, holder: str) -> bytes:
+    for word in (kind, holder):
+        if not (word.isascii() and word.isidentifier()):
+            raise ValueError(f"not a name a copy can be bound to: {word!r}")
+    return (b'dockvault-item-key:' + kind.encode() + b':' + holder.encode() + b':' + _uuid_bytes(item_id)
+            + number.to_bytes(8, 'big') + hashlib.sha384(text).digest())
+
+
+def seal_item_key(key: bytes, text: bytes, *, kind: str, item_id, number: int, holder: str) -> str:
+    """Seal ``key``, which opens the sealed ``text`` of an item: marker + base64(nonce||ct+tag)."""
+    nonce = secrets.token_bytes(_GCM_NONCE_SIZE)
+    ct = AESGCM(_item_key_object_key(item_id)).encrypt(nonce, key, _item_key_aad(text, kind, item_id, number, holder))
+    return _ITEM_KEY_PREFIX + base64.b64encode(nonce + ct).decode('ascii')
+
+
+def open_item_key(token: str, text: bytes, *, kind: str, item_id, number: int, holder: str) -> bytes:
+    """Inverse of seal_item_key. ValueError where the copy does not open, whatever the reason: another ENCRYPTION_KEY,
+    another row or text, a changed or cut value."""
+    if not (isinstance(token, str) and token.startswith(_ITEM_KEY_PREFIX)):
+        raise ValueError("not a sealed key of an item")
+    raw = base64.b64decode(token[len(_ITEM_KEY_PREFIX):], validate=True)
+    try:
+        return AESGCM(_item_key_object_key(item_id)).decrypt(
+            raw[:_GCM_NONCE_SIZE], raw[_GCM_NONCE_SIZE:], _item_key_aad(text, kind, item_id, number, holder))
+    except InvalidTag:
+        raise ValueError("the copy of the key does not open") from None
+
 
 # --- Compliance case text sealing ------------------------------------------------------------------
 # The free text of compliance access (a case's justification, its note to the owner, an objection, the reasons

@@ -1,0 +1,292 @@
+"""Who can open an item that is sealed in the browser: the people it is for, or the server beside them.
+
+An item of some kind (an event of the calendar is the first) is sealed in the browser with a key of its own, new with
+every change. Two answers to "who can open this?" are built:
+
+- ``server`` (people read "Vault"): the browser also hands the server that key. A compliance case, a search and a
+  person who has no key of their own can then read the item through the server;
+- ``nobody`` (people read "Nobody else"): only the people themselves hold the key.
+
+This module knows no kind of item by itself. A module that has one calls ``register`` with the name of the managed
+setting that holds the rule for it, and stores the answer in a column of its own, never empty. The rule is the
+deployment's (.env, held by SETTINGS_LOCKED_KEYS), then the administrator's: always one of the two, or people choose
+and one of them is proposed. ``rule`` takes the person who asks, so that a rule for a department or a person finds its
+place here.
+
+What every kind gets from here:
+
+- ``check_new``, ``check_change``, ``check_beside``: a write names what the page has just shown its person, and is
+  refused when it names nothing, or something that does not hold here. A page left open since yesterday, or an installed
+  one of an older release, would otherwise write under a rule its person never saw;
+- ``settle``: the one way a copy of a key comes and goes. Every save of an item calls it in its own transaction: the
+  copies of the earlier text go, and a new one comes only with ``server``, after the item was opened with it;
+- ``open_copies``: the one way a copy is read. It writes who asked and why before it hands out a key;
+- ``who_can_open``: the answer for a page, in the words every page shows.
+
+**How a copy is kept** (``item_key_copies``): sealed under a key derived from ENCRYPTION_KEY and bound to the kind, the
+item, its number, the holder and the sealed text itself (app/core/security.py, seal_item_key), so a copy moved to
+another row or put beside another text does not open. That protects against a dump of the database or a stolen disk of
+it, not against whoever runs the server or holds a whole backup: a backup carries ENCRYPTION_KEY.
+
+A copy that does not open (another ENCRYPTION_KEY after a restore, a changed row) is CANNOT_OPEN and never "no text":
+the people's own keys go on working.
+"""
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from typing import Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple, Union
+
+from sqlalchemy import DDL, event
+
+from app.core import case_context
+from app.core import settings_registry as registry
+from app.core.security import open_item_key, seal_item_key
+
+SERVER = "server"
+NOBODY = "nobody"
+READERS = (SERVER, NOBODY)
+# The byte an item's sealed text says it with: 0 is nobody but its people, 1 the server beside them.
+MARKS = {NOBODY: 0, SERVER: 1}
+
+# The values of a kind's setting: always the one, or people choose and the one named is proposed.
+CHOOSE_SERVER = "choose_server"
+CHOOSE_NOBODY = "choose_nobody"
+CHOICES = (CHOOSE_SERVER, CHOOSE_NOBODY, SERVER, NOBODY)
+
+KEY_BYTES = 32
+
+# Why a copy is opened (``open_copies``).
+FOR_A_CASE = "case"
+FOR_A_PERSON_WITHOUT_A_KEY = "person_without_key"
+FOR_A_SEARCH = "search"
+REASONS = (FOR_A_CASE, FOR_A_PERSON_WITHOUT_A_KEY, FOR_A_SEARCH)
+
+OLD_PAGE = "This page is older than the vault's rule. Reload it."
+OTHER_READERS = "Who can open this was changed meanwhile. Reload the page before you save."
+NOT_ALLOWED = {
+    SERVER: "On this vault only the people themselves may be able to open this. Reload the page and save it again.",
+    NOBODY: "On this vault the server must be able to open this too. Reload the page and save it again.",
+}
+COPY_NEEDED = "The server was not given the key it needs to open this. Reload the page and save it again."
+COPY_NOT_WANTED = "The server was given a key it must not have. Reload the page and save it again."
+COPY_DOES_NOT_FIT = "The key the server was given does not open this. Reload the page and save it again."
+CANNOT_OPEN_SAYS = ("The vault's copy of the key cannot be opened. The people who have a key of their own can still "
+                    "read this.")
+
+
+class ReadersRefused(Exception):
+    """A write that is not taken: ``status`` and ``detail`` for the answer, ``code`` for the page."""
+
+    def __init__(self, status: int, code: str, detail: str):
+        super().__init__(detail)
+        self.status, self.code, self.detail = status, code, detail
+
+
+class Rule(NamedTuple):
+    """Which answers a new item may have, the one proposed first, and which that is."""
+    allowed: Tuple[str, ...]
+    proposed: str
+
+
+_RULES: Dict[str, Rule] = {
+    CHOOSE_SERVER: Rule((SERVER, NOBODY), SERVER),
+    CHOOSE_NOBODY: Rule((NOBODY, SERVER), NOBODY),
+    SERVER: Rule((SERVER,), SERVER),
+    NOBODY: Rule((NOBODY,), NOBODY),
+}
+_KINDS: Dict[str, str] = {}
+
+
+def register(kind: str, setting: str) -> None:
+    """Items of ``kind`` follow the rule in the managed setting ``setting``, whose values are CHOICES."""
+    if not (kind.isascii() and kind.isidentifier() and len(kind) <= 16):
+        raise ValueError(f"not a kind of item: {kind!r}")
+    if _KINDS.setdefault(kind, setting) != setting:
+        raise ValueError(f"{kind} already follows {_KINDS[kind]}")
+
+
+def kinds() -> Tuple[str, ...]:
+    return tuple(sorted(_KINDS))
+
+
+def _known(kind: str) -> str:
+    if kind not in _KINDS:
+        raise ValueError(f"no such kind of item: {kind!r}")
+    return kind
+
+
+def rule(kind: str, person=None) -> Rule:
+    """The rule for ``person``'s new items of ``kind``. Every person has the same one today."""
+    return _RULES[registry.resolve(_KINDS[_known(kind)])]
+
+
+# --------------------------------------------------------------------------- what a page shows
+
+_WHO = {SERVER: "The people in it, and the server", NOBODY: "Only the people in it"}
+_MORE = {
+    SERVER: "The server can read this. So can whoever runs it. In an approved investigation an auditor can read it.",
+    NOBODY: "The server cannot read this, and nobody can open it for you. Without your passphrase or your recovery key "
+            "it is lost.",
+}
+FEWER = "The server could read this until now. Older backups may still open it."
+
+
+def who_can_open(readers: str) -> dict:
+    """The answer to "who can open this?" for a page: ``readers``, one line, and what "more" says."""
+    return {"readers": readers, "line": _WHO[readers], "more": _MORE[readers]}
+
+
+def for_page(kind: str, person=None) -> dict:
+    """What a page shows before the first word of a new item is written: the answers there are, the proposed one first,
+    and what to say when a change leaves the server out."""
+    allowed, proposed = rule(kind, person)
+    return {"proposed": proposed, "choices": [who_can_open(one) for one in allowed], "fewer": FEWER}
+
+
+# --------------------------------------------------------------------------- what a write names
+
+def _named(shown) -> str:
+    if not isinstance(shown, str) or shown not in READERS:
+        raise ReadersRefused(409, "readers_not_named", OLD_PAGE)
+    return shown
+
+
+def _allowed(kind: str, shown: str, person) -> str:
+    if shown not in rule(kind, person).allowed:
+        raise ReadersRefused(409, "readers_not_allowed", NOT_ALLOWED[shown])
+    return shown
+
+
+def check_new(kind: str, shown, *, person=None) -> str:
+    """The readers of a new item, as its page showed them to ``person``."""
+    return _allowed(kind, _named(shown), person)
+
+
+def check_change(kind: str, shown, *, before, standing: str, person=None) -> str:
+    """The readers of an item from this change on. ``before`` is who the page said could open it until now, and must be
+    what holds (``standing``): else its person never saw who could. An item whose answer the rule no longer allows is
+    saved with one it does."""
+    shown, before = _named(shown), _named(before)
+    if before != standing:
+        raise ReadersRefused(409, "readers_changed", OTHER_READERS)
+    return _allowed(kind, shown, person)
+
+
+def check_beside(shown, *, standing: str) -> None:
+    """A text written to an item by somebody who does not decide who opens it (an answer to an invitation): the page
+    showed what holds. The rule for new items is not asked."""
+    if _named(shown) != standing:
+        raise ReadersRefused(409, "readers_changed", OTHER_READERS)
+
+
+# --------------------------------------------------------------------------- the copies
+
+@dataclass(frozen=True)
+class Item:
+    """One sealed text: ``number`` is the revision it is, ``text`` the sealed bytes as they are stored."""
+    kind: str
+    id: uuid.UUID
+    number: int
+    text: bytes
+
+
+def _copies(db, kind: str, item_id):
+    from app.core.models import ItemKeyCopy
+    return db.query(ItemKeyCopy).filter(ItemKeyCopy.kind == _known(kind), ItemKeyCopy.item_id == item_id)
+
+
+def settle(db, item: Item, readers: str, key: Optional[bytes], *, opens: Callable[[bytes, bytes], None], by) -> None:
+    """After ``item``'s new text was written, in the same transaction (the caller commits): the copies that opened its
+    earlier texts are deleted, and with ``server`` the copy of ``key`` for this one is kept.
+
+    ``opens(key, text)`` opens the text, compares what stands beside it, and raises ValueError where anything does not
+    fit: a copy is never kept that was not tried. A key that is missing, or was sent and not wanted, is refused, so the
+    page and the server never differ on who can open the item."""
+    if readers not in READERS:
+        raise ValueError(f"not an answer to who can open this: {readers!r}")
+    if readers == SERVER:
+        if not key:
+            raise ReadersRefused(422, "copy_needed", COPY_NEEDED)
+        if len(key) != KEY_BYTES:
+            raise ReadersRefused(422, "copy_does_not_fit", COPY_DOES_NOT_FIT)
+        try:
+            opens(key, item.text)
+        except ValueError:
+            raise ReadersRefused(422, "copy_does_not_fit", COPY_DOES_NOT_FIT) from None
+    elif key:
+        raise ReadersRefused(422, "copy_not_wanted", COPY_NOT_WANTED)
+    _copies(db, item.kind, item.id).delete(synchronize_session=False)
+    if readers == SERVER:
+        from app.core.models import ItemKeyCopy
+        db.add(ItemKeyCopy(kind=item.kind, item_id=item.id, number=item.number, holder=SERVER, created_by=by,
+                           sealed_key=seal_item_key(key, item.text, kind=item.kind, item_id=item.id,
+                                                    number=item.number, holder=SERVER)))
+
+
+def copies_go_with(table, kind: str) -> None:
+    """Whoever deletes a row of ``table`` (its ``id`` is an item of ``kind``) deletes its copies, in the same statement:
+    a delete here, a cascade from an account, an earlier release that knows nothing of the copies. Called once, where
+    the table is declared: the trigger is made with it."""
+    if not (kind.isascii() and kind.isidentifier() and len(kind) <= 16):
+        raise ValueError(f"not a kind of item: {kind!r}")
+    name = f"{table.name}_key_copies"
+    gone = f"DELETE FROM item_key_copies WHERE kind = '{kind}' AND item_id = OLD.id;"
+    event.listen(table, "after_create", DDL(
+        f"CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN {gone} RETURN NULL; END $$; "
+        f"CREATE TRIGGER {name} AFTER DELETE ON {table.name} FOR EACH ROW EXECUTE FUNCTION {name}()"
+    ).execute_if(dialect="postgresql"))
+    event.listen(table, "after_create", DDL(
+        f"CREATE TRIGGER {name} AFTER DELETE ON {table.name} BEGIN {gone} END").execute_if(dialect="sqlite"))
+
+
+class NoKey(NamedTuple):
+    """Why there is no key: ``missing`` (the server holds no copy) or ``cannot_open`` (it holds one that does not
+    open)."""
+    why: str
+
+
+MISSING = NoKey("missing")
+CANNOT_OPEN = NoKey("cannot_open")
+
+
+def open_copies(db, items: Iterable[Item], *, why: str, person) -> Mapping[uuid.UUID, Union[bytes, NoKey]]:
+    """The keys of ``items`` (of one kind) from the server's copies: for each id the key, MISSING or CANNOT_OPEN.
+
+    The only reader of the copies. One row in the activity log says who asked (``person``), why (REASONS) and of which
+    items a key was opened, and is committed BEFORE any key is handed out: where it cannot be written, nothing is
+    opened. The commit ends the caller's transaction. For a case it is called inside case_context.acting_for, whose
+    case the row then carries. tests/test_readers.py holds the callers to a list."""
+    if why not in REASONS or (why == FOR_A_CASE) != (case_context.current() is not None):
+        raise ValueError(f"a copy is opened for one reason, and for a case only while acting for it: {why!r}")
+    items = list(items)
+    if not items:
+        return {}
+    if len({item.kind for item in items}) != 1:
+        raise ValueError("copies of one kind at a time")
+    from app.core.models import ItemKeyCopy
+    kind = _known(items[0].kind)
+    kept = {(row.item_id, row.number): row.sealed_key
+            for row in db.query(ItemKeyCopy.item_id, ItemKeyCopy.number, ItemKeyCopy.sealed_key).filter(
+                ItemKeyCopy.kind == kind, ItemKeyCopy.holder == SERVER,
+                ItemKeyCopy.item_id.in_([item.id for item in items]))}
+    answer: Dict[uuid.UUID, Union[bytes, NoKey]] = {}
+    for item in items:
+        sealed = kept.get((item.id, item.number))
+        if sealed is None:
+            answer[item.id] = MISSING
+            continue
+        try:
+            answer[item.id] = open_item_key(sealed, item.text, kind=kind, item_id=item.id, number=item.number,
+                                            holder=SERVER)
+        except ValueError:
+            answer[item.id] = CANNOT_OPEN
+    opened: List[str] = [str(id_) for id_, key in answer.items() if isinstance(key, bytes)]
+    from app.services.audit_logger import AuditLogger
+    AuditLogger(db).log_action(
+        action="item_copies_opened", status="success", user=person, resource_type=kind,
+        resource_id=opened[0] if len(opened) == 1 else None,
+        details={"reason": why, "kind": kind, "count": len(opened), "item_ids": opened,
+                 **({"failed": sum(key is CANNOT_OPEN for key in answer.values())}
+                    if CANNOT_OPEN in answer.values() else {})})
+    return answer

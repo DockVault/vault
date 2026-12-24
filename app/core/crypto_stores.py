@@ -220,6 +220,8 @@ NOT_STORES: Tuple[NotAStore, ...] = (
     NotAStore("held_chat_messages", "enc_body", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("held_chat_texts", "enc_body", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("held_chat_attachments", "enc_meta", "field-seal", "Text sealed under a key the server derives."),
+    NotAStore("item_key_copies", "sealed_key", "field-seal",
+              "The server's copy of the key of an item a browser sealed, under a key the server derives."),
     NotAStore("notes", "title", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("notes", "body", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("notes", "sealed_text", "content-zk",

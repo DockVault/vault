@@ -59,6 +59,14 @@ key and passphrase: the server stores them and cannot read them. Five things to 
 - **A lost key is a lost note.** Without the passphrase and without the recovery file nobody can open encrypted notes,
   you included.
 
+**"Vault" and "Nobody else".** An item that is encrypted in the browser outside a zero-knowledge vault says who can open
+it. With "Nobody else", only its people hold the key. With "Vault", the server keeps a copy of the key, sealed under a
+key derived from `ENCRYPTION_KEY`, so that a compliance case, a search, or a person who has no key can read the item
+through it. That protects against a dump of the database or a stolen disk of it, not against whoever runs the server or
+holds a whole backup, because a backup carries `ENCRYPTION_KEY`. When an item is changed to "Nobody else" the copy is
+deleted, but older backups may still open the item as it was. If `ENCRYPTION_KEY` is another than the one the copies were
+made under (a restore with another `.env`), they do not open and the vault says so; the people's own keys go on working.
+
 It does not cover the code that does the encrypting. Each time you open the vault in a browser, the server sends
 the web code (the pages and their scripts) that asks for your passphrase and encrypts and decrypts your files and
 notes. A server that has been changed, by an attacker or by whoever runs it, or anything placed between you and it,

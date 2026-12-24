@@ -627,6 +627,9 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("case_access_ended", "compliance", "Case access ended", "info", automatic=True),
     AuditAction("case_chats_covered", "compliance", "Chats a case asks for covered after an upgrade", "notice",
                 automatic=True),
+    # The server's copies of the keys of items sealed in the browser (app/core/readers.py): who had some opened, why and
+    # for which items.
+    AuditAction("item_copies_opened", "compliance", "Encrypted items opened with the vault's key", "notice"),
     AuditAction("case_picker_viewed", "compliance", "Vaults listed for a case", "info"),
     AuditAction("case_objection_recorded", "compliance", "Objection recorded on a case", "notice"),
     AuditAction("case_folder_listed", "compliance", "Folder listed in a case", "info"),

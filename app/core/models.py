@@ -5664,3 +5664,34 @@ class BackupCredentialDecoy(Base):
     secret = Column(String(64), nullable=False)
     key_version = Column(Integer, nullable=False, default=1)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class ItemKeyCopy(Base):
+    """The server's copy of the key of one item that a browser sealed, where the vault may read the item too
+    (app/core/readers.py, the only module that reads or writes the table).
+
+    ``kind`` and ``item_id`` name the item (an event of the calendar), ``number`` the revision whose text the key
+    opens, ``holder`` who the copy is for: ``server`` is the only one there is. ``sealed_key`` is the key under a key
+    derived from ENCRYPTION_KEY, bound to all of these and to the sealed text (app/core/security.py, seal_item_key).
+    An item has one copy at most: a new revision replaces it, and it goes when only the people may open the item.
+    No foreign key names the item, since its kind says which table it is in: that table's rows take their copies with
+    them (readers.copies_go_with).
+
+    A NEW table, created by create_all(), so it needs no lightweight-migration entry; an earlier release does not know
+    it and leaves it alone."""
+    __tablename__ = 'item_key_copies'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    kind = Column(String(16), nullable=False)
+    item_id = Column(UUID(as_uuid=True), nullable=False)
+    number = Column(Integer, nullable=False)
+    holder = Column(String(16), nullable=False)
+    sealed_key = Column(Text, nullable=False)
+    created_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True, index=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint('kind', 'item_id', 'number', 'holder', name='uq_item_key_copy'),
+        CheckConstraint("holder IN ('server')", name='ck_item_key_copy_holder'),
+        CheckConstraint('number >= 1', name='ck_item_key_copy_number'),
+    )
