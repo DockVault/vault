@@ -22,21 +22,24 @@ CREDENTIAL = """() => showTempCredsModal({ temp_username: 'temp_%s', credential:
     expires_at: '2030-01-01T00:00:00Z', validity_minutes: 60 })"""
 RESET = "() => _showResetLinkModal('https://vault.example/?reset=one-time', 'carol', 30)"
 # What stands nearer to an edge of the dialog's box than 12 px: its texts and its controls.
-# What a list or a body scrolls out of sight, or cuts at its own edge, is left out.
+# What a list or a body scrolls out of sight, or cuts at its own edge, is left out; so is, below, what only happens to
+# stand at that edge while the list goes on under it (how long the list of Activity's events is, the vault's log says).
 CLOSE = """() => {
     const box = document.querySelector('.modal.active .modal-content');
     const edge = box.getBoundingClientRect();
     const near = [];
     const check = (n, r, what) => {
         if (!r.width || !r.height) return;
+        let goesOn = 0;
         for (let a = n; a !== box; a = a.parentElement) {
             const s = getComputedStyle(a), c = a.getBoundingClientRect();
             if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
             if (r.bottom > c.bottom + 1 || r.right > c.right + 1 || r.left < c.left - 1 || r.top < c.top - 1) return;
+            if (s.overflowY !== 'visible') goesOn += Math.max(0, a.scrollHeight - a.clientHeight - a.scrollTop);
         }
         const gap = Math.min(r.left - edge.left, edge.right - r.right, r.top - edge.top + box.scrollTop);
         if (gap < 12) near.push([what, Math.round(gap)]);
-        const below = box.scrollHeight - (r.bottom - edge.top + box.scrollTop);
+        const below = goesOn + box.scrollHeight - (r.bottom - edge.top + box.scrollTop);
         if (below < 10.5) near.push([what, 'below', Math.round(below)]);
     };
     const words = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
