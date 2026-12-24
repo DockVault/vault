@@ -7891,14 +7891,14 @@ class DockVault:
                        "the sealed set's keys. Nothing changed." % what)
 
     def _runs_from_elsewhere(self):
-        """The other folder on this computer whose vault runs under this deployment's project, or None. Every folder has
+        """The other folder on this computer whose vault runs under this deployment's project; None when there is none,
+        and "" when Docker did not say in time. Every folder has
         the same project and container names, so what is done here is done to that vault. A folder that is gone or holds
         no .env was moved, and one whose .env has this one's keys was copied: this is the same deployment. One that this
         account may not look into is another."""
         folders = running_folders(compose_project(self._admin_env(lenient=True)), run=subprocess.run)
         if folders is None:
-            self._fail("Docker did not say within 30 seconds whether a vault runs here from another folder. Nothing was "
-                       "changed: run this again when Docker answers (docker ps).")
+            return ""
         for folder in folders:
             near = folder_from_here(folder)
             if near is None:
@@ -7920,16 +7920,27 @@ class DockVault:
                 return folder
         return None
 
-    def _refuse_beside_another(self, command):
-        """Stop ``command`` before it writes, starts, stops or deletes anything while a vault runs here from another
-        folder (_runs_from_elsewhere): it would be that vault that is replaced, stopped or deleted."""
+    def _beside_another(self, command, changed=""):
+        """Why ``command`` must not act on containers now, as the operator reads it: a vault runs here from another
+        folder (_runs_from_elsewhere), and it would be that one that is replaced, stopped or deleted. None when it may.
+        ``changed`` is what to say of what was changed so far."""
         folder = self._runs_from_elsewhere()
-        if folder:
-            self._fail("a vault is running on this computer from another folder, %s. One Docker runs one vault of this "
-                       "tool, so %s here would act on that one. Nothing was changed. To manage it, run the tool in "
-                       "%s. For a second vault, use another computer or virtual machine. If this folder is to take "
-                       "over from that one, copy its .env here first (and stop its containers with docker stop if this "
-                       "account cannot read that folder)." % (folder, command, folder))
+        if folder is None:
+            return None
+        if not folder:
+            return ("Docker did not say within 30 seconds whether a vault runs here from another folder.%s Run this "
+                    "again when Docker answers (docker ps)." % changed)
+        return ("a vault is running on this computer from another folder, %s. One Docker runs one vault of this "
+                "tool, so %s here would act on that one.%s To manage it, run the tool in %s. For a second vault, use "
+                "another computer or virtual machine. If this folder is to take over from that one, copy its .env here "
+                "first (and stop its containers with docker stop if this account cannot read that folder)."
+                % (folder, command, changed, folder))
+
+    def _refuse_beside_another(self, command):
+        """Stop ``command`` before it writes, starts, stops or deletes anything (_beside_another)."""
+        why = self._beside_another(command, " Nothing was changed.")
+        if why:
+            self._fail(why)
 
     def _atomic_write_secret(self, path, data):
         """Write `data` to `path` atomically (temp in the same dir -> fsync -> os.replace) and tighten
@@ -10046,9 +10057,13 @@ class DockVault:
         checkout is built first, so that the image asked is the one about to start. A command that asked already,
         before it changed anything, or that has changed something a refusal must name, says so in _before_recreate.
 
-        Nor over a vault that runs from another folder (_refuse_beside_another), the backstop for that as well."""
+        Nor over a vault that runs from another folder, the backstop for that as well: False, not an exit, since the
+        command asked at its start already and may have changed something since, which it puts back or names."""
         self._refuse_incomplete_restore(None, notes=False)
-        self._refuse_beside_another("a start")
+        why = self._beside_another("a start")
+        if why:
+            print(self.pal.paint("  Not started: " + why, "red"))
+            return False
         if not self._container_logs_readable():
             return False
         try:

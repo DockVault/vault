@@ -189,10 +189,15 @@ def test_a_command_that_ends_in_a_start_is_refused_beside_it_before_it_changes_a
 
 @unit
 def test_the_stack_is_never_recreated_beside_it_whatever_asked(tmp_path, monkeypatch, capsys):
+    """False, so that the command says or puts back what it changed before (a key change keeps the old key)."""
     tool, docker, there = _beside(tmp_path, monkeypatch)
-    with pytest.raises(SystemExit):
-        tool._recreate_stack(build=False)
-    assert str(there) in capsys.readouterr().out and docker.containers and docker.composed() == []
+    assert tool._recreate_stack(build=False) is False
+    said = capsys.readouterr().out
+    assert str(there) in said and "Nothing was changed" not in said and docker.containers and docker.composed() == []
+    monkeypatch.setattr(dv, "running_folders", lambda *a, **k: None)
+    assert tool._recreate_stack(build=False) is False
+    said = capsys.readouterr().out
+    assert "did not say" in said and "Nothing was changed" not in said and docker.composed() == []
 
 
 @unit
@@ -205,7 +210,7 @@ def test_no_command_starts_stops_or_removes_containers_without_asking():
     acts = {name for name, code in source.items()
             if re.search(r'_run_dc\([^\n]*\n?[^\n]*"(up|stop|down|restart|rm|kill)"', code)
             or re.search(r'"docker", "(stop|rm|restart|start|kill)"', code)}
-    asks = {name for name, code in source.items() if "self._refuse_beside_another(" in code}
+    asks = {name for name, code in source.items() if re.search(r"self\._(refuse_)?beside_another\(", code)}
     assert {"_compose_down", "stop"} <= acts and {"setup", "_recreate_stack"} <= asks
 
     def reached(name, seen):
