@@ -24,7 +24,7 @@ on:
 permissions:
   contents: read
 
-# Dependabot opens several pull requests in the same minute, and each took the six shards, the scenarios
+# Dependabot opens several pull requests in the same minute, and each took the ten shards, the scenarios
 # and the browsers, so a person's own run waited behind them. Its runs are in one group of their own, where a
 # newer one ends the older, and take the light lane only: the preflight, which installs and audits the locks
 # and runs the offline lane. The jobs that ask `github.triggering_actor` below are skipped for it. A skipped
@@ -105,7 +105,7 @@ jobs:
   # the configuration scenarios run in jobs of their own, each on its own runner and its own
   # disposable stack built from this commit.
   #
-  # - integration: the tests that need a stack, against the shipped configuration, in six shards.
+  # - integration: the tests that need a stack, against the shipped configuration, in ten shards.
   #   `.github/suite-shards.json` records how long each test file took, and
   #   `.github/scripts/suite_shards.py` deals the files out so that the shards take about the same
   #   time. Each shard selects the offline lane's marker expression, negated: the offline tests ran
@@ -123,9 +123,10 @@ jobs:
   # The suite used to be one job: about 15,000 tests in one process on one stack, 129 to 163
   # minutes, stopping at its first failure, so that three unrelated failures took three rounds to
   # see. It ran the offline tests a second time, after preflight had passed them. On the recorded
-  # times the stack tests take 137 minutes in all and about 23 in each of six shards. The shards do
-  # not wait for preflight: a shard's result is known in about half an hour whatever the offline
-  # lane does, and the suite-report job needs both.
+  # times the stack tests take 382 minutes in all and about 38 in each of ten shards. A release run has
+  # nine more jobs beside the shards at one time, and this repository may have 20 at once: an eleventh
+  # shard would be the last that fits. The shards do not wait for preflight: a shard's result is known in
+  # about 41 minutes whatever the offline lane does, and the suite-report job needs both.
   #
   # The scenarios used to follow the suite in its job and took about 7.4 of its minutes. With
   # them in, the 0.32.6 job measured 49.5 minutes against a 60-minute cap, and the tests 0.33.0
@@ -137,13 +138,12 @@ jobs:
   # scenarios and the joined report. None of them may carry an `if` that would skip it on a tag: a
   # skipped job counts as passed. The one they carry asks for a pull request first.
   integration:
-    name: Full suite, shard ${{ matrix.shard }} of 6 (API + browser + SFTP)
+    name: Full suite, shard ${{ matrix.shard }} of 10 (API + browser + SFTP)
     if: github.event_name != 'pull_request' || github.triggering_actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    # The limit ends a hang; it is not a budget. On the recorded times a shard runs about 23
-    # minutes of tests after about two of setup, on the slower of the two runners the single job was
-    # measured on (they differed by 27% on the same tests). 60 is more than twice that, and far
-    # under the 240 the single job needed.
+    # The limit ends a hang; it is not a budget. On the recorded times a shard runs about 38
+    # minutes of tests after about two of setup. Two runners differed by 27% on the same tests: 60
+    # leaves room for the slower one, and is far under the 240 the single job needed.
     timeout-minutes: 60
     strategy:
       # A failure in one shard says nothing about the tests in another: let every shard finish, so
@@ -151,7 +151,7 @@ jobs:
       fail-fast: false
       matrix:
         # As many as `shards` in .github/suite-shards.json (a contract test holds the two together).
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1261,7 +1261,7 @@ jobs:
         run: docker compose down -v --remove-orphans
 
   # The suite's result as a whole. One pytest session wrote one report, and comparing its count
-  # with the collection showed that every test had run. Seven sessions (the offline lane and six
+  # with the collection showed that every test had run. Eleven sessions (the offline lane and ten
   # shards) can each be complete and still, between them, leave a test out or run one twice, so
   # this job compares names: it collects the suite, and every collected test must be in exactly one
   # lane's report. Then the audit the single job ran reads the joined report: no failure, the

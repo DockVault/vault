@@ -218,7 +218,9 @@ python .github/scripts/suite_shards.py record pytest-results.xml
 ```
 
 If `balance` then shows a shard above 40 minutes, raise `shards` in the same file, and the numbers in
-`tests.yml`, job `integration`, with it: its name and its `matrix`.
+`tests.yml`, job `integration`, with it: its name and its `matrix`. A release run has nine more jobs
+beside the shards at one time, and the repository may have 20 jobs at once, so more than eleven
+shards would wait for each other.
 
 **Every test ran exactly once.** The report job collects the suite, downloads the offline lane's
 report and every shard's, and runs `.github/scripts/join_suite_reports.py`: every collected test
