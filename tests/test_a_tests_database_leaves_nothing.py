@@ -1,7 +1,6 @@
 """A unit test's database is out of memory when the test has ended (conftest.py, forget_the_tests_databases). Two
 libraries keep it otherwise: SQLAlchemy with the statements it compiled to save a model's object, FastAPI with the
 dependency a test puts in the place of the app's."""
-import asyncio
 import gc
 import uuid
 import weakref
@@ -11,6 +10,7 @@ import sqlalchemy as sa
 from fastapi import Depends, FastAPI
 from sqlalchemy.orm import Session
 
+from _async_run import run_coroutine
 from app.core import models as m
 from conftest import forget_the_tests_databases
 
@@ -52,9 +52,9 @@ def _handed_out_by_a_dependency() -> weakref.ref:
         await app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
                    "scheme": "http", "path": "/one", "raw_path": b"/one", "query_string": b"", "root_path": "",
                    "headers": [], "client": ("127.0.0.1", 1), "server": ("localhost", 80)}, receive, send)
-    asyncio.run(ask())
+        engine.dispose()      # in the thread that opened its connection
+    run_coroutine(ask())
     assert (sent[0]["status"], sent[1]["body"]) == (200, b"1")
-    engine.dispose()
     return weakref.ref(engine)
 
 
