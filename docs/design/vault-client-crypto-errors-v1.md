@@ -176,7 +176,8 @@ only newer than the page.
 **Purposes.** Version 2's purposes are closed at `0x01`–`0x07`. Three of them were added after
 version 2 first shipped, and a page from before each addition calls the new purpose malformed;
 that cannot be undone for pages already shipped, and it is not repeated: **a new purpose is a new
-version**, which every page from this amendment on reports as unsupported.
+version**, which every page from this amendment on reports as unsupported. The wraps of notes were the first to come
+after it: purposes `0x08` and `0x09`, of version 4 only (`vault-note-encryption-v1.md`).
 
 **Suites.** A version that names its cryptographic suite in its header (the next version puts the
 suite's registry id where version 2 has its reserved bytes) is read the same way one level down. A

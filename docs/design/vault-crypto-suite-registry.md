@@ -310,7 +310,9 @@ suite, if it is not reserved. Neither reader changes, and no view changes: a tes
 the registry and shows both readers and the key-wrap view take it with no code edit.
 
 **Adding a wrap level** is an entry in `wrap_order`, placed where it ranks, and its line in the drift
-test's `WRAP_ORDER`. A shipped level keeps its place and its suites.
+test's `WRAP_ORDER`. A shipped level keeps its place and its suites. A suite of a new kind joins the
+level of its construction and key type, after those there, as the wraps of notes did: nothing stored under an earlier
+suite ranks differently for it, and a level stays the whole of what a build writes to one key type.
 
 **Adding a kind** is a line in `kinds`. A view that serves the kind is code. A kind that protects a
 key, and any new column that stores one, also needs its entry in `app/core/crypto_stores.py`.

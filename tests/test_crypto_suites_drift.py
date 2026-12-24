@@ -69,6 +69,10 @@ PINNED = {
     "0x0241": ("dv-wrap-linktoken-p384-gcm-v2", "wrap-linktoken", None),
     "0x0242": ("dv-wrap-linktoken-mlkem1024-p384-v3", "wrap-linktoken", None),
     "0x0251": ("dv-wrap-proofkey-gcm-v2", "wrap-proofkey", None),
+    "0x0261": ("dv-wrap-note-p384-gcm-v4", "wrap-note", None),
+    "0x0262": ("dv-wrap-note-mlkem1024-p384-v4", "wrap-note", None),
+    "0x0271": ("dv-wrap-notelink-p384-gcm-v4", "wrap-notelink", None),
+    "0x0272": ("dv-wrap-notelink-mlkem1024-p384-v4", "wrap-notelink", None),
     "0x0301": ("dv-content-zk-gcm-legacy", "content-zk", None),
     "0x0302": ("dv-content-zk-gcm-v2", "content-zk", None),
     "0x0311": ("dv-content-server-fernet-stream", "content-server", None),
@@ -237,6 +241,16 @@ IN_USE = {
     "0x0251": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
                {"version": 2, "purpose": 7, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
                 "hkdf_info": "dockvault-zk-key-proof-key-v2"}),
+    "0x0261": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"version": 4, "purpose": 8, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
+                "hkdf_info": "dockvault-zk-note-key-v4", "length": 165}),
+    "0x0262": ("dv-key-mlkem1024-p384-cg", (("kem", "MLKEM1024-P384"), ("kdf", "HKDF-SHA384"), ("aead", "AES-256-GCM")),
+               {"version": 4, "purpose": 8, "info_label": "dv-w4-note", "length": 1721}),
+    "0x0271": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
+               {"version": 4, "purpose": 9, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
+                "hkdf_info": "dockvault-zk-note-link-key-v4", "length": 165}),
+    "0x0272": ("dv-key-mlkem1024-p384-cg", (("kem", "MLKEM1024-P384"), ("kdf", "HKDF-SHA384"), ("aead", "AES-256-GCM")),
+               {"version": 4, "purpose": 9, "info_label": "dv-w4-link", "length": 1721}),
     "0x0301": (None, (("aead", "AES-256-GCM"),), {}),
     "0x0302": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
                {"version": 2, "purpose": 4, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
@@ -390,6 +404,10 @@ BODIES = {
     "0x0232": "hpke",
     "0x0241": "kem-dem",
     "0x0242": "hpke",
+    "0x0261": "kem-dem",
+    "0x0262": "hpke",
+    "0x0271": "kem-dem",
+    "0x0272": "hpke",
     # Half of the secret two browsers in a call share, sealed to the key the other made for the call: not a wrap
     # (the registry's HPKE_CALL_HALF).
     "0x02d1": "hpke",
@@ -406,15 +424,18 @@ WRAP_VIEW = {
 
 # The ordered list of wrap levels as it shipped, lowest first: name -> (post_quantum, the suites it ranks). A floor
 # names a level by its place here, so the shipped levels keep their order and their suites; a new level is added
-# where it ranks, with a line of its own.
+# where it ranks, with a line of its own. A suite of a new kind joins the level of its construction and key, after
+# those there: nothing stored under an earlier one ranks differently for it.
 WRAP_ORDER = {
     "p384-v1": (False, ("dv-wrap-direct-default-label", "dv-wrap-direct-p384-aeskw-v1", "dv-wrap-team-p384-aeskw-v1",
                         "dv-wrap-teampriv-p384-gcm-v1")),
     "p384-v2": (False, ("dv-wrap-direct-p384-gcm-v2", "dv-wrap-team-p384-gcm-v2", "dv-wrap-teampriv-p384-gcm-v2",
-                        "dv-wrap-index-p384-gcm-v2", "dv-wrap-linktoken-p384-gcm-v2")),
+                        "dv-wrap-index-p384-gcm-v2", "dv-wrap-linktoken-p384-gcm-v2",
+                        "dv-wrap-note-p384-gcm-v4", "dv-wrap-notelink-p384-gcm-v4")),
     "mlkem1024-p384-v3": (True, ("dv-wrap-direct-mlkem1024-p384-v3", "dv-wrap-team-mlkem1024-p384-v3",
                                 "dv-wrap-teampriv-mlkem1024-p384-v3", "dv-wrap-index-mlkem1024-p384-v3",
-                                "dv-wrap-linktoken-mlkem1024-p384-v3")),
+                                "dv-wrap-linktoken-mlkem1024-p384-v3", "dv-wrap-note-mlkem1024-p384-v4",
+                                "dv-wrap-notelink-mlkem1024-p384-v4")),
 }
 
 

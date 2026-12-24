@@ -144,8 +144,8 @@ def test_the_defaults_are_the_suites_the_vault_writes_today(env):
     assert policy.required_key_suites == ("dv-key-p384",)
     # The wrap level new wraps use, and the floor, are the level of the wraps the vault writes.
     assert policy.preferred_wrap_level == policy.min_wrap_level == "p384-v2"
-    written = {s.name for kind in ("wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken")
-               for s in r.preferred(kind)}
+    written = {s.name for kind in ("wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken",
+                                   "wrap-note", "wrap-notelink") for s in r.preferred(kind)}
     assert set(r.wrap_level("p384-v2").suites) == written
     assert policy.envelope_kdf_cost == 600000 == r.by_name("dv-envkdf-pbkdf2-sha256").params["iterations"]
     assert cp.kdf_writer_floor() == 600000

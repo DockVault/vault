@@ -35,6 +35,12 @@ export interface TeamDekOpenContext extends TeamDekContext { teamMode: true; }
 export interface TeamKeyContext { vaultId: string; recipientUserId: string; }
 export interface NameIndexKeyContext { vaultId: string; recipientUserId: string; }
 export interface LinkTokenContext { linkId: string; ownerId: string; }
+/** What a note is bound to, and when it was saved (milliseconds; now where it is left out). */
+export interface NoteContext { noteId: string; ownerId: string; revision: number }
+/** One's own hybrid key and the suite of the wrap, in place of a P-384 key. See noteWrapSuite. */
+export interface NoteHybridReader {
+    privateKey: HybridPrivateKey; suiteId: string; recipientGeneration: number; storedPublicKey?: Uint8Array;
+}
 /** What a file is bound to. */
 export interface ContentContext { vaultId: string; objectId: string; dekEpoch: number; }
 
@@ -284,6 +290,23 @@ export class ECCCryptoLibrary {
     // A link's token, kept for its owner.
     wrapLinkTokenV2(token: string, ownerPublicKey: CryptoKey, context: LinkTokenContext): Promise<Base64>;
     unwrapLinkTokenV2(containerBase64: Base64, userPrivateKey: CryptoKey, context: LinkTokenContext): Promise<string>;
+
+    // Notes, encrypted under a key of their own at every save. See docs/design/vault-note-encryption-v1.md.
+    sealNote(note: { title: string; text: string }, context: NoteContext & { savedAt?: number },
+        ownerPublicKey: CryptoKey): Promise<{ sealedKey: Base64; sealedText: Uint8Array }>;
+    openNote(sealed: { sealedKey: Base64; sealedText: Uint8Array }, context: NoteContext,
+        reader: CryptoKey | NoteHybridReader): Promise<{ title: string; text: string; savedAt: number }>;
+    /** `key` is the part of the address after the #. It goes into no request. */
+    sealNoteLink(copy: { title: string; text: string; message?: string },
+        context: LinkTokenContext & { savedAt?: number },
+        ownerPublicKey: CryptoKey): Promise<{ key: string; ownerKey: Base64; sealedText: Uint8Array }>;
+    openNoteLink(sealedText: Uint8Array, key: string, context: { linkId: string }):
+        Promise<{ title: string; text: string; message: string; savedAt: number }>;
+    openNoteLinkKey(ownerKey: Base64, context: LinkTokenContext, reader: CryptoKey | NoteHybridReader):
+        Promise<string>;
+    isNoteLinkKey(key: unknown): boolean;
+    /** The suite a note's wrap names, as "0x0261"; null where the text is no wrap. */
+    noteWrapSuite(wrapped: Base64): string | null;
 
     // Proofs a request carries.
     computeRegistrationPoP(serverEphemeralPublicKeyPem: Pem, nonceBase64: Base64, publicKeyPem: Pem,

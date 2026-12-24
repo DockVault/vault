@@ -158,7 +158,7 @@ def test_every_wrap_names_the_hybrid_key_and_the_components_the_document_gives()
 
 
 def test_the_document_covers_every_wrap_to_the_hybrid_key():
-    wraps = {s.id for s in REGISTRY.suites if s.key_suite == HYBRID_KEY and s.kind.startswith("wrap-")}
+    wraps = {s.id for s in REGISTRY.suites if s.key_suite == HYBRID_KEY and s.params.get("version") == 3}
     assert {row[0] for row in _wrap_rows()} == wraps
 
 

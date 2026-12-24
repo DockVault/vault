@@ -205,10 +205,15 @@ def test_every_kind_named_is_a_registry_kind():
         assert n.about, (n.table, n.column)
 
 
+# Kinds the browser's library has and no column holds yet. The change that adds a column takes its kind off.
+NOT_KEPT_YET = {"wrap-note", "wrap-notelink"}
+
+
 def test_every_wrap_kind_has_a_store_and_every_store_holds_a_wrap():
     usable = {k for k in _KEY_KINDS if any(s.usable for s in REGISTRY.of_kind(k))}
     assert {"wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken", "envelope"} <= usable
-    without = sorted(k for k in usable if not crypto_stores.stores_of_kind(k))
+    assert not [k for k in NOT_KEPT_YET if crypto_stores.stores_of_kind(k)]
+    without = sorted(k for k in usable - NOT_KEPT_YET if not crypto_stores.stores_of_kind(k))
     assert not without, f"registry kinds that protect a key with no store in app/core/crypto_stores.py: {without}"
     for s in STORES:
         assert set(s.kinds) <= _KEY_KINDS, f"{s.table}.{s.column} holds {s.kinds}, which protect no key"
@@ -275,7 +280,8 @@ def test_a_suite_id_store_names_its_suite_by_an_integer_column_of_its_row():
     assert s.made_by == CLIENT and s.min_version == 3
     # The suites its rows may name are the version-3 wraps: label-less, header version 3.
     held = {x.name for kind in s.kinds for x in REGISTRY.of_kind(kind) if crypto_stores.id_store_holds(s, x)}
-    assert held == set(REGISTRY.wrap_level("mlkem1024-p384-v3").suites)
+    assert held == {name for name in REGISTRY.wrap_level("mlkem1024-p384-v3").suites
+                    if REGISTRY.by_name(name).params["version"] == 3}
     (kinds,) = [str(c.sqltext) for c in table.constraints if getattr(c, "name", None) == "ck_key_wrap_kind"]
     in_table = set(re.findall(r"'([a-z]+)'", kinds))
     assert {"wrap-" + k for k in in_table} == set(s.kinds)

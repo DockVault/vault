@@ -70,6 +70,8 @@ HELD_BY_VECTORS = {
                                           "envelopeDigest", "writePrivateEnvelope", "writeRecoveryKit"},
     "account_proof.js": {"computeAccountProof"},
     "zk_content_v2_open.js": {"openContentV2"},
+    "note_format.js": {"sealNote", "openNote", "sealNoteLink", "openNoteLink", "openNoteLinkKey", "isNoteLinkKey",
+                       "noteWrapSuite"},
 }
 
 # The harness's fixed inputs, restated here so the frozen answers can be checked against them.

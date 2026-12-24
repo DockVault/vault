@@ -1444,6 +1444,9 @@ All six are `allowed`: the web app's library reads and writes them, and no vault
 | `0x0232` | `dv-wrap-index-mlkem1024-p384-v3` | `wrap-index` | `0x05` | `dv-w3-index` | name-index key version |
 | `0x0242` | `dv-wrap-linktoken-mlkem1024-p384-v3` | `wrap-linktoken` | `0x06` | `dv-w3-link` | 0 |
 
+Version 4 of the family, the wraps of notes, uses this body and this context with labels, a header and a subject type of
+its own, and with a note's revision in the place of the epoch: `vault-note-encryption-v1.md`, section 4.2.
+
 The hybrid KEM and the HPKE construction follow two drafts that may still change:
 `draft-irtf-cfrg-concrete-hybrid-kems` revision 04 and `draft-ietf-hpke-pq` revision 05, the revisions whose
 vectors section 15 pins; the registry's `spec` of the key suite must name them, in the file and the page's

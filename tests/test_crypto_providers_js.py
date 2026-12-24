@@ -52,7 +52,8 @@ PLACES = {
     "mac-sha384": "webcrypto-hmac-sha384", "hash-sha384": "webcrypto-sha384", "kem-hybrid": "noble-webcrypto-hybrid",
 }
 BY_WEBCRYPTO = "noble (ML-KEM, SHA-3) with WebCrypto P-384"
-HYBRID_WRAPS = ("wrap.direct.v3", "wrap.team.v3", "wrap.teampriv.v3", "wrap.index.v3", "wrap.linktoken.v3")
+HYBRID_WRAPS = ("wrap.direct.v3", "wrap.team.v3", "wrap.teampriv.v3", "wrap.index.v3", "wrap.linktoken.v3",
+                "wrap.note.hybrid", "wrap.notelink.hybrid")
 REFUSED = "CRYPTO_UNAVAILABLE @ provider.selfTest"
 
 # The algorithms a use runs that its suite does not list, each with its reason in the module.
@@ -676,6 +677,16 @@ def test_the_client_names_a_use_at_every_call_and_every_use_is_named(seen):
     table_uses = re.findall(r"'([^']*)'", table)
     assert table_uses and all(name in uses for name in table_uses), table
     named.update(table_uses)
+    # So do the wraps of notes, one use for each key type.
+    (table,) = re.findall(r"V4_WRAPS = Object\.freeze\(\{(.*?)\n        \}\)", source, flags=re.S)
+    wraps = re.findall(r"\[(0x[0-9a-f]{4}), '([^']*)', (?:'([^']*)'|this\.(\w+))\]", table)
+    assert len(wraps) == 4 == table.count("0x"), table
+    for number, name, label, constant in wraps:
+        suite = crypto_suites.REGISTRY.by_name(seen["selection"]["table"][name]["suite"])
+        label = label or re.search(rf"this\.{constant} = '([^']*)';", source).group(1)
+        # A suite to a P-384 key names no info string; the frozen vectors hold it (tests/test_note_format_js.py).
+        assert (suite.id, suite.params.get("info_label", label)) == (number, label), name
+        named.add(name)
     # The wraps of version 3 have one reader and one writer, which take each kind's use from this table.
     (table,) = re.findall(r"V3_WRAPS = Object\.freeze\(\{(.*?)\n        \}\)", source, flags=re.S)
     wraps = re.findall(r"\w+: Object\.freeze\(\[(0x[0-9a-f]{4}), '([^']*)', '([^']*)'\]\),", table)

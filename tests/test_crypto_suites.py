@@ -316,7 +316,7 @@ BROKEN = {
     "order": (_bad_order, "suites must be listed in the order of their ids"),
     "hpke_no_body": (_bad_hpke_no_body, "a wrap in use that seals to a key_suite names its body"),
     "hpke_kind": (_bad_hpke_kind,
-                  "a body of hpke is for a wrap kind with a version-3 form, a proof or half of a call's secret"),
+                  "a body of hpke is for a wrap kind with a hybrid form, a proof or half of a call's secret"),
     "hpke_proof_wrap_params": (_bad_hpke_proof_wrap_params,
                                "a proof whose body is hpke has params challenge_length and info_label only"),
     "hpke_proof_extra": (_bad_hpke_proof_extra,

@@ -60,6 +60,14 @@ with the committed one, byte for byte.
 
       python tests/fixtures/crypto/tools/gen_call.py
 
+- `gen_note.py` makes `note-v1/` whole from fixed inputs: notes and links encrypted in the browser with
+  every value between the text and the stored bytes, in the P-384 and the hybrid suite, and every
+  refusal, each as the inputs that differ from its case's. A KEM output is made as for
+  `pq-registration-v1/`. The one committed value it reads is a version-2 wrap of `direct-wrap-v2/`,
+  which a refusal carries.
+
+      python tests/fixtures/crypto/tools/gen_note.py
+
 `fixture_io.py` holds what they share: reading and writing a file in the vectors' layout and pinning
 the manifest. The cases a generator does not make, it copies from the committed file. These are test
 tools: the image's build context leaves `tests/` out.

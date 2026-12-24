@@ -50,10 +50,13 @@ STATUSES = (
 # that seals and opens the suite's wraps.
 BODIES = ("hpke", "kem-dem")
 
-# A body of "hpke" is the version-3 hybrid wrap (docs/design/vault-zk-hybrid-wrap-v3.md, section 12): only
-# these kinds have a version-3 form, each with the purpose byte of its header, and the size of a wrap is
-# never above the ceiling. Its info_label keeps the label rule of that document's section 5.1.
-HPKE_PURPOSES = {"wrap-direct": 1, "wrap-team": 2, "wrap-teampriv": 3, "wrap-index": 5, "wrap-linktoken": 6}
+# A body of "hpke" is a hybrid wrap (docs/design/vault-zk-hybrid-wrap-v3.md, section 12): only these kinds have
+# that form, each with the purpose byte of its header, and the size of a wrap is never above the ceiling. Its
+# info_label keeps the label rule of that document's section 5.1. A note's kinds have version 4 of it
+# (docs/design/vault-note-encryption-v1.md, section 4), every other kind version 3.
+HPKE_PURPOSES = {"wrap-direct": 1, "wrap-team": 2, "wrap-teampriv": 3, "wrap-index": 5, "wrap-linktoken": 6,
+                 "wrap-note": 8, "wrap-notelink": 9}
+HPKE_VERSIONS = {"wrap-note": 4, "wrap-notelink": 4}
 HPKE_MAX_WRAP = 8192
 # Two kinds seal one short random value with "hpke", so a suite of theirs has no header, purpose or size, only its
 # info_label and that value's length: a proof of possession (that document's section 5.4: the server seals a fresh
@@ -435,15 +438,16 @@ def _parse_suite(obj, index: int, kinds) -> Suite:
 def _check_hpke(where: str, kind: str, label, params) -> None:
     """What a suite whose body is hpke must say before it is read (the hybrid wrap design, section 12)."""
     if kind not in HPKE_PURPOSES and kind not in HPKE_SHORT:
-        raise RegistryError(f"{where}: a body of hpke is for a wrap kind with a version-3 form, a proof or half of a "
-                            "call's secret")
+        raise RegistryError(f"{where}: a body of hpke is for a wrap kind with a hybrid form, a proof or half of a call's "
+                            "secret")
     if label is not None:
         raise RegistryError(f"{where}: a body of hpke has no label (a row names its suite by id)")
     if kind in HPKE_SHORT:
         _check_hpke_short(where, kind, params)
         return
-    if params.get("version") != 3 or not _is_int(params.get("version")):
-        raise RegistryError(f"{where}: a body of hpke has params.version 3")
+    version = HPKE_VERSIONS.get(kind, 3)
+    if params.get("version") != version or not _is_int(params.get("version")):
+        raise RegistryError(f"{where}: a body of hpke has params.version {version}")
     if params.get("purpose") != HPKE_PURPOSES[kind] or not _is_int(params.get("purpose")):
         raise RegistryError(f"{where}: params.purpose is not the purpose of {kind}")
     _check_info_label(where, params.get("info_label"))

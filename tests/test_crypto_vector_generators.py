@@ -31,6 +31,7 @@ GENERATORS = {
     "gen_pq_registration.py": "pq-registration-v1",
     "gen_fingerprint.py": "fingerprint-sha384-v1",
     "gen_call.py": "call-v1",
+    "gen_note.py": "note-v1",
 }
 
 

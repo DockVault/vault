@@ -235,6 +235,28 @@ class ECCCryptoLibrary {
         this.V3_MAX_RECORDS = 8;
         this.V3_MAX_SECRET = 4096;
         this.HYBRID_SEED_BYTES = 32;
+
+        // --- Version 4 of the key wraps, and what they are for: docs/design/vault-note-encryption-v1.md. A note's key,
+        // and the key of a public link to a note, wrapped to its owner. Each has a suite to a P-384 key (its id, use
+        // and info string) and one to a hybrid key (its id, use and label), whose body is version 3's.
+        this.V4_VERSION = 0x04;
+        this.V4_INFO_NOTE = 'dockvault-zk-note-key-v4';
+        this.V4_INFO_NOTE_LINK = 'dockvault-zk-note-link-key-v4';
+        this.V4_WRAPS = Object.freeze({
+            note: Object.freeze({ subject: 'note', p384: [0x0261, 'wrap.note', this.V4_INFO_NOTE],
+                hybrid: [0x0262, 'wrap.note.hybrid', 'dv-w4-note'] }),
+            notelink: Object.freeze({ subject: 'note-link', p384: [0x0271, 'wrap.notelink', this.V4_INFO_NOTE_LINK],
+                hybrid: [0x0272, 'wrap.notelink.hybrid', 'dv-w4-link'] }),
+        });
+        this.V4_SUBJECT_TYPES = Object.freeze({ note: 6, 'note-link': 2 });
+        // The block a note is encrypted as: "DVN1", the time, three texts each after its length, zeros.
+        this.NOTE_MAGIC = Object.freeze([0x44, 0x56, 0x4e, 0x31]);
+        this.NOTE_FIXED_BYTES = 24;
+        this.NOTE_SMALL_BLOCKS = Object.freeze([512, 1024, 2048]);
+        this.NOTE_BLOCK_STEP = 4096;
+        this.NOTE_MAX_BLOCK = 8388608;
+        this.NOTE_MAX_SEALED = 8389000;
+        this.NOTE_MAX_TIME = 8640000000000000;
         // HPKE's ids: the KEM MLKEM1024-P384, HKDF-SHA384, AES-256-GCM.
         this.V3_HPKE_IDS = new Uint8Array([0x00, 0x51, 0x00, 0x02, 0x00, 0x02]);
         // Set by a page: gives a promise of the library with ML-KEM and SHA-3, which must settle in a time the page
@@ -1488,14 +1510,18 @@ class ECCCryptoLibrary {
         if (!Object.prototype.hasOwnProperty.call(this.V3_WRAPS, kind)) {
             this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, where + '.kind');
         }
-        const [id, use, label] = this.V3_WRAPS[kind];
+        return this._suiteWrap(kind, this.V3_VERSION, this.V3_WRAPS[kind], where);
+    }
+
+    /** What is fixed of a wrap whose header names its suite: its version, purpose, lengths and header. @private */
+    _suiteWrap(kind, version, [id, use, label], where) {
         const suite = this._suiteOfNumber(id, where);
         if (!suite || !suite.usable) this._fail(CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE, where + '.suite');
         const { purpose, length, min_length: least = length, max_length: most = length } = suite.params;
         const header = new Uint8Array(8);
         header.set(this.V2_MAGIC, 0);
-        header.set([this.V3_VERSION, purpose, id >> 8, id & 0xff], 4);
-        return { kind, id, use, purpose, label, least, most, header };
+        header.set([version, purpose, id >> 8, id & 0xff], 4);
+        return { kind, version, id, use, purpose, label, least, most, header };
     }
 
     /** A copy of the bytes a caller gave. What is not bytes is given back as it is, for its own check. @private */
@@ -1557,11 +1583,12 @@ class ECCCryptoLibrary {
         const typeOf = (types, name) => (typeof name === 'string' && Object.prototype.hasOwnProperty.call(types, name)
             ? new Uint8Array([types[name]]) : bad());
         const link = wrap.kind === 'linktoken';
+        const note = wrap.version === this.V4_VERSION;
         const most = this.V3_MAX_GENERATION;
         const fields = [
             new TextEncoder().encode(wrap.label),
             wrap.header,
-            typeOf(this.V3_SUBJECT_TYPES, c.subjectType),
+            typeOf(note ? this.V4_SUBJECT_TYPES : this.V3_SUBJECT_TYPES, c.subjectType),
             uuid(c.subjectId),
             typeOf(this.V3_RECIPIENT_TYPES, c.recipientType),
             uuid(c.recipientId),
@@ -1571,7 +1598,9 @@ class ECCCryptoLibrary {
             whole(c.epoch, link ? 0 : 1, link ? 0 : most),
         ];
         const team = wrap.kind === 'team';
-        if ((c.subjectType === 'vault') === link || c.recipientType !== (team ? 'team' : 'user')
+        const subjectOk = note ? c.subjectType === this.V4_WRAPS[wrap.kind].subject
+            : (c.subjectType === 'vault') !== link;
+        if (!subjectOk || c.recipientType !== (team ? 'team' : 'user')
             || (team && !this._sameBytes(fields[3], fields[5]))) bad();
         return (await this._v3Binding(use, fields)).info;
     }
@@ -1695,7 +1724,7 @@ class ECCCryptoLibrary {
     async openWrapV3(kind, wrapped, options) {
         const W = 'openWrapV3';
         const given = this._v3Given(options);
-        const { plain, use } = await this._unsealV3(kind, wrapped, given, W);
+        const { plain, use } = await this._unsealV3(this._v3Wrap(kind, W), wrapped, given, W);
         // 8. The plaintext.
         try {
             if (kind === 'teampriv') {
@@ -1711,21 +1740,46 @@ class ECCCryptoLibrary {
     }
 
     /** Steps 0 to 7 of the reader: what a wrap holds, for the caller to judge and to overwrite. @private */
-    async _unsealV3(kind, wrapped, options, W) {
+    async _unsealV3(wrap, wrapped, options, W) {
         const E = CRYPTO_ERROR_CODES;
         const { suiteId, context, privateKey, storedPublicKey, teamKeys } = options;
-        const wrap = this._v3Wrap(kind, W);
-        const { use } = wrap;
+        const { kind, use } = wrap;
         const kem = await this._crypto().hybridKem(use).ready();
         const own = await this._v3OwnKey(kem, privateKey, storedPublicKey, W);
+        const bytes = this._wrapBytes(wrap, wrapped, suiteId, W);
+        // 5. The KEM output's one-time point.
+        const sealedFrom = 8 + kem.kemOutputLength();
+        const kemOutput = bytes.subarray(8, sealedFrom);
+        try {
+            await kem.checkKemOutput(kemOutput);
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            this._fail(E.WRAP_INVALID, W + '.kem-output', error);
+        }
+        // 6. The context, and the public keys a team private-key list is checked against.
+        const info = await this._v3Step(W + '.context', W, () => this._v3Info(wrap, context, own, W));
+        const listed = (key, length) => key instanceof Uint8Array && key.length === length;
+        if (kind === 'teampriv' && !(teamKeys && listed(teamKeys.classical, 97)
+            && listed(teamKeys.hybrid, kem.publicLength()))) this._fail(E.WRAP_INVALID, W + '.context');
+        // 7. Opening.
+        return { plain: await this._v3Open(use, privateKey, kemOutput, bytes.subarray(sealedFrom), info, W), use };
+    }
+
+    /**
+     * Steps 1 to 4 of the reader: the bytes of a wrap whose header, length and spelling are what `wrap` says. A
+     * version above the wrap's own is one this build has no reader of for this kind of wrap.
+     * @private
+     */
+    _wrapBytes(wrap, wrapped, suiteId, W) {
+        const E = CRYPTO_ERROR_CODES;
         // 1. The family and the version, from the first bytes alone.
         const encoded = typeof wrapped === 'string' ? wrapped : '';
         const head = this._base64Head(encoded);
         if (head.length < 8 || !this._sameBytes(head.subarray(0, 4), this.V2_MAGIC)) {
             this._fail(E.WRAP_INVALID, W + '.version');
         }
-        if (head[4] > this.V3_VERSION) this._fail(E.WRAP_UNSUPPORTED, W + '.version');
-        if (head[4] !== this.V3_VERSION) this._fail(E.WRAP_INVALID, W + '.version');
+        if (head[4] > wrap.version) this._fail(E.WRAP_UNSUPPORTED, W + '.version');
+        if (head[4] !== wrap.version) this._fail(E.WRAP_INVALID, W + '.version');
         // 2. The purpose.
         if (head[5] !== wrap.purpose) this._fail(E.WRAP_INVALID, W + '.purpose');
         // 3. The suite: the wire's against the row's, then the row's against what this build has. A suite this build
@@ -1746,22 +1800,7 @@ class ECCCryptoLibrary {
         if (bytes.length < wrap.least || bytes.length > wrap.most) {
             this._fail(E.WRAP_INVALID, W + '.header-and-length');
         }
-        // 5. The KEM output's one-time point.
-        const sealedFrom = 8 + kem.kemOutputLength();
-        const kemOutput = bytes.subarray(8, sealedFrom);
-        try {
-            await kem.checkKemOutput(kemOutput);
-        } catch (error) {
-            if (_isUnavailable(error)) throw error;
-            this._fail(E.WRAP_INVALID, W + '.kem-output', error);
-        }
-        // 6. The context, and the public keys a team private-key list is checked against.
-        const info = await this._v3Step(W + '.context', W, () => this._v3Info(wrap, context, own, W));
-        const listed = (key, length) => key instanceof Uint8Array && key.length === length;
-        if (kind === 'teampriv' && !(teamKeys && listed(teamKeys.classical, 97)
-            && listed(teamKeys.hybrid, kem.publicLength()))) this._fail(E.WRAP_INVALID, W + '.context');
-        // 7. Opening.
-        return { plain: await this._v3Open(use, privateKey, kemOutput, bytes.subarray(sealedFrom), info, W), use };
+        return bytes;
     }
 
     /**
@@ -1955,7 +1994,7 @@ class ECCCryptoLibrary {
         try {
             const sealed = await this._sealV3(wrap, plain, own, context, W);
             try {
-                opened = (await this._unsealV3(kind, sealed.wrapped,
+                opened = (await this._unsealV3(wrap, sealed.wrapped,
                     { suiteId: sealed.suiteId, context, privateKey, teamKeys }, W)).plain;
             } catch (error) {
                 if (_isUnavailable(error)) throw error;
@@ -1986,7 +2025,7 @@ class ECCCryptoLibrary {
         const { context, teamKeys } = given;
         const wrap = this._v3Wrap('teampriv', W);
         const checked = await this._v3Recipient(wrap.use, publicKey, W);
-        const { plain, use } = await this._unsealV3('teampriv', wrapped, given, W);
+        const { plain, use } = await this._unsealV3(wrap, wrapped, given, W);
         let list = null;
         try {
             const keys = await this._openTeamKeyList(use, plain, context.epoch, teamKeys, W);
@@ -2086,6 +2125,305 @@ class ECCCryptoLibrary {
         const record = (suite, secret) => [new Uint8Array([suite >> 8, suite & 0xff]), this._u32(generation),
             this._u32(secret.length), secret];
         return this._concatBytes([...record(this.V3_CLASSICAL_KEY, classical), ...record(this.V3_HYBRID_KEY, seed)]);
+    }
+
+    // --- Notes: docs/design/vault-note-encryption-v1.md ----------------------------------------------------------
+
+    /**
+     * What the caller of a note's wrap states, checked and copied: the suite, the note or link, its owner, the
+     * revision (a link's is always 1), and which key. `code` is what a bad value answers. @private
+     */
+    _v4Given(kind, options, where, code) {
+        if (!Object.prototype.hasOwnProperty.call(this.V4_WRAPS, kind)) {
+            this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, where + '.kind');
+        }
+        const known = this.V4_WRAPS[kind];
+        const { suiteId = '0x' + known.p384[0].toString(16).padStart(4, '0'), subjectId, recipientId, revision,
+                recipientGeneration, privateKey, storedPublicKey, recipientPublicKey } = options || {};
+        return {
+            kind, known, suiteId, privateKey, code, where,
+            storedPublicKey: this._ownBytes(storedPublicKey), recipientPublicKey: this._ownBytes(recipientPublicKey),
+            subjectId, recipientId, revision: kind === 'notelink' ? 1 : revision, recipientGeneration,
+        };
+    }
+
+    /** The context of a hybrid wrap of a note, in version 3's words. @private */
+    _v4HybridContext(given) {
+        return {
+            subjectType: given.known.subject, subjectId: given.subjectId, recipientType: 'user',
+            recipientId: given.recipientId, recipientKeySuite: this.V3_KEY_SUITE_ID,
+            recipientGeneration: given.recipientGeneration, epoch: given.revision,
+        };
+    }
+
+    /** HKDF info and associated data of a wrap to a P-384 key. @private */
+    _v4Transcript(wrap, given) {
+        const where = given.where + '.context';
+        if (typeof given.subjectId !== 'string' || typeof given.recipientId !== 'string'
+            || typeof given.revision !== 'number') this._fail(given.code, where);
+        const z = new Uint8Array([0]);
+        const context = this._concatBytes([
+            this._v2Uuid(given.subjectId, where, given.code), z, this._v2Uuid(given.recipientId, where, given.code), z,
+            this._v2Epoch(given.revision, where, given.code),
+        ]);
+        return { info: this._concatBytes([new TextEncoder().encode(wrap.label), z, context]),
+                 aad: this._concatBytes([wrap.header, context]) };
+    }
+
+    /**
+     * Wrap a key of 32 bytes for a note's or a link's owner. Written to a P-384 key unless `suiteId` names the hybrid
+     * suite; `recipientPublicKey` is a CryptoKey for the first and 1,665 bytes for the second.
+     * @private
+     */
+    async _sealWrapV4(kind, raw, options, W) {
+        const E = CRYPTO_ERROR_CODES;
+        const given = this._v4Given(kind, options, W, E.INVALID_INPUT);
+        const { known, suiteId } = given;
+        const named = table => '0x' + table[0].toString(16).padStart(4, '0');
+        if (suiteId === named(known.hybrid)) {
+            const wrap = this._suiteWrap(kind, this.V4_VERSION, known.hybrid, W);
+            const recipient = await this._v3Recipient(wrap.use, given.recipientPublicKey, W);
+            return (await this._sealV3(wrap, raw, recipient, this._v4HybridContext(given), W)).wrapped;
+        }
+        if (suiteId !== named(known.p384)) this._fail(E.INVALID_INPUT, W + '.suite');
+        const wrap = this._suiteWrap(kind, this.V4_VERSION, known.p384, W);
+        const { info, aad } = this._v4Transcript(wrap, given);
+        const { kemOutput, shared } = await this._crypto().kem(wrap.use).encapsulate(given.recipientPublicKey);
+        const key = await this._deriveV2WrappingKey(wrap.use, shared, info);
+        const nonce = this._randomBytes(12);
+        const sealed = await this._crypto().aead(wrap.use).seal(key, nonce, raw, aad);
+        const bytes = this._concatBytes([wrap.header, new Uint8Array(kemOutput), nonce, new Uint8Array(sealed)]);
+        if (bytes.length !== wrap.most || bytes[8] !== 0x04) this._fail(E.CRYPTO_OPERATION_FAILED, W + '.length');
+        return this._arrayBufferToBase64(bytes.buffer);
+    }
+
+    /** The 32 bytes a wrap of a note or a link holds; the caller overwrites them. @private */
+    async _openWrapV4(kind, wrapped, options, W) {
+        const E = CRYPTO_ERROR_CODES;
+        const given = this._v4Given(kind, options, W, E.WRAP_INVALID);
+        const { known, suiteId, privateKey, storedPublicKey } = given;
+        if (suiteId === '0x' + known.hybrid[0].toString(16).padStart(4, '0')) {
+            const wrap = this._suiteWrap(kind, this.V4_VERSION, known.hybrid, W);
+            const { plain } = await this._unsealV3(
+                wrap, wrapped, { suiteId, context: this._v4HybridContext(given), privateKey, storedPublicKey }, W);
+            return plain;     // 32 bytes: the wrap's one length leaves no other
+        }
+        const wrap = this._suiteWrap(kind, this.V4_VERSION, known.p384, W);
+        const bytes = this._wrapBytes(wrap, wrapped, suiteId, W);
+        let oneTimeKey;
+        try {
+            // Not every engine refuses the point's other spellings, 06 and 07 first.
+            if (bytes[8] !== 0x04) this._fail(E.WRAP_INVALID, W + '.point');
+            oneTimeKey = await this._importRawPublicKey(bytes.slice(8, 105).buffer);
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            this._fail(E.WRAP_INVALID, W + '.point', error);
+        }
+        const { info, aad } = this._v4Transcript(wrap, given);
+        const shared = await this._crypto().kem(wrap.use).decapsulate(privateKey, oneTimeKey);
+        const key = await this._deriveV2WrappingKey(wrap.use, shared, info);
+        try {
+            return new Uint8Array(
+                await this._crypto().aead(wrap.use).open(key, bytes.slice(105, 117), bytes.slice(117), aad));
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            return this._fail(E.WRAP_FAILED, W + '.open', error);
+        }
+    }
+
+    /** The smallest block that holds so many bytes, or 0 where none does. @private */
+    _noteBlockSize(bytes) {
+        const small = this.NOTE_SMALL_BLOCKS.find(size => size >= bytes);
+        const size = small || Math.ceil(bytes / this.NOTE_BLOCK_STEP) * this.NOTE_BLOCK_STEP;
+        return size <= this.NOTE_MAX_BLOCK ? size : 0;
+    }
+
+    /** The block a note or a link is encrypted as (section 3 of the design). @private */
+    _noteBlock(texts, savedAt, where) {
+        const bad = (part) => this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, where + part);
+        if (!Number.isInteger(savedAt) || savedAt < 0 || savedAt > this.NOTE_MAX_TIME) bad('.savedAt');
+        const fields = texts.map((text) => {
+            if (typeof text !== 'string') bad('.text');
+            const bytes = new TextEncoder().encode(text);
+            // Half of a surrogate pair would come back as another character.
+            if (new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) !== text) bad('.text');
+            return bytes;
+        });
+        const size = this._noteBlockSize(fields.reduce((sum, field) => sum + field.length, this.NOTE_FIXED_BYTES));
+        if (!size) bad('.length');
+        const block = new Uint8Array(size);
+        const view = new DataView(block.buffer);
+        block.set(this.NOTE_MAGIC, 0);
+        block.set(this._v2U64(savedAt, where + '.savedAt', CRYPTO_ERROR_CODES.INVALID_INPUT), 4);
+        let at = 12;
+        for (const field of fields) {
+            view.setUint32(at, field.length, false);
+            block.set(field, at + 4);
+            at += 4 + field.length;
+        }
+        return block;
+    }
+
+    /** What a block holds, or CONTENT_INVALID where it breaks any rule of its section. @private */
+    _readNoteBlock(block, where) {
+        const bad = cause => this._fail(CRYPTO_ERROR_CODES.CONTENT_INVALID, where + '.block', cause);
+        const size = block.length;
+        if (!size || size > this.NOTE_MAX_BLOCK || this._noteBlockSize(size) !== size) bad();
+        if (!this._sameBytes(block.subarray(0, 4), new Uint8Array(this.NOTE_MAGIC))) bad();
+        const view = new DataView(block.buffer, block.byteOffset, size);
+        const savedAt = view.getUint32(4, false) * 0x100000000 + view.getUint32(8, false);
+        if (savedAt > this.NOTE_MAX_TIME) bad();
+        const texts = [];
+        let at = 12;
+        for (let i = 0; i < 3; i++) {
+            if (size - at < 4) bad();
+            const length = view.getUint32(at, false);
+            at += 4;
+            if (length > size - at) bad();
+            try {
+                texts.push(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+                    .decode(block.subarray(at, at + length)));
+            } catch (error) {
+                bad(error);
+            }
+            at += length;
+        }
+        for (; at < size; at++) if (block[at] !== 0) bad();
+        return { title: texts[0], text: texts[1], message: texts[2], savedAt };
+    }
+
+    /** Seal a block under a new key, and hand that key to `keep`; the key is overwritten after. @private */
+    async _sealNoteText(texts, savedAt, context, keep, W) {
+        const block = this._noteBlock(texts, savedAt === undefined ? Date.now() : savedAt, W);
+        const raw = this._randomBytes(32);
+        try {
+            const key = await this._crypto().aead('name').importRaw(raw, true, ['encrypt', 'decrypt']);
+            const kept = await keep(raw);
+            return { ...kept, sealedText: (await this.encryptFileV2(block, key, context)).bytes };
+        } finally {
+            raw.fill(0);
+            block.fill(0);
+        }
+    }
+
+    /** Open a sealed text under the 32 bytes of its key, which are overwritten. @private */
+    async _openNoteText(sealedText, raw, context, W) {
+        let block = null;
+        try {
+            const bytes = sealedText instanceof Uint8Array ? sealedText : new Uint8Array(sealedText || []);
+            if (bytes.length > this.NOTE_MAX_SEALED) this._fail(CRYPTO_ERROR_CODES.CONTENT_INVALID, W + '.length');
+            this.refuseNewerContent(bytes);
+            const key = await this._crypto().aead('name').importRaw(raw, true, ['encrypt', 'decrypt']);
+            block = new Uint8Array(await this.decryptFileV2(bytes, key, context));
+            return this._readNoteBlock(block, W);
+        } finally {
+            raw.fill(0);
+            if (block) block.fill(0);
+        }
+    }
+
+    /**
+     * Encrypt a note for its owner, under a key made here for this save alone.
+     *
+     * @param {{title: string, text: string}} note
+     * @param {{noteId: string, ownerId: string, revision: number, savedAt: (number|undefined)}} context what the server
+     *   will keep it under; `savedAt` in milliseconds, now where it is left out
+     * @param {CryptoKey} ownerPublicKey the owner's P-384 key
+     * @returns {Promise<{sealedKey: string, sealedText: Uint8Array}>}
+     */
+    async sealNote(note, context, ownerPublicKey) {
+        const W = 'sealNote';
+        const { noteId, ownerId, revision, savedAt } = context || {};
+        const { title, text } = note || {};
+        return this._sealNoteText([title, text, ''], savedAt,
+            { vaultId: ownerId, objectId: noteId, dekEpoch: revision },
+            async raw => ({ sealedKey: await this._sealWrapV4('note', raw,
+                { subjectId: noteId, recipientId: ownerId, revision, recipientPublicKey: ownerPublicKey }, W) }), W);
+    }
+
+    /**
+     * Open a note. The context is what the caller asked for and what the server says of it, never what the bytes say.
+     *
+     * @param {{sealedKey: string, sealedText: Uint8Array}} sealed
+     * @param {{noteId: string, ownerId: string, revision: number}} context
+     * @param {CryptoKey|{privateKey: object, suiteId: string, recipientGeneration: number,
+     *   storedPublicKey: (Uint8Array|undefined)}} reader the owner's P-384 key, or their hybrid key and its suite
+     * @returns {Promise<{title: string, text: string, savedAt: number}>}
+     */
+    async openNote(sealed, context, reader) {
+        const W = 'openNote';
+        const { noteId, ownerId, revision } = context || {};
+        const { sealedKey, sealedText } = sealed || {};
+        const raw = await this._openWrapV4('note', sealedKey,
+            { ...this._noteReader(reader), subjectId: noteId, recipientId: ownerId, revision }, W);
+        const { title, text, message, savedAt } = await this._openNoteText(sealedText, raw,
+            { vaultId: ownerId, objectId: noteId, dekEpoch: revision }, W);
+        if (message !== '') this._fail(CRYPTO_ERROR_CODES.CONTENT_INVALID, W + '.block');
+        return { title, text, savedAt };
+    }
+
+    /** A reader of a wrap: a P-384 key alone, or an object that names the suite. @private */
+    _noteReader(reader) {
+        return reader && reader.suiteId ? reader : { privateKey: reader };
+    }
+
+    /**
+     * Encrypt a copy of a note for a public link. `key` is the part of the address after the #: it goes to the person
+     * who makes the link and into no request.
+     *
+     * @param {{title: string, text: string, message: (string|undefined)}} copy
+     * @param {{linkId: string, ownerId: string, savedAt: (number|undefined)}} context
+     * @param {CryptoKey} ownerPublicKey
+     * @returns {Promise<{key: string, ownerKey: string, sealedText: Uint8Array}>}
+     */
+    async sealNoteLink(copy, context, ownerPublicKey) {
+        const W = 'sealNoteLink';
+        const { linkId, ownerId, savedAt } = context || {};
+        const { title, text, message = '' } = copy || {};
+        return this._sealNoteText([title, text, message], savedAt,
+            { vaultId: linkId, objectId: linkId, dekEpoch: 1 },
+            async raw => ({
+                key: this._noteLinkKeyText(raw),
+                ownerKey: await this._sealWrapV4('notelink', raw,
+                    { subjectId: linkId, recipientId: ownerId, recipientPublicKey: ownerPublicKey }, W),
+            }), W);
+    }
+
+    /** Open a link's copy with the key from its address. Gives title, text, message and savedAt. */
+    async openNoteLink(sealedText, key, context) {
+        const W = 'openNoteLink';
+        if (!this.isNoteLinkKey(key)) this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.key');
+        const raw = new Uint8Array(this._base64ToArrayBuffer(key.replace(/-/g, '+').replace(/_/g, '/') + '='));
+        const { linkId } = context || {};
+        return this._openNoteText(sealedText, raw, { vaultId: linkId, objectId: linkId, dekEpoch: 1 }, W);
+    }
+
+    /** The key of one's own link, as it stands in the address, from the copy kept for the owner. */
+    async openNoteLinkKey(ownerKey, context, reader) {
+        const { linkId, ownerId } = context || {};
+        const raw = await this._openWrapV4('notelink', ownerKey,
+            { ...this._noteReader(reader), subjectId: linkId, recipientId: ownerId }, 'openNoteLinkKey');
+        try {
+            return this._noteLinkKeyText(raw);
+        } finally {
+            raw.fill(0);
+        }
+    }
+
+    /** Whether the part of an address after the # is a whole key: 43 characters, the last with nothing to spare. */
+    isNoteLinkKey(key) {
+        return typeof key === 'string' && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(key);
+    }
+
+    /** @private */
+    _noteLinkKeyText(raw) {
+        return this._arrayBufferToBase64(raw.slice().buffer).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    /** The suite a note's wrap names in its header, as "0x0261", to choose which of one's keys to read it with. */
+    noteWrapSuite(wrapped) {
+        const head = this._base64Head(typeof wrapped === 'string' ? wrapped : '');
+        return head.length < 8 ? null : '0x' + ((head[6] << 8) | head[7]).toString(16).padStart(4, '0');
     }
 
     /** A link token's text: UTF-8, checked, with no byte-order mark before it. @private */
@@ -5348,6 +5686,16 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
     unwrapLinkTokenV2: CRYPTO_ERROR_CODES.WRAP_FAILED,
     unwrapPrivateKeyFromWrapped: CRYPTO_ERROR_CODES.WRAP_FAILED,
     unwrapTeamPrivateKeyWithCheck: CRYPTO_ERROR_CODES.WRAP_FAILED,
+
+    // Notes. What a wrap and a content reader answer they keep; the rest is the platform's.
+    sealNote: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    openNote: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    sealNoteLink: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    openNoteLink: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    openNoteLinkKey: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    // Answers of their own, and no failure: listed so the table stays the whole public surface.
+    isNoteLinkKey: CRYPTO_ERROR_CODES.INVALID_INPUT,
+    noteWrapSuite: CRYPTO_ERROR_CODES.WRAP_INVALID,
 
     // Vault-key-encrypted content. The user supplied no secret to reach here, so a failure is
     // never a passphrase problem and must never be reported as one.

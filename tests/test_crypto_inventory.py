@@ -240,7 +240,7 @@ def test_every_version_3_wrap_is_listed_and_none_is_counted_where_only_version_2
     have the version-3 wraps yet."""
     answer = _answer(database(seed(Seeds(_registry_without_post_quantum()))))
     kinds = {k["kind"]: {x["suite"]: x["count"] for x in k["suites"]} for k in answer["kinds"]}
-    version_3 = [s for s in REG.suites if s.kind.startswith("wrap-") and s.key_suite == "dv-key-mlkem1024-p384-cg"]
+    version_3 = [s for s in REG.suites if s.kind.startswith("wrap-") and s.params.get("version") == 3]
     assert len(version_3) == 5
     assert {s.name: kinds[s.kind].get(s.name) for s in version_3} == {s.name: 0 for s in version_3}
     assert all(sum(kinds[s.kind].values()) > 0 for s in version_3)

@@ -1,0 +1,16 @@
+{
+  "schema": "dockvault-crypto-manifest-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "notes encrypted in the browser v1",
+  "vectors": [
+    {
+      "path": "note-v1.json",
+      "sha256": "84cc3467bd7007208de373e13311bbbce3915e07662a4229d9880abf586e4a87"
+    },
+    {
+      "path": "note-v1-refusals.json",
+      "sha256": "bb0634431371ae04b35b3b941c2f5e371a416b01ff30b253a172a37343bda094"
+    }
+  ]
+}

@@ -100,6 +100,11 @@ const CryptoProviders = (() => {
         'wrap.teampriv.v3': { suite: 'dv-wrap-teampriv-mlkem1024-p384-v3', unlisted: HPKE_PARTS },
         'wrap.index.v3': { suite: 'dv-wrap-index-mlkem1024-p384-v3', unlisted: HPKE_PARTS },
         'wrap.linktoken.v3': { suite: 'dv-wrap-linktoken-mlkem1024-p384-v3', unlisted: HPKE_PARTS },
+        // The key of a note, and of a public link to one, for its owner.
+        'wrap.note': { suite: 'dv-wrap-note-p384-gcm-v4' },
+        'wrap.notelink': { suite: 'dv-wrap-notelink-p384-gcm-v4' },
+        'wrap.note.hybrid': { suite: 'dv-wrap-note-mlkem1024-p384-v4', unlisted: HPKE_PARTS },
+        'wrap.notelink.hybrid': { suite: 'dv-wrap-notelink-mlkem1024-p384-v4', unlisted: HPKE_PARTS },
         // The sealed proof key binds a digest of its public point.
         'wrap.proofkey': { suite: 'dv-wrap-proofkey-gcm-v2', unlisted: { hash: 'SHA-256' } },
         'content.legacy': { suite: 'dv-content-zk-gcm-legacy' },
