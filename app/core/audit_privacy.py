@@ -255,6 +255,8 @@ _IDENTIFIER_KEYS = (
     "proof_rows_deleted",
     # a person's post-quantum key: its key type, its number among their keys of that type, and its id
     "key_suite", "generation", "component_id",
+    # an envelope write that retired a person's post-quantum keys: the ids of the keys retired, and the one given up
+    "retired", "gave_up",
     # a person's statement about their own keys: its form (kit-acknowledged, web-only, ...), never what it names
     "statement",
     # a person deleted with their data from the host: how many of their vaults' directories could not be removed;
@@ -342,6 +344,9 @@ DETAIL_KEYS.update({
     # how many secure rooms a change of an account's provider groups left without an administrator (a list of the
     # rooms is never recorded)
     "rooms_left_without_admin": COUNT,
+    # how many vaults a giving up of a post-quantum key named as lost, and how many of the person's rows it kept
+    # (which vaults is never recorded)
+    "vaults_lost": COUNT, "rows_kept": COUNT,
     # how many of an upload link's files a move into its owner's main vault moved, and how many it did not (their
     # names are never recorded here: each file moved has its own file_move row)
     "moved": COUNT, "not_moved": COUNT,

@@ -908,9 +908,29 @@ class PrivateKeyUpdateRequest(BaseModel):
     encrypted_private_key: str = Field(..., description="password-encrypted private-key blob")
     pop: Optional[KeyUpdatePoP] = Field(None, description="required proof of possession")
     # The SHA-256 of the stored envelope the page read (lowercase hex), and the ids of the person's keys, active
-    # and waiting, whose seeds the new envelope holds (envelope design, section 9).
+    # and waiting, whose seeds the new envelope holds (envelope design, section 9). Read loosely here and checked by
+    # _ReplaceFields on the replace form: the retire form, which names keys to retire, is read as signed instead,
+    # and a field of the wrong shape there is a malformed key proof, not a field error.
+    replaces: Optional[Any] = None
+    keeps: Optional[Any] = None
+
+
+class _ReplaceFields(BaseModel):
+    """The two fields of the replace form, as the replace form takes them."""
     replaces: Optional[str] = Field(None, pattern=r"^[0-9a-f]{64}$")
     keeps: Optional[List[uuid.UUID]] = None
+
+
+def _replace_fields(request: PrivateKeyUpdateRequest) -> _ReplaceFields:
+    """The replace form's ``replaces`` and ``keeps``, or the framework's 422 (request-invalid) with its field
+    errors."""
+    from fastapi.exceptions import RequestValidationError
+    from pydantic import ValidationError
+    try:
+        return _ReplaceFields.model_validate({"replaces": request.replaces, "keeps": request.keeps})
+    except ValidationError as exc:
+        raise RequestValidationError(
+            [{**error, "loc": ("body", *error["loc"])} for error in exc.errors(include_url=False)]) from None
 
 
 # One indistinguishable failure for every reason a proof can fail. Telling a caller WHICH part of
@@ -1004,6 +1024,12 @@ async def update_private_key(
     from app.api.api_server import _enforce_step_up
     _enforce_step_up(db, current_user, http_request, "account.encryption_key.replace")
     _ecc_rate_limit(current_user, "key_update")
+    from app.services import hybrid_keys
+    # A write that names keys to retire is the retire form: one proof, operation 0x0A, and no pop.
+    raw = await _raw_body(http_request) if http_request is not None else None
+    if raw is not None and hybrid_keys.names_keys_to_retire(raw):
+        return await _retire_private_key(http_request, raw, current_user, db)
+    fields = _replace_fields(request)
 
     # STEP 1 - validate the request WITHOUT parsing the envelope. A malformed request is refused
     # here and does NOT consume a challenge, so an honest client cannot destroy its own in-flight
@@ -1045,16 +1071,17 @@ async def update_private_key(
         cid = uuid.UUID(str(pop.challenge_id))
     except (ValueError, AttributeError, TypeError):
         raise HTTPException(status_code=400, detail="pop.challenge_id is not a valid challenge id")
+    if http_request is not None and http_request.headers.get(zk_key_proof.HEADER_NAME):
+        raise HybridKeyRefusal("retire-proof-without-retires")
     # An envelope of version 2 is written only over the bytes its writer read, and so is any envelope a client writes
     # that lists that format in X-DV-Crypto: such a write without `replaces` is refused before anything is consumed.
     # Without the header, an older-format body over an older-format envelope is taken without it, as before. Where
     # no envelope is stored there is nothing to name, and none is asked for.
-    from app.services import hybrid_keys
     listed_new = hybrid_keys.lists_new_envelope(http_request.headers if http_request is not None else None)
     asks_replaces = listed_new or pq_wrap_marker.is_newer_envelope(request.encrypted_private_key)
-    if request.replaces is None and keypair.encrypted_private_key is not None and asks_replaces:
+    if fields.replaces is None and keypair.encrypted_private_key is not None and asks_replaces:
         raise hybrid_keys.HybridKeyRefusal("replaces-required")
-    named_nothing = request.replaces is None and keypair.encrypted_private_key is None and asks_replaces
+    named_nothing = fields.replaces is None and keypair.encrypted_private_key is None and asks_replaces
     # Read before the commit that spends the challenge: the account may go meanwhile, which the write then answers
     # (account-gone), instead of a read of rows that are no longer there.
     public_key, user_id = keypair.public_key, current_user.id
@@ -1106,10 +1133,47 @@ async def update_private_key(
     from app.api.hybrid_key_routes import _write
     at = hybrid_keys.now()
     answer = await _write(db, lambda: hybrid_keys.replace_envelope(
-        db, user_id, request.encrypted_private_key, request.replaces, list(request.keeps or ()), at, named_nothing))
+        db, user_id, request.encrypted_private_key, fields.replaces, list(fields.keeps or ()), at, named_nothing))
     _audit_zk(db, current_user, "zk_passphrase_changed",
               resource_id=user_id, resource_type="user")
     return answer
+
+
+async def _retire_private_key(http_request: Request, raw: bytes, current_user: User, db: Session):
+    """The retire form of PUT /ecc/keys/private (key-proof design, 14.5): its shape before anything is spent (a pop,
+    or no proof of 0x0A; the key proof's header; the body read as signed; the envelope's size and spelling); then
+    the account challenge is spent; then, under the locks, the proof and what the write may do
+    (hybrid_keys.retire_envelope)."""
+    from app.api.api_server import _in_a_worker_thread
+    from app.api.hybrid_key_routes import _identity_mac, _proof_challenge, _write
+    from app.core import pq_wrap_marker
+    from app.services import hybrid_keys
+    if json.loads(raw).get("pop") is not None or not http_request.headers.get(zk_key_proof.HEADER_NAME):
+        raise HybridKeyRefusal("retires-needs-retire-proof")
+    identity_mac = _identity_mac(http_request, None, hybrid_keys.ACCOUNT_PROOF_REQUIRED)
+    value = hybrid_keys.read_retire_body(raw)
+    envelope = value["encrypted_private_key"]
+    try:
+        envelope_bytes = len(envelope.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise HTTPException(status_code=400, detail="encrypted_private_key is malformed")
+    if not envelope:
+        raise HTTPException(status_code=400, detail="encrypted_private_key is required")
+    if envelope_bytes > _MAX_ENVELOPE_BYTES:
+        raise HTTPException(status_code=400, detail="encrypted_private_key is too large")
+    if pq_wrap_marker.refused_spelling(envelope):
+        raise HTTPException(status_code=400, detail="encrypted_private_key is malformed")
+    if db.query(UserKeyPair.id).filter(UserKeyPair.user_id == current_user.id).first() is None:
+        raise HTTPException(status_code=404, detail="No encryption key is set up for this account.")
+    user_id, username, at = current_user.id, current_user.username, hybrid_keys.now()
+    challenge_id = _proof_challenge(http_request)
+    if value["gives_up"] is not None:
+        # Before anything is spent or written: busy there spends nothing.
+        await _in_a_worker_thread(db, hybrid_keys.look_ahead, db, user_id)
+    captured = await _write(db, lambda: hybrid_keys.consume_account_challenge(
+        db, user_id, challenge_id, hybrid_keys.OP_ENVELOPE_RETIRE, at))
+    return await _write(db, lambda: hybrid_keys.retire_envelope(
+        db, user_id, username, value, raw, captured, identity_mac, at))
 
 
 # NOTE: POST /ecc/vaults (create_vault_with_ecc) was REMOVED. It was a dead,

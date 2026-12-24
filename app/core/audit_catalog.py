@@ -385,6 +385,8 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("zk_keypair_registered", "zero_knowledge", "Encryption keys set up", "notice"),
     # A person's own statement about their keys: a recovery kit saved, or that they use only the web app.
     AuditAction("zk_account_statement", "zero_knowledge", "Statement about one's encryption keys", "notice"),
+    # An envelope write that removed some of a person's keys by name (a restore from a recovery kit).
+    AuditAction("zk_key_components_retired", "zero_knowledge", "Encryption keys removed", "warning"),
     AuditAction("zk_member_key_granted", "zero_knowledge", "Vault key given to a member", "notice"),
     AuditAction("zk_member_key_revoked", "zero_knowledge", "Member's vault keys removed", "notice"),
     AuditAction("zk_names_sealed", "zero_knowledge", "File names encrypted in the browser", "info"),

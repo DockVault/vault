@@ -348,7 +348,9 @@ READS_ITS_BODY = {
     # The bytes of a body the route also declares, for the proof over them.
     ("ecc_router.py", "_raw_body"): [
         "PUT /ecc/vaults/{vault_id}/index-key", "PUT /ecc/vaults/{vault_id}/key-proof",
-        "POST /ecc/vaults/{vault_id}/members", "POST /ecc/vaults/{vault_id}/rekey"],
+        "POST /ecc/vaults/{vault_id}/members", "POST /ecc/vaults/{vault_id}/rekey",
+        # the retire form of the envelope write: one proof over the bytes, operation 0x0A
+        "PUT /ecc/keys/private"],
 }
 
 

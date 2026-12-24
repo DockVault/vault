@@ -1270,7 +1270,8 @@ of each. The loss read (`GET /ecc/keys/loss?for=restore`, `docs/design/vault-pri
 section 10, step 3) names the same thing in the same form: each vault it lists carries its `epochs` or its
 `generations` beside `whole` and `files`. The page sends back what it showed, as it read it, and works
 nothing out itself. Named by the read and not bound: whether a vault is lost in whole (`whole`), how many
-files nobody could open afterwards (`files`) and how many saved link addresses are lost (`links_lost`).
+files no other holder who may manage the vault is known to have opened, so that they may be lost for good
+(`files`), and how many saved link addresses are lost (`links_lost`).
 They are told to the person, never sent back. The server computes the loss again under its locks and
 compares the two as sets of vault, kind and number. Anything more than was confirmed is a difference, and so
 is anything less: an epoch or generation more or fewer, a vault more or fewer, and a vault whose kind changed

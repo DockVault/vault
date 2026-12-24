@@ -710,3 +710,306 @@ def test_a_challenge_answered_for_an_account_going_away_is_account_gone(pg, monk
     finally:
         db.close()
     assert refused.value.reason == hybrid_keys.WIRE_REASONS["account-gone"]
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Giving up a key: the retire form of the envelope write (key proof, 14.5), under its locks
+# --------------------------------------------------------------------------------------------------------------
+
+SEEDS_NEXT = '{"v":2,"envelope":"the seeds the kit holds"}'
+BLOB = "eA=="
+
+
+def _retiring(monkeypatch, loss=()):
+    """The identity proof taken as passed (the offline tests check it), the loss read stood in for unless ``loss`` is
+    None (then the loss read's own function answers), and the audit rows queued for after the commit collected."""
+    from app.services import key_loss
+    monkeypatch.setattr(hybrid_keys, "check_identity", lambda *a: None)
+    if loss is not None:
+        monkeypatch.setattr(key_loss, "lost_vaults", lambda db, user_id: list(loss))
+    audits = []
+    monkeypatch.setitem(after_commit._HANDLERS, hybrid_keys.RETIRE_AUDIT, lambda items: audits.extend(items))
+    return audits
+
+
+def _retire(pg, who, *, keeps=(), retires=(), gives_up=None, lost=(), replaces=SEEDS_SHA256):
+    from app.services import signed_bodies
+    raw = signed_bodies.compact({"encrypted_private_key": SEEDS_NEXT, "replaces": replaces,
+                                 "keeps": [str(k) for k in keeps], "retires": [str(k) for k in retires],
+                                 "lost_vaults": list(lost), "gives_up": None if gives_up is None else str(gives_up)})
+    value = signed_bodies.value_of(raw)
+    db = pg.factory()
+    try:
+        return deadlock_retry.run(db, lambda: hybrid_keys.retire_envelope(db, who, "ada", value, raw, {}, b"m", NOW))
+    finally:
+        db.close()
+
+
+def _wrap_row(db, vault_id, recipient, component, kind, epoch, **values):
+    fields = dict(id=uuid.uuid4(), kind=kind, subject_type="vault", subject_id=vault_id, vault_id=vault_id,
+                  recipient_type="user", recipient_id=recipient, recipient_user_component_id=component, epoch=epoch,
+                  wrap_suite_id=0x0204, blob=BLOB)
+    fields.update(values)
+    row = m.KeyWrap(**fields)
+    db.add(row)
+    db.flush()
+    return row.id
+
+
+def _member(db, vault_id, user_id, number, label):
+    """A member's key row of ``vault_id`` at ``number``: holding a version-2 wrap under ``label``, or none."""
+    holds = not label.startswith("NO-V2-WRAP-")
+    db.add(m.VaultMemberKey(vault_id=vault_id, user_id=user_id, key_version=number, is_active=True,
+                            encrypted_dek="d" if holds else None, ephemeral_public_key="e" if holds else None,
+                            wrapping_algorithm=label))
+    db.flush()
+
+
+def _giving_up_world(pg) -> SimpleNamespace:
+    """A person with a key in use and one waiting, another person, and a row of every kind sealed to the key in use:
+
+    - a direct vault whose epoch 1 the person holds in version 2 (its row goes) and whose epoch 2 no one does (its
+      row is kept); another person's row of epoch 2 stays as it is; a name-index row goes;
+    - a hierarchical vault whose generation 1 the person holds in version 2 with each of its epochs' entries (its
+      team private-key row goes), and whose generation 2 the person holds in version 2 but whose epoch 3 has no
+      entry (its row is kept); the team data-key rows, sealed to the vault's team keys, stay;
+    - a link-token row of no vault, which goes."""
+    with pg.factory() as db:
+        ada, bob = (m.User(id=uuid.uuid4(), username=n + uuid.uuid4().hex[:8], password_hash="x",
+                           role=m.RoleEnum.USER, is_active=True) for n in ("ada", "bob"))
+        db.add_all([ada, bob])
+        db.flush()
+        db.add(m.UserKeyPair(user_id=ada.id, public_key="classical", encrypted_private_key=SEEDS, fingerprint="f" * 64))
+        in_use = m.UserKeyComponent(id=uuid.uuid4(), user_id=ada.id, key_suite_id=0x0102, generation=1,
+                                    public_key="in use", fingerprint=hybrid_keys.fingerprint(KEY_OLD),
+                                    status="active", created_at=NOW, pop_verified_at=NOW)
+        waiting = m.UserKeyComponent(id=uuid.uuid4(), user_id=ada.id, key_suite_id=0x0102, generation=2,
+                                     public_key="waiting", fingerprint=hybrid_keys.fingerprint(KEY_NEW),
+                                     status="pending-pop", created_at=NOW)
+        theirs = m.UserKeyComponent(id=uuid.uuid4(), user_id=bob.id, key_suite_id=0x0102, generation=1,
+                                    public_key="theirs", fingerprint=hybrid_keys.fingerprint(KEY_OLD),
+                                    status="active", created_at=NOW, pop_verified_at=NOW)
+        db.add_all([in_use, waiting, theirs])
+        db.add(m.UserKeyGeneration(user_id=ada.id, key_suite_id=0x0102, last_generation=2))
+        db.add(m.UserKeyGeneration(user_id=bob.id, key_suite_id=0x0102, last_generation=1))
+        db.flush()
+        direct = m.Vault(id=uuid.uuid4(), name="d", owner_id=ada.id, type="zero_knowledge")
+        team_key = json.dumps({"1": {"wrapped_dek": "w", "team_key_version": 1},
+                               "2": {"wrapped_dek": "w", "team_key_version": 2}})
+        hier = m.Vault(id=uuid.uuid4(), name="h", owner_id=ada.id, type="zero_knowledge",
+                       key_wrapping_mode="hierarchical", team_key=team_key)
+        db.add_all([direct, hier])
+        db.flush()
+        _member(db, direct.id, ada.id, 1, "ECDH-P384-AES-GCM-DIRECT-V2")
+        _member(db, direct.id, ada.id, 2, "NO-V2-WRAP-DIRECT")
+        _member(db, hier.id, ada.id, 1, "ECDH-P384-AES-GCM-TEAMPRIV-V2")
+        _member(db, hier.id, ada.id, 2, "ECDH-P384-AES-GCM-TEAMPRIV-V2")
+        teams = {}
+        for generation in (1, 2):
+            team = m.VaultTeamKeyComponent(id=uuid.uuid4(), vault_id=hier.id, team_generation=generation,
+                                           role="wrap", key_suite_id=0x0102, public_key=f"team {generation}",
+                                           fingerprint="b" * 96, status="active")
+            db.add(team)
+            db.flush()
+            teams[generation] = team.id
+        team_rows = []
+        for epoch, generation in ((1, 1), (2, 2), (3, 2)):
+            row = m.KeyWrap(id=uuid.uuid4(), kind="team", subject_type="vault", subject_id=hier.id,
+                            vault_id=hier.id, recipient_type="team", recipient_id=hier.id,
+                            recipient_team_component_id=teams[generation], epoch=epoch, wrap_suite_id=0x0213,
+                            blob=BLOB)
+            db.add(row)
+            db.flush()
+            team_rows.append(row.id)
+        w = SimpleNamespace(ada=ada.id, bob=bob.id, in_use=in_use.id, waiting=waiting.id, direct=direct.id,
+                            hier=hier.id, team_rows=team_rows)
+        w.direct_1 = _wrap_row(db, direct.id, ada.id, in_use.id, "direct", 1)
+        w.direct_2 = _wrap_row(db, direct.id, ada.id, in_use.id, "direct", 2)
+        w.theirs_2 = _wrap_row(db, direct.id, bob.id, theirs.id, "direct", 2)
+        w.index = _wrap_row(db, direct.id, ada.id, in_use.id, "index", 1)
+        w.teampriv_1 = _wrap_row(db, hier.id, ada.id, in_use.id, "teampriv", 1)
+        w.teampriv_2 = _wrap_row(db, hier.id, ada.id, in_use.id, "teampriv", 2)
+        w.link = _wrap_row(db, None, ada.id, in_use.id, "linktoken", 0, link_token_sha256="0" * 64,
+                           subject_type="note-link", subject_id=uuid.uuid4())
+        db.commit()
+    return w
+
+
+def _loss(w):
+    return sorted([{"vault_id": str(w.direct), "epochs": [2]}, {"vault_id": str(w.hier), "generations": [2]}],
+                  key=lambda entry: entry["vault_id"])
+
+
+def test_giving_up_a_key_changes_its_rows_its_status_and_the_envelope_and_nothing_else(pg, monkeypatch):
+    """Every table compared before and after: the key given up is retired by an UPDATE of its status and
+    retired_at, never deleted; the rows sealed to it that keep no version-2 form are kept (kept_at set, the
+    component's state cleared), the others deleted; the envelope is the new one; every other row of every table is
+    as it was. Each row that changed is named."""
+    from app.services import key_loss
+    w = _giving_up_world(pg)
+    audits = _retiring(monkeypatch, loss=None)
+    with pg.factory() as db:
+        assert key_loss.lost_vaults(db, w.ada) == _loss(w)
+        hybrid_keys.look_ahead(db, w.ada)
+    before = _every_table(pg)
+    answer = _retire(pg, w.ada, keeps=[w.waiting], retires=[w.in_use], gives_up=w.in_use, lost=_loss(w))
+    assert answer["retired"] == [str(w.in_use)]
+    changes = _changes(before, _every_table(pg))
+    assert sorted(changes) == ["key_wraps", "user_key_components", "user_keypairs"], sorted(changes)
+    gone, came = (_rows_by_id(rows) for rows in changes["key_wraps"])
+    deleted = {str(i) for i in (w.direct_1, w.index, w.teampriv_1, w.link)}
+    kept = {str(i) for i in (w.direct_2, w.teampriv_2)}
+    assert set(gone) - set(came) == deleted, sorted(set(gone) - set(came))
+    assert set(came) == kept and set(gone) == deleted | kept, sorted(came)
+    for row_id in kept:
+        assert came[row_id] == {**gone[row_id], "kept_at": NOW.isoformat(),
+                                "recipient_user_component_state": None}, row_id
+    gone, came = (_rows_by_id(rows) for rows in changes["user_key_components"])
+    assert list(gone) == list(came) == [str(w.in_use)]
+    assert came[str(w.in_use)] == {**gone[str(w.in_use)], "status": "retired", "retired_at": NOW.isoformat()}
+    gone, came = (_rows_by_id(rows) for rows in changes["user_keypairs"])
+    (pair,) = came
+    assert came[pair]["encrypted_private_key"] == SEEDS_NEXT and came[pair]["updated_at"] != gone[pair]["updated_at"]
+    assert {**came[pair], "encrypted_private_key": SEEDS, "updated_at": gone[pair]["updated_at"]} == gone[pair]
+    assert [a["retired"] for a in audits] == [[str(w.in_use)]] and audits[0]["rows_kept"] == 2
+
+
+def test_each_row_is_judged_by_its_own_kind_whatever_the_vault_is_now(pg, monkeypatch):
+    """A direct row in a vault that is now hierarchical is judged by its epoch's version-2 data key, which no key row
+    of the vault holds (they hold team private keys): it is kept, though generation 1 of the same number keeps its
+    version-2 form. And a team private-key row in a direct vault is judged by its generation, which no key row of the
+    vault holds: it is kept, though the direct epoch 1 of the same number keeps its version-2 data key. A name-index row
+    is never kept, though its number is that of an epoch no one holds in version 2: it goes."""
+    w = _giving_up_world(pg)
+    with pg.factory() as db:
+        direct_in_team = _wrap_row(db, w.hier, w.ada, w.in_use, "direct", 1)
+        team_in_direct = _wrap_row(db, w.direct, w.ada, w.in_use, "teampriv", 1)
+        index_2 = _wrap_row(db, w.direct, w.ada, w.in_use, "index", 2)
+        db.commit()
+    _retiring(monkeypatch, loss=None)
+    _retire(pg, w.ada, keeps=[w.waiting], retires=[w.in_use], gives_up=w.in_use, lost=_loss(w))
+    with pg.factory() as db:
+        kept = {r.id for r in db.query(m.KeyWrap).filter(m.KeyWrap.kept_at.isnot(None))}
+        left = {r.id for r in db.query(m.KeyWrap)}
+    assert {direct_in_team, team_in_direct} <= kept and index_2 not in left
+    assert w.direct_1 not in left and w.teampriv_1 not in left and {w.direct_2, w.teampriv_2} <= kept
+
+
+def test_retiring_a_waiting_key_deletes_nothing_and_keeps_nothing(pg, monkeypatch):
+    """Nothing is sealed to a waiting key: its status alone changes, and the loss is not asked for."""
+    w = _giving_up_world(pg)
+    asked = []
+    _retiring(monkeypatch)
+    from app.services import key_loss
+    monkeypatch.setattr(key_loss, "lost_vaults", lambda db, user_id: asked.append(user_id) or [])
+    before = _every_table(pg)
+    _retire(pg, w.ada, keeps=[w.in_use], retires=[w.waiting])
+    changes = _changes(before, _every_table(pg))
+    assert sorted(changes) == ["user_key_components", "user_keypairs"] and asked == []
+    gone, came = (_rows_by_id(rows) for rows in changes["user_key_components"])
+    assert list(came) == [str(w.waiting)] and came[str(w.waiting)]["status"] == "retired"
+
+
+def test_with_every_place_of_the_loss_reads_taken_the_look_before_the_locks_is_busy_and_writes_nothing(
+        pg, monkeypatch):
+    """Both places held, as by other processes of the deployment: the look a write that gives up a key takes before
+    its locks is busy, and no row of any table changes; once a place is free it looks, writes nothing, and gives the
+    place back."""
+    from sqlalchemy import text
+    from app.core import hash_slots
+    from app.services import key_loss
+    w = _giving_up_world(pg)
+    held = text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = :c")
+    take, give = (text(f"SELECT pg_advisory_{verb}(:c, :k)") for verb in ("lock", "unlock"))
+    before = _every_table(pg)
+    with pg.engine.connect() as another, pg.factory() as db:
+        for place in (1, 2):
+            another.execute(take, {"c": key_loss.PLACES_LOCK, "k": place})
+        with pytest.raises(hash_slots.Busy):
+            hybrid_keys.look_ahead(db, w.ada)
+        assert not db.in_transaction()
+        another.execute(give, {"c": key_loss.PLACES_LOCK, "k": 2})
+        hybrid_keys.look_ahead(db, w.ada)
+        assert not db.in_transaction()
+        assert another.execute(held, {"c": key_loss.PLACES_LOCK}).scalar() == 1
+        another.execute(give, {"c": key_loss.PLACES_LOCK, "k": 1})
+    assert _changes(before, _every_table(pg)) == {}
+
+
+def _locks_taken(pg, statements) -> list:
+    """What each locking statement locks, in the order they ran."""
+    out = []
+    for sql in statements:
+        flat = " ".join(sql.split())
+        if "FOR NO KEY UPDATE" in flat and "FROM users" in flat:
+            out.append("account")
+        elif "FOR UPDATE" in flat:
+            # The innermost table: the rows sealed to the keys are locked by a count over a locking subquery.
+            out.append(flat.split(" FROM ")[-1].split()[0])
+    return out
+
+
+def test_giving_up_locks_the_vaults_in_id_order_then_the_account_then_the_keys_then_the_rows(pg, monkeypatch):
+    from sqlalchemy import event
+    w = _giving_up_world(pg)
+    _retiring(monkeypatch, loss=None)
+    statements = []
+
+    def seen(_conn, _cursor, statement, params, _context, _many):
+        if " FOR " in statement:
+            statements.append(statement)
+    event.listen(pg.engine, "before_cursor_execute", seen)
+    try:
+        _retire(pg, w.ada, keeps=[w.waiting], retires=[w.in_use], gives_up=w.in_use, lost=_loss(w))
+    finally:
+        event.remove(pg.engine, "before_cursor_execute", seen)
+    assert _locks_taken(pg, statements) == ["vaults", "account", "user_key_components", "key_wraps"]
+    assert "ORDER BY vaults.id" in " ".join(statements[0].split())
+
+
+def test_a_vault_joined_between_the_first_read_and_the_locks_is_locked_on_the_next_run(pg, monkeypatch):
+    """The set of vaults is read, their rows locked, then read again under the account lock: a vault another tab
+    gave the person in between rolls the transaction back, and the next run locks it too."""
+    from app.services import kept_rows
+    w = _giving_up_world(pg)
+    _retiring(monkeypatch, loss=None)
+    real, locked, joined = kept_rows.lock_vaults, [], []
+
+    def lock_vaults(db, vault_ids):
+        locked.append(sorted(str(v) for v in vault_ids))
+        if not joined:
+            def join(other):
+                vault = m.Vault(id=uuid.uuid4(), name="j", owner_id=w.bob, type="zero_knowledge")
+                other.add(vault)
+                other.flush()
+                _member(other, vault.id, w.ada, 1, "ECDH-P384-AES-GCM-DIRECT-V2")
+                joined.append(str(vault.id))
+            _another_tab(pg, join)
+        return real(db, vault_ids)
+    monkeypatch.setattr(kept_rows, "lock_vaults", lock_vaults)
+    _retire(pg, w.ada, keeps=[w.waiting], retires=[w.in_use], gives_up=w.in_use, lost=_loss(w))
+    assert len(locked) == 2 and joined[0] not in locked[0] and joined[0] in locked[1]
+    assert sorted(locked[1]) == sorted([str(w.direct), str(w.hier), joined[0]])
+
+
+def _the_waiting_key_retired(other, who):
+    other.query(m.UserKeyComponent).filter(m.UserKeyComponent.user_id == who,
+                                           m.UserKeyComponent.status == "pending-pop").update(
+        {"status": "retired", "retired_at": NOW}, synchronize_session=False)
+
+
+@pytest.mark.parametrize("change,reason", [(_new_envelope, "envelope-changed"),
+                                           (_the_waiting_key_retired, "key-in-use")])
+def test_giving_up_sees_what_another_tab_committed_before_the_account_lock(pg, monkeypatch, change, reason):
+    """Looked at again under the locks: an envelope another tab replaced, or a waiting key another tab retired,
+    refuses the write, and nothing it would write is written."""
+    w = _giving_up_world(pg)
+    _retiring(monkeypatch, loss=None)
+    armed, crossed = _cross_at_the_next_lock(monkeypatch, pg, change, w.ada)
+    armed.append(1)
+    before = _every_table(pg)
+    with pytest.raises(hybrid_keys.HybridKeyRefusal) as refused:
+        _retire(pg, w.ada, keeps=[w.in_use], retires=[w.waiting])
+    assert refused.value.reason == reason and crossed == [1]
+    changes = _changes(before, _every_table(pg))
+    assert sorted(changes) == ["user_key_components" if reason == "key-in-use" else "user_keypairs"]

@@ -569,14 +569,14 @@ version-2 envelope of its own:
      (operation `0x08`), or a version-2 wrap of it is left. Neither their key row alone nor a wrap nobody
      has opened counts. It reads them from the rows by a route that answers only for the caller
      (`GET /ecc/keys/loss?for=restore`: for each vault, the epochs (direct) or generations (hierarchical) of
-     it that are lost, whether it is lost in whole and how many files nobody could open afterwards), says how
-     many saved link addresses will be lost, and asks the person to confirm by typing. A sealed vault name is
-     opened with the account key the kit gave, for this question alone; a vault whose name stays closed is told by
-     its label, the day it was made and its size. Where the route gives no answer, the page says that it does not
-     know what would be lost, and nothing is written. The vaults and their epochs or generations are what the
-     person confirms, in the form the write carries them; whether a vault is lost in whole, the files and the
-     link addresses are told, never confirmed. The server compares what the write names with its own loss as
-     sets, never as counts;
+     it that are lost, whether it is lost in whole and how many files no other holder who may manage the
+     vault is known to have opened, so that they may be lost for good), says how many saved link addresses
+     will be lost, and asks the person to confirm by typing. A sealed vault name is opened with the account key
+     the kit gave, for this question alone; a vault whose name stays closed is told by its label, the day it was
+     made and its size. Where the route gives no answer, the page says that it does not know what would be lost,
+     and nothing is written. The vaults and their epochs or generations are what the person confirms, in the
+     form the write carries them; whether a vault is lost in whole, the files and the link addresses are told,
+     never confirmed. The server compares what the write names with its own loss as sets, never as counts;
   4. the write retires the component, names it as the one given up (`gives_up`), and names that loss in
      `lost_vaults`: each vault with its epochs or generations, exactly as the read gave them, in their one
      order (key-proof design, section 14.5), so that a loss confirmed "in part" cannot grow unseen. It carries

@@ -2719,7 +2719,7 @@
             "encoding": "uuid",
             "required": false,
             "chars": 36,
-            "notes": "Only this vault's rows; absent means every vault."
+            "notes": "Only this vault's rows; absent means every vault. One that is not a uuid is request-invalid (422), in the form the vault answers every request it cannot read. This read takes no place of the loss reads."
           }
         ]
       },
@@ -2795,6 +2795,7 @@
       "refusals": [
         "session-ended",
         "zk-temporary-credential",
+        "request-invalid",
         "busy",
         "route-absent"
       ],
@@ -3177,11 +3178,12 @@
         "pq-key-writes-off"
       ],
       "notes": [
-        "Order of checks: temporary credential; second factor (step-up-required), before any challenge is consumed; the rate budget; the shape (pop-required, retires-needs-retire-proof, retire-proof-without-retires, the signed body check and gives-up-not-retired); then the proof is consumed and checked; then, under the locks of conventions.lock_order: replaces (envelope-changed), the format (envelope-form-older), gives_up (gives-up-not-in-use), the other keys retired (key-in-use), the keys kept (components-not-kept) and the vaults lost (loss-confirmation-required, then loss-list-differs).",
+        "Order of checks: temporary credential; second factor (step-up-required), before any challenge is consumed; the rate budget; the shape (pop-required, retires-needs-retire-proof, retire-proof-without-retires, the signed body check and gives-up-not-retired); a write that gives up a key then asks the loss once without its locks, and is busy if no place is free; then the proof is consumed and checked; then, under the locks of conventions.lock_order: replaces (envelope-changed), the format (envelope-form-older), gives_up (gives-up-not-in-use), the other keys retired (key-in-use), the keys kept (components-not-kept) and the vaults lost (loss-confirmation-required, then loss-list-differs).",
         "A write with retires carries one proof, envelope_retire (0x0A), from account-statement-challenge, and no pop.",
         "A rewrite and a passphrase change retire nothing: the replace form, with pop, naming every key in keeps. A restore from a recovery kit that leaves out a waiting key retires it by name, with the 0x0A proof and gives_up null; nothing is lost. A restore whose kit lacks the seed of the key in use gives it up (gives_up) and names the vaults the restore's loss route lists, each with its epochs or generations, as it lists them (key-loss-restore).",
         "Giving up or retiring a key keeps every row sealed to it, whoever else holds one, until its person has opened their row to the new key; the kept rows are read on kept-rows-own (conventions.kept_rows).",
         "The locks: the vault rows in which the key has a key row or a wrap, read first without a lock, then locked in id order; then the account row; then the caller's keys, those retired FOR UPDATE; then the set of vaults is read again, and the whole write runs again if it names a vault not locked. Only then is the loss computed (conventions.lock_order).",
+        "A write that gives up a key asks the loss once before it takes its locks, and throws that answer away, so that the loss asked again under them reads what is already in the database's memory. That first ask takes one of the two places of the loss reads (key-loss-restore); with none free the write is busy, after its shape is checked and before its challenge is spent or anything is written. The loss asked under the locks takes no place.",
         "pq-key-writes-off and pq-key-waiting refuse only the account's first envelope of the new format, as conventions.first_envelope decides it: by the account's keys, so a person with a listed key and an older-format envelope still changes the passphrase and restores while the server writes nothing new or waits, and a restore's first envelope of the new format is taken.",
         "The answer's envelope_sha256 is the SHA-256 of the bytes as stored, lowercase hex.",
         "A server built to this version answers a missing post-quantum provider with crypto-unavailable, never busy.",
@@ -3485,7 +3487,7 @@
                 "type": "integer",
                 "required": true,
                 "nullable": true,
-                "notes": "Files nobody could open afterwards; null when not counted in time (conventions.loss_counts). Shown, never sent back."
+                "notes": "Files that no other holder who may manage the vault is known to have opened, so they may be lost for good; null when not counted in time (conventions.loss_counts). Shown, never sent back."
               }
             ]
           },
@@ -3566,8 +3568,8 @@
           {
             "name": "vaults",
             "type": "array",
-            "required": true,
-            "notes": "What the server compares with lost_vaults: each vault with its epochs or generations, as a set of vault, kind and number. Ascending by vault_id.",
+            "required": false,
+            "notes": "What the server compares with lost_vaults: each vault with its epochs or generations, as a set of vault, kind and number. Ascending by vault_id. Present exactly when too_long is absent: never an empty list in place of a loss too long to name.",
             "items": [
               {
                 "name": "vault_id",
@@ -3599,7 +3601,7 @@
                 "type": "integer",
                 "required": true,
                 "nullable": true,
-                "notes": "Files nobody could open afterwards; null when not counted in time (conventions.loss_counts). Shown, never sent back."
+                "notes": "Files that no other holder who may manage the vault is known to have opened, so they may be lost for good; null when not counted in time (conventions.loss_counts). Shown, never sent back."
               }
             ]
           },
@@ -3608,6 +3610,15 @@
             "type": "integer",
             "required": true,
             "notes": "Saved link addresses that will be lost. Shown, never confirmed."
+          },
+          {
+            "name": "too_long",
+            "type": "boolean",
+            "required": false,
+            "values": [
+              true
+            ],
+            "notes": "Present, and true, only when the loss is longer than the room the write's body leaves for lost_vaults (conventions.lost_vaults_size), in bytes of that value as JSON.stringify writes it; then vaults is absent. Absent otherwise, never false. The page shows the sentence of conventions.lost_vaults_size and sends nothing."
           }
         ]
       },
@@ -3627,6 +3638,8 @@
         "The answer's shape: {\"component_id\", \"vaults\": [{\"vault_id\", \"epochs\" | \"generations\", \"whole\", \"files\"}, ...], \"links_lost\"}: the vaults in which any epoch or generation is held by no other holder who counts (conventions.loss_other_holder), read from the rows, for the caller only.",
         "It describes giving up the key in use; a waiting key adds nothing, since wraps are sealed to the active key only. The write sends back these vaults with their epochs or generations in lost_vaults, as given, and the server compares the two as sets of vault, kind and number under its locks, never as counts; whole, files and links_lost are not sent back (conventions.lost_vaults).",
         "A missing for, or another value, is request-invalid.",
+        "A loss longer than the room the write's body leaves for lost_vaults, in bytes of that value as JSON.stringify writes it (the number of conventions.lost_vaults_size, so a loss this read names is one the page can send), is answered exactly {\"component_id\", \"too_long\": true, \"links_lost\"}, with no vaults field at all. The write keeps its own check: a key is never given up past a loss that was not named.",
+        "At most two loss reads run at a time over all processes of a deployment; a third is busy (503, reason busy, Retry-After 5) before anything is read. An account's second request while its first is worked out takes no second place and gets the same answer.",
         "The counts run as conventions.loss_counts says: off the event loop, one after another, one loss answer per account at a time, each count in its own savepoint or connection.",
         "The restore's question (\"You saved a newer recovery kit on <date>\") takes its date from kit_acknowledged_at of the key in use on hybrid-keys-own."
       ]

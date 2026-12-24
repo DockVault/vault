@@ -154,4 +154,9 @@ Settling an open question that changes the file is a minor or a major change by 
   nothing wrote; a client's record goes once its last fetch is over 30 days old.
   In the body of `0x0A`, `replaces` is the stored envelope's hash or null, written out, and null only while
   nothing is stored; null while an envelope is stored, or a hash while none is, is `envelope-changed`.
+  `key-loss-restore` answers a loss longer than the room the write's body leaves for `lost_vaults`
+  (`conventions.lost_vaults_size`) with `too_long` true and no `vaults` field at all (never an empty list), and
+  is `busy` while two loss reads run over the whole deployment. A write that gives up a key asks the loss once
+  before its locks, taking one of those two places (`busy` before anything is written), and again under them
+  without one. `kept-rows-own` answers a `vault_id` that is not a uuid with `request-invalid`.
   Before the first release, so the changes are made in place.

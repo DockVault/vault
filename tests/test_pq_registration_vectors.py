@@ -3951,8 +3951,9 @@ PINS = {
         "object with exactly two keys: `vault_id` first, then `epochs` for a direct vault or `generations` for a "
         "hierarchical one, never both and never neither. The numbers are whole numbers in ascending order, none "
         "twice, and never none. The vaults are in ascending order of their ids, none twice;",
-        "Named by the read and not bound: whether a vault is lost in whole (`whole`), how many files nobody could "
-        "open afterwards (`files`) and how many saved link addresses are lost (`links_lost`).",
+        "Named by the read and not bound: whether a vault is lost in whole (`whole`), how many files no other holder "
+        "who may manage the vault is known to have opened, so that they may be lost for good (`files`), and how many "
+        "saved link addresses are lost (`links_lost`).",
         "The server computes the loss again under its locks and compares the two as sets of vault, kind and number. "
         "Anything more than was confirmed is a difference, and so is anything less:",
         "The same epochs or generations lost are the same loss, whatever else changed:",

@@ -61,6 +61,9 @@ STEPS = {
     "vault-member-grant": ((IDENTITY,), (IDENTITY,)),
     "vault-rekey": ((IDENTITY,), (IDENTITY,)),
     "vault-index-key-put": ((IDENTITY,), (IDENTITY,)),
+    # Reads that seal and open nothing here: the rows and numbers they answer are as stored.
+    "key-loss-restore": ((), ()),
+    "kept-rows-own": ((), ()),
     # Served, and changed by the file in a part a later release takes: in this build they work no suite of it.
     "vault-keys": ((), ()),
     "vault-index-key": ((), ()),

@@ -72,6 +72,16 @@ REFUSALS = {
         409, "Your saved encryption key is newer than this page. Reload the page or update the app. Nothing was "
              "saved."),
     "components-not-kept": (409, "This change would remove a key your vaults need. Nothing was saved."),
+    # An envelope write that retires a key (the retire form, operation 0x0A), key-proof design section 14.5.
+    "retires-needs-retire-proof": (400, "A change that removes a key needs its own proof. Try again."),
+    "retire-proof-without-retires": (400, "This proof is only for a change that removes a key."),
+    "gives-up-not-retired": (
+        422, "This change names a key to give up that it does not remove. This is a fault in the page."),
+    "gives-up-not-in-use": (409, "The key this change gives up is no longer your key in use. Nothing was saved."),
+    "key-in-use": (409, "This change would remove a key you use without saying so. Nothing was saved."),
+    "loss-confirmation-required": (
+        409, "Removing this key would lose access to some vaults. Confirm the list first."),
+    "loss-list-differs": (409, "The list of vaults you would lose has changed. Check it again."),
     # The one answer for a challenge or an answer naming no key waiting for this person: no such key, another
     # person's, another component than the challenge's, a key no longer waiting, a challenge already answered.
     "pop-challenge-unavailable": (404, "There is no key waiting for this check. Try again."),
@@ -202,6 +212,31 @@ def _write_statement_audit(items) -> None:
 
 
 after_commit.handler(STATEMENT_AUDIT, _write_statement_audit)
+
+
+RETIRE_AUDIT = "hybrid_key_retire_audit"
+
+
+def _write_retire_audit(items) -> None:
+    """The audit rows of the envelope writes that retired keys and committed, each in its own session."""
+    from app.core import database
+    from app.services.audit_logger import AuditLogger
+    for item in items:
+        session = database.SessionLocal()
+        username = item["username"]
+        try:
+            AuditLogger(session).log_action(
+                action="zk_key_components_retired", status="success", user_id=uuid.UUID(item["user_id"]),
+                username=username, resource_type="user", resource_id=item["user_id"],
+                details={"retired": item["retired"], "gave_up": item["gave_up"],
+                         "vaults_lost": item["vaults_lost"], "rows_kept": item["rows_kept"]})
+        except Exception:  # noqa: BLE001 -- an audit row never undoes the change it records
+            session.rollback()
+        finally:
+            session.close()
+
+
+after_commit.handler(RETIRE_AUDIT, _write_retire_audit)
 
 
 def _audit_later(db, user_id, username, row, status: str) -> None:
@@ -888,3 +923,137 @@ def replace_envelope(db, user_id, envelope: str, replaces: Optional[str], keeps:
     pair.updated_at = datetime.now(timezone.utc)
     db.commit()
     return {"ok": True, "message": "Encryption passphrase updated.", "envelope_sha256": envelope_sha256(envelope)}
+
+
+# -------------------------------------------------------------------------- an envelope write that retires keys
+
+RETIRE_BODY_KEYS = ("encrypted_private_key", "replaces", "keeps", "retires", "lost_vaults", "gives_up")
+LOST_NUMBER_KEYS = ("epochs", "generations")
+# How often the locks are taken again while the set of vaults grows under them, before the write answers busy.
+RETIRE_LOCK_TRIES = 5
+
+
+def names_keys_to_retire(raw: bytes) -> bool:
+    """Whether an envelope write is of the retire form: a JSON object whose ``retires`` names something. A body
+    that is not such an object is the replace form's to answer."""
+    try:
+        value = json.loads(raw)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return False
+    return isinstance(value, dict) and value.get("retires") not in (None, [], "", {}, 0, False)
+
+
+def read_retire_body(raw: bytes) -> dict:
+    """The retire form's body, read as signed (key-proof design, 14.5): compact JSON with exactly its six keys in
+    their order, a key to retire, and ``gives_up`` null or one of those it retires. Checked before any challenge is
+    looked up, so a request of the wrong shape spends nothing."""
+    from app.services import signed_bodies
+    from app.services.zk_key_proof import malformed
+    value = signed_bodies.value_of(raw)
+    if value is None or tuple(value) != RETIRE_BODY_KEYS or not value["retires"]:
+        raise malformed("the body is not the signed body of an envelope write that retires a key")
+    if value["gives_up"] is not None and value["gives_up"] not in value["retires"]:
+        raise HybridKeyRefusal("gives-up-not-retired")
+    return value
+
+
+def loss_set(entries) -> set:
+    """A list of vaults lost as the server compares it: a set of (vault id, ``epochs`` or ``generations``, number)."""
+    return {(str(entry["vault_id"]), kind, int(number)) for entry in entries for kind in LOST_NUMBER_KEYS
+            if kind in entry for number in entry[kind]}
+
+
+def retire_decision(value: dict, stored_sha256: Optional[str], stored_newer: bool, components: dict, lost) -> None:
+    """What an envelope write that retires keys may do, decided under the locks once its proof passed, the first
+    check that fails giving the answer: ``replaces`` names the envelope stored now, or null while none is
+    (envelope-changed); an older form over an envelope of the newer one (envelope-form-older); ``gives_up`` is the
+    caller's key in use (gives-up-not-in-use); every other key retired is the caller's waiting key (key-in-use);
+    every key of the caller's in use or waiting is kept or retired, and a key is kept only in an envelope of the newer
+    form (components-not-kept); and the vaults lost. ``components`` holds the caller's keys, {id: status}, as read
+    under the locks; ``lost()`` gives the vaults that giving up the caller's key in use loses, asked only when the
+    write gives it up. Both lists are compared as sets of (vault, kind, number), never as a count: where the server's
+    set is not empty an empty list asks for the confirmation (loss-confirmation-required); otherwise the two are the
+    same set (loss-list-differs)."""
+    replaces = value["replaces"]
+    if (replaces is None) != (stored_sha256 is None) or (
+            replaces is not None and not hmac.compare_digest(replaces, stored_sha256)):
+        raise HybridKeyRefusal("envelope-changed")
+    written_newer = pq_wrap_marker.is_newer_envelope(value["encrypted_private_key"])
+    if stored_newer and not written_newer:
+        raise HybridKeyRefusal("envelope-form-older")
+    gives_up = value["gives_up"]
+    if gives_up is not None and components.get(gives_up) != ACTIVE:
+        raise HybridKeyRefusal("gives-up-not-in-use")
+    if any(key != gives_up and components.get(key) != PENDING for key in value["retires"]):
+        raise HybridKeyRefusal("key-in-use")
+    named = set(value["keeps"]) | set(value["retires"])
+    if any(status in (ACTIVE, PENDING) and key not in named for key, status in components.items()):
+        raise HybridKeyRefusal("components-not-kept")
+    # Only an envelope of the newer form holds a key's seed: an older one that says it keeps a key does not.
+    if value["keeps"] and not written_newer:
+        raise HybridKeyRefusal("components-not-kept")
+    found = loss_set(lost()) if gives_up is not None else set()
+    confirmed = loss_set(value["lost_vaults"])
+    if found and not confirmed:
+        raise HybridKeyRefusal("loss-confirmation-required")
+    if confirmed != found:
+        raise HybridKeyRefusal("loss-list-differs")
+
+
+def _lost_vaults(db, user_id) -> list:
+    """What giving up the person's key in use loses, read under the locks (the loss read's own function)."""
+    from app.services import key_loss
+    return key_loss.lost_vaults(db, user_id)
+
+
+def look_ahead(db, user_id) -> None:
+    """Before the locks of a write that gives up a key: the loss's questions asked once and their answer thrown away,
+    so that what they read is in the database's memory when they are asked again under the locks, which are then held
+    for less time. It takes one of the loss reads' places while it reads (key_loss.look_ahead): with none free,
+    hash_slots.Busy, the vault's busy answer, before anything is written. Writes nothing; its transaction is ended
+    here, before the write's own begins."""
+    from app.services import key_loss
+    try:
+        key_loss.look_ahead(db, user_id)
+    finally:
+        db.rollback()
+
+
+def retire_envelope(db, user_id, username: str, value: dict, raw: bytes, captured: dict, identity_mac: bytes,
+                    at: datetime) -> dict:
+    """The retire form's transaction (PUT /ecc/keys/private), once its challenge was spent: the locks of
+    kept_rows.lock_for_giving_up, taken again while the set of vaults grows under them; the identity proof over the
+    body as it arrived; ``retire_decision`` on rows read under those locks; then the rows sealed to the keys retired
+    are kept or deleted, the keys retired by an UPDATE, and the envelope stored, in one commit. The audit row is
+    written after it."""
+    from fastapi import HTTPException
+    from app.core import deadlock_retry
+    from app.core.models import UserKeyComponent, UserKeyPair
+    from app.services import kept_rows
+    retires = [uuid.UUID(key) for key in value["retires"]]
+    for _ in range(RETIRE_LOCK_TRIES):
+        try:
+            kept_rows.lock_for_giving_up(db, user_id, retires)
+        except kept_rows.VaultSetGrew:
+            continue
+        break
+    else:
+        raise deadlock_retry.DeadlockedTooOften()
+    pair = db.query(UserKeyPair).populate_existing().filter(UserKeyPair.user_id == user_id).first()
+    if pair is None:
+        raise HTTPException(status_code=404, detail="No encryption key is set up for this account.")
+    check_identity(captured, user_id, pair.public_key, raw, identity_mac)
+    components = {str(row.id): row.status
+                  for row in db.query(UserKeyComponent).filter(UserKeyComponent.user_id == user_id).all()}
+    stored = pair.encrypted_private_key
+    retire_decision(value, envelope_sha256(stored), pq_wrap_marker.is_newer_envelope(stored), components,
+                    lambda: _lost_vaults(db, user_id))
+    rows = kept_rows.give_up(db, user_id, retires, at)
+    pair.encrypted_private_key = value["encrypted_private_key"]
+    pair.updated_at = datetime.now(timezone.utc)
+    after_commit.later(db, RETIRE_AUDIT, {
+        "user_id": str(user_id), "username": username, "retired": rows["retired"], "gave_up": value["gives_up"],
+        "vaults_lost": len(value["lost_vaults"]), "rows_kept": rows["kept"]})
+    db.commit()
+    return {"ok": True, "message": "Encryption key saved.", "envelope_sha256": envelope_sha256(value[
+        "encrypted_private_key"]), "retired": rows["retired"]}
