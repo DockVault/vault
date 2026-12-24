@@ -37,7 +37,7 @@
     const PREVIEW = { audit_max_days: 'max_days', audit_min_days: 'min_days', audit_admin_min_days: 'admin_min_days',
         audit_max_mb: 'max_mb' };
     const BANNER_KEY = 'dockvault.retention.banner.dismissed';
-    const S = { data: null, storage: null, integrity: null, capPreview: null, busy: false };
+    const S = { data: null, storage: null, integrity: null, capPreview: null, busy: false, asked: 0 };
 
     function el(tag, cls, text) {
         const node = document.createElement(tag);
@@ -558,12 +558,16 @@
         // These settings are the administrators': their reads are refused, and recorded, for anyone else.
         const user = typeof currentUser !== 'undefined' ? currentUser : null;
         if (!user || user.role !== 'admin') return;
+        const asked = ++S.asked;
         try {
             S.data = await apiRequest('/settings/managed', { silent: true });
         } catch (e) {
             showToast(`The retention settings could not be read: ${e.message}`, 'error');
             return;
         }
+        if (asked !== S.asked) return;               // asked again since: that answer is drawn, not this one
+        // The other pages these settings stand on show neither the storage nor the integrity, and wait for neither.
+        if (!document.querySelector('#settings-tab-records.active')) { render(); return; }
         try { S.storage = await apiRequest('/settings/managed/storage', { silent: true }); } catch (_) { S.storage = null; }
         // Over the cap now: what the cap would delete once that counts (the preview with the bytes now).
         S.capPreview = null;
@@ -573,7 +577,7 @@
             } catch (_) { S.capPreview = null; }
         }
         try { S.integrity = await apiRequest('/activity/integrity', { silent: true }); } catch (_) { S.integrity = null; }
-        render();
+        if (asked === S.asked) render();
     }
 
     document.addEventListener('click', (e) => {
