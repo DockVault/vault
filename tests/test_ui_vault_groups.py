@@ -71,6 +71,14 @@ def _vaults(page: Page, cards=4):
     expect(page.locator("#vaults-list .vault-card")).to_have_count(cards, timeout=15000)
 
 
+def _reloaded(page: Page, cards=4):
+    """The page loaded again on the list. It opens the list by itself once it knows who is signed in; opened from here
+    as well, the list would be read twice, and the second reading takes the cards away until its answer is there."""
+    page.reload()
+    expect(page.locator("#vaults-section")).to_be_visible(timeout=15000)
+    expect(page.locator("#vaults-list .vault-card")).to_have_count(cards, timeout=15000)
+
+
 def _open(page: Page, person, **how):
     _sign_in(page, person["_username"], person["_password"], **how)
     _vaults(page)
@@ -132,8 +140,7 @@ def test_a_vault_is_put_into_a_new_group_and_the_list_shows_it(page: Page, perso
     expect(menu.get_by_role("menuitemradio", name="Finance")).to_have_attribute("aria-checked", "true")
     menu.get_by_role("menuitemradio", name="No group").click()
     expect(page.get_by_role("region", name="No group 2 vaults")).to_be_visible()
-    page.reload()
-    _vaults(page)
+    _reloaded(page)
     assert page.evaluate(READ)["groups"] == [
         {"name": "Finance", "open": "true", "cards": [person["zzz"]]},
         {"name": "No group", "open": "true", "cards": [person["aaa"], person["mmm"]]}]
@@ -420,8 +427,7 @@ def test_filter_and_sort_go_over_all_groups_and_the_switch_is_kept(page: Page, p
         page.keyboard.press("Space")
     expect(page.locator(GROUPS)).to_have_count(0)
     assert page.evaluate(READ)["above"] == [person[v] for v in ("main", "zzz", "mmm", "aaa")]
-    page.reload()
-    _vaults(page)
+    _reloaded(page)
     expect(page.locator(GROUPS)).to_have_count(0)
     expect(show).not_to_be_checked()
     # A vault moved meanwhile says where it went, though the groups stay out of sight.
@@ -441,8 +447,7 @@ def test_a_folded_group_stays_folded_here_and_its_word_is_not_left_in_the_browse
     page.keyboard.press("Enter")
     expect(heading).to_have_attribute("aria-expanded", "false")
     expect(_card(page, person, "aaa")).to_be_hidden()
-    page.reload()
-    _vaults(page)
+    _reloaded(page)
     expect(heading).to_have_attribute("aria-expanded", "false")
     expect(_card(page, person, "aaa")).to_be_hidden()
     expect(_card(page, person, "mmm")).to_be_visible()
@@ -478,8 +483,7 @@ def test_a_browser_that_stores_nothing_keeps_the_folding_until_the_page_is_loade
     page.evaluate("() => renderVaults()")
     expect(travel).to_have_attribute("aria-expanded", "true")
     expect(finance).to_have_attribute("aria-expanded", "false")
-    page.reload()
-    _vaults(page)
+    _reloaded(page)
     expect(finance).to_have_attribute("aria-expanded", "true")
 
 
@@ -543,8 +547,7 @@ def test_the_main_vaults_older_word_makes_no_group(page: Page, person):
     page.keyboard.press("Escape")
     # The word is free: a group by it is a new one, without the main vault.
     _put(person, aaa="old")
-    page.reload()
-    _vaults(page)
+    _reloaded(page)
     assert page.evaluate(READ) == {"above": [person["main"]], "groups": [
         {"name": "old", "open": "true", "cards": [person["aaa"]]},
         {"name": "No group", "open": "true", "cards": [person["mmm"], person["zzz"]]}]}
