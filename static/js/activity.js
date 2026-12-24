@@ -66,7 +66,7 @@
             page: 1, pageSize: '50', selectedId: null, detailOpen: false,
             // The list.
             rows: [], total: null, pages: null, listLoaded: false, listError: null, listSeq: 0,
-            listBusy: false, listFromUsed: null, allCursor: null, allDone: true, allCap: ALL_CAP,
+            listBusy: false, listAsked: null, listFromUsed: null, allCursor: null, allDone: true, allCap: ALL_CAP,
             allLoading: false, newestCursor: null,
             // The detail.
             detail: null, detailWhere: null, detailEdge: { newer: false, older: false }, detailMissing: false,
@@ -1479,7 +1479,7 @@
         const o = opts || {};
         const seq = ++S.listSeq;
         const params = listParams();
-        const usedFrom = params.get('from_date');
+        const usedFrom = S.listAsked = params.get('from_date');
         const all = S.pageSize === 'all';
         if (all) params.set('limit', String(ALL_STEP));
         else {
@@ -2451,11 +2451,13 @@
     // or the server snapped the start differently from the page (a daylight-saving corner).
     function listStartMoved() {
         const b = S.band;
-        if (!b || !PRESETS.includes(S.range.kind) || b.range !== S.range.kind || S.f.time || !S.listFromUsed) {
+        // A band that answers before the list does is about the list being read, not about the one before it.
+        const from = S.listBusy ? S.listAsked : S.listFromUsed;
+        if (!b || !PRESETS.includes(S.range.kind) || b.range !== S.range.kind || S.f.time || !from) {
             return false;
         }
         const want = rangeBounds().from;
-        return !!want && Date.parse(want) !== Date.parse(S.listFromUsed);
+        return !!want && Date.parse(want) !== Date.parse(from);
     }
 
     // The read of the list the band asked for while rows were held: made once no row is held any more (the pill,
