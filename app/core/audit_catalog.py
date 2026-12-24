@@ -237,6 +237,9 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("note_adopted", "notes", "Received note added to my notes", "info"),
     AuditAction("note_created", "notes", "Note created", "info"),
     AuditAction("note_deleted", "notes", "Note deleted", "notice"),
+    AuditAction("note_encrypted", "notes", "Note encrypted in the browser", "info"),
+    AuditAction("note_encryption_choice", "notes", "Encryption of notes turned on or put off", "info"),
+    AuditAction("note_made_readable", "notes", "Encrypted note made readable again", "notice"),
     AuditAction("note_updated", "notes", "Note edited", "info"),
     # Internal shares
     # Contacts (app/core/contacts.py). A request's row says what came of it (its outcome); one that was not delivered

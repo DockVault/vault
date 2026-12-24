@@ -436,6 +436,13 @@ def test_the_notes_row_names_the_revision_0_41_0_added():
     assert "revision" not in _undescribed("notes") and "**New in 0.41.0:** `revision`" in _row_of("notes")
 
 
+def test_the_notes_row_and_the_list_name_what_an_encrypted_note_keeps():
+    added = _row_of("notes").split("**New in 0.42.0:**")[1]
+    listed = _text().split("## What 0.42.0 added")[1]
+    for column in ("sealed_key", "sealed_text", "sealed_at"):
+        assert f"`{column}`" in added and f"`notes.{column}`" in listed, column
+
+
 def test_the_providers_row_says_whom_the_last_test_can_name_and_what_an_erase_does_there():
     # The summary of a test sign-in names who ran it, and its "would" line can name the account a sign-in of the
     # tested identity would link or create: an erase replaces such a username with its placeholder, as elsewhere, and
