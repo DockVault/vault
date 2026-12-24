@@ -29,10 +29,17 @@ Treat `.env` and the backups as the most sensitive things you hold.
 
 ### What zero-knowledge covers, and what it does not
 
-A zero-knowledge vault's key is made and kept in your browser, unlocked by your passphrase. Files, their names and
-notes are encrypted in the browser before they leave it, and the server stores only what it cannot decrypt. So a
-copy of the server's disks, database or backups, or a person who reads them, cannot read a zero-knowledge vault,
-and neither can the operator through the app.
+A zero-knowledge vault's key is made and kept in your browser, unlocked by your passphrase. The files, their names,
+the folders' names and the vault's own name and description are encrypted in the browser before they leave it, and
+the server stores only what it cannot decrypt. So a copy of the server's disks, database or backups, or a person who
+reads them, cannot read a zero-knowledge vault's content, and neither can the operator through the app.
+
+The server still knows what it works with: the label the vault shows while it is locked, who may open it, how many
+files and folders it holds and how they lie in each other, how large each file is, and when it was changed.
+
+Notes, note links, chats, secure rooms and upload links are not part of a zero-knowledge vault. The server encrypts
+them with a key it has itself (`ENCRYPTION_KEY` in `.env`): that protects a copy of the database alone, but not from
+somebody who has `.env` too, so also not from whoever runs the server or holds a backup with `.env` in it.
 
 It does not cover the code that does the encrypting. Each time you open the vault in a browser, the server sends
 the web code (the pages and their scripts) that asks for your passphrase and encrypts and decrypts your files. A
