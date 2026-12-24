@@ -25,6 +25,7 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent.parent
 settings = config_module.settings
+HELD_AS_SHIPPED = nes.HELD
 
 
 @pytest.fixture(autouse=True)
@@ -33,6 +34,17 @@ def _as_shipped(monkeypatch):
     monkeypatch.setattr(settings, "notes_encryption", "off")
     monkeypatch.setattr(reg._cache, "rows", {})
     monkeypatch.delenv("NOTES_ENCRYPTION", raising=False)
+    monkeypatch.setattr(nes, "HELD", False)
+
+
+def test_nothing_is_offered_while_the_format_is_not_settled(monkeypatch):
+    """What ships: neither a setting nor a new deployment's first start offers it. Mutation: the hold not asked."""
+    assert HELD_AS_SHIPPED is True
+    monkeypatch.setattr(nes, "HELD", True)
+    monkeypatch.setattr(settings, "notes_encryption", "offer")
+    assert nes.offered() is False
+    with kept_database() as (make, _engine), make() as db:
+        assert nes.seed_fresh(db) is False and _stored(db) == {}
 
 
 def test_it_is_a_managed_setting_on_accounts_and_access_and_off_after_an_update():

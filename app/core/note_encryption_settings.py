@@ -24,6 +24,10 @@ OFFER = "offer"
 CHOICES = (OFF, OFFER)
 KEYS = (KEY,)
 
+# While True nothing is encrypted whatever the setting says, and a new deployment starts with "off": the format is not
+# settled yet, and a note written in one that changes could not be opened again.
+HELD = True
+
 registry.register(registry.SettingSpec(
     key=KEY, kind="enum", default=OFF, env=KEY, choices=CHOICES, group=GROUP, page=PAGE, since=SINCE,
     level=registry.ESSENTIAL, label="Encrypted notes",
@@ -34,6 +38,8 @@ registry.register(registry.SettingSpec(
 
 def offered() -> bool:
     """Whether a note may be encrypted that is not yet. A value that cannot be read offers nothing."""
+    if HELD:
+        return False
     try:
         return registry.resolve(KEY) == OFFER
     except Exception:  # noqa: BLE001 -- nothing new is started on a value not known
@@ -44,6 +50,8 @@ def seed_fresh(db, *, by_name: str = "first start") -> bool:
     """A new deployment's first start: ``offer``, in ``db``'s transaction (the caller commits). Nothing where a value is
     stored, the deployment locked the setting or its .env names one. Returns whether it was written."""
     from app.core.models import ManagedSetting
+    if HELD:
+        return False
     if db.get(ManagedSetting, KEY) is not None:
         return False
     if registry.deployment_value(registry.spec_for(KEY))[1] == registry.SOURCE_ENV:
