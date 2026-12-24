@@ -404,9 +404,10 @@ In a vault with `KEEP_NO_ADDRESSES=true` (**new in 0.42.0**) no line below holds
   covered yet held the case's number; it says now to look at the Compliance page. A database
   error's text leaves out the statement's values (**new in 0.33.0**), and an unexpected error, or a
   failed audit, notification or security-event write, is logged by its class and where it was raised.
-  Some older error lines still print an error's text (a failed step at start or of the session cleanup,
-  among others), and the database driver's text for a broken uniqueness rule names the value that broke
-  it (a username, an email address). **Changed in 0.34.0:**
+  Some older error lines still print an error's text, and the database driver's text for a broken uniqueness
+  rule names the value that broke it (a username, an email address). **Changed in 0.42.0:** a failed step at
+  start or of the session cleanup prints the first line of the error only, which names the rule and not the
+  value. **Changed in 0.34.0:**
   a query's values were printed, so a search sent in the query (an Activity search for a name, an
   address or free text) reached this log; now only the names are, a WebSocket handshake's line
   included, and a line read back through log access from before the change serves only the names too,

@@ -82,6 +82,7 @@ from app.core import zero_knowledge_leaving_settings
 from app.core import zero_knowledge_rules as zk_rules
 from app.core import redis_guard
 from app.core import removal_notes
+from app.core.safe_log import first_line
 from app.core import email_confirmation
 from app.core.rate_limiter import redis_circuit_open, retry_after_seconds
 from app.core.auth_offload import (
@@ -31120,7 +31121,7 @@ async def upload_file(
             except HTTPException:
                 raise  # Re-raise HTTP exceptions
             except Exception as e:
-                print(f"⚠️ Failed to create atomic reservation: {e}")
+                print(f"⚠️ Failed to create atomic reservation: {first_line(e)}")
                 # Fall back to simple check without reservation
                 if vault_current_size + estimated_upload_size > vault_size_limit:
                     raise HTTPException(
@@ -37491,10 +37492,10 @@ async def cleanup_expired_sessions():
                             f"({swept['bytes_reclaimed']:,} bytes)"
                         )
                 except Exception as sweep_err:
-                    print(f"⚠ chunked-upload sweep failed: {sweep_err}")
+                    print(f"⚠ chunked-upload sweep failed: {first_line(sweep_err)}")
 
         except Exception as e:
-            print(f"❌ Error in session cleanup task: {e}")
+            print(f"❌ Error in session cleanup task: {first_line(e)}")
 
 def _seed_admin_user(db=None):
     """Bootstrap the FIRST admin from ADMIN_USERNAME/ADMIN_PASSWORD, exactly ONCE per deployment.
@@ -37585,7 +37586,7 @@ def _seed_second_factor_actions():
             if added:
                 print(f"[OK] Seeded {added} second-factor action(s)")
     except Exception as e:
-        print(f"⚠ Second-factor action seeding skipped: {e}")
+        print(f"⚠ Second-factor action seeding skipped: {first_line(e)}")
 
 
 def _assert_step_up_boot_contract():
@@ -37667,7 +37668,7 @@ def _seed_default_share_tags(bootstrap_status=None):
                 db.add(ShareTag(created_by=created_by, **spec))
             print(f"[OK] Seeded {len(_DEFAULT_SHARE_TAGS)} default share tags")
     except Exception as e:
-        print(f"⚠ Default share-tag seeding skipped: {e}")
+        print(f"⚠ Default share-tag seeding skipped: {first_line(e)}")
 
 
 def _seed_default_settings(bootstrap_status):
@@ -37694,7 +37695,7 @@ def _seed_default_settings(bootstrap_status):
             settings_store.write(db, _SETTINGS_KEY, {**blob, **added})
             print(f"[OK] Seeded {len(added)} fresh-install settings: {', '.join(sorted(added))}")
     except Exception as e:
-        print(f"⚠ Fresh-install settings seeding skipped: {e}")
+        print(f"⚠ Fresh-install settings seeding skipped: {first_line(e)}")
 
 
 def _seed_rooms_settings(bootstrap_status):
@@ -37769,7 +37770,7 @@ def _seed_default_note_link_tags(bootstrap_status=None):
                 db.add(NoteLinkTag(created_by=created_by, **spec))
             print(f"[OK] Seeded {len(note_link_policy.DEFAULT_NOTE_LINK_TAGS)} default note-link tags")
     except Exception as e:
-        print(f"⚠ Default note-link-tag seeding skipped: {e}")
+        print(f"⚠ Default note-link-tag seeding skipped: {first_line(e)}")
 
 
 def _seed_default_receiver_tags(bootstrap_status=None):
@@ -37801,7 +37802,7 @@ def _seed_default_receiver_tags(bootstrap_status=None):
                 db.add(ReceiverTag(created_by=created_by, **spec))
             print(f"[OK] Seeded {len(receiver_policy.DEFAULT_RECEIVER_TAGS)} default receiver tags")
     except Exception as e:
-        print(f"⚠ Default receiver-tag seeding skipped: {e}")
+        print(f"⚠ Default receiver-tag seeding skipped: {first_line(e)}")
 
 
 def _backfill_default_permissions():
@@ -37817,7 +37818,7 @@ def _backfill_default_permissions():
             print(f"[OK] Role defaults up to date: {done['grants']} new default(s) granted to "
                   f"{done['accounts']} account(s)")
     except Exception as e:
-        print(f"⚠ Permission backfill skipped: {e}")
+        print(f"⚠ Permission backfill skipped: {first_line(e)}")
 
 
 def _seal_stored_mail_passwords():
@@ -37929,7 +37930,7 @@ class _SchemaStepRecorder:
         except Exception as exc:
             self.db.rollback()
             self.broken = True
-            print(f"⚠ Could not record the outcome of a schema step: {exc}")
+            print(f"⚠ Could not record the outcome of a schema step: {first_line(exc)}")
 
     def forget_steps_no_longer_declared(self):
         """Drop rows for statements that are no longer in the list.
@@ -37948,7 +37949,7 @@ class _SchemaStepRecorder:
         except Exception as exc:
             self.db.rollback()
             self.broken = True
-            print(f"⚠ Could not prune stale schema-step records: {exc}")
+            print(f"⚠ Could not prune stale schema-step records: {first_line(exc)}")
 
 
 AUDIT_ROW_COLUMNS_DDL = (
@@ -39080,7 +39081,7 @@ END $$;""",
                     recorder.record(stmt, SchemaStep.OUTCOME_APPLIED)
                 except Exception as e:
                     db.rollback()
-                    print(f"⚠ Migration step skipped ({stmt}): {e}")
+                    print(f"⚠ Migration step skipped ({stmt}): {first_line(e)}")
                     # The point of the record: the failure now survives the print. Without it
                     # /health has nothing to consult, and a deployment missing a column reports
                     # itself well until an endpoint that needed the column returns a 500.
@@ -39101,7 +39102,7 @@ END $$;""",
                     print(f"[OK] Passkeys: {filled} key(s) with no address on record are taken as made at this one")
             except Exception as e:
                 db.rollback()
-                print(f"⚠ webauthn_credentials.rp_id fill skipped: {e}")
+                print(f"⚠ webauthn_credentials.rp_id fill skipped: {first_line(e)}")
                 recorder.record(address_step, SchemaStep.OUTCOME_FAILED, str(e))
 
             # Whose password each account holds (app/core/password_origin.py): the two columns are added,
@@ -39120,7 +39121,7 @@ END $$;""",
                           "from the audit log")
             except Exception as e:
                 db.rollback()
-                print(f"⚠ users.password_set_by columns skipped: {e}")
+                print(f"⚠ users.password_set_by columns skipped: {first_line(e)}")
                 recorder.record(origin_step, SchemaStep.OUTCOME_FAILED, str(e))
 
             # When a password someone else set last stopped being each account's (the same module): the column is
@@ -39138,7 +39139,7 @@ END $$;""",
                           "ended, from the audit log or the upgrade")
             except Exception as e:
                 db.rollback()
-                print(f"⚠ users.password_set_by_other_ended_at skipped: {e}")
+                print(f"⚠ users.password_set_by_other_ended_at skipped: {first_line(e)}")
                 recorder.record(ended_step, SchemaStep.OUTCOME_FAILED, str(e))
 
             # Case-insensitive uniqueness on users.email. Deliberately NOT a string in the list
@@ -39217,7 +39218,7 @@ END $$;""",
                 legal_hold_marker.check_at_start()
             except Exception as e:
                 db.rollback()
-                print(f"⚠ Legal hold tables and triggers skipped: {e}")
+                print(f"⚠ Legal hold tables and triggers skipped: {first_line(e)}")
                 recorder.record(kept_step, SchemaStep.OUTCOME_FAILED, str(e))
             # While a compliance case is open or the records of compliance access must be kept, an older release
             # must not start on this data either. Never raises; the pruner's passes check it again.
@@ -39227,7 +39228,7 @@ END $$;""",
             recorder.forget_steps_no_longer_declared()
             recording_failed = recorder.broken
     except Exception as e:
-        print(f"⚠ Lightweight migrations skipped: {e}")
+        print(f"⚠ Lightweight migrations skipped: {first_line(e)}")
         # The whole block fell over, so whatever is in schema_steps describes an earlier boot.
         recording_failed = True
 
@@ -39310,7 +39311,7 @@ def _rehash_plaintext_session_tokens():
                 db.commit()
                 print(f"[OK] Rehashed {rehashed} plaintext session token(s) at rest")
     except Exception as e:  # noqa: BLE001 — best-effort hardening migration, never block boot
-        print(f"⚠ session-token rehash skipped: {e}")
+        print(f"⚠ session-token rehash skipped: {first_line(e)}")
 
 
 def _verify_encryption_key_canary():
@@ -39331,7 +39332,7 @@ def _verify_encryption_key_canary():
     except (EncryptionKeyMismatch, EncryptionKeyCanaryUnsupported):
         raise                              # fatal on purpose -- do not run migrations under a key not proven
     except Exception as e:  # noqa: BLE001 — never brick boot on an unexpected canary-check error
-        print(f"⚠ encryption-key canary check skipped: {e}")
+        print(f"⚠ encryption-key canary check skipped: {first_line(e)}")
 
 
 def _release_finished_cred_slots():
@@ -39346,7 +39347,7 @@ def _release_finished_cred_slots():
         if released:
             print(f"[OK] Released {released} finished credential slot(s) on upgrade")
     except Exception as e:  # noqa: BLE001 -- best-effort lifecycle migration, never block boot
-        print(f"⚠ credential-slot release backfill skipped: {e}")
+        print(f"⚠ credential-slot release backfill skipped: {first_line(e)}")
 
 
 def _clear_kept_dates_under_standing_holds():
@@ -39560,7 +39561,7 @@ def _confirm_invited_addresses():
         if confirmed:
             print(f"[OK] Confirmed the address of {confirmed} account(s) from their invitations")
     except Exception as e:  # noqa: BLE001 -- best-effort, never block boot
-        print(f"⚠ address confirmation backfill skipped: {e}")
+        print(f"⚠ address confirmation backfill skipped: {first_line(e)}")
 
 
 def _settle_privileged_provider_only_accounts():
@@ -39597,7 +39598,7 @@ def _settle_privileged_provider_only_accounts():
             "of the auditor right). Each may set a password with a reset link.")
         print(f"[OK] Gave {len(restored)} privileged provider-only account(s) their password sign-in back")
     except Exception as e:  # noqa: BLE001 -- best-effort, never block boot
-        print(f"⚠ settling privileged provider-only accounts skipped: {e}")
+        print(f"⚠ settling privileged provider-only accounts skipped: {first_line(e)}")
 
 
 def _settle_what_an_earlier_release_left():
@@ -39661,7 +39662,7 @@ def _relabel_name_index_keys():
         if relabelled:
             print(f"[OK] Relabelled {relabelled} name-index-key wrap(s) with the name-index label")
     except Exception as e:  # noqa: BLE001 -- never block boot; the migration retries next boot
-        print(f"⚠ name-index-key relabel skipped: {e}")
+        print(f"⚠ name-index-key relabel skipped: {first_line(e)}")
 
 
 def _forget_last_openings():
@@ -39689,7 +39690,7 @@ def _backfill_file_checksums():
         if sealed:
             print(f"[OK] Sealed {sealed} file checksum(s) at rest")
     except Exception as e:  # noqa: BLE001 — best-effort hardening migration, never block boot
-        print(f"⚠ file-checksum backfill skipped: {e}")
+        print(f"⚠ file-checksum backfill skipped: {first_line(e)}")
 
 
 def _backfill_note_content():
@@ -39704,7 +39705,7 @@ def _backfill_note_content():
                 db.commit()
                 print(f"[OK] Sealed {sealed} note/link row(s) with plaintext content at rest")
     except Exception as e:  # noqa: BLE001 — best-effort hardening migration, never block boot
-        print(f"⚠ note-content backfill skipped: {e}")
+        print(f"⚠ note-content backfill skipped: {first_line(e)}")
 
 
 def _backfill_encrypted_names():
@@ -39753,7 +39754,7 @@ def _backfill_encrypted_names():
             except Exception as _ve:  # noqa: BLE001 — never block the file/folder backfill
                 db.rollback()
                 vaults = {v.id: v for v in db.query(Vault).filter(Vault.type == 'standard').all()}
-                print(f"⚠ Vault-name backfill skipped this boot (retries next boot): {_ve}")
+                print(f"⚠ Vault-name backfill skipped this boot (retries next boot): {first_line(_ve)}")
             total = 0
             for model, is_file in ((File, True), (Folder, False)):
                 plain_col = model.original_name if is_file else model.name
@@ -39772,7 +39773,7 @@ def _backfill_encrypted_names():
             if total:
                 print(f"[OK] Backfilled encrypted names for {total} file/folder row(s)")
     except Exception as e:
-        print(f"⚠ Encrypted-name backfill skipped: {e}")
+        print(f"⚠ Encrypted-name backfill skipped: {first_line(e)}")
 
 
 # The fixed sentinel a NULL folder_id / parent_folder_id is folded to inside the name
@@ -39837,7 +39838,7 @@ def _add_name_uniqueness():
                     vs._remove_blobs(stale_blobs)  # only after the rows are committed-deleted
                     print(f"[OK] Collapsed {removed} duplicate same-name file row(s) before adding the name unique index")
         except Exception as e:
-            print(f"⚠ File duplicate-name collapse skipped: {e}")
+            print(f"⚠ File duplicate-name collapse skipped: {first_line(e)}")
 
         # 2) Create the indexes (idempotent). Files first (now de-duped, safe). Each index
         # is independent so a failure on one is reported without blocking the other.
@@ -39852,7 +39853,7 @@ def _add_name_uniqueness():
             except Exception as e:
                 db.rollback()
                 print("⚠ Could NOT create the files name unique index — duplicate same-name "
-                      f"files remain in some folder. Resolve them, then restart. ({e})")
+                      f"files remain in some folder. Resolve them, then restart. ({first_line(e)})")
         # Folders: do NOT delete dupes (cascade risk). If pre-existing duplicate-name
         # folders block the unique index, surface it loudly and continue — the create-time
         # check still prevents NEW dupes.
@@ -39867,7 +39868,7 @@ def _add_name_uniqueness():
             except Exception as e:
                 db.rollback()
                 print("⚠ Could NOT create the folders name unique index — duplicate-name "
-                      f"folders already exist in some parent. Resolve them, then restart. ({e})")
+                      f"folders already exist in some parent. Resolve them, then restart. ({first_line(e)})")
                 # Surface the offending groups (vault, parent, ids) so an operator can resolve
                 # them — folders are NOT auto-de-duped (a folder delete CASCADES to its subtree).
                 # Until resolved, create_folder's same-name guard is only the (non-atomic)
@@ -39884,9 +39885,9 @@ def _add_name_uniqueness():
                         print(f"   duplicate folder name: vault={d.vault_id} parent={d.parent} ids={list(d.ids)}")
                 except Exception as diag_err:
                     db.rollback()
-                    print(f"   (could not list duplicate folders: {diag_err})")
+                    print(f"   (could not list duplicate folders: {first_line(diag_err)})")
     except Exception as e:
-        print(f"⚠ Name uniqueness index setup skipped: {e}")
+        print(f"⚠ Name uniqueness index setup skipped: {first_line(e)}")
 
 
 def _say_the_passkeys_made_at_another_address() -> None:
@@ -39906,7 +39907,7 @@ def _say_the_passkeys_made_at_another_address() -> None:
         if moved:
             print(f"⚠ {moved}")
     except Exception as e:  # noqa: BLE001
-        print(f"⚠ passkeys made at another address were not counted: {e}")
+        print(f"⚠ passkeys made at another address were not counted: {first_line(e)}")
 
 
 async def _stop_live_sockets() -> None:

@@ -96,6 +96,14 @@ def safe_event(code: str, exc: BaseException | None = None, **fields) -> None:
     print(" ".join(parts), flush=True)
 
 
+def first_line(exc: BaseException) -> str:
+    """The first line of an exception's text, for the lines a start prints about a step that failed: which rule or
+    table it was. The lines after it stay out: a database error goes on with the value that broke the rule, or with
+    the whole row (a username, an email address)."""
+    lines = str(exc).strip().splitlines()
+    return lines[0][:500] if lines else type(exc).__name__
+
+
 def exception_outline(exc: BaseException) -> str:
     """Where an exception was raised, for a log: for it and each exception it was raised from or during,
     the class and the frames (file, line, function), and never the message or a local value.

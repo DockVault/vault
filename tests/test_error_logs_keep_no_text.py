@@ -282,3 +282,34 @@ def test_a_failed_pass_of_the_audit_chains_sealer_logs_an_id_and_where_never_the
                      r"_Failed", logged), logged
     assert "test_error_logs_keep_no_text.py" in logged, "where it was raised"
     assert SECRET not in logged
+
+
+def test_a_failed_step_of_a_start_prints_the_errors_first_line_only():
+    from app.core.safe_log import first_line
+    error = _Failed('(psycopg2.errors.UniqueViolation) could not create unique index "uq_users_email_lower"\n'
+                    f"DETAIL:  Key (lower(email::text))=({SECRET}) is duplicated.\n")
+    assert first_line(error) == (
+        '(psycopg2.errors.UniqueViolation) could not create unique index "uq_users_email_lower"')
+    assert first_line(_Failed()) == "_Failed" and first_line(_Failed("\n")) == "_Failed"
+    assert len(first_line(_Failed("x" * 5000))) == 500
+
+
+def test_no_line_of_the_start_prints_an_errors_whole_text():
+    """Every print in the functions a start runs: the name of a caught error stands in one only inside first_line(),
+    or another function that leaves its text out."""
+    import ast
+    import inspect
+    tree = ast.parse(inspect.getsource(api))
+    whole, seen = [], 0
+    for handler in (n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler) and n.name):
+        for call in (n for part in handler.body for n in ast.walk(part)
+                     if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "print"):
+            said = ast.unparse(call)
+            if "skipped" not in said and "then restart" not in said and "schema" not in said:
+                continue
+            seen += 1
+            for value in (n for n in ast.walk(call) if isinstance(n, ast.FormattedValue)):
+                if isinstance(value.value, ast.Name) and value.value.id == handler.name:
+                    whole.append(said[:90])
+    assert seen >= 25, "the lines this looks at were not found"
+    assert whole == []
