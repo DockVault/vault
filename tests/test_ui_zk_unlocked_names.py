@@ -15,7 +15,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from conftest import ApiClient, BASE_URL, unique
-from _ui_encryption_key import without_a_post_quantum_key
+from _ui_encryption_key import set_up_a_key
 
 pytestmark = pytest.mark.ui
 
@@ -48,24 +48,6 @@ def _login(page: Page, user):
     page.fill("#password", user["_password"])
     page.click("#login-form button[type=submit]")
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-
-
-def _set_up_key(page: Page):
-    """The account's encryption key, through the standalone dialog; leaves it unlocked in this page."""
-    page.click("#profile-btn")
-    page.click("#encryption-key-btn")
-    expect(page.locator("#encryption-key-modal")).to_be_visible(timeout=5000)
-    page.click("#encryption-key-setup-btn")
-    expect(page.locator("#confirm-modal")).to_be_visible(timeout=5000)
-    page.click("#confirm-modal-confirm-btn")
-    for _ in range(2):
-        expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=5000)
-        page.fill("#confirm-modal-input", PASSPHRASE)
-        page.click("#confirm-modal-confirm-btn")
-    without_a_post_quantum_key(page)
-    expect(page.locator("#encryption-key-status")).to_contain_text("set up and active", timeout=15000)
-    page.locator("#encryption-key-modal .close-modal-btn").first.click()
-    expect(page.locator("#encryption-key-modal")).to_be_hidden(timeout=5000)
 
 
 def _create_zk(page: Page, name: str, description: str, label: str):
@@ -111,7 +93,7 @@ def two_vaults(page: Page, person):
     labelled = {"name": unique("Payroll"), "desc": unique("The payroll runs"), "label": unique("work")}
     bare = {"name": unique("Legal"), "desc": unique("Contracts under review"), "label": ""}
     _login(page, user)
-    _set_up_key(page)
+    set_up_a_key(page, PASSPHRASE)
     _create_zk(page, labelled["name"], labelled["desc"], labelled["label"])
     _create_zk(page, bare["name"], bare["desc"], bare["label"])
     # The server knows the labels only.

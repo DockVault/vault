@@ -12,7 +12,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from conftest import ApiClient, BASE_URL, unique
-from _ui_encryption_key import without_a_post_quantum_key
+from _ui_encryption_key import set_up_a_key
 
 pytestmark = pytest.mark.ui
 
@@ -43,25 +43,6 @@ def _client_for(user):
     return c
 
 
-def _setup_encryption_key(page: Page):
-    """Standalone 'Set up encryption key' flow -- leaves the keypair registered AND unlocked in the
-    browser (mirrors test_ui_e2e._create_zk_vault_via_ui)."""
-    page.click("#profile-btn")
-    page.click("#encryption-key-btn")
-    expect(page.locator("#encryption-key-modal")).to_be_visible(timeout=5000)
-    page.click("#encryption-key-setup-btn")
-    expect(page.locator("#confirm-modal")).to_be_visible(timeout=5000)
-    page.click("#confirm-modal-confirm-btn")
-    for _ in range(2):
-        expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=5000)
-        page.fill("#confirm-modal-input", _PASSPHRASE)
-        page.click("#confirm-modal-confirm-btn")
-    without_a_post_quantum_key(page)
-    expect(page.locator("#encryption-key-status")).to_contain_text("set up and active", timeout=15000)
-    page.locator("#encryption-key-modal .close-modal-btn").first.click()
-    expect(page.locator("#encryption-key-modal")).to_be_hidden(timeout=5000)
-
-
 def _create_open_note_link(page: Page) -> str:
     """Create a note link on the first note via the Public tile ('Open' tag), return the one-time URL."""
     page.click('.sidebar-item[data-section="notes"]')
@@ -86,7 +67,7 @@ def test_owner_with_a_keypair_can_show_a_note_link_again(page: Page, admin, link
     _client_for(user).post("/notes", json={"title": unique("RC"), "body": "b"}).raise_for_status()
     try:
         _login(page, user["_username"], user["_password"])
-        _setup_encryption_key(page)                      # keypair set up AND unlocked
+        set_up_a_key(page, _PASSPHRASE)                      # keypair set up AND unlocked
         created = _create_open_note_link(page)           # wrap-at-creation runs (public key only)
 
         page.click('.tab-btn[data-notes-tab="shared"]')

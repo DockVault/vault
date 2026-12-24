@@ -28,19 +28,18 @@ from crypto_reference_vectors import (
     decode_team_priv_wrap_v2,
     decode_team_private_wrap,
 )
+from _ui_encryption_key import SAYS, at, set_up_a_key
 from test_live_crypto_compatibility import _inspect_exact_candidate
 from test_ui_crypto_compatibility import (
     _collect_vault_ids_for_cleanup,
     _cleanup_contexts,
     _cleanup_user,
     _cleanup_vault,
-    _complete_first_key_prompts,
     _login,
     _open_create_vault,
     _raise_cleanup_errors,
     _restore_settings,
     _exact_admin_client,
-    _set_up_account_key,
 )
 
 
@@ -244,7 +243,7 @@ def test_an_existing_identity_unlocks_once_and_each_create_gets_a_fresh_dek(brow
         contexts["interactive key setup"] = setup_context
         setup_page = setup_context.new_page()
         _login(setup_page, user["_username"], user["_password"])
-        _set_up_account_key(setup_page, passphrase)
+        set_up_a_key(setup_page, passphrase)
         identity_scalar = _registered_private_scalar(owner, passphrase)
         setup_context.close()
         contexts.pop("interactive key setup")
@@ -396,13 +395,16 @@ def test_keyless_first_create_refuses_and_guides_without_registering(
 
         # A keyless user creating their first zero-knowledge vault is REFUSED + GUIDED — the app no
         # longer silently registers the account encryption key mid-create (users read that passphrase
-        # prompt as the vault's password). The submit aborts and the standalone "Set up encryption
-        # key" modal opens as guidance. Nothing is registered, no vault is created, the private
-        # identity key is never touched, and no vault-password / registration confirm ever appears.
-        expect(page.locator("#encryption-key-modal")).to_be_visible(timeout=8_000)
-        # Only public-key READS happened (the create helper's lookup, plus the guide modal refreshing
-        # its status) — crucially NO key registration and NO vault creation. The private identity key
-        # is never touched.
+        # prompt as the vault's password). The submit aborts and the window that sets the key up opens over the
+        # form, which keeps what was entered. Nothing is registered, no vault is created and the private
+        # identity key is never touched.
+        at(page, "passphrase")
+        expect(page.locator(SAYS)).to_have_text(
+            "A zero-knowledge vault needs your encryption key first. What you entered for the vault is kept.")
+        expect(page.locator("#create-vault-modal")).to_be_visible()
+        expect(page.locator("#vault-label")).to_have_value(vault_name)
+        # Only public-key READS happened (the create helper's lookup, and the window's own), and NO key
+        # registration and NO vault creation. The private identity key is never touched.
         assert requests_seen and all(path == "/ecc/keys/public" for _, path in requests_seen), requests_seen
         assert ("POST", "/ecc/keys/register/challenge") not in requests_seen
         assert ("POST", "/ecc/keys/register") not in requests_seen

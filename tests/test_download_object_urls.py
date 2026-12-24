@@ -148,10 +148,10 @@ def test_a_saved_file_is_handed_over_as_plain_bytes_under_its_own_name(saved, in
 
 # ---- every object address the web app makes ------------------------------------------------------------------------
 
-# By script, what each address is made from. Four are made from a blob as it came:
+# By script, what each address is made from. Three are made from a blob as it came:
 #   activity.js   the activity export, whose type the server fixes itself (CSV or NDJSON);
 #   app.js        a picture of the mail editor, which the server types from the picture's own bytes when an
-#                 administrator uploads it, and the recovery kit, which the page builds itself as JSON;
+#                 administrator uploads it;
 #   client_task_admin.js   the client tasks' export, whose type the server fixes itself (CSV).
 # Every other one is re-made under a type the page chose: none takes the type a file was stored with (chat.js's
 # thumbnail keeps a raster picture's type only after checking it against a fixed list of six).
@@ -159,7 +159,6 @@ OBJECT_ADDRESSES = {
     "activity.js": ["blob"],
     "app.js": [
         "await resp.blob()",
-        "blob",
         "new Blob([blob], { type: 'application/octet-stream' })",
         "new Blob([blob], { type: _previewBlobType('image', type, ext) })",
         "new Blob([blob], {\n                type: isPdf ? 'application/pdf' : _previewBlobType(tag, type, ext) })",
@@ -175,7 +174,7 @@ OBJECT_ADDRESSES = {
         "new Blob([blob], { type: 'application/zip' })",
     ],
     "client_task_admin.js": ["blob"],
-    "zk-hybrid-page.js": ["new Blob([kit.text], { type: 'application/json' })"],     # a recovery key file it made
+    "key-set-up.js": ["new Blob([text], { type: 'application/json' })"],     # a recovery key file the page made
     "profile-photo.js": ["blob)"],        # made image/png in picture(), whatever type the answer had
 }
 
@@ -196,9 +195,6 @@ def test_every_object_address_the_web_app_makes_is_one_of_the_known_ones():
 def test_the_three_made_from_a_blob_as_it_came_are_never_a_stored_file():
     app = strip_comments(APP)
     activity = strip_comments((JS / "activity.js").read_text(encoding="utf-8"))
-    # The recovery kit: built by the page, as JSON, on the line before.
-    assert ("const blob = new Blob([JSON.stringify(kit, null, 2)], { type: 'application/json' });\n"
-            "    const url = URL.createObjectURL(blob);") in app
     # A picture of the mail editor: the answer of the mail pictures' own route.
     thumb = app[app.index("async function buildImageThumb(res) {"):]
     thumb = thumb[:thumb.index("\n}\n")]

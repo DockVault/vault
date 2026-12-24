@@ -25,7 +25,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from conftest import BASE_URL, ApiClient
-from _ui_encryption_key import without_a_post_quantum_key
+from _ui_encryption_key import set_up_a_key
 from test_ui_e2e import _create_zk_vault_via_ui, _login
 from test_ui_zk_rekey_notice import _open_vault
 
@@ -67,24 +67,6 @@ def zk(admin):
     admin.put("/settings", json={"zero_knowledge_enabled": False})
 
 
-def _set_up_key(page: Page, passphrase: str):
-    """The account's encryption key, set up in this page (left unlocked)."""
-    page.click("#profile-btn")
-    page.click("#encryption-key-btn")
-    expect(page.locator("#encryption-key-modal")).to_be_visible(timeout=5000)
-    page.click("#encryption-key-setup-btn")
-    expect(page.locator("#confirm-modal")).to_be_visible(timeout=5000)
-    page.click("#confirm-modal-confirm-btn")
-    for _ in range(2):
-        expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=5000)
-        page.fill("#confirm-modal-input", passphrase)
-        page.click("#confirm-modal-confirm-btn")
-    without_a_post_quantum_key(page)
-    expect(page.locator("#encryption-key-status")).to_contain_text("set up and active", timeout=15000)
-    page.locator("#encryption-key-modal .close-modal-btn").first.click()
-    expect(page.locator("#encryption-key-modal")).to_be_hidden(timeout=5000)
-
-
 def _wait_for(check, what, tries=80):
     for _ in range(tries):
         if check():
@@ -122,7 +104,7 @@ def test_a_member_given_a_key_that_is_not_the_vaults_cannot_upload_with_it(brows
         _login(page_o, owner["_username"], owner["_password"])
         vid = _create_zk_vault_via_ui(page_o, co, OWNER_PASS)
         _login(page_m, member["_username"], member["_password"])
-        _set_up_key(page_m, MEMBER_PASS)
+        set_up_a_key(page_m, MEMBER_PASS)
         assert page_o.evaluate(SHARE, [vid, member["id"]]) is True
         co.post(f"/vaults/{vid}/permissions", json={"user_id": member["id"], "level": "write"}).raise_for_status()
         # The member's copy replaced by a well-formed wrap of ANOTHER key, as a database edit would.
@@ -178,9 +160,9 @@ def test_the_key_details_show_the_lineage_of_the_current_key(browser, zk):
         _login(page_o, owner["_username"], owner["_password"])
         vid = _create_zk_vault_via_ui(page_o, co, OWNER_PASS)
         _login(page_m, member["_username"], member["_password"])
-        _set_up_key(page_m, MEMBER_PASS)
+        set_up_a_key(page_m, MEMBER_PASS)
         _login(page_l, late["_username"], late["_password"])
-        _set_up_key(page_l, "passphrase-MC-late-1")
+        set_up_a_key(page_l, "passphrase-MC-late-1")
         assert page_o.evaluate(SHARE, [vid, member["id"]]) is True
         co.post(f"/vaults/{vid}/permissions", json={"user_id": member["id"], "level": "write"}).raise_for_status()
 
@@ -259,7 +241,7 @@ def test_the_owner_resets_a_damaged_key_and_removes_whoever_set_it_up(browser, z
         _login(page_o, owner["_username"], owner["_password"])
         vid = _create_zk_vault_via_ui(page_o, co, OWNER_PASS)
         _login(page_m, member["_username"], member["_password"])
-        _set_up_key(page_m, MEMBER_PASS)
+        set_up_a_key(page_m, MEMBER_PASS)
         assert page_o.evaluate(SHARE, [vid, member["id"]]) is True
         co.post(f"/vaults/{vid}/permissions", json={"user_id": member["id"], "level": "manage"}).raise_for_status()
         # The member set up the epoch's key check, and it is damaged.
@@ -301,7 +283,7 @@ def test_the_share_dialog_shows_the_recipients_key_and_flags_one_set_up_after_an
         _login(page_o, owner["_username"], owner["_password"])
         vid = _create_zk_vault_via_ui(page_o, co, OWNER_PASS)
         _login(page_m, member["_username"], member["_password"])
-        _set_up_key(page_m, MEMBER_PASS)
+        set_up_a_key(page_m, MEMBER_PASS)
         own = page_m.evaluate("async () => zkKeyFingerprint((await apiRequest('/ecc/keys/public')).public_key)")
 
         for flagged in (False, True):
@@ -357,7 +339,7 @@ def test_a_registration_whose_challenge_cannot_be_opened_asks_once_more(browser,
                 route.continue_()
         page.route("**/ecc/keys/register/challenge", challenge)
         page.route("**/ecc/keys/register", register)
-        _set_up_key(page, "passphrase-MC-retry-1")
+        set_up_a_key(page, "passphrase-MC-retry-1")
         assert seen == {"register": 2, "challenge": 2}, seen
         assert cp.get("/ecc/keys/public").json()["has_keypair"] is True
     finally:
@@ -381,7 +363,7 @@ def test_a_member_whose_team_key_is_not_the_vaults_cannot_write_with_it(browser,
         vid = _create_team_vault_via_ui(page_o, co)
         vids.append(vid)
         _login(page_m, member["_username"], member["_password"])
-        _set_up_key(page_m, MEMBER_PASS)
+        set_up_a_key(page_m, MEMBER_PASS)
         assert page_o.evaluate(SHARE, [vid, member["id"]]) is True
         co.post(f"/vaults/{vid}/permissions", json={"user_id": member["id"], "level": "write"}).raise_for_status()
         planted = page_o.evaluate("""async ([v, u]) => {
@@ -431,7 +413,7 @@ def test_a_team_vault_whose_stored_team_key_cannot_be_read_still_takes_a_members
         vid = _create_team_vault_via_ui(page_o, co)
         vids.append(vid)
         _login(page_m, member["_username"], member["_password"])
-        _set_up_key(page_m, MEMBER_PASS)
+        set_up_a_key(page_m, MEMBER_PASS)
         assert page_o.evaluate(SHARE, [vid, member["id"]]) is True
         co.post(f"/vaults/{vid}/permissions", json={"user_id": member["id"], "level": "write"}).raise_for_status()
         _psql(f"UPDATE vaults SET team_public_key = '-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----' "

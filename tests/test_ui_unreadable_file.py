@@ -9,10 +9,11 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from _ui_encryption_key import set_up_a_key
 from test_ui_upload_link_tried_again import PART, _Link
 from test_ui_link_terminal import _upload_page
 from test_ui_upload_question import _asked_about, _content, _row, opened  # noqa: F401 - a fixture
-from test_ui_zk_unlocked_names import _create_zk, _login, _set_up_key, person, zk_on  # noqa: F401
+from test_ui_zk_unlocked_names import PASSPHRASE, _create_zk, _login, person, zk_on  # noqa: F401
 
 pytestmark = pytest.mark.ui
 
@@ -72,7 +73,7 @@ def test_an_encrypted_upload_says_that_the_file_could_not_be_read(page: Page, pe
     """Mutation: the failure's own name is shown."""
     user, client = person
     _login(page, user)
-    _set_up_key(page)
+    set_up_a_key(page, PASSPHRASE)
     _create_zk(page, "Sealed", "", "sealed")
     vault = client.get("/vaults").json()[0]["id"]
     page.click(f'.open-vault-btn[data-vault-id="{vault}"]')

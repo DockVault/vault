@@ -29,7 +29,7 @@ from playwright.sync_api import Page, expect
 from _ui_hand_over import (ANSWERED, SIGN_OUT_STANDS, added, expect_waiting, sign_in_on_the_tab, sign_out_as,
                            wait_replaced, watch_added)
 from conftest import BASE_URL
-from _ui_encryption_key import without_a_post_quantum_key
+from _ui_encryption_key import WINDOW, at, enter, set_up_a_key
 from test_ui_e2e import _create_zk_vault_via_ui, _login, _u
 from test_ui_zk_key_proof import PASSPHRASE, _keyed, zk  # noqa: F401 (zk is a fixture)
 
@@ -45,24 +45,6 @@ HOLD_DERIVE = """() => {
 }"""
 
 
-def _set_up_key(page: Page):
-    """The standalone "Set up encryption key": it leaves the key registered and unlocked."""
-    page.click("#profile-btn")
-    page.click("#encryption-key-btn")
-    expect(page.locator("#encryption-key-modal")).to_be_visible(timeout=5000)
-    page.click("#encryption-key-setup-btn")
-    expect(page.locator("#confirm-modal")).to_be_visible(timeout=5000)
-    page.click("#confirm-modal-confirm-btn")
-    for _ in range(2):
-        expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=5000)
-        page.fill("#confirm-modal-input", PASSPHRASE)
-        page.click("#confirm-modal-confirm-btn")
-    without_a_post_quantum_key(page)
-    expect(page.locator("#encryption-key-status")).to_contain_text("set up and active", timeout=15000)
-    page.locator("#encryption-key-modal .close-modal-btn").first.click()
-    expect(page.locator("#encryption-key-modal")).to_be_hidden(timeout=5000)
-
-
 @pytest.mark.parametrize("how", SIGN_OUT_STANDS)
 def test_an_unlock_that_ends_after_a_sign_out_keeps_no_key_for_the_next_person(browser, zk, how):
     ada, _ada_c = zk()
@@ -72,7 +54,7 @@ def test_an_unlock_that_ends_after_a_sign_out_keeps_no_key_for_the_next_person(b
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     try:
         _login(page, ada["_username"], ada["_password"])
-        _set_up_key(page)
+        set_up_a_key(page, PASSPHRASE)
         page.evaluate("() => zkResetKeys()")                    # locked: the next step asks for the passphrase
         assert page.evaluate("() => zkState.privateKey === null")
         page.evaluate(HOLD_DERIVE)
@@ -170,7 +152,7 @@ def test_a_passphrase_change_that_ends_after_a_sign_out_leaves_the_next_person_t
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     try:
         _login(page, ada["_username"], ada["_password"])
-        _set_up_key(page)
+        set_up_a_key(page, PASSPHRASE)
         stored = ada_c.get("/ecc/keys/private").json()["encrypted_private_key"]
         _open_key_dialog(page)
         page.evaluate(HOLD_WRAP)
@@ -234,12 +216,13 @@ def test_a_recovery_key_export_that_ends_after_a_sign_out_downloads_nothing(brow
     page.on("download", lambda d: downloads.append(d.suggested_filename))
     try:
         _login(page, ada["_username"], ada["_password"])
-        _set_up_key(page)
+        set_up_a_key(page, PASSPHRASE)
         _open_key_dialog(page)
         expect(page.locator("#encryption-key-export-recovery-btn")).to_be_visible(timeout=10000)
         page.evaluate(HOLD_WRAP)
         page.click("#encryption-key-export-recovery-btn")
-        _answer(page, PASSPHRASE, RECOVERY_PASSPHRASE, RECOVERY_PASSPHRASE)
+        at(page, "file", "export")
+        enter(page, current=PASSPHRASE, new=RECOVERY_PASSPHRASE, again=RECOVERY_PASSPHRASE)
         page.wait_for_function("() => typeof window.__letWrap === 'function'", timeout=30000)
 
         markers = [ada["_username"], PASSPHRASE, RECOVERY_PASSPHRASE]
@@ -252,6 +235,7 @@ def test_a_recovery_key_export_that_ends_after_a_sign_out_downloads_nothing(brow
             # The page that stays holds the sign-in screen alone: the encryption key dialog has gone from it.
             expect(page.locator("#encryption-key-modal")).to_have_count(0)
             expect(page.locator("#encryption-key-export-recovery-btn")).to_have_count(0)
+            expect(page.locator(WINDOW)).to_have_count(0)
             watch_added(page)
             page.evaluate("() => window.__letWrap()")
             page.wait_for_function("() => window.__wrapped === true", timeout=30000)

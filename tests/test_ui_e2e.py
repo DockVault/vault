@@ -17,7 +17,7 @@ from _settings_ui import leave_settings, open_settings, show_advanced
 from _sf_helpers import confirm_a_credential_made_in_the_page
 from _ui_hand_over import expect_reason, replaced
 from _users_ui import search_users
-from _ui_encryption_key import without_a_post_quantum_key
+from _ui_encryption_key import MAIN, at, enter, leave_the_rest, set_up_a_key
 
 pytestmark = pytest.mark.ui
 
@@ -788,24 +788,8 @@ def test_zero_knowledge_vault_end_to_end(page: Page, admin):
 
         # Set up the account encryption key FIRST, via the standalone flow — creating a
         # zero-knowledge vault now requires an existing key (the app no longer registers it inline
-        # mid-create, which users mistook for the vault's password). Acknowledge the irrecoverability
-        # warning, then enter+confirm the passphrase.
-        page.click("#profile-btn")
-        page.click("#encryption-key-btn")
-        expect(page.locator("#encryption-key-modal")).to_be_visible(timeout=5000)
-        page.click("#encryption-key-setup-btn")
-        expect(page.locator("#confirm-modal")).to_be_visible(timeout=5000)
-        page.click("#confirm-modal-confirm-btn")
-        for _ in range(2):
-            expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=5000)
-            page.fill("#confirm-modal-input", passphrase)
-            page.click("#confirm-modal-confirm-btn")
-        without_a_post_quantum_key(page)
-        expect(page.locator("#encryption-key-status")).to_contain_text(
-            "set up and active", timeout=15000
-        )
-        page.locator("#encryption-key-modal .close-modal-btn").first.click()
-        expect(page.locator("#encryption-key-modal")).to_be_hidden(timeout=5000)
+        # mid-create, which users mistook for the vault's password).
+        set_up_a_key(page, passphrase)
 
         # Now create the zero-knowledge vault — the key exists, so create proceeds directly (no prompt).
         page.click('.sidebar-item[data-section="vaults"]')
@@ -1943,24 +1927,8 @@ def _create_zk_vault_via_ui(page: Page, owner_client, passphrase: str) -> str:
     it up first via the standalone flow (under `passphrase`), then create the vault directly. Assumes
     the page is logged in and ZK is enabled."""
     if not owner_client.get("/ecc/keys/public").json().get("has_keypair"):
-        # Standalone "Set up encryption key": acknowledge irrecoverability, then enter+confirm the
-        # passphrase (this leaves the key registered AND unlocked in the browser for the create).
-        page.click("#profile-btn")
-        page.click("#encryption-key-btn")
-        expect(page.locator("#encryption-key-modal")).to_be_visible(timeout=5000)
-        page.click("#encryption-key-setup-btn")
-        expect(page.locator("#confirm-modal")).to_be_visible(timeout=5000)
-        page.click("#confirm-modal-confirm-btn")
-        for _ in range(2):
-            expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=5000)
-            page.fill("#confirm-modal-input", passphrase)
-            page.click("#confirm-modal-confirm-btn")
-        without_a_post_quantum_key(page)
-        expect(page.locator("#encryption-key-status")).to_contain_text(
-            "set up and active", timeout=15000
-        )
-        page.locator("#encryption-key-modal .close-modal-btn").first.click()
-        expect(page.locator("#encryption-key-modal")).to_be_hidden(timeout=5000)
+        # This leaves the key registered AND unlocked in the browser for the create.
+        set_up_a_key(page, passphrase)
 
     vname = _u("zk")
     page.click('.sidebar-item[data-section="vaults"]')
@@ -2311,17 +2279,10 @@ def test_set_up_encryption_key_from_profile_menu(page: Page, admin):
         expect(page.locator("#encryption-key-status")).to_contain_text("don't have an encryption key")
 
         page.click("#encryption-key-setup-btn")
-        # Acknowledge the "passphrase cannot be recovered" warning (a confirm with no input),
-        # then enter the passphrase and confirm it (same prompt modal reused).
-        expect(page.locator("#confirm-modal")).to_be_visible(timeout=5000)
-        page.click("#confirm-modal-confirm-btn")
-        expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=5000)
-        page.fill("#confirm-modal-input", passphrase)
-        page.click("#confirm-modal-confirm-btn")
-        page.fill("#confirm-modal-input", passphrase)
-        page.click("#confirm-modal-confirm-btn")
-
-        without_a_post_quantum_key(page)
+        # The passphrase and the warning that nobody can recover it stand in one window, with the steps after them.
+        expect(at(page, "passphrase")).to_contain_text("Nobody can recover this passphrase")
+        enter(page, new=passphrase, again=passphrase)
+        leave_the_rest(page)
         # Status flips to active and the setup button is hidden (no re-setup).
         expect(page.locator("#encryption-key-status")).to_contain_text("set up and active", timeout=15000)
         expect(page.locator("#encryption-key-setup-btn")).to_be_hidden()
@@ -2447,14 +2408,16 @@ def test_recovery_key_export_and_restore_via_ui(page: Page, admin):
         expect(page.locator("#encryption-key-modal")).to_be_visible(timeout=5000)
         expect(page.locator("#encryption-key-recovery")).to_be_visible(timeout=10000)
 
-        # EXPORT — capture the downloaded recovery kit (prompts: current P1, recovery R, confirm R).
+        # EXPORT: the key's window at its file, whose passphrase it asks for here. Capture what is downloaded.
+        page.click("#encryption-key-export-recovery-btn")
+        at(page, "file", "export")
         with page.expect_download() as dl_info:
-            page.click("#encryption-key-export-recovery-btn")
-            for val in (P1, R, R):
-                expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=5000)
-                page.fill("#confirm-modal-input", val)
-                page.click("#confirm-modal-confirm-btn")
+            enter(page, current=P1, new=R, again=R)
         kit_path = dl_info.value.path()
+        at(page, "file", "saved")
+        page.click(MAIN)
+        at(page, "done")
+        page.click(MAIN)
 
         # RESTORE from the kit (prompts: recovery R, new main P2, confirm P2).
         page.set_input_files("#encryption-key-restore-input", kit_path)

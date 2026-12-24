@@ -12,9 +12,8 @@ from playwright.sync_api import Page, expect
 from _account_menu import open_account_menu, open_appearance
 from _ui_hand_over import sign_out
 from conftest import ApiClient, ensure_ecc_keypair, personal, unique
-from _ui_encryption_key import without_a_post_quantum_key
+from _ui_encryption_key import ACCOUNTS, STATUS, WINDOW, at, enter, leave_the_rest, open_the_set_up
 from test_ui_accessibility import _findings, _said
-from test_ui_zk_passphrase_and_hold import _type
 
 pytestmark = pytest.mark.ui
 
@@ -209,13 +208,10 @@ def test_an_answer_from_before_the_key_changes_nothing(page: Page, person):
     assert held and held[0][1].json()["encryption_key"] == "missing"
 
     # The key is made while the answer is on its way.
-    page.evaluate("() => openEncryptionKeyModal()")
-    page.click("#encryption-key-setup-btn")
-    page.click("#confirm-modal-confirm-btn")
-    _type(page, "orchid-lantern-72")
-    _type(page, "orchid-lantern-72")
-    without_a_post_quantum_key(page)
-    expect(page.locator("#encryption-key-status")).to_contain_text("set up and active", timeout=20000)
+    open_the_set_up(page)
+    enter(page, new="orchid-lantern-72", again="orchid-lantern-72")
+    leave_the_rest(page)
+    expect(page.locator(STATUS)).to_contain_text("set up and active", timeout=20000)
     _not_told(page)
     route, answer = held[0]
     route.fulfill(response=answer)
@@ -229,17 +225,15 @@ def test_the_key_ends_it_at_once(page: Page, person):
     _enter(page, account)
     _told(page)
     page.get_by_role("button", name="Set it up").click()
-    expect(page.locator("#encryption-key-modal")).to_be_visible()
-    page.click("#encryption-key-setup-btn")
-    page.click("#confirm-modal-confirm-btn")
-    _type(page, "orchid-lantern-72")
-    _type(page, "orchid-lantern-72")
-    without_a_post_quantum_key(page)
-    expect(page.locator("#encryption-key-status")).to_contain_text("set up and active", timeout=20000)
+    at(page, "passphrase")
+    expect(page.locator(ACCOUNTS)).to_be_hidden()
+    enter(page, new="orchid-lantern-72", again="orchid-lantern-72")
+    at(page, "post-quantum", "choice")
     _not_told(page)
-    # The dialog gives the focus back to something that is still there.
-    page.keyboard.press("Escape")
-    expect(page.locator("#encryption-key-modal")).to_be_hidden()
+    leave_the_rest(page)
+    _not_told(page)
+    # The window gives the focus back to something that is still there.
+    expect(page.locator(WINDOW)).to_have_count(0)
     expect(page.locator("#profile-btn")).to_be_focused()
     assert _the_minute_passes(page) == "", "a page that knows of a key asks for it no more"
     open_account_menu(page)

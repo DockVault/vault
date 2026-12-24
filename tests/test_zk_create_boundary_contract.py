@@ -13,9 +13,10 @@ from pathlib import Path
 import pytest
 
 
-APP_JS = (
-    Path(__file__).resolve().parent.parent / "static" / "js" / "app.js"
-).read_text(encoding="utf-8")
+JS = Path(__file__).resolve().parent.parent / "static" / "js"
+APP_JS = (JS / "app.js").read_text(encoding="utf-8")
+SET_UP = (JS / "key-set-up.js").read_text(encoding="utf-8")
+WINDOW = (JS / "key-window.js").read_text(encoding="utf-8")
 UI_GATE_SOURCES = {
     path.name: path.read_text(encoding="utf-8")
     for path in (
@@ -50,7 +51,7 @@ def test_create_public_key_helper_refuses_keyless_and_never_touches_private_key(
     # presented the account encryption-key passphrase prompt at create time, which users confused
     # with a vault password. The helper now throws a coded, guiding error instead — the encryption
     # key must be set up deliberately first, via the standalone flow.
-    assert "await zkRegisterNewKeypair()" not in helper
+    assert "zkRegisterNewKeypair(" not in helper
     assert "zk_no_encryption_key" in helper
 
     # The actual boundary, untouched: this helper must never reach for the private identity key.
@@ -99,22 +100,29 @@ def test_create_submit_wraps_a_fresh_dek_to_the_server_public_key():
 
 def test_first_identity_key_registration_remains_interactive_and_pop_bound():
     registration = _between(
-        "async function zkRegisterNewKeypair()",
+        "async function zkRegisterNewKeypair(pass, tries = []) {",
         "// Change the encryption passphrase",
     )
 
     # Each await is a step of the setup, which a sign-out ends (_zkSteps).
-    warning = registration.index("await step(() => showConfirm(")
-    first_prompt = registration.index("await zkAskNewPassphrase(step, [")
+    rule = registration.index("if (passProblem) throw new Error(passProblem);")
     key_generation = registration.index("await step(() => lib.generateKeypair())")
     challenge = registration.index("'/ecc/keys/register/challenge'")
     proof = registration.index("await step(() => lib.computeRegistrationPoP(")
     register = registration.index("'/ecc/keys/register'")
 
-    # It asks for the passphrase and for it once more.
-    asks = _between("async function zkAskNewPassphrase(", "// A passphrase that unlocked the key")
-    assert asks.count("await step(() => showPrompt(") == 2
-    assert warning < first_prompt < key_generation < challenge < proof < register
+    assert rule < key_generation < challenge < proof < register
+
+    # Its window warns, asks for the passphrase and for it once more, and only the person's press begins it.
+    asks = WINDOW[WINDOW.index("passphrase: (view) => ({"):WINDOW.index("'post-quantum': (view) => ({")]
+    assert "'Nobody can recover this passphrase, your administrator included." in asks
+    assert asks.count("field(view, ") == 2
+    step = SET_UP[SET_UP.index("async passphrase(r) {"):SET_UP.index("async 'post-quantum'(r) {")]
+    assert (step.index("await pressed(r)") < step.index("got.again !== got.new")
+            < step.index("zkRegisterNewKeypair(got.new, r.tries)"))
+    calls = [name for name, source in ((path.name, path.read_text(encoding="utf-8")) for path in JS.glob("*.js"))
+             for _ in range(source.count("zkRegisterNewKeypair(") - source.count("zkRegisterNewKeypair()"))]
+    assert sorted(calls) == ["app.js", "key-set-up.js"], "where it is made, and the one place that calls it"
 
 
 @pytest.mark.parametrize("module_name", sorted(UI_GATE_SOURCES))

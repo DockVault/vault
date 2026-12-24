@@ -448,8 +448,15 @@ def test_every_fetch_of_the_envelope_goes_through_the_hold():
 
 
 def test_every_new_passphrase_passes_the_rule_and_an_old_one_is_only_nudged():
-    for name in ("zkRegisterNewKeypair", "zkChangePassphrase", "zkExportRecoveryKey", "zkRestoreFromRecoveryKey"):
+    for name in ("zkChangePassphrase", "zkRestoreFromRecoveryKey"):
         assert _function(name).count("await zkAskNewPassphrase(step, [") == 1, name
+    # These two are given what was typed in the key's window, which holds it to the rule at the field; and so do they.
+    for name, given, first in (("zkRegisterNewKeypair", "pass", "generateKeypair("),
+                               ("zkExportRecoveryKey", "rec", "zkFetchPrivateEnvelope(")):
+        body = _function(name)
+        assert body.index(f"Problem = zkPassphraseProblem({given});") < body.index(first), name
+    window = (ROOT / "static" / "js" / "key-set-up.js").read_text(encoding="utf-8")
+    assert window.count("= zkPassphraseProblem(got.new);") == 2
     assert "problem = zkPassphraseProblem(next);" in _function("zkAskNewPassphrase")
     unlock = _function("_zkUnlockOnce")
     # After the key is in memory: the unlock has already succeeded when the person is told.

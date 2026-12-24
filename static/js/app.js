@@ -5202,10 +5202,11 @@ function logout(how, reason) {
     // this one.
     _zkSignOuts += 1;
     _zkUnlockInFlight = null;
+    if (window.KeySetUp) { try { KeySetUp.reset(); } catch (_) {} }   // its window, and what was typed in it
     // Such an operation started from the encryption key dialog never comes back to turn on the button it turned off
-    // (Set up, Change passphrase, Export recovery key): it is turned on here, so the next person can use it.
-    ['encryption-key-setup-btn', 'encryption-key-change-passphrase-btn', 'encryption-key-export-recovery-btn']
-        .forEach((id) => { const btn = document.getElementById(id); if (btn) btn.disabled = false; });
+    // (Change passphrase): it is turned on here, so the next person can use it.
+    const changeBtn = document.getElementById('encryption-key-change-passphrase-btn');
+    if (changeBtn) changeBtn.disabled = false;
     // Wipe any saved zero-knowledge upload ciphertext too — on a shared machine it must
     // not outlive the session (it's opaque without the DEK, but matches the scrub above). Not when a session goes on
     // in this browser (above): what is saved is that session's.
@@ -7334,11 +7335,6 @@ async function showCreateVault() {
     document.getElementById('create-vault-modal').classList.add('active');
 }
 
-// Set when a ZK vault create is interrupted to set up the account encryption key, so that finishing
-// the key setup re-opens the create-vault modal (with the entered values intact) instead of leaving
-// the user to start over — closeModal() closes every modal, so the create modal is otherwise lost.
-let _reopenCreateVaultAfterKey = false;
-
 document.getElementById('create-vault-form').addEventListener('submit', async (e) => {
     e.preventDefault();
 
@@ -7454,14 +7450,12 @@ document.getElementById('create-vault-form').addEventListener('submit', async (e
                 zkPendingDek = dek;
             } catch (err) {
                 if (err && err.code === 'zk_no_encryption_key') {
-                    // First ZK vault with no encryption key yet: guide the user to set the key up
-                    // deliberately (and open that flow for them), rather than confusing the key
-                    // passphrase with a vault password. Keep this create pending — finishing the key
-                    // setup re-opens the create-vault modal (values intact) so they just click Create.
-                    showWarning((err.message || 'Set up your encryption key first.')
-                        + ' Your vault details are kept — finish the key setup and this form reopens.');
-                    _reopenCreateVaultAfterKey = true;
-                    try { openEncryptionKeyModal(); } catch (_) { /* modal optional */ }
+                    // First ZK vault with no encryption key yet: the key is set up deliberately, in a window of
+                    // its own over this one, so its passphrase is not taken for a vault password. This form stays
+                    // under it with what was entered, and the person presses Create once more.
+                    openKeySetUp({ back: 'Continue with your new vault', says: { kind: 'info',
+                        text: 'A zero-knowledge vault needs your encryption key first. What you entered for the vault '
+                            + 'is kept.' } });
                     return;
                 }
                 showError(isCodedCryptoError(err)
@@ -18500,7 +18494,7 @@ function loadPqLibrary() {
 // teamKeyMatches: vaultId -> { [team_epoch]: {pem, matches} } whether the unwrapped team key is the pair of
 // the vault's team public key, compared while it was unwrapped (true, false, or null: it could not be compared)
 const zkState = { privateKey: null, vaultDeks: {}, teamKeys: {}, pinnedHier: {}, vaultIndexKeys: {}, keyProofKeys: {}, keyChecks: {}, teamKeyMatches: {} };
-function zkResetKeys() { zkState.privateKey = null; zkState.vaultDeks = {}; zkState.teamKeys = {}; zkState.pinnedHier = {}; zkState.vaultIndexKeys = {}; zkState.keyProofKeys = {}; zkState.keyChecks = {}; zkState.teamKeyMatches = {}; if (typeof zkHybridForget === 'function') zkHybridForget(); }
+function zkResetKeys() { zkState.privateKey = null; zkState.vaultDeks = {}; zkState.teamKeys = {}; zkState.pinnedHier = {}; zkState.vaultIndexKeys = {}; zkState.keyProofKeys = {}; zkState.keyChecks = {}; zkState.teamKeyMatches = {}; if (typeof zkHybridForget === 'function') zkHybridForget(); if (typeof KeySetUp !== 'undefined') KeySetUp.locked(); }
 
 // --- ZK idle auto-lock -------------------------------------------------------------------------
 // Optional org policy (zk_idle_lock_minutes, from /zk-enabled): drop the in-memory ZK key after N
@@ -18871,20 +18865,18 @@ function zkPassphraseProblem(pass) {
 
 // Ask for a new passphrase and for it once more. One that will not do is asked for again, with the reason in the
 // window: only Cancel ends it, for the person has come through several questions to get here. `words`: the question, its
-// title, the question for it once more, its title, and what it is called. `other`, called `otherName`: a passphrase the
-// new one may not be. No passphrase is put back into the field.
-async function zkAskNewPassphrase(step, words, { other = null, otherName = '', cancelled = 'Cancelled.' } = {}) {
-    const [question, title, again, againTitle, called = 'The passphrase'] = words;
+// title, the question for it once more and its title. `other`, called `otherName`: a passphrase the new one may not be.
+// No passphrase is put back into the field.
+async function zkAskNewPassphrase(step, [question, title, again, againTitle], other = null, otherName = '') {
     for (let problem = null; ;) {
         const next = await step(() => showPrompt(question, title, { password: true, problem }));
-        if (next === null) throw new Error(cancelled);
+        if (next === null) throw new Error('Cancelled.');
         if (!next && problem) continue;   // the second half of a double click: the reason stays the one it was
         problem = zkPassphraseProblem(next);
-        if (problem) problem = problem.replace('The passphrase', called);
-        else if (next === other) problem = `${called} must be different from ${otherName}.`;
-        else {
+        if (!problem && next === other) problem = `The passphrase must be different from ${otherName}.`;
+        if (!problem) {
             const confirm = await step(() => showPrompt(again, againTitle, { password: true }));
-            if (confirm === null) throw new Error(cancelled);
+            if (confirm === null) throw new Error('Cancelled.');
             if (confirm === next) return next;
             problem = 'The two entries do not match. Enter the passphrase again.';
         }
@@ -18910,7 +18902,7 @@ function zkBeside(kitFormat) {
     };
     return {
         replaces: null, loadedFor, ask() {}, async takes(v2) { loadedFor(v2); return false; },
-        open: (...given) => eccLib().decryptPrivateEnvelope(...given), afterUnlock() {}, async setUp() {}, status() {},
+        open: (...given) => eccLib().decryptPrivateEnvelope(...given), afterUnlock() {}, status() {},
         making: () => null, async stillStored() {},
     };
 }
@@ -18978,70 +18970,72 @@ async function _zkUnlockOnce() {
     return zkState.privateKey;
 }
 
-// Generate a fresh ECC keypair, protect the private key under a user passphrase,
-// and register it (public key + opaque encrypted-private blob the server can't
-// read). Leaves a NON-extractable runtime private key unlocked in memory. Shared
-// by ZK vault creation (first time) and the standalone "set up key" action.
-// Throws Error('Setup cancelled.') if the user backs out of either prompt.
-async function zkRegisterNewKeypair() {
-    // A sign-out meanwhile ends the setup at its next step: no prompt of it is shown to the next person, the key is
-    // never registered with their session, nor kept (see _zkSignOuts). Its derivation takes from a fraction of a
-    // second to several seconds.
+// Make the account key, protect its private half under the passphrase, and register it (the public key and the
+// encrypted private one, which the server cannot read). A NON-extractable runtime copy is left unlocked in memory.
+//
+// `tries`: what earlier calls of the same set-up have sent, each { pass, publicPem, privatePem, envelope }. The answer
+// to one of them may have been lost on the way, so the same passphrase sends the same key pair again, and after any
+// failure what the server holds decides: a key of this set-up is this person's own. The answer is the passphrase the
+// registered key has, which is an earlier one where that try had come through after all. An error with `anotherKey`
+// says that the account has a key which this set-up did not make.
+async function zkRegisterNewKeypair(pass, tries = []) {
+    // A sign-out meanwhile ends the setup at its next step: the key is never registered with the next person's session,
+    // nor kept (see _zkSignOuts). Its derivation takes from a fraction of a second to several seconds.
     const step = _zkSteps();
-    const lib = eccLib();      // before the first question: a browser that cannot encrypt here says so now
-    const beside = zkBeside();
-    beside.ask();
-    // Prominent, acknowledged warning: the ZK passphrase is the ONLY key to the
-    // user's zero-knowledge vaults, is never sent to the server, and cannot be reset or
-    // recovered by anyone. Make the user ACTIVELY acknowledge irrecoverability (a dedicated
-    // confirm dialog, not just a line in the passphrase prompt) BEFORE they set a passphrase.
-    // Covers both setup paths (ZK vault creation + the standalone "set up my key" modal).
-    const acknowledged = await step(() => showConfirm(
-        'Your encryption passphrase is the ONLY key to your zero-knowledge vaults. '
-        + 'It is never sent to the server and CANNOT be reset or recovered by anyone — not even an administrator. '
-        + 'If you lose it, everything in your zero-knowledge vaults becomes permanently unrecoverable. '
-        + 'Store it somewhere safe, such as a password manager. Do you understand and want to continue?',
-        'Zero-knowledge: your passphrase cannot be recovered'
-    ));
-    if (!acknowledged) throw new Error('Setup cancelled.');
-    const pass = await zkAskNewPassphrase(step, [
-        'Create a passphrase to protect your encryption key: at least 12 characters, and not a common one. You will need it to open zero-knowledge vaults — it CANNOT be recovered if lost.',
-        'Set up encryption key', 'Re-enter your passphrase to confirm.', 'Confirm passphrase',
-    ], { cancelled: 'Setup cancelled.' });
-
-    const kp = await step(() => lib.generateKeypair());
-    const publicPem = await step(() => lib.exportPublicKeyPEM(kp.publicKey));
-    const privatePem = await step(() => lib.exportPrivateKeyPEM(kp.privateKey));
-    const enc = await step(() => zkWrapPrivateKey(privatePem, pass));  // legacy shape, or v1 when enabled
-    // Proof-of-possession: prove we hold this key's private half (ECDH key-confirmation) so the
-    // server won't accept a substituted/unheld public key. A challenge the server cannot open is
-    // refused once (see zkIsPossessionChallengeRefusal); the fresh one asked for then goes through.
-    for (let attempt = 0; ; attempt++) {
-        const challenge = await step(() => apiRequest('/ecc/keys/register/challenge', { method: 'POST' }));
-        const mac = await step(() => lib.computeRegistrationPoP(
-            challenge.server_ephemeral_public_key, challenge.nonce, publicPem, kp.privateKey));
-        try {
-            await step(() => apiRequest('/ecc/keys/register', {
-                method: 'POST',
-                body: JSON.stringify({
-                    public_key: publicPem,
-                    // Pack salt+iterations into the opaque blob so a later session can
-                    // decrypt it; the server stores this verbatim and cannot read it.
-                    encrypted_private_key: JSON.stringify(enc),
-                    pop: { challenge_id: challenge.challenge_id, mac },
-                }),
-            }));
-            break;
-        } catch (e) {
-            if (attempt === 0 && zkIsPossessionChallengeRefusal(e)) continue;
-            throw e;
+    const lib = eccLib();
+    const passProblem = zkPassphraseProblem(pass);
+    if (passProblem) throw new Error(passProblem);
+    let mine = tries.find(one => one.pass === pass);
+    if (!mine) {
+        const kp = await step(() => lib.generateKeypair());
+        mine = {
+            pass, privateKey: kp.privateKey,
+            publicPem: await step(() => lib.exportPublicKeyPEM(kp.publicKey)),
+            privatePem: await step(() => lib.exportPrivateKeyPEM(kp.privateKey)),
+        };
+        // Legacy shape, or v1 when enabled. Salt and iterations are packed into the opaque blob, so a later session
+        // can decrypt it; the server stores it verbatim.
+        mine.envelope = JSON.stringify(await step(() => zkWrapPrivateKey(mine.privatePem, pass)));
+        tries.push(mine);
+    }
+    try {
+        // Proof-of-possession: prove we hold this key's private half (ECDH key-confirmation) so the
+        // server won't accept a substituted/unheld public key. A challenge the server cannot open is
+        // refused once (see zkIsPossessionChallengeRefusal); the fresh one asked for then goes through.
+        for (let attempt = 0; ; attempt++) {
+            const challenge = await step(() => apiRequest('/ecc/keys/register/challenge',
+                { method: 'POST', silent: true }));
+            const mac = await step(() => lib.computeRegistrationPoP(
+                challenge.server_ephemeral_public_key, challenge.nonce, mine.publicPem, mine.privateKey));
+            try {
+                await step(() => apiRequest('/ecc/keys/register', {
+                    method: 'POST', silent: true,
+                    body: JSON.stringify({
+                        public_key: mine.publicPem,
+                        encrypted_private_key: mine.envelope,
+                        pop: { challenge_id: challenge.challenge_id, mac },
+                    }),
+                }));
+                break;
+            } catch (e) {
+                if (attempt === 0 && zkIsPossessionChallengeRefusal(e)) continue;
+                throw e;
+            }
         }
+    } catch (e) {
+        const stored = await step(() => apiRequest('/ecc/keys/public', { silent: true }).catch(() => null));
+        if (!stored || !stored.has_keypair) throw e;
+        mine = null;
+        for (const one of tries) {
+            if (await step(() => lib.privateKeyMatchesRegisteredPublicKey(one.privatePem, stored.public_key))) mine = one;
+        }
+        if (!mine) throw Object.assign(e, { anotherKey: true });
     }
     // Hold a NON-extractable runtime copy (the generated key was extractable only
     // so we could export + password-encrypt it above).
-    zkState.privateKey = await step(() => lib.importPrivateKeyPEM(privatePem, false));
+    zkState.privateKey = await step(() => lib.importPrivateKeyPEM(mine.privatePem, false));
     zkArmIdleLock();
-    await step(() => beside.setUp(pass));   // a post-quantum key beside it, where the server makes one now
+    return mine.pass;
 }
 
 // Change the encryption passphrase: unlock the private key with the CURRENT passphrase,
@@ -19106,54 +19100,38 @@ async function zkChangePassphrase() {
     zkArmIdleLock();
 }
 
-// Export a recovery kit: re-wrap the private key under a SEPARATE recovery passphrase and download
-// it as a file. The user stores it out-of-band; if they later forget their main passphrase they can
-// restore access with the recovery passphrase (zkRestoreFromRecoveryKey). Everything happens in the
-// browser — the kit holds only ciphertext the server never sees. Throws Error('Cancelled.') on
-// back-out.
-async function zkExportRecoveryKey() {
-    // A sign-out meanwhile ends the export: no kit is downloaded after the person has gone, and nothing is sent
+// Make a recovery key file: the private key, opened with the passphrase and wrapped again under a separate RECOVERY
+// passphrase. The user stores it out-of-band; if they later forget their main passphrase they can restore access with
+// the recovery passphrase (zkRestoreFromRecoveryKey). Everything happens in the browser: the kit holds only ciphertext
+// the server never sees. The answer is { text, fingerprint, lacksKeyInUse, saved }: the file's text, whether it lacks
+// the post-quantum key in use, and `saved`, which notes on the server that the person has saved it, or null where
+// there is nothing to note.
+async function zkExportRecoveryKey(current, rec) {
+    const recProblem = zkPassphraseProblem(rec);
+    if (recProblem) throw new Error(recProblem.replace('The passphrase', 'The recovery passphrase'));
+    // A sign-out meanwhile ends the export: no kit is made for a person who has gone, and nothing is sent
     // with the next person's session (see _zkSignOuts). Each of its two derivations takes up to several seconds.
     const step = _zkSteps();
     const beside = zkBeside();
-    if (await step(() => beside.takes())) return step(() => zkHybridExport());
+    if (await step(() => beside.takes())) return step(() => zkHybridKit(current, rec));
     const priv = await step(() => zkFetchPrivateEnvelope());
     if (!priv || !priv.has_keypair || !priv.encrypted_private_key) throw new Error('No encryption key is set up for your account.');
-    let format;
-    try {
-        ({ format } = eccLib().parsePrivateEnvelope(priv.encrypted_private_key));
-    } catch (e) {
-        throw new Error(safeMessageForCode(e && e.code, 'export'));
-    }
+    const { format } = eccLib().parsePrivateEnvelope(priv.encrypted_private_key);
     // A kit written here holds the key in an older format, without the other records of a version-2
-    // envelope (zkHybridExport() writes those). Refused before the prompt.
+    // envelope (zkHybridKit() writes those).
     if (format === 'v2') {
-        if (await step(() => beside.takes(true))) return step(() => zkHybridExport());
+        if (await step(() => beside.takes(true))) return step(() => zkHybridKit(current, rec));
         throw new Error(safeMessageForCode('ENVELOPE_UNSUPPORTED', 'export'));
     }
-    const current = await step(() => showPrompt('Enter your CURRENT encryption passphrase to export a recovery key.', 'Export recovery key', { password: true }));
-    if (current === null) throw new Error('Cancelled.');
-    if (await step(() => beside.takes())) return step(() => zkHybridExport(current));
-    let pem;
-    try { pem = await step(() => eccLib().decryptPrivateEnvelope(priv.encrypted_private_key, current)); }
-    catch (e) { throw new Error(safeMessageForCode(e && e.code, 'export')); }
+    const pem = await step(() => eccLib().decryptPrivateEnvelope(priv.encrypted_private_key, current));
     // Not required by the consistency rule, which scopes the check to paths that CACHE a key or
     // replace the stored one. Done anyway because a kit minted from a key that does not match the
     // account is useless, and catching it here turns an unrecoverable surprise at restore into a
     // recoverable error at export.
     const pubForExport = await step(() => apiRequest('/ecc/keys/public', { silent: true }));
-    let isAccounts;
-    try {
-        isAccounts = await step(() => eccLib().privateKeyMatchesRegisteredPublicKey(pem, pubForExport && pubForExport.public_key));
-    } catch (e) {
-        throw new Error(safeMessageForCode(e && e.code, 'export'));   // the browser's fault, not the key's
+    if (!await step(() => eccLib().privateKeyMatchesRegisteredPublicKey(pem, pubForExport && pubForExport.public_key))) {
+        throw new Error(safeMessageForCode('KEY_MISMATCH', 'export'));
     }
-    if (!isAccounts) throw new Error(safeMessageForCode('KEY_MISMATCH', 'export'));
-    const rec = await zkAskNewPassphrase(step, [
-        'Choose a RECOVERY passphrase. Store it somewhere safe and SEPARATE from your normal passphrase — it protects the recovery key you are about to download.',
-        'Recovery passphrase', 'Re-enter your RECOVERY passphrase to confirm.', 'Confirm recovery passphrase',
-        'The recovery passphrase']);
-
     const enc = await step(() => zkWrapPrivateKey(pem, rec));  // legacy shape, or v1 when enabled
     await step(() => beside.stillStored(priv.encrypted_private_key));
     // Reuse the response fetched above rather than asking again. The read is not free (it stamps
@@ -19171,15 +19149,7 @@ async function zkExportRecoveryKey() {
         public_key: (pubForExport && pubForExport.public_key) || null,  // verified on restore
         recovery: enc,
     };
-    const blob = new Blob([JSON.stringify(kit, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `dockvault-recovery-key-${kit.fingerprint || 'key'}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    return { text: JSON.stringify(kit, null, 2), fingerprint: kit.fingerprint, lacksKeyInUse: false, saved: null };
 }
 
 // Restore access from a recovery kit: decrypt the recovery-wrapped private key with the recovery
@@ -19393,42 +19363,10 @@ async function refreshEncryptionKeyStatus() {
     }
 }
 
-async function setupEncryptionKey() {
-    const setupBtn = document.getElementById('encryption-key-setup-btn');
-    try {
-        // Re-check server-side: never clobber an existing key (would orphan DEKs).
-        const pub = await apiRequest('/ecc/keys/public', { silent: true });
-        if (pub && pub.has_keypair) {
-            showInfo('Your encryption key is already set up.');
-            await refreshEncryptionKeyStatus();
-            return;
-        }
-        if (setupBtn) setupBtn.disabled = true;
-        await zkRegisterNewKeypair();
-        showSuccess('Encryption key set up. You can now use and be granted zero-knowledge vaults.');
-        // If we got here from an interrupted ZK vault create, close the key modal and re-open the
-        // create-vault modal (its entered values are intact) so the user just clicks Create again.
-        if (_reopenCreateVaultAfterKey) {
-            _reopenCreateVaultAfterKey = false;
-            const km = document.getElementById('encryption-key-modal'); if (km) km.classList.remove('active');
-            const cvm = document.getElementById('create-vault-modal'); if (cvm) cvm.classList.add('active');
-            showInfo('Encryption key ready — finish creating your zero-knowledge vault.');
-        }
-    } catch (e) {
-        const msg = (e && e.message) || '';
-        if (e && e.status === 409) {
-            // A key already exists (e.g. created in another tab) — the server
-            // refused to overwrite. Treat as success, not an error.
-            showInfo('Your encryption key is already set up.');
-        } else if (!/cancelled/i.test(msg)) {
-            showError(isCodedCryptoError(e)
-                ? safeMessageForCode(e.code, 'unlock')
-                : (msg || 'Failed to set up encryption key'));
-        }
-    } finally {
-        if (setupBtn) setupBtn.disabled = false;
-        await refreshEncryptionKeyStatus();
-    }
+// The window with the steps of the set-up (static/js/key-set-up.js), over whatever is open.
+function openKeySetUp(how) {
+    if (window.KeySetUp && window.KeyWindow) { KeySetUp.open(how); return; }
+    showError('Part of this page did not load. Check your connection, reload the page and try again.');
 }
 
 async function changeEncryptionPassphrase() {
@@ -19447,24 +19385,6 @@ async function changeEncryptionPassphrase() {
     } finally {
         if (btn) btn.disabled = false;
         await refreshEncryptionKeyStatus();
-    }
-}
-
-async function exportRecoveryKey() {
-    const btn = document.getElementById('encryption-key-export-recovery-btn');
-    try {
-        if (btn) btn.disabled = true;
-        await zkExportRecoveryKey();
-        showSuccess('Recovery key downloaded. Store it somewhere safe and separate from your passphrase.');
-    } catch (e) {
-        const msg = (e && e.message) || '';
-        if (!/cancelled/i.test(msg)) {
-            showError(isCodedCryptoError(e)
-                ? safeMessageForCode(e.code, 'export')
-                : (msg || 'Failed to export recovery key'));
-        }
-    } finally {
-        if (btn) btn.disabled = false;
     }
 }
 
@@ -21197,7 +21117,7 @@ async function zkMaybePromptPendingInvites() {
         `browser and cannot be recovered if lost.`,
         'Set up encryption key'
     );
-    if (ok) { try { await setupEncryptionKey(); } catch (_) { /* user cancelled / handled inside */ } }
+    if (ok) openKeySetUp();
 }
 
 // Whether the signed-in user holds this zero-knowledge vault's CURRENT key, and whether the vault
@@ -30314,7 +30234,6 @@ function closeModal() {
     document.querySelectorAll('.modal').forEach(modal => {
         modal.classList.remove('active');
     });
-    _reopenCreateVaultAfterKey = false;  // a manual close cancels a pending "reopen create after key setup"
     closeFilePreview(); // free any in-memory decrypted preview blob
     clearCredentialInputsOnClose();
     if (typeof _stepUpSettle === 'function') _stepUpSettle(null);
@@ -30875,7 +30794,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     const encryptionKeySetupBtn = document.getElementById('encryption-key-setup-btn');
     if (encryptionKeySetupBtn) {
-        encryptionKeySetupBtn.addEventListener('click', setupEncryptionKey);
+        encryptionKeySetupBtn.addEventListener('click', () => openKeySetUp());
     }
     const encryptionKeyChangePassBtn = document.getElementById('encryption-key-change-passphrase-btn');
     if (encryptionKeyChangePassBtn) {
@@ -30883,7 +30802,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     const encryptionKeyExportRecoveryBtn = document.getElementById('encryption-key-export-recovery-btn');
     if (encryptionKeyExportRecoveryBtn) {
-        encryptionKeyExportRecoveryBtn.addEventListener('click', exportRecoveryKey);
+        encryptionKeyExportRecoveryBtn.addEventListener('click', () => openKeySetUp({ at: 'file' }));
     }
     const encryptionKeyRestoreBtn = document.getElementById('encryption-key-restore-btn');
     const encryptionKeyRestoreInput = document.getElementById('encryption-key-restore-input');

@@ -24,7 +24,7 @@ from _account_change_helpers import psql
 from _settings_ui import open_drawer
 from _sf_helpers import enroll_totp, enrolled_admin, put_settings_allowing_longer_sessions, step_up_receipt, totp
 from conftest import ApiClient, BASE_URL, page_sign_in, unique
-from _ui_encryption_key import without_a_post_quantum_key
+from _ui_encryption_key import set_up_a_key
 
 pytestmark = pytest.mark.ui
 
@@ -104,18 +104,7 @@ def _ended(page: Page, seconds: float) -> bool:
 
 
 def _zero_knowledge_vault(page: Page, name: str, desc: str, label: str):
-    page.click("#profile-btn")
-    page.click("#encryption-key-btn")
-    expect(page.locator("#encryption-key-modal")).to_be_visible(timeout=5000)
-    page.click("#encryption-key-setup-btn")
-    page.click("#confirm-modal-confirm-btn")
-    for _ in range(2):
-        expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=5000)
-        page.fill("#confirm-modal-input", PASSPHRASE)
-        page.click("#confirm-modal-confirm-btn")
-    without_a_post_quantum_key(page)
-    expect(page.locator("#encryption-key-status")).to_contain_text("set up and active", timeout=15000)
-    page.locator("#encryption-key-modal .close-modal-btn").first.click()
+    set_up_a_key(page, PASSPHRASE)
     _go(page, "vaults")
     page.click("#create-vault-btn")
     page.select_option("#vault-type", "zero_knowledge")

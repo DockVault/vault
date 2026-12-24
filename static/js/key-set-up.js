@@ -1,0 +1,611 @@
+/*
+ * What the window "Set up your encryption key" (static/js/key-window.js) does: which step comes when, what its buttons
+ * do, and what it says when something goes another way. The cryptography and what is stored are not here: the account
+ * key is zkRegisterNewKeypair() and the recovery key file zkExportRecoveryKey() in app.js, the post-quantum key is
+ * zk-hybrid-page.js.
+ *
+ *   KeySetUp.open({ at, back, says, passphrase })  opens the window, or gives the open one back. It goes to the step
+ *                      ``at`` ('post-quantum' or 'file') where there is a key already, else to the first that is not
+ *                      done yet. ``back``: what the person was at, the words of the last button. ``says``: why it
+ *                      opens, where the person did not ask for it. ``passphrase``: the one just entered, after a
+ *                      change or a restore that gave the post-quantum key up; then nothing opens where the server
+ *                      makes none.
+ *   KeySetUp.locked()  at a lock of the key: what is typed and what is remembered goes, and the window says so.
+ *   KeySetUp.reset()   at a sign-out: the window goes too.
+ *   KeySetUp.busyServer()  the server asked for a wait: the window says so, where the wait is its own.
+ *
+ * What is stored at the end of a step stays, so there is no way back, and a closed window loses nothing: the next one
+ * begins with what is stored. Work that has begun goes on when the window is closed; what came of it is said in the
+ * corner of the page then, and only then. The encryption passphrase is held from the first step to the last, for the
+ * two between them that need it: not longer than the window, and not over a lock.
+ */
+(function () {
+    'use strict';
+
+    const PATIENCE_MS = 3000;               // for what the server says of a post-quantum key, before a step is drawn
+    const SLOW_MS = 400;                    // then the window opens before the server has said how far the person is
+    const NEVER = new Promise(() => {});    // for somebody who waits where nobody will answer any more
+    const LOCKED = { kind: 'info', text: 'Your encryption key was locked. Enter your passphrase to go on.' };
+    const LOCKED_CHOICE = { kind: 'info', text: 'Your encryption key was locked. To add the key now, you enter your '
+        + 'passphrase once more.' };
+    const NO_CODE = { kind: 'info', text: 'Without the code nothing was changed. You can press the button again.' };
+    const TAKES_TIME = { kind: 'info', text: 'This takes a few seconds, on a slow connection longer. You may close '
+        + 'this window: the work goes on.' };
+    const NEW_ELSEWHERE = { kind: 'warning', text: 'Your encryption passphrase was changed in another tab or on '
+        + 'another device. Enter the new one.' };
+    const NOT_THE_SAME = 'The two entries are not the same.';
+    const NOT_ADDED = 'Your encryption key is ready, but a post-quantum key could not be added to it.';
+    const NOT_FINISHED = 'Your post-quantum key is not finished yet.';
+    const NOT_YOURS = 'This is not your encryption passphrase. Try again.';
+
+    let run = null;     // the window's work, from its opening until it is closed and nothing of it goes on
+
+    function begin(back, passphrase) {
+        return {
+            step: _zkSteps(),       // a sign-out ends whatever goes on, here as everywhere with the account key
+            back,
+            passphrase,
+            passphraseMayStay: true,    // not after the window was closed
+            looks: 0,
+            tries: [],              // the key pairs of the first step, see zkRegisterNewKeypair()
+            parts: { key: 'later', file: 'later' },
+            offer: null,            // of a post-quantum key: 'choice', 'make', 'finish', or null for none now
+            from: null,
+            at: null,
+            only: false,            // opened for one step alone, from Your account
+            shown: false,
+            working: false,
+            drawn: null,
+            says: null,             // said with the next step
+            answer: null,
+            idle: null,
+        };
+    }
+
+    function end(r) {
+        clearTimeout(r.idle);
+        r.passphrase = null;
+        r.tries.length = 0;
+        r.answer = null;
+        if (run === r) run = null;
+    }
+
+    // ---- the window ------------------------------------------------------------------------------------------------
+
+    function stepsOf(r) {
+        const steps = ['passphrase', 'post-quantum', 'file', 'done'];
+        return steps.filter(step => step !== 'post-quantum' || r.offer || r.parts['post-quantum']);
+    }
+
+    /** The person closed the window and its work goes on. After a sign-out nothing is said any more, anywhere. */
+    const behind = r => run === r && !r.shown;
+
+    /** Draw the step as it is now. Behind a closed window what would be said there goes to the corner of the page. */
+    function show(r, more = {}) {
+        r.drawn = more;
+        if (behind(r) && more.says) showToast(more.says.text, more.says.kind);
+        if (!r.shown) return;
+        KeyWindow.draw({ steps: stepsOf(r), at: r.at, parts: r.parts, from: r.from, back: r.back, why: r.why, ...more },
+            did => heard(r, did));
+        emptyWhenIdle(r);
+    }
+
+    /** Errors under their fields. Only a passphrase that opened nothing can turn out so behind a closed window. */
+    function wrong(r, errors) {
+        if (!errors) return;
+        if (r.shown) KeyWindow.wrong(errors);
+        else if (behind(r)) showWarning('Nothing was changed: what you had entered is not your encryption passphrase.');
+    }
+
+    function heard(r, did) {
+        if (did.press === 'typing') {
+            emptyWhenIdle(r);
+            return;
+        }
+        if (did.press === 'close') {
+            r.shown = false;
+            if (run !== r) return;
+            r.passphrase = null;
+            r.passphraseMayStay = false;
+            clearTimeout(r.idle);
+            if (!r.working) end(r);
+            refreshEncryptionKeyStatus();
+            return;
+        }
+        const { answer } = r;
+        r.answer = null;
+        if (answer) answer(did);
+    }
+
+    /** What the person does next. Where the window was closed while something went on, that was the end of it. */
+    function pressed(r) {
+        if (!r.shown) {
+            end(r);
+            return NEVER;
+        }
+        return new Promise((resolve) => { r.answer = resolve; });
+    }
+
+    /** Work that does not end with the window. */
+    async function work(r, does) {
+        r.working = true;
+        try {
+            return await r.step(does);
+        } finally {
+            r.working = false;
+        }
+    }
+
+    // The idle lock (app.js) runs only while a key is held here. Where none is, what is typed goes after the same time.
+    function emptyWhenIdle(r) {
+        clearTimeout(r.idle);
+        if (!(_zkIdleLockMinutes > 0)) return;
+        r.idle = setTimeout(() => {
+            if (run !== r || !r.shown || r.working || zkState.privateKey || !KeyWindow.empty()) return;
+            show(r, { ...r.drawn, says: { kind: 'info',
+                text: 'What you had typed was cleared, because nothing happened here for a while.' } });
+        }, _zkIdleLockMinutes * 60 * 1000);
+    }
+
+    // ---- what went wrong, in words ---------------------------------------------------------------------------------
+
+    const cancelled = e => /cancelled/i.test((e && e.message) || '');
+    /** No answer at all, or one that does not say what was done. A server that is busy says so itself. */
+    const unanswered = e => !!e && !e.isCryptoError && !e.problem && !e.reason
+        && (e.name === 'TypeError' || (e.status >= 500 && e.status !== 503));
+    /** The passphrase does not open the key. In the flows of the post-quantum key that is the cause of what failed. */
+    const wrongPassphrase = e => !!e && (e.code === 'AUTH_FAILED' || (!!e.cause && e.cause.code === 'AUTH_FAILED'));
+
+    function reason(e, flow) {
+        if (unanswered(e)) return 'The vault did not answer.';
+        if (typeof zkHybridSaid === 'function') return zkHybridSaid(e, flow);
+        return isCodedCryptoError(e) ? safeMessageForCode(e.code, flow) : ((e && e.message) || 'Try again later.');
+    }
+
+    /** What failed is the step the person looks at; in the corner of the page ``what`` has to say it. */
+    function failure(r, what, e, flow) {
+        const why = reason(e, flow);
+        if (!r.shown) return { kind: 'warning', text: `${what} ${why}` };
+        return { kind: 'error', text: unanswered(e) ? `${why} Nothing is lost: press the button again.` : why };
+    }
+
+    // ---- the post-quantum key: whether there is one, or can be ------------------------------------------------------
+
+    const hybridLoaded = () => typeof zkHybrid === 'function' && typeof ZkHybridKeys !== 'undefined';
+
+    /**
+     * What the server says of it now, for as long as a person waits for a step. Where it does not answer, what was
+     * known before stays; at the first look that is nothing, and then the step is not in the list: a later unlock makes
+     * the key. An answer that comes later still counts, until the next look.
+     */
+    function look(r) {
+        if (!hybridLoaded()) return undefined;
+        r.looks += 1;
+        return Promise.race([learn(r, r.looks), new Promise((resolve) => { setTimeout(resolve, PATIENCE_MS); })]);
+    }
+
+    async function learn(r, mine) {
+        const { parts } = r;
+        const keyed = parts.key === 'done';
+        let mayChoose, active, wait;
+        try {
+            mayChoose = keyed && await zkHybrid(true).mayChooseEarly();
+            if (run !== r) return;
+            // Asked after that: the first look at the stored key is what the days of the wait are counted from.
+            ({ active, wait } = await zkHybrid(true).status());
+        } catch (e) {
+            zkHybridNote('look', e);
+            if (e && e.problem === 'cannotMake' && r.looks === mine) cannot(r, e);
+            return;
+        }
+        if (run !== r || r.looks !== mine) return;
+        r.offer = null;
+        delete parts['post-quantum'];
+        if (active) {
+            parts['post-quantum'] = 'done';
+            if (active.kit_acknowledged_at) parts.file = 'done';
+            return;
+        }
+        if (!wait) return;
+        r.from = wait.wait_ends_at ? zkHybridDay(wait.wait_ends_at) : null;
+        if (wait.state === 'converted') r.offer = 'finish';
+        else if (wait.state === 'ready') r.offer = 'make';
+        // Before the first step nothing is stored, and the server cannot yet say that it is this browser's choice.
+        else if (keyed ? mayChoose : wait.web_only_offered === true) r.offer = 'choice';
+        if (keyed && r.offer) parts['post-quantum'] = r.offer === 'finish' ? 'begun' : 'later';
+    }
+
+    function cannot(r, e) {
+        r.offer = null;
+        r.parts['post-quantum'] = 'cannot';
+        r.why = reason(e);
+    }
+
+    /** Make it, or finish it. true once it is there. */
+    async function make(r, passphrase, early) {
+        const flows = zkHybrid();
+        zkHybridMakingBegins();
+        try {
+            const { state, kitSavedAt } = await work(r, async () => {
+                if (early) await flows.chooseEarly(passphrase);
+                return flows.setUp(passphrase);
+            });
+            if (state !== 'active') return false;
+            r.offer = null;
+            r.parts['post-quantum'] = 'done';
+            if (kitSavedAt) r.parts.file = 'done';
+            else if (r.parts.file === 'done') r.parts.file = 'old';
+            return true;
+        } finally {
+            zkHybridMakingEnds();
+        }
+    }
+
+    // ---- the steps --------------------------------------------------------------------------------------------------
+
+    const STEPS = {
+        async passphrase(r) {
+            let { says } = r;
+            let errors = null;
+            r.says = null;
+            for (;;) {
+                show(r, { says });
+                wrong(r, errors);
+                says = errors = null;
+                const got = await pressed(r);
+                if (got.press === 'other') return KeyWindow.close();
+                const problem = zkPassphraseProblem(got.new);
+                if (problem || got.again !== got.new) {
+                    errors = problem ? { new: problem } : { again: NOT_THE_SAME };
+                    continue;
+                }
+                show(r, { busy: 'Creating your key…' });
+                try {
+                    const theirs = await work(r, () => zkRegisterNewKeypair(got.new, r.tries));
+                    if (theirs !== got.new) {
+                        r.says = { kind: 'warning', text: 'Your encryption key was made with the passphrase you '
+                            + 'entered before this one, so that is the one to use. You can change it under Your '
+                            + 'account, Encryption key.' };
+                    }
+                    if (r.passphraseMayStay) r.passphrase = theirs;
+                } catch (e) {
+                    if (!e || !e.anotherKey) {
+                        says = failure(r, 'Your encryption key was not set up.', e);
+                        continue;
+                    }
+                    r.says = { kind: 'info', text: 'Your encryption key was set up in another tab, with the '
+                        + 'passphrase you chose there.' };
+                    r.parts.file = 'unknown';
+                }
+                r.tries.length = 0;
+                r.parts.key = 'done';
+                refreshEncryptionKeyStatus();
+                if (behind(r) && !r.says) {
+                    showSuccess('Your encryption key is set up. You can use zero-knowledge vaults now.');
+                }
+                await work(r, () => look(r));
+                return undefined;
+            }
+        },
+
+        async 'post-quantum'(r) {
+            // The one step that may ask nothing: a key that the server makes for everybody.
+            let form = r.offer === 'choice' ? 'choice' : r.passphrase === null ? asking(r) : null;
+            let early = false;
+            let failed = false;     // then the form shows what stands all the same
+            let { says } = r;
+            let errors = null;
+            r.says = null;
+            for (;;) {
+                let { passphrase } = r;
+                if (form) {
+                    show(r, { form, says, failed });
+                    wrong(r, errors);
+                    says = errors = null;
+                    const got = await pressed(r);
+                    if (got.press === 'locked') {
+                        says = form === 'choice' ? LOCKED_CHOICE : LOCKED;
+                        if (form !== 'choice') form = asking(r);
+                        continue;
+                    }
+                    if (got.press === 'other' || got.choice === 'later') return leave(r);
+                    if (form === 'choice') {
+                        if (!got.choice) {
+                            errors = { choice: 'Choose one of the two.' };
+                            continue;
+                        }
+                        early = true;
+                        if (r.passphrase === null) {
+                            form = asking(r);
+                            continue;
+                        }
+                        passphrase = r.passphrase;
+                    }
+                    if (form === 'unlock' || form === 'finish') {
+                        if (!got.current) {
+                            errors = { current: 'Enter your encryption passphrase.' };
+                            continue;
+                        }
+                        passphrase = got.current;
+                    }
+                }
+                // A form with a field stays while the work goes on: the passphrase may turn out to be wrong.
+                const asked = form === 'unlock' || form === 'finish';
+                show(r, asked ? { form, failed, busy: 'Adding it…', says: TAKES_TIME } : { form: 'working' });
+                try {
+                    if (asked) await work(r, () => zkFetchPrivateEnvelope());   // the server may ask for a code first
+                    if (!await make(r, passphrase, early)) {
+                        await work(r, () => look(r));       // none is made now
+                        return undefined;
+                    }
+                    if (r.passphraseMayStay) r.passphrase = passphrase;     // it was right, and the file needs it
+                    if (behind(r)) zkHybridRemindOfTheFile();
+                    return undefined;
+                } catch (e) {
+                    zkHybridNote('set-up', e);
+                    if (asked && cancelled(e)) says = NO_CODE;
+                    else if (asked && wrongPassphrase(e)) errors = { current: NOT_YOURS };
+                    if (says || errors) continue;
+                    if (e && e.problem === 'cannotMake') {
+                        cannot(r, e);       // the last step says why
+                        if (!r.shown) r.says = failure(r, NOT_ADDED, e);
+                        return undefined;
+                    }
+                    // Whatever was answered: how far it came is what the server says now.
+                    await work(r, () => look(r));
+                    if (r.parts['post-quantum'] === 'done') return undefined;
+                    says = failure(r, r.offer === 'finish' ? NOT_FINISHED : NOT_ADDED, e);
+                    if (!r.offer) {
+                        r.says = says;
+                        return undefined;
+                    }
+                    failed = true;
+                    early = early && r.offer === 'choice';
+                    if (wrongPassphrase(e)) {
+                        r.passphrase = null;
+                        says = NEW_ELSEWHERE;
+                    }
+                    form = asked || r.passphrase === null ? asking(r) : 'again';
+                }
+            }
+        },
+
+        async file(r) {
+            if (typeof zkHybridFileAsked === 'function') zkHybridFileAsked();
+            let { says } = r;
+            let errors = null;
+            r.says = null;
+            for (;;) {
+                const form = r.passphrase === null ? 'export' : 'new';
+                show(r, { form, says });
+                wrong(r, errors);
+                says = errors = null;
+                const got = await pressed(r);
+                if (got.press === 'locked') {
+                    says = LOCKED;
+                    continue;
+                }
+                if (got.press === 'other') return leave(r);
+                const current = form === 'export' ? got.current : r.passphrase;
+                const problem = zkPassphraseProblem(got.new);
+                const found = {};
+                if (!current) found.current = 'Enter your encryption passphrase.';
+                if (problem) found.new = problem.replace('The passphrase', 'The recovery passphrase');
+                else if (got.new === current) {
+                    found.new = 'The recovery passphrase must be different from your encryption passphrase.';
+                } else if (got.again !== got.new) found.again = NOT_THE_SAME;
+                if (Object.keys(found).length) {
+                    errors = found;
+                    continue;
+                }
+                show(r, { form, busy: 'Saving it…' });
+                let made;
+                try {
+                    made = await work(r, () => zkExportRecoveryKey(current, got.new));
+                } catch (e) {
+                    if (cancelled(e)) says = NO_CODE;
+                    else if (!wrongPassphrase(e)) says = failure(r, 'No recovery key file was saved.', e, 'export');
+                    else if (form === 'export') errors = { current: NOT_YOURS };
+                    else {
+                        r.passphrase = null;
+                        says = NEW_ELSEWHERE;
+                    }
+                    continue;
+                }
+                r.passphrase = null;        // nothing after this needs it
+                return given(r, made);
+            }
+        },
+
+        async done(r) {
+            r.passphrase = null;
+            show(r, { says: r.says });
+            r.says = null;
+            const got = await pressed(r);
+            if (got.press === 'main') return KeyWindow.close();
+            if (got.press === 'part') {
+                r.next = got.part;
+                if (got.part === 'post-quantum') {
+                    show(r, { busy: 'One moment…' });
+                    await work(r, () => look(r));
+                    if (!r.offer) {
+                        r.next = 'done';
+                        r.says = { kind: 'info', text: 'Nothing needs to be done for a post-quantum key now.' };
+                    }
+                }
+            } else r.next = 'done';
+            return undefined;
+        },
+    };
+
+    /** The form that asks for the passphrase, in the step of the post-quantum key. */
+    const asking = r => (r.offer === 'finish' ? 'finish' : 'unlock');
+
+    /** "Later": to the next step, or away where the window was opened for this one alone. */
+    function leave(r) {
+        if (r.only) KeyWindow.close();
+        return undefined;
+    }
+
+    function handOver(name, text) {
+        const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = name;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+    }
+
+    /** The recovery key file is made: the browser gets it, and the person says when it is in a safe place. */
+    async function given(r, { text, fingerprint, lacksKeyInUse, saved }) {
+        const name = `dockvault-recovery-key-${fingerprint || 'key'}.json`;
+        handOver(name, text);
+        if (behind(r)) {
+            showInfo(`Your browser was given your recovery key file, ${name}. Keep it apart from its passphrase.`);
+        }
+        let safe = false;
+        let says = !lacksKeyInUse ? null : { kind: 'warning', text: 'This recovery key does not hold your post-quantum '
+            + 'key, because your stored encryption key no longer does. Keep your earlier recovery key files too.' };
+        for (;;) {
+            show(r, { form: 'saved', file: name, says });
+            const got = await pressed(r);
+            if (got.press === 'other') {
+                handOver(name, text);
+                says = { kind: 'info', text: 'Your browser was given the file once more.' };
+                continue;
+            }
+            if (got.press === 'later') {
+                r.parts.file = safe ? 'done' : 'unknown';
+                return undefined;
+            }
+            if (got.press !== 'main') continue;
+            safe = true;
+            if (saved) {
+                show(r, { form: 'saved', file: name, busy: 'One moment…' });
+                try {
+                    await work(r, saved);
+                } catch (e) {
+                    says = { kind: 'warning', text: 'Your recovery key file is good, but DockVault could not note that '
+                        + `you saved it. ${reason(e)}` };
+                    continue;
+                }
+            }
+            r.parts.file = lacksKeyInUse ? 'old' : 'done';
+            return undefined;
+        }
+    }
+
+    function after(r) {
+        const { parts } = r;
+        if (r.next) return r.next;
+        if (r.at === 'passphrase' && r.offer) return 'post-quantum';
+        if (r.at === 'file' || parts.file === 'done') return 'done';
+        // After a step of the last list, on to the file only where that step made it necessary.
+        return r.seen.has('done') && parts['post-quantum'] !== 'done' ? 'done' : 'file';
+    }
+
+    async function go(r) {
+        r.seen = new Set();
+        while (run === r) {
+            r.next = null;
+            await r.step(() => STEPS[r.at](r));
+            r.seen.add(r.at);
+            r.at = after(r);
+        }
+    }
+
+    /** The person sees that something was opened, while a slow server is asked. */
+    function opening(r) {
+        r.shown = true;
+        KeyWindow.draw({ at: 'opening', steps: [], parts: {}, busy: 'One moment…' }, did => heard(r, did));
+    }
+
+    // ---- from outside -----------------------------------------------------------------------------------------------
+
+    async function open({ at = null, back = null, says = null, passphrase = null } = {}) {
+        if (run) {
+            // Open already, or still at work behind a closed window: that goes on in it.
+            if (back) run.back = back;
+            if (!run.shown && run.drawn) {
+                run.shown = true;
+                show(run, run.drawn);
+            }
+            return;
+        }
+        try {
+            eccLib();
+        } catch (e) {
+            showError(reason(e));       // a browser that cannot encrypt here is told so before it is asked anything
+            return;
+        }
+        const r = run = begin(back, passphrase);
+        r.says = says;
+        // After a change or a restore the person did not ask for the window: then it opens only for a step.
+        if (passphrase === null) setTimeout(() => { if (run === r && !r.at) opening(r); }, SLOW_MS);
+        try {
+            const stored = await r.step(() => apiRequest('/ecc/keys/public', { silent: true }));
+            if (stored && stored.has_keypair) {
+                window.KeyReminder?.update('set');
+                // Whether a file was ever saved is known only of one that holds the post-quantum key.
+                r.parts = { key: 'done', file: 'unknown' };
+                if (at === null) r.says = { kind: 'info', text: 'Your encryption key is set up already.' };
+            }
+            await r.step(() => look(r));
+        } catch (e) {
+            if (run !== r) return;      // closed meanwhile
+            if (r.shown) KeyWindow.close();
+            end(r);
+            showError(`DockVault could not look up your encryption key. ${reason(e)}`);
+            return;
+        }
+        if (run !== r) return;
+        if (r.parts.key !== 'done') r.at = 'passphrase';
+        else if (at === 'file') r.at = 'file';
+        else if (r.offer) r.at = 'post-quantum';
+        else r.at = r.parts.file === 'done' ? 'done' : 'file';
+        if (passphrase !== null && !r.offer) {
+            end(r);
+            return;
+        }
+        r.only = at !== null && passphrase === null && r.at === at;
+        r.shown = true;
+        try {
+            await go(r);
+        } catch (e) {
+            console.error('key set-up:', errorKind(e));
+            KeyWindow.close();
+            end(r);
+            showError('Something went wrong in this window. What was done before stays done: open it again.');
+        }
+    }
+
+    function locked() {
+        if (!run) return;
+        run.passphrase = null;
+        if (!run.shown) return;
+        KeyWindow.empty();
+        const { answer } = run;
+        if (!answer || run.at === 'passphrase' || run.at === 'done' || run.drawn.form === 'saved') return;
+        run.answer = null;
+        answer({ press: 'locked' });
+    }
+
+    function reset() {
+        const r = run;
+        if (!r) return;
+        r.working = false;
+        end(r);
+        if (r.shown) KeyWindow.close();
+    }
+
+    function busyServer() {
+        if (!run || !run.working || !run.shown) return false;
+        show(run, { ...run.drawn, says: { kind: 'info',
+            text: 'The server is busy. DockVault tries again by itself.' } });
+        return true;
+    }
+
+    window.KeySetUp = { open, locked, reset, busyServer };
+}());

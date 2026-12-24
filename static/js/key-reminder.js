@@ -85,7 +85,7 @@ window.KeyReminder = (function () {
     function setUp() {
         // The dialog gives the focus back to what had it, and the line is gone by then.
         if ($('profile-btn')) $('profile-btn').focus({ preventScroll: true });
-        if (typeof openEncryptionKeyModal === 'function') openEncryptionKeyModal();
+        if (typeof openKeySetUp === 'function') openKeySetUp();
     }
 
     function update(answer) {

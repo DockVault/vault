@@ -529,11 +529,6 @@ const zkAfterUnlock = () => {};
 const zkNudgeWeakPassphrase = () => {};
 const tasksAsked = [];
 const clientTasksAt = (moment) => { tasksAsked.push(moment); };
-const downloads = [];
-const document = {
-  createElement: () => ({ click() { downloads.push(this.download); }, remove() {} }),
-  body: { appendChild() {} },
-};
 """
 
 
@@ -542,14 +537,19 @@ def _page(op: str, *, envelope=None, kit=None, public=None, passphrase=None, bef
     node = shutil.which("node")
     assert node, "Node is required"
     app = APP_JS.read_text(encoding="utf-8")
-    run = {"unlock": "_zkUnlockOnce()", "change": "zkChangePassphrase()", "export": "zkExportRecoveryKey()",
+    run = {"unlock": "_zkUnlockOnce()", "change": "zkChangePassphrase()",
+           "export": "zkExportRecoveryKey(INPUT.passphrase, 'another one')",
            "restore": "zkRestoreFromRecoveryKey(INPUT.kit)"}[op]
     script = before + PAGE_HARNESS + "".join(_function(app, n) for n in PAGE_FUNCTIONS) + f"""
 (async () => {{
   let got;
-  try {{ await {run}; got = 'done'; }} catch (e) {{ got = 'failed: ' + e.message; }}
+  try {{ got = (await {run} || {{}}).text ? 'a recovery key' : 'done'; }} catch (e) {{
+    // The recovery key's window words a coded failure itself: reason() in static/js/key-set-up.js.
+    got = 'failed: ' + ({json.dumps(op)} === 'export' && e.isCryptoError ? safeMessageForCode(e.code, 'export')
+                          : e.message);
+  }}
   const key = zkState.privateKey;
-  console.log(JSON.stringify({{ got, asked, given, armed, downloads: downloads.length, tasksAsked,
+  console.log(JSON.stringify({{ got, asked, given, armed, tasksAsked,
     key: key ? key.type + ' ' + key.algorithm.name + ' ' + key.extractable : null }}));
 }})().catch(e => {{ process.stderr.write(String(e && e.stack)); process.exit(1); }});
 """
@@ -578,14 +578,13 @@ def test_the_page_unlocks_a_version_2_envelope_with_the_registered_key():
     assert out["key"] == "private ECDH false" and out["tasksAsked"] == ["unlock"], out
 
 
-@pytest.mark.parametrize("op", ["unlock", "change", "export", "restore", "set up"])
+@pytest.mark.parametrize("op", ["unlock", "change", "restore"])
 @pytest.mark.parametrize("too_old", [True, False])
 def test_a_browser_without_bigint_is_told_so_before_anything_is_asked_of_the_person(op, too_old):
     """Every public point is checked with BigInt, so such a browser opens no key: never a wrong passphrase or a
     broken vault, and no passphrase typed for nothing. With BigInt the same run gets to its first question.
 
-    (mutations: leave the check out of `_subtle()`, or out of `eccLib()`; make the library after the questions in
-    zkRegisterNewKeypair -> red.)"""
+    (mutations: leave the check out of `_subtle()`, or out of `eccLib()` -> red.)"""
     node = shutil.which("node")
     assert node, "Node is required"
     app = APP_JS.read_text(encoding="utf-8")
@@ -593,11 +592,10 @@ def test_a_browser_without_bigint_is_told_so_before_anything_is_asked_of_the_per
     first, rest = PAGE_HARNESS.split(own)
     rest = rest[rest.index("let _zkUnlockInFlight"):].replace(
         "answer('prompt', INPUT.passphrase)", "answer('prompt', null)")
-    run = {"unlock": "_zkUnlockOnce()", "change": "zkChangePassphrase()", "export": "zkExportRecoveryKey()",
-           "restore": "zkRestoreFromRecoveryKey(INPUT.kit)", "set up": "zkRegisterNewKeypair()"}[op]
+    run = {"unlock": "_zkUnlockOnce()", "change": "zkChangePassphrase()",
+           "restore": "zkRestoreFromRecoveryKey(INPUT.kit)"}[op]
     script = (first + "const asked = []; let _eccLib = null; const loadPqLibrary = null;\n" + rest
-              + "const showConfirm = answer('confirm', true);\n"
-              + "".join(_function(app, n) for n in ("eccLib", "zkRegisterNewKeypair", *PAGE_FUNCTIONS))
+              + "".join(_function(app, n) for n in ("eccLib", *PAGE_FUNCTIONS))
               + ("globalThis.BigInt = undefined;\n" if too_old else "") + f"""
 {run}.then(() => 'done', e => e.code ? e.code + ' @ ' + e.operation : e.message)
   .then(got => console.log(JSON.stringify([got, asked])));
@@ -614,12 +612,40 @@ def test_a_browser_without_bigint_is_told_so_before_anything_is_asked_of_the_per
                           text=True, encoding="utf-8", timeout=60, cwd=str(ROOT))
     assert done.returncode == 0, done.stdout + done.stderr
     got, asked = json.loads(done.stdout.strip().splitlines()[-1])
-    questions = [one for one in asked if one in ("prompt", "confirm")]
     if not too_old:
-        assert questions and got in ("Unlock cancelled.", "Cancelled.", "Setup cancelled."), (got, asked)
+        assert "prompt" in asked and got in ("Unlock cancelled.", "Cancelled."), (got, asked)
         return
-    assert questions == [], (got, asked)
-    assert got == ("CRYPTO_UNAVAILABLE @ bigint" if op == "set up" else f"CRYPTO_UNAVAILABLE @ {op}"), got
+    assert "prompt" not in asked and got == f"CRYPTO_UNAVAILABLE @ {op}", (got, asked)
+
+
+@pytest.mark.parametrize("opened", ["KeySetUp.open()", "KeySetUp.open({ at: 'file' })"])
+@pytest.mark.parametrize("too_old", [True, False])
+def test_a_browser_without_bigint_is_told_so_before_the_key_window_opens(opened, too_old):
+    """The set-up and the recovery key file have a window of their own, which asks for the passphrases. Such a browser
+    does not open it, and nothing is asked of the server either. With BigInt the same press opens it.
+
+    (mutations: make the library later in open() of key-set-up.js, or leave the check out of `eccLib()` -> red.)"""
+    node = shutil.which("node")
+    assert node, "Node is required"
+    app = APP_JS.read_text(encoding="utf-8")
+    first, rest = PAGE_HARNESS.split("const real = new ECCCryptoLibrary();\nconst eccLib = () => real;\n")
+    script = (first + "const asked = []; let _eccLib = null; const loadPqLibrary = null;\n"
+              + rest[rest.index("let _zkUnlockInFlight"):] + """
+const _zkIdleLockMinutes = 0;
+const refreshEncryptionKeyStatus = () => {};
+const isCodedCryptoError = e => !!(e && e.code);
+const showError = (text) => { asked.push('said ' + text); };
+const KeyWindow = { draw(view) { asked.push(`the window at ${view.at}`); }, close() {}, empty() {} };
+""" + "".join(_function(app, n) for n in ("eccLib", "_zkLeftBehind", "_zkSteps"))
+              + (ROOT / "static" / "js" / "key-set-up.js").read_text(encoding="utf-8")
+              + ("globalThis.BigInt = undefined;\n" if too_old else "")
+              + f"window.{opened};\nsetTimeout(() => console.log(JSON.stringify(asked)), 50);\n")
+    request = {"module": str(CRYPTO_JS), "public": {"has_keypair": True}}
+    done = subprocess.run([node, "-"], input=script.replace("__INPUT__", json.dumps(request)), capture_output=True,
+                          text=True, encoding="utf-8", timeout=60, cwd=str(ROOT))
+    assert done.returncode == 0, done.stdout + done.stderr
+    asked = json.loads(done.stdout.strip().splitlines()[-1])
+    assert asked == (["said CRYPTO_UNAVAILABLE @ undefined"] if too_old else ["public key", "the window at file"])
 
 
 # A platform whose signatures with a P-384 key fail, as an engine without one of the forms the page needs does: the
@@ -646,10 +672,11 @@ def test_a_browser_that_cannot_compare_the_keys_is_told_so_and_never_that_the_ke
                       "public_key": public["public_key"], "recovery": json.loads(envelope)})
     out = _page(op, envelope=envelope, kit=kit, public=public, passphrase=fixture["inputs"]["password"],
                 before=NO_P384 if broken else "")
-    assert out["got"] == (f"failed: CRYPTO_UNAVAILABLE @ {op}" if broken else "done"), out
+    done = "a recovery key" if op == "export" else "done"
+    assert out["got"] == (f"failed: CRYPTO_UNAVAILABLE @ {op}" if broken else done), out
     assert "derive" in out["asked"], out
     if broken:
-        assert (out["key"], out["armed"], out["downloads"]) == (None, 0, 0) and "put" not in out["asked"], out
+        assert (out["key"], out["armed"]) == (None, 0) and "put" not in out["asked"], out
 
 
 def test_the_page_refuses_to_unlock_with_another_accounts_registered_key():
@@ -667,7 +694,7 @@ def test_the_page_writes_no_version_2_envelope_and_refuses_before_the_prompt(op)
     case = v2._case("full")
     out = _page(op, envelope=v2._text(case["text"]), public=_registered_public(), passphrase=case["passphrase"])
     assert out == {"got": f"failed: ENVELOPE_UNSUPPORTED @ {op}", "asked": ["envelope"], "given": [], "armed": 0,
-                   "downloads": 0, "tasksAsked": [], "key": None}
+                   "tasksAsked": [], "key": None}
 
 
 @pytest.mark.parametrize("op", ["change", "export"])
@@ -679,8 +706,10 @@ def test_the_page_still_changes_and_exports_a_version_1_envelope(op):
                   serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()}
     out = _page(op, envelope=json.dumps(fixture["expected"]["envelope"]), public=public,
                 passphrase=fixture["inputs"]["password"])
-    assert out["got"] == "done" and out["asked"][:3] == ["envelope", "prompt", "derive"], out
-    assert out["downloads"] == (1 if op == "export" else 0), out
+    if op == "export":      # its window has asked already
+        assert out["got"] == "a recovery key" and out["asked"][:2] == ["envelope", "derive"], out
+    else:
+        assert out["got"] == "done" and out["asked"][:3] == ["envelope", "prompt", "derive"], out
 
 
 def test_the_page_restores_from_no_kit_of_version_2_and_no_version_2_envelope():
@@ -690,12 +719,12 @@ def test_the_page_restores_from_no_kit_of_version_2_and_no_version_2_envelope():
     out = _page("restore", kit=v2._text(kit["text"]), public=_registered_public(),
                 passphrase=kit["recovery_passphrase"])
     assert out == {"got": "failed: RECOVERY_KIT_UNSUPPORTED @ restore", "asked": [], "given": [], "armed": 0,
-                   "downloads": 0, "tasksAsked": [], "key": None}
+                   "tasksAsked": [], "key": None}
     (refusal,) = [r for r in v2._kit_refusals() if r["name"] == "a kit of version 1 carrying a version-2 envelope"]
     out = _page("restore", kit=ref.apply_kit_edit(v2._text(kit["text"]), refusal["edit"]),
                 public=_registered_public(), passphrase=kit["recovery_passphrase"])
     assert out == {"got": "failed: ENVELOPE_UNSUPPORTED @ restore", "asked": [], "given": [], "armed": 0,
-                   "downloads": 0, "tasksAsked": [], "key": None}
+                   "tasksAsked": [], "key": None}
 
 
 def test_the_page_still_restores_from_a_kit_of_version_1():

@@ -43,9 +43,11 @@
 .modal-body .kw-help { margin: .3rem 0 0; }
 .modal-body .kw-help:empty { display: none; }
 .modal-body .kw-help[data-good="true"] { color: var(--success-strong); font-weight: 500; }
+.kw-field:has([aria-invalid="true"]) .kw-help[data-good="true"] { display: none; }   /* never praise above an error */
 .modal-body .kw-error { margin: .3rem 0 0; color: var(--error); font-size: var(--text-sm); font-weight: 500; line-height: 1.4; }
 .modal-body .kw-error[hidden] { display: none; }
-.kw-note { display: flex; align-items: flex-start; gap: .6rem; margin: 0 0 .75rem; padding: .65rem .8rem; }
+/* It is there at once: a step is drawn anew more than once, and its messages must not slide in each time. */
+.kw-note { display: flex; align-items: flex-start; gap: .6rem; margin: 0 0 .75rem; padding: .65rem .8rem; animation: none; }
 .modal-body .kw-note p { margin: 0; color: var(--text-primary); font-size: var(--text-sm); line-height: 1.5; }
 .kw-note .kw-icon { flex: none; margin-top: .15rem; }
 .kw-note .icon { width: 16px; height: 16px; }
@@ -108,5 +110,16 @@
     .key-window #key-window-main { order: 1; flex: 2 1 auto; }
     .key-window .modal-footer .btn { flex: 1 1 auto; padding-inline: .6rem; }
     .key-window .modal-footer { flex-wrap: nowrap; padding-block: .5rem; }
+}
+/* In some browsers the keyboard lies over the page and the page does not get smaller, so nothing above hears of it. The
+   script says so then, and which part of the page can still be seen (fit() in static/js/key-window.js): the window takes
+   that part, and the same row of buttons stands above the keyboard. */
+.key-window.is-over-a-keyboard { top: var(--seen-top); height: var(--seen-height); }
+.key-window.is-over-a-keyboard .modal-content { max-height: calc(100% - 2 * var(--space-sm)); }
+.key-window.is-over-a-keyboard .modal-footer { position: sticky; bottom: 0; z-index: 1; background: var(--surface-0); }
+@media (max-width: 640px) {
+    .key-window.is-over-a-keyboard #key-window-main { order: 1; flex: 2 1 auto; }
+    .key-window.is-over-a-keyboard .modal-footer .btn { flex: 1 1 auto; padding-inline: .6rem; }
+    .key-window.is-over-a-keyboard .modal-footer { flex-wrap: nowrap; padding-block: .5rem; }
 }
 @media (prefers-reduced-motion: reduce) { .kw-bar span { width: 100%; opacity: .5; animation: none; } }

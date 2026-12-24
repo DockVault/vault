@@ -374,12 +374,12 @@
     function closeTop() {
         const dialog = top();
         if (!dialog) return false;
+        if (guards.has(dialog) && guards.get(dialog)()) return true;
         const made = built.get(dialog);
         if (made) {
             if (!made.once || made.kept) made.close(null);
             return true;
         }
-        if (guards.has(dialog) && guards.get(dialog)()) return true;
         const others = open().filter((d) => d !== dialog);
         if (dialog.id === 'confirm-modal' && typeof settleConfirmModal === 'function') {
             // The confirm or prompt is answered as cancelled; its own cleanup closes it.

@@ -499,7 +499,6 @@ def test_validation_precedes_the_passphrase_prompt_on_every_path() -> None:
     for signature, validator in (
         ("async function _zkUnlockOnce(", "parsePrivateEnvelope("),
         ("async function zkChangePassphrase(", "parsePrivateEnvelope("),
-        ("async function zkExportRecoveryKey(", "parsePrivateEnvelope("),
         ("async function zkRestoreFromRecoveryKey(", "parseRecoveryKitFile("),
     ):
         body = _fn_body(app, signature)

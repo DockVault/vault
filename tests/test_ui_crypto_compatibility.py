@@ -15,7 +15,7 @@ from playwright.sync_api import Page, expect
 
 from browser_crypto_vectors import READ_PINNED_FORMATS, expected_readings, load_browser_vectors
 from conftest import ADMIN_PASS, ADMIN_USER, ApiClient, BASE_URL
-from _ui_encryption_key import without_a_post_quantum_key
+from _ui_encryption_key import set_up_a_key
 from test_live_crypto_compatibility import _inspect_exact_candidate
 
 
@@ -220,44 +220,11 @@ def _login(page: Page, username: str, password: str) -> None:
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15_000)
 
 
-def _set_up_account_key(page: Page, passphrase: str) -> None:
-    """Register the account's first identity key through the interactive-only UI path."""
-    page.click("#profile-btn")
-    page.click("#encryption-key-btn")
-    expect(page.locator("#encryption-key-modal")).to_be_visible(timeout=5_000)
-    expect(page.locator("#encryption-key-setup-btn")).to_be_visible()
-    page.click("#encryption-key-setup-btn")
-
-    expect(page.locator("#confirm-modal")).to_be_visible(timeout=5_000)
-    page.click("#confirm-modal-confirm-btn")
-    for value in (passphrase, passphrase):
-        expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=5_000)
-        page.fill("#confirm-modal-input", value)
-        page.click("#confirm-modal-confirm-btn")
-    without_a_post_quantum_key(page)
-    expect(page.locator("#encryption-key-status")).to_contain_text(
-        "set up and active", timeout=15_000
-    )
-    # Close the modal so its overlay doesn't intercept the caller's next clicks (the caller
-    # typically navigates to create a vault right after).
-    page.locator("#encryption-key-modal .close-modal-btn").first.click()
-    expect(page.locator("#encryption-key-modal")).to_be_hidden(timeout=5_000)
-
-
 def _open_create_vault(page: Page) -> None:
     page.click('.sidebar-item[data-section="vaults"]')
     page.click("#create-vault-btn")
     expect(page.locator("#create-vault-modal")).to_be_visible(timeout=8_000)
 
-
-def _complete_first_key_prompts(page: Page, passphrase: str) -> None:
-    """Complete the warning plus two password prompts used for first-key registration."""
-    expect(page.locator("#confirm-modal")).to_be_visible(timeout=5_000)
-    page.click("#confirm-modal-confirm-btn")
-    for value in (passphrase, passphrase):
-        expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=5_000)
-        page.fill("#confirm-modal-input", value)
-        page.click("#confirm-modal-confirm-btn")
 
 
 def test_candidate_served_browser_reads_all_pinned_zero_knowledge_formats(browser):
@@ -329,7 +296,7 @@ def test_create_only_temp_credential_cannot_create_without_the_identity_key(brow
         contexts["interactive key setup"] = setup_context
         setup_page = setup_context.new_page()
         _login(setup_page, user["_username"], user["_password"])
-        _set_up_account_key(setup_page, passphrase)
+        set_up_a_key(setup_page, passphrase)
         assert owner.get("/ecc/keys/public").json().get("has_keypair") is True
         setup_context.close()
 
@@ -455,7 +422,7 @@ def test_hierarchical_zero_knowledge_upload_download_survives_fresh_login(
         # The account encryption key must be set up deliberately BEFORE creating a zero-knowledge
         # vault — the app no longer registers it inline mid-create (users confused that passphrase
         # prompt with a vault password). Set it up via the standalone flow, then create directly.
-        _set_up_account_key(writer, passphrase)
+        set_up_a_key(writer, passphrase)
         _open_create_vault(writer)
         writer.fill("#vault-name", vault_name)
         expect(writer.locator("#vault-type-group")).to_be_visible(timeout=5_000)

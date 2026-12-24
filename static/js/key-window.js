@@ -1,23 +1,29 @@
 /*
- * "Set up your encryption key": one window with steps, from the passphrase to the recovery key file.
+ * "Set up your encryption key": one window with steps, from the passphrase to the recovery key file. This file is what
+ * the person sees; what a button does is static/js/key-set-up.js.
  *
- *   KeyWindow.draw(view)     -> draws the window as ``view`` says, and opens it where it is closed. While the step and
- *                               its form stay the same, its fields stay too, with what is typed in them.
+ *   KeyWindow.draw(view, act) -> draws the window as ``view`` says, and opens it where it is closed. While the step and
+ *                               its form stay the same, its fields stay too, with what is typed in them. ``act`` is
+ *                               called with what the person does: { press: 'main', 'other' or 'later', choice, current,
+ *                               new, again }, { press: 'part', part } in the last step, { press: 'typing' }, and
+ *                               { press: 'close' } once the window is closed, however that came about.
  *   KeyWindow.wrong(errors)  -> says { field: sentence } under the fields, which keep what is typed, and goes to the
  *                               first of them.
  *   KeyWindow.empty()        -> hides and empties the fields: at the end of a step, a lock and a sign-out. A close
- *                               does it by itself.
+ *                               does it by itself. true where something was typed.
+ *   KeyWindow.close()        -> closes it.
  *
  * ``view`` holds everything that is shown and nothing that was typed:
  *   steps     the steps there are: 'passphrase', 'post-quantum' where the server offers one, 'file', 'done'
- *   at        the one the person is in
- *   form      of 'post-quantum': 'choice', 'working', or 'finish', which asks for the passphrase; of 'file': 'new',
- *             'saved', or 'export', which asks for it too
+ *   at        the one the person is in; 'opening', without steps, while the server is asked how far the person is
+ *   form      of 'post-quantum': 'choice', 'working', 'again' after a try that failed, or 'unlock' and 'finish',
+ *             which ask for the passphrase; of 'file': 'new', 'saved', or 'export', which asks for it too
  *   parts     what became of { key, 'post-quantum', file }: 'done' or 'later'; of the post-quantum key also 'begun',
  *             and 'cannot', whose reason is ``why``; of the file also 'old', saved before the post-quantum key was
  *             made, and 'unknown'
  *   from      the first day on which the server takes a post-quantum key without being asked, where it has named one
  *   says      { kind, text }: what is about none of the fields
+ *   failed    true after a try that failed: what is stored all the same is listed under it (#key-window-stands)
  *   busy      what the main button says while its work goes on; the fields cannot be changed meanwhile, and the window
  *             can only be closed, which does not end the work
  *   file      the name of the file the browser was given
@@ -66,6 +72,7 @@
     // ---- the steps -------------------------------------------------------------------------------------------------
 
     function stepList(view) {
+        if (!view.steps.length) return [];
         const at = view.steps.indexOf(view.at);
         const list = node('ol', { id: 'key-window-steps', class: 'kw-steps', 'aria-label': 'Steps' });
         view.steps.forEach((step, i) => {
@@ -96,10 +103,16 @@
         inputs().forEach((input) => { input.type = on ? 'text' : 'password'; });
     }
 
-    // Hidden first: a browser may keep for its suggestions what stands in a field that shows it.
+    // Hidden first: a browser may keep for its suggestions what stands in a field that shows it. true where something
+    // was typed.
     function empty() {
         reveal(false);
-        inputs().forEach((input) => { input.value = ''; });
+        const held = inputs().filter(input => input.value);
+        held.forEach((input) => {
+            input.value = '';
+            if (input.isConnected) typed(input.id.replace('key-window-', ''));   // not in a window that has closed
+        });
+        return held.length > 0;
     }
 
     // ``shows``: this field's line has the button that shows what is typed, in every field of the step.
@@ -174,7 +187,39 @@
 
     const byItself = (view) => (view.from ? `by itself, on ${view.from} at the earliest.` : 'by itself later.');
 
+    // What there is and what there is not, each open one with the button that does it. ``only``: these parts alone, to
+    // look at.
+    function partList(view, id, only = null) {
+        const lines = {
+            key: { done: ['Encryption key', 'Ready. It opens with your passphrase.'] },
+            'post-quantum': { done: ['Post-quantum key', 'Ready. It opens with the same passphrase.'],
+                later: ['Post-quantum key', `Not added yet. DockVault adds it ${byItself(view)}`, 'Add it now'],
+                begun: ['Post-quantum key', 'Not finished yet. DockVault finishes it the next time you unlock your '
+                    + 'key.', 'Finish it now'],
+                cannot: ['Post-quantum key', view.why] },
+            file: { done: ['Recovery key file', 'Saved. Keep it apart from its passphrase.'],
+                later: ['Recovery key file', 'Not saved yet. Without it, nobody can help you if you forget your '
+                    + 'passphrase.', 'Save it now'],
+                old: ['Recovery key file', 'The file you saved does not hold your post-quantum key.', 'Save a new one'],
+                unknown: ['Recovery key file', 'DockVault does not know whether you saved one.', 'Save one now'] },
+        };
+        const shown = (only || Object.keys(lines)).filter(part => view.parts[part]);
+        return node('ul', { id, class: 'kw-done' }, ...shown.map((part) => {
+            const state = view.parts[part];
+            const [name, about, does] = lines[part][state];
+            return node('li', { 'data-part': part, 'data-state': state },
+                node('span', { class: 'kw-mark', 'aria-hidden': 'true' },
+                    state === 'done' ? icon('check') : document.createTextNode('!')),
+                node('span', { class: 'kw-part' }, node('strong', { text: name }),
+                    node('span', { class: 'kw-about', text: about })),
+                !only && does && partButton(part, does));
+        }));
+    }
+
     const STEPS = {
+        opening: () => ({ body: [heading('Looking up your encryption key'),
+            node('div', { class: 'kw-bar', 'aria-hidden': 'true' }, node('span'))] }),
+
         passphrase: (view) => ({
             main: 'Create my encryption key', other: 'Cancel',
             body: [heading('Choose a passphrase'),
@@ -193,7 +238,7 @@
                 main: 'Continue',
                 body: [heading('Add a post-quantum key'),
                     words('Your vaults will need it to stay protected against a future quantum computer. It stands '
-                        + 'beside the key you have just made, under the same passphrase.'),
+                        + 'beside your encryption key, under the same passphrase.'),
                     words('The DockVault desktop preview will not unlock your vaults with it until its next version. '
                         + 'The web app will.'),
                     node('fieldset', { id: 'key-window-choice', class: 'kw-choices',
@@ -217,6 +262,18 @@
                 body: [heading('Finish your post-quantum key'),
                     words('It was begun and is not finished yet. Your encryption key works as before.'),
                     field(view, 'current', 'Your encryption passphrase', { shows: true })],
+            },
+            unlock: {
+                main: 'Add it now', other: 'Later',
+                body: [heading('Add a post-quantum key'),
+                    words('It is stored under the passphrase of your encryption key, so that is needed once more.'),
+                    field(view, 'current', 'Your encryption passphrase', { shows: true })],
+            },
+            again: {
+                main: 'Try again', other: 'Later',
+                body: [heading(view.parts['post-quantum'] === 'begun' ? 'Your post-quantum key is not finished yet'
+                    : 'Your post-quantum key was not added'),
+                words('You can try again now, or go on without it.')],
             },
         }[view.form || 'choice']),
 
@@ -250,56 +307,99 @@
         }[view.form || 'new']),
 
         done: (view) => {
-            const lines = {
-                key: { done: ['Encryption key', 'Ready. It opens with your passphrase.'] },
-                'post-quantum': { done: ['Post-quantum key', 'Ready. It opens with the same passphrase.'],
-                    later: ['Post-quantum key', `Not added yet. DockVault adds it ${byItself(view)}`, 'Add it now'],
-                    begun: ['Post-quantum key', 'Not finished yet. DockVault finishes it the next time you unlock your '
-                        + 'key.', 'Finish it now'],
-                    cannot: ['Post-quantum key', view.why] },
-                file: { done: ['Recovery key file', 'Saved. Keep it apart from its passphrase.'],
-                    later: ['Recovery key file', 'Not saved yet. Without it, nobody can help you if you forget your '
-                        + 'passphrase.', 'Save it now'],
-                    old: ['Recovery key file', 'The file you saved does not hold your post-quantum key.',
-                        'Save a new one'],
-                    unknown: ['Recovery key file', 'DockVault does not know whether you saved one.', 'Save one now'] },
-            };
             const open = Object.values(view.parts).some(state => state !== 'done');
             return {
                 main: view.back || 'Close',
                 body: [heading(open ? 'Your encryption key is ready' : 'Everything is ready'),
                     words(open ? 'You can use zero-knowledge vaults now. What is still open can be done here or later, '
                         + 'under Your account, Encryption key.' : 'You can use zero-knowledge vaults now.'),
-                    node('ul', { id: 'key-window-done', class: 'kw-done' }, ...Object.entries(lines)
-                        .filter(([part]) => view.parts[part]).map(([part, states]) => {
-                            const state = view.parts[part];
-                            const [name, about, act] = states[state];
-                            return node('li', { 'data-part': part, 'data-state': state },
-                                node('span', { class: 'kw-mark', 'aria-hidden': 'true' },
-                                    state === 'done' ? icon('check') : document.createTextNode('!')),
-                                node('span', { class: 'kw-part' }, node('strong', { text: name }),
-                                    node('span', { class: 'kw-about', text: about })),
-                                act && node('button', { type: 'button', class: 'btn btn-secondary btn-sm',
-                                    'data-part': part, text: act }));
-                        }))],
+                    partList(view, 'key-window-done')],
             };
         },
     };
 
+    function partButton(part, text) {
+        const button = node('button', { type: 'button', class: 'btn btn-secondary btn-sm', 'data-part': part, text });
+        button.addEventListener('click', () => act({ press: 'part', part }));
+        return button;
+    }
+
     // ---- the window ------------------------------------------------------------------------------------------------
+
+    let act = () => {};
+
+    const isBusy = () => dialog.modal.getAttribute('aria-busy') === 'true';
+
+    function press(name) {
+        if (!dialog || isBusy()) return;
+        const chosen = dialog.body.querySelector('.kw-choice input:checked');
+        const typed = {};
+        inputs().forEach((input) => { typed[input.id.replace('key-window-', '')] = input.value; });
+        act({ press: name, choice: chosen ? chosen.value : null, ...typed });
+    }
+
+    // Escape would lose what is typed: asked first. The X and "Cancel" are pressed on purpose.
+    function asksFirst() {
+        if (isBusy() || !inputs().some(input => input.value)) return false;
+        const asked = dialog;
+        showConfirm('What you have typed in this window is cleared. What is done already stays done.',
+            'Close this window?', null, 'Close it').then((yes) => { if (yes && dialog === asked) close(); });
+        return true;
+    }
+
+    // A phone's keyboard lies over the page in some browsers and makes it smaller in others. The window takes the part
+    // that can be seen, so its buttons stand above the keyboard in both. A page made bigger with two fingers is not one
+    // with a keyboard: then the window stays as it is.
+    const seen = window.visualViewport;
+    function fit() {
+        if (!dialog || !seen) return;
+        const covered = seen.scale < 1.01 && window.innerHeight - seen.height > 100;
+        const { style } = dialog.modal;
+        dialog.modal.classList.toggle('is-over-a-keyboard', covered);
+        style.setProperty('--seen-top', `${covered ? Math.round(seen.offsetTop) : 0}px`);
+        style.setProperty('--seen-height', covered ? `${Math.round(seen.height)}px` : '100%');
+    }
+    if (seen) ['resize', 'scroll'].forEach(what => seen.addEventListener(what, fit));
+    // The field that is filled in is in view with its label, which not every browser sees to by itself. The keyboard
+    // comes after the press on a field: the browser says when the window has its new size, in some a moment after fit().
+    function inView() {
+        const at = document.activeElement;
+        if (inputs().includes(at)) at.scrollIntoView({ block: 'nearest' });
+    }
+    const sized = typeof ResizeObserver === 'function' && new ResizeObserver(inView);
 
     function open() {
         dialog = Dialogs.build({ id: 'key-window', cls: 'key-window', title: 'Set up your encryption key',
-            onClose() { empty(); dialog = null; } });
-        dialog.foot.append(
-            node('button', { type: 'button', id: 'key-window-later', class: 'btn btn-secondary' }),
-            node('button', { type: 'button', id: 'key-window-other', class: 'btn btn-secondary' }),
-            node('button', { type: 'button', id: 'key-window-main', class: 'btn btn-primary' }));
+            onClose() {
+                empty();
+                if (sized) sized.disconnect();
+                dialog = null;
+                act({ press: 'close' });
+            } });
+        const button = (name, kind) => {
+            const made = node('button', { type: 'button', id: `key-window-${name}`, class: `btn btn-${kind}` });
+            made.addEventListener('click', () => press(name));
+            return made;
+        };
+        dialog.foot.append(button('later', 'secondary'), button('other', 'secondary'), button('main', 'primary'));
+        // The fields stand in no form: a browser offers to save what is sent with one.
+        dialog.body.addEventListener('keydown', (e) => {
+            if (e.key !== 'Enter' || e.isComposing || !e.target.matches('input')) return;
+            e.preventDefault();
+            if (!e.repeat) press('main');
+        });
+        dialog.body.addEventListener('focusin', inView);
+        Dialogs.guard(dialog.modal, asksFirst);
+        fit();
+        if (sized) [dialog.body, dialog.body.closest('.modal-content')].forEach(box => sized.observe(box));
     }
+
+    const close = () => { if (dialog) dialog.close(null); };
 
     const ONLY_FORM = { 'post-quantum': 'choice', file: 'new' };
 
-    function draw(view) {
+    function draw(view, does) {
+        act = does;
         if (!dialog) open();
         const { dataset } = dialog.modal;
         const form = view.form || ONLY_FORM[view.at] || 'only';
@@ -319,17 +419,23 @@
         const old = el('says');
         const says = view.says && node('div', { id: 'key-window-says', class: `alert alert-${view.says.kind} kw-note`,
             role: view.says.kind === 'error' ? 'alert' : 'status' }, node('p', { text: view.says.text }));
+        // After something failed: the encryption key itself stands, and what does not is named beside it.
+        const stands = view.failed && partList(view, 'key-window-stands', ['key', 'post-quantum']);
         if (stays) {
             // The section is not moved: a field that is taken out of the page, even for a moment, loses the focus.
             const [list, where] = stepList(view);
             dialog.body.querySelector('.kw-steps').replaceWith(list);
             dialog.body.querySelector('.kw-where').replaceWith(where);
             if (old) old.remove();
-            if (says) section.after(says);
+            el('stands')?.remove();
+            section.after(...[says, stands].filter(Boolean));
         } else {
-            dialog.body.replaceChildren(...[...stepList(view), section, says].filter(Boolean));
+            dialog.body.replaceChildren(...[...stepList(view), section, says, stands].filter(Boolean));
             inputs().forEach((input) => {
-                input.addEventListener('input', () => typed(input.id.replace('key-window-', '')));
+                input.addEventListener('input', () => {
+                    typed(input.id.replace('key-window-', ''));
+                    act({ press: 'typing' });
+                });
             });
         }
 
@@ -338,7 +444,7 @@
         if (show) show.disabled = busy;
         inputs().forEach((input) => { input.readOnly = busy; });
         const chosen = section.querySelector('.kw-choice input:checked');
-        section.querySelectorAll('.kw-choice input').forEach((radio) => { radio.disabled = busy; });
+        section.querySelectorAll('.kw-choice input, .kw-done .btn').forEach((one) => { one.disabled = busy; });
         const text = { ...step, main: view.busy || (chosen ? CHOSEN[chosen.value] : step.main) };
         ['later', 'other', 'main'].forEach((name) => {
             el(name).textContent = text[name] || '';
@@ -365,5 +471,5 @@
         first.scrollIntoView({ block: 'nearest' });
     }
 
-    window.KeyWindow = { draw, wrong, empty };
+    window.KeyWindow = { draw, wrong, empty, close };
 }());

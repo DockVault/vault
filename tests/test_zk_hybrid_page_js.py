@@ -1,8 +1,9 @@
 """What a person sees and is asked when their account key has a post-quantum key beside it.
 
 ``tests/js/zk_hybrid_page.js`` runs the page's own functions whole in Node: those of ``static/js/app.js`` that unlock,
-set up, change, export and restore the account key, with ``static/js/zk-hybrid-page.js`` and the page's cryptography,
-against the server of ``tests/js/zk_hybrid_keys.js``. Without a running deployment. The order of the requests is
+set up, change, export and restore the account key, with the set-up's window (``static/js/key-set-up.js``; its drawing
+is a stand-in here), ``static/js/zk-hybrid-page.js`` and the page's cryptography, against the server of
+``tests/js/zk_hybrid_keys.js``. Without a running deployment. The order of the requests is
 ``tests/test_zk_hybrid_keys_js.py``'s.
 """
 
@@ -19,10 +20,10 @@ pytestmark = [pytest.mark.unit, pytest.mark.crypto_compatibility]
 ROOT = Path(__file__).resolve().parents[1]
 CHANGE = ["ask: Change passphrase", "ask: New passphrase", "ask: Confirm new passphrase"]
 RESTORE = ["ask: Restore access", "ask: New passphrase", "ask: Confirm new passphrase"]
-KIT = ["ask: Recovery passphrase", "ask: Confirm recovery passphrase"]
-FILE = "confirm: Check the file"
-OFFER = "confirm: Save a recovery key"
-EARLY = "confirm: Do you use DockVault only in the browser?"
+# The steps of the set-up's window, each time the person had something to do in one.
+FIRST, EARLY, AGAIN, FINISH = "passphrase", "post-quantum choice", "post-quantum again", "post-quantum finish"
+SAVED, LATER = ["file new", "file saved", "done"], ["file new", "done"]
+EXPORT = "file export"
 NEWER, KNOWN = "confirm: You have a newer recovery key", "confirm: Do you know your current passphrase?"
 LOSS = "confirm: Restore and lose access?"
 NO_HELP = ("Giving it up does not shut out somebody who has a copy of it: they can still open what it opens "
@@ -60,56 +61,71 @@ def test_no_private_key_outlives_what_it_was_opened_for(page):
     assert left == {} and page["names"]["left"] == page["names"]["kept"] == 0
 
 
-@pytest.mark.parametrize("name, titles, rows, files, acknowledged", [
-    ("made at once", [OFFER, *KIT, FILE], ["1 active"], 1, True),
-    ("the answer about the key is lost", [OFFER, *KIT, FILE], ["1 active"], 1, True),
-    ("made by another tab", [OFFER, *KIT, FILE], ["1 active"], 1, True),
-    ("chosen early", [EARLY, OFFER, *KIT, FILE], ["1 active"], 1, True),
-    ("no recovery key now", [OFFER], ["1 active"], 0, False),
-    ("file not found again", [OFFER, *KIT, FILE], ["1 active"], 1, False),
-    ("not chosen", [EARLY], [], 0, False),
-    ("off", [], [], 0, False),
-    ("older server", [], [], 0, False),
+@pytest.mark.parametrize("name, steps, rows, files, acknowledged", [
+    ("made at once", [FIRST, *SAVED], ["1 active"], 1, True),
+    ("the answer about the key is lost", [FIRST, *SAVED], ["1 active"], 1, True),
+    ("refused once", [FIRST, *SAVED], ["1 active"], 1, True),
+    ("made by another tab", [FIRST, *SAVED], ["1 active"], 1, True),
+    ("chosen early", [FIRST, EARLY, *SAVED], ["1 active"], 1, True),
+    ("no recovery key now", [FIRST, *LATER], ["1 active"], 0, False),
+    ("file not found again", [FIRST, *SAVED], ["1 active"], 1, False),
+    ("not chosen", [FIRST, EARLY, *LATER], [], 0, False),
+    ("off", [FIRST, *LATER], [], 0, False),
+    ("older server", [FIRST, *LATER], [], 0, False),
 ])
-def test_a_set_up_asks_for_the_new_key_only_where_there_can_be_one(page, name, titles, rows, files, acknowledged):
+def test_a_set_up_asks_for_the_new_key_only_where_there_can_be_one(page, name, steps, rows, files, acknowledged):
     got = page["setUp"][name]
-    assert (got["got"], got["unlocked"], got["titles"], got["rows"]) == ("done", True, titles, rows)
-    assert (len(got["files"]), got["acknowledged"], got["warned"]) == (files, acknowledged, [])
+    assert (got["got"], got["unlocked"], got["steps"], got["rows"]) == ("done", True, steps, rows)
+    assert (len(got["files"]), got["acknowledged"], got["told"], got["corner"]) == (files, acknowledged, [], [])
     assert got["format"] == ("v2" if rows else "earlier")
     assert got["kit"] == (2 if files else None)
+    # The last step names what there is and what there is not.
+    parts = {"key": "done", "file": "done" if acknowledged else "unknown" if files else "later"}
+    assert got["parts"] == (parts if name in ("off", "older server")
+                            else {**parts, "post-quantum": "done" if rows else "later"})
 
 
-@pytest.mark.parametrize("name, says", [
-    ("without the library", "This page could not load a part it needs for encryption."),
-    ("refused", "Not made here now."), ("refused at the end", "Not made here now."),
-    ("the check of the key cannot be read", "The server's check of it could not be read."),
-    ("a part does not work", "A part it needs does not work here, so nothing was changed."),
-    ("a part does not work, offered early", "A part it needs does not work here, so nothing was changed."),
+def test_nothing_is_chosen_beforehand_and_pressing_on_without_a_choice_says_so(page):
+    got = page["setUp"]["neither chosen"]
+    assert got["steps"] == [FIRST, EARLY, EARLY, *LATER] and got["wrong"] == [["choice", "Choose one of the two."]]
+    assert (got["rows"], got["parts"]["post-quantum"]) == ([], "later")
+
+
+@pytest.mark.parametrize("name, says, begun", [
+    ("without the library", "This page could not load a part it needs for encryption.", False),
+    ("refused", "Not made here now.", True), ("refused at the end", "Not made here now.", True),
+    ("the check of the key cannot be read", "The server's check of it could not be read.", True),
+    ("the server cannot, before the key", "The vault cannot do this right now.", True),
+    ("the server cannot, at the end", "The vault cannot do this right now.", True),
+    ("busy for long, not made", "busy", True),
 ])
-def test_an_account_key_stands_when_the_post_quantum_key_cannot_be_made_and_the_person_is_told(page, name, says):
+def test_an_account_key_stands_when_the_post_quantum_key_is_not_made_and_the_step_says_so(page, name, says, begun):
+    """Why, with what is stored all the same, and a button to try again. (mutation: do not look at what the server has
+    after a failure -> red.)"""
     got = page["setUp"][name]
-    waits = name in ("refused at the end", "the check of the key cannot be read")
-    assert (got["got"], got["unlocked"], got["rows"], got["files"]) == ("done", True, ["1 pending-pop"] * waits, [])
-    assert got["titles"] == []
-    if name.startswith(("without", "a part")):
-        assert got["format"] == "earlier", "the newer envelope is stored for a key that cannot be made"
-    assert len(got["warned"]) == 1 and says in got["warned"][0]
-    # Where the key was begun, the window has a button that finishes it; an unlock may never come.
-    begun = waits or name == "refused"
-    assert got["warned"][0].startswith(
-        "Your encryption key is ready, but a post-quantum key could not be added to it. "
-        + ("You can finish it under Your account, Encryption key." if begun
-           else "DockVault tries again at a later unlock."))
+    assert (got["got"], got["unlocked"], got["files"], got["corner"]) == ("done", True, [], [])
+    assert got["steps"] == [FIRST, AGAIN, *LATER]
+    assert len(got["told"]) == 1 and got["told"][0].startswith(says)
+    state = {"key": "done", "file": "later", "post-quantum": "begun" if begun else "later"}
+    assert (got["stands"], got["parts"]) == ([state], state)
+    if not begun:
+        assert (got["format"], got["rows"]) == ("earlier", []), "the newer envelope is stored for no key"
 
 
-@pytest.mark.parametrize("name, rows", [("busy for long, made", ["1 active"]),
-                                        ("busy for long, not made", ["1 pending-pop"])])
-def test_a_key_that_may_have_been_made_is_not_said_to_be_missing(page, name, rows):
+@pytest.mark.parametrize("name", ["a part does not work", "a part does not work, offered early"])
+def test_a_browser_that_cannot_make_the_key_is_not_asked_to_try_again(page, name):
+    """The last step says why, beside what works."""
     got = page["setUp"][name]
-    assert (got["got"], got["unlocked"], got["rows"], got["titles"]) == ("done", True, rows, [])
-    assert len(got["warned"]) == 1 and "could not be added" not in got["warned"][0]
-    assert "may have been added" in got["warned"][0] and got["warned"][0].endswith(
-        "You can look, and finish it, under Your account, Encryption key.")
+    assert (got["got"], got["unlocked"], got["rows"], got["format"]) == ("done", True, [], "earlier")
+    assert (got["steps"], got["told"], got["corner"]) == ([FIRST, *LATER], [], [])
+    assert got["parts"]["post-quantum"] == "cannot"
+    assert got["why"].startswith("A part it needs does not work here, so nothing was changed.")
+
+
+def test_a_key_that_was_made_though_the_answer_was_lost_is_there(page):
+    got = page["setUp"]["busy for long, made"]
+    assert (got["got"], got["rows"], got["steps"], got["told"]) == ("done", ["1 active"], [FIRST, *LATER], [])
+    assert got["parts"]["post-quantum"] == "done"
 
 
 @pytest.mark.parametrize("name, noted", [
@@ -122,10 +138,48 @@ def test_the_console_is_told_why_a_key_was_not_made(page, name, noted):
     assert page["setUp"][name]["console"] == [f"post-quantum key set-up: {what}" for what in noted]
 
 
+NO_ANSWER = "The vault did not answer. Nothing is lost: press the button again."
+
+
+@pytest.mark.parametrize("name, steps, told, sent, opens", [
+    # The server has it: the page looks, and goes on.
+    ("the answer about the account key is lost", [FIRST], [], [1, 1], "old"),
+    # It has nothing: the same passphrase sends the same key again, so that a late arrival is no other one.
+    ("the account key does not arrive", [FIRST, FIRST], [NO_ANSWER], [2, 1], "old"),
+    ("it had not, and another passphrase is entered", [FIRST, FIRST], [NO_ANSWER], [2, 2], "new"),
+    # It has the first one, which could not be seen at once: that one stands, and the person is told.
+    ("it had arrived, and another passphrase is entered", [FIRST, FIRST],
+     [NO_ANSWER, "Your encryption key was made with the passphrase you entered before this one, so that is the one to "
+                 "use. You can change it under Your account, Encryption key."], None, "old"),
+])
+def test_an_answer_that_never_comes_makes_no_second_key_and_no_wrong_passphrase(page, name, steps, told, sent, opens):
+    """(mutations: make a new pair at each try, or keep the passphrase that was typed last -> red.)"""
+    got = page["setUp"][name]
+    assert (got["got"], got["unlocked"], got["steps"], got["told"]) == ("done", True, [*steps, *LATER], told)
+    assert got["opensWith"] == [opens] and (sent is None or got["sent"] == sent)
+
+
+def test_a_key_that_another_tab_set_up_meanwhile_stands(page):
+    got = page["setUp"]["another tab made one"]
+    assert (got["got"], got["unlocked"], got["steps"]) == ("done", False, [FIRST, EXPORT, "done"])
+    assert got["told"] == ["Your encryption key was set up in another tab, with the passphrase you chose there."]
+    assert got["parts"]["file"] == "unknown", "whether that tab saved a file"
+
+
 def test_a_saved_file_whose_note_is_lost_is_still_good(page):
-    got = page["setUp"]["the note of the file is lost"]
-    assert got["got"] == "done" and got["acknowledged"] is False
-    assert [w.split(",")[0] for w in got["warned"]] == ["Your recovery key file is good"]
+    """The step says so and tries again at the next press; the file is not made anew."""
+    for name, noted in (("the note of the file is lost", False), ("the note of the file is lost once", True)):
+        got = page["setUp"][name]
+        assert (got["got"], got["steps"]) == ("done", [FIRST, "file new", "file saved", "file saved", "done"])
+        assert [t.split(",")[0] for t in got["told"]] == ["Your recovery key file is good"]
+        assert (got["acknowledged"], len(got["files"]), got["parts"]["file"]) == (noted, 1, "done")
+
+
+def test_the_file_can_be_had_once_more(page):
+    got = page["setUp"]["the file once more"]
+    assert (got["steps"], len(got["files"]), got["acknowledged"]) == (
+        [FIRST, "file new", "file saved", "file saved", "done"], 2, True)
+    assert got["told"] == ["Your browser was given the file once more."]
 
 
 def test_the_page_says_which_formats_it_opens_to_the_key_routes_and_to_no_other(page):
@@ -184,17 +238,20 @@ def test_the_next_unlock_after_a_lock_looks_again(page):
 
 @pytest.mark.parametrize("operation", ["setUp", "setUp, held back", "unlock", "change", "exported", "restore"])
 def test_without_a_post_quantum_key_no_answer_about_one_changes_anything(page, operation):
-    """A question the server need not know of ends, delays and says nothing, whatever comes back: every operation goes
-    as on a server that never heard of such keys."""
+    """A question the server need not know of ends and says nothing, whatever comes back: every operation goes as on a
+    server that never heard of such keys. One that never comes holds up nothing."""
     got = {name.split(": ")[1]: got for name, got in page["unanswered"].items() if name.startswith(f"{operation}: ")
            and "without" not in name and "newer server" not in name and "somebody" not in name}
     assert len(got) == (11 if operation == "restore" else 9)
     here = got.pop("none here")
     assert (here["got"], here["warned"], here["waits"], here["releases"], here["format"], here["console"]) == (
         "done", [], [], 0, "earlier", 0)
+    # The set-up's window looks for the key again at each step, and notes in the console why it could not.
+    window = bool(here["steps"])
+    apart = {"asked": 1, **({"console": 0, "waits": []} if window else {})}
     for name, other in got.items():
-        assert {**other, "asked": 1} == {**here, "asked": 1}, name
-        assert other["asked"] <= 2, name
+        assert {**other, **apart} == {**here, **apart}, name
+        assert other["asked"] <= (6 if window else 2), name
 
 
 UNKNOWN = "DockVault could not find out about your post-quantum key, so nothing was changed."
@@ -209,7 +266,10 @@ def test_a_key_that_is_there_is_never_dropped_for_want_of_an_answer(page, operat
     assert len(ways) == 8
     for how, name in ways.items():
         got = page["unanswered"][name]
-        if how != "no answer":
+        if operation == "exported":     # in the window, whose step it is again; "never ends": it waits for the server
+            assert (got["got"], got["warned"]) == ("never ends" if how == "no answer" else "done", []), name
+            assert [text[:len(UNKNOWN)] for text in got["told"]] == [UNKNOWN] * (how != "no answer"), name
+        elif how != "no answer":
             assert got["got"].startswith(UNKNOWN), name
             assert got["warned"] == ["The server is busy. Trying again."] * (2 if how == "busy for a moment" else 0)
         assert (got["same"], got["rows"], got["titles"], got["files"]) == (True, ["1 active"], [], 0), name
@@ -260,13 +320,6 @@ def test_a_server_that_cannot_encrypt_is_not_said_to_be_busy(page, name, asked):
     assert (got["waits"], got["warned"]) == ([], []), "sent once"
 
 
-@pytest.mark.parametrize("name", ["the server cannot, before the key", "the server cannot, at the end"])
-def test_an_account_key_stands_where_the_server_cannot_encrypt(page, name):
-    got = page["setUp"][name]
-    assert (got["got"], got["unlocked"], got["files"], len(got["warned"])) == ("done", True, [], 1)
-    assert "could not be added" in got["warned"][0] and got["warned"][0].endswith(CANNOT)
-
-
 @pytest.mark.parametrize("name, written", [("none is made any more", 1), ("one is made later", 1),
                                            ("the server cannot", 1),
                                            ("refused for no reason given", 3)])
@@ -285,11 +338,13 @@ def test_a_page_that_cannot_finish_a_key_begins_none_and_says_so_once(page):
                              "Your encryption key works as before."]
 
 
-@pytest.mark.parametrize("title", ["Export recovery key", "Recovery passphrase", "Confirm recovery passphrase"])
-def test_no_file_is_saved_that_lacks_a_key_made_meanwhile(page, title):
-    got = page["exported"][f"made meanwhile: {title}"]
-    assert got["got"] == "Your encryption key was changed meanwhile, so no recovery key file was saved. Try again."
-    assert (got["files"], got["titles"]) == (0, ["ask: Export recovery key", *KIT])
+def test_no_file_is_saved_that_lacks_a_key_made_meanwhile(page):
+    """(mutation: do not look at the stored key again before the file is made -> red.)"""
+    got = page["exported"]["made meanwhile, after it is read"]
+    assert got["told"] == ["Your encryption key was changed meanwhile, so no recovery key file was saved. Try again."]
+    assert (got["got"], got["files"], got["steps"]) == ("done", 0, [EXPORT, EXPORT])
+    holds = page["exported"]["made meanwhile, before it is read"]
+    assert (holds["files"], holds["kit"], holds["told"]) == (1, 2, [])
     same = page["exported"]["nothing made meanwhile"]
     assert (same["got"], same["files"], same["kit"]) == ("done", 1, 1)
     # A server that knows no such keys can have none made meanwhile, and is not asked twice.
@@ -329,8 +384,9 @@ def test_a_page_without_one_of_the_two_files_needs_it_only_for_such_a_key(page, 
         assert {**got, "asked": 0} == {**same, "asked": 0}, operation
         if operation != "setUp":
             got = page["unanswered"][f"{operation}, has one: without {lacks}"]
-            assert got["got"] == ("Part of this page did not load, and your encryption key needs it. Reload the "
-                                  "page."), operation
+            said = got["told"] if operation == "exported" else [got["got"]]
+            assert said == ["Part of this page did not load, and your encryption key needs it. Reload the "
+                            "page."], operation
             assert (got["titles"], got["same"], got["files"], got["unlocked"]) == ([], True, 0, False)
     assert page["unanswered"][f"setUp: without {lacks}, newer server"]["got"] == "done"
     assert page["unanswered"][f"window: without {lacks}"] == "done"
@@ -341,7 +397,7 @@ def test_a_first_key_asks_for_no_code_and_warns_of_nothing(page, name):
     """After an administrator changed the sign-in details the server holds the key back for a while."""
     got = page["unanswered"][name]
     assert (got["got"], got["releases"], got["warned"], got["rows"], got["unlocked"]) == ("done", 0, [], [], True)
-    assert len(got["titles"]) == 3
+    assert (got["steps"], got["titles"], got["told"]) == ([FIRST, *LATER], [], [])
 
 
 def test_the_server_is_asked_once_in_a_sign_in(page):
@@ -453,46 +509,41 @@ def test_cancel_in_the_window_that_came_back_changes_nothing(page, name, questio
     assert got["same"] and not got["opensWithNew"] and not got["unlocked"] and got["warned"] == []
 
 
-SET_UP = ["ask: Set up encryption key", "ask: Confirm passphrase"]
-
-
-@pytest.mark.parametrize("name, questions, why", [
-    ("refused by the rule", [SET_UP[0], *SET_UP], SHORT), ("typed differently", [*SET_UP, *SET_UP], DIFFERENTLY),
+@pytest.mark.parametrize("name, wrong", [
+    ("refused by the rule", ["new", SHORT]), ("typed differently", ["again", "The two entries are not the same."]),
 ])
-def test_the_first_set_up_asks_again_too(page, name, questions, why):
+def test_the_first_set_up_asks_again_too(page, name, wrong):
+    """The reason stands under its field, and nothing in the corner."""
     got = page["setUp"][name]
-    assert (got["got"], got["unlocked"], got["asked"][1:]) == ("done", True, questions)
-    assert (got["again"], got["warned"]) == ([["Set up encryption key", why]], [])
+    assert (got["got"], got["unlocked"], got["steps"]) == ("done", True, [FIRST, FIRST, *LATER])
+    assert (got["wrong"], got["told"], got["corner"]) == ([wrong], [], [])
     left = page["setUp"]["refused by the rule, then cancelled"]
-    assert (left["got"], left["unlocked"], left["asked"][1:]) == ("Setup cancelled.", False, [SET_UP[0]] * 2)
-    assert (left["format"], left["warned"], left["informed"]) == (None, [], []), "a key was stored, or something said"
+    assert (left["got"], left["unlocked"], left["steps"]) == ("done", False, [FIRST] * 2)
+    assert (left["format"], left["told"], left["corner"]) == (None, [], []), "a key was stored, or something said"
 
 
-LATER = "You can save one later under Your account, Encryption key, Export recovery key."
+THE_SAME_TWICE = ["new", "The recovery passphrase must be different from your encryption passphrase."]
 
 
 def test_a_set_up_does_not_end_without_a_file_because_a_passphrase_was_used_twice(page):
-    """The person has come through six questions by then, and the file is the only way back."""
+    """The file is the only way back."""
     got = page["setUp"]["one passphrase for both"]
-    assert (got["got"], got["titles"]) == ("done", [OFFER, KIT[0], *KIT, FILE])
-    assert got["again"] == [["Recovery passphrase",
-                             "The recovery passphrase must be different from your encryption passphrase."]]
-    assert (len(got["files"]), got["acknowledged"], got["warned"], got["informed"]) == (1, True, [], [])
+    assert (got["got"], got["steps"], got["wrong"]) == ("done", [FIRST, "file new", *SAVED], [THE_SAME_TWICE])
+    assert (len(got["files"]), got["acknowledged"], got["corner"]) == (1, True, [])
 
 
-def test_whoever_ends_a_set_up_without_a_file_is_told_where_to_save_one_later(page):
-    got = page["setUp"]["one passphrase for both, then cancelled"]
+def test_whoever_ends_a_set_up_without_a_file_sees_that_none_is_saved(page):
+    got = page["setUp"]["one passphrase for both, then later"]
     assert (got["got"], got["unlocked"], got["rows"], got["files"]) == ("done", True, ["1 active"], [])
-    assert (got["informed"], got["warned"]) == ([f"No recovery key was saved. {LATER}"], [])
-    # Who says no to the question itself has read it there.
-    assert page["setUp"]["no recovery key now"]["offered"].endswith(f"{LATER} <Save it now>")
+    assert (got["steps"], got["parts"]["file"], got["corner"]) == ([FIRST, "file new", *LATER], "later", [])
 
 
 def test_a_passphrase_is_changed_without_the_post_quantum_key_only_after_both_questions(page):
     """The way on for a person whose stored key lacks the key in use and who has no file with it."""
     got = page["change"]["key in use missing, goes on"]
     assert (got["got"], got["rows"], got["format"]) == ("done", ["1 retired", "2 active"], "v2")
-    assert got["titles"] == [CHANGE[0], HAVE_FILE, GO_ON, *CHANGE[1:], OFFER, *KIT, FILE]
+    # The new key is made, and the window asks for a file that holds it.
+    assert (got["titles"], got["steps"]) == ([CHANGE[0], HAVE_FILE, GO_ON, *CHANGE[1:]], SAVED)
     assert got["opensWithNew"] and got["unlocked"]
     first, second = (_undated(text) for text in got["read"][:2])
     assert "saved after that key was made, on DAY, holds it. If you have one, cancel and restore from it." in first
@@ -512,12 +563,12 @@ def test_a_passphrase_is_changed_without_the_post_quantum_key_only_after_both_qu
     ("early file, no post-quantum key, held back", RESTORE, [], "earlier"),
     ("early file, older server", RESTORE, [], "earlier"),
     ("early file, older server, held back", RESTORE, [], "earlier"),
-    ("early file, given up", [RESTORE[0], NEWER, KNOWN, LOSS, *RESTORE[1:], OFFER, *KIT, FILE],
-     ["1 retired", "2 active"], "v2"),
+    ("early file, given up", [RESTORE[0], NEWER, KNOWN, LOSS, *RESTORE[1:]], ["1 retired", "2 active"], "v2"),
 ])
 def test_a_restore(page, name, titles, rows, fmt):
     got = page["restore"][name]
     assert (got["got"], got["titles"], got["rows"], got["format"]) == ("done", titles, rows, fmt)
+    assert got["steps"] == (SAVED if name == "early file, given up" else []), "the window is for a new key alone"
     assert got["opensWithNew"] and got["unlocked"] and got["warned"] == [] and got["releases"] == 0
 
 
@@ -539,7 +590,8 @@ def test_the_same_person_later_gets_a_key_of_their_own_and_the_old_file_still_re
     assert all(got["unlocked"] and got["left"] == 0 and got["console"] == 0 for got in later.values())
     # Nothing is asked at an unlock, and of the file only what a file from before the key is always asked.
     assert later["back"]["titles"] == later["end"]["titles"] == ["ask: Unlock encryption key"]
-    assert later["sameFile"]["titles"] == [RESTORE[0], KNOWN, *RESTORE[1:], OFFER]
+    assert later["sameFile"]["titles"] == [RESTORE[0], KNOWN, *RESTORE[1:]]
+    assert [got["steps"] for got in later.values()] == [[], [], [], LATER, []]
     said = " ".join(text for got in later.values() for text in got["said"])
     assert "a file from before that key was made does not hold it" in said
     assert not re.search(r"corrupt|invalid|damaged|not a valid|different account|does not match|could not", said), said
@@ -630,25 +682,37 @@ def test_a_newer_file_is_not_taken_by_an_older_server(page):
     assert got["titles"] == []
 
 
-@pytest.mark.parametrize("name, titles, kit, acknowledged", [
-    ("saved", [*KIT, FILE], 2, True), ("not saved", [*KIT, FILE], 2, False),
-    ("no post-quantum key", KIT, 1, False), ("older server", KIT, 1, False),
-    ("key in use missing", KIT, 2, False),
+@pytest.mark.parametrize("name, kit, acknowledged, file", [
+    ("saved", 2, True, "done"), ("held back", 2, True, "done"), ("not saved", 2, False, "unknown"),
+    ("no post-quantum key", 1, False, "done"), ("older server", 1, False, "done"),
+    ("key in use missing", 2, False, "old"),
 ])
-def test_an_exported_recovery_key(page, name, titles, kit, acknowledged):
+def test_an_exported_recovery_key(page, name, kit, acknowledged, file):
     got = page["exported"][name]
-    assert (got["got"], got["titles"], got["files"]) == ("done", ["ask: Export recovery key", *titles], 1)
-    assert (got["kit"], got["acknowledged"]) == (kit, acknowledged)
-    assert [w[:59] for w in got["warned"]] == (
+    assert (got["got"], got["steps"], got["files"]) == ("done", [EXPORT, "file saved", "done"], 1)
+    assert (got["kit"], got["acknowledged"], got["parts"]["file"], got["warned"]) == (kit, acknowledged, file, [])
+    assert [w[:59] for w in got["told"]] == (
         ["This recovery key does not hold your post-quantum key, beca"] if name == "key in use missing" else [])
 
 
-def test_a_recovery_key_never_has_the_passphrase_of_the_key_itself(page):
-    """Whoever learned the one would have the other, and a passphrase that is forgotten would lose both."""
-    got = page["exported"]["one passphrase for both"]
-    assert got["again"] == [["Recovery passphrase",
-                             "The recovery passphrase must be different from your encryption passphrase."]]
-    assert (got["got"], got["titles"], got["files"]) == ("done", ["ask: Export recovery key", KIT[0], *KIT, FILE], 1)
+@pytest.mark.parametrize("name, wrong", [
+    ("one passphrase for both", [THE_SAME_TWICE]),
+    ("wrong passphrase", [["current", "This is not your encryption passphrase. Try again."]]),
+    ("wrong passphrase, no post-quantum key", [["current", "This is not your encryption passphrase. Try again."]]),
+])
+def test_an_export_asks_again_in_its_step(page, name, wrong):
+    """A recovery key never has the passphrase of the key itself: whoever learned the one would have the other, and a
+    passphrase that is forgotten would lose both."""
+    got = page["exported"][name]
+    assert (got["got"], got["steps"], got["files"]) == ("done", [EXPORT, EXPORT, "file saved", "done"], 1)
+    assert (got["wrong"], got["told"], got["warned"]) == (wrong, [], [])
+
+
+def test_an_export_with_nothing_entered_names_each_field_and_one_put_off_leaves_nothing(page):
+    empty, later = page["exported"]["nothing entered"], page["exported"]["not now"]
+    assert empty["wrong"] == [["current", "Enter your encryption passphrase."],
+                              ["new", "The recovery passphrase is too short."]]
+    assert (later["got"], later["steps"], later["files"], later["warned"]) == ("done", [EXPORT], 0, [])
 
 
 def test_what_the_key_window_says(page):
@@ -678,16 +742,18 @@ def test_the_key_window_says_that_a_key_is_being_made(page, name, first):
     too, and no button to set a key up."""
     got = page["working"][name]
     made, before, after = _made(got, first)
+    since = next(i for i, (_, said, *_) in enumerate(before) if said == [WORKING])
     if name == "chosen":
-        since = next(i for i, (_, said, *_) in enumerate(before) if said == [WORKING])
-        pressed = [event for event, *_ in before].index(EARLY) + 1
+        pressed = [event for event, *_ in before].index(f"step: {EARLY}") + 1
         # Before it, at most the end of the look the window had begun when the question came.
         assert {event for event, *_ in before[pressed:since]} <= {"GET /ecc/keys/hybrid", "GET /ecc/keys/envelope-wait"}
-        made, before = before[since:] + made, before[:since]
-        assert len(made) > 5, "the press is not where it begins"
+    else:
+        assert "POST /ecc/keys/register" in [event for event, *_ in before[:since]], "the account key comes first"
+    made, before = before[since:] + made, before[:since]
+    assert len(made) > 5, "it is said from the beginning"
     assert [said for _, said, *_ in made] == [[WORKING]] * len(made)
     assert [(roles, button) for *_, roles, button in made] == [(["status"], "none")] * len(made)
-    assert OFFER in [event for event, *_ in after]
+    assert "step: file new" in [event for event, *_ in after]
     assert all(WORKING not in said for _, said, *_ in before + after)
     assert (got["got"], got["end"], got["rows"], got["warned"]) == ("done", [STANDS], ["1 active"], [])
 
@@ -697,24 +763,22 @@ def test_the_key_window_says_it_when_it_is_opened_while_a_key_is_being_made(page
     """Also where the window asked for the key's status before the work began and gets the answer in the middle."""
     got = page["working"][name]
     made, _, after = _made(got, "POST /ecc/account/statements")
-    assert "GET /ecc/keys/public" in [event for event, *_ in made] and OFFER in [event for event, *_ in after]
+    assert "GET /ecc/keys/public" in [event for event, *_ in made] and "step: file new" in [
+        event for event, *_ in after]
     assert [said for _, said, *_ in made] == [[WORKING]] * len(made)
     assert (got["end"], got["rows"]) == ([STANDS], ["1 active"])
 
 
 @pytest.mark.parametrize("name, says, rows", [
     ("refused", "Not made here now.", []), ("the choice is refused", "Not taken now.", []),
-    ("no answer at the end", None, ["1 pending-pop"]),
+    ("no answer at the end", "busy", ["1 pending-pop"]),
 ])
 def test_after_a_key_that_was_not_made_the_window_says_what_is_true(page, name, says, rows):
     """The encryption key stands, and the post-quantum key comes later."""
     got = page["working"][name]
     assert any(said == [WORKING] for _, said, *_ in got["seen"])
-    assert (got["got"], got["end"], got["rows"], len(got["warned"])) == ("done", [STANDS], rows, 1)
-    told = got["warned"][0]
-    assert told.startswith("Your encryption key is ready")
-    assert ("DockVault tries again at a later unlock." in told) == (name == "the choice is refused")
-    assert told.endswith(says or "You can look, and finish it, under Your account, Encryption key.")
+    assert (got["got"], got["end"], got["rows"], got["warned"]) == ("done", [STANDS], rows, [])
+    assert got["told"] == [says], "in the set-up's own window"
 
 
 @pytest.mark.parametrize("name", ["not chosen", "off", "older server"])
@@ -724,8 +788,9 @@ def test_the_key_window_says_nothing_of_a_key_that_is_not_made(page, name):
     assert (got["got"], got["end"], got["rows"], got["warned"]) == ("done", [STANDS], [], [])
     if name == "not chosen":   # what the window itself asks, and nothing for a key that comes later
         asked = [event for event, *_ in got["seen"]]
-        assert set(asked[asked.index(EARLY) + 1:]) == {
-            "GET /ecc/keys/public", "GET /ecc/keys/hybrid", "GET /ecc/keys/envelope-wait"}
+        assert set(asked[asked.index(f"step: {EARLY}") + 1:]) == {
+            "GET /ecc/keys/public", "GET /ecc/keys/hybrid", "GET /ecc/keys/envelope-wait",
+            *(f"step: {step}" for step in LATER)}
 
 
 def test_the_key_window_says_it_to_the_person_who_waits_and_to_nobody_else(page):
@@ -738,7 +803,6 @@ def test_the_key_window_says_it_to_the_person_who_waits_and_to_nobody_else(page)
 ACTIVE = "Your post-quantum key is active."
 EXPORT_ONE = "Export a recovery key: a file from before this key was made does not hold it."
 NOT_FINISHED = ["Your post-quantum key is not finished yet. Your encryption key works as before.", "Finish it now"]
-FINISH_ASKS = "ask: Finish your post-quantum key"
 
 
 def test_the_key_window_offers_to_finish_a_key_that_was_begun(page):
@@ -753,41 +817,46 @@ def test_the_key_window_offers_nothing_while_an_unlock_finishes_the_key(page):
         ["DockVault is adding your post-quantum key now. This takes a few seconds."], [ACTIVE, EXPORT_ONE]]
 
 
-@pytest.mark.parametrize("name, says", [
-    ("finished", [ACTIVE]), ("held back", [ACTIVE]), ("no recovery key now", [ACTIVE, EXPORT_ONE]),
-    ("finished in another tab meanwhile", [ACTIVE, EXPORT_ONE]),
+@pytest.mark.parametrize("name, says, steps", [
+    ("finished", [ACTIVE], [FINISH, *SAVED]), ("held back", [ACTIVE], [FINISH, *SAVED]),
+    ("no recovery key now", [ACTIVE, EXPORT_ONE], [FINISH, "file new"]),
+    ("finished in another tab meanwhile", [ACTIVE, EXPORT_ONE], [FINISH, "file new"]),
+    ("wrong passphrase, then right", [ACTIVE, EXPORT_ONE], [FINISH, FINISH, "file new"]),
 ])
-def test_the_button_finishes_the_key_for_the_passphrase(page, name, says):
+def test_the_button_opens_the_set_up_at_that_step_and_the_passphrase_finishes_the_key(page, name, says, steps):
     """The server may hold the stored key back until its code is entered: asked for first."""
     got = page["finish"][name]
-    assert (got["rows"], got["warned"], got["console"], got["left"]) == (["1 active"], [], [], 0)
-    assert (got["says"], got["files"]) == (says, len(says) == 1)
-    assert got["titles"][:2] == [FINISH_ASKS, "confirm: Save a recovery key"]
+    assert (got["got"], got["rows"], got["warned"], got["left"]) == (None, ["1 active"], [], 0)
+    assert (got["says"], got["files"], got["steps"], got["titles"]) == (says, SAVED[1] in steps, steps, [])
     assert got["releases"] == (name == "held back")
-    # Not to be pressed again, from the press until the window is written anew at the end.
-    assert [event for event in got["free"] if not event.startswith("GET ")] == []
+    # The step stands there while the work goes on, with the steps before and after it.
+    assert got["busy"][0] == FINISH and got["first"] == ["passphrase", "post-quantum", "file", "done"]
 
 
-@pytest.mark.parametrize("name, warned, noted", [
-    ("wrong passphrase", "Your post-quantum key is not finished yet. Incorrect passphrase (or the stored key is "
-     "corrupt).", "elsewhere, from AUTH_FAILED"),
-    ("refused again", "Your post-quantum key is not finished yet. Forbidden", "HTTP 403"),
-    ("no answer again", "Your post-quantum key may be finished, but the server did not say so. ", "TypeError"),
-    ("the stored key does not come", "Your post-quantum key is not finished yet. Server error: 500", "HTTP 500"),
+@pytest.mark.parametrize("name, wrong, told, noted", [
+    ("wrong passphrase", [["current", "This is not your encryption passphrase. Try again."]], [],
+     "elsewhere, from AUTH_FAILED"),
+    ("refused again", [], ["Forbidden"], "HTTP 403"),
+    ("no answer again", [], [NO_ANSWER], "TypeError"),
+    ("the stored key does not come", [], [NO_ANSWER], "HTTP 500"),
 ])
-def test_where_the_button_does_not_finish_the_key_the_person_is_told_why_and_may_press_again(
-        page, name, warned, noted):
+def test_where_the_button_does_not_finish_the_key_the_step_says_why_and_the_person_may_try_again(
+        page, name, wrong, told, noted):
     """(mutations: tell a wrong passphrase as a change in another tab, or leave the button as it was -> red.)"""
     got = page["finish"][name]
     assert (got["rows"], got["same"], got["says"], got["again"]) == (["1 pending-pop"], True, NOT_FINISHED, True)
-    assert len(got["warned"]) == 1 and got["warned"][0].startswith(warned)
-    assert got["stays"], "it goes by itself, and says what to tell whoever helps"
+    assert (got["steps"], got["wrong"], got["told"], got["warned"]) == ([FINISH, FINISH], wrong, told, [])
     assert len(got["console"]) == 1 and got["console"][0].startswith(f"post-quantum key set-up: {noted}")
 
 
-def test_the_button_is_there_again_when_the_person_does_not_give_the_passphrase(page):
-    got = page["finish"]["cancelled"]
-    assert (got["titles"], got["warned"], got["console"]) == ([FINISH_ASKS], [], [])
+@pytest.mark.parametrize("name, steps, wrong, told", [
+    ("later", [FINISH], [], []),
+    ("nothing entered", [FINISH, FINISH], [["current", "Enter your encryption passphrase."]], []),
+    ("locked at the field", [FINISH, FINISH], [], ["Your encryption key was locked. Enter your passphrase to go on."]),
+])
+def test_the_button_is_there_again_when_the_person_does_not_give_the_passphrase(page, name, steps, wrong, told):
+    got = page["finish"][name]
+    assert (got["steps"], got["wrong"], got["told"], got["warned"], got["console"]) == (steps, wrong, told, [], [])
     assert (got["rows"], got["same"], got["says"], got["again"]) == (["1 pending-pop"], True, NOT_FINISHED, True)
 
 
@@ -796,13 +865,14 @@ def test_the_key_window_opened_twice_at_once_says_everything_once(page):
     assert page["working"]["twice"] == [2, 3]
 
 
-@pytest.mark.parametrize("name, least, uses", [("setUp", 37, 30), ("unlock", 4, 6), ("finish", 15, 19),
-                                               ("finishNow", 14, 10),
-                                               ("change", 19, 18), ("goOn", 40, 38), ("exported", 18, 16),
-                                               ("restore", 40, 38)])
+@pytest.mark.parametrize("name, least, uses", [("setUp", 54, 38), ("unlock", 4, 6), ("finish", 15, 19),
+                                               ("finishNow", 34, 22),
+                                               ("change", 19, 18), ("goOn", 60, 48), ("exported", 24, 16),
+                                               ("restore", 60, 48)])
 def test_a_sign_out_at_any_moment_ends_it_there(name, least, uses):
     """No later question, request, key, file or sentence: the next person on the tab sees nothing of it. At each
-    dialog and request, and while the library is at work between them."""
+    dialog, step and request, and while the library is at work between them. (mutation: let the set-up's window say
+    something once its run is over -> red.)"""
     got = _run(f"signedOut {name}")[f"signedOut {name}"]
     assert len(got["steps"]) >= least and got["uses"] >= uses
     assert got["wrong"] == []

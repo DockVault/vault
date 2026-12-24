@@ -43,7 +43,9 @@ function zkHybrid(beside = false) {
                 }
             }),
             pause: ms => step(() => new Promise((resolve) => {
-                if (!beside) showToast('The server is busy. Trying again.', 'info', ms);
+                if (!beside && !(typeof KeySetUp !== 'undefined' && KeySetUp.busyServer())) {
+                    showToast('The server is busy. Trying again.', 'info', ms);
+                }
                 setTimeout(resolve, ms);
             })),
             release: () => step(() => zkReleaseEnvelopeHold()),
@@ -53,7 +55,7 @@ function zkHybrid(beside = false) {
                 knowsPassphrase: about => step(() => zkHybridAskKnown(about)),
                 goOnWithout: about => step(() => zkHybridAskGoOn(about)),
                 loss: answer => zkHybridAskLoss(step, answer),
-                newPassphrase: recovery => zkHybridAskNew(
+                newPassphrase: recovery => zkAskNewPassphrase(
                     step, ZK_NEW_PASSPHRASE.restore, recovery, 'your recovery passphrase'),
             },
         });
@@ -139,7 +141,6 @@ function zkHybridBeside(kitFormat = null) {
         },
         open: (envelope, passphrase, publicKeyPem) => zkHybridOpen(envelope, passphrase, publicKeyPem),
         afterUnlock: passphrase => zkHybridAfterUnlock(passphrase),
-        setUp: passphrase => zkHybridSetUp(passphrase),
         status: row => zkHybridStatus(row),
         // What the key window says instead of everything else while such a key is being made, or null.
         making: () => (_zkHybridMaking === _zkSignOuts
@@ -157,16 +158,10 @@ function zkHybridDay(iso) {
 
 const ZK_NEW_PASSPHRASE = {
     change: ['Enter a NEW passphrase. It protects your key and CANNOT be recovered if lost.', 'New passphrase',
-        'Re-enter your NEW passphrase to confirm.', 'Confirm new passphrase', 'The passphrase'],
+        'Re-enter your NEW passphrase to confirm.', 'Confirm new passphrase'],
     restore: ['Set a NEW encryption passphrase. It replaces your forgotten one and CANNOT be recovered if lost.',
-        'New passphrase', 'Re-enter your NEW passphrase to confirm.', 'Confirm new passphrase', 'The passphrase'],
-    recovery: ['Choose a RECOVERY passphrase. Store it somewhere safe and SEPARATE from your normal passphrase. It '
-        + 'protects the recovery key you are about to download.', 'Recovery passphrase',
-    'Re-enter your RECOVERY passphrase to confirm.', 'Confirm recovery passphrase', 'The recovery passphrase'],
+        'New passphrase', 'Re-enter your NEW passphrase to confirm.', 'Confirm new passphrase'],
 };
-
-// `other`, called `otherName`: a passphrase the new one may not be.
-const zkHybridAskNew = (step, words, other, otherName) => zkAskNewPassphrase(step, words, { other, otherName });
 
 async function zkHybridAskCurrent(step, question, title) {
     const current = await step(() => showPrompt(question, title, { password: true }));
@@ -345,100 +340,12 @@ async function zkHybridAfterUnlock(passphrase) {
 
 // Once for a sign-in, and no question: the person may be in the middle of something else.
 let _zkFileReminded = -1;
+function zkHybridFileAsked() { _zkFileReminded = _zkSignOuts; }
 function zkHybridRemindOfTheFile() {
     if (_zkFileReminded === _zkSignOuts) return;
-    _zkFileReminded = _zkSignOuts;
+    zkHybridFileAsked();
     showToast('Your encryption key has a post-quantum key beside it. Export a new recovery key under Your account, '
         + 'Encryption key: a file from before that key was made does not hold it.', 'info', 15000);
-}
-
-// --- Set-up ----------------------------------------------------------------------------------------------------------
-
-const ZK_FILE_LATER = 'You can save one later under Your account, Encryption key, Export recovery key.';
-
-// The post-quantum key beside an account key that stands already. It never fails the caller's own work: what went
-// wrong is said here. Where the server has not said by now that it makes such keys, the next unlock makes it.
-async function zkHybridSetUp(passphrase, finishes = false) {
-    if (!zkHybridServer().makes) return;
-    const step = _zkSteps();
-    const flows = zkHybrid();
-    try {
-        if (await step(() => flows.mayChooseEarly())) {
-            refreshEncryptionKeyStatus();   // the encryption key stands: said behind the question
-            if (!await step(() => showConfirm(
-                'DockVault can add a post-quantum key now, if you use DockVault only in the browser. Your vaults need '
-                + 'it to be protected against future quantum computers. The DockVault desktop preview will not unlock '
-                + 'your vaults until its next version. The web app keeps working. Nothing is lost.',
-                'Do you use DockVault only in the browser?', null, 'Only in the browser'))) return;   // it comes later
-            zkHybridMakingBegins();
-            await step(() => flows.chooseEarly(passphrase));
-        }
-        const { state: now, kitSavedAt } = await step(() => flows.setUp(passphrase));
-        if (now !== 'active' || kitSavedAt) return;
-    } catch (e) {
-        zkHybridNote('set-up', e);
-        await (finishes ? zkHybridSayNotFinished(e) : zkHybridSayNotMade(step, e));
-        return;
-    } finally {
-        zkHybridMakingEnds();
-    }
-    try {
-        _zkFileReminded = _zkSignOuts;
-        if (await step(() => showConfirm('Your encryption key now has a post-quantum key beside it. Save a recovery '
-            + 'key file: it is the only way back if you forget your passphrase, and a file from before does not hold '
-            + `the new key. ${ZK_FILE_LATER}`, 'Save a recovery key', null, 'Save it now'))) {
-            await zkHybridExport(passphrase);
-        }
-    } catch (e) {
-        if (/cancelled/i.test((e && e.message) || '')) showInfo(`No recovery key was saved. ${ZK_FILE_LATER}`);
-        else {
-            showWarning('Your encryption key is ready, but no recovery key was saved. '
-                + `${zkHybridSaid(e, 'export')} ${ZK_FILE_LATER}`);
-        }
-    }
-}
-
-async function zkHybridSayNotMade(step, e) {
-    if (e && e.begun) {
-        showWarning('Your encryption key is ready. A post-quantum key may have been added to it, but the server did '
-            + 'not say so. You can look, and finish it, under Your account, Encryption key.');
-        return;
-    }
-    // Once, and without an answer as if nothing had begun: the person waits for this.
-    const begun = await step(() => apiRequest('/ecc/keys/envelope-wait', { silent: true })
-        .then(wait => !!wait && wait.state === 'converted', () => false));
-    const next = begun ? 'You can finish it under Your account, Encryption key.'
-        : 'DockVault tries again at a later unlock.';
-    showWarning('Your encryption key is ready, but a post-quantum key could not be added to it. '
-        + `${next} ${zkHybridSaid(e)}`);
-}
-
-function zkHybridSayNotFinished(e) {
-    // The passphrase was typed for this: that it does not open the key says nothing of another tab.
-    const wrong = !!e && e.problem === 'elsewhere' && !!e.cause && e.cause.code === 'AUTH_FAILED';
-    showToast((e && e.begun ? 'Your post-quantum key may be finished, but the server did not say so. '
-        : 'Your post-quantum key is not finished yet. ') + zkHybridSaid(wrong ? e.cause : e), 'warning', 0);   // stays
-}
-
-// "Finish it now" in the key window. Somebody without a zero-knowledge vault is asked for the passphrase nowhere else,
-// so no unlock would finish the key for them.
-async function zkHybridFinish(button) {
-    const step = _zkSteps();
-    button.disabled = true;
-    try {
-        await step(() => zkFetchPrivateEnvelope());   // while the server holds it back, its code is asked for first
-        const passphrase = await zkHybridAskCurrent(
-            step, 'Enter your encryption passphrase.', 'Finish your post-quantum key');
-        await zkHybridSetUp(passphrase, true);
-    } catch (e) {
-        if (/cancelled/i.test((e && e.message) || '')) {
-            button.disabled = false;
-            return;
-        }
-        zkHybridNote('set-up', e);
-        zkHybridSayNotFinished(e);
-    }
-    refreshEncryptionKeyStatus();
 }
 
 // For the browser's console: what a failure was and what it came from, in the program's own names. Never its text.
@@ -472,38 +379,15 @@ async function zkHybridChange(typed = null) {
     const current = typed === null ? await zkHybridAskCurrent(
         step, 'Enter your CURRENT encryption passphrase.', 'Change passphrase') : typed;
     const { pem, passphrase, gaveUp, unlocksDropped } = await step(() => zkHybrid().changePassphrase(current,
-        () => zkHybridAskNew(step, ZK_NEW_PASSPHRASE.change, current, 'the one you have now')));
+        () => zkAskNewPassphrase(step, ZK_NEW_PASSPHRASE.change, current, 'the one you have now')));
     await zkHybridKeep(step, pem);
     if (unlocksDropped) showWarning('Other ways to unlock your key went with the old passphrase. Set them up again.');
-    if (gaveUp) await zkHybridSetUp(passphrase);   // a new one in its place
+    if (gaveUp) openKeySetUp({ at: 'post-quantum', passphrase });    // a new one in its place
 }
 
-async function zkHybridExport(typed = null) {
-    const step = _zkSteps();
-    const current = typed === null ? await zkHybridAskCurrent(step,
-        'Enter your CURRENT encryption passphrase to export a recovery key.', 'Export recovery key') : typed;
-    const kit = await step(() => zkHybrid().kit(current,
-        () => zkHybridAskNew(step, ZK_NEW_PASSPHRASE.recovery, current, 'your encryption passphrase')));
-    const url = URL.createObjectURL(new Blob([kit.text], { type: 'application/json' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `dockvault-recovery-key-${kit.fingerprint || 'key'}.json`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    if (kit.lacksKeyInUse) {
-        showWarning('This recovery key does not hold your post-quantum key, because your stored encryption key no '
-            + 'longer does. Keep your earlier recovery key files too.');
-    }
-    if (!kit.saved || !await step(() => showConfirm('Is the recovery key file saved in a place where you will find it '
-        + 'again?', 'Check the file', null, 'It is saved'))) return;
-    try {
-        await step(() => kit.saved());
-    } catch (e) {
-        showWarning('Your recovery key file is good, but DockVault could not note that you saved it. '
-            + zkHybridSaid(e));
-    }
+// A recovery key file, for zkExportRecoveryKey().
+function zkHybridKit(current, recovery) {
+    return zkHybrid().kit(current, async () => recovery);
 }
 
 async function zkHybridRestore(kit, typed = null) {
@@ -516,7 +400,7 @@ async function zkHybridRestore(kit, typed = null) {
         showToast('The post-quantum key in this recovery key file was left out: this server does not know it. Keep the '
             + 'file. It still restores your encryption key.', 'warning', 20000);
     }
-    if (gaveUp) await zkHybridSetUp(passphrase);   // a new one in its place
+    if (gaveUp) openKeySetUp({ at: 'post-quantum', passphrase });    // a new one in its place
 }
 
 // --- The key window --------------------------------------------------------------------------------------------------
@@ -525,7 +409,7 @@ async function zkHybridRestore(kit, typed = null) {
 async function zkHybridStatus(row) {
     const step = _zkSteps();
     let lines = [];
-    let finish = null;
+    let act = null;     // the button of what can be done now: that step of the set-up
     try {
         const before = zkHybridWorksBeside(row);
         const { active, wait } = await step(() => zkHybrid(true).status());
@@ -539,13 +423,11 @@ async function zkHybridStatus(row) {
         } else if (wait && wait.state === 'converted') {
             // The stored key is in the newer format, so one was begun.
             lines.push('Your post-quantum key is not finished yet. Your encryption key works as before.');
-            finish = document.createElement('button');
-            finish.type = 'button';
-            finish.className = 'btn btn-secondary btn-sm';
-            finish.style.marginTop = '8px';
-            finish.textContent = 'Finish it now';
-            finish.addEventListener('click', () => zkHybridFinish(finish));
-        } else lines = ZkHybridKeys.aboutTheWait(wait, zkHybridDay);
+            act = 'Finish it now';
+        } else {
+            lines = ZkHybridKeys.aboutTheWait(wait, zkHybridDay);
+            if (wait && wait.web_only_offered === true) act = 'Add it now';
+        }
     } catch (e) {
         zkHybridNote('status', e);
     }
@@ -554,5 +436,13 @@ async function zkHybridStatus(row) {
         const line = document.createElement('div');
         line.textContent = text;
         return line;
-    }), ...(finish ? [finish] : []));
+    }));
+    if (!act) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-secondary btn-sm';
+    button.style.marginTop = '8px';
+    button.textContent = act;
+    button.addEventListener('click', () => openKeySetUp({ at: 'post-quantum' }));
+    row.append(button);
 }
