@@ -224,12 +224,14 @@ SERVER_NAMED_NOTICE = "account_named_like_the_server"
 
 def _server_steps(name: str) -> str:
     """What the server writes under the server name ``name`` reads as, in words."""
+    from app.core import addresses
     from app.core.audit_chain_policy_seals import SERVER_NAME
     from app.core.audit_privacy import SERVER_CONFIGURATION
     from app.core.legal_holds import SYSTEM
     form = server_name_form(name)
     for own, words in ((SYSTEM, "the steps compliance access takes on its own"),
-                       (SERVER_CONFIGURATION, "the recording levels it sets at its start"),
+                       (SERVER_CONFIGURATION, "the recording levels it sets at its start" if addresses.keeps_addresses() else
+                "the recording levels it sets at its start and the removal of the addresses stored before"),
                        (SERVER_NAME, "a limit on the audit log's retention set in .env")):
         if form == server_name_form(own):
             return words

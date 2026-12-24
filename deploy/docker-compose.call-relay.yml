@@ -60,6 +60,7 @@ services:
       CALL_RELAY_EXTERNAL_IP: ${CALL_RELAY_EXTERNAL_IP:-}
       CALL_RELAY_ALLOWED_PEERS: ${CALL_RELAY_ALLOWED_PEERS:-}
       CALL_RELAY_OWN_ADDRESS: ${CALL_RELAY_OWN_ADDRESS:-}
+      KEEP_NO_ADDRESSES: ${KEEP_NO_ADDRESSES:-}
     # The settings are written into a file in memory, so the secret is in no process's command line.
     entrypoint: ["/bin/sh", "-c"]
     command:
@@ -229,6 +230,17 @@ services:
               split("", c)
             }'
         } > "$$conf"
+        # In a vault that keeps no addresses (KEEP_NO_ADDRESSES, read as the vault reads it) the relay's log names
+        # none: coturn's lines, which name a peer it refused, pass through awk. coturn stays the first process, so it
+        # is stopped as before; awk ends with it.
+        case "$$(echo "$${KEEP_NO_ADDRESSES}" | tr -d ' ' | tr 'A-Z' 'a-z')" in
+          1 | true | yes | on | t | y)
+            [ -p /tmp/said ] || mkfifo /tmp/said
+            awk '{ gsub(/[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+/, "-")
+                   gsub(/[0-9a-fA-F]*:[0-9a-fA-F:]*:[0-9a-fA-F:.]*/, "-")
+                   print; fflush() }' < /tmp/said &
+            exec turnserver -c "$$conf" > /tmp/said 2>&1 ;;
+        esac
         exec turnserver -c "$$conf"
     logging:
       driver: json-file

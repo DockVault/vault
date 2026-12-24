@@ -428,3 +428,24 @@ def test_a_crashed_tab_holds_its_relays_two_minutes_at_most(network):
                 time.sleep(3)
         assert time.monotonic() - allocated > 100
 
+
+def test_in_a_vault_that_keeps_no_addresses_the_log_names_no_peer_and_the_relay_stops_at_once(network):
+    """The pinned coturn names a peer it refuses in its log; with KEEP_NO_ADDRESSES the line stays and the address
+    goes. coturn is still the container's first process, so a stop reaches it and does not wait to be killed."""
+    peer = "198.51.100.77"
+    with relay(network) as (secret, logs):
+        assert _refused(network, secret, peer)
+        _until(lambda: peer in logs())                                 # as shipped, and the control of this test
+    with relay(network, KEEP_NO_ADDRESSES="true") as (secret, logs):
+        assert _refused(network, secret, peer)
+        _until(lambda: "A peer IP - denied" in logs())
+        assert _delivered(network, secret, network["gateway"]), logs()[-1500:]
+        said = logs()
+        assert not re.search(r"[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+", said), said[-1500:]
+        first = run(["docker", "exec", logs.container, "cat", "/proc/1/comm"], timeout=60).stdout.strip()
+        assert first == "turnserver"
+        began = time.monotonic()
+        assert run(["docker", "stop", "-t", "30", logs.container], timeout=60).returncode == 0
+        assert time.monotonic() - began < 15
+        assert run(["docker", "start", logs.container], timeout=60).returncode == 0
+        _until(lambda: _udp_ports_bound(logs.container) == {PORT})     # and it starts again

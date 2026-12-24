@@ -749,3 +749,49 @@ def test_a_listening_port_outside_the_range_is_taken_as_set(tmp_path):
     assert "listening-port=50000" in lines and "min-port=49160" in lines and "used" not in warned
     assert dv.relay_port_problems({"CALL_RELAY_PORT": "50000"}) == ([], 50000, 49160, 49359)
     assert dv.relay_port_problems({}) == ([], 3478, 49160, 49359)
+
+
+def _relay_log(tmp_path, said, **env):
+    """What the relay's container logs when coturn says ``said``: the file's script with a stand-in for coturn."""
+    text = RELAY_FILE.read_text(encoding="utf-8")
+    script = text[text.index("      - |\n") + len("      - |\n"):text.index("    logging:")]
+    script = "\n".join(line[8:] for line in script.splitlines()).replace("$$", "$")
+    script = script.replace("/tmp/turnserver.conf", f"{tmp_path}/turnserver.conf").replace("/tmp/said", f"{tmp_path}/said")
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    (tmp_path / "lines").write_text(said, encoding="utf-8")
+    stand_in = bindir / "turnserver"
+    stand_in.write_text(f'#!/bin/sh\ncat "{tmp_path}/lines"\ncat "{tmp_path}/lines" >&2\n', encoding="utf-8")
+    stand_in.chmod(0o755)
+    values = {"CALL_TURN_SECRET": "ab" * 16, "CALL_RELAY_HOST": "relay.test", "CALL_RELAY_PORT": "3478",
+              "CALL_RELAY_MIN_PORT": "49160", "CALL_RELAY_MAX_PORT": "49359", "CALL_RELAY_USER_QUOTA": "30",
+              "CALL_RELAY_EXTERNAL_IP": "", "CALL_RELAY_ALLOWED_PEERS": "", "CALL_RELAY_OWN_ADDRESS": "",
+              "KEEP_NO_ADDRESSES": "", **env}
+    out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=30,
+                         env={"PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}", **values})
+    assert out.returncode == 0, out.stderr[-800:]
+    return out.stdout + out.stderr
+
+
+SAID = ("0: (1): INFO: Relay ports initialization done\n"
+        "7: (9): ERROR: session 001000000000000001: A peer IP 203.0.113.77 denied in the range: 203.0.113.0-203.0.113.255 "
+        "in server relay.test\n"
+        "8: (9): ERROR: A peer IP 2001:db8:77::5 denied in the range: 2001:db8::-2001:db8:ffff:ffff:ffff:ffff:ffff:ffff\n"
+        "9: (9): ERROR: check_stun_auth: Cannot find credentials of user <1766620000:4f0c>\n")
+
+
+@needs_sh
+@pytest.mark.parametrize("value", ["true", "TRUE", " yes ", "1", "on"])
+def test_in_a_vault_that_keeps_no_addresses_the_relays_log_names_none(tmp_path, value):
+    said = _relay_log(tmp_path, SAID, KEEP_NO_ADDRESSES=value)
+    assert "203.0.113" not in said and "2001:db8" not in said
+    assert said.count("A peer IP - denied in the range: ") == 4                     # both outputs, both families
+    assert said.count("0: (1): INFO: Relay ports initialization done") == 2
+    assert said.count("credentials of user <1766620000:4f0c>") == 2, "the rest of a line stays as it was"
+
+
+@needs_sh
+@pytest.mark.parametrize("value", ["", "false", "no", "0"])
+def test_as_shipped_the_relays_log_is_coturns_own(tmp_path, value):
+    assert _relay_log(tmp_path, SAID, KEEP_NO_ADDRESSES=value) == SAID * 2
+    assert not (tmp_path / "said").exists()

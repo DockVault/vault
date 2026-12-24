@@ -51,6 +51,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
+from app.core import addresses
 from app.core import audit_chain_format as fmt
 from app.core import audit_rewrite as rw
 from app.core import settings_registry as registry
@@ -211,9 +212,10 @@ def preview(db, st, now: datetime) -> dict:
                    "the server's logs and the log-access file",
                    "audit rows an erase has changed (they keep no personal value)",
                    "values the levels do not govern: account usernames, ids, error types and the error text "
-                   "earlier releases recorded, route templates",
-                   "the security record of failed sign-ins and the security alerts, which keep addresses for "
-                   "their own window"]
+                   "earlier releases recorded, route templates"]
+    if addresses.keeps_addresses():
+        not_reached.append("the security record of failed sign-ins and the security alerts, which keep addresses for "
+                           "their own window")
     if undated:
         not_reached.append(f"{undated} audit rows with no time")
     return {
