@@ -1401,8 +1401,8 @@ async function _apiRequestNow(endpoint, options = {}) {
     // did with the request (static/js/account-saves.js looks at what is so then).
     let answered = false;
     try {
-        // A read of a vault with a password waits while the server is busy (_fetchWhenFree).
-        const reads = headers['X-Vault-Password'] && (options.method || 'GET') === 'GET';
+        // A read of a vault with a password, and one that asks for it, waits while the server is busy (_fetchWhenFree).
+        const reads = (headers['X-Vault-Password'] || options.whenFree) && (options.method || 'GET') === 'GET';
         const sent = { ...options, headers };
         const response = await (reads
             ? _fetchWhenFree(`${API_BASE}${endpoint}`, sent, () => sentEnded === _sessionsEnded)
@@ -1641,7 +1641,8 @@ async function _apiRequestNow(endpoint, options = {}) {
 // answer's status), else the caller's `fallback`: no answer at all (offline), or a failure of the page's own. A
 // sentence apiRequest has shown already (a refusal of permission or a rate limit, for a caller that is not silent) is
 // not said twice: the caller's own words follow it. A busy answer (503, "Try again in a moment") is said: its wait is
-// for the person. Only an upload and the reads of a vault with a password are sent again first (_fetchWhenFree).
+// for the person. Only an upload, the reads of a vault with a password and the lists of notes are sent again first
+// (_fetchWhenFree).
 function serverSaid(e, fallback) {
     return (e && !e.shown && typeof e.status === 'number' && e.status >= 400 && typeof e.message === 'string'
         && e.message) ? e.message : fallback;
@@ -27933,15 +27934,18 @@ async function loadNotes() {
     const mine = document.getElementById('notes-list');
     if (mine) mine.replaceChildren(_el('div', 'spinner'));
     try {
-        // Public links are best-effort: if the endpoint is unavailable the notes still render.
+        // Public links are best-effort: if the endpoint is unavailable the notes still render, and Shared says that
+        // the links are not there, never that there are none.
         const [a, b, c] = await Promise.all([
-            apiRequest('/notes'),
-            apiRequest('/notes/received'),
-            apiRequest('/note-links', { silent: true }).catch(() => ({ links: [] })),
+            apiRequest('/notes', { whenFree: true }),
+            apiRequest('/notes/received', { whenFree: true }),
+            apiRequest('/note-links', { silent: true, whenFree: true }).catch(() => null),
         ]);
         state.notes = (a && a.notes) || [];
         state.notesReceived = (b && b.notes) || [];
-        state.noteLinks = (c && c.links) || [];
+        state.noteLinksMissing = !c;
+        if (c) state.noteLinks = c.links || [];
+        else state.noteLinks = state.noteLinks || [];
         await _refreshAccountKeypairFlag();
         renderNotes();
     } catch (e) {
@@ -27992,7 +27996,10 @@ function renderNotes() {
     const shared = document.getElementById('notes-shared-list');
     if (shared) {
         const shownLinks = links.filter(l => byTitle(l.title));
-        if (!links.length) {
+        if (!links.length && state.noteLinksMissing) {
+            shared.replaceChildren(_el('p', 'text-secondary p-md',
+                'Your public links could not be loaded. Reload the page to try again.'));
+        } else if (!links.length) {
             shared.replaceChildren(_el('p', 'text-secondary p-md', 'No public links yet. Use Share → Public link on a note to create one.'));
         } else if (!shownLinks.length) {
             shared.replaceChildren(nothingMatches());

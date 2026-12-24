@@ -291,6 +291,7 @@
         read: async () => {
             const [mine, received, links] = await Promise.all([ask('/notes'), ask('/notes/received'),
                 ask('/note-links').catch(() => null)]);
+            if (links) state.noteLinksMissing = false;
             return { mine: list(mine && mine.notes), received: list(received && received.notes),
                 links: links ? list(links.links) : state.noteLinks };
         },

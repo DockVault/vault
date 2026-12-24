@@ -1,5 +1,5 @@
-"""The page waits and sends again what a busy server refused, where that is safe: every request of an upload, and the
-reads of a vault with a password (a listing, a preview).
+"""The page waits and sends again what a busy server refused, where that is safe: every request of an upload, the
+reads of a vault with a password (a listing, a preview), and the lists of notes.
 
 Each such request has the vault's password checked, and on a small server the checks go one at a time, so a few people
 uploading into vaults with a password at once may be answered 503 with Retry-After. A file then failed on one such
@@ -84,9 +84,50 @@ def test_a_sign_out_ends_the_wait_and_nothing_more_is_sent():
 def test_the_uploads_the_listing_and_the_previews_go_through_it():
     js = strip_comments(APP_JS.read_text(encoding="utf-8"))
     assert "const send = () => _fetchWhenFree(url, sent, () => {" in js     # every request of an upload (_send)
-    assert re.search(r"const reads = headers\['X-Vault-Password'\] && \(options\.method \|\| 'GET'\) === 'GET';\s+"
+    assert re.search(r"const reads = \(headers\['X-Vault-Password'\] \|\| options\.whenFree\) && "
+                     r"\(options\.method \|\| 'GET'\) === 'GET';\s+"
                      r"const sent = \{ \.\.\.options, headers \};\s+"
                      r"const response = await \(reads\s+\? _fetchWhenFree\(`\$\{API_BASE\}\$\{endpoint\}`, sent, "
                      r"\(\) => sentEnded === _sessionsEnded\)", js)          # a sign-out ends the wait
     previews = re.findall(r"(\w+)\(`[^`]*/files/\$\{\w+\}/preview`", js)
     assert len(previews) == 2 and set(previews) == {"_fetchWhenFree"}, previews
+
+
+def _function(name: str) -> str:
+    js = APP_JS.read_text(encoding="utf-8")
+    start = re.search(rf"^(?:async )?function {name}\(", js, re.M).start()
+    return js[start:js.index("\n}\n", start) + 3]
+
+
+NOTES_PAGE = """
+const asked = [], state = {}, boxes = {};
+const box = () => ({ replaceChildren(...all) { this.shown = all.map((x) => x.text); }, style: {}, dataset: {} });
+const document = { getElementById: (id) => (boxes[id] ||= box()), querySelectorAll: () => [] };
+const _el = (tag, cls, text) => ({ tag, text });
+const _notesState = () => {}, wireNotesOnce = () => {}, _markCurrentTab = () => {}, setupNotesSearch = () => {};
+const _refreshAccountKeypairFlag = async () => {};
+const _noteCard = (n) => ({ text: n.title }), _noteLinkCard = _noteCard;
+let links = null;
+const apiRequest = async (path, options) => { asked.push([path, !!(options && options.whenFree)]);
+    if (path !== '/note-links') return { notes: [{ title: path }] };
+    if (!links) throw new Error('busy');
+    return { links }; };
+%s
+(async () => { const out = {}, shared = () => boxes['notes-shared-list'].shown;
+await loadNotes(); out.asked = asked.slice(); out.missing = shared(); out.mine = boxes['notes-list'].shown;
+links = []; await loadNotes(); out.none = shared();
+links = [{ title: 'one', status: 'active' }]; await loadNotes(); out.one = shared();
+links = null; await loadNotes(); out.kept = shared();
+process.stdout.write(JSON.stringify(out)); })();
+"""
+
+
+def test_the_lists_of_notes_wait_too_and_links_that_could_not_be_read_are_never_shown_as_none():
+    done = subprocess.run([shutil.which("node"), "-"], capture_output=True, text=True, encoding="utf-8", timeout=60,
+                          input=NOTES_PAGE % (_function("loadNotes") + _function("renderNotes")))
+    assert done.returncode == 0, done.stdout + done.stderr
+    out = json.loads(done.stdout)
+    assert out["asked"] == [["/notes", True], ["/notes/received", True], ["/note-links", True]]
+    assert out["mine"] == ["/notes"], "the notes are there without the links"
+    assert "could not be loaded" in out["missing"][0] and "No public links" in out["none"][0]
+    assert out["one"] == out["kept"] == ["one"], "what was read before stays"

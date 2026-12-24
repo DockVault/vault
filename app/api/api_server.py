@@ -19648,19 +19648,25 @@ async def create_note_link(
 
 @app.get("/note-links")
 async def list_note_links(
+    request: Request = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """List MY public note links (newest first) with each tag's tile colour/icon."""
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
-    links = db.query(NoteLink).filter(NoteLink.owner_id == current_user.id)\
-        .order_by(NoteLink.created_at.desc()).all()
-    tag_ids = {l.tag_id for l in links if l.tag_id}
-    tags = {t.id: t for t in db.query(NoteLinkTag).filter(NoteLinkTag.id.in_(tag_ids)).all()} if tag_ids else {}
+    query = (db.query(NoteLink).filter(NoteLink.owner_id == current_user.id)
+             .order_by(NoteLink.created_at.desc(), NoteLink.id))
     # Paused while the account does not include public links: they answer no one until it does again.
-    paused = bool(links) and not _publishes_links(db, current_user)
-    return {"links": [_shown_paused_by_plan(_notelink_public_dict(l, tags.get(l.tag_id)), paused) for l in links]}
+    paused = not _publishes_links(db, current_user)
+
+    def as_rows(session, links):
+        tag_ids = {l.tag_id for l in links if l.tag_id}
+        tags = ({t.id: t for t in session.query(NoteLinkTag).filter(NoteLinkTag.id.in_(tag_ids)).all()}
+                if tag_ids else {})
+        return [_shown_paused_by_plan(_notelink_public_dict(l, tags.get(l.tag_id)), paused) for l in links]
+    return _answer_long(db, "links", query, NoteLink, (NoteLink.title_snapshot, NoteLink.body_snapshot), None,
+                        as_rows, current_user.id, request)
 
 
 @app.get("/note-link-policy")
@@ -19816,7 +19822,7 @@ async def admin_list_note_links(
     page = paging.asked(page)
     from app.core import run_admins
     _CAP = 1000
-    # Without the texts of the notes (up to 1,000,000 characters each), which this list never shows.
+    # Without the texts of the notes (they may be long), which this list never shows.
     query = (db.query(NoteLink).options(defer(NoteLink.body_snapshot))
              .order_by(NoteLink.created_at.desc(), NoteLink.id))
     links, total = paging.take(query, page) if page is not None else (query.limit(_CAP).all(), None)
@@ -24667,6 +24673,27 @@ def _note_dict(n) -> dict:
     }
 
 
+def _answer_long(db, name: str, query, model, texts, page, as_rows, account_id, request=None):
+    """The answer of a list whose rows carry long texts (app/core/long_lists.py), whole or the page asked for.
+    ``query`` says whose rows, which and in what order, and says it again for each part of a long one. ``as_rows``:
+    (session, the rows of a part) -> what is answered for them. Whoever is signed out or switched off while a long one
+    is on its way gets no further part (app/core/live_session.py)."""
+    from sqlalchemy import func
+    from app.core import long_lists
+    stored = sum((func.coalesce(func.octet_length(text), 0) for text in texts[1:]),
+                 func.coalesce(func.octet_length(texts[0]), 0))
+    sized = query.with_entities(model.id, stored)
+    rows, total = (sized.all(), None) if page is None else paging.take(sized, page)
+    rest = {} if page is None else {k: v for k, v in paging.envelope(name, [], total, page).items() if k != name}
+    asked_in = live_session.DownloadSession(_bearer_credentials(request).credentials) if request is not None else None
+
+    def read(session, ids):
+        there = {row.id: row for row in query.with_session(session).order_by(None).filter(model.id.in_(ids))}
+        return as_rows(session, [there[one] for one in ids if one in there])
+    return long_lists.answer(db, name, [tuple(row) for row in rows], read, rest, account_id,
+                             ended=asked_in and asked_in.ended)
+
+
 def _get_owned_note(db, current_user, note_id):
     from app.core.models import Note
     n = db.query(Note).filter(Note.id == note_id, Note.owner_id == current_user.id).first()
@@ -24677,6 +24704,7 @@ def _get_owned_note(db, current_user, note_id):
 
 @app.get("/notes")
 async def list_notes(
+    request: Request = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     page: Optional[Page] = Depends(page_of),
@@ -24690,14 +24718,13 @@ async def list_notes(
     query = (db.query(Note)
              .filter(Note.owner_id == current_user.id, Note.adopted.is_(True))
              .order_by(Note.is_favorite.desc(), Note.updated_at.desc(), Note.id))
-    if page is None:
-        return {"notes": [_note_dict(n) for n in query.all()]}
-    rows, total = paging.take(query, page)
-    return paging.envelope("notes", [_note_dict(n) for n in rows], total, page)
+    return _answer_long(db, "notes", query, Note, (Note.title, Note.body), page,
+                        lambda _session, rows: [_note_dict(n) for n in rows], current_user.id, request)
 
 
 @app.get("/notes/received")
 async def list_received_notes(
+    request: Request = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     page: Optional[Page] = Depends(page_of),
@@ -24711,10 +24738,8 @@ async def list_received_notes(
     query = (db.query(Note)
              .filter(Note.owner_id == current_user.id, Note.adopted.is_(False))
              .order_by(Note.created_at.desc(), Note.id))
-    if page is None:
-        return {"notes": [_note_dict(n) for n in query.all()]}
-    rows, total = paging.take(query, page)
-    return paging.envelope("notes", [_note_dict(n) for n in rows], total, page)
+    return _answer_long(db, "notes", query, Note, (Note.title, Note.body), page,
+                        lambda _session, rows: [_note_dict(n) for n in rows], current_user.id, request)
 
 
 @app.post("/notes")

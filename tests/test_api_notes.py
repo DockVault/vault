@@ -159,3 +159,27 @@ def test_temp_session_has_no_notes(admin):
     finally:
         admin.post(f"/temp-creds/{minted['temp_username']}/delete")
         admin.delete_user(u["id"])
+
+
+def test_a_long_list_comes_whole_and_so_does_each_of_its_pages(admin):
+    """A long list is sent in parts (app/core/long_lists.py); nothing of it is left out and nothing says so."""
+    sender, receiver = admin.create_user(role="user"), admin.create_user(role="user")
+    mine, theirs = _client_for(sender), _client_for(receiver)
+    try:
+        made = [_create(mine, f"n{i}", f"{i} é\"\n" + "x" * 90_000) for i in range(6)]
+        for note in made:
+            assert mine.post(f"/notes/{note['id']}/send",
+                             json={"recipient_user_id": receiver["id"]}).status_code == 200
+        for client, path in ((mine, "/notes"), (theirs, "/notes/received")):
+            answer = client.get(path)
+            assert answer.status_code == 200 and answer.headers["content-type"] == "application/json"
+            assert "content-length" not in answer.headers, "the control: sent in parts"
+            assert list(answer.json()) == ["notes"]
+            assert {n["title"]: n["body"] for n in answer.json()["notes"]} == {n["title"]: n["body"] for n in made}
+            page = client.get(path, params={"limit": 4, "skip": 1})
+            assert "content-length" not in page.headers
+            assert page.json()["notes"] == answer.json()["notes"][1:5]
+            assert {k: v for k, v in page.json().items() if k != "notes"} == {"total": 6, "limit": 4, "skip": 1}
+    finally:
+        admin.delete_user(sender["id"])
+        admin.delete_user(receiver["id"])

@@ -265,6 +265,107 @@ def test_the_administrators_list_and_the_reminders_do_not_read_the_texts(_pg):
         s.close()
 
 
+@pytest.fixture
+def _whole(_pg, monkeypatch):
+    """(a list's answer as one JSON, the statements asked) of a route, called with the list taken as long."""
+    from sqlalchemy.orm import sessionmaker
+    from app.core import database, long_lists
+
+    def ask(route, user_id, *, long, page=None):
+        import json
+        from types import SimpleNamespace
+        from _async_run import run_coroutine
+        from starlette.responses import JSONResponse
+        from app.core.models import RoleEnum
+        monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=_pg))
+        monkeypatch.setattr(long_lists, "SHORT_BYTES", -1 if long else 10 ** 9)
+        monkeypatch.setattr(long_lists, "PART_BYTES", 300)
+        monkeypatch.setattr(long_lists, "_lists", long_lists.Lists())
+        user = SimpleNamespace(id=user_id, role=RoleEnum.USER, _is_temp_session=False)
+        kw = {"page": page} if route.__name__ != "list_note_links" else {}
+
+        async def go():
+            with _session(_pg) as db:
+                got = await route(current_user=user, db=db, **kw)
+                assert isinstance(got, long_lists.LongList) is long
+                sent = []
+
+                async def send(message):
+                    assert not db.in_transaction() or not long, "the request's own connection is given back first"
+                    sent.append(message)
+
+                async def receive():
+                    import asyncio
+                    await asyncio.sleep(3600)
+                await (got if long else JSONResponse(got))({"type": "http"}, receive, send)
+                return b"".join(m.get("body", b"") for m in sent), len(sent)
+        body, messages = run_coroutine(go())
+        json.loads(body)
+        return body, messages
+    return ask
+
+
+def _some_notes(session):
+    """Somebody's notes, those sent to them, and their links; and somebody else's beside them."""
+    from datetime import datetime, timedelta
+    from app.core.models import Note, NoteLink
+    me, other = _a_user(session), _a_user(session)
+    at = datetime(2026, 1, 1)
+    for owner in (me, other):
+        for i in range(12):
+            session.add(Note(owner_id=owner.id, title=f"\u00e9 {i}",
+                             body="" if i == 3 else "\U0001f600\"\\\n\t" * (i * 9),
+                             adopted=i % 2 == 0, is_favorite=i in (4, 8), sent_from_name="ann",
+                             created_at=at, updated_at=at + timedelta(days=i // 3)))
+            session.add(NoteLink(owner_id=owner.id, token=secrets.token_hex(8), token_len=16, title_snapshot=f"t{i}",
+                                 body_snapshot="x" * (i * 40), secret_kind="none", created_at=at))
+    session.commit()
+    return me.id
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("name", ["list_notes", "list_received_notes", "list_note_links"])
+def test_a_long_list_is_answered_in_parts_and_to_the_letter_as_a_short_one(_pg, _whole, name, monkeypatch):
+    import json
+    from app.api import api_server as api
+    from app.core.paging import Page
+    monkeypatch.setattr(api, "_publishes_links", lambda *_a, **_k: True)
+    route = getattr(api, name)
+    with _session(_pg) as s:
+        me = _some_notes(s)
+    short, _ = _whole(route, me, long=False)
+    long, messages = _whole(route, me, long=True)
+    assert long == short and messages > 5, "in more than one part"
+    rows = next(iter(json.loads(short).values()))
+    assert len(rows) == (12 if name == "list_note_links" else 6), "their own, and only the list asked for"
+    if name != "list_note_links":
+        for page in (Page(0, 4), Page(4, 4), Page(50, 4)):
+            assert _whole(route, me, long=True, page=page)[0] == _whole(route, me, long=False, page=page)[0]
+
+
+@pytest.mark.docker
+def test_a_note_that_leaves_the_list_on_its_way_is_not_answered(_pg, _whole, monkeypatch):
+    """Each part asks again whose the rows are and which list they are in."""
+    import json
+    from sqlalchemy import text
+    from app.api import api_server as api
+    from app.core import long_lists
+    with _session(_pg) as s:
+        me = _some_notes(s)
+    parts_of = long_lists.parts_of
+
+    def meanwhile(rows):
+        with _pg.begin() as c:                                      # after the rows were listed, before they are read
+            c.execute(text("UPDATE notes SET adopted = false WHERE id = :i"), {"i": str(rows[0][0])})
+            c.execute(text("DELETE FROM notes WHERE id = :i"), {"i": str(rows[1][0])})
+        gone.extend(str(r[0]) for r in rows[:2])
+        return parts_of(rows)
+    gone = []
+    monkeypatch.setattr(long_lists, "parts_of", meanwhile)
+    got = [n["id"] for n in json.loads(_whole(api.list_notes, me, long=True)[0])["notes"]]
+    assert len(gone) == 2 and len(got) == 4 and not set(gone) & set(got)
+
+
 @pytest.mark.docker
 def test_a_note_whose_plaintext_starts_with_the_marker_is_still_sealed(_pg):
     from app.core.models import Note
