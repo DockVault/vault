@@ -169,6 +169,7 @@ def test_every_door_asks_who(w):
                      lambda: cal.cancel(db, ada, done.id), lambda: cal.delete(db, ada, done.id),
                      lambda: cal.answer(db, bob, done.id, 1, "yes"),
                      lambda: cal.keep_mine(db, bob, done.id, shows_as="free", reminder_minutes=5),
+                     lambda: cal.keys_from_the_vault(db, bob, [str(done.id)]),
                      lambda: cal.window(db, bob, DAY, DAY), lambda: cal.read(db, bob, [str(done.id)], scope=SCOPE)):
             assert _refused(door) == (403, None)
 
@@ -429,6 +430,34 @@ def test_a_text_or_a_wrap_no_page_writes_is_refused(w):
             assert _refused(cal.create, db, _me(db, w.ada), uuid.uuid4(),
                             cal.Save(**{**save.__dict__, "people": people}), scope=SCOPE) == (422, "not_sealed"), wrong
     assert [r["id"] for r in _rows(w, "calendar_events")] == [done.id]
+
+
+def _keys(w, who, *ids):
+    with w.factory() as db:
+        return cal.keys_from_the_vault(db, _me(db, who), [str(i) for i in ids])
+
+
+def test_somebody_without_a_key_reads_through_the_vault_and_it_is_written_down(w, monkeypatch):
+    both = _create(w, w.ada, w.bob, w.eve, readers_="server", key=KEY).id
+    people_only, not_theirs = _create(w, w.ada, w.eve).id, _create(w, w.ada, w.bob, readers_="server", key=KEY).id
+    b64 = base64.b64encode(KEY).decode()
+    assert _keys(w, w.eve, both, people_only, not_theirs, uuid.uuid4()) == [
+        {"id": str(both), "revision": 1, "key": b64}]
+    (row,) = _rows(w, "audit_logs")
+    assert (row["action"], row["user_id"], row["details"]["reason"]) == (
+        "item_copies_opened", w.eve, "person_without_key")
+    assert row["details"]["item_ids"] == [str(both)] and b64 not in json.dumps(row["details"])
+    # Who has their key needs no copy, and nothing is opened or written.
+    assert _keys(w, w.bob, both, not_theirs) == [] and len(_rows(w, "audit_logs")) == 1
+    # With a new key of theirs, the event was wrapped for the one before.
+    with w.factory() as db:
+        db.query(m.UserKeyPair).filter(m.UserKeyPair.user_id == w.bob).update({"public_key": PAIRS[5][0]})
+        db.commit()
+    assert [k["key"] for k in _keys(w, w.bob, both)] == [b64]
+    monkeypatch.setattr(settings, "encryption_key", settings.encryption_key + "x")
+    assert _keys(w, w.eve, both) == [{"id": str(both), "revision": 1, "why": "cannot_open"}]
+    monkeypatch.setattr(cal, "READ_AT_ONCE", 1)
+    assert _refused(_keys, w, w.eve, both, people_only) == (422, "too_long")
 
 
 # --------------------------------------------------------------------------- one of a series

@@ -4,7 +4,8 @@ A body holds what its route reads and nothing else: a field this version does no
 newer than its server is told, instead of believing that something was kept. Every write that carries a sealed text
 has a part ``copies``: who can open it, as the page has just shown (app/core/readers.py).
 
-Nothing about single events is written to the audit log or to the server's log.
+Nothing about single events is written to the audit log or to the server's log, but one thing: that the server handed
+out a key from its own copy, to whom and of which events (POST /calendar/keys).
 """
 from __future__ import annotations
 
@@ -234,6 +235,15 @@ def calendar_read(body: Ids, current_user: User = Depends(get_current_user), db:
     """The events ``ids`` the caller is in, whole, as they stand at one moment; ``more``: ids to ask for again, where
     one answer did not hold all. An id in neither is no event of the caller's."""
     return _run(db, current_user, READ_LIMIT, lambda: cal.read(db, current_user, body.ids, scope=_scope(db)))
+
+
+@router.post("/calendar/keys")
+def calendar_keys(body: Ids, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The keys of events the vault can open too, for somebody in them whose own key opens none of them (they have no
+    encryption key, or a new one): ``{"keys": [{"id", "revision", "key"}]}``, or ``why`` instead of ``key``. Each time,
+    the activity log says who asked and for which events."""
+    return {"keys": _run(db, current_user, READ_LIMIT, lambda: cal.keys_from_the_vault(db, current_user, body.ids)),
+            "cannot_open": readers.CANNOT_OPEN_SAYS}
 
 
 # --------------------------------------------------------------------------- the organiser

@@ -199,6 +199,14 @@ def test_who_can_open_it_is_said_first_and_named_by_every_write(r):
     assert len(_rows(r, "item_key_copies")) == 1
 
 
+def test_the_vaults_key_for_somebody_who_has_none(r):
+    key = base64.b64encode(KEY).decode()
+    id_ = _made(r, r.eve, copies={"shown": "server", "key": key})
+    assert r.ask(r.eve, "POST", "/calendar/keys", {"ids": [id_]}) == (200, {
+        "keys": [{"id": id_, "revision": 1, "key": key}], "cannot_open": readers.CANNOT_OPEN_SAYS})
+    assert r.ask(r.cyd, "POST", "/calendar/keys", {"ids": [id_]})[1]["keys"] == []
+
+
 def test_the_key_for_the_server_is_in_no_text_of_the_body():
     body = calendar_router.Copies(shown="server", key=base64.b64encode(KEY).decode())
     assert base64.b64encode(KEY).decode() not in repr(body) + str(body)
@@ -219,7 +227,8 @@ def test_without_a_calendar_every_route_refuses(r):
         "available": False, "reason": "The calendar is turned off on this vault."}
     note_key = {"key": "x", "key_sha384": "0" * 96}
     event = _event(r)
-    tried = [("GET", MARCH, None), ("POST", "/calendar/read", {"ids": [id_]}), ("POST", "/calendar/events", event),
+    tried = [("GET", MARCH, None), ("POST", "/calendar/read", {"ids": [id_]}),
+             ("POST", "/calendar/keys", {"ids": [id_]}), ("POST", "/calendar/events", event),
              ("PUT", f"/calendar/events/{id_}", {**{k: v for k, v in event.items() if k != "id"}, "revision": 1}),
              ("DELETE", f"/calendar/events/{id_}", None), ("POST", f"/calendar/events/{id_}/cancel", None),
              ("POST", f"/calendar/events/{id_}/people", {"revision": 1, "people": [{"id": str(r.bob)}]}),

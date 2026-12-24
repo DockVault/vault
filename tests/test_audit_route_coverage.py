@@ -21,9 +21,9 @@ ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
 MUTATING = {"post", "put", "patch", "delete"}
 
+CALENDAR = ("what people have in their calendars is theirs: the audit log gets nothing about single events; a copy "
+            "of a key that the server opens is recorded where it is opened (app/core/readers.py)")
 # (file, "METHOD path") -> why the route writes no audit row.
-CALENDAR = ("what people have in their calendars is theirs: the audit log gets nothing about single events; a copy of a key "
-            "that the server opens is recorded where it is opened (app/core/readers.py)")
 NOT_RECORDED = {
     ("app/api/calendar_router.py", "POST /calendar/read"):
         "a read of events, posted because it names up to 50 of them",

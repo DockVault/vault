@@ -644,6 +644,28 @@ def _read(db, user, ids, scope: str) -> dict:
     return {"events": _whole(db, user, now, scope), "more": [str(id_) for id_ in more]}
 
 
+def keys_from_the_vault(db, user, ids: Sequence[str]) -> List[dict]:
+    """For somebody in an event that the vault can open too, and who has no encryption key, or another one than the
+    event was wrapped for: its key from the server's copy, with the revision it opens; or ``why`` there is none
+    (``cannot_open``, never as if there were no text). Who asked is written down before a key is handed out
+    (readers.open_copies). An id left out is no event of theirs, one that is for its people only, or one whose key they
+    have."""
+    from app.core.models import CalendarEvent, CalendarPerson
+    require(user)
+    if len(ids) > READ_AT_ONCE:
+        raise CalendarError(422, f"Ask for at most {READ_AT_ONCE} events at once.", "too_long")
+    own = _keys_of(db, [user.id]).get(user.id)
+    items = [readers.Item(cs.EVENT, id_, revision, text) for id_, revision, text, wrapped_for in db.query(
+        CalendarEvent.id, CalendarEvent.revision, CalendarEvent.sealed_text, CalendarPerson.key_sha384).join(
+            CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).filter(
+            CalendarPerson.user_id == user.id, CalendarEvent.readers == readers.SERVER,
+            CalendarEvent.id.in_([_uuid(i) for i in ids])) if own is None or wrapped_for != own]
+    opened = readers.open_copies(db, items, why=readers.FOR_A_PERSON_WITHOUT_A_KEY, person=user)
+    return [{"id": str(item.id), "revision": item.number, **(
+        {"why": opened[item.id].why} if isinstance(opened[item.id], readers.NoKey)
+        else {"key": base64.b64encode(opened[item.id]).decode("ascii")})} for item in items]
+
+
 def _whole(db, user, ids, scope: str) -> List[dict]:
     from app.core import contacts
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, CalendarTime, User
