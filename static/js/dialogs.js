@@ -352,9 +352,10 @@
 
     // The top dialog: the one painted over the others. That is the highest z-index, and among dialogs on
     // the same layer the one later in the page, which the browser paints on top whatever order they opened
-    // in. So what Escape and the Tab trap act on is always what the person sees on top.
+    // in. So what Escape and the Tab trap act on is always what the person sees on top. The number a lift has just
+    // written comes first: where a style moves to its new value, the computed one is still the one before.
     function layerOf(d) {
-        const z = parseInt(window.getComputedStyle(d).zIndex, 10);
+        const z = parseInt(d.style.zIndex || window.getComputedStyle(d).zIndex, 10);
         return Number.isFinite(z) ? z : 0;
     }
 

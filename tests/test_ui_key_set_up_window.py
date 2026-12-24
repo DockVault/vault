@@ -227,6 +227,23 @@ def test_escape_asks_only_where_something_would_be_lost(page: Page, opened):
     expect(page.locator("#toast-container .toast")).to_have_count(0)
 
 
+def test_the_question_lies_over_the_window_before_it_is_drawn(page: Page, opened):
+    """In Safari's engine, for a person who wants no movement, the layer a dialog is lifted to counts a moment later.
+    The question asked in that moment came to lie under the window, where nobody could press it. (mutation: read the
+    layer only from the computed style -> red.)"""
+    page.add_init_script("""addEventListener('DOMContentLoaded', () => {
+        const slow = document.createElement('style');
+        slow.textContent = '.modal.modal { transition: z-index 60s !important; }';
+        document.head.append(slow); });""")
+    opened()
+    page.fill(f"{WINDOW}-new", PASSPHRASE)
+    page.keyboard.press("Escape")
+    expect(page.locator("#confirm-modal")).to_contain_text("Close this window?")
+    layer = page.evaluate("(ids) => ids.map(id => Number(document.querySelector(id).style.zIndex))",
+                          [WINDOW, "#confirm-modal"])
+    assert layer[1] > layer[0] > 1000, layer
+
+
 def test_a_closed_window_opens_at_the_first_step_that_is_not_done(page: Page, opened):
     opened()
     enter(page, new=PASSPHRASE, again=PASSPHRASE)
