@@ -80,7 +80,9 @@ def office(world, monkeypatch):  # noqa: F811
 
 class _Side(threading.Thread):
     """One side: ``step`` in a thread of its own. It stops once, at its first statement that begins with ``at``
-    (before it, or ``after`` it ran), and goes on when it is told to. ``done()``: its answer, or what it raised."""
+    (before it, or ``after`` it ran), and goes on when it is told to. ``done()``: its answer, or what it raised.
+    A statement is its own by its thread, or by its session: an account is deleted in a worker thread, on the session
+    its request began with."""
 
     def __init__(self, w, step, at=None, *, after=False):
         super().__init__(daemon=True)
@@ -97,7 +99,9 @@ class _Side(threading.Thread):
             self.pid = _pid(conn)
 
     def _statement(self, _conn, _cursor, statement, _parameters, _context, _many):
-        if threading.current_thread() is self.runs_in and not self.there.is_set() and statement.startswith(self.at):
+        if self.there.is_set() or not statement.startswith(self.at):
+            return
+        if threading.current_thread() is self.runs_in or (self.pid and _pid(_conn) == self.pid):
             self.there.set()
             assert self.on.wait(60), "never told to go on"
 

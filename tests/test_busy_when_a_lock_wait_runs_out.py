@@ -296,7 +296,8 @@ def test_what_another_request_did_meanwhile_is_answered_as_busy(which, capsys):
     asked = _request("/vaults/x/permissions", "/vaults/{vault_id}/permissions")
     answer = run_coroutine(handler(asked, error), timeout=30)
     assert answer.status_code == 503 and answer.headers["retry-after"] == "5"
-    assert json.loads(answer.body) == {"detail": "The vault is busy with this right now. Try again in a moment."}
+    assert json.loads(answer.body) == {"detail": "The vault is busy with this right now. Try again in a moment.",
+                                       "reason": "busy"}
     logged = capsys.readouterr().out
     assert "POST /vaults/{vault_id}/permissions" in logged and "a-name-that-must-not-be-shown" not in logged
 
