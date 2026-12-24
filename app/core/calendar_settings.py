@@ -1,0 +1,54 @@
+"""The calendar's managed settings, on Settings, Chats and rooms, under Calendar, each with its audit row, the
+deployment's lock (its key, the group ``calendar`` or ``*``) and the page's own step-up.
+
+- ``calendar_enabled`` (CALENDAR_ENABLED, on): whether there is a calendar. Off hides the Calendar page and refuses
+  every calendar route; what people wrote in it is kept.
+- ``calendar_readers`` (CALENDAR_READERS): who can open what people write in their events (app/core/readers.py): always
+  the server beside the people ("Vault"), always nobody but the people ("Nobody else"), or people choose for each event
+  and one of the two is proposed. It is asked when an event is made or changed: one that is not touched stays as its
+  person last saved it, and its page says who can open it.
+
+PROPOSED is what a deployment has that nobody told otherwise. Under DEPLOYMENT_PROFILE=personal "Nobody else" is
+proposed and the setting is held there (app/core/deployment_profile.py). When an event takes place, and who is invited,
+the server knows with either.
+"""
+from __future__ import annotations
+
+from app.core import readers
+from app.core import settings_registry as registry
+
+GROUP = "calendar"
+PAGE = "chat"
+SINCE = "0.43.0"
+STEP_UP = "admin.chat.write"
+
+ENABLED = "calendar_enabled"
+READERS = "calendar_readers"
+KEYS = (ENABLED, READERS)
+
+# The kind of an event, as app/core/readers.py knows it.
+EVENT = "event"
+PROPOSED = readers.CHOOSE_SERVER
+
+registry.register(registry.SettingSpec(
+    key=ENABLED, kind="bool", default=True, env=ENABLED, group=GROUP, page=PAGE, since=SINCE,
+    level=registry.ESSENTIAL, label="Calendar",
+    help=("Whether people have a calendar and may invite each other to events. Off hides the Calendar page and refuses "
+          "every calendar request; events already made are kept."),
+    step_up=STEP_UP))
+registry.register(registry.SettingSpec(
+    key=READERS, kind="enum", default=PROPOSED, env=READERS, choices=readers.CHOICES, group=GROUP, page=PAGE,
+    since=SINCE, level=registry.ESSENTIAL, label="Who can open events",
+    help=("Vault: an event's people and the server can read it, and an approved investigation too. Nobody else: only "
+          "its people can. Applies when an event is made or changed; the others stay as they are. The server always "
+          "knows when an event is and who is invited."),
+    step_up=STEP_UP))
+readers.register(EVENT, READERS)
+
+
+def enabled() -> bool:
+    """Whether there is a calendar. A value that cannot be read counts as off."""
+    try:
+        return registry.resolve(ENABLED) is True
+    except Exception:  # noqa: BLE001 -- fail closed
+        return False

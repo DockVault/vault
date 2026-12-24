@@ -114,7 +114,8 @@ SPEC_MODULES: tuple[str, ...] = ("app.core.rate_limit_settings", "app.core.setti
                                  "app.core.crypto_policy",
                                  "app.core.chat_settings", "app.core.room_settings", "app.core.push_settings",
                                  "app.core.profile_photo_settings", "app.core.person_card_settings",
-                                 "app.core.zero_knowledge_leaving_settings", "app.core.note_encryption_settings")
+                                 "app.core.zero_knowledge_leaving_settings", "app.core.note_encryption_settings",
+                                 "app.core.calendar_settings")
 
 # Keys that only .env sets and that no registry spec describes. PUT /settings refuses them too (settings_refusal),
 # so a settings save can never look as if it had changed one: nothing reads them from the settings store.

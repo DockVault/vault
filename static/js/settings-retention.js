@@ -176,6 +176,12 @@
             off: 'Off',
             offer: 'Offered to people with an encryption key',
         },
+        calendar_readers: {
+            choose_server: 'People choose, Vault is proposed',
+            choose_nobody: 'People choose, Nobody else is proposed',
+            server: 'Always Vault',
+            nobody: 'Always Nobody else',
+        },
     };
 
     function readInput(row, field) {
@@ -287,11 +293,12 @@
         return item;
     }
 
-    // The Chats and rooms page draws the chat's settings (app/core/chat_settings.py) and, under their own heading,
-    // the secure rooms' (app/core/room_settings.py), with the same rows. A group may name its switch: where the
-    // deployment's profile holds that switch off, the group's settings change nothing, so they are not drawn (the
-    // switch itself is listed under "Set by your provider", with the reason).
-    const CHAT_GROUPS = [['chat', null], ['rooms', 'Secure rooms', 'rooms_enabled']];
+    // The Chats and rooms page draws the chat's settings (app/core/chat_settings.py) and, under their own headings,
+    // the secure rooms' (app/core/room_settings.py) and the calendar's (app/core/calendar_settings.py), with the same
+    // rows. A group may name its switch: where the deployment's profile holds that switch off, the group's settings
+    // change nothing, so they are not drawn (the switch itself is listed under "Set by your provider", with the reason).
+    const CHAT_GROUPS = [['chat', null], ['rooms', 'Secure rooms', 'rooms_enabled'],
+        ['calendar', 'Calendar']];
     // Accounts & Access: what people may show of themselves (app/core/profile_photo_settings.py).
     // Then what the card with a person's details shows to other people (app/core/person_card_settings.py), and whether
     // notes can be encrypted (app/core/note_encryption_settings.py).

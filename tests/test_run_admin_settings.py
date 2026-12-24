@@ -427,6 +427,7 @@ KEPT = {
         "compliance_reveals_per_day", "compliance_view_rate", "rooms_enabled", "rooms_creators",
         "rooms_retention_max_days", "rooms_storage_gb", "externals_only_through_rooms", "external_temp_credentials",
         "external_sftp"),
+    "whether the server can open what people write in their events": ("calendar_readers",),
     "views the deployment's own configuration gives, which no save takes": (
         "rate_limit_api_enabled", "rate_limit_api_deployment_defaults", "rate_limit_settings"),
 }

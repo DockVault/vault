@@ -129,7 +129,7 @@ DISCOVERY = {
 PINNED = frozenset(STORED) | frozenset(DISCOVERY)
 
 # The settings of REGISTERED that have an .env line of their own, which may not say otherwise (setting_problems).
-PEOPLE = ("people_see_email", "people_see_phone", "people_outside_see_details")
+PEOPLE = ("people_see_email", "people_see_phone", "people_outside_see_details", "calendar_readers")
 
 # The pinned values of the settings the registry stores itself (app/core/settings_registry.py, managed_settings).
 REGISTERED = {
@@ -142,6 +142,9 @@ REGISTERED = {
     "people_see_email": False,
     "people_see_phone": False,
     "people_outside_see_details": False,
+    # Whoever runs one of these deployments is no part of the people's own affairs: an event is closed to the server
+    # unless its person says otherwise (app/core/readers.py).
+    "calendar_readers": "choose_nobody",
 }
 
 # The .env lines a personal deployment may not turn on: SFTP (run_combined.py starts its server under RUN_SFTP) and

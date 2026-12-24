@@ -357,7 +357,8 @@ def test_rooms_and_calls_are_off_on_a_personal_deployment_whatever_is_saved_and_
 def test_nobody_turns_rooms_or_calls_on_inside_a_personal_deployment(deployment, switched_on):
     deployment.profile(P.PERSONAL)
     held_off = [key for key, value in P.REGISTERED.items() if value is False]
-    assert set(P.REGISTERED) - set(held_off) == {"chat_reach"}, "the test below"
+    assert set(P.REGISTERED) - set(held_off) == {"chat_reach", "calendar_readers"}, (
+        "the test below, and tests/test_calendar_settings.py")
     for key in held_off:
         spec = settings_registry.spec_for(key)
         assert settings_registry.is_locked(spec), key

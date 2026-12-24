@@ -451,6 +451,7 @@ SETTINGS_OPEN = {
         "chat_edit_window_minutes", "chat_allow_delete_for_everyone", "chat_delete_window_minutes",
         "chat_typing_indicators", "chat_read_receipts", "chat_presence", "chat_max_message_length",
         "push_notices_enabled"),
+    "whether there is a calendar; who can open what is written in it is held by the profile": ("calendar_enabled",),
     "how long records are kept: a change that deletes some sooner is refused it anywhere (refuse_sooner)": (
         "retention_reduction_delay_days", "audit_seal_lag_minutes", "audit_hot_days", "audit_archive_start_after_days",
         "erase_blocked_by_protected_minimum", "logs_hold", "log_prune_interval_minutes", "log_prune_batch_rows",

@@ -1675,7 +1675,7 @@ Notices, and a session ended elsewhere:
   there was one goes with the tab to its sign-in page, which says "The message you were writing was not sent.": as part
   of the reason in the tab's session storage and as a mark in the window's name, both gone once that page read them.
 
-## What 0.43.0 added
+## What 0.42.0 added
 
 When a vault was last opened, by anyone:
 
@@ -1921,11 +1921,12 @@ Notes encrypted in the browser, off unless an administrator offers them (`NOTES_
   that this person chose to encrypt their notes, and until a note from before is encrypted, a hash of its title and
   text. `dv-client-task-turns`, for the tab alone: the id of its turn at encrypting them.
 
-## What 0.43.0 added
-
 Who can open an item that is encrypted in the browser:
 
 - `item_key_copies` (see [Content](#content)): where the choice is "Vault", the server's sealed copy of the item's key.
   Where it is "Nobody else", there is none.
 - Audit rows `item_copies_opened`: that items were opened with the vault's copies, with who asked, why (a case, a search,
   or a person who has no key of their own), how many and their ids.
+- Two settings on Settings, Chats and rooms, under Calendar, with an `.env` line each: `calendar_enabled`
+  (`CALENDAR_ENABLED`, on) and `calendar_readers` (`CALENDAR_READERS`): "Vault", "Nobody else", or people choose for each
+  event and one of the two is proposed ("Vault", as shipped; "Nobody else" under `DEPLOYMENT_PROFILE=personal`).
