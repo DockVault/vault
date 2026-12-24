@@ -114,6 +114,25 @@ def test_a_note_changed_meanwhile_is_refused_and_can_be_read(did):
         "error": "note_changed", "there": ["other", "theirs"], "kept": ["other", "theirs", 2]}
 
 
+def test_only_the_very_save_is_taken_for_it(did):
+    """Mutations: the number, the key, the text's hash, the title or the text not compared: each caught."""
+    changed = "note_changed"
+    assert did["what_is_not_that_save_is_not_taken_for_it"] == {
+        "nothing": None, "key": changed, "text": changed, "readable": None, "number": changed, "title": changed,
+        "body": changed}
+
+
+def test_an_error_of_the_server_leaves_open_what_became_of_a_save_and_a_refusal_does_not(did):
+    """Mutations: only a missing answer looked for, a refusal looked for too, what was found not kept as open."""
+    assert did["an_error_of_the_server_leaves_open_what_became_of_a_save"] == {
+        "revision": 2, "sent": 1, "shown": "two", "opens": 0, "error": "note_changed", "lost": False}
+
+
+def test_an_editor_goes_on_from_what_it_saved(did):
+    """Mutation: the hash of the saved text not kept: the second save is refused as one over another text."""
+    assert did["an_editor_goes_on_from_what_it_saved"] == ["three", "", 3]
+
+
 def test_a_new_note_whose_answer_was_lost_is_not_made_twice(did):
     assert did["a_new_note_whose_answer_was_lost"] == {
         "error": "No answer from the server", "notes": 1, "kept": ["secret new", "x, and more", 2]}

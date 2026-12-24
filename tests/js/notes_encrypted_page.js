@@ -23,6 +23,7 @@ class Server {
         this.sent = [];
         this.lost = 0;                  // so many answers never arrive
         this.never = 0;                 // so many requests never arrive
+        this.broken = 0;                // so many arrive, and what stands before the server answers 502
     }
 
     refuse(status, reason) {
@@ -133,6 +134,7 @@ Object.assign(global, {
         if (method !== 'GET' && server.never > 0) { server.never -= 1; throw new Error('No answer from the server'); }
         const got = JSON.parse(JSON.stringify(server.answer(method, route, body)));
         if (method !== 'GET' && server.lost > 0) { server.lost -= 1; throw new Error('No answer from the server'); }
+        if (method !== 'GET' && server.broken > 0) { server.broken -= 1; server.refuse(502); }
         return got;
     },
     wholeList: async (route, name) => (await apiRequest(route))[name],
@@ -325,6 +327,60 @@ const SCENARIOS = {
         await refused(() => P.send(edited, { title: 'secret three', body: '' }));
         await P.send(edited, { title: 'secret four', body: '' });       // written on since
         return { error, again, kept: await opened(id), leaks: leaks() };
+    },
+
+    // The answer to a save is lost, and what stands there when it is looked for is not that save: another key,
+    // another text, another number, or in a readable note other words.
+    async what_is_not_that_save_is_not_taken_for_it() {
+        const out = {};
+        const after = async (name, sealed, change) => {
+            server = new Server();
+            server.policy.choice = sealed ? 'on' : 'later';
+            if (sealed) await elsewhere('one', '', ME); else note('one', '');
+            await loadNotes();
+            const edited = editorOf(state.notes[0]);
+            server.lost = 1;
+            await refused(() => P.send(edited, { title: 'two', body: 'x' }));
+            change(server.notes.get(ME));
+            out[name] = await refused(() => P.send(edited, { title: 'two', body: 'x' }));
+        };
+        const other = await elsewhere('another', 'x');
+        const { key, text } = server.notes.get(other).sealed;
+        await after('nothing', true, () => {});
+        await after('key', true, (n) => { n.sealed.key = key; });
+        await after('text', true, (n) => { n.sealed.text = text; });
+        await after('readable', false, () => {});
+        await after('number', false, (n) => { n.revision += 2; });
+        await after('title', false, (n) => { n.title = 'theirs'; });
+        await after('body', false, (n) => { n.body = 'theirs'; });
+        return out;
+    },
+
+    async an_error_of_the_server_leaves_open_what_became_of_a_save() {
+        const id = await elsewhere('one', '');
+        await loadNotes();
+        const edited = editorOf(state.notes[0]);
+        server.broken = 1;
+        await refused(() => P.send(edited, { title: 'two', body: '' }));
+        let opens = 0;
+        const right = lib.openNote;
+        lib.openNote = (...args) => { opens += 1; return right.apply(lib, args); };
+        const { revision } = await P.send(edited, { title: 'two', body: '' });
+        const shown = N.view(await _noteFromServer(id)).title;          // known already: nothing is opened for it
+        delete lib.openNote;
+        const sent = server.sent.length;
+        await elsewhere('theirs', '', id, 5);
+        const error = await refused(() => P.send(edited, { title: 'three', body: '' }));
+        return { revision, sent, shown, opens, error, lost: !!edited.lost };    // a refusal leaves nothing open
+    },
+
+    async an_editor_goes_on_from_what_it_saved() {
+        const id = await elsewhere('one', '');
+        await loadNotes();
+        const edited = editorOf(state.notes[0]);
+        const { revision } = await P.send(edited, { title: 'two', body: '' });
+        await P.send(Object.assign(edited, { revision }), { title: 'three', body: '' });
+        return await opened(id);
     },
 
     async an_edit_that_never_arrived() {
