@@ -682,7 +682,7 @@ async def register_public_key(
                   details={"fingerprint": fingerprint})
         # Whoever sets up an account's key first owns it: the account's user is told, so a key they did
         # not set up themselves does not go unnoticed.
-        zk_notices.key_registered(db, current_user)
+        zk_notices.key_registered(db, current_user, request.public_key)
 
         return KeypairRegisterResponse(
             message="Public key registered successfully",

@@ -276,6 +276,8 @@ const showPrompt = held('prompt');
 const zkFetchPrivateEnvelope = held('envelope');
 const zkPutPrivateEnvelope = held('put');
 const zkWrapPrivateKey = held('wrap');
+const zkKeyFingerprint = held('fingerprint');
+const notifOwnKeys = new Set();
 const zkBeside = () => ({ replaces: 'NAME', ask() {}, takes: held('takes'),
   stillStored: held('still stored') });
 const zkHybridChange = held('hybrid change');
@@ -306,6 +308,7 @@ const ANSWER = {
   envelope: { has_keypair: true, encrypted_private_key: 'sealed' },
   put: {},
   wrap: { sealed: 'anew' },
+  fingerprint: 'AAAA BBBB',
   'api /ecc/keys/public': { has_keypair: true, public_key: 'PUB', user_id: 'u', fingerprint: 'fp' },
   'api /ecc/keys/register/challenge': { server_ephemeral_public_key: 'E', nonce: 'N', challenge_id: 'C' },
   'api /ecc/keys/register': {},
@@ -336,8 +339,8 @@ const outcome = (p) => Promise.race([
 
 # What each operation asks for, in order, when nobody signs out.
 KEYOPS = {
-    "setup": ["generate", "export public", "export private", "wrap", "api /ecc/keys/register/challenge", "proof",
-              "api /ecc/keys/register", "import"],
+    "setup": ["generate", "export public", "export private", "wrap", "fingerprint",
+              "api /ecc/keys/register/challenge", "proof", "api /ecc/keys/register", "import"],
     "change": ["takes", "envelope", "digest", "prompt", "takes", "derive", "api /ecc/keys/public", "match", "prompt",
                "prompt", "wrap", "import", "put", "import"],
     "export": ["takes", "envelope", "derive", "api /ecc/keys/public", "match", "wrap", "still stored"],

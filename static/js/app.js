@@ -12618,11 +12618,17 @@ const _NOTIF_SOUNDS = {
     credential_change_approval_needed: true, sso_admin_request: 'An administrator request is waiting',
     compliance_case: 'A case waits for approval',
 };
+// The notice of a new encryption key, which is there in case somebody else set it up, names the key's fingerprint. Of
+// the key that this page made itself nothing pops up over the window that says it (static/js/key-set-up.js); the notice
+// stands in the list. One that names another key, or none that can be read here, pops up like any other.
+const notifOwnKeys = new Set();     // the fingerprints of the keys this page sent since the sign-in
+const _ofOwnKey = (n) => n.type === 'encryption_key' && n.title === 'An encryption key was set up for your account'
+    && [...notifOwnKeys].some(fingerprint => String(n.body).includes(`fingerprint is ${fingerprint}.`));
 function tellNewNotifications() {
     const at = (n) => { const t = parseServerTime(n.created_at); return t ? t.getTime() : 0; };
     const first = notifNewest === null;
-    const fresh = first ? [] : notifItems.filter(n => !n.is_read && n.type !== 'temp_login' && !notifSeen.has(n.id)
-        && at(n) >= notifNewest);
+    const fresh = first ? [] : notifItems.filter(n => !n.is_read && n.type !== 'temp_login' && !_ofOwnKey(n)
+        && !notifSeen.has(n.id) && at(n) >= notifNewest);
     notifNewest = notifItems.reduce((newest, n) => Math.max(newest, at(n)), notifNewest || 0);
     notifSeen = new Set(notifItems.map(n => n.id));
     if (!window.Live) return;
@@ -12747,6 +12753,7 @@ function resetNotifications() {
     stopNotifPoll();
     notifItems = []; notifUnread = 0;
     notifNewest = null; notifSeen = new Set();
+    notifOwnKeys.clear();
     forgetPageMessages();
     renderNotifications();
 }
@@ -18997,6 +19004,8 @@ async function zkRegisterNewKeypair(pass, tries = []) {
         // can decrypt it; the server stores it verbatim.
         mine.envelope = JSON.stringify(await step(() => zkWrapPrivateKey(mine.privatePem, pass)));
         tries.push(mine);
+        const shown = await step(() => zkKeyFingerprint(mine.publicPem));
+        if (shown) notifOwnKeys.add(shown);
     }
     try {
         // Proof-of-possession: prove we hold this key's private half (ECDH key-confirmation) so the

@@ -21,6 +21,7 @@ from test_ui_key_reminder import _enter, _look, _told, allowed, person  # noqa: 
 pytestmark = pytest.mark.ui
 
 PASSPHRASE, OF_THE_FILE = "orchid-lantern-72", "copper-harbour-58"
+KEY_NOTICE = "An encryption key was set up for your account"
 FIELDS = "input[id^='key-window-']:not([type=radio])"
 SIZES = {"desktop": (1280, 800), "phone": (360, 640), "tablet": (1180, 820)}
 
@@ -295,6 +296,66 @@ def test_the_key_another_tab_made_is_the_key(page: Page, opened):
     with page.expect_download():
         enter(page, current="silver-meadow-41")
     at(page, "file", "saved")
+
+
+def test_the_notice_of_its_own_key_stands_in_the_list(page: Page, opened):
+    """The server tells the person of every new key, in case it is somebody else's. Of the one this page made nothing
+    pops up: on a phone it would lie over the fields of the next step."""
+    opened("phone")
+    _to_the_file(page)
+    page.evaluate("() => loadNotifications()")
+    expect(page.locator("#notif-btn")).to_have_attribute("aria-label", "Notifications, 1 new")
+    expect(page.locator("#toast-container .toast")).to_have_count(0)
+    page.evaluate("() => loadNotifications()")
+    expect(page.locator("#toast-container .toast")).to_have_count(0)
+
+
+def test_somebody_elses_key_pops_up_while_this_page_makes_its_own(page: Page, opened):
+    """The same account signed in elsewhere is a moment faster. (mutation: match the notice by its title, or by a key
+    being made here -> red.)"""
+    opened()
+    go_on = _held_back(page, "**/ecc/keys/register")
+    page.fill(f"{WINDOW}-new", PASSPHRASE)
+    page.fill(f"{WINDOW}-again", PASSPHRASE)
+    with page.expect_request("**/ecc/keys/register"):
+        page.click(MAIN)
+    other = page.context.new_page()
+    other.goto("/")
+    expect(other.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    open_the_set_up(other)
+    enter(other, new="silver-meadow-41", again="silver-meadow-41")
+    at(other, "post-quantum", "choice")
+    page.evaluate("() => loadNotifications()")
+    expect(page.locator("#toast-container .toast")).to_contain_text(KEY_NOTICE)
+    expect(other.locator("#toast-container .toast")).to_have_count(0)
+    go_on()
+    at(page, "post-quantum", "choice")
+    expect(page.locator(SAYS)).to_contain_text("was set up in another tab")
+
+
+@pytest.mark.parametrize("second", ["names another key", "names none", "by somebody named like this key"])
+def test_of_two_notices_only_its_own_is_quiet(page: Page, opened, second):
+    """The last one is about a vault, and names its owner, who may be called anything. (mutation: do not look at the
+    title -> red.)"""
+    title = "A vault's key was reset by its owner" if "somebody" in second else KEY_NOTICE
+    opened()
+
+    def two(route):
+        answer = route.fetch()
+        got = answer.json()
+        for one in [n for n in got["notifications"] if n["title"] == KEY_NOTICE]:
+            own = re.search(r"fingerprint is [0-9A-F ]{39}\.", one["body"]).group()
+            told = {"names another key": one["body"].replace(own, f"fingerprint is {' '.join(['0000'] * 8)}."),
+                    "names none": "An encryption key was set up for your account."}.get(
+                        second, f"{own}, the owner of a zero-knowledge vault you manage, reset its key.")
+            got["notifications"].insert(0, {**one, "id": "11111111-2222-4333-8444-555555555555", "title": title,
+                                            "body": told})
+        route.fulfill(response=answer, json=got)
+    page.route(re.compile(r"/notifications\?"), two)
+    _to_the_file(page)
+    page.evaluate("() => loadNotifications()")
+    expect(page.locator("#toast-container .toast")).to_have_count(1)
+    expect(page.locator("#toast-container .toast")).to_contain_text(title)
 
 
 def test_what_was_typed_goes_when_nothing_happens(page: Page, opened):

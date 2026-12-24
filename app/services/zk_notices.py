@@ -22,6 +22,7 @@ zero-knowledge vault's name is sealed, and the server does not know it.
 """
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
@@ -45,7 +46,8 @@ KEY_REGISTERED_TITLE = "An encryption key was set up for your account"
 KEY_REGISTERED_TEXT = (
     "An encryption key was set up for your account, and zero-knowledge vaults are shared with you under it "
     "from now on. If you did not set it up yourself, tell your administrators at once: whoever set it up "
-    "can open what is shared with you."
+    "can open what is shared with you. The key's fingerprint is {fingerprint}. \"Encryption key\" under your "
+    "account shows the fingerprint of the key your account has."
 )
 MISMATCH_TITLE = "A member's key for one of your vaults does not match"
 # What each kind of report tells the owner. Only a key that does not match (dek_check, team_key) stops the member
@@ -168,10 +170,19 @@ def owner_reset(db, owner, vault) -> None:
         print(f"⚠ owner-reset notice skipped: {type(exc).__name__}")
 
 
-def key_registered(db, user) -> None:
-    """Tell an account's user that an encryption key was set up for it. Never raises."""
+def shown_fingerprint(public_key: str) -> str:
+    """A public key's fingerprint as the web app shows it (zkKeyFingerprint in static/js/app.js): the first 32 hex
+    digits of the SHA-256 of its PEM text, in groups of four."""
+    digits = hashlib.sha256((public_key or "").strip().encode("utf-8")).hexdigest()[:32].upper()
+    return " ".join(digits[i:i + 4] for i in range(0, 32, 4))
+
+
+def key_registered(db, user, public_key: str) -> None:
+    """Tell an account's user that an encryption key was set up for it, and which one: the page that set it up knows
+    its own by the fingerprint, and pops up the notice of every other. Never raises."""
     try:
-        _tell(db, [user], title=KEY_REGISTERED_TITLE, text=KEY_REGISTERED_TEXT, target=account_targets.PROFILE)
+        text = KEY_REGISTERED_TEXT.format(fingerprint=shown_fingerprint(public_key))
+        _tell(db, [user], title=KEY_REGISTERED_TITLE, text=text, target=account_targets.PROFILE)
     except Exception as exc:  # noqa: BLE001
         print(f"⚠ key-registration notice skipped: {type(exc).__name__}")
 

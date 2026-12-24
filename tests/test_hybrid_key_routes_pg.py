@@ -591,7 +591,7 @@ def test_a_registration_with_a_first_new_format_envelope_sees_what_another_tab_c
     from app.api import ecc_router
     monkeypatch.setattr(ecc_router._rate_limiter, "check_rate_limit", lambda *a, **k: (True, 0, 0))
     monkeypatch.setattr(ecc_router, "_verify_registration_pop", lambda db, user, request: None)
-    monkeypatch.setattr(ecc_router.zk_notices, "key_registered", lambda db, user: None)
+    monkeypatch.setattr(ecc_router.zk_notices, "key_registered", lambda db, user, key: None)
     monkeypatch.setattr(hybrid_keys, "rewrap_setting", lambda: "on-unlock")
     monkeypatch.setattr(hybrid_keys, "now", lambda: NOW)
     world = SimpleNamespace(factory=pg.factory, gone=False, temp=False)

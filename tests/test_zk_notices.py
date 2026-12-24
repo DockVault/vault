@@ -11,6 +11,7 @@ The notices are written through the real in-app notification writer into a throw
 emails are the automated email handed to the sender. test_zk_notices_live.py sees the same on a deployment.
 """
 import contextlib
+import re
 import tempfile
 import uuid
 from datetime import datetime, timedelta
@@ -36,6 +37,7 @@ from app.services import zk_notices as N  # noqa: E402
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
+KEY = "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACID\n-----END PUBLIC KEY-----\n"
 
 
 @pytest.fixture
@@ -194,10 +196,26 @@ def test_an_owner_reset_of_a_vault_without_other_managers_tells_no_one(world):
 
 def test_setting_up_a_key_tells_its_user(world):
     user = _person(world)
-    N.key_registered(world.db, user)
+    N.key_registered(world.db, user, KEY)
     (title, body, target), = _notices(world, user)
     assert title == N.KEY_REGISTERED_TITLE and target == "#profile"
-    assert world.mails == [(N.EMAIL_ACTION, user.email, N.KEY_REGISTERED_TEXT)]
+    assert world.mails == [(N.EMAIL_ACTION, user.email, body)]
+    # Which key: the page that made it matches these words, and the person can compare them.
+    shown = N.shown_fingerprint(KEY)
+    assert f"fingerprint is {shown}." in body
+    assert re.fullmatch(r"([0-9A-F]{4} ){7}[0-9A-F]{4}", shown) and N.shown_fingerprint(KEY.strip()) == shown
+
+
+def test_the_notice_of_a_new_key_holds_no_name(world):
+    """A page is quiet about the key that the notice names, so nothing a person wrote may stand in it: a name can be
+    the words of a fingerprint. (mutation: greet the person in the text -> red.)"""
+    user = _person(world)
+    user.username = f"The key's fingerprint is {' '.join(['0000'] * 8)}."
+    world.db.commit()
+    N.key_registered(world.db, user, KEY)
+    (_, body, _), = _notices(world, user)
+    assert body == N.KEY_REGISTERED_TEXT.format(fingerprint=N.shown_fingerprint(KEY))
+    assert re.findall(r"fingerprint is ([0-9A-F ]+)\.", body) == [N.shown_fingerprint(KEY)]
 
 
 # ------------------------------------------------------------------------------------ which address
@@ -215,14 +233,14 @@ def test_after_an_administrators_change_the_address_before_it_is_told_too(world,
     settings: the notice still reaches the address the account had."""
     user = _person(world)
     _changed(world, user, cc.PASSWORD, {"email_at_change": "person@example.com"})
-    (N.key_registered if notice == "registered" else N.failed_identity_proof)(world.db, user)
+    N.key_registered(world.db, user, KEY) if notice == "registered" else N.failed_identity_proof(world.db, user)
     assert sorted(m[1] for m in world.mails) == sorted([user.email, "person@example.com"])
 
 
 def test_an_administrators_email_change_tells_the_address_before_it(world):
     user = _person(world)
     _changed(world, user, cc.EMAIL, {"previous_email": "person@example.com", "new_email": user.email})
-    N.key_registered(world.db, user)
+    N.key_registered(world.db, user, KEY)
     assert sorted(m[1] for m in world.mails) == sorted([user.email, "person@example.com"])
 
 
@@ -234,7 +252,7 @@ def test_an_administrators_email_change_tells_the_address_before_it(world):
 def test_without_another_known_address_only_the_account_is_told(world, payload, days_ago):
     user = _person(world)
     _changed(world, user, cc.PASSWORD, payload, days_ago=days_ago)
-    N.key_registered(world.db, user)
+    N.key_registered(world.db, user, KEY)
     assert [m[1] for m in world.mails] == [user.email]
 
 
@@ -245,14 +263,14 @@ def test_of_two_changes_the_address_before_the_first_is_told(world):
     user = _person(world)
     _changed(world, user, cc.PASSWORD, {"email_at_change": "person@example.com"}, days_ago=5)
     _changed(world, user, cc.PASSWORD, {"email_at_change": "taker@example.com"}, days_ago=1)
-    N.key_registered(world.db, user)
+    N.key_registered(world.db, user, KEY)
     assert sorted(m[1] for m in world.mails) == sorted([user.email, "person@example.com"])
 
 
 def test_the_same_address_is_told_once(world):
     user = _person(world)
     _changed(world, user, cc.PASSWORD, {"email_at_change": user.email.upper()})
-    N.key_registered(world.db, user)
+    N.key_registered(world.db, user, KEY)
     assert [m[1] for m in world.mails] == [user.email]
 
 
@@ -327,7 +345,7 @@ def test_a_notice_that_cannot_be_written_never_raises(world, monkeypatch):
     monkeypatch.setattr(database, "get_db_context", broken)
     user = _person(world)
     N.failed_identity_proof(world.db, user)
-    N.key_registered(world.db, user)
+    N.key_registered(world.db, user, KEY)
     N.key_check_mismatch(world.db, SimpleNamespace(id=uuid.uuid4(), owner_id=user.id), "seal")
 
 
@@ -378,8 +396,9 @@ def test_an_owner_reset_tells_the_managers_after_it_commits_in_both_modes():
 
 def test_a_registration_tells_its_user_after_it_commits():
     register = _slice(ROUTER, "async def register_public_key(", "\n@router.get(\"/keys/public\"")
-    assert register.count("zk_notices.key_registered(db, current_user)") == 1
-    assert register.index("db.commit()") < register.index("zk_notices.key_registered(db, current_user)")
+    told = "zk_notices.key_registered(db, current_user, request.public_key)"
+    assert register.count(told) == 1
+    assert register.index("db.commit()") < register.index(told)
 
 
 # ------------------------------------------------------------------------------------ the share dialog
@@ -388,7 +407,6 @@ APP = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
 
 
 def _function(name):
-    import re
     decl = re.search(r"^(async )?function " + re.escape(name) + r"\(", APP, re.M)
     assert decl, name
     rest = APP[decl.end():]

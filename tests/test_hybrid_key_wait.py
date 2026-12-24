@@ -621,7 +621,7 @@ def registering(world, monkeypatch):
     from cryptography.hazmat.primitives.asymmetric import ec
     from app.api import ecc_router
     monkeypatch.setattr(ecc_router, "_verify_registration_pop", lambda db, user, request: None)
-    monkeypatch.setattr(ecc_router.zk_notices, "key_registered", lambda db, user: None)
+    monkeypatch.setattr(ecc_router.zk_notices, "key_registered", lambda db, user, key: None)
     public = ec.generate_private_key(ec.SECP384R1()).public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
 
