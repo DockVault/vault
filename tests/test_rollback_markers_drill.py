@@ -402,6 +402,8 @@ def _going_back(drill, root, monkeypatch):
         f.write(f"COMPOSE_PROFILES=combined\nDOCKVAULT_IMAGE={dv.LOCAL_IMAGE}\n")
     for name, value in (("tighten_secret_file", lambda _p: True), ("docker_available", lambda: (True, "")),
                         ("fetch_release_tags", lambda *a, **k: []),
+                        # In a shard of the suite the shard's own vault runs beside this one, and update refuses there.
+                        ("running_folders", lambda *a, **k: []),
                         ("fetch_main_lifecycle_matrix", lambda *a, **k: None),
                         ("fetch_upgrade_matrix", lambda tag, root=None, opener=None: (matrix, "the drill's matrix"))):
         monkeypatch.setattr(dv, name, value)
