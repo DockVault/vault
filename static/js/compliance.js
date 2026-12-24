@@ -2501,6 +2501,8 @@
         }
     }
 
+    const STOPPED = 'The export stopped before it was complete; it was recorded as stopped.';
+
     async function fetchInto(prepared, caseId, name, mine, asked) {
         const ctl = mine.ctl;
         const what = (prepared.files || !prepared.chats ? [plural(prepared.files, 'file')] : [])
@@ -2523,14 +2525,14 @@
         if (typeof dvTryStandardStreamedDownload === 'function') {
             const streamed = await dvTryStandardStreamedDownload(resp, name, null, 'application/zip', ctl, sink);
             if (streamed === true) { ok('Exporting ' + what + ' into ' + name + '.'); return; }
-            if (streamed === 'failed') throw problem(0, null, 'The export stopped before it was complete; it was recorded as stopped.');
+            if (streamed === 'failed') throw problem(0, null, STOPPED);
         }
         if (large) {
             if (sink) sink.abort('failed');
             ctl.abort();
             throw problem(0, null, 'The export could not be written into the download; it was recorded as stopped.');
         }
-        const blob = await resp.blob();
+        const blob = await resp.blob().catch(e => { throw ctl.signal.aborted ? e : problem(0, null, STOPPED); });
         if (asked !== signIns) return;
         const url = URL.createObjectURL(new Blob([blob], { type: 'application/zip' }));
         const a = el('a');

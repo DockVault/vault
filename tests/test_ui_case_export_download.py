@@ -315,6 +315,30 @@ def test_an_export_whose_answer_has_not_come_at_a_sign_out_is_cancelled(browser:
         page.context.close()
 
 
+def test_an_export_that_breaks_off_is_said_so_without_a_download_service(browser: Browser, world, codes):
+    """The vault ends the connection part-way (app/core/true_end.py): the page's own words, not the browser's."""
+    page = _page(browser, "block")
+    try:
+        _login(page, world)
+        downloads = []
+        page.on("download", lambda d: downloads.append(d))
+        _workspace(page, world)
+        page.evaluate("""() => {
+            const read = Response.prototype.blob;
+            Response.prototype.blob = function () {
+                return String(this.url).includes('/exports/') ? Promise.reject(new TypeError('network error'))
+                    : read.call(this);
+            };
+        }""")
+        _export_with_the_step_up(page, world)
+        expect(page.get_by_text("The export stopped before it was complete; it was recorded as stopped.").first
+               ).to_be_visible(timeout=60000)
+        page.wait_for_timeout(500)
+        assert downloads == [] and ERRORS[id(page)] == []
+    finally:
+        page.context.close()
+
+
 @pytest.mark.parametrize("how", SIGN_OUT_STANDS)
 def test_an_export_being_read_at_a_sign_out_never_lands_in_the_downloads(browser: Browser, world, codes, how):
     """Sign-out answered: the read belonged to the page that was replaced, and nothing of it is left to finish.

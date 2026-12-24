@@ -929,7 +929,9 @@
             const total = Number(totalHeader || 0);
             const rows = Number(resp.headers.get('X-Export-Rows') || 0);
             const match = (resp.headers.get('Content-Disposition') || '').match(/filename=([^;]+)/);
-            const blob = await resp.blob();
+            const blob = await resp.blob().catch(() => {
+                throw new Error('it stopped before it was complete. Nothing was saved.');
+            });
             if (asked !== S) return;
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');

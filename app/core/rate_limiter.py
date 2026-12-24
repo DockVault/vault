@@ -19,7 +19,7 @@ from typing import Callable, Dict, Mapping, Optional, Tuple
 from functools import wraps
 
 from fastapi import Request, HTTPException, status
-from starlette.middleware.base import BaseHTTPMiddleware
+from app.core.true_end import TrueEndMiddleware
 from starlette.responses import JSONResponse
 
 from app.core.database import redis_client, redis_probe_ping
@@ -906,7 +906,7 @@ def _refusal(category: str, identifier: str, seconds: int) -> str:
     return f"Many requests are coming from your account at the moment. Try again in {wait}."
 
 
-class RateLimitMiddleware(BaseHTTPMiddleware):
+class RateLimitMiddleware(TrueEndMiddleware):
     """
     FastAPI middleware for automatic rate limiting.
     

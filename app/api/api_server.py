@@ -40,7 +40,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse, FileResponse, JSONResponse
 from fastapi.exception_handlers import http_exception_handler as fastapi_http_exception_handler
 from fastapi.exceptions import RequestValidationError
-from starlette.middleware.base import BaseHTTPMiddleware
+from app.core.true_end import TrueEndMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request as StarletteRequest
 from pydantic import BaseModel, EmailStr, Field, RootModel, ValidationError, field_validator, model_validator
@@ -869,7 +869,7 @@ def _opener_policy_applies(request) -> bool:
             or public_url.public_base_url().startswith("https://"))
 
 
-class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+class SecurityHeadersMiddleware(TrueEndMiddleware):
     """
     Security headers middleware addressing multiple OWASP findings:
     - Content Security Policy (CSP) - prevents XSS exploitation

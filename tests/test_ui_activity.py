@@ -196,6 +196,30 @@ def test_an_export_the_server_refuses_says_why(page: Page, activity_admin):
     expect(page.locator(".toast").last).to_contain_text(f"Export failed: {reason}")
 
 
+def test_an_export_that_breaks_off_is_said_so_and_saves_nothing(page: Page, activity_admin):
+    """The vault ends the connection part-way (app/core/true_end.py). The page saved what had come and gave the count
+    the answer's headers named."""
+    _login(page, activity_admin)
+    _open_activity(page)
+    expect(page.locator("#activity-rows tr.act-row").first).to_be_visible(timeout=15000)
+    downloads = []
+    page.on("download", lambda d: downloads.append(d))
+    page.evaluate("""() => {
+        const real = window.fetch;
+        window.fetch = (url, opts) => !String(url && url.url || url).includes('/activity/export') ? real(url, opts)
+            : Promise.resolve(new Response(new ReadableStream({
+                start(c) { c.enqueue(new TextEncoder().encode('Time,Event\\n')); },
+                pull(c) { c.error(new TypeError('network error')); },
+            }), { headers: { 'X-Export-Total': '60000', 'X-Export-Rows': '60000' } }));
+    }""")
+    page.click("#activity-export")
+    page.click('[data-activity-export="csv"]')
+    expect(page.locator(".toast").last).to_contain_text(
+        "Export failed: it stopped before it was complete. Nothing was saved.")
+    page.wait_for_timeout(500)
+    assert downloads == []
+
+
 def test_an_event_the_server_records_on_its_own_is_by_the_system(page: Page, activity_admin):
     """A file deleted at its expiry has no one behind it: the page says System, not Unknown, which
     stays for a row whose actor is simply not recorded. The events are served here, so the test does
