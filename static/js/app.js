@@ -24218,6 +24218,8 @@ const uploadManager = {
                     // file on a 64 MiB upload. A slice handed over as it is holds nothing here or
                     // anywhere: the browser streams it from the file, with its length known, and
                     // the same bytes arrive (faster). The server reads a stream either way.
+                    // One whose file cannot be read any more never ends in Firefox and Safari: asked first.
+                    if (await this._cannotRead(it)) throw new Error(FILE_NOT_READ);
                     buf = blob;
                 }
                 const r = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}/chunks/${i}`, {
@@ -24395,8 +24397,12 @@ const uploadManager = {
             if (this._signedOut(err, it)) return;
             if (it.cancelled) return;
             if (err.reason === 'name_taken') { taken = err; return; }
+            const coded = isCodedCryptoError(err);
+            const unread = !unanswered && (coded || err.name !== 'Error') && await this._cannotRead(it);
+            if (this._signedOut(err, it) || it.cancelled) return;      // meanwhile
             it.status = 'error';
-            it.error = !unanswered ? err.message || String(err)
+            it.error = unread ? FILE_NOT_READ : coded && !unanswered ? zkWriteFailureMessage(err)
+                : !unanswered ? err.message || String(err)
                 : "The server's answer did not arrive, so it is not known whether the file was stored. Look for it "
                     + 'in the folder. Resume asks again, and nothing is stored twice.';
             if (err.reason === 'folder_gone' || err.reason === 'vault_gone') await this._placeIsGone(it, err.reason);
@@ -24649,6 +24655,19 @@ const uploadManager = {
     // has none: only its owner has the file.
     _fileAtHand(it) {
         return it.isZk ? ((it.zkPlain && it.zkPlain.file) || null) : (it.file || null);
+    },
+
+    // Whether the browser cannot read the file any more, asked with one byte at the part that goes next: before it is
+    // sent, and after a failure that the server did not name. A request whose file cannot be read fails like one whose
+    // connection was lost in Chromium, and has no end elsewhere: nothing else tells it. Only a read that fails counts,
+    // and not one that has not ended by now.
+    async _cannotRead(it) {
+        const file = this._fileAtHand(it);
+        if (!file) return false;
+        let next = 0;
+        while (it.received.has(next)) next++;
+        const part = !it.isZk ? it.chunkSize : it.zkStream ? it.zkStream.chunkSize * ZK_FRAMES_PER_UPLOAD_CHUNK : 0;
+        return cannotReadFile(file, Math.max(0, Math.min(next * (part || 0), file.size - 1)));
     },
 
     // Upload the file to the folder that is open, as a new upload, with its question where the name is taken there. The
@@ -25042,6 +25061,7 @@ const uploadManager = {
     // token and a new session -- the old token is never reused for content it was not minted for.
     async _reopenPipelined(it, file) {
         const st = it.zkResume;
+        if (await cannotReadFile(file, 0)) { this._say(it, () => showError(FILE_NOT_READ)); return; }
         try {
             if (!st || !Array.isArray(st.frameMacs) || file.size !== st.totalPlaintext) {
                 return await this._restartAsNewAttempt(it, file);
@@ -25552,9 +25572,10 @@ function uniqueUploadName(name, existing) {
 // {action: 'autorename'|'overwrite'|'rename'|'skip', name, applyAll}.
 // `heldBy`: 'file' when a committed file has the name, 'upload' when only an upload still in the
 // tray does. "Already exists" is not true of the second, and "replace the existing file" would be
-// an offer to replace something the user cannot find in the folder. 'taken' when a file took the name after the
-// first answer: `standing` says what it is ({ words, canReplace }), and `wasThere` that it may well have been there
-// before. `mayNot`: this person may not replace files here, so Replace is not offered, and the window says why.
+// an offer to replace something the user cannot find in the folder. 'broken' when each such upload has failed. 'taken'
+// when a file took the name after the first answer: `standing` says what it is ({ words, canReplace }), and `wasThere`
+// that it may well have been there before. `mayNot`: this person may not replace files here, so Replace is not offered,
+// and the window says why.
 //
 // However the window goes away (Escape, a click beside it, its X, closed with every other), the question is answered:
 // skip this file, this one alone (`closed`: not by the button). Left open, the files after it were never uploaded and
@@ -25567,17 +25588,19 @@ function resolveUploadConflict(name, autoName, heldBy, standing) {
         const modal = document.getElementById('upload-conflict-modal');
         if (!modal) { resolve({ action: 'autorename', name: autoName }); return; }
         document.getElementById('uc-name').textContent = name;
-        const uploading = heldBy === 'upload', taken = heldBy === 'taken';
+        const broken = heldBy === 'broken', uploading = heldBy === 'upload', taken = heldBy === 'taken';
         const say = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
         const wasThere = taken && standing.wasThere, words = taken && standing.words ? ` (${standing.words})` : '';
-        say('uc-title', uploading ? 'File is still uploading'
+        say('uc-title', uploading ? 'File is still uploading' : broken ? 'An upload did not finish'
             : wasThere ? 'A file with this name is already in this folder'
             : taken ? 'Another file has this name now' : 'File already exists');
-        say('uc-what', uploading ? 'is still being uploaded to this folder.' : !taken ? 'already exists in this folder.'
+        say('uc-what', uploading ? 'is still being uploaded to this folder.'
+            : broken ? 'did not finish uploading to this folder.' : !taken ? 'already exists in this folder.'
             : (wasThere ? `is already in this folder${words}. `
                 : `is in this folder now${words}, and you were not asked about that one. `)
               + 'Nothing was replaced, and yours is not stored yet.');
-        say('uc-replace-label', uploading ? 'Replace the upload in progress' : taken ? 'Replace that file'
+        say('uc-replace-label', uploading ? 'Replace the upload in progress' : broken ? 'Replace that upload'
+            : taken ? 'Replace that file'
             : 'Replace the existing file');
         const replaceRow = document.getElementById('uc-replace-label').closest('label');
         const mayNot = !!(standing && standing.mayNot), offered = !mayNot && !(taken && !standing.canReplace);
@@ -25700,6 +25723,17 @@ function withAnEnd(step) {
     });
     return Promise.race([step, end]).finally(() => clearInterval(clock));
 }
+
+// Whether one byte of a file cannot be read. One that has not come after five seconds does not count.
+async function cannotReadFile(file, at) {
+    let clock;
+    const late = new Promise((resolve) => { clock = setTimeout(() => resolve(false), 5000); });
+    const read = (async () => { await file.slice(at, at + 1).arrayBuffer(); return false; })().catch(() => true);
+    return Promise.race([read, late]).finally(() => clearTimeout(clock));
+}
+
+const FILE_NOT_READ = 'DockVault could not read this file. It may have been moved, changed or removed, or it is not on '
+    + 'this device yet. Open it on your device, then choose it again.';
 
 // The per-file decision for a zero-knowledge upload, pure and argument-only so it is unit-tested
 // offline: refuse a file this context could never download -- a non-streaming sink (an org
@@ -25873,8 +25907,12 @@ async function prepareUploads(arr, _place, epoch, held) {
         id: null, ..._place, isZk: _zkVault, fileName: _named(file), ...(_picked.get(file) || {}),
     });
     const _nameIsHeld = (file) => existing.has(_named(file)) || _holders(file).length > 0;
-    // WHAT holds it, for the wording of the question: a committed file, or only an upload.
-    const _heldBy = (file) => idsByName.has(_named(file)) ? 'file' : 'upload';
+    // WHAT holds it, for the wording of the question: a committed file, or only an upload, on its way or broken off.
+    const _heldBy = (file) => {
+        if (idsByName.has(_named(file))) return 'file';
+        const rows = _holders(file);
+        return rows.length && rows.every(o => o.status === 'error') ? 'broken' : 'upload';
+    };
     // "Keep both": a name free among the names in the clear AND among the restored rows that can
     // only be told by index -- or the offered name could be one such a row already holds, and the
     // two would meet at the server, which replaces by index.

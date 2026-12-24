@@ -900,7 +900,7 @@ process.stdout.write(JSON.stringify({ taken: ask('taken', { words: '20 B by olga
     mayNot: ask('taken', { words: '', canReplace: false }),
     noRight: ask('taken', { words: '20 B', canReplace: false, mayNot: true, wasThere: true }),
     first: ask('file', { mayNot: true }),
-    upload: ask('upload'), row: els.row.style.display, file: ask('file'), unsaid: ask(undefined) }));
+    upload: ask('upload'), broken: ask('broken'), row: els.row.style.display, file: ask('file'), unsaid: ask(undefined) }));
 """
     done = subprocess.run([node, "-"], input=with_it(harness), capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -908,6 +908,9 @@ process.stdout.write(JSON.stringify({ taken: ask('taken', { words: '20 B by olga
     # (mutation: ignore what holds the name -> "already exists" for a file nobody can find -> red.)
     assert out["upload"] == ["File is still uploading", "is still being uploaded to this folder.",
                              "Replace the upload in progress"], out["upload"]
+    # One that failed is not on its way.
+    assert out["broken"] == ["An upload did not finish", "did not finish uploading to this folder.",
+                             "Replace that upload"], out["broken"]
     # A file that took the name after the first answer: what it is, where that may be seen, and "Replace" only for
     # somebody who may.
     assert out["taken"] == [

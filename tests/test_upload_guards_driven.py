@@ -213,6 +213,8 @@ const showWarning = (m) => said.push(m), showInfo = (m) => said.push(m);
 const state = { currentVault: null }, isZkVault = () => false;
 const zkUploadStore = { delete: async () => {} };
 const isCodedCryptoError = (e) => !!(e && e.code), safeMessageForCode = () => 'coded';
+const FILE_NOT_READ = 'not read';
+let gone = false; const cannotReadFile = async (file, at) => gone && at === 0;
 const zkGetVaultDek = async () => 'dek';
 const zkGetWriteDek = async () => 'dek';
 const ZK_FRAMES_PER_UPLOAD_CHUNK = 2;
@@ -237,6 +239,7 @@ const um = {
     // the real one rather than stubbing it, so a reopen that bypassed it would not be exercised here.
     _epoch: 0, _aborts: new Set(),
     _stale(it) { return it._epoch !== undefined && it._epoch !== (this._epoch || 0); },
+    _say(it, fn) { if (!this._stale(it)) fn(); },
     _send(it, url, opts) { if (this._stale(it)) throw new Error('signed out'); return fetch(url, opts); },
     _restartAsNewAttempt(it, file) { log.push('restart'); this.restarted = { it: it.id, file: file.bytes };
         // The shipped restart's first act is a DELETE of the old session, through the gate.
@@ -289,7 +292,11 @@ def test_a_resume_handed_a_different_file_becomes_a_new_attempt_and_never_contin
     out.resized = await attempt('A', [0], { totalPlaintext: 99, frameMacs: recordOfA().frameMacs });
     // Nothing held yet: nothing to check, so the record's file continues.
     out.nothingHeld = await attempt('B', [], recordOfA());
+    // One that cannot be read: said, and nothing asked, ended or begun. (mutation: not asked -> red.)
+    gone = true; out.gone = await attempt('A', [0, 1], recordOfA());
     """)
+    unread = out["gone"]
+    assert unread["said"] == ["not read"] and unread["log"] == [] and unread["restarted"] is None, unread
     s = out["same"]
     assert s["started"] == "r" and s["restarted"] is None and s["continued"] is True, s
     assert s["received"] == [0, 1] and s["blobId"] == "blob-A", s

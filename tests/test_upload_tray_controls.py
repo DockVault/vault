@@ -184,6 +184,7 @@ const sessionStorage = { getItem: (k) => (stored.has(k) ? stored.get(k) : null),
     removeItem: (k) => stored.delete(k) };
 let _questions = Promise.resolve();
 ASK_IN_TURN
+const zkWriteFailureMessage = () => 'not encrypted', ZK_FRAMES_PER_UPLOAD_CHUNK = 2;
 const listedHere = () => true, formatBytes = (n) => n + ' B', parseServerTime = (t) => (t ? new Date(t) : null);
 const showError = (m) => log.push('toast error ' + m);
 const showInfo = (m) => log.push('toast info ' + m);
@@ -234,7 +235,7 @@ LIFTED = ("async _run(id) {", "async _serverHoldsAll(it) {", "async _fireReplace
           # the run's account: every request and every toast on the run's path asks it
           "_stale(it) {", "_send(it, url, opts, onBehalfOf, wanted) {", "_signedOutError() {", "_signedOut(err, it) {", "_say(it, fn) {",
           "async _persistResume(it) {", "_refusal(answer, sentence) {", "async _placeIsGone(it, reason) {",
-          "_fileAtHand(it) {",
+          "_fileAtHand(it) {", "async _cannotRead(it) {",
           # a name that another file has after all
           "_mayReplace(it) {", "_choices() {", "_writeChoices(all) {", "_keepChoice(it) {", "_choiceKept(sessionId) {",
           "_forgetChoices(which) {", "async _overdue(it) {", "_nameIsTaken(it, refusal) {", "_standingWords(it) {",
@@ -264,7 +265,9 @@ CANCELLED_ONLY = 'toast info The earlier upload of "X" was cancelled.'
 def _server(methods: str, scenarios: str) -> str:
     js = APP_JS.read_text(encoding="utf-8")
     own = "".join(js[js.index(head):js.index("\n}\n", js.index(head)) + 3]
-                  for head in ("function askInTurn(ask) {", "function uniqueUploadName(name, existing) {"))
+                  for head in ("function askInTurn(ask) {", "function uniqueUploadName(name, existing) {",
+                               "function isCodedCryptoError(e) {", "async function cannotReadFile(file, at) {"))
+    own += js[js.index("const FILE_NOT_READ ="):js.index("';\n", js.index("const FILE_NOT_READ =")) + 3]
     return SERVER.replace("ASK_IN_TURN\n", own) % (methods, scenarios)
 
 
@@ -1839,3 +1842,63 @@ def test_the_open_vaults_password_goes_only_to_that_vault():
     # (mutation: drop the vault argument from any call -> red.)
     assert "_vaultHeaders()" not in js
     assert js.count("this._vaultHeaders(it.vaultId)") >= 10
+
+
+def test_a_file_that_cannot_be_read_is_told_from_a_lost_connection():
+    """One byte at the first part the server does not hold: before the part is sent, for in two browsers the request
+    would have no end, and after a failure the server did not name, for the file may have gone meanwhile. The real
+    files: test_ui_unreadable_file.py.
+
+    Mutations: the byte at the start of the file; a slow read taken for a failed one; asked after a refusal too; not
+    asked before; not asked after; an encrypted upload's failure not asked about; the row written to after a cancel or a
+    sign-out."""
+    out = _serve("""
+    const lost = { then: (_, no) => no(new TypeError('Failed to fetch')) };
+    // ``bytes``: what each read of one byte comes to, in turn.
+    const go = async (answer, bytes, extra) => {
+        const asked = [];
+        let told = null;                               // whoever waits for the upload, as a message does
+        const file = { size: 25, slice: (from, to) => {
+            if (to - from !== 1) return { arrayBuffer: async () => new ArrayBuffer(to - from) };
+            asked.push([from, to]);
+            return { arrayBuffer: bytes.shift() };
+        } };
+        fresh(sent('o', 'new-sess', { file, zkPlain: { file }, totalChunks: 3, totalSize: 25, chunkSize: 10,
+            watch: { failed: (why) => { told = why; } }, ...extra }));
+        server.puts = [answer, answer];
+        const run = um._run('o');
+        for (let i = 0; i < 4; i++) { await settle(); flush(); }
+        await run;
+        return { asked, told, puts: log.filter(e => e.startsWith('PUT')).length, row: row('o') };
+    };
+    const no = async () => { throw Object.assign(new Error('gone'), { name: 'NotReadableError' }); };
+    const yes = async () => new ArrayBuffer(1);
+    const slow = () => new Promise(() => {});
+    out.before = await go(lost, [no]);
+    out.meanwhile = await go(lost, [yes, no]);
+    out.lost = await go(lost, [yes, yes]);
+    out.slow = await go(lost, [slow, slow]);
+    out.refused = await go({ ok: false, status: 507, json: async () => ({ detail: 'The vault is full' }) }, [yes, no]);
+    const seal = um._sealUploadChunk;
+    um._sealUploadChunk = async () => { throw Object.assign(new Error('CryptoError(X@y)'), { name: 'CryptoError',
+        isCryptoError: true, code: 'X' }); };
+    const zk = { isZk: true, zkPipelined: true, zkStream: { chunkSize: 5 } };
+    out.sealed = await go(lost, [no], zk);
+    out.unsealed = await go(lost, [yes], zk);
+    um._sealUploadChunk = seal;
+    out.cancelled = await go(lost, [yes, async () => { um.items.get('o').cancelled = true; throw new Error('gone'); }]);
+    let held = null;
+    const leaves = async () => { held = um.items.get('o'); um.reset(); throw new Error('gone'); };
+    out.signedOut = await go(lost, [yes, leaves]);
+    out.signedOut.error = held.error || null;
+    """)
+    at = [10, 11]
+    for key, asked, puts in (("before", [at], 0), ("meanwhile", [at, at], 1), ("sealed", [at], 0)):
+        one = out[key]
+        assert (one["asked"], one["puts"], one["row"]["status"]) == (asked, puts, "error"), (key, one)
+        assert one["row"]["error"].startswith("DockVault could not read this file. "), (key, one)
+        assert one["told"] == one["row"]["error"], (key, one)
+    assert out["lost"]["row"]["error"] == out["slow"]["row"]["error"] == "Failed to fetch", out
+    assert out["unsealed"]["row"]["error"] == "not encrypted", out
+    assert out["refused"]["row"]["error"] == "The vault is full" and out["refused"]["asked"] == [at], out
+    assert not out["cancelled"]["row"]["error"] and not out["signedOut"]["error"], out

@@ -120,6 +120,22 @@ def test_multi_chunk_upload(admin, receivers_enabled):
 
 
 # --- GATE 3: a session is bound to its receiver ----------------------------------------------------
+def test_a_part_sent_again_takes_the_place_of_the_first(admin, receivers_enabled):
+    """The page sends every part anew when a file was chosen again: none of the file as it was may be left in it."""
+    rcv = _mk_receiver(admin)
+    anon = admin.clone_anonymous()
+    old, new = os.urandom(300 * _KB), os.urandom(300 * _KB)
+    cut = 200 * _KB
+    sid = _open(anon, rcv["token"], "again.bin", len(new), 2).json()["session_id"]
+    for index, part in ((0, old[:cut]), (0, new[:cut]), (1, new[cut:])):
+        assert _put_chunk(anon, rcv["token"], sid, index, part).status_code == 200
+    done = _complete(anon, rcv["token"], sid)
+    assert done.status_code == 200, done.text
+    listed = admin.get(f"/vaults/{rcv['vault_id']}/files").json()["items"]
+    stored = next(one for one in listed if one.get("name") == "again.bin")
+    assert admin.get(f"/vaults/{rcv['vault_id']}/files/{stored['id']}/download").content == new
+
+
 def test_session_bound_cannot_be_driven_via_another_receiver(admin, receivers_enabled):
     a = _mk_receiver(admin)
     b = _mk_receiver(admin)

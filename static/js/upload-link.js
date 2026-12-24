@@ -89,6 +89,14 @@
       var f = list[i];
       if (!f || !f.name) { continue; }
       if (queue.length >= MAX_FILES) { msg("At most " + MAX_FILES + " files at a time.", "error"); break; }
+      // Chosen again after it could not be read: it takes that one's place, and goes on with its upload, whose space on
+      // the link is its own. Every part is sent again, for the file may have changed.
+      var unread = queue.find(function (q) { return q.unread && q.file.name === f.name && q.file.size === f.size; });
+      if (unread) {
+        unread.file = f; unread.at = 0; unread.unread = false; setState(unread, "", null);
+        added++;
+        continue;
+      }
       var dup = queue.some(function (q) { return q.file.name === f.name && q.file.size === f.size && q.file.lastModified === f.lastModified; });
       if (dup) { continue; }
       queue.push({ file: f, li: null, state: "waiting" });
@@ -146,6 +154,16 @@
     });
   }
 
+  // Whether the browser cannot read this part of the file any more. A request says it in the same way as a lost
+  // connection, or not at all, so one byte is asked for. A read without an end by now does not count.
+  function cannotRead(slice) {
+    return new Promise(function (resolve) {
+      var clock = setTimeout(function () { resolve(false); }, 5000);
+      slice.slice(0, 1).arrayBuffer().then(function () { resolve(false); }, function () { resolve(true); })
+        .then(function () { clearTimeout(clock); });
+    });
+  }
+
   function complete(sessionId) {
     return fetch("/receivers/" + encodeURIComponent(token) + "/upload-session/"
                  + encodeURIComponent(sessionId) + "/complete", {
@@ -167,6 +185,7 @@
   // it holds on the link is its own, and a second one beside it may find no room.
   async function sendOne(q, position, count) {
     setState(q, "Uploading…", null);
+    q.unread = false;
     var goesOn = !!q.sid;
     if (!goesOn) {
       var refused = await begin(q);
@@ -175,7 +194,18 @@
     var file = q.file, total = Math.max(1, Math.ceil(file.size / CHUNK));
     for (; q.at < total; q.at++) {
       var slice = file.slice(q.at * CHUNK, Math.min(file.size, (q.at + 1) * CHUNK));
-      var cr = await putChunk(q.sid, q.at, slice);
+      // Before and after: a request whose file cannot be read has no end in Firefox and Safari.
+      var cr = null, broke = null;
+      var gone = await cannotRead(slice);
+      if (!gone) {
+        try { cr = await putChunk(q.sid, q.at, slice); } catch (e) { broke = e; gone = await cannotRead(slice); }
+      }
+      if (gone) {
+        q.unread = true;
+        setState(q, "Could not be read", "error");
+        return "failed";
+      }
+      if (broke) { throw broke; }
       if (cr.status === 404) { q.sid = null; }
       if (!q.sid && goesOn) { return sendOne(q, position, count); }    // it ended meanwhile: from the start
       if (cr.status !== 200) { return notStored(q, "Failed while sending"); }
@@ -273,14 +303,17 @@
     if (sent && !failed) { setProgress(100); showReceipt(); return; }
     queue.forEach(function (q) { if (q.state === "failed") { q.state = "waiting"; } });
     renderQueue();
+    var why = waiting.some(function (q) { return q.unread; })
+      ? " A file that could not be read may have been moved, changed or removed, or it is not on this device yet. "
+        + "Open it on your device, then choose it again." : "";
     if (sent && failed) {
-      msg(sent + " delivered, " + failed + " not. The ones not delivered can be tried again.", "error");
+      msg(sent + " delivered, " + failed + " not." + (why || " The ones not delivered can be tried again."), "error");
       var more = document.createElement("button"); more.type = "button"; more.className = "quiet"; more.textContent = "Show the receipt for what was delivered";
       more.style.marginTop = ".75rem";
       more.addEventListener("click", function () { showReceipt(); });
       $("msg").appendChild(document.createElement("br")); $("msg").appendChild(more);
     } else if (failed) {
-      msg("Nothing was delivered. Check the messages beside each file and try again.", "error");
+      msg("Nothing was delivered." + (why || " Check the messages beside each file and try again."), "error");
     }
   }
 
