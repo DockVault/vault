@@ -285,7 +285,7 @@ _IDENTIFIER_KEYS = (
     # a detection marked expected (app/core/tripwire_expected.py): the entry it matched, or the entry an administrator
     # added or removed, and whether it had expired when removed
     "expected_entry", "entry_id", "expired",
-    # a file renamed over SFTP onto the name of another: the id of the file it took the place of
+    # a file stored, copied, moved or renamed in place of another: the id of the file it took the place of
     "replaced",
     # the weekly summary of the detectors (app/core/tripwire_digest.py): the start and the end of its week
     "since", "until",

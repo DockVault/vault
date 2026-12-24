@@ -198,12 +198,13 @@ class SecurityMonitor:
     
     def record_file_deletion(self, user_id: str, vault_id: str, file_count: int = 1):
         """
-        Record file deletion and detect bulk deletion patterns.
+        Record file deletion and detect bulk deletion patterns. A file replaced by its id counts as one: replacing
+        each file of a vault by an empty one leaves as little as deleting them.
         
         Args:
             user_id: User performing deletion
             vault_id: Vault ID
-            file_count: Number of files deleted (default 1)
+            file_count: Number of files deleted or replaced (default 1)
         """
         now = time.time()
         identifier = f"{user_id}:{vault_id}"
@@ -230,7 +231,8 @@ class SecurityMonitor:
                     'vault_id': vault_id,
                     'window_seconds': self.bulk_deletion_window_seconds
                 },
-                message=f"WARNING: Bulk file deletion detected - {recent_deletions} files deleted from vault {vault_id} by user {user_id} in {self.bulk_deletion_window_seconds} seconds"
+                message=(f"WARNING: Bulk file deletion detected - {recent_deletions} files deleted or replaced in "
+                         f"vault {vault_id} by user {user_id} in {self.bulk_deletion_window_seconds} seconds")
             )
         
         logger.info(f"File deletion recorded: {file_count} file(s) from vault {vault_id} by user {user_id}")

@@ -1398,6 +1398,14 @@ Links from a terminal:
 - A file sent this way is staged and stored as one sent by the page is. One sent without a name, as piped text is, is
   named after the time it came.
 
+A file that is replaced:
+
+- `audit_logs` (see [The audit log](#the-audit-log)): the row of the upload, copy, move or SFTP rename that replaced a
+  file holds the old file's id (`replaced`; of more than one, their ids). Until 0.40.0 the page deleted the old file
+  first, in a row of its own, and the other ways of replacing one noted nothing. No name is added.
+- A file somebody chose to replace counts with the deleted ones for the warning about many deleted files
+  (`security_alerts`), which holds what it held before: the person, the vault, how many and when.
+
 A notice about access to a vault:
 
 - `notifications`: a person who is given access to a vault, by name and not through a department, is told in the app

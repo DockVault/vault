@@ -749,6 +749,12 @@ def filter_listing_for_scope(db, user, vault_id, folder_id, folders, files):
     return vis_folders, vis_files
 
 
+def made_way(ids) -> dict:
+    """What the activity log's row of a stored or renamed file says of the files that made way for it, by their ``ids``;
+    nothing when none did. No name: it was the new file's own."""
+    return {'replaced': ', '.join(ids)} if ids else {}
+
+
 class VaultService:
     """Service for vault operations."""
     
@@ -1829,7 +1835,7 @@ class VaultService:
                                      name_bi: Optional[str] = None,
                                      name_bi_candidates: Optional[list] = None,
                                      actor=None, but_not: Optional[uuid.UUID] = None,
-                                     may_replace=None) -> List[str]:
+                                     may_replace=None, went: Optional[list] = None) -> List[str]:
         """Mark prior same-name File rows in (vault, folder) for deletion as part of the
         CALLER's open transaction (NO commit here) and return their on-disk blob paths,
         decrementing vault stats for each.
@@ -1845,7 +1851,8 @@ class VaultService:
         ``may_replace``: said, only these go, and files that have expired. One renamed to the name after the caller's
         look at what stands there is not among them: it stays, and the unique index refuses the insert. A file sealed
         before names had an index (zero-knowledge) has none to be found by: there the word of whoever can read the
-        name is taken. One that has an index and not this name was renamed meanwhile, and stays."""
+        name is taken. One that has an index and not this name was renamed meanwhile, and stays.
+        ``went``: a list, given the id of each file marked here, for the activity log."""
         match = self._has_the_name(vault, filename, name_bi, name_bi_candidates)
         if match is None:
             return []
@@ -1870,6 +1877,8 @@ class VaultService:
             files.append((ex.id, ex.storage_path))
             self._adjust_vault_totals(vault, -(ex.size_bytes or 0), -1)
             self.db.delete(ex)
+        if went is not None:
+            went.extend(str(one) for one, _ in files)
         if paths:
             self._about_to_remove(files)
             # Force the DELETEs to hit the DB NOW, before the caller inserts the replacement
@@ -2384,6 +2393,8 @@ class VaultService:
             with_row: called with the new File row once it is in this transaction, for a row of the caller's that
                 points at it, and again on each retry.
 
+        The File it returns names in ``replaced`` the ids of the files that made way for it (made_way).
+
         Raises StorageLimitExceeded, the new file removed, when the vault's size limit or the
         deployment's storage limit has no room for it (_claim_room).
         """
@@ -2438,10 +2449,11 @@ class VaultService:
 
         # Replace-on-clash: delete any prior same-name row BEFORE inserting the new one,
         # within this transaction (blobs removed only after a successful commit, below).
+        went: List[str] = []
         if replace_same_name:
             stale_blobs = self._stage_same_name_replacement(
                 vault_obj, file_info['vault_id'], file_info['folder_id'],
-                actor=file_info.get('uploaded_by'), may_replace=may_replace, **named,
+                actor=file_info.get('uploaded_by'), may_replace=may_replace, went=went, **named,
             )
         elif file_info.get('expires_at') is not None:
             # A vault whose files expire: one that has, and is not swept yet, does not refuse this one its name.
@@ -2590,6 +2602,7 @@ class VaultService:
         # their on-disk blobs (deferred until here so a rollback never destroys the old file).
         self._remove_blobs(stale_blobs)
 
+        file.replaced = tuple(went)
         return file
     
     def download_file(
@@ -3234,6 +3247,7 @@ class VaultService:
             may_replace: the ids of the files the caller looked at for that, before the vault's row was held here: any
                 other file that has the name by now stays, and the rename is refused. None of them there any more:
                 an ordinary rename.
+                The answer names in ``replaced`` the ids of those that made way.
             still_to_remove: a list, from a caller on the event loop. A file that made way for the name is not
                 removed here, which takes seconds for a large one: its stored path is put in the list once the rename
                 is committed, for removal_of. Never read when this raises.
@@ -3409,10 +3423,11 @@ class VaultService:
         # replacement and deletion locks them, and then this file's own row, which one of those may have deleted
         # meanwhile. A failure from here on leaves both files as they were.
         replaced_blobs: List[str] = []
+        went: List[str] = []
         if replace_same_name:
             replaced_blobs = self._stage_same_name_replacement(
                 fvault, file.vault_id, file.folder_id, filename=new_name, actor=user, but_not=file_id,
-                may_replace=may_replace)
+                may_replace=may_replace, went=went)
             if self.db.query(File.id).filter(File.id == file_id).with_for_update().first() is None:
                 self.db.rollback()
                 raise FileNotFoundError("File or folder not found. It may have been deleted.")
@@ -3443,7 +3458,8 @@ class VaultService:
         return {
             'old_name': old_name,
             'new_name': new_name,
-            'file_type': 'folder' if is_folder_kind else 'file'
+            'file_type': 'folder' if is_folder_kind else 'file',
+            'replaced': tuple(went),
         }
     
     # What _delete_expired_rows needs of each row.

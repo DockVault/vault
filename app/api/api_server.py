@@ -113,7 +113,7 @@ from app.services.auth_service import SignInThroughProviderError
 from app.core.authorization import PermissionService, PermissionDeniedError, ResourceNotFoundError, AuthorizationError
 from app.services.vault_service import VaultService, PasswordRequiredError, InvalidPasswordError, FileTooLargeError, StorageLimitExceeded, RateLimitExceededError, FileNotFoundError, FileServiceError, VaultNotFoundError, FolderNotFoundError, DuplicateNameError, NameTakenError, DestinationGoneError, SourceChangedError, _name_match_filter, is_refundable_serve_failure
 from app.services.vault_service import require_file_scope, require_folder_scope, require_item_scope, require_download_scope, require_preview_scope, folder_ancestry, filter_listing_for_scope, folder_is_navigable
-from app.services.vault_service import name_as_kept, said_when_its_vault_went, vault_is_gone
+from app.services.vault_service import made_way, name_as_kept, said_when_its_vault_went, vault_is_gone
 from app.core import live_session
 from app.core.id_scope import id_in_scope
 from sqlalchemy.exc import IntegrityError
@@ -28773,6 +28773,19 @@ def _where_allowed(db, user, vault_id, may_replace) -> Optional[frozenset]:
     return frozenset() if may_replace and not _principal_can_replace_file(db, user, vault_id) else may_replace
 
 
+def _count_replaced(db, person_id, vault_id, went, named) -> None:
+    """Tell the warning about many deleted files of those of ``went``, the files that made way for a write, that it had
+    ``named``: the person chose to replace them. A write that only met its own old name is not counted: that is how a
+    file is saved. Best effort, after everything else: it must never fail what was done."""
+    count = sum(uuid.UUID(one) in named for one in went) if named else 0
+    if count:
+        try:
+            from app.services.security_monitor import get_security_monitor
+            get_security_monitor(db).record_file_deletion(str(person_id), str(vault_id), file_count=count)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _name_taken(db, user, vault, standing, stored=()) -> RefusedWithMore:
     """The answer to a write whose name another file has (NameTakenError): each file as its folder's list shows it to
     ``user``, and none to somebody whom the list shows nothing. ``stored``: the files of the same request before it."""
@@ -29482,10 +29495,13 @@ async def upload_file(
                     user=current_user,
                     resource_type='file',
                     resource_id=str(file.id),
-                    details={'vault_id': str(vault_id), 'file_name': file.original_name},
+                    details={'vault_id': str(vault_id), 'file_name': file.original_name, **made_way(file.replaced)},
                     ip_address=get_client_ip(request)
                 )
-                
+                if file.replaced and may_replace:
+                    await off_loop.run_to_end_on_session(
+                        db, _count_replaced, db, current_user.id, vault_id, file.replaced, may_replace)
+
                 # Broadcast final completion event
                 broadcast_event({
                     "event": {
@@ -31377,20 +31393,22 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
     @said_when_its_vault_went(db, vault_id)
     def _told():
         answer = {'id': str(file.id), 'name': file.original_name, 'size': file.size_bytes, 'mime_type': file.mime_type}
-        who = current_user.username
+        who, person_id = current_user.username, current_user.id
         audit_logger.log_action(
             action='file_upload',
             status='success',
             user=current_user,
             resource_type='file',
             resource_id=answer['id'],
-            details={'vault_id': str(vault_id), 'file_name': answer['name'], 'chunked': True},
+            details={'vault_id': str(vault_id), 'file_name': answer['name'], 'chunked': True,
+                     **made_way(file.replaced)},
             ip_address=client_ip,
         )
         try:
             fields = _vault_activity_fields(vault, current_user)
         except Exception:  # noqa: BLE001 -- for the live activity alone, as below
             fields = {}
+        _count_replaced(db, person_id, vault_id, file.replaced, may_replace)
         return answer, who, fields
 
     answer, uploader, activity_fields = await off_loop.run_to_end_on_session(db, _told)
@@ -33157,16 +33175,18 @@ async def copy_file_endpoint(
             # Asked again once the copy has its slot, here in the thread it runs in: the session, the scope, either
             # vault's access or password, or the file itself may have changed while it waited.
             user, replace, may_replace = _admitted(current_user, again=True)
-            new_id = str(vault_service.copy_file(
+            new = vault_service.copy_file(
                 file_id, user, body.dest_vault_id, body.dest_folder_id,
-                source_file_password=x_file_password, replace_same_name=replace, may_replace=may_replace).id)
+                source_file_password=x_file_password, replace_same_name=replace, may_replace=may_replace)
+            new_id = str(new.id)
             audit_logger.log_action(
                 action='file_copy', status='success', user=user, resource_type='file',
                 resource_id=str(file_id),
                 details={'source_vault_id': str(vault_id), 'dest_vault_id': str(body.dest_vault_id),
                          'dest_folder_id': str(body.dest_folder_id) if body.dest_folder_id else None,
-                         'new_file_id': new_id},
+                         'new_file_id': new_id, **made_way(new.replaced)},
                 ip_address=client_ip)
+            _count_replaced(db, account, body.dest_vault_id, new.replaced, may_replace)
             return new_id
 
         transfer_slot = await _admitted_holding_no_connection(db, account, copies=True)
@@ -33250,17 +33270,19 @@ async def move_file_endpoint(
             # A move that waited for its slot asks again, here in the thread it runs in: the session, the scope,
             # either vault's access or password, or the file itself may have changed while it waited.
             user, replace, may_replace = _admitted(current_user, again=True) if waited else at_the_door
-            new_id = str(vault_service.move_file(
+            new = vault_service.move_file(
                 file_id, user, body.dest_vault_id, body.dest_folder_id,
                 source_file_password=x_file_password, replace_same_name=replace, may_replace=may_replace,
-                still_to_remove=still_to_remove).id)
+                still_to_remove=still_to_remove)
+            new_id, went = str(new.id), getattr(new, 'replaced', ())      # none within a vault
             audit_logger.log_action(
                 action='file_move', status='success', user=user, resource_type='file',
                 resource_id=str(file_id),
                 details={'source_vault_id': str(vault_id), 'dest_vault_id': str(body.dest_vault_id),
                          'dest_folder_id': str(body.dest_folder_id) if body.dest_folder_id else None,
-                         'new_file_id': new_id},
+                         'new_file_id': new_id, **made_way(went)},
                 ip_address=client_ip)
+            _count_replaced(db, account, body.dest_vault_id, went, may_replace)
             return new_id
 
         if str(body.dest_vault_id) == str(vault_id):

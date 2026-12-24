@@ -584,7 +584,7 @@ class Settings(BaseSettings):
     security_failed_login_warning: int = Field(default=5)  # Failed logins before WARNING alert
     security_failed_login_critical: int = Field(default=10)  # Failed logins before CRITICAL alert
     security_failed_login_window: int = Field(default=10)  # Time window in minutes
-    security_bulk_deletion_threshold: int = Field(default=10)  # Files deleted in time window
+    security_bulk_deletion_threshold: int = Field(default=10)  # Files deleted or replaced in time window
     security_bulk_deletion_window: int = Field(default=60)  # Time window in seconds
     security_alert_retention_days: int = Field(default=90)  # How long to keep resolved alerts
     # The security record (app/core/security_records.py): each failed sign-in in full, with the name typed and

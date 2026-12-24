@@ -73,6 +73,7 @@ from app.services.vault_service import (
     require_item_scope,
     filter_listing_for_scope,
     folder_is_navigable,
+    made_way,
     name_as_kept,
     StorageLimitExceeded,
 )
@@ -1181,7 +1182,7 @@ class _StreamingUpload:
                     raise
                 self._interface._audit(user, "file_upload", str(new_file.id),
                                        {"vault_id": str(self._vault_id), "file_name": self._filename,
-                                        "via": "sftp"})
+                                        "via": "sftp", **made_way(new_file.replaced)})
                 safe_event('upload.stored', file=new_file.id, vault=self._vault_id, bytes=total_size)
         except Exception as e:  # noqa: BLE001
             safe_event('upload.stream.finalize-failed', e)
@@ -2182,7 +2183,8 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                         raise
                     committed = True
                     interface._audit(user, "file_upload", str(new_file.id),
-                                     {"vault_id": str(vault_id), "file_name": filename, "via": "sftp"})
+                                     {"vault_id": str(vault_id), "file_name": filename, "via": "sftp",
+                                      **made_way(new_file.replaced)})
                     safe_event('upload.stored',
                                 file=new_file.id, vault=vault_id, bytes=total_size)
             finally:
@@ -2321,9 +2323,9 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                     return paramiko.SFTP_PERMISSION_DENIED
             try:
                 # vault_id pins the rename to the resolved vault (cross-vault guard).
-                vault_service.rename_file(target_id, new_name, user, vault_id=vault.id,
-                                          replace_same_name=replaced_id is not None,
-                                          may_replace=frozenset({replaced_id}))
+                went = vault_service.rename_file(
+                    target_id, new_name, user, vault_id=vault.id, replace_same_name=replaced_id is not None,
+                    may_replace=frozenset({replaced_id})).get('replaced', ())
             except PermissionDeniedError:
                 return paramiko.SFTP_PERMISSION_DENIED
             except (VaultFileNotFoundError, FileNotFoundError):
@@ -2341,12 +2343,12 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             # audit trail exists to cover. Names are omitted, matching the sibling SFTP audits (the
             # logger redacts old_name/new_name from stored details anyway).
             self._audit(user, "file_rename" if f is not None else "folder_rename",
-                        str(target_id), {"vault_id": str(vault.id), "via": "sftp",
-                                         **({"replaced": str(replaced_id)} if replaced_id else {})})
-            if replaced_id is not None:
+                        str(target_id), {"vault_id": str(vault.id), "via": "sftp", **made_way(went)})
+            if went:
                 # A file went, as it does when a program removes it and renames another onto its name: a program that
-                # encrypts files in place does one or the other. A write over a file is not counted, here or on the
-                # web: that is how a file is saved, and a folder kept in step would warn at every run.
+                # encrypts files in place does one or the other. A write over a file is not counted, here or on the web
+                # where nobody named the file to replace: that is how a file is saved, and a folder kept in step would
+                # warn at every run.
                 self._count_deleted(db, user, vault.id)
             return paramiko.SFTP_OK
 
