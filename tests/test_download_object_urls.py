@@ -208,7 +208,7 @@ def test_the_three_made_from_a_blob_as_it_came_are_never_a_stored_file():
     export = activity[activity.index("async function exportEvents(fmt) {"):]
     export = export[:export.index("URL.createObjectURL(blob)")]
     assert export.count("await post(") == 1 and "await post('/activity/export', p, ctl.signal)" in export
-    assert export.count("const blob = ") == 1 and "const blob = await resp.blob();" in export
+    assert export.count("const blob = ") == 1 and "const blob = await resp.blob().catch(" in export
 
 
 def test_the_client_tasks_export_address_is_the_export_routes_answer_and_is_withdrawn():

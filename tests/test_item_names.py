@@ -305,7 +305,7 @@ def _session(w, who, monkeypatch):
     s._sftp_server = _Answered()
     monkeypatch.setattr(s, "_check_session_valid", lambda: True)
     s.audited = []
-    monkeypatch.setattr(s, "_audit", lambda user, action, rid, details, status="success":
+    monkeypatch.setattr(s, "_audit", lambda user, action, rid, details, status="success", began_as=None:
                         s.audited.append((action, rid, details)))
     return s
 
