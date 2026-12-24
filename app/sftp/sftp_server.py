@@ -2441,7 +2441,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             # anyway would take that file's row with it, and leave its bytes on disk and its size
             # in the vault's counters. Before each file it is asked again whether this connection still
             # stands: the session, device or credential may be ended, or the account locked, meanwhile.
-            vault_id, person_id = vault.id, user.id
+            vault_id, person_id, username = vault.id, user.id, user.username
             try:
                 outcome = vault_service.delete_folder_tree(
                     vault_id, folder_id, user,
@@ -2471,10 +2471,10 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                 self._audit(user, "folder_delete", str(folder_id),
                             {"vault_id": str(vault_id), "via": "sftp",
                              "files_deleted": outcome.deleted, "files_left": outcome.left},
-                            status="failure")
+                            status="failure", began_as=(person_id, username))
                 return paramiko.SFTP_PERMISSION_DENIED if outcome.refused else paramiko.SFTP_FAILURE
             self._audit(user, "folder_delete", str(folder_id),
-                        {"vault_id": str(vault_id), "via": "sftp"})
+                        {"vault_id": str(vault_id), "via": "sftp"}, began_as=(person_id, username))
             return paramiko.SFTP_OK
 
     def chattr(self, path: str, attr: paramiko.SFTPAttributes):
@@ -2482,13 +2482,18 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         return paramiko.SFTP_OP_UNSUPPORTED
 
     # -- audit --------------------------------------------------------------
-    def _audit(self, user, action: str, resource_id: str, details: dict, status: str = "success"):
+    def _audit(self, user, action: str, resource_id: str, details: dict, status: str = "success", began_as=None):
+        """``began_as``: the account's id and name as work that may take long began. When the account was deleted
+        meanwhile, the record names it by that name; one that named the account itself would be lost."""
         try:
             with get_db_context() as db:
+                who = {"user": user}
+                if began_as is not None and db.query(User.id).filter(User.id == began_as[0]).first() is None:
+                    who = {"username": began_as[1], "names_account": True}
                 AuditLogger(db).log_action(
                     action=action,
                     status=status,
-                    user=user,
+                    **who,
                     resource_type=("folder" if "folder" in action else "file"),
                     resource_id=resource_id,
                     details=details,

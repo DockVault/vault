@@ -319,7 +319,7 @@ def _web_delete(monkeypatch, tmp_path, *, held=(), until=None):
     monkeypatch.setattr(S, "_admitted_again", admitted)
     call = inspect.unwrap(S.delete_folder)(
         vault_id=vault.id, folder_id=folders["A"].id, request=SimpleNamespace(headers={"authorization": "Bearer t"}),
-        current_user=SimpleNamespace(id=uuid.uuid4()), db=db, x_vault_password=None)
+        current_user=SimpleNamespace(id=uuid.uuid4(), username="ada"), db=db, x_vault_password=None)
     return call, db, folders, files, totals, audit
 
 
@@ -453,7 +453,7 @@ def _sftp(monkeypatch, tmp_path, ask, *, held=(), meanwhile=None):
         db.on_lock.append(lambda: meanwhile(files, folders))
     totals = {}
     svc = _service(db, tmp_path, totals)
-    user = SimpleNamespace(id=uuid.uuid4())
+    user = SimpleNamespace(id=uuid.uuid4(), username="ada")
 
     @contextlib.contextmanager
     def session():
@@ -471,7 +471,7 @@ def _sftp(monkeypatch, tmp_path, ask, *, held=(), meanwhile=None):
     interface._scope_ok_folder = lambda db, user, vault_id, folder_id: True
     interface._resolve_file = lambda db, vault_id, folder_id, name: files[name]
     interface._scope_ok_file = lambda db, user, vault_id, file_id: True
-    interface._audit = lambda user, action, resource_id, details, status="success": audited.append(
+    interface._audit = lambda user, action, resource_id, details, status="success", began_as=None: audited.append(
         (action, status, details))
     return ask(interface), db, folders, files, audited
 

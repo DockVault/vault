@@ -31776,9 +31776,9 @@ def _begin_anew(db) -> None:
 
 
 def _whose_download(db, user, username: str) -> dict:
-    """Whom the record of a download names, for log_action: ``user``, or once the account was deleted, ``username``,
-    which it had at the start. Asked at the end of a response that may have run for long: a record that named a deleted
-    account by its id would be refused by the database, and lost."""
+    """Whom the record of a download, or of a folder's deletion, names, for log_action: ``user``, or once the account
+    was deleted, ``username``, which it had at the start. Asked at the end of work that may have run for long: a record
+    that named a deleted account by its id would be refused by the database, and lost."""
     _begin_anew(db)     # what was read of the account when the response began is not its state now
     try:
         user.id
@@ -33727,7 +33727,7 @@ async def delete_folder(
         # the folders only when none is left. A file that cannot be deleted stops it and the folder
         # is kept: deleting it anyway would take that file's row with it and leave its bytes on disk
         # and its size in the vault's counters.
-        person_id, outcome = current_user.id, None
+        person_id, username, outcome = current_user.id, current_user.username, None
         token = _bearer_credentials(request).credentials
 
         def still_allowed():
@@ -33753,7 +33753,7 @@ async def delete_folder(
                     pass
             if not outcome.folder_deleted:
                 audit_logger.log_action(
-                    action='folder_delete', status='failure', user=current_user,
+                    action='folder_delete', status='failure', **_whose_download(db, current_user, username),
                     resource_type='folder', resource_id=str(folder_id),
                     details={'vault_id': str(vault_id), 'folder_name': folder_name,
                              'files_deleted': outcome.deleted, 'files_left': outcome.left},
@@ -33778,7 +33778,7 @@ async def delete_folder(
             raise HTTPException(status_code=404, detail="Folder not found")
 
         audit_logger.log_action(
-            action='folder_delete', status='success', user=current_user,
+            action='folder_delete', status='success', **_whose_download(db, current_user, username),
             resource_type='folder', resource_id=str(folder_id),
             details={'vault_id': str(vault_id), 'folder_name': folder_name},
             ip_address=get_client_ip(request)
