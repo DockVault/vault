@@ -30,14 +30,18 @@ def _services(path):
 class _Docker:
     """Docker with containers of one project, as (service, name, state); what it is asked to do is kept."""
 
-    def __init__(self, *containers, silent=False, stuck=()):
+    def __init__(self, *containers, silent=False, stuck=(), folder=""):
         self.containers, self.silent, self.stuck, self.asked = list(containers), silent, set(stuck), []
+        self.folder = folder                    # where Compose noted that they were started from
 
     def __call__(self, cmd, **kw):
         self.asked.append(cmd)
         out, code = "", 0
         if cmd[:3] == ["docker", "ps", "-a"]:
             out, code = "\n".join("\t".join(c) for c in self.containers), int(self.silent)
+        elif cmd[:3] == ["docker", "ps", "--filter"]:
+            out = "\n".join("%s\t%s" % (c[0], self.folder) for c in self.containers if c[2] == "running")
+            code = int(self.silent)
         elif cmd[:2] == ["docker", "rm"]:
             code = int(cmd[-1] in self.stuck)
             self.containers = [c for c in self.containers if c[1] != cmd[-1] or code]
@@ -124,6 +128,77 @@ def test_the_projects_containers_are_read_with_their_state():
                                                      ("", "by-hand", True)]
     assert "label=com.docker.compose.project=p" in docker.asked[0]
     assert dv.project_containers("p", run=_Docker(silent=True)) is None
+
+
+KEYS = "ENCRYPTION_KEY=%s\nVAULT_DB_PASSWORD=%s\n"
+MINE, THEIRS = KEYS % ("k1", "p1"), KEYS % ("k2", "p2")
+COMMANDS = ("setup", "start", "restart", "stop", "down", "update", "reset")
+
+
+def _beside(tmp_path, monkeypatch, theirs=THEIRS, name=".env", mine=MINE, state="running"):
+    """This folder's tool, and a vault that another folder's tool started."""
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    if theirs is not None:
+        (there / name).write_text(theirs, encoding="utf-8")
+    docker = _Docker(("vault", "vault", state), folder=str(there))
+    return _tool(here, monkeypatch, docker, env=mine), docker, there
+
+
+@unit
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_vault_that_runs_from_another_folder_is_left_alone(tmp_path, monkeypatch, capsys, command):
+    """It was called "a previous deployment": setup offered to put another in its place or to delete its data, and stop
+    and down took it away. Mutation: _refuse_beside_another left out of the command."""
+    tool, docker, there = _beside(tmp_path, monkeypatch)
+    before = sorted(p.name for p in Path(tool.root).iterdir())
+    with pytest.raises(SystemExit) as ended:
+        getattr(tool, command)(argparse.Namespace(yes=True, lock=False, non_interactive=True, confirm=True))
+    said = capsys.readouterr().out
+    assert ended.value.code == 1 and str(there) in said and "previous deployment" not in said
+    assert "reset" not in said.replace("so reset here", "") and "down" not in said.replace("so down here", "")
+    assert docker.containers and docker.composed() == []
+    assert not [cmd for cmd in docker.asked if cmd[1] in ("stop", "rm", "volume", "run")], docker.asked
+    assert sorted(p.name for p in Path(tool.root).iterdir()) == before
+    assert (Path(tool.root) / ".env").read_text(encoding="utf-8") == MINE
+
+
+@unit
+def test_setup_in_a_new_folder_stops_before_it_writes_a_env(tmp_path, monkeypatch):
+    tool, docker, _there = _beside(tmp_path, monkeypatch)
+    (Path(tool.root) / ".env").unlink()
+    with pytest.raises(SystemExit):
+        tool.setup(argparse.Namespace(non_interactive=True))
+    assert not list(Path(tool.root).iterdir()) and docker.composed() == []
+
+
+@unit
+@pytest.mark.parametrize("how, stands_apart", [
+    ("another set's .env", True), ("a sealed .env", True), ("no .env: moved from there", False),
+    ("the same keys: copied from there", False), ("not running", False), ("this folder", False)])
+def test_which_folder_counts_as_another_one(tmp_path, monkeypatch, how, stands_apart):
+    """A folder that was moved or copied manages its vault as before."""
+    more = {"a sealed .env": {"name": ".env.enc"}, "no .env: moved from there": {"theirs": None},
+            "the same keys: copied from there": {"theirs": "WEB_HOST_PORT=8443\n" + MINE},
+            "not running": {"state": "exited"}}.get(how, {})
+    tool, docker, there = _beside(tmp_path, monkeypatch, **more)
+    if how == "this folder":
+        docker.folder = tool.root + os.sep
+    assert tool._runs_from_elsewhere() == (str(there) if stands_apart else None)
+    if how != "not running" and not stands_apart:
+        _down(tool)
+        assert not docker.containers
+
+
+@unit
+@pytest.mark.parametrize("state, said", [("running", "of the vault that is running now"),
+                                         ("exited", "from a previous deployment")])
+def test_the_data_of_a_running_vault_is_not_called_a_previous_deployments(tmp_path, monkeypatch, capsys, state, said):
+    tool = _tool(tmp_path, monkeypatch, _Docker(("vault", "vault", state)))
+    monkeypatch.setattr(dv, "ask", lambda *a, **k: "5")
+    assert tool._resolve_existing_volume({}, "x_vault_pg_data", ()) is False
+    assert said in capsys.readouterr().out
 
 
 @unit

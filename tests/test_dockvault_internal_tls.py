@@ -52,6 +52,8 @@ def _tool(tmp_path, env_text):
 def _docker(answers, calls):
     """A subprocess.run that records each docker command and answers by its first words."""
     def run(argv, *a, **k):
+        if list(argv[:3]) == ["docker", "ps", "--filter"]:
+            return _Proc(0, "")                 # whether a vault runs from another folder: none does
         calls.append(list(argv))
         for prefix, proc in answers:
             if list(argv[:len(prefix)]) == list(prefix):

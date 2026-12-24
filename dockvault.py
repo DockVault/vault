@@ -1285,6 +1285,19 @@ def project_containers(project, run=subprocess.run):
             for service, name, state in (row for row in rows if len(row) == 3)]
 
 
+def running_folders(project, run=subprocess.run):
+    """The folders the running vault containers of a Compose project were started from, as Compose noted them; [] when
+    none runs or Docker did not answer."""
+    fmt = '{{.Label "com.docker.compose.service"}}\t{{.Label "com.docker.compose.project.working_dir"}}'
+    try:
+        r = run(["docker", "ps", "--filter", "label=com.docker.compose.project=%s" % project, "--format", fmt],
+                capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    rows = [line.split("\t") for line in (getattr(r, "stdout", "") or "").splitlines()]
+    return sorted({row[1] for row in rows if len(row) == 2 and row[0] in OWN_SERVICES and row[1]})
+
+
 def _allowed_hosts_name(value):
     """The host name of ALLOWED_HOSTS's first entry that is not a wildcard (a bare name, or a full origin such as
     https://name:8443, which setup writes on a web port other than 443), in lower case as the application reads it
@@ -7849,6 +7862,38 @@ class DockVault:
                        "again. A .env written beside the sealed one, and sealed over it by a later lock, would lose "
                        "the sealed set's keys. Nothing changed." % what)
 
+    def _runs_from_elsewhere(self):
+        """The other folder on this computer whose vault runs under this deployment's project, or None. Every folder has
+        the same project and container names, so what is done here is done to that vault. A folder that is gone or holds
+        no .env was moved, and one whose .env has this one's keys was copied: this is the same deployment."""
+        for folder in running_folders(compose_project(self._admin_env(lenient=True)), run=subprocess.run):
+            if os.path.realpath(folder) == os.path.realpath(self.root):
+                continue
+            theirs = os.path.join(folder, os.path.basename(self._env_path()))
+            sealed = os.path.join(folder, os.path.basename(self._env_lock_path()))
+            if not os.path.exists(theirs) and not os.path.exists(sealed):
+                continue
+            try:
+                with open(theirs, encoding="utf-8", errors="replace") as handle:
+                    env = parse_env(handle.read())
+            except OSError:
+                return folder                   # sealed, or not ours to read
+            here = self._admin_env(lenient=True)
+            keys = ("ENCRYPTION_KEY", "VAULT_DB_PASSWORD")
+            if not all(env.get(key) and env.get(key) == here.get(key) for key in keys):
+                return folder
+        return None
+
+    def _refuse_beside_another(self, command):
+        """Stop ``command`` before it writes, starts, stops or deletes anything while a vault runs here from another
+        folder (_runs_from_elsewhere): it would be that vault that is replaced, stopped or deleted."""
+        folder = self._runs_from_elsewhere()
+        if folder:
+            self._fail("a vault is running on this computer from another folder, %s. One Docker runs one vault of this "
+                       "tool, so %s here would act on that one. Nothing was changed. To manage it, run the tool in "
+                       "%s. For a second vault, use another computer or virtual machine. If this folder is to take "
+                       "over from that one, copy its .env here first." % (folder, command, folder))
+
     def _atomic_write_secret(self, path, data):
         """Write `data` to `path` atomically (temp in the same dir -> fsync -> os.replace) and tighten
         perms to owner-only. The temp file is created mode-600 on POSIX so a secret is never briefly
@@ -8259,6 +8304,7 @@ class DockVault:
         if not ok:
             print(pal.paint("  Docker is not available: %s" % msg, "red"))
             raise SystemExit(2)
+        self._refuse_beside_another("start")
         self._refuse_a_taken_admin_port("start")
         # A deployment that builds from source is built from the checkout as it is (up --build): never one older than
         # the version the deployment has run, whose image would not start on the newer data (as restart and setup).
@@ -8378,6 +8424,7 @@ class DockVault:
         if not os.path.exists(self._env_path()):
             print(pal.paint("  .env is not present (locked?); nothing to stop by this tool.", "yellow"))
             return
+        self._refuse_beside_another("stop")
         print(pal.paint("  Stopping the deployment, keeping its containers (data volumes kept) ...",
                         "cyan"))
         try:
@@ -8407,6 +8454,7 @@ class DockVault:
             if not ok:
                 print(pal.paint("  Docker is not available.", "red"))
                 raise SystemExit(2)
+            self._refuse_beside_another("down")
             if not self._confirm_remove(args):
                 print(pal.paint("  Cancelled - nothing was removed.", "yellow"))
                 return
@@ -8450,6 +8498,7 @@ class DockVault:
             raise SystemExit(1)
         if os.path.exists(self._env_path()):
             self._refuse_incomplete_restore("restart")
+            self._refuse_beside_another("restart")
             # Before anything is built or taken down: on demand, the administration's port must be free to publish.
             self._refuse_a_taken_admin_port("restart")
             # Before anything is built or taken down: the address .env gives now may strand passkeys.
@@ -8670,6 +8719,7 @@ class DockVault:
         no_start = bool(args and getattr(args, "no_start", False))
         if not no_start:
             self._refuse_incomplete_restore("setup")
+            self._refuse_beside_another("setup")
         # "Start" rather than "Build + start": the deployment may be pulling a published release
         # rather than building, and for a fresh install the choice is not made until Settings.
         steps = ["Settings", "Write .env", "Certificate"] + ([] if no_start else ["Start", "Health check"])
@@ -10847,7 +10897,10 @@ class DockVault:
         .env is discarded rather than archived. Pointing at another .env (option 2) installs a real
         secret file, so the flag is cleared once that happens."""
         pal = self.pal
-        print(pal.paint("\n  Found an existing data volume from a previous deployment:", "yellow"))
+        # From here, or from a folder that was moved: a vault that runs from another one stopped setup at its start.
+        running = any(up and service in OWN_SERVICES for service, _name, up in self._project_containers() or [])
+        print(pal.paint("\n  Found the data volume of the vault that is running now:" if running else
+                        "\n  Found an existing data volume from a previous deployment:", "yellow"))
         print("    %s" % vol)
         print("  Postgres bakes the DB password into it on first init, so the CURRENT .env may not open")
         print("  it. Nothing has started yet - choose what to do (only 1 and 2 start the database):")
@@ -12653,6 +12706,7 @@ class DockVault:
         if not ok:
             self._fail(msg)
         env = self._load_env()
+        self._refuse_beside_another("reset")
         prefix = volume_prefix(env)
         names = set_volume_names(prefix)
         print(pal.paint("\n  RESET will PERMANENTLY DELETE this set's data:", "red"))
@@ -12829,6 +12883,7 @@ class DockVault:
         ok, msg = docker_available()
         if not ok:
             self._fail(msg)
+        self._refuse_beside_another("update")
         if not self._container_logs_readable():
             raise SystemExit(1)
         env = self._load_env()

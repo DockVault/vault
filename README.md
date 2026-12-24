@@ -1296,6 +1296,11 @@ secrets). Don't edit the prefix by hand; the management tool's **Volumes** menu 
   number: each new copy takes the number after the highest one there, even when a lower name is free),
   and lists them when run interactively.
 
+One Docker runs one vault of this tool: its containers have fixed names, whichever folder it was set up
+in. While a vault runs from another folder, `setup`, `start`, `restart`, `stop`, `down`, `update` and
+`reset` change nothing and name that folder. For a second vault, use another computer or virtual machine.
+To manage the same vault from a new folder, copy its `.env` there first.
+
 The secret check opens the set's database with the `.env`'s `VAULT_DB_PASSWORD`, then checks its
 `ENCRYPTION_KEY` against the key check the vault keeps in that database: a `.env` with the right
 password and another key is refused. A database with no key check yet (its vault never started) lets
