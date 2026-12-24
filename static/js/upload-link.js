@@ -163,10 +163,44 @@
   // Sends one file. Resolves to "sent", "secret" (the link wants its code, nothing sent), "stop" (the link is
   // not available: nothing more can be sent), "ended" (the same, seen while this file was sent) or "failed" (this
   // file did not go; the next may).
+  // A file whose try broke off keeps its upload (q.sid, and q.at: the parts already there) for the next try: the space
+  // it holds on the link is its own, and a second one beside it may find no room.
   async function sendOne(q, position, count) {
-    var file = q.file;
     setState(q, "Uploading…", null);
-    var resp = await openSession(file);
+    var goesOn = !!q.sid;
+    if (!goesOn) {
+      var refused = await begin(q);
+      if (refused) { return refused; }
+    }
+    var file = q.file, total = Math.max(1, Math.ceil(file.size / CHUNK));
+    for (; q.at < total; q.at++) {
+      var slice = file.slice(q.at * CHUNK, Math.min(file.size, (q.at + 1) * CHUNK));
+      var cr = await putChunk(q.sid, q.at, slice);
+      if (cr.status === 404) { q.sid = null; }
+      if (!q.sid && goesOn) { return sendOne(q, position, count); }    // it ended meanwhile: from the start
+      if (cr.status !== 200) { return notStored(q, "Failed while sending"); }
+      var filePct = (q.at + 1) * 100 / total;
+      setProgress(((position - 1) * 100 + filePct) / count);
+      msg("Uploading " + position + " of " + count + "… " + Math.round(filePct) + "%", null);
+    }
+    var fr = await complete(q.sid);
+    if (fr.status === 404) { q.sid = null; }
+    if (!q.sid && goesOn) { return sendOne(q, position, count); }
+    if (fr.status === 200) {
+      var done = await fr.json();
+      delivered.push({ name: file.name,
+                       size: done.size != null ? done.size : file.size, at: done.received_at || new Date().toISOString(),
+                       reference: done.reference || String(done.id || "").slice(0, 8).toUpperCase() });
+      setState(q, "Delivered", "ok");
+      q.state = "sent";
+      return "sent";
+    }
+    return notStored(q, fr.status === 409 ? await notFinalizedWhy(q, fr) : "Could not be finalized; try again");
+  }
+
+  // Opens the upload of one file: null once it is open, else what sendOne answers.
+  async function begin(q) {
+    var resp = await openSession(q.file);
     if (resp.status === 401) {
       var d = (await resp.json()).detail || {};
       var kind = d.secret_kind || "password";
@@ -181,27 +215,9 @@
 
     var sess = await resp.json();
     showOwnerMessage(sess.message);   // a protected link's message, now that its code has been accepted
-    var sid = sess.session_id;
-    var total = Math.max(1, Math.ceil(file.size / CHUNK));
-    for (var i = 0; i < total; i++) {
-      var slice = file.slice(i * CHUNK, Math.min(file.size, (i + 1) * CHUNK));
-      var cr = await putChunk(sid, i, slice);
-      if (cr.status !== 200) { return notStored(q, "Failed while sending"); }
-      var filePct = (i + 1) * 100 / total;
-      setProgress(((position - 1) * 100 + filePct) / count);
-      msg("Uploading " + position + " of " + count + "… " + Math.round(filePct) + "%", null);
-    }
-    var fr = await complete(sid);
-    if (fr.status === 200) {
-      var done = await fr.json();
-      delivered.push({ name: file.name,
-                       size: done.size != null ? done.size : file.size, at: done.received_at || new Date().toISOString(),
-                       reference: done.reference || String(done.id || "").slice(0, 8).toUpperCase() });
-      setState(q, "Delivered", "ok");
-      q.state = "sent";
-      return "sent";
-    }
-    return notStored(q, fr.status === 409 ? await notFinalizedWhy(fr) : "Could not be finalized; try again");
+    q.sid = sess.session_id;
+    q.at = 0;
+    return null;
   }
 
   // A file the server did not take, though the link was open when it began: where the link has ended meanwhile (its
@@ -215,10 +231,13 @@
 
   // What a 409 from /complete says, by the server's own detail: parts missing, a size that did not match, or
   // a session that cannot be completed. (A name already taken is never a refusal: it is stored under a new name.)
-  async function notFinalizedWhy(resp) {
+  // Only the first can go on, with every part sent again; for the others the next try begins a new upload.
+  async function notFinalizedWhy(q, resp) {
     var detail = null;
     try { detail = (await resp.json()).detail; } catch (e) { detail = null; }
+    q.at = 0;
     if (detail && detail.error === "incomplete") { return "Not every part arrived; try again"; }
+    q.sid = null;
     if (detail && detail.code === "size_mismatch") { return "Arrived with a different size than expected; try again"; }
     return "Could not be finalized; try again";
   }
