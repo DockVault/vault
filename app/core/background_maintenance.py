@@ -155,6 +155,10 @@ STEPS: list[Step] = [
     create_index("idx_chat_message_sender",
                  "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_chat_message_sender ON chat_messages (sender_id) "
                  "WHERE sender_id IS NOT NULL"),
+    # The files at the top of one vault, asked for by every page that shows it, every few seconds: without this
+    # PostgreSQL goes through those at the top of every vault, or through all the files of the one.
+    create_index("idx_file_vault_folder",
+                 "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_file_vault_folder ON files (vault_id, folder_id)"),
 ]
 
 _STATE_SQL = text(

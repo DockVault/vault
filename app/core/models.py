@@ -1238,6 +1238,9 @@ class File(Base):
     __table_args__ = (
         Index('idx_file_vault', 'vault_id'),
         Index('idx_file_folder', 'folder_id'),
+        # What an open folder is listed by. A file at the top of its vault has no folder, as every other vault's there:
+        # by idx_file_folder they are all gone through. An older database gets it as it gets the two below.
+        Index('idx_file_vault_folder', 'vault_id', 'folder_id'),
         Index('idx_file_expires', 'expires_at'),
         # What a deleted account's files are found by: without them, deleting one read this table through twice. An
         # older database gets them from app/core/background_maintenance.py.

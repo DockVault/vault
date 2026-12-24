@@ -9,6 +9,7 @@ the start in one that has the tables already (app/core/background_maintenance.py
 The first tests read the declarations. The others need docker: a real PostgreSQL, whose own counts say how many rows
 it read by going through a table.
 """
+import json
 import secrets
 import shutil
 import socket
@@ -19,6 +20,7 @@ import uuid
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateIndex
 
 from _bare_api_env import set_bare_api_env
@@ -26,6 +28,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from _throwaway_pg import reclaim_stale  # noqa: E402
+from app.api import api_server as api  # noqa: E402
 from app.core import background_maintenance as bm  # noqa: E402
 from app.core import models as m  # noqa: E402
 
@@ -39,7 +42,9 @@ FILES, FOLDERS, NAMED, MESSAGES, PEOPLE = 2_000, 500, 10_000, 5_000, 200
 TARGETS = {"idx_share_target_file": "shares", "idx_share_target_folder": "shares",
            "idx_public_link_target_file": "public_links", "idx_public_link_target_folder": "public_links",
            "idx_file_uploaded_by": "files", "idx_file_modified_by": "files",
-           "idx_chat_message_sender": "chat_messages"}
+           "idx_chat_message_sender": "chat_messages",
+           # Not for a deletion, but made in the same way: what a folder is listed by (the last test).
+           "idx_file_vault_folder": "files"}
 #: What is read through without the indexes: a table for every file and every folder, and once for each column that
 #: may name an account.
 ITEMS_WITHOUT = {"shares": (FILES + FOLDERS) * NAMED, "public_links": (FILES + FOLDERS) * NAMED}
@@ -330,3 +335,45 @@ def test_three_processes_that_start_at_once_build_each_index_once(engine, capsys
         out = capsys.readouterr().out
         assert "did not complete" not in out, out
         assert [out.count(f"{name} built") for name in sorted(TARGETS)] == [1] * len(TARGETS), out
+
+
+# ---------------------------------------------------------------------------------- the files of one folder of a vault
+
+def _most_rows_at_once(conn, vault, folder) -> tuple:
+    """How many files the folder's list has, and the most rows PostgreSQL took up in one step to find them."""
+    asked = api._rows_in(Session(conn), vault, folder)[1].statement.compile(dialect=conn.engine.dialect)
+    values = {k: str(v) if isinstance(v, uuid.UUID) else v for k, v in asked.params.items()}
+    (plan,) = conn.exec_driver_sql("EXPLAIN (ANALYZE, FORMAT JSON) " + str(asked), values).scalar_one()
+    plan = json.loads(plan) if isinstance(plan, str) else plan
+    steps, seen = [plan["Plan"]], []
+    while steps:
+        step = steps.pop()
+        steps.extend(step.get("Plans", ()))
+        seen.append(step["Actual Rows"] + sum(n for name, n in step.items() if name.startswith("Rows Removed")))
+    return plan["Plan"]["Actual Rows"], max(seen)
+
+
+@pytest.mark.docker
+def test_a_folders_list_reads_no_other_files(engine):
+    """Ten files at the top of a vault with a folder of 3,000, beside the thousands at the top of the other vaults."""
+    top, inside = 10, 3_000
+    with engine.connect() as c:
+        trans = c.begin()
+        # Whatever the tests above left.
+        c.execute(text("CREATE INDEX IF NOT EXISTS idx_file_vault_folder ON files (vault_id, folder_id)"))
+        c.execute(text("INSERT INTO vaults (id, owner_id, name, type, size_limit, total_size_bytes, file_count, "
+                       "team_key_version, dek_version, is_active) VALUES (md5('C')::uuid, md5('u')::uuid, 'C', "
+                       "'standard', 1000000000, 0, 0, 1, 1, true)"))
+        c.execute(text("INSERT INTO folders (id, vault_id, name) VALUES (md5('Cd')::uuid, md5('C')::uuid, 'd')"))
+        c.execute(text("INSERT INTO files (id, vault_id, folder_id, name, original_name, size_bytes, storage_path) "
+                       "SELECT md5('Cf' || n)::uuid, md5('C')::uuid, CASE WHEN n >= :top THEN md5('Cd')::uuid END, "
+                       "'f' || n, 'f' || n, 10, 'C' || n FROM generate_series(0, :n - 1) AS n"),
+                  {"n": top + inside, "top": top})
+        c.execute(text("ANALYZE files"))
+        vault, folder = c.execute(text("SELECT md5('C')::uuid, md5('Cd')::uuid")).one()
+        assert _most_rows_at_once(c, vault, None) == (top, top)
+        assert _most_rows_at_once(c, vault, folder) == (inside, inside)
+        # This is what it keeps away.
+        c.execute(text("DROP INDEX idx_file_vault_folder"))
+        assert _most_rows_at_once(c, vault, None)[1] >= inside
+        trans.rollback()
