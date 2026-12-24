@@ -10,9 +10,11 @@ row and a link-token row. The component itself is retired by an UPDATE of its st
 never deleted: the kept rows are sealed to it, and the table refuses to retire a component while a row that is not kept
 is sealed to it.
 
-A kept row is served to nobody and counts toward nothing. It goes when its person states that they opened their own
-row at the same epoch or generation, when a write replaces its generation's components, with its epoch, when its
-person's key rows are switched off, and with their account.
+A kept row is served to nobody and counts toward nothing. In this release it goes only with its vault or its person's
+account. The design has it go also when its person states that they opened their own row at the same epoch or
+generation, when a write replaces its generation's components, with its epoch at a retirement of old epochs, and when
+its person's key rows are switched off: none of these is built, and the version-3 wrap writer is not turned on before
+they are (app/core/crypto_policy.py).
 
 The locks (``lock_for_giving_up``) are taken in the house order: the rows of the vaults the write touches, in id order;
 the account row, FOR NO KEY UPDATE; the person's components. The set of vaults is then read again; one that grew rolls

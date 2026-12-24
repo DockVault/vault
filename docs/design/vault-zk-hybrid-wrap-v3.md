@@ -502,6 +502,9 @@ epoch nor a generation. The kept row:
   from a newer recovery kit found later. That read is `GET /ecc/keys/kept-rows` (`docs/pq-key-routes-v1.json`).
   It is never verified, reported, closed or written again: each such statement on it is refused
   (`not-reportable`, 10.1);
+- in this release goes only with its vault or its person's account. The endings of the next item are the
+  design's: none is built in this release, and the version-3 wrap writer is not turned on before they are
+  (section 15);
 - is deleted when its recipient states that they opened their served row at the same epoch or generation
   (operation `0x08`, `docs/design/vault-zk-key-proof-v1.md`, section 14.3: their own row of the same kind,
   sealed to their component in use, in the transaction that records the report; not when that row is
@@ -1671,7 +1674,7 @@ the envelope without the header in the last 30 days, signed out since or not, is
 last fetch and the date the wait ends (`docs/design/vault-private-key-envelope-v2.md`, section 14).
 
 The writer of version-3 wraps (`WRAP_V3_WRITER` in `app/core/crypto_policy.py`) stays off in 0.41.0, and is
-not turned on before four things are built: (1) the "verified" account statement, and with it a person's kept rows
+not turned on before five things are built: (1) the "verified" account statement, and with it a person's kept rows
 going once they have opened their row to their new key (3.3); (2) a loss read under the locks of a giving up that
 costs less than the whole one, which takes about two of the five seconds a giving up of 2,000 vaults of 50 epochs
 holds its locks; (3) a giving up that keeps a person's row of an epoch, or of a generation, unless the person's own
@@ -1685,8 +1688,11 @@ request of that worker waits with it; 0.41.0 accepts that stall, bounded by the 
 giving up on a loaded test host (`tests/test_giving_up_beside_writers_pg.py`): of 200 vaults of 10 epochs the locks
 are held about 1.1 seconds, and a sign-in, /health and a rename elsewhere are answered within 1.7 seconds of the end
 of the hold; of 2,000 vaults of 50 epochs about 10.5 seconds, every rename is answered busy within 6.5 seconds, and
-the rest within 3.5 seconds of being sent (1.3 to 2.4 without the giving up). `tests/test_wrap_writer_conditions.py`
-asks the build whether each is there,
+the rest within 3.5 seconds of being sent (1.3 to 2.4 without the giving up); (5) the endings of a kept row
+that 3.3 names besides its vault and its person's account: with its generation's replacement, with its epoch at a
+retirement of old epochs, and when its person's key rows are switched off, a removal among them. In this release a
+kept row goes only with its vault or its person's account: the one statement that deletes `key_wraps` rows, the
+giving up's, leaves the kept ones. `tests/test_wrap_writer_conditions.py` asks the build whether each is there,
 and fails if the writer is on while any is missing. Until then a kept row counts toward nothing, is served to
 nobody for use, and stands in the way of nothing (`tests/test_kept_rows_inert_pg.py`).
 

@@ -1,4 +1,4 @@
-"""The version-3 wrap writer (app/core/crypto_policy.py, WRAP_V3_WRITER) is not turned on before four things are
+"""The version-3 wrap writer (app/core/crypto_policy.py, WRAP_V3_WRITER) is not turned on before five things are
 built. This file asks the application itself, offline, whether each is:
 
 1. the "verified" account statement, and with it a person's kept rows going once they have opened their row to
@@ -6,12 +6,18 @@ built. This file asks the application itself, offline, whether each is:
    the server takes leaves the person's kept row of that epoch in place;
 2. a loss read under the locks of a giving up that costs less than the whole read. Missing while the giving up asks
    app/services/key_loss.py lost_vaults, the whole read, under its locks;
-3. a giving up that keeps a person's row of an epoch unless the person's own active key row of that epoch holds the
-   version-2 form. Missing while a row is deleted because somebody else's key row of the epoch holds it: a person
-   who holds an epoch only in the new form, beside a colleague who holds it in the old one, would lose it unnamed;
+3. a giving up that keeps a person's row of an epoch, or of a generation, unless the person's own active key row of it
+   holds the version-2 form. Missing while a row is deleted because somebody else's key row holds it, in a direct
+   vault or in a hierarchical one: a person who holds it only in the new form, beside a colleague who holds it in
+   the old one, would lose it unnamed;
 4. no route that waits for a vault's row on the event loop. Missing while a coroutine function of app/ asks for a
    vault's row FOR UPDATE in its own body: while it waits for the row a giving up holds, every request of its worker
-   waits with it (tests/test_giving_up_beside_writers_pg.py measures how long).
+   waits with it (tests/test_giving_up_beside_writers_pg.py measures how long);
+5. a kept row going with its generation's replacement, with its epoch at a retirement of old epochs, and when its
+   person's key rows are switched off (a removal among them). In this release a kept row goes only with its vault or
+   its person's account: missing while every statement of app/ that deletes key_wraps rows leaves the kept ones.
+   The day one such statement is written this check no longer finds the condition missing, and whoever writes it
+   brings this check up to the three endings, each asked of the build as the others are.
 
 Each check reads what the build does, not a flag written beside the writer: the day one of them is built, its check
 finds it, and the writer may be on only when none is missing.
@@ -41,6 +47,8 @@ VERIFIED = "the verified statement, with kept rows going once their person opene
 CHEAPER = "a loss read under the giving up's locks cheaper than the whole read"
 OWN_FORM = "a giving up that keeps a person's row unless their own key row of the epoch holds the version-2 form"
 LOOP = "no route that waits for a vault's row on the event loop"
+ENDINGS = ("a kept row going with its generation's replacement, with its epoch at a retirement of old epochs, and "
+           "when its person's key rows are switched off")
 APP = Path(__file__).resolve().parent.parent / "app"
 
 
@@ -89,22 +97,72 @@ def _whole_loss_read_under_the_locks(w, owner, loss) -> bool:  # noqa: F811
 
 
 def _kept_by_somebody_elses_old_form(w, owner) -> bool:  # noqa: F811
-    """Whether a giving up deletes a person's row of an epoch they hold only in the new form, because a colleague's
-    key row of that epoch, one who may not manage the vault, holds the version-2 form."""
+    """Whether a giving up deletes a person's row of an epoch, or of a generation, they hold only in the new form,
+    because a colleague's key row of it, one who may not manage the vault, holds the version-2 form: in a direct
+    vault, or in a hierarchical one. Missing if either row goes."""
+    return any([_gone_beside_a_colleagues_old_form(w, owner, team) for team in (False, True)])
+
+
+def _gone_beside_a_colleagues_old_form(w, owner, team: bool) -> bool:  # noqa: F811
+    """The world of the check above, in a direct vault (a direct row of epoch 1) or in a hierarchical one (a team
+    private-key row of generation 1, whose one epoch has its version-2 team wrap): whether the person's row goes."""
     who, public, in_use, pending = a_person(w, owner)
+    kind = "teampriv" if team else "direct"
     with w.factory() as db:
-        vault = kw.vault(db, who)
-        kw.key_row(db, vault, who, 1, version_2=False)
+        vault = kw.vault(db, who, team=team,
+                         team_key={"1": {"team_key_version": 1, "wrapped_dek": "w"}} if team else None)
+        kw.key_row(db, vault, who, 1, kind=kind, version_2=False)
         colleague, _key = kw.person(db)
         kw.member(db, vault, colleague)
-        kw.key_row(db, vault, colleague, 1, version_2=True)
-        row = kw.wrap(db, vault, who, in_use, 1)
+        kw.key_row(db, vault, colleague, 1, kind=kind, version_2=True)
+        row = kw.wrap(db, vault, who, in_use, 1, kind=kind)
         db.commit()
     sent = body(replaces=_sha(SEEDS), keeps=[pending], retires=[in_use], gives_up=in_use, lost=[])
     status, _h, answer = retire(w, who, public, sent)
     assert status == 200, answer
     with w.factory() as db:
         return db.get(m.KeyWrap, row) is None
+
+
+def key_wraps_deletions_that_take_kept_rows(root: Path = APP) -> list:
+    """The statements of the application that delete key_wraps rows without asking that they are not kept, as
+    (file, line): an ORM delete of KeyWrap (``delete(KeyWrap)``, ``query(KeyWrap ...).delete()``) without
+    ``kept_at.is_(None)`` in the statement, or SQL that deletes from key_wraps without ``kept_at IS NULL``."""
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.stmt) or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                                                     ast.ClassDef, ast.If, ast.For, ast.While,
+                                                                     ast.With, ast.Try)):
+                continue
+            said = ast.unparse(node)
+            orm = re.search(r"\bdelete\(\s*(m\.)?KeyWrap\b", said) or (
+                re.search(r"query\(\s*(m\.)?KeyWrap\b", said) and ".delete(" in said)
+            sql = re.search(r"DELETE\s+FROM\s+key_wraps\b", said, re.I)
+            if (orm and "kept_at.is_(None)" not in said) or (sql and not re.search(r"kept_at\s+IS\s+NULL", said, re.I)):
+                found.append((path.relative_to(root).as_posix(), node.lineno))
+    return found
+
+
+def test_the_endings_check_finds_a_deletion_that_takes_kept_rows_and_nothing_else(tmp_path):
+    """The check of the fifth condition finds a deletion of key_wraps rows that can take a kept one, by the ORM or by
+    SQL, and not one that asks that the row is not kept, nor a deletion from another table."""
+    (tmp_path / "rows.py").write_text(
+        "def keeps(db, sealed):\n"
+        "    db.execute(delete(KeyWrap).where(sealed, KeyWrap.kept_at.is_(None)))\n"
+        "def takes(db, vault_id):\n"
+        "    db.execute(delete(KeyWrap).where(KeyWrap.vault_id == vault_id))\n"
+        "def takes_too(db, vault_id):\n"
+        "    db.query(m.KeyWrap).filter(m.KeyWrap.vault_id == vault_id).delete()\n"
+        "def by_sql(c):\n"
+        "    c.execute(text('DELETE FROM key_wraps WHERE epoch < :e'))\n"
+        "def by_sql_keeping(c):\n"
+        "    c.execute(text('DELETE FROM key_wraps WHERE epoch < :e AND kept_at IS NULL'))\n"
+        "def other(db):\n"
+        "    db.execute(delete(KeyWrapReport))\n",
+        encoding="utf-8")
+    assert key_wraps_deletions_that_take_kept_rows(tmp_path) == [("rows.py", 4), ("rows.py", 6), ("rows.py", 8)]
 
 
 def vault_rows_waited_for_on_the_loop(root: Path = APP) -> list:
@@ -158,6 +216,8 @@ def _missing(w, owner, loss) -> list:  # noqa: F811
         missing.append(OWN_FORM)
     if vault_rows_waited_for_on_the_loop():
         missing.append(LOOP)
+    if not key_wraps_deletions_that_take_kept_rows():
+        missing.append(ENDINGS)
     return missing
 
 
@@ -168,6 +228,6 @@ def test_the_writer_is_not_on_while_any_condition_is_missing(world, owner, still
 
 
 def test_this_build_has_none_of_them(world, owner, still, loss):  # noqa: F811
-    """What the checks above find in this build: all four missing. The day one is built, this says so, and the
+    """What the checks above find in this build: all five missing. The day one is built, this says so, and the
     lines beside WRAP_V3_WRITER and this test are brought up to date with it."""
-    assert _missing(world, owner, loss) == [VERIFIED, CHEAPER, OWN_FORM, LOOP]
+    assert _missing(world, owner, loss) == [VERIFIED, CHEAPER, OWN_FORM, LOOP, ENDINGS]
