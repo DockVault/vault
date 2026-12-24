@@ -430,6 +430,10 @@ def test_the_rows_0_36_0_widened_say_so():
     assert notices.count("**New in 0.36.0:**") == 1 and "single sign-on" in notices.split("**New in 0.36.0:**")[1]
 
 
+def test_the_notes_row_names_the_revision_0_41_0_added():
+    assert "revision" not in _undescribed("notes") and "**New in 0.41.0:** `revision`" in _row_of("notes")
+
+
 def test_the_providers_row_says_whom_the_last_test_can_name_and_what_an_erase_does_there():
     # The summary of a test sign-in names who ran it, and its "would" line can name the account a sign-in of the
     # tested identity would link or create: an erase replaces such a username with its placeholder, as elsewhere, and

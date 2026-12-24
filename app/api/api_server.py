@@ -25055,6 +25055,8 @@ class NoteUpdate(BaseModel):
     title: Optional[str] = None
     body: Optional[str] = None
     is_favorite: Optional[bool] = None
+    # The note's revision this change of its title or text began from. A whole number: true is none.
+    revision: Optional[int] = Field(None, strict=True, ge=1, le=_INT4_MAX)
 
 
 class NoteSend(BaseModel):
@@ -25100,6 +25102,7 @@ def _note_dict(n) -> dict:
         "id": str(n.id),
         "title": n.title or "",
         "body": n.body or "",
+        "revision": n.revision,
         "is_favorite": bool(n.is_favorite),
         "adopted": bool(n.adopted),
         "sent_from": n.sent_from_name if n.sent_from_user_id else None,
@@ -25131,9 +25134,13 @@ def _answer_long(db, name: str, query, model, texts, page, as_rows, account_id, 
                              ended=asked_in and asked_in.ended, view=long_lists.its_own)
 
 
-def _get_owned_note(db, current_user, note_id):
+def _get_owned_note(db, current_user, note_id, *, to_change=False):
+    """``to_change``: under the lock its change takes, and so as the last change of it left it."""
     from app.core.models import Note
-    n = db.query(Note).filter(Note.id == note_id, Note.owner_id == current_user.id).first()
+    asked = db.query(Note).filter(Note.id == note_id, Note.owner_id == current_user.id)
+    if to_change:
+        asked = asked.populate_existing().with_for_update(of=Note, key_share=True)
+    n = asked.first()
     if not n:
         raise HTTPException(status_code=404, detail="Note not found")
     return n
@@ -25218,22 +25225,36 @@ async def update_note(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """Change a note of mine: its title, its text or its star; what is left out stays. ``revision``, the note's
+    ``revision`` as it was read before the change, keeps two changes of the title or the text from undoing each other:
+    when it is not the current one any more, nothing is changed and the answer is 409 with ``reason``
+    ``note_changed`` and the current ``revision``. Without it the change replaces whatever is there. Every change of
+    the title or the text raises the revision by one; the star neither raises it nor asks for it."""
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
-    n = _get_owned_note(db, current_user, note_id)
     edited = body.title is not None or body.body is not None
+    max_chars = _note_max_chars(db) if edited else None
+    n = _get_owned_note(db, current_user, note_id, to_change=edited)
     if edited:
+        if body.revision is not None and body.revision != n.revision:
+            raise RefusedWithMore(
+                status.HTTP_409_CONFLICT, detail="This note was changed meanwhile. Nothing was saved.",
+                more={"reason": "note_changed", "revision": n.revision})
         title, text = _clean_note_fields(
             n.title if body.title is None else body.title,
             n.body if body.body is None else body.body,
-            _note_max_chars(db))
-        n.title = title
-        n.body = text
+            max_chars)
+        if (title, text) != (n.title, n.body):
+            n.title = title
+            n.body = text
+            n.revision += 1
     if body.is_favorite is not None:
         n.is_favorite = bool(body.is_favorite)
-    db.commit()
+    # Read back before the lock goes: after it, the answer could be the text and the revision of a later save.
+    db.flush()
     db.refresh(n)
     out = _note_dict(n)
+    db.commit()
     if edited:  # starring a note is not recorded
         _audit_change(db, current_user, "note_updated", "note", note_id)
     return out
@@ -37450,6 +37471,9 @@ END $$;""",
             # credential was made (see both in models.py). Nullable, no default; an older release ignores them.
             "ALTER TABLE active_sessions ADD COLUMN IF NOT EXISTS surface VARCHAR(8)",
             "ALTER TABLE temporary_credentials ADD COLUMN IF NOT EXISTS minted_with_admin_power BOOLEAN",
+            # How often a note's title or text was changed (Note.revision). A constant default, so the table is not
+            # written anew, however large; an older release ignores the column, and its new notes get the default.
+            "ALTER TABLE notes ADD COLUMN IF NOT EXISTS revision INTEGER NOT NULL DEFAULT 1",
             # A case's export may carry conversations (app/core/case_export.py).
             "ALTER TABLE compliance_exports ADD COLUMN IF NOT EXISTS chat_ids JSON",
             *PQ_KEY_WRAPS_DDL,

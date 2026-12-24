@@ -161,6 +161,61 @@ def test_temp_session_has_no_notes(admin):
         admin.delete_user(u["id"])
 
 
+def test_the_revision_goes_up_with_the_text_alone_and_every_answer_says_it(admin):
+    a, b = admin.create_user(role="user"), admin.create_user(role="user")
+    ca, cb = _client_for(a), _client_for(b)
+    try:
+        n = _create(ca, "plan", "one")
+        path = f"/notes/{n['id']}"
+
+        def everywhere():
+            (listed,) = [x["revision"] for x in ca.get("/notes").json()["notes"] if x["id"] == n["id"]]
+            assert listed == ca.get(path).json()["revision"]
+            return listed
+        assert n["revision"] == everywhere() == 1
+        for change, now in (({"body": "two"}, 2), ({"title": "plan b"}, 3), ({"title": "c", "body": "three"}, 4),
+                            ({"is_favorite": True}, 4), ({"body": "three"}, 4),       # the star, and the same text
+                            ({"body": "four", "is_favorite": False}, 5)):
+            answer = ca.patch(path, json=change)
+            assert answer.status_code == 200, answer.text
+            assert answer.json()["revision"] == everywhere() == now, change
+        ca.post(f"{path}/send", json={"recipient_user_id": b["id"]}).raise_for_status()
+        (copy,) = cb.get("/notes/received").json()["notes"]
+        assert (copy["body"], copy["revision"]) == ("four", 1)
+        assert cb.post(f"/notes/{copy['id']}/adopt").json()["revision"] == 1
+        assert everywhere() == 5
+    finally:
+        admin.delete_user(a["id"])
+        admin.delete_user(b["id"])
+
+
+def test_a_save_that_began_from_an_older_text_changes_nothing(admin):
+    u = admin.create_user(role="user")
+    c = _client_for(u)
+    try:
+        n = _create(c, "plan", "one")
+        path = f"/notes/{n['id']}"
+        assert c.patch(path, json={"body": "from the first window", "revision": 1}).json()["revision"] == 2
+        now = c.get(path).json()
+        for change in ({"body": "from the second"}, {"title": "from the second"}, {"title": "x", "body": "y"},
+                       {"body": "from the second", "is_favorite": True}, {"body": "x" * 100_001}):
+            refused = c.patch(path, json={**change, "revision": 1})
+            assert refused.status_code == 409, refused.text
+            said = refused.json()
+            assert (said["reason"], said["revision"]) == ("note_changed", 2) and isinstance(said["detail"], str)
+            assert "from the first window" not in refused.text and "plan" not in refused.text
+            assert c.get(path).json() == now
+        assert c.patch(path, json={"body": "ahead", "revision": 3}).status_code == 409      # none there is yet
+        assert c.patch(path, json={"is_favorite": True, "revision": 1}).json()["is_favorite"] is True
+        assert c.patch(path, json={"body": "next", "revision": 2}).json()["revision"] == 3
+        assert c.patch(path, json={"body": "a script"}).json()["revision"] == 4            # as before, without it
+        for none in (0, -1, 2147483648, True, "4", 4.5):
+            assert c.patch(path, json={"body": "z", "revision": none}).status_code == 422, none
+        assert c.get(path).json()["body"] == "a script"
+    finally:
+        admin.delete_user(u["id"])
+
+
 def test_a_long_list_comes_whole_and_so_does_each_of_its_pages(admin):
     """A long list is sent in parts (app/core/long_lists.py); nothing of it is left out and nothing says so."""
     sender, receiver = admin.create_user(role="user"), admin.create_user(role="user")

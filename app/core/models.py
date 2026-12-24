@@ -2583,6 +2583,9 @@ class Note(Base):
     # DDL widens the same column on an already-deployed DB; here it makes create_all build it as TEXT.
     title = Column(Text, nullable=False, default='')
     body = Column(Text, nullable=False, default='')
+    # Goes up by one with every change of the title or the text (PATCH /notes/{id}), and with nothing else: a save that
+    # says which one it began from is refused when another came first. A sent copy begins at 1.
+    revision = Column(Integer, nullable=False, default=1, server_default='1')
     is_favorite = Column(Boolean, nullable=False, default=False)
     # A received copy carries who sent it; a self-authored note leaves these NULL. sent_from_user_id
     # SET NULL on the sender's deletion keeps the recipient's copy (only the attribution is lost).

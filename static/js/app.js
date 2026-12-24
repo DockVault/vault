@@ -29480,9 +29480,13 @@ function renderNoteView() {
     }
 }
 
+// What the editor holds: the note's id (null: a new one) and the revision of the text it was opened with. It is the
+// editor's own, one for each opening: a list read again meanwhile (static/js/follow.js) does not change it, so a save
+// always says what it began from.
 function openNoteEditor(note) {
     _notesState();
-    state.editingNoteId = note ? note.id : null;
+    state.noteEdited = { id: note ? note.id : null, revision: note ? note.revision : undefined, saving: false };
+    _noteFieldsRest(false);
     const t = document.getElementById('note-editor-title-input');
     const b = document.getElementById('note-editor-body-input');
     const h = document.getElementById('note-editor-title');
@@ -29493,22 +29497,131 @@ function openNoteEditor(note) {
     if (t) t.focus();
 }
 
+function _noteFieldsRest(on) {
+    ['note-editor-title-input', 'note-editor-body-input'].forEach((id) => {
+        const field = document.getElementById(id);
+        if (field) field.readOnly = on;
+    });
+}
+
+// Until its answer is there, what was sent cannot be taken back: the editor stays, and so does the text in it.
+function _noteIsBeingSaved() {
+    return !!(state.noteEdited && state.noteEdited.saving);
+}
+
+function _closeNoteEditor() {
+    if (!_noteIsBeingSaved()) closeModal();
+}
+
 async function saveNote() {
+    const edited = state.noteEdited;
+    if (!edited || edited.saving) return;       // pressed twice: the second would be refused for the first
     const t = document.getElementById('note-editor-title-input');
     const b = document.getElementById('note-editor-body-input');
-    const title = (t && t.value) || '';
-    const body = (b && b.value) || '';
-    if (!title.trim() && !body.trim()) { showError('A note needs a title or some text'); return; }
+    const typed = { title: (t && t.value) || '', body: (b && b.value) || '' };
+    if (!typed.title.trim() && !typed.body.trim()) { showError('A note needs a title or some text'); return; }
+    edited.saving = true;
+    _noteFieldsRest(true);
     try {
-        if (state.editingNoteId) {
-            await apiRequest('/notes/' + state.editingNoteId, { method: 'PATCH', body: JSON.stringify({ title, body }) });
-        } else {
-            await apiRequest('/notes', { method: 'POST', body: JSON.stringify({ title, body }) });
-        }
-        closeModal();
-        showSuccess('Note saved');
-        await loadNotes();
-    } catch (e) { showError((e && e.message) || 'Could not save the note'); }
+        const saved = edited.id
+            ? await apiRequest('/notes/' + edited.id,
+                { method: 'PATCH', body: JSON.stringify({ ...typed, revision: edited.revision }) })
+            : await apiRequest('/notes', { method: 'POST', body: JSON.stringify(typed) });
+        await _noteSaved(edited, saved, 'Note saved');
+    } catch (e) {
+        const why = edited.id && e && (e.reason === 'note_changed' ? 'changed' : e.status === 404 && 'deleted');
+        if (why === 'changed') await _noteChangedMeanwhile(edited, typed);
+        else if (why === 'deleted') await _noteDeletedMeanwhile(edited, typed);
+        else showError((e && e.message) || 'Could not save the note');
+    } finally {
+        edited.saving = false;
+        if (state.noteEdited === edited) _noteFieldsRest(false);
+    }
+}
+
+// The row of a note in the list as the server has it now, also where the list cannot be read again.
+function _noteIsNow(note) {
+    const row = (state.notes || []).find((n) => n.id === note.id);
+    if (row) Object.assign(row, note);
+}
+
+async function _noteSaved(edited, saved, said) {
+    edited.id = saved.id;
+    edited.revision = saved.revision;
+    edited.saving = false;
+    _noteIsNow(saved);
+    if (state.noteEdited === edited) closeModal();
+    showSuccess(said);
+    await loadNotes();
+}
+
+// A note as the server has it now; null when it was deleted.
+async function _noteFromServer(id) {
+    try { return await apiRequest('/notes/' + id, { silent: true }); }
+    catch (e) { if (e && e.status === 404) return null; throw e; }
+}
+
+function _askAboutNote(title, text, choices) {
+    return Dialogs.build({ id: 'note-meanwhile-modal', title, body: _el('p', null, text),
+        actions: [{ label: 'Go back to writing', value: null }, ...choices,
+                  { label: 'Keep mine as a new note', value: 'keep', primary: true }] }).result;
+}
+
+// Another window or device saved the note after this editor was opened. The text typed here stays in the editor until
+// it is saved, or given up for the other version by somebody who was told so.
+async function _noteChangedMeanwhile(edited, typed) {
+    let now;
+    try { now = await _noteFromServer(edited.id); } catch (_) { /* asked all the same */ }
+    if (now === null) { await _noteDeletedMeanwhile(edited, typed); return; }
+    // The very same text is there: this save came through before, and its answer was lost.
+    if (now && now.title === typed.title.trim() && now.body === typed.body) {
+        await _noteSaved(edited, now, 'Note saved');
+        return;
+    }
+    const choice = await _askAboutNote('This note was changed meanwhile',
+        'It was changed in another window or on another device while you were writing. '
+        + 'What you typed here is not saved yet.', [{ label: 'Show the other version', value: 'show' }]);
+    if (choice === 'keep') await _keepAsNewNote(edited, typed, 'Saved as a new note, beside the other version');
+    else if (choice === 'show') await _showTheOtherNote(edited, typed);
+}
+
+async function _noteDeletedMeanwhile(edited, typed) {
+    const choice = await _askAboutNote('This note was deleted meanwhile',
+        'It was deleted in another window or on another device while you were writing. '
+        + 'What you typed here is not saved yet.', []);
+    if (choice === 'keep') await _keepAsNewNote(edited, typed, 'Saved as a new note');
+}
+
+async function _keepAsNewNote(edited, typed, said) {
+    let kept;
+    try {
+        kept = await apiRequest('/notes', { method: 'POST', body: JSON.stringify(typed) });
+    } catch (e) {
+        showError(serverSaid(e, 'The new note could not be saved.') + ' What you typed is still in the editor.');
+        return;
+    }
+    const search = document.getElementById('notes-search');      // both are to be seen
+    if (search) search.value = '';
+    state.notesQuery = '';
+    await _noteSaved(edited, kept, said);
+}
+
+async function _showTheOtherNote(edited, typed) {
+    let now;
+    try {
+        now = await _noteFromServer(edited.id);
+    } catch (e) {
+        showError(serverSaid(e, 'The other version could not be loaded.') + ' What you typed is still in the editor.');
+        return;
+    }
+    if (!now) { await _noteDeletedMeanwhile(edited, typed); return; }
+    const sure = await showConfirm(`What you typed in "${typed.title.trim() || 'Untitled note'}" is not saved. `
+        + 'If you show the other version, your text is lost.', 'Show the other version?', null, 'Lose my text');
+    if (!sure) { await _noteChangedMeanwhile(edited, typed); return; }
+    _noteIsNow(now);
+    renderNotes();
+    openNoteEditor(now);
+    Dialogs.retake(document.getElementById('note-editor-modal'));
 }
 
 async function toggleNoteFavorite(id, on) {
@@ -31387,7 +31500,10 @@ function wireNotesOnce() {
     if (pubCreate) pubCreate.addEventListener('click', submitNotePublicLink);
     const pubCopy = document.getElementById('note-public-copy');
     if (pubCopy) pubCopy.addEventListener('click', copyNotePublicLink);
-    document.querySelectorAll('[data-note-close], [data-note-send-close], [data-note-view-close], '
+    document.querySelectorAll('[data-note-close]').forEach(el => el.addEventListener('click', _closeNoteEditor));
+    const editor = document.getElementById('note-editor-modal');
+    if (editor && window.Dialogs) Dialogs.guard(editor, _noteIsBeingSaved);
+    document.querySelectorAll('[data-note-send-close], [data-note-view-close], '
         + '[data-note-share-close], [data-note-public-close], [data-note-snapshot-close]').forEach(el =>
         el.addEventListener('click', closeModal));
 }
