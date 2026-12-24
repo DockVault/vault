@@ -109,9 +109,9 @@ def _decoded(text, chars: Optional[int] = None) -> Optional[bytes]:
 
 
 def suite_of_header(store, raw: Optional[bytes], length: Optional[int] = None, registry=None) -> str:
-    """The suite of a header store's value from its first bytes ``raw``: a version-2 value by its version and
-    purpose bytes; a value with no version-2 header by its length (``length``, in bytes, when known), among the
-    suites of its kinds that have no version. UNKNOWN when neither names one suite."""
+    """The suite of a header store's value from its first bytes ``raw``: one with a header by its version and purpose
+    bytes, and from version 4 on by the suite's id after them; a value with no such header by its length (``length``,
+    in bytes, when known), among the suites of its kinds that have no version. UNKNOWN when neither names one suite."""
     reg = _registry(registry)
     if raw is None:
         return UNKNOWN
@@ -119,6 +119,9 @@ def suite_of_header(store, raw: Optional[bytes], length: Optional[int] = None, r
     if raw[:len(V2_MAGIC)] == V2_MAGIC and len(raw) >= HEADER_BYTES:
         found = [s for s in usable
                  if s.params.get("version") == raw[4] and s.params.get("purpose") == raw[5]]
+        if raw[4] >= 4:          # the header names its suite (docs/design/vault-note-encryption-v1.md, section 4)
+            named = "0x" + raw[HEADER_BYTES:HEADER_BYTES + 2].hex()
+            found = [s for s in found if s.id == named]
     elif length is not None:
         found = [s for s in usable if "version" not in s.params and s.params.get("length") == length]
     else:

@@ -206,7 +206,7 @@ def test_every_kind_named_is_a_registry_kind():
 
 
 # Kinds the browser's library has and no column holds yet. The change that adds a column takes its kind off.
-NOT_KEPT_YET = {"wrap-note", "wrap-notelink"}
+NOT_KEPT_YET = {"wrap-notelink"}
 
 
 def test_every_wrap_kind_has_a_store_and_every_store_holds_a_wrap():

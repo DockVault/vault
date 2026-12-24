@@ -76,7 +76,7 @@ def _tables_in(source):
         table = re.search(r"(?m)^    __tablename__ = ['\"](\w+)['\"]", chunk)
         if table:
             out[table.group(1)] = {named or attr for attr, named in
-                                   re.findall(r"(?m)^    (\w+) = Column\((?:['\"](\w+)['\"])?", chunk)}
+                                   re.findall(r"(?m)^    (\w+) = (?:deferred\()?Column\((?:['\"](\w+)['\"])?", chunk)}
     for name, body in re.findall(r"(?ms)^\w+ = Table\(\s*['\"](\w+)['\"],(.*?)^\)", source):
         out[name] = set(re.findall(r"(?m)^    Column\(['\"](\w+)['\"]", body))
     return out

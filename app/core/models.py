@@ -13,7 +13,7 @@ from sqlalchemy import (
     Text, BigInteger, LargeBinary, Enum, Table, JSON, Index, CheckConstraint, UniqueConstraint, text, DDL,
     ForeignKeyConstraint, Computed
 )
-from sqlalchemy.orm import relationship, declarative_base, backref
+from sqlalchemy.orm import relationship, declarative_base, backref, deferred
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.engine import Engine as _SaEngine
 from sqlalchemy.ext.compiler import compiles
@@ -2672,10 +2672,10 @@ class Note(Base):
     """A personal note (title + free text), owned by ONE account.
 
     A WHOLE NEW TABLE, so init_db()'s create_all() builds it on already-deployed vaults without a
-    lightweight-migration entry (create_all never ALTERs). Notes are Standard/server-side (Q1 = a):
-    the server can read them; "hidden" is a UI privacy mask, not encryption. Every read/write MUST be
-    filtered to the requesting account (owner_id), and the FK cascades so deleting a user takes their
-    notes with it.
+    lightweight-migration entry (create_all never ALTERs). The server can read a note unless its owner had it
+    encrypted in the browser (the three ``sealed_`` columns); "hidden" is a UI privacy mask, not encryption. Every
+    read/write MUST be filtered to the requesting account (owner_id), and the FK cascades so deleting a user takes
+    their notes with it.
 
     "Send note" is a SNAPSHOT COPY, never a live share (Q2b): sending note N to user B inserts a NEW
     row owned by B with sent_from_user_id/-_name set and adopted=False — it appears in B's "sent to
@@ -2704,9 +2704,22 @@ class Note(Base):
     adopted = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    # The note as its owner's browser encrypted it (app/core/note_encryption.py): its key, wrapped, as base64, and its
+    # text, both of the note's current revision and as they came. The server opens neither. Three states:
+    # - readable: all three NULL, title and body are the note;
+    # - beside: key and text are there and sealed_at is NULL: title and body are still the note, and the encrypted one
+    #   waits for its browser to have read it back;
+    # - encrypted: sealed_at is set, and title and body hold the words of PLACEHOLDER_TITLE and PLACEHOLDER_BODY.
+    # Read only where they are asked for: a text can be megabytes long.
+    sealed_key = deferred(Column(Text, nullable=True), group='sealed')
+    sealed_text = deferred(Column(LargeBinary, nullable=True), group='sealed')
+    sealed_at = Column(DateTime, nullable=True)
 
     __table_args__ = (
         Index('idx_note_owner_adopted', 'owner_id', 'adopted'),
+        Index('idx_note_sealed', 'owner_id', postgresql_where=text('sealed_key IS NOT NULL')),
+        CheckConstraint('(sealed_key IS NULL) = (sealed_text IS NULL)', name='ck_note_sealed_pair'),
+        CheckConstraint('sealed_at IS NULL OR sealed_key IS NOT NULL', name='ck_note_sealed_at'),
     )
 
 

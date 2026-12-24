@@ -5,7 +5,8 @@ A wrap is stored in one of a few columns, and each column tells the suite of wha
 - by a **label** beside the value: a column of the same row (``vault_member_keys.wrapping_algorithm``), or a
   member of a JSON column (``method`` in ``vaults.key_encryption_metadata``);
 - by its own **header**: the version and purpose bytes that open a version-2 zero-knowledge value
-  (``docs/design/vault-zk-envelope-v2.md``, section 6.1), or the ``v`` member of a private-key envelope
+  (``docs/design/vault-zk-envelope-v2.md``, section 6.1), with the suite's id after them in a version-4 one
+  (``docs/design/vault-note-encryption-v1.md``, section 4), or the ``v`` member of a private-key envelope
   (``docs/design/vault-private-key-envelope-v1.md``, section 5);
 - by a **suite id** beside the value: an integer column of the same row that holds the registry id of the suite
   (``key_wraps.wrap_suite_id``, ``docs/design/vault-zk-hybrid-wrap-v3.md``, section 3.3).
@@ -50,7 +51,7 @@ class Store:
 
     ``kinds`` are the registry kinds of what the column holds; a column holds more than one only where a label
     tells them apart. ``label_column`` (and ``label_member``, for a JSON column) is where a ``LABEL`` store's
-    label is. ``purpose`` is the purpose byte of a ``HEADER`` store's version-2 header, and ``version_member``
+    label is. ``purpose`` is the purpose byte of a ``HEADER`` store's header, and ``version_member``
     the member that names a JSON value's version; a ``HEADER`` store has one of the two. ``entry_member`` is,
     for a column that holds a JSON object of entries, the member of each entry that holds the wrap. ``id_column``
     is where a ``SUITE_ID`` store's suite id is, and ``min_version`` the least header version of the suites its
@@ -126,6 +127,12 @@ STORES: Tuple[Store, ...] = (
         about="A version-3 wrap of a vault's key or a link's token, sealed in a member's browser to one component "
               "of a person or of a vault's team, header first, in base64. The row names its suite by its registry "
               "id, never by a label; its kind column says which of the five kinds it is.",
+    ),
+    Store(
+        "notes", "sealed_key", ("wrap-note",), HEADER, CLIENT,
+        purpose=0x08,
+        about="The key of a note its owner's browser encrypted, wrapped to the owner's own key, for one revision of "
+              "the note. The server checks the header and never opens it.",
     ),
     Store(
         "vault_key_proofs", "sealed_private_key", ("wrap-proofkey",), HEADER, CLIENT,
@@ -209,6 +216,8 @@ NOT_STORES: Tuple[NotAStore, ...] = (
     NotAStore("held_chat_attachments", "enc_meta", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("notes", "title", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("notes", "body", "field-seal", "Text sealed under a key the server derives."),
+    NotAStore("notes", "sealed_text", "content-zk",
+              "The text of a note its owner's browser encrypted, under the note's own key."),
     NotAStore("note_public_links", "title_snapshot", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("note_public_links", "body_snapshot", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("email_profiles", "smtp_password", "sealed-secret",

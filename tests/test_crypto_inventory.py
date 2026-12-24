@@ -58,8 +58,9 @@ def _random_tail(n=60):
     return os.urandom(n)
 
 
-def _header(version, purpose, tail=60):
-    return base64.b64encode(inv.V2_MAGIC + bytes([version, purpose, 0, 0]) + _random_tail(tail)).decode()
+def _header(version, purpose, tail=60, suite=0):
+    return base64.b64encode(inv.V2_MAGIC + bytes([version, purpose]) + suite.to_bytes(2, "big")
+                            + _random_tail(tail)).decode()
 
 
 class Seeds:
@@ -144,8 +145,10 @@ def seed(seeds: Seeds):
             seeds.add(store, {store.column: MARK + " not json"}, inv.UNKNOWN)
         else:
             for x in seeds.usable(store):
-                seeds.add(store, {store.column: _header(x.params["version"], x.params["purpose"])}, x.name)
+                named = int(x.id, 16) if x.params["version"] >= 4 else 0      # from version 4 on the header names it
+                seeds.add(store, {store.column: _header(x.params["version"], x.params["purpose"], suite=named)}, x.name)
             seeds.add(store, {store.column: _header(2, 0x7E)}, inv.UNKNOWN)
+            seeds.add(store, {store.column: _header(4, store.purpose, suite=0xFFFF)}, inv.UNKNOWN)
             seeds.add(store, {store.column: MARK + "-not-base64!"}, inv.UNKNOWN)
             seeds.add(store, {store.column: "QQ"}, inv.UNKNOWN)                       # shorter than a header
         # An absent value is no stored key: not counted.
