@@ -115,7 +115,7 @@ def test_a_complete_set_of_reports_is_accepted_and_joined(tmp_path, capsys):
 
 
 def test_the_runs_skips_are_printed_by_reason(tmp_path, capsys):
-    """Seven reports' skips are in seven logs. The join prints them together, the most frequent
+    """Each lane's skips are in its own log. The join prints them together, the most frequent
     reason first, so a test that stopped running shows in one place."""
     mail = '<skipped type="pytest.skip" message="no mail sink">tests/test_b.py:3: no mail sink</skipped>'
     windows = '<skipped type="pytest.skip" message="needs a real Windows host">x</skipped>'

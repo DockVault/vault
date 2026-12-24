@@ -186,7 +186,7 @@ def test_a_shards_time_limit_leaves_room_above_the_longest_a_shard_may_be():
     the 240 minutes the single job needed."""
     setup_minutes = 2
     limit = _SHARD["timeout-minutes"]
-    assert limit >= 1.25 * (_SHARDS.LONGEST / 60 + setup_minutes), limit
+    assert limit >= 1.27 * (_SHARDS.LONGEST / 60 + setup_minutes), limit
     assert limit <= 90
 
 

@@ -124,9 +124,10 @@ jobs:
   # minutes, stopping at its first failure, so that three unrelated failures took three rounds to
   # see. It ran the offline tests a second time, after preflight had passed them. On the recorded
   # times the stack tests take 382 minutes in all and about 38 in each of ten shards. A release run has
-  # nine more jobs beside the shards at one time, and this repository may have 20 at once: an eleventh
-  # shard would be the last that fits. The shards do not wait for preflight: a shard's result is known in
-  # about 41 minutes whatever the offline lane does, and the suite-report job needs both.
+  # nine more jobs beside the shards at one time, and the organisation may have 20 at once, in all of
+  # its repositories together: an eleventh shard would be the last that fits. The shards do not wait
+  # for preflight: a shard's result is known in about 41 minutes whatever the offline lane does, and
+  # the suite-report job needs both.
   #
   # The scenarios used to follow the suite in its job and took about 7.4 of its minutes. With
   # them in, the 0.32.6 job measured 49.5 minutes against a 60-minute cap, and the tests 0.33.0
