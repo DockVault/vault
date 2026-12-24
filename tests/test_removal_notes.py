@@ -3,6 +3,8 @@
 A deletion commits its row, then overwrites and removes the bytes. Each way of deleting a file is stopped here between
 the two, against a real (SQLite) database and real files, and the pruner's job then removes what is left: and only
 that. A file whose row stands, that a hold keeps, or that no deletion noted stays.
+
+The server runs on Linux. Those marked ``noted`` are skipped on Windows and run in the Ubuntu lanes.
 """
 import errno
 import gc
@@ -30,6 +32,7 @@ from app.services.vault_service import VaultService  # noqa: E402
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent.parent
+noted = pytest.mark.skipif(os.name == "nt", reason="Windows renames no file that is open, so no deletion writes a note")
 
 
 class _Stopped(BaseException):
@@ -153,6 +156,7 @@ def _purge(world):
     return [rel], lambda: legal_holds.purge(world.make, destroy=destroy)
 
 
+@noted
 @pytest.mark.parametrize("way", [_delete, _expire, _replace, _purge])
 def test_what_a_stop_leaves_is_removed_by_the_job_and_nothing_else_is(world, monkeypatch, way):
     other, never_noted = world.file(), world.blob()
@@ -173,6 +177,7 @@ def test_a_deletion_that_ends_leaves_no_note(world, way):
     assert not any((world.root / rel).exists() for rel in paths) and not world.notes()
 
 
+@noted
 def test_the_bytes_are_overwritten_before_they_go(world, monkeypatch):
     from app.services import encrypted_file_storage
     (rel,), delete = _delete(world)
@@ -184,6 +189,7 @@ def test_the_bytes_are_overwritten_before_they_go(world, monkeypatch):
     assert overwritten == [world.root / rel]
 
 
+@noted
 def test_a_deletion_that_does_not_commit_keeps_its_file(world, monkeypatch):
     file = world.file()
     rel, fid = file.storage_path, file.id
@@ -199,6 +205,7 @@ def test_a_deletion_that_does_not_commit_keeps_its_file(world, monkeypatch):
     assert (world.root / rel).read_bytes() == b"secret" and not world.notes()
 
 
+@noted
 def test_a_folder_stopped_part_way_keeps_the_files_it_did_not_reach(world):
     folder = m.Folder(id=uuid.uuid4(), vault_id=world.vault.id, name="f")
     world.db.add(folder)
@@ -250,6 +257,7 @@ def test_the_note_of_a_deletion_under_way_in_another_process_waits_until_that_pr
     assert world.sweep() == 1 and not (world.root / rel).exists() and not world.notes()
 
 
+@noted
 def test_a_vault_started_beside_another_database_removes_nothing(world, monkeypatch):
     """An older copy, or an empty one: it has no row of these files, and no word of their deletion either."""
     folder = m.Folder(id=uuid.uuid4(), vault_id=world.vault.id, name="f")
@@ -266,6 +274,7 @@ def test_a_vault_started_beside_another_database_removes_nothing(world, monkeypa
     assert all((world.root / rel).read_bytes() == b"secret" for rel in files.values())
 
 
+@noted
 def test_what_a_hold_keeps_leaves_no_note(world):
     """Its purge notes it when the time comes. Kept notes would be asked about at every pass, for years."""
     folder = m.Folder(id=uuid.uuid4(), vault_id=world.vault.id, name="f")
@@ -282,6 +291,7 @@ def test_what_a_hold_keeps_leaves_no_note(world):
     assert world.sweep() == 0 and not world.notes() and (world.root / paths[0]).exists()
 
 
+@noted
 def test_notes_that_wait_keep_no_other_from_its_turn(world, monkeypatch):
     waiting = [world.blob() for _ in range(5)]
     for rel in waiting:
@@ -300,6 +310,7 @@ def test_notes_that_wait_keep_no_other_from_its_turn(world, monkeypatch):
     assert not (world.root / left).exists() and all((world.root / rel).exists() for rel in waiting)
 
 
+@noted
 def test_when_the_disk_does_not_answer_the_note_waits(world, monkeypatch):
     rel = world.blob()
     world.note(rel)
@@ -338,6 +349,7 @@ def _hold(world):
     world.db.commit()
 
 
+@noted
 def test_while_a_hold_keeps_anything_of_the_vault_the_note_waits(world, monkeypatch):
     """Whenever it was placed: also after the file was deleted."""
     (rel,), delete = _delete(world)
@@ -350,6 +362,7 @@ def test_while_a_hold_keeps_anything_of_the_vault_the_note_waits(world, monkeypa
     assert world.sweep() == 1 and not (world.root / rel).exists()
 
 
+@noted
 def test_when_the_holds_cannot_be_asked_nothing_goes(world, monkeypatch):
     rel = world.blob()
     world.note(rel)
@@ -367,6 +380,7 @@ def test_when_the_holds_cannot_be_asked_nothing_goes(world, monkeypatch):
     assert world.sweep() == 1
 
 
+@noted
 def test_a_note_reaches_nothing_but_a_plain_file_of_a_vault(world, tmp_path):
     outside = tmp_path / "keep"
     outside.write_bytes(b"not the vault's")
@@ -387,6 +401,7 @@ def test_a_note_reaches_nothing_but_a_plain_file_of_a_vault(world, tmp_path):
     assert outside.read_bytes() == b"not the vault's" and (world.root / "_uploads" / "part").exists()
 
 
+@noted
 def test_a_note_never_finished_or_damaged_removes_nothing(world):
     rel = world.blob()
     where = world.root / removal_notes.DIRECTORY
@@ -445,6 +460,7 @@ def test_the_routes_that_delete_or_replace_a_file_say_that_the_disk_is_read_only
         assert "HTTP_503_SERVICE_UNAVAILABLE" in body[answer:body.index("    except ", answer + 8)], route
 
 
+@noted
 def test_a_pass_whose_time_is_up_leaves_the_rest_for_the_next(world):
     rel = world.blob()
     world.note(rel)
@@ -452,6 +468,7 @@ def test_a_pass_whose_time_is_up_leaves_the_rest_for_the_next(world):
     assert world.sweep() == 1
 
 
+@noted
 def test_it_is_a_job_of_the_pruner(world):
     rel = world.blob()
     world.note(rel)

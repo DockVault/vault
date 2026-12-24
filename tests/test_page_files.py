@@ -1,4 +1,6 @@
-"""The page's own files are sent compressed, and nothing else ever is (app/core/page_files.py)."""
+"""The page's own files are sent compressed, and nothing else ever is (app/core/page_files.py).
+
+The server runs on Linux. The one test that is skipped on Windows runs in the Ubuntu lanes."""
 import ast
 import asyncio
 import gzip
@@ -149,6 +151,8 @@ def test_a_missing_file_is_not_found_and_a_copy_has_no_address(site):
 FORMS = pytest.mark.parametrize("form", [{}, {"accept_encoding": "gzip"}], ids=["plain", "compressed"])
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps the time a file was made where Linux keeps that of its "
+                                            "last change of any kind (st_ctime)")
 @FORMS
 @pytest.mark.parametrize("name", ["js/a.js", "tiny.css"])
 def test_the_next_release_is_never_taken_for_this_one_by_its_time_and_size(site, form, name):

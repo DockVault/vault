@@ -3,6 +3,8 @@
 Most of these run a real uvicorn with the vault's settings for it, on both event loops it is served on (the web
 server's and the administration's own), with and without TLS, and speak to it in bytes. The last ones hold what the
 guard leans on in uvicorn: a new uvicorn that changes any of it fails there, by name.
+
+The server runs on Linux. Those marked ``counted`` are skipped on Windows and run in the Ubuntu lanes.
 """
 import asyncio
 import base64
@@ -10,6 +12,7 @@ import contextlib
 import gc
 import hashlib
 import inspect
+import os
 import re
 import socket
 import ssl
@@ -35,6 +38,9 @@ GET = b"GET /a HTTP/1.1\r\nHost: localhost\r\n\r\n"
 LAST = b"GET /a HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
 HOW = [pytest.param(dict(tls=t, stock=s), id=f"{'tls' if t else 'plain'}-{'asyncio' if s else 'uvloop'}")
        for t in (False, True) for s in (False, True)]
+
+counted = pytest.mark.skipif(os.name == "nt", reason="Windows does not say what it still holds of an answer, nor how "
+                                                     "much has come on a connection (TIOCOUTQ and TCP_INFO, on Linux)")
 
 
 @pytest.fixture(params=HOW)
@@ -419,6 +425,7 @@ def test_the_body_of_a_request_that_waits_is_not_read_either(server):
         except OSError:
             pass                            # nor does the system take all of it, where it has less room
         (place,) = s.connections.places
+        assert gs.wait_for(lambda: place.http._rest), "the second request has come"
         data, at = place.http._rest
         paused = place.http.flow.read_paused
         monitored.set()
@@ -523,6 +530,7 @@ def test_a_reader_that_was_fast_and_stops_costs_little_while_memory_is_short(ser
     assert stops(False) > 512 * KiB, "for ever after"
 
 
+@counted
 def test_a_reader_that_takes_a_little_now_and_then_does_not_stand_still(server, monkeypatch):
     monkeypatch.setattr(rg, "LOOK_SECONDS", 0.2)
     with server.connect() as c:
@@ -577,6 +585,7 @@ def test_one_that_asks_often_and_reads_nothing_stands_still_as_well(server, monk
         assert place.http.stands_still(time.monotonic(), 30), "by what it took, not by how long it took nothing"
 
 
+@counted
 def test_what_waits_below_tls_is_taken_too(server, monkeypatch):
     """Two pieces of 5 MiB wait with TLS, one in it and one below: who takes the lower one was seen to take nothing."""
     monkeypatch.setattr(rg, "ANSWER_PIECE", 100 * MiB)
@@ -661,6 +670,7 @@ def _closed_and_held(server, many=1):
     return held
 
 
+@counted
 def test_a_place_is_given_back_when_the_system_has_let_go(server, short_goodbye):
     (c,) = _closed_and_held(server)
     time.sleep(1)
@@ -675,6 +685,7 @@ def test_a_place_is_given_back_when_the_system_has_let_go(server, short_goodbye)
     c.close()
 
 
+@counted
 def test_and_at_once_when_the_other_side_has_gone(server, short_goodbye):
     held = _closed_and_held(server, 3)
     for c in held:
@@ -683,6 +694,7 @@ def test_and_at_once_when_the_other_side_has_gone(server, short_goodbye):
     assert gs.wait_for(lambda: not server.connections.places)
 
 
+@counted
 def test_or_when_nothing_was_taken_for_a_minute(server, short_goodbye, monkeypatch):
     assert rg.REST_STILL_SECONDS == 60
     monkeypatch.setattr(rg, "REST_STILL_SECONDS", 1.5)
@@ -703,6 +715,7 @@ def _lost(c):
     return said.count(b"x") < gs.App.SHORT
 
 
+@counted
 @pytest.mark.parametrize("path", [b"/short", b"/large"])
 def test_what_the_system_holds_of_one_that_is_ended_for_another_is_dropped(server, short_goodbye, monkeypatch, path):
     """Else each reader that reads nothing leaves its part behind, and the next one brings another."""
@@ -724,6 +737,7 @@ def test_what_the_system_holds_of_one_that_is_ended_for_another_is_dropped(serve
         c.close()
 
 
+@counted
 def test_an_idle_connection_whose_answer_is_still_on_its_way_is_a_reader(server):
     """A telephone on a poor line takes the end of an answer long after the server wrote it."""
     with _narrow(server, 4 * KiB) as c:
@@ -1112,6 +1126,7 @@ def test_a_handshake_older_than_ten_seconds_still_goes_after_those_with_nothing_
         assert [one for one in held if not one.ended] == left
 
 
+@counted
 @pytest.mark.parametrize("stock", [False, True], ids=["uvloop", "asyncio"])
 def test_of_six_the_idle_go_before_a_handshake_that_has_begun(monkeypatch, stock):
     monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(6))
@@ -2206,6 +2221,7 @@ def test_so_it_is_after_an_answer_that_came_before_the_body(monkeypatch, how, se
                 one.sendall(_head(b"/early", header, b"POST"))
                 assert _bodies(gs.heard(one, until=b"/early 0")) == ["/early 0"]
                 one.sendall(body)
+            assert gs.wait_for(lambda: [p.http._waits_for for p in s.connections.places] == ["next"] * 2), "both bodies"
             begun.sendall(GET[:10])
             t = time.monotonic()
             assert gs.closed(begun, 2.5), "and so has the next head, from its first byte"

@@ -11,6 +11,8 @@ reported. A scan that cannot be made is an error, never a pass.
 Here the scanner is replaced by a stand-in that answers as grype does, so every path runs offline:
 reading the pins, the policy, the allow-list and its end dates, the retries, and each way a scan can
 come back unusable.
+
+The scan runs on Linux. The one name that is skipped on Windows is asked in the Ubuntu lanes.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -468,7 +471,8 @@ def _cells(row):
 
 @pytest.mark.parametrize("name, shown", [
     ("/opt/a|b", None),
-    ("/opt/a\\|b\\", None),
+    pytest.param("/opt/a\\|b\\", None, marks=pytest.mark.skipif(
+        os.name == "nt", reason="a backslash cannot be in a file's name on Windows; the Ubuntu lanes ask it")),
     ("/opt/`a`/b`c", None),
     ("/opt/<details>/<!--", None),
     ("/opt/__init__/*a*/[b](c)/~~d~~/&amp;", None),
