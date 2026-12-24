@@ -49,10 +49,16 @@ const before = asked();
 await answer({ messages: [as(7, 'on its way')] });
 const after = asked();
 await answer({ messages: [as(6, 'first'), as(7, 'not delivered')] });
-out({ before, after, shows: shows(), left: waiting.length });
+const shown = shows();
+await tell('message');                                  // new messages alone, after it: only what is newer is asked for
+await tell('message');
+await answer({ messages: [] });
+await answer({ messages: [] });
+out({ before, after, later: asked().slice(2), shows: shown, left: waiting.length });
 """)
     assert out["before"] == ["?limit=50&after=6"]
     assert out["after"] == ["?limit=50&after=6", "?limit=50"], "read whole, once for both changes"
+    assert out["later"] == ["?limit=50&after=7"] * 2
     assert out["shows"] == [["m6", "first"], ["m7", "not delivered"]] and out["left"] == 0
 
 
@@ -177,6 +183,32 @@ out({ before, asked: asked(), shows: shows(), left: waiting.length });
     assert out["before"] == ["?limit=50&after=6", "?limit=50&after=3"]
     assert out["asked"] == out["before"] + ["?limit=50"]
     assert out["shows"] == [["m6", None]] and out["left"] == 0
+
+
+def test_older_messages_asked_for_while_the_chat_is_read_are_read():
+    """One read at a time: a press on "older messages" meanwhile was given the answer on its way, and brought nothing.
+    Mutation: that it waits (loadOlder): caught."""
+    source = (ROOT / "static" / "js" / "chat.js").read_text(encoding="utf-8")
+    method = source[source.index("        async loadOlder() {"):source.index("        scrollToEnd(smooth) {")]
+    out = _node("""
+const got = await (async () => {
+const t = { messages: [{ id: 'm6', seq: 6 }], loading: null };
+const thread = () => t;
+let over;
+t.loading = new Promise((yes) => { over = yes; });
+const loadThread = async (id, o) => { log.push(['older', t.loading === null, o]); };
+const view = { id: C1, older: {}, scroller: { scrollHeight: 0, scrollTop: 0 }, %s };
+const pressed = view.loadOlder();
+await settle();
+const meanwhile = says('older').length;
+t.loading = null;
+over();
+await pressed;
+return { meanwhile, asked: says('older'), off: view.older.disabled };
+})();
+out(got);
+""" % method.rstrip())
+    assert out == {"meanwhile": 0, "asked": [[True, {"before": 6}]], "off": False}
 
 
 # What the page asks at each change elsewhere, with the last word on the page: the SHIPPED functions, cut out of their
