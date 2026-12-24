@@ -22,17 +22,29 @@ KiB = 1024
 HELLO = b"SSH-2.0-Test\r\n"
 
 
-def _sent_until_closed(sock, data, most=64 * 1024 * KiB):
-    """How much of ``data``, again and again, goes out before the server ends the connection."""
+def _send_until_closed(sock, data, most=64 * 1024 * KiB):
+    """``data``, again and again, until the server ends the connection."""
     sock.settimeout(10)
-    sent = 0
     try:
-        while sent < most:
+        for _ in range(most // len(data)):
             sock.sendall(data)
-            sent += len(data)
     except OSError:
         pass
-    return sent
+
+
+class _Counted:
+    """The server's end of a connection; ``read`` gets the size of all that is read from it."""
+
+    def __init__(self, sock, read):
+        self._sock, self._read = sock, read
+
+    def recv(self, n):
+        data = self._sock.recv(n)
+        self._read.append(len(data))
+        return data
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
 
 
 @pytest.mark.parametrize("start", [
@@ -40,15 +52,17 @@ def _sent_until_closed(sock, data, most=64 * 1024 * KiB):
     HELLO + struct.pack(">I", pg.PACKET_BEFORE + 12) + b"\0" * 4,
     b"", b"no such line\r\n" * 10 + b"SSH-2.0-",
 ], ids=["the longest packet", "a little too long", "a line", "a line after others"])
-def test_what_has_no_end_is_not_read_on(connect, start):  # noqa: F811
-    sent = []
+def test_what_has_no_end_is_not_read_on(connect, monkeypatch, start):  # noqa: F811
+    """Counted where the server reads: how much the other end could send says little, since the systems hold megabytes
+    of it for a connection that nobody reads (Windows did 64 MB)."""
+    read, begin = [], pg.PacketGuard.__init__
+    monkeypatch.setattr(pg.PacketGuard, "__init__", lambda guard, sock: begin(guard, _Counted(sock, read)))
 
     def client(sock):
         sock.sendall(start)
-        sent.append(_sent_until_closed(sock, b"a" * 64 * KiB))
+        _send_until_closed(sock, b"a" * 64 * KiB)
     connect(client)
-    # What the systems at both ends hold for a connection comes on top of what the server read.
-    assert sent[0] < 32 * 1024 * KiB
+    assert 0 < sum(read) <= pg.PACKET_BEFORE
 
 
 @pytest.mark.parametrize("others", [b"", b"hello\r\n" * 5], ids=["the first", "after others"])
