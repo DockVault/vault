@@ -178,7 +178,7 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
         showConfirm: (message, title, typed, button) => dialog('confirm', message + (typed ? ` [${typed}]` : '')
             + (button ? ` <${button}>` : ''), title),
         showWarning: message => shown.push(['warning', message]),
-        showToast: message => shown.push(['warning', message]),
+        showToast: (message, type, ms) => shown.push(['warning', message, ms]),
         showPermissionDenied: message => shown.push(['denied', message]),
         showSuccess: message => shown.push(['success', message]), showInfo: message => shown.push(['info', message]),
         showError: message => shown.push(['error', message]),
@@ -196,6 +196,7 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
         document: {
             createElement: () => ({ style: {}, inside: [], remove() {}, appendChild(e) { this.inside.push(e); },
                 setAttribute(name, value) { this[name] = value; },
+                addEventListener(kind, does) { this[`on${kind}`] = does; },
                 append(...all) { this.inside.push(...all); }, replaceChildren(...all) { this.inside = all; },
                 click() { files.push([this.download, this.href]); } }),
             body: { appendChild() {} },
@@ -288,6 +289,16 @@ async function account({ hybrid = true, ...given } = {}) {
         rows: hybrid ? from.rows.map(r => ({ ...r })) : [], ...given });
     return { server, files };
 }
+
+/** An account whose key was begun, by a page that was closed before the end. */
+async function begun() {
+    return { rows: (await originals()).full.rows.map(r => ({ ...r, status: 'pending-pop', kit: null })) };
+}
+
+/** What the key window's line about the post-quantum key holds, a button last. */
+const lineOf = p => (p.status.inside.find(e => e.inside.length) || { inside: [] }).inside;
+const FINISH = 'Finish it now';
+const theButton = p => lineOf(p).find(e => e.textContent === FINISH);
 
 /** A library whose answer to the server's challenge is not in use yet: the last step on the way to a key. */
 function partMissing(lib) {
@@ -833,6 +844,48 @@ const scenarios = {
         return out;
     },
 
+    /** "Finish it now" in the key window. `free` tells at which moments the button could have been pressed again. */
+    async finish() {
+        const out = {};
+        const from = async (name, given, says = {}) => {
+            const { server } = await account({ ...await begun(), ...given });
+            const p = tab(server, { 'Finish your post-quantum key': 'old', ...says });
+            await p.refreshEncryptionKeyStatus();
+            await settled();
+            const before = server.text;
+            const free = [];
+            p.at = (event) => {
+                const button = theButton(p);
+                if (button && !button.disabled) free.push(event);
+            };
+            await theButton(p).onclick();
+            p.at = null;
+            await settled();
+            out[name] = { free, titles: p.titles(), says: lineOf(p).map(e => e.textContent),
+                again: !!theButton(p) && !theButton(p).disabled, rows: rows(server), same: server.text === before,
+                warned: p.warned(), files: p.files.length, releases: server.releases, left: p.left(),
+                stays: p.shown.some(([kind, , ms]) => kind === 'warning' && ms === 0),
+                console: p.shown.filter(([kind]) => kind === 'console').map(([, text]) => text) };
+        };
+        const last = '/ecc/keys/hybrid/pop';
+        await Promise.all([
+            from('finished', {}, SAVE_KIT),
+            from('no recovery key now', {}, { 'Save a recovery key': false }),
+            from('finished in another tab meanwhile', {}, { 'Finish your post-quantum key': async (p, server) => {
+                await flowsOf(server).setUp('old');
+                return 'old';
+            }, 'Save a recovery key': false }),
+            from('held back', { heldBack: true }, SAVE_KIT),
+            from('wrong passphrase', {}, { 'Finish your post-quantum key': 'x' }),
+            from('cancelled', {}, { 'Finish your post-quantum key': null }),
+            from('refused again', { fault: (n, m, r) => (r === last ? refusal(403, undefined, 'Forbidden') : null) }),
+            from('no answer again', { fault: (n, m, r) => (r === last ? 'before' : null) }),
+            from('the stored key does not come', { fault: (n, m, r) => (r === '/ecc/keys/private'
+                ? refusal(500, undefined, 'Server error: 500') : null) }),
+        ]);
+        return out;
+    },
+
     /** The person signs out at every dialog and every request of an operation. */
     async signedOut(name) {
         const LOSS = { 'You have a newer recovery key': true, 'Do you know your current passphrase?': true,
@@ -844,6 +897,12 @@ const scenarios = {
             unlock: [account, UNLOCK, p => p.zkEnsureUnlocked()],
             finish: [() => account({ hybrid: false }), UNLOCK,
                 async (p) => { await p.zkEnsureUnlocked(); await p.looked(); }],
+            finishNow: [async () => account(await begun()), { 'Finish your post-quantum key': 'old', ...SAVE_KIT },
+                async (p) => {
+                    await p.refreshEncryptionKeyStatus();
+                    await settled();
+                    if (theButton(p)) await theButton(p).onclick();
+                }],
             change: [account, CHANGE, p => p.zkChangePassphrase()],
             goOn: [async () => account({ text: (await originals()).plain.text,
                 loss: { vaults: [{ vault_id: 'one', whole: true, files: 1, epochs: [1] }], links_lost: 0 } }),
@@ -880,8 +939,10 @@ const scenarios = {
         const all = [...steps.map((_, i) => ({ stopAt: i + 1 })),
             ...Array.from({ length: uses }, (_, i) => ({ stopIn: i + 1 }))];
         for (let from = 0; from < all.length; from += 10) await Promise.all(all.slice(from, from + 10).map(once));
-        // The unlock is over before its last request, which looks at the keys in the background.
-        const over = w => w.got !== 'never ends' && !(name === 'unlock' && w.saved === steps.length);
+        // Over before its last requests: an unlock looks at the keys in the background, and the button's work writes
+        // the key window again.
+        const beside = { unlock: 1, finishNow: 3 }[name] || 0;
+        const over = w => w.got !== 'never ends' && w.saved <= steps.length - beside;
         const file = steps.indexOf('confirm: Check the file') + 1;
         return { steps, uses, wrong: went.filter(w => w.more || w.left || w.key || w.warned || over(w)
             || w.files !== (file && w.saved >= file ? 1 : 0)) };
@@ -906,6 +967,8 @@ const scenarios = {
         await from('in use', {});
         await from('no file saved', { rows: full.rows.map(r => ({ ...r, kit: null })) });
         await from('waiting', { hybrid: false, state: 'waiting' });
+        await from('not begun', { hybrid: false });
+        await from('not finished', await begun());
         await from('older server', { hybrid: false, older: true });
         await from('no answer', { fault: (n, m, r) => (r === '/ecc/keys/public' ? null : 'before') });
         return out;
@@ -968,13 +1031,17 @@ const scenarios = {
         const { server: due } = await account({ hybrid: false });
         const one = tab(due, UNLOCK);
         const said = [];
+        const lines = [];
         one.at = (event) => {
-            if (event !== 'POST /ecc/keys/hybrid') return;
-            said.push(one.openEncryptionKeyModal().then(() => window(one)));
+            if (event === 'POST /ecc/keys/hybrid') {
+                said.push(one.openEncryptionKeyModal().then(() => window(one)));
+            } else if (event === 'POST /ecc/keys/hybrid/pop') lines.push(lineOf(one).map(e => e.textContent));
         };
         await one.zkEnsureUnlocked();
         await one.looked();
-        out.unlock = { said: await Promise.all(said), rows: rows(due) };
+        await settled();
+        lines.push(lineOf(one).map(e => e.textContent));
+        out.unlock = { said: await Promise.all(said), rows: rows(due), lines };
         // The window is opened a second time while the first look is on its way, or just before it is drawn to the end.
         const { server: twice } = await account({});
         const two = tab(twice);

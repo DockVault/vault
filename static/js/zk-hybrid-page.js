@@ -300,6 +300,18 @@ function zkHybridOpen(envelope, passphrase, registeredPublicKeyPem) {
     return zkHybrid(true).unlock(envelope, passphrase, registeredPublicKeyPem);
 }
 
+// The unlock that is finishing the key beside the person's work: { signOuts, row }, `row` the line of the key window
+// that says so.
+let _zkHybridBesideWork = null;
+
+// Whether one is, for the person signed in now. Then the line is written again when it is over.
+function zkHybridWorksBeside(row) {
+    const work = _zkHybridBesideWork;
+    if (!work || work.signOuts !== _zkSignOuts) return false;
+    work.row = row;
+    return true;
+}
+
 // After an unlock, in the background: whether the stored key still holds the post-quantum key in use. Where there is
 // none yet and the server makes one now, it is made here, or finished if an earlier try broke off.
 async function zkHybridAfterUnlock(passphrase) {
@@ -317,8 +329,14 @@ async function zkHybridAfterUnlock(passphrase) {
                 + `account, Encryption key, and restore from ${from}. If you have no such file, change your passphrase `
                 + 'there: DockVault then goes on without that key.', 'warning', 20000);
         } else if (got.ready && !zkHybridServer().refused) {
-            const { state: now, kitSavedAt } = await step(() => flows.setUp(passphrase));
-            if (now === 'active' && !kitSavedAt) zkHybridRemindOfTheFile();
+            const work = _zkHybridBesideWork = { signOuts: _zkSignOuts, row: null };
+            try {
+                const { state: now, kitSavedAt } = await step(() => flows.setUp(passphrase));
+                if (now === 'active' && !kitSavedAt) zkHybridRemindOfTheFile();
+            } finally {
+                if (_zkHybridBesideWork === work) _zkHybridBesideWork = null;
+                if (work.row) zkHybridStatus(work.row);
+            }
         }
     } catch (e) {
         // Each try writes the stored key once more, so a server that makes none now is not tried at every unlock.
@@ -348,7 +366,7 @@ function zkHybridRemindOfTheFile() {
 
 // The post-quantum key beside an account key that stands already. It never fails the caller's own work: what went
 // wrong is said here. Where the server has not said by now that it makes such keys, the next unlock makes it.
-async function zkHybridSetUp(passphrase) {
+async function zkHybridSetUp(passphrase, finishes = false) {
     if (!zkHybridServer().makes) return;
     const step = _zkSteps();
     const flows = zkHybrid();
@@ -367,10 +385,7 @@ async function zkHybridSetUp(passphrase) {
         if (now !== 'active' || kitSavedAt) return;
     } catch (e) {
         zkHybridNote('set-up', e);
-        showWarning(e && e.begun ? 'Your encryption key is ready. A post-quantum key may have been added to it, but '
-            + 'the server did not say so. DockVault looks again, and finishes what is left, the next time you unlock '
-            + 'your key.' : 'Your encryption key is ready, but a post-quantum key could not be added to it. DockVault '
-            + `tries again at a later unlock. ${zkHybridSaid(e)}`);
+        await (finishes ? zkHybridSayNotFinished(e) : zkHybridSayNotMade(step, e));
         return;
     } finally {
         zkHybridMakingEnds();
@@ -386,6 +401,49 @@ async function zkHybridSetUp(passphrase) {
         if (/cancelled/i.test((e && e.message) || '')) return;
         showWarning(`Your encryption key is ready, but no recovery key was saved. ${zkHybridSaid(e, 'export')}`);
     }
+}
+
+async function zkHybridSayNotMade(step, e) {
+    if (e && e.begun) {
+        showWarning('Your encryption key is ready. A post-quantum key may have been added to it, but the server did '
+            + 'not say so. You can look, and finish it, under Your account, Encryption key.');
+        return;
+    }
+    // Once, and without an answer as if nothing had begun: the person waits for this.
+    const begun = await step(() => apiRequest('/ecc/keys/envelope-wait', { silent: true })
+        .then(wait => !!wait && wait.state === 'converted', () => false));
+    const next = begun ? 'You can finish it under Your account, Encryption key.'
+        : 'DockVault tries again at a later unlock.';
+    showWarning('Your encryption key is ready, but a post-quantum key could not be added to it. '
+        + `${next} ${zkHybridSaid(e)}`);
+}
+
+function zkHybridSayNotFinished(e) {
+    // The passphrase was typed for this: that it does not open the key says nothing of another tab.
+    const wrong = !!e && e.problem === 'elsewhere' && !!e.cause && e.cause.code === 'AUTH_FAILED';
+    showToast((e && e.begun ? 'Your post-quantum key may be finished, but the server did not say so. '
+        : 'Your post-quantum key is not finished yet. ') + zkHybridSaid(wrong ? e.cause : e), 'warning', 0);   // stays
+}
+
+// "Finish it now" in the key window. Somebody without a zero-knowledge vault is asked for the passphrase nowhere else,
+// so no unlock would finish the key for them.
+async function zkHybridFinish(button) {
+    const step = _zkSteps();
+    button.disabled = true;
+    try {
+        await step(() => zkFetchPrivateEnvelope());   // while the server holds it back, its code is asked for first
+        const passphrase = await zkHybridAskCurrent(
+            step, 'Enter your encryption passphrase.', 'Finish your post-quantum key');
+        await zkHybridSetUp(passphrase, true);
+    } catch (e) {
+        if (/cancelled/i.test((e && e.message) || '')) {
+            button.disabled = false;
+            return;
+        }
+        zkHybridNote('set-up', e);
+        zkHybridSayNotFinished(e);
+    }
+    refreshEncryptionKeyStatus();
 }
 
 // For the browser's console: what a failure was and what it came from, in the program's own names. Never its text.
@@ -472,12 +530,27 @@ async function zkHybridRestore(kit, typed = null) {
 async function zkHybridStatus(row) {
     const step = _zkSteps();
     let lines = [];
+    let finish = null;
     try {
+        const before = zkHybridWorksBeside(row);
         const { active, wait } = await step(() => zkHybrid(true).status());
-        lines = active ? ['Your post-quantum key is active.'] : ZkHybridKeys.aboutTheWait(wait, zkHybridDay);
-        if (active && !active.kit_acknowledged_at) {
-            lines.push('Export a recovery key: a file from before this key was made does not hold it.');
-        }
+        if (active) {
+            lines.push('Your post-quantum key is active.');
+            if (!active.kit_acknowledged_at) {
+                lines.push('Export a recovery key: a file from before this key was made does not hold it.');
+            }
+        } else if (zkHybridWorksBeside(row) || before) {
+            lines.push('DockVault is adding your post-quantum key now. This takes a few seconds.');
+        } else if (wait && wait.state === 'converted') {
+            // The stored key is in the newer format, so one was begun.
+            lines.push('Your post-quantum key is not finished yet. Your encryption key works as before.');
+            finish = document.createElement('button');
+            finish.type = 'button';
+            finish.className = 'btn btn-secondary btn-sm';
+            finish.style.marginTop = '8px';
+            finish.textContent = 'Finish it now';
+            finish.addEventListener('click', () => zkHybridFinish(finish));
+        } else lines = ZkHybridKeys.aboutTheWait(wait, zkHybridDay);
     } catch (e) {
         zkHybridNote('status', e);
     }
@@ -486,5 +559,5 @@ async function zkHybridStatus(row) {
         const line = document.createElement('div');
         line.textContent = text;
         return line;
-    }));
+    }), ...(finish ? [finish] : []));
 }
