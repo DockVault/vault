@@ -121,6 +121,25 @@ jobs:
             --dependency-audit "$RUNNER_TEMP/dependency-audit/dependency-audit.json" \
             --github-output "$GITHUB_OUTPUT"
 
+      # The release page's text is written again right before it is needed. It is written here too, and
+      # thrown away, because a text that GitHub's page does not hold is refused (release_notes.py says
+      # when), and that has to be known before two suites and a build.
+      - name: Refuse a release text that is too long
+        env:
+          RELEASE_SHA: ${{ steps.gate.outputs.sha }}
+          RELEASE_VERSION: ${{ steps.gate.outputs.version }}
+          NOTES_PREAMBLE: ${{ steps.gate.outputs.notes_preamble }}
+          PREVIOUS_TAG: ${{ steps.gate.outputs.previous_tag }}
+        run: |
+          python3 .github/scripts/release_notes.py \
+            --sha "$RELEASE_SHA" \
+            --version "$RELEASE_VERSION" \
+            --preamble "$NOTES_PREAMBLE" \
+            --previous-tag "$PREVIOUS_TAG" \
+            --repository-slug "$GITHUB_REPOSITORY" \
+            --web-files \
+            --out "$RUNNER_TEMP/release-body.md"
+
   # Every job of the Tests workflow, not one of them: the suite runs there as the offline lane and
   # six shards on six stacks, joined by a job that checks every test ran exactly once, beside the
   # configuration scenarios on a stack of their own, and this call succeeds only when all of them
@@ -682,9 +701,10 @@ jobs:
       # docs/release-notes/<version>.md when the release commit carries one, else the upgrade matrix's
       # notes for the version. A maintenance release's first line comes before it, and a link
       # comparing with the previous release after it. GitHub's generated notes (the commits since
-      # the previous tag) are not used. Nothing here refuses a release. It runs before the login: a
-      # script that fails stops the run before any image is published, never after, with an image
-      # out and no release page.
+      # the previous tag) are not used. A file too long for the page is shown in part, with a link to the
+      # whole, and a text too long for it is refused, which the validation job has already asked. It runs
+      # before the login: a script that fails stops the run before any image is published, never after,
+      # with an image out and no release page.
       - name: Write the release text
         env:
           RELEASE_SHA: ${{ needs.validate.outputs.sha }}

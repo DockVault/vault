@@ -251,6 +251,10 @@ The gate also decides what the release moves: `:vX.Y` when it is the newest rele
 release its notes compare against. A release from a `release/X.Y` branch says so in the first line
 of its notes. The release page's text is `docs/release-notes/X.Y.Z.md` of the tagged commit, or the
 matrix's `notes` for the release where that file is missing; a practice run shows it in its summary.
+A file longer than 60,000 characters is shown in part: what stands before its first heading, "In short",
+"Before you upgrade" and "Going back", which it must then have, and a link to the whole file at the tag.
+What readers must see on the page itself belongs in one of these. A text above 120,000 characters is
+refused by the validation job, since GitHub's page would lose its end; the offline tests refuse it earlier.
 
 ### When a release run fails
 
