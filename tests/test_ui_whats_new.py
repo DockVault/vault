@@ -214,6 +214,25 @@ def test_the_entry_stands_on_its_own_at_the_foot_of_the_menu(page: Page, person,
     expect(page.locator("#whats-new-section")).to_be_visible()
 
 
+@pytest.mark.parametrize("skin", ["v2", "v1"])
+@pytest.mark.parametrize("size", [{"width": 1280, "height": 256}, {"width": 320, "height": 256}], ids=["wide", "phone"])
+def test_in_a_very_low_window_the_foot_leaves_the_menu_its_room(page: Page, person, skin, size):
+    """1280 x 1024 at 400 % zoom is a window of 320 x 256: the entry is the menu's last one there, not above it."""
+    _sign_in(page, person, skin=skin)
+    page.set_viewport_size(size)
+    if size["width"] < 768:
+        page.click("#mobile-nav-toggle")
+        expect(page.locator("#sidebar")).to_be_in_viewport()
+    foot = page.locator("#sidebar .sidebar-foot")
+    assert foot.evaluate("e => getComputedStyle(e).position") == "static"
+    others = page.locator("#sidebar nav .sidebar-item:visible").all()
+    assert len(others) >= 5
+    for item in [*others, page.locator("#nav-whats-new")]:
+        item.click(trial=True, timeout=5000)        # scrolled to, and nothing stands over it
+    page.click("#nav-whats-new")
+    expect(page.locator("#whats-new-section")).to_be_visible()
+
+
 def test_a_new_account_is_told_nothing(page: Page, person):
     _sign_in(page, person)
     expect(page.locator("#nav-whats-new-dot")).to_be_hidden()

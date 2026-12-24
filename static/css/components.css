@@ -1274,6 +1274,11 @@ body.settings-mode .sidebar > .sidebar-nav:not(.sidebar-settings-nav) { display:
     margin-top: auto; margin-bottom: calc(-1 * var(--space-lg)); padding-top: var(--space-sm); padding-bottom: var(--space-sm);
     border-top: 1px solid var(--surface-3); background: var(--rail-bg, color-mix(in srgb, var(--surface-0) 35%, var(--surface-1)));
 }
+/* In a window as low as a page at 400 % zoom the foot would leave no room to press the menu: it stands at its end there. */
+@media (max-height: 300px) {
+    .sidebar { scroll-padding-bottom: 0; }
+    .sidebar-nav.sidebar-foot { position: static; }
+}
 
 .sidebar-item {
     display: flex;
