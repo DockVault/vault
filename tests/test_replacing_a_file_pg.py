@@ -480,6 +480,26 @@ def test_over_sftp_the_right_to_replace_is_asked_again_at_the_end(signed_in, mon
     assert _files(w) == {his_first: ("plan.txt", b"his first")} and len(_state(w).paths) == 1
 
 
+def test_a_move_to_another_vault_whose_file_goes_meanwhile_is_done(signed_in, monkeypatch):
+    """Deleted, or replaced by an upload of its name, once the copy was there: the answer was "not found", with the
+    copy in the other vault, the file it replaced gone and nothing recorded."""
+    w = signed_in
+    db = _session(w)
+    try:
+        service, me = vs.VaultService(db, PermissionService(db)), db.get(m.User, w.owner)
+        there = service.create_vault(name="there-" + secrets.token_hex(3), owner=me, description="d",
+                                     vault_type="standard", size_limit=16 * MIB).id
+        mine = uuid.UUID(_stored(w))
+        _once(monkeypatch, "delete_file", lambda: _stored(w, data=b"the new one"))
+        moved = service.move_file(mine, me, there, may_replace=frozenset(), replace_same_name=True).id
+        assert _files(w, there) == {str(moved): ("plan.txt", b"the old one")}
+        assert [kept for kept in _files(w).values()] == [("plan.txt", b"the new one")]
+        with pytest.raises(vs.FileNotFoundError):                       # gone before it was copied
+            service.move_file(mine, me, there)
+    finally:
+        db.close()
+
+
 def test_a_copy_and_a_move_say_it_too(signed_in):
     w = signed_in
     db = _session(w)

@@ -309,10 +309,11 @@ def test_a_copy_refused_as_its_row_is_written_keeps_the_volumes_words(monkeypatc
     assert refused.value.kind == "disk" and str(refused.value) == "found under the lock"
 
 
-def _folder_copy(monkeypatch, files, *, under=(), size_limit=None, stored=0):
+def _folder_copy(monkeypatch, files, *, under=(), size_limit=None, stored=0, gone=0):
     """copy_folder over a vault's rows in memory (the filters applied as the database would): the folder "top", the
     folders ``under`` it (name, parent), and the ``files`` (folder, bytes, expired). Beside the tree, a folder of the
-    vault holds a file of 100 GB the copy must not count. Returns the call, what it made and the service."""
+    vault holds a file of 100 GB the copy must not count; ``gone`` of the tree are deleted before the copy gets there.
+    Returns the call, what it made and the service."""
     from datetime import datetime, timedelta, timezone
     from _memory_db import MemoryDB
     from app.core.models import File, Folder
@@ -333,7 +334,12 @@ def _folder_copy(monkeypatch, files, *, under=(), size_limit=None, stored=0):
     svc._dest_folder_or_raise = lambda *a, **k: None
     svc._assert_not_into_self_or_descendant = lambda *a, **k: None
     made = []
-    svc._copy_folder_recursive = lambda folder, user, vault_id, parent, counter: made.append(folder.name) or folder
+
+    def copied(folder, user, vault_id, parent, counter):
+        made.append(folder.name)
+        counter[0] = 1 + len(under) + sum(not expired for _name, _size, expired in files) - gone
+        return folder
+    svc._copy_folder_recursive = copied
     return (lambda: svc.copy_folder(folders["top"].id, SimpleNamespace(id="u"), vault.id, None)), made, svc
 
 
@@ -354,6 +360,19 @@ def test_a_folder_copy_the_volume_has_no_room_for_is_refused_before_it_makes_a_f
     volume["free"] = 6 * GIB + 2                            # it leaves exactly the floor
     copy()
     assert made == ["top"]
+
+
+def test_a_folder_copy_that_found_less_than_it_measured_is_not_called_whole(monkeypatch, volume):
+    """The folder deleted, or emptied, as it was being copied: the copy was answered as done with files missing."""
+    import app.services.vault_service as vs
+    volume["free"] = 100 * GIB
+    files = [("top", 10, False), ("sub", 10, False), ("sub", 10, True)]
+    copy, made, _svc = _folder_copy(monkeypatch, files, under=[("sub", "top")], gone=3)
+    with pytest.raises(vs.SourceChangedError) as said:
+        copy()
+    assert str(said.value) == ("The folder was changed or deleted while it was being copied. The copy holds 1 of its 4 "
+                               "files and folders.")
+    assert made == ["top"] and said.value.copy_id
 
 
 def test_a_folder_copy_past_the_vaults_limit_or_the_item_limit_makes_nothing(monkeypatch, volume):

@@ -135,6 +135,17 @@ def released_backfill_query(db, cred_model, session_model, now: datetime):
     )
 
 
+def before_their_sessions(db, cred_model, cred_ids) -> None:
+    """The credentials ``cred_ids`` (None: a session of none) are the caller's until its transaction ends, taken in the
+    order of their ids before it ends a session of theirs. What changes or deletes a credential holds it and then ends
+    its sessions, and so does a connection that closes; whoever wrote the session first and freed the credential's
+    slot after it waited for one of them as that one waited for it (app/services/sign_in.py, the order of the locks)."""
+    ids = {c for c in cred_ids if c is not None}
+    if ids:
+        (db.query(cred_model.id).filter(cred_model.id.in_(ids)).order_by(cred_model.id)
+         .with_for_update(key_share=True).all())
+
+
 def release_for_session(db, cred_model, session_model, session_token, when: datetime = None) -> bool:
     """The connection-close hook's DB effect: end the session behind ``session_token`` and, if it is a
     temporary-credential session, RELEASE that credential's cap slot. State-derived from the server's

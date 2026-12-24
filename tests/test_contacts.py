@@ -1003,6 +1003,22 @@ def test_asking_someone_who_asked_you_makes_contacts_whatever_became_of_your_own
     assert _notices(w, w.ada) == [], "bob's request's notice goes from ada's bell"
 
 
+def test_a_request_answered_before_its_notice_was_written_leaves_none(town, monkeypatch):
+    """Two people ask each other at once: ada's request is there, bob's answers it, and only then ada's writes its
+    notice. It stayed in bob's bell, of a request that was gone."""
+    w = town
+    write, asks = api._notify_users, []
+
+    def later(user_ids, ntype, *a, **k):
+        if ntype == C.NOTICE_REQUEST and not asks:
+            asks.append(_ask(w, w.bob, "ada"))
+        return write(user_ids, ntype, *a, **k)
+    monkeypatch.setattr(api, "_notify_users", later)
+    assert _ask(w, w.ada, "bob") == {"status": "sent"} and asks == [{"status": "sent"}]
+    assert len(_rows(w, "contacts")) == 1 and _rows(w, "contact_requests") == []
+    assert _notices(w, w.bob) == [] and [n[0] for n in _notices(w, w.ada)] == ["contact_accepted"]
+
+
 def test_a_decline_or_a_withdrawal_that_changes_nothing_answers_404_and_records_nothing(town, monkeypatch):
     w = town
     _ask(w, w.ada, "bob")

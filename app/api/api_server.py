@@ -111,7 +111,7 @@ from app.config.branding import branding
 from app.services.auth_service import AuthService, InvalidCredentialsError, AccountLockedError, SessionLimitExceededError, RateLimitExceededError as AuthRateLimitExceededError
 from app.services.auth_service import SignInThroughProviderError
 from app.core.authorization import PermissionService, PermissionDeniedError, ResourceNotFoundError, AuthorizationError
-from app.services.vault_service import VaultService, PasswordRequiredError, InvalidPasswordError, FileTooLargeError, StorageLimitExceeded, RateLimitExceededError, FileNotFoundError, FileServiceError, VaultNotFoundError, FolderNotFoundError, DuplicateNameError, NameTakenError, DestinationGoneError, _name_match_filter, is_refundable_serve_failure
+from app.services.vault_service import VaultService, PasswordRequiredError, InvalidPasswordError, FileTooLargeError, StorageLimitExceeded, RateLimitExceededError, FileNotFoundError, FileServiceError, VaultNotFoundError, FolderNotFoundError, DuplicateNameError, NameTakenError, DestinationGoneError, SourceChangedError, _name_match_filter, is_refundable_serve_failure
 from app.services.vault_service import require_file_scope, require_folder_scope, require_item_scope, require_download_scope, require_preview_scope, folder_ancestry, filter_listing_for_scope, folder_is_navigable
 from app.services.vault_service import name_as_kept, said_when_its_vault_went, vault_is_gone
 from app.core import live_session
@@ -371,6 +371,13 @@ GONE_MEANWHILE = "what a request had read was deleted before it wrote"
 MADE_MEANWHILE = "what a request was making had been made before it wrote"
 
 
+def _was_refused_as_gone(said: str) -> bool:
+    """Whether ``said``, what a session with a refused write in it says of itself, names a row that was gone: a record
+    of what was done whose account was deleted at that moment, where the route goes on without its record."""
+    return ("Original exception was: (psycopg2.errors.ForeignKeyViolation)" in said
+            and "[SQL: DELETE" not in said)
+
+
 def _what_another_did_meanwhile(exc) -> Optional[str]:
     """What another request did between what this one read and what it wrote (app/core/lock_wait.py), where ``exc`` is
     how the database said so: a row it had read is gone, or one that may be there once was made. None for any other
@@ -386,9 +393,12 @@ def _what_another_did_meanwhile(exc) -> Optional[str]:
         return GONE_MEANWHILE
     # A row read again (Session.refresh) that is gone is named only by the words of the library's general error.
     gone = (isinstance(exc, (_StaleDataError, ObjectDeletedError))
+            or isinstance(exc, _PendingRollbackError) and _was_refused_as_gone(str(exc))
             or type(exc) is _InvalidRequestError and str(exc).startswith("Could not refresh instance")
             or isinstance(exc, ValidationError) and any(        # it says what an answer's model met only in words
-                error["type"] == "get_attribute_error" and str(error["ctx"]["error"]).startswith("ObjectDeletedError:")
+                error["type"] == "get_attribute_error"
+                and (str(error["ctx"]["error"]).startswith("ObjectDeletedError:")
+                     or _was_refused_as_gone(str(error["ctx"]["error"])))
                 for error in exc.errors(include_input=False, include_url=False)))
     return GONE_MEANWHILE if gone else None
 
@@ -499,7 +509,8 @@ async def _lock_wait_ran_out_handler(request: StarletteRequest, exc: Exception):
 
 
 from sqlalchemy.exc import (  # noqa: E402
-    IntegrityError as _IntegrityError, InvalidRequestError as _InvalidRequestError, OperationalError as _OperationalError)
+    IntegrityError as _IntegrityError, InvalidRequestError as _InvalidRequestError,
+    OperationalError as _OperationalError, PendingRollbackError as _PendingRollbackError)
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError as _StaleDataError  # noqa: E402
 app.add_exception_handler(_OperationalError, _lock_wait_ran_out_handler)
 
@@ -9112,8 +9123,12 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
                         "reset and you were signed out everywhere. A link to choose a new one was sent to your "
                         "email address."), by=_actor_text(by_name), target=account_targets.SIGN_IN)
             return {"emailed": True, "reset_link": None, "expires_in_minutes": None}
-    link = _mint_reset_link(db, user, base_url, created_by_id=by.id if by is not None else None,
-                            made_by_other=by is not None)
+    try:
+        link = _mint_reset_link(db, user, base_url, created_by_id=by.id if by is not None else None,
+                                made_by_other=by is not None)
+    except Exception:  # noqa: BLE001  the promotion stands: never "try again", which finds an administrator already
+        db.rollback()
+        link = None
     _, ttl = _password_reset_policy(db)
     if link:
         try:
@@ -9410,6 +9425,11 @@ def _account_lost_standing(db, user, *, actor, because) -> _LostStanding:
     # is made. Its key is left free, so the rows that name the account are written without waiting for it.
     if user is not None and getattr(user, "id", None) is not None:
         db.query(User.id).filter(User.id == user.id).with_for_update(key_share=True).first()
+        if because == "deleted":
+            # They go after its sessions: before_their_sessions (app/core/temp_cred_slot.py)
+            from app.core.models import TemporaryCredential
+            (db.query(TemporaryCredential.id).filter(TemporaryCredential.user_id == user.id)
+             .order_by(TemporaryCredential.id).with_for_update(key_share=True).all())
     withdrawn = _withdraw_requests_of(db, user, actor=actor, because=because)
     keys = _report_keys_added_by(db, user, actor=actor, because=because)
     auditor_rights.after_lost_standing(db, user, actor=actor, because=because)
@@ -24084,12 +24104,17 @@ def _claim_resolved_share(db: Session, share: Share, current_user: User, request
             File.id == share.target_file_id, file_expiry.live_clause()).first():
         raise HTTPException(status_code=403, detail="That share is no longer available.")
 
-    existing = db.query(ShareClaim).filter(
-        ShareClaim.share_id == share.id, ShareClaim.user_id == current_user.id).first()
-    if existing:
+    def already_theirs():
+        existing = db.query(ShareClaim).filter(
+            ShareClaim.share_id == share.id, ShareClaim.user_id == current_user.id).first()
+        if existing is None:
+            return None
         if existing.revoked:
             raise HTTPException(status_code=403, detail="Your access to this share was revoked.")
         return _share_claim_dict(existing, share)  # idempotent re-open
+
+    if (theirs := already_theirs()) is not None:
+        return theirs
 
     # Serialize the recipient-limit check + insert against the share row, so concurrent claims by
     # DIFFERENT users cannot over-admit past max_recipients (a plain count-then-insert would race; the
@@ -24100,6 +24125,9 @@ def _claim_resolved_share(db: Session, share: Share, current_user: User, request
     if locked is None or locked.status == "revoked":            # while this waited
         db.rollback()
         raise HTTPException(status_code=410, detail="That share has been revoked.")
+    if (theirs := already_theirs()) is not None:                # the same claim, sent twice, holds its place
+        db.rollback()
+        return theirs
     if locked.max_recipients is not None:
         active = db.query(ShareClaim).filter(
             ShareClaim.share_id == share.id, ShareClaim.revoked.is_(False)).count()
@@ -25591,6 +25619,9 @@ async def send_contact_request(
                           title=f"{current_user.username} wants to add you as a contact",
                           body="Open Contacts to accept or decline.", target=contacts.NOTICE_TARGET,
                           dedup_prefix=f"contact_request:{delivery.request_id}")
+            if not contacts.still_waits(db, delivery.request_id):
+                # Answered before its notice was written, when there was none to take away.
+                _forget_notice(found[0], f"contact_request:{delivery.request_id}:{found[0]}")
             target = db.query(User.email, User.username).filter(User.id == found[0]).first()
             if target is not None and target[0]:
                 _fire_action_email_bulk(db, contacts.EMAIL_ACTION, [(target[0], target[1])],
@@ -33369,15 +33400,22 @@ async def copy_folder_endpoint(
             # Asked again once the copy has its slot, here in the thread it runs in: the session, the scope, the
             # vault's access or password, or the folder itself may have changed while it waited.
             user = _admitted(current_user, again=True)
-            new_id = str(vault_service.copy_folder(folder_id, user, body.dest_vault_id,
-                                                   body.dest_parent_folder_id).id)
+            partial = None
+            try:
+                new_id = str(vault_service.copy_folder(folder_id, user, body.dest_vault_id,
+                                                       body.dest_parent_folder_id).id)
+            except SourceChangedError as e:         # what was copied stays, and is recorded
+                partial, new_id = e, str(e.copy_id)
             audit_logger.log_action(
-                action='folder_copy', status='success', user=user, resource_type='folder',
+                action='folder_copy', status='failure' if partial else 'success', user=user, resource_type='folder',
                 resource_id=str(folder_id),
                 details={'vault_id': str(vault_id), 'new_folder_id': new_id,
                          'dest_parent_folder_id': (str(body.dest_parent_folder_id)
-                                                   if body.dest_parent_folder_id else None)},
+                                                   if body.dest_parent_folder_id else None),
+                         **({'count': partial.copied, 'total': partial.found} if partial else {})},
                 ip_address=client_ip)
+            if partial:
+                raise partial
             return new_id
 
         transfer_slot = await _admitted_holding_no_connection(db, account, copies=True)
@@ -33385,7 +33423,7 @@ async def copy_folder_endpoint(
         # audit row commits there too.
         new_id = await off_loop.run_to_end_on_session(db, _copy_folder_and_record)
         return {'message': 'Folder copied', 'id': new_id}
-    except DuplicateNameError as e:
+    except (DuplicateNameError, SourceChangedError) as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except HTTPException:
         raise
@@ -33904,7 +33942,9 @@ def _end_web_session(db, session_token: str, user_id=None, keep_notices: bool = 
 
 def _end_the_session_of(db, session, keep_notices: bool = False) -> bool:
     """End the session of the row ``session`` as _end_web_session says; whether this call ended it. Commits."""
-    from app.core.models import ActiveSession
+    from app.core.models import ActiveSession, TemporaryCredential
+    from app.core.temp_cred_slot import before_their_sessions
+    before_their_sessions(db, TemporaryCredential, {session.temp_credential_id})
     row = db.query(ActiveSession).filter(ActiveSession.id == session.id)
     ended = row.filter(ActiveSession.revoked == False).update(  # noqa: E712
         {ActiveSession.is_active: False, ActiveSession.revoked: True}, synchronize_session=False) == 1
@@ -33913,9 +33953,8 @@ def _end_the_session_of(db, session, keep_notices: bool = False) -> bool:
             {ActiveSession.is_active: False}, synchronize_session=False)
     if session.temp_credential_id is not None:
         from app.core.temp_cred_slot import release_ended_session_slots
-        from app.core.models import TemporaryCredential as _TC_ended
         db.flush()
-        release_ended_session_slots(db, _TC_ended, ActiveSession, {session.temp_credential_id})
+        release_ended_session_slots(db, TemporaryCredential, ActiveSession, {session.temp_credential_id})
     # The devices this sign-in turned notices on for get no more (app/core/push_notices.py): a shared computer never
     # shows the next person the last one's. A sign-out nobody asked for keeps them, without names, until the
     # sign-in's renewal limit.
@@ -34930,6 +34969,9 @@ async def cleanup_expired_sessions():
                 ).all()
 
                 if expired_sessions:
+                    from app.core.models import TemporaryCredential
+                    from app.core.temp_cred_slot import before_their_sessions
+                    before_their_sessions(db, TemporaryCredential, {s.temp_credential_id for s in expired_sessions})
                     _ended_tc = set()
                     for session in expired_sessions:
                         session.is_active = False
@@ -34942,8 +34984,7 @@ async def cleanup_expired_sessions():
                     # is_used/is_active on the credential.
                     if _ended_tc:
                         from app.core.temp_cred_slot import release_ended_session_slots
-                        from app.core.models import TemporaryCredential as _TC_end
-                        release_ended_session_slots(db, _TC_end, ActiveSession, _ended_tc)
+                        release_ended_session_slots(db, TemporaryCredential, ActiveSession, _ended_tc)
                     db.commit()
                     print(f"🧹 Cleaned up {len(expired_sessions)} expired session(s)")
 

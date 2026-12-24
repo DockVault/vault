@@ -543,3 +543,25 @@ def test_somebody_whose_own_transfers_are_in_the_way_is_told_so():
     said = S._busy_response(S.OwnBusy(retry_after=20, waiting=3, limit=16))
     assert (said.status_code, said.headers) == (503, {"Retry-After": "20"})
     assert said.detail == "Too many of your transfers are running. Try again in a few seconds."
+
+
+def test_a_folder_copy_that_is_not_whole_is_refused_with_its_words_and_recorded(monkeypatch):
+    """What it copied stays, so the activity log holds it, as a failure and with the numbers."""
+    copy = uuid.uuid4()
+
+    async def scenario():
+        world = _World(monkeypatch, TransferAdmission(limit=1, max_waiting=4, wait_seconds=30),
+                       fail_with=S.SourceChangedError(copy, 3, 7))
+        rows = []
+        monkeypatch.setattr(S, "AuditLogger", lambda db: SimpleNamespace(log_action=lambda **k: rows.append(k)))
+        with pytest.raises(S.HTTPException) as refused:
+            await _call("folder copy", world)
+        return refused.value, rows, world.gate.stats()
+
+    refused, (row,), after = run_coroutine(scenario())
+    assert refused.status_code == 409
+    assert refused.detail == ("The folder was changed or deleted while it was being copied. The copy holds 3 of its 7 "
+                              "files and folders.")
+    assert row["action"] == "folder_copy" and row["status"] == "failure"
+    assert (row["details"]["new_folder_id"], row["details"]["count"], row["details"]["total"]) == (str(copy), 3, 7)
+    assert after["in_flight"] == 0, "its slot was not given back"

@@ -206,16 +206,6 @@ def _files_in(db, folder_id) -> int:
     return (q.filter(File.folder_id.is_(None)) if folder_id is None else q.filter(File.folder_id == folder_id)).count()
 
 
-def _arrived_copy(db, folder_id, before: int):
-    """The copy a move stored in ``folder_id`` (a folder this press made) before it stopped, or None: when the folder
-    holds more files than its ``before``, the newest of them (the press moves one file at a time)."""
-    from app.core.models import File
-    if _files_in(db, folder_id) <= before:
-        return None
-    return (db.query(File).filter(File.folder_id == folder_id)
-            .order_by(File.created_at.desc(), File.id.desc()).first())
-
-
 def move_received_files(db, user, receiver, main_vault_id, *, ip_address=None) -> dict:
     """Move what ``receiver``'s drop vault holds into ``main_vault_id`` (see the module), as ``user``, on ``db``, in
     the link's turn. Returns what moved, what did not and why, and how many files are left for the next press."""
@@ -276,20 +266,17 @@ def move_received_files(db, user, receiver, main_vault_id, *, ip_address=None) -
         arrived = _files_in(db, dest)
         try:
             new = service.move_file(file_id, user, main_vault_id, dest)
-        except FileNotFoundError:
+        except FileNotFoundError:                   # before its copy was stored
             db.rollback()
-            # Gone before its copy was stored: not moved. Gone after, as move_file came to remove it: the copy is in
-            # the main vault and nothing is left in the link's vault, which is what a move leaves.
-            new = _arrived_copy(db, dest, arrived)
-            if new is None:
-                answer["not_moved"].append(dict(entry, reason=FILE_GONE))
-                continue
-            entry = dict(entry, note=ORIGINAL_GONE)
+            answer["not_moved"].append(dict(entry, reason=FILE_GONE))
+            continue
         except Exception as e:  # noqa: BLE001 -- the file stays in the drop vault, whole; the next one is tried
             db.rollback()
             both = _files_in(db, dest) > arrived and db.query(File.id).filter(File.id == file_id).first() is not None
             answer["not_moved"].append(dict(entry, reason=FILE_IN_BOTH if both else _reason(e)))
             continue
+        if getattr(new, "original_went", False):    # after: nothing is left there, which is what a move leaves
+            entry = dict(entry, note=ORIGINAL_GONE)
         new_id = str(new.id)
         answer["moved"].append(dict(entry, new_id=new_id))
         audit.log_action(

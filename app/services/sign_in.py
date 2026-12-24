@@ -125,6 +125,9 @@ ADMINISTRATION_PASSKEY_SET_UP = "A passkey is added at the web address; set up a
 #       (app/core/last_admin.py removes_last_admin, which goes on to lock every administrator's row), and by a save of
 #       the general settings (before_a_settings_save: after the departments' turn, before the row of the settings);
 #   4. the account's row (users), read under a lock or written;
+#   4a. a temporary credential's row, before the rows of its sessions (app/core/temp_cred_slot.py
+#       before_their_sessions): where it is changed or deleted, where a connection of its closes, a sign-out or the
+#       sweep ends a session of its, and where its account is deleted;
 #   5. a row of credential_changes or of auditor_grants, read under a lock or written (an account that loses
 #      its standing has its open requests and its auditor right locked: after its turn, on every route);
 #   5a. the turns of the secure rooms the account is an admin of, in the order of their ids (app/core/rooms.py

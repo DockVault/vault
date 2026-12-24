@@ -766,6 +766,15 @@ def take_pair_turn(db, a, b) -> None:
     _take_turn(db, f"{first}:{second}")
 
 
+def _keep_the_two(db, a, b) -> None:
+    """The accounts of both stay until ``db``'s transaction ends, or their deletion, begun before, is waited for: then
+    they are gone. Taken before their request is changed. A contact names both, so writing one waits for an account that
+    is being deleted, and that deletion waits for the request it takes along: the two waited for each other."""
+    from app.core.models import User
+    for user_id in ordered(a, b):
+        db.query(User.id).filter(User.id == user_id).with_for_update(read=True, key_share=True).first()
+
+
 def take_asking_turn(db, user_id) -> None:
     """A person's turn at asking, before their waiting requests are counted against PENDING_CAP: two sent at once
     count each other. Taken before a pair's turn, never after one."""
@@ -887,6 +896,7 @@ def accept(db, me_id, request_id, *, now: Optional[datetime] = None):
     requester = found.from_user_id
     db.rollback()
     take_pair_turn(db, me_id, requester)
+    _keep_the_two(db, me_id, requester)
     found = _incoming(db, me_id, request_id, (PENDING, DECLINED))
     if found is None:
         db.rollback()
@@ -908,6 +918,13 @@ def _incoming(db, me_id, request_id, states):
             .filter(ContactRequest.id == request_id, ContactRequest.to_user_id == me_id,
                     ContactRequest.state.in_(states), User.is_active == True)  # noqa: E712
             .populate_existing().first())
+
+
+def still_waits(db, request_id) -> bool:
+    """Whether the request waits for its target's answer now."""
+    from app.core.models import ContactRequest
+    return db.query(ContactRequest.id).filter(ContactRequest.id == request_id,
+                                              ContactRequest.state == PENDING).first() is not None
 
 
 def _active(user_id):

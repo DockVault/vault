@@ -33,7 +33,7 @@ from app.core import tripwire_expected as expected  # noqa: E402
 from app.core.models import (AuditLog, ChatGroupCall, ChatGroupCallParticipant, ChatGroupInvite,  # noqa: E402
                              ContactRequest, OtpCode, RoleEnum,
                              SecondFactorAction, SecondFactorEnrollment, SecondFactorRecoveryCode, SecurityAlert,
-                             TripwireExpected, User)
+                             TemporaryCredential, TripwireExpected, User)
 from test_tripwire import ADDRESS, DETECTOR, EVIDENCE, USER_ID, _rows, db_factory, wired  # noqa: E402,F401
 from _route_walk import served_routes  # noqa: E402
 
@@ -391,8 +391,8 @@ def db(monkeypatch):
                     column.server_default = sa.schema.DefaultClause(sa.text("CURRENT_TIMESTAMP"))
         copies.create_all(engine)
         # An account that loses its standing has its places in group calls read too (ended after the commit), and one
-        # that is deleted what it asked of others (its notices are taken back).
-        for model in (ChatGroupCall, ChatGroupCallParticipant, ChatGroupInvite, ContactRequest):
+        # that is deleted what it asked of others (its notices are taken back) and its temporary credentials.
+        for model in (TemporaryCredential, ChatGroupCall, ChatGroupCallParticipant, ChatGroupInvite, ContactRequest):
             model.__table__.create(engine)
         session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
         monkeypatch.setattr(otp_service, "_resolve_redis", lambda redis: None)

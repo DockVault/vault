@@ -7,12 +7,14 @@ nothing caught it ("Stay signed in", an administrator's change of an account's s
 that settles many accounts held the turn) the answer was the 500 of an unknown failure, which no client tries
 again. Offline: the handler by itself, where it is registered, and one request through the application.
 """
+import inspect
 import json
 import types
+import uuid
 
 import pytest
 from pydantic import BaseModel, ConfigDict, ValidationError
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
@@ -338,3 +340,32 @@ def test_another_misuse_of_the_library_is_the_error_it_was(capsys):
         with pytest.raises(InvalidRequestError) as raised:
             run_coroutine(S.app.exception_handlers[InvalidRequestError](_request(), error), timeout=30)
         assert raised.value is error and capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("route, body", [
+    ("rename_file", lambda S: {"rename_data": S.FileRename(new_name="b")}),
+    ("copy_file_endpoint", lambda S: {"body": S.ItemMoveCopy(dest_vault_id=uuid.uuid4())}),
+    ("move_file_endpoint", lambda S: {"body": S.ItemMoveCopy(dest_vault_id=uuid.uuid4())}),
+    ("move_folder_endpoint", lambda S: {"body": S.FolderMoveCopy(dest_vault_id=uuid.uuid4())}),
+    ("copy_folder_endpoint", lambda S: {"body": S.FolderMoveCopy(dest_vault_id=uuid.uuid4())}),
+])
+def test_a_place_that_went_is_not_a_name_that_is_taken(monkeypatch, route, body):
+    """The folder or vault a file was to lie in is deleted as it is written: busy, and the next try says that it is
+    gone. These routes answer a name taken meanwhile themselves, and called this one the same."""
+    S = _api()
+    asked = inspect.unwrap(getattr(S, route))
+    brings = {name: None for name in inspect.signature(asked).parameters}
+    db = types.SimpleNamespace(rollback=lambda: None)
+    brings.update(vault_id=uuid.uuid4(), db=db, request=_request(), **body(S))
+    brings["folder_id" if "folder_id" in brings else "file_id"] = uuid.uuid4()
+
+    def said(pgcode):
+        def refused(*a, **k):
+            raise IntegrityError("INSERT INTO files", {}, types.SimpleNamespace(pgcode=pgcode))
+        monkeypatch.setattr(S.VaultService, "get_vault", refused)
+        db.query = refused                       # some of them ask for the vault's rules first
+        with pytest.raises((IntegrityError, S.HTTPException)) as answered:
+            run_coroutine(asked(**brings))
+        return answered.value
+    assert S._what_another_did_meanwhile(said(S.FOREIGN_KEY_VIOLATION)) == S.GONE_MEANWHILE
+    assert said(S.UNIQUE_VIOLATION).status_code == 409

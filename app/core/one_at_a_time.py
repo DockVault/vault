@@ -86,8 +86,9 @@ def as_it_stands(db, row, *, to_delete=False):
     """``row`` read once more, under the lock that the change of it which follows would take anyway (``to_delete``: its
     deletion); None where another request deleted it since. For a route that looked before it wrote: another request
     may come between the two (app/core/lock_wait.py), and of two that delete or end the same thing at once the second
-    would do it, say so and record it once more. Asked right before the change, so no lock comes earlier than it did;
-    what the session holds of the row unsaved is lost."""
+    would do it, say so and record it once more. Asked right before the change, so no lock comes earlier than it did,
+    but before those of what the session holds unsaved: that is written at the commit, after this. What it holds of the
+    row itself unsaved is lost."""
     from sqlalchemy import inspect
     there, kind = inspect(row), type(row)
     of_it = [column == value for column, value in zip(there.mapper.primary_key, there.identity)]

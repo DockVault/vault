@@ -3161,6 +3161,8 @@ async def retire_dek_versions(
     # this vault in the session, and a locked query alone would return it unrefreshed.
     locked = (db.query(Vault).populate_existing()
               .filter(Vault.id == vault_id).with_for_update().first())
+    if locked is None:            # deleted while this waited
+        raise HTTPException(status_code=404, detail="Vault not found")
 
     # A legal hold that keeps anything of the vault keeps every key version too: what it kept was sealed under
     # those epochs (app/core/hold_refusals.py). Asked under the row lock, which a placing waits for.

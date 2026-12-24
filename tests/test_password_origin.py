@@ -358,6 +358,26 @@ def test_without_email_the_promoting_administrator_gets_a_link_to_hand_over(db, 
 
 
 @pytest.mark.parametrize("route", sorted(PROMOTE))
+def test_a_promotion_whose_link_cannot_be_made_says_what_was_done(db, world, monkeypatch, route):
+    """The link is made after the promotion's commit, in the account's turn at its sessions. Where that wait runs out
+    the promotion stands: "try again" would find an administrator already, and nobody would have a link."""
+    ada, carol, bob = _user(db, "ada", RoleEnum.ADMIN), _user(db, "carol", RoleEnum.ADMIN), _user(db, "bob")
+    po.set_by_other(bob, ada.id)
+    db.commit()
+    of_bob = bob.id
+
+    def ran_out(*a, **k):
+        raise sa.exc.OperationalError("SELECT pg_advisory_xact_lock", {}, Exception("lock timeout"))
+    monkeypatch.setattr(api, "_add_reset_token", ran_out)
+    assert _answer(PROMOTE[route](db, carol, bob)) == {"emailed": False, "reset_link": None, "expires_in_minutes": None}
+    db.expire_all()
+    assert db.get(User, of_bob).role == RoleEnum.ADMIN
+    assert _audit(db, "password_reset_link_minted") == []
+    (change,) = [n[2] for n in world.notices if n[:2] == ("bob", "Your password was reset")]
+    assert "Ask an administrator to set a new one." in change
+
+
+@pytest.mark.parametrize("route", sorted(PROMOTE))
 def test_a_promotion_link_goes_to_the_address_before_an_administrators_recent_change(db, world, route):
     ada, carol, bob = _user(db, "ada", RoleEnum.ADMIN), _user(db, "carol", RoleEnum.ADMIN), _user(db, "bob")
     po.set_by_other(bob, ada.id)

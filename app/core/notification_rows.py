@@ -3,7 +3,10 @@
 What holds:
 
 - One notification for each person named who has an account (one that has none is left out, as a foreign-key
-  failure left them out before), written in the caller's transaction; the caller commits.
+  failure left them out before), written in the caller's transaction; the caller commits. That holds for an
+  account deleted at the same moment too: the rows are chosen under the lock their foreign key takes anyway, so
+  the write waits for the deletion and leaves that one out. Without it the key failed, and with it the notices
+  of everybody else named.
 - ``dedup_prefix``: each row's dedup key is ``<prefix>:<account id>``, and a person who already has a row with that
   key (UNIQUE user_id, dedup_key) is skipped while the others are written: one person's conflict drops nobody else.
   That is why the writers used a savepoint per person; ON CONFLICT DO NOTHING gives the same, per person.
@@ -90,6 +93,7 @@ def _insert_in_sql(db, model, fixed: dict, dedup_prefix, among, active_only) -> 
     clauses = _accounts(among, active_only)
     if clauses:
         chosen = chosen.where(and_(*clauses))
+    chosen = chosen.with_for_update(read=True, key_share=True, of=User)
     stmt = pg_insert(model).from_select(names, chosen).on_conflict_do_nothing().returning(model.user_id)
     return {_as_uuid(row[0]) for row in db.execute(stmt).all()}
 

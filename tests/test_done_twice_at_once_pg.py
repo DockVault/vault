@@ -9,8 +9,9 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from test_two_at_once_pg import _at_once, _bare, _person, _request, engine, person, sessions  # noqa: F401
 from app.api import (
@@ -18,8 +19,8 @@ from app.api import (
     sso_providers_router, user_management_api,
 )
 from app.core import (
-    chat, kept_chats, kept_tables, models as m, one_at_a_time, owner_access, push_notices, rooms, second_factor,
-    tripwire_expected, vault_access,
+    chat, contacts, kept_chats, kept_tables, models as m, one_at_a_time, owner_access, push_notices, rooms,
+    second_factor, tripwire_expected, vault_access,
 )
 from app.core.config import settings
 
@@ -238,6 +239,95 @@ def test_a_share_revoked_meanwhile_is_not(sessions, engine, person, what):      
     held = f"SELECT 1 FROM shares WHERE id = '{share}'"
     said = _at_once(sessions, engine, held, ask, then=lambda on: on.execute(revoke))
     assert said == [410 if what == "claimed" else 400]
+
+
+def test_a_share_for_one_person_claimed_twice_at_once_is_theirs(sessions, engine, person):    # noqa: F811
+    """The second was told that the share was full: of itself. Somebody else still is."""
+    with sessions() as db:
+        share = _share(db, person, max_recipients=1)
+        db.commit()
+    other = _person(sessions)
+
+    def claim(who):
+        async def ask(db):
+            return api._claim_resolved_share(db, db.get(m.Share, share), db.get(m.User, who), _request())["share_id"]
+        return ask
+    held = f"SELECT 1 FROM shares WHERE id = '{share}'"
+    before = _recorded(sessions, "share_claimed")
+    assert _at_once(sessions, engine, held, claim(person), claim(person)) == [str(share)] * 2
+    assert _recorded(sessions, "share_claimed") - before == 1
+    assert _at_once(sessions, engine, held, claim(other)) == [409]
+
+
+def test_key_versions_of_a_vault_deleted_meanwhile(sessions, engine, person, monkeypatch):   # noqa: F811
+    monkeypatch.setattr(ecc_router, "_ecc_rate_limit", lambda *a: None)
+    with sessions() as db:
+        vault = _vault(db, person)
+        db.commit()
+    ask = _asked(ecc_router.retire_dek_versions, person, vault_id=str(vault))
+    gone = text(f"DELETE FROM vaults WHERE id = '{vault}'")
+    held = f"SELECT 1 FROM vaults WHERE id = '{vault}'"
+    assert _at_once(sessions, engine, held, ask, then=lambda on: on.execute(gone)) == [404]
+
+
+def test_no_key_comes_after_the_last_question_before_an_accounts_deletion(sessions, engine, person):  # noqa: F811
+    """The question holds the account's row, so a vault's key for it waits, and finds nobody once the row went. Without
+    the lock the key came, went with the account, and the vault did not know that it owes a new one."""
+    with sessions() as db:
+        vault = _vault(db, _person(sessions))
+        db.commit()
+    with sessions() as db, sessions() as gives:
+        ecc_router.no_key_came_meanwhile(db, person)
+        gives.execute(text("SET LOCAL lock_timeout = '300ms'"))
+        gives.add(m.VaultMemberKey(vault_id=vault, user_id=person, encrypted_dek="x", ephemeral_public_key="x"))
+        with pytest.raises(OperationalError) as waits:
+            gives.flush()
+        assert waits.value.orig.pgcode == "55P03"
+
+
+@pytest.mark.parametrize("how", ["accepted", "asked back"])
+def test_a_contact_request_answered_as_its_sender_is_deleted(sessions, engine, person, how):  # noqa: F811
+    """An acceptance had the request and waited for the account; the deletion had the account and waited for the
+    request: the database ended one of the two, a 500. The acceptance waits first, and finds nobody. Asking back
+    waits with nothing in its hands."""
+    sender = _person(sessions)
+    with sessions() as db:
+        assert contacts.deliver(db, sender, person).outcome == contacts.DELIVERED
+        request = db.query(m.ContactRequest.id).filter_by(from_user_id=sender).scalar()
+
+    async def answer(db):
+        if how == "accepted":
+            return contacts.accept(db, person, request)
+        return contacts.deliver(db, person, sender).outcome
+    gone = text(f"DELETE FROM users WHERE id = '{sender}'")
+    held = f"SELECT 1 FROM users WHERE id = '{sender}'"
+    said = _at_once(sessions, engine, held, answer, then=lambda on: on.execute(gone))
+    assert said == [None if how == "accepted" else contacts.ALREADY_ASKED]
+    with sessions() as db:
+        assert db.query(m.Contact).filter((m.Contact.user_a_id == person) | (m.Contact.user_b_id == person)).all() == []
+
+
+@pytest.mark.parametrize("read", ["an attribute", "an answer's model"])
+def test_a_record_refused_because_its_account_is_gone_leaves_the_request_busy(sessions, read):  # noqa: F811
+    """The route goes on without its record, and the next thing it reads finds the session refused: answered as what
+    was deleted meanwhile is, not as an error of the server."""
+    from sqlalchemy.exc import PendingRollbackError
+    who, now = _person(sessions), _person(sessions)
+    with sessions() as db:
+        other = db.get(m.User, now)
+        db.query(m.User).filter_by(id=who).delete(synchronize_session=False)
+        db.commit()                                                     # and what was read is read again
+        db.add(m.AuditLog(action="x", status="success", user_id=who))
+        with pytest.raises(IntegrityError):
+            db.commit()
+        with pytest.raises((PendingRollbackError, api.ValidationError)) as raised:
+            other.username if read == "an attribute" else _Name.model_validate(other)
+        assert api._what_another_did_meanwhile(raised.value) == api.GONE_MEANWHILE
+
+
+class _Name(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    username: str
 
 
 def test_the_last_two_administrators_with_a_second_factor_reset_their_own(sessions, engine, monkeypatch):  # noqa: F811

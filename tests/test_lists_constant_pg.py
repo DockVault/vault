@@ -21,7 +21,9 @@ import secrets
 import shutil
 import socket
 import subprocess
+import threading
 import time
+import uuid
 
 import pytest
 import sqlalchemy as sa
@@ -223,6 +225,45 @@ def test_a_notice_to_500_people_is_written_in_as_many_statements_as_one_to_50(de
                          {"k": f"share-{SIZES[1]}:%"}).scalar() == SIZES[1]
         assert c.execute(text("SELECT count(*) FROM notifications WHERE user_id = :a AND dedup_key LIKE 'share-%'"),
                          {"a": d.admin}).scalar() == 0
+
+
+@pytest.mark.parametrize("goes", [True, False], ids=["deleted", "kept after all"])
+def test_a_notice_reaches_the_others_when_one_of_them_is_deleted_at_that_moment(deployment, measured, goes):
+    """The deletion of one account has begun as the notice is written: the write waits for it, and then leaves out that
+    one alone; an account that stays after all is told too. Mutation: the accounts chosen without their lock, and
+    nobody is told."""
+    d = deployment
+    leaver = uuid.uuid4()
+    users = m.Base.metadata.tables["users"]
+    with d.background.begin() as c:
+        row = dict(c.execute(sa.select(users).where(users.c.id == d.people[0])).mappings().one())
+        unique = {"id": leaver, "username": f"leaver-{leaver.hex[:8]}", "email": f"{leaver.hex[:8]}@example.com"}
+        c.execute(users.insert().values({**row, **unique}))
+    others, told = d.people[:3], []
+    prefix = f"leaver-{leaver.hex[:8]}"
+    writer = threading.Thread(target=lambda: told.extend(
+        api._notify_users([others[0], leaver, *others[1:]], "auditor_right", "A right ended", dedup_prefix=prefix)))
+    deletion = d.background.connect()
+    try:
+        turn = deletion.begin()
+        deletion.execute(users.delete().where(users.c.id == leaver))
+        writer.start()
+        deadline = time.monotonic() + 30
+        with d.background.connect() as c:
+            while not c.execute(text("SELECT count(*) FROM pg_locks WHERE NOT granted")).scalar():
+                c.rollback()
+                assert writer.is_alive() and time.monotonic() < deadline, "the notice never waited for the deletion"
+                time.sleep(0.05)
+        turn.commit() if goes else turn.rollback()
+    finally:
+        deletion.close()
+        writer.join(30)
+    reached = [str(who) for who in others] if goes else [str(others[0]), str(leaver), *map(str, others[1:])]
+    assert [str(who) for who in told] == reached
+    with d.background.begin() as c:
+        assert c.execute(text("SELECT count(*) FROM notifications WHERE dedup_key LIKE :k"),
+                         {"k": prefix + ":%"}).scalar() == len(reached)
+        c.execute(users.delete().where(users.c.id == leaver))
 
 
 # --------------------------------------------------------------------------- the pages, where ties have no order

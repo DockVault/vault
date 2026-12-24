@@ -303,6 +303,16 @@ class DestinationGoneError(FileServiceError):
         self.gone = gone
 
 
+class SourceChangedError(FileServiceError):
+    """A folder was deleted, or something taken out of it, while it was being copied: the copy (``copy_id``) holds
+    ``copied`` of the ``found`` files and folders it had when the copy began, and stays."""
+
+    def __init__(self, copy_id, copied: int, found: int):
+        super().__init__(f"The folder was changed or deleted while it was being copied. The copy holds {copied} of its "
+                         f"{found} files and folders.")
+        self.copy_id, self.copied, self.found = copy_id, copied, found
+
+
 # What finalize_streaming_upload says when what the file was going into was deleted meanwhile.
 _GONE = {
     'vault': "The vault this file was going into was deleted before the file was stored. "
@@ -3851,7 +3861,13 @@ class VaultService:
             # source blob. The copy is read out first: once the source is gone it may be deleted at any
             # moment, and the answer still names it.
             self.db.expunge(new_file)
-            self.delete_file(file_id, user, reason="moved", while_stands=(dest_vault_id, new_file.id))
+            try:
+                self.delete_file(file_id, user, reason="moved", while_stands=(dest_vault_id, new_file.id))
+            except FileNotFoundError:
+                # Somebody deleted or replaced the source as it was copied: it is there and no longer here, which is
+                # all a move does. Answered "not found", nobody was told of the copy, or of a file it replaced.
+                self.db.rollback()
+                new_file.original_went = True         # for a caller that says so (app/core/upload_link_move.py)
         except DestinationGoneError as gone:
             raise DestinationGoneError(gone.gone, f"{gone} {_NOT_MOVED}") from None
         return new_file
@@ -3925,8 +3941,11 @@ class VaultService:
             # the vault owner's file size. A tree of folders alone copies no bytes, and is not asked, as before.
             self._refuse_a_copy_without_room(dest_vault_id, size, largest=largest, user=user)
         counter = [0]
-        return said_when_its_vault_went(self.db, dest_vault_id)(self._copy_folder_recursive)(
+        copy = said_when_its_vault_went(self.db, dest_vault_id)(self._copy_folder_recursive)(
             folder, user, dest_vault_id, dest_parent_folder_id, counter)
+        if counter[0] < folders + files:            # never answered as a whole copy: the original may be gone
+            raise SourceChangedError(copy.id, counter[0], folders + files)
+        return copy
 
     def _folder_tree_size(self, folder):
         """(folders, files, bytes, the largest file's bytes) of the copy of ``folder`` that _copy_folder_recursive

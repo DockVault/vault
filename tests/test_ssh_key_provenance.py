@@ -27,7 +27,7 @@ from app.core import email_actions as ea  # noqa: E402
 from app.core.models import (AccountInvitation, AdminGrant, AuditLog, ChatGroupCall,  # noqa: E402
                              ChatGroupCallParticipant, ChatGroupInvite, ContactRequest, CredentialChange,
                              PasswordResetToken, RoleEnum,
-                             TripwireExpected, User, UserSSHKey)
+                             TemporaryCredential, TripwireExpected, User, UserSSHKey)
 
 pytestmark = pytest.mark.unit
 
@@ -40,10 +40,10 @@ def db():
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'keys.db'}")
         # Every table the hook run before an account loses its standing reads: a deletion also takes the
         # detections marked expected that name the account, and the account's places in group calls and what it asked
-        # of others are read.
+        # of others and its temporary credentials are read.
         for model in (User, UserSSHKey, AdminGrant, CredentialChange, AuditLog, AccountInvitation,
                       PasswordResetToken, TripwireExpected, ChatGroupCall, ChatGroupCallParticipant, ChatGroupInvite,
-                      ContactRequest):
+                      ContactRequest, TemporaryCredential):
             model.__table__.create(engine)
         session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
         yield session
