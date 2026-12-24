@@ -1,4 +1,4 @@
-"""The version-3 wrap writer (app/core/crypto_policy.py, WRAP_V3_WRITER) is not turned on before three things are
+"""The version-3 wrap writer (app/core/crypto_policy.py, WRAP_V3_WRITER) is not turned on before four things are
 built. This file asks the application itself, offline, whether each is:
 
 1. the "verified" account statement, and with it a person's kept rows going once they have opened their row to
@@ -8,15 +8,21 @@ built. This file asks the application itself, offline, whether each is:
    app/services/key_loss.py lost_vaults, the whole read, under its locks;
 3. a giving up that keeps a person's row of an epoch unless the person's own active key row of that epoch holds the
    version-2 form. Missing while a row is deleted because somebody else's key row of the epoch holds it: a person
-   who holds an epoch only in the new form, beside a colleague who holds it in the old one, would lose it unnamed.
+   who holds an epoch only in the new form, beside a colleague who holds it in the old one, would lose it unnamed;
+4. no route that waits for a vault's row on the event loop. Missing while a coroutine function of app/ asks for a
+   vault's row FOR UPDATE in its own body: while it waits for the row a giving up holds, every request of its worker
+   waits with it (tests/test_giving_up_beside_writers_pg.py measures how long).
 
 Each check reads what the build does, not a flag written beside the writer: the day one of them is built, its check
 finds it, and the writer may be on only when none is missing.
 """
+import ast
 import base64
 import hashlib
+import re
 import uuid
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -34,6 +40,8 @@ pytestmark = pytest.mark.unit
 VERIFIED = "the verified statement, with kept rows going once their person opened their row to the new key"
 CHEAPER = "a loss read under the giving up's locks cheaper than the whole read"
 OWN_FORM = "a giving up that keeps a person's row unless their own key row of the epoch holds the version-2 form"
+LOOP = "no route that waits for a vault's row on the event loop"
+APP = Path(__file__).resolve().parent.parent / "app"
 
 
 def _verified_and_unlock_missing(w, owner) -> bool:
@@ -99,6 +107,47 @@ def _kept_by_somebody_elses_old_form(w, owner) -> bool:  # noqa: F811
         return db.get(m.KeyWrap, row) is None
 
 
+def vault_rows_waited_for_on_the_loop(root: Path = APP) -> list:
+    """The coroutine functions of the application that ask for a vault's row FOR UPDATE in their own body, as
+    (file, function): each runs on the event loop, so while it waits for the row every request of its worker waits."""
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+
+        def walk(node, coroutine):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.FunctionDef, ast.Lambda)):
+                    walk(child, None)
+                elif isinstance(child, ast.AsyncFunctionDef):
+                    walk(child, child.name)
+                else:
+                    if (coroutine and isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)
+                            and child.func.attr == "with_for_update"
+                            and re.search(r"\bVault\b", ast.unparse(child.func.value))):
+                        found.append((path.relative_to(root).as_posix(), coroutine))
+                    walk(child, coroutine)
+        walk(tree, None)
+    return found
+
+
+def test_the_loop_check_finds_a_vault_row_taken_in_a_coroutine_and_nothing_else(tmp_path):
+    """The check of the fourth condition finds a vault's row asked for in a coroutine's own body, and not one asked
+    for in a plain function, in a function nested in a coroutine, or another table's row in a coroutine."""
+    (tmp_path / "routes.py").write_text(
+        "async def rename(db, vault_id):\n"
+        "    return db.query(Vault).filter(Vault.id == vault_id).with_for_update().first()\n"
+        "def in_a_thread(db, vault_id):\n"
+        "    return db.query(Vault).filter(Vault.id == vault_id).with_for_update().first()\n"
+        "async def handed_to_a_thread(db, vault_id):\n"
+        "    def work():\n"
+        "        return db.query(Vault.id).filter(Vault.id == vault_id).with_for_update().first()\n"
+        "    return await run_in_threadpool(work)\n"
+        "async def members(db, vault_id):\n"
+        "    return db.query(VaultMember).filter(VaultMember.vault_id == vault_id).with_for_update().all()\n",
+        encoding="utf-8")
+    assert vault_rows_waited_for_on_the_loop(tmp_path) == [("routes.py", "rename")]
+
+
 def _missing(w, owner, loss) -> list:  # noqa: F811
     missing = []
     if _verified_and_unlock_missing(w, owner):
@@ -107,6 +156,8 @@ def _missing(w, owner, loss) -> list:  # noqa: F811
         missing.append(CHEAPER)
     if _kept_by_somebody_elses_old_form(w, owner):
         missing.append(OWN_FORM)
+    if vault_rows_waited_for_on_the_loop():
+        missing.append(LOOP)
     return missing
 
 
@@ -117,6 +168,6 @@ def test_the_writer_is_not_on_while_any_condition_is_missing(world, owner, still
 
 
 def test_this_build_has_none_of_them(world, owner, still, loss):  # noqa: F811
-    """What the checks above find in this build: all three missing. The day one is built, this says so, and the
+    """What the checks above find in this build: all four missing. The day one is built, this says so, and the
     lines beside WRAP_V3_WRITER and this test are brought up to date with it."""
-    assert _missing(world, owner, loss) == [VERIFIED, CHEAPER, OWN_FORM]
+    assert _missing(world, owner, loss) == [VERIFIED, CHEAPER, OWN_FORM, LOOP]

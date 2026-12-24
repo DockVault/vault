@@ -1671,7 +1671,7 @@ the envelope without the header in the last 30 days, signed out since or not, is
 last fetch and the date the wait ends (`docs/design/vault-private-key-envelope-v2.md`, section 14).
 
 The writer of version-3 wraps (`WRAP_V3_WRITER` in `app/core/crypto_policy.py`) stays off in 0.41.0, and is
-not turned on before three things are built: (1) the "verified" account statement, and with it a person's kept rows
+not turned on before four things are built: (1) the "verified" account statement, and with it a person's kept rows
 going once they have opened their row to their new key (3.3); (2) a loss read under the locks of a giving up that
 costs less than the whole one, which takes about two of the five seconds a giving up of 2,000 vaults of 50 epochs
 holds its locks; (3) a giving up that keeps a person's row of an epoch, or of a generation, unless the person's own
@@ -1679,7 +1679,14 @@ active key row of it holds the version-2 form (for a generation, of each of its 
 and the wire reference count any active key row of the epoch with that form, a colleague's too, even one who may
 not manage the vault: a person who holds the epoch only in the new form is told nothing is lost and their row is
 deleted. No row in the new form only is written while the writer is off; a retiring vault may grant one later
-(key-proof design, 16.2, with 10.1). `tests/test_wrap_writer_conditions.py` asks the build whether each is there,
+(key-proof design, 16.2, with 10.1); (4) no route that waits for a vault's row on the event loop. Today a rename
+and eleven other routes take the vault's row in a coroutine, so while one waits for a row a giving up holds, every
+request of that worker waits with it; 0.41.0 accepts that stall, bounded by the hold. Measured with 40 renames beside a
+giving up on a loaded test host (`tests/test_giving_up_beside_writers_pg.py`): of 200 vaults of 10 epochs the locks
+are held about 1.1 seconds, and a sign-in, /health and a rename elsewhere are answered within 1.7 seconds of the end
+of the hold; of 2,000 vaults of 50 epochs about 10.5 seconds, every rename is answered busy within 6.5 seconds, and
+the rest within 3.5 seconds of being sent (1.3 to 2.4 without the giving up). `tests/test_wrap_writer_conditions.py`
+asks the build whether each is there,
 and fails if the writer is on while any is missing. Until then a kept row counts toward nothing, is served to
 nobody for use, and stands in the way of nothing (`tests/test_kept_rows_inert_pg.py`).
 
