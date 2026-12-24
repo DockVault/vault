@@ -59,9 +59,14 @@ SLACK_S = 2.0
 MARGIN_S = 3.0
 # How long the giving up waits, holding its locks, for a rename to wait on one of them.
 WAITER_WITHIN_S = 20.0
-# How often somebody told busy asks again at most, and how many of the forty are served in the rush itself at least,
-# with only each other in the way.
+# How often somebody told busy asks again at most.
 ASKED_AGAIN = 2
+# The connections out when the giving up has its locks and none of the others has come: its own, and room for a thread
+# that an earlier request began (the times of last opening, a notice to an owner, /health).
+HELD_BY_ONE = 3
+# How many of the forty are served in the rush itself at least, in both parts: 28 to 40 were, on two busy CPUs too, and
+# none beside a giving up that held its locks for longer than a rename waits. It does not see connections that are
+# taken: with 35 of the 38 gone, 26 to 34 were still served, one after another over the rest.
 SERVED_IN_THE_RUSH = WRITERS // 2
 
 
@@ -253,13 +258,14 @@ def test_forty_writers_beside_a_giving_up_are_served_or_busy_and_the_rest_waits_
                                  "retires": [str(w["component"])], "lost_vaults": lost,
                                  "gives_up": str(w["component"])})
     value = signed_bodies.value_of(raw)
-    times = {}
+    times, taken = {}, []
     locked = threading.Event()
     real_lock = kept_rows.lock_for_giving_up
 
     def lock_for_giving_up(*a, **k):
         got = real_lock(*a, **k)
         times["locked"] = time.monotonic()
+        taken.append(vault_engine.pool.checkedout())            # at the first of them none of the others has come
         locked.set()
         # Held until a rename waits on one of the rows: the case this test is about, on any host.
         deadline = time.monotonic() + WAITER_WITHIN_S
@@ -291,6 +297,7 @@ def test_forty_writers_beside_a_giving_up_are_served_or_busy_and_the_rest_waits_
         answer, during = run_coroutine(scene(), timeout=180)
     assert answer["retired"] == [str(w["component"])]
     assert "waiter" in times, "no rename waited on a row the giving up held"
+    assert taken[0] <= HELD_BY_ONE, f"{taken[0]} connections are out before any of the others came"
     held = times["committed"] - times["locked"]
 
     def summed(answers):
@@ -304,11 +311,12 @@ def test_forty_writers_beside_a_giving_up_are_served_or_busy_and_the_rest_waits_
                 seen["after_hold_s"] = late if seen["after_hold_s"] is None else max(seen["after_hold_s"], late)
         return out
     report = {"vaults": VAULTS, "epochs": EPOCHS, "locks_held_s": round(held, 2),
-              "waiter_after_s": round(times["waiter"] - times["locked"], 2), "capacity": capacity,
+              "waiter_after_s": round(times["waiter"] - times["locked"], 2), "capacity": capacity, "taken": taken,
               "pool_most_before": pool_before.most, "pool_most": pool.most, "before": summed(before),
               "during": summed(during)}
     print("BESIDE " + json.dumps(report))
     assert report["before"]["writer"]["statuses"].get("200", 0) >= SERVED_IN_THE_RUSH, report
+    assert report["during"]["writer"]["statuses"].get("200", 0) >= SERVED_IN_THE_RUSH, report
     for kind, (status, _h, _answer, took, answered) in zip(kinds, during):
         assert status is not None and status != 500, (kind, status, report)
         if kind == "writer":
