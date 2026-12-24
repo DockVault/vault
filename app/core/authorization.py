@@ -808,12 +808,12 @@ class PermissionService:
             # — a lost audit row must never turn the 403 into a 500; runs only on the denial path.
             try:
                 from app.services.audit_logger import AuditLogger
-                from app.core.net_utils import current_client_ip
+                from app.core.addresses import current_address_for_record
                 AuditLogger(self.db).log_access_denied(
                     user=user,
                     resource_type='vault',
                     resource_id=str(vault_id),
-                    ip_address=current_client_ip(),
+                    ip_address=current_address_for_record(),
                     reason=f"lacks {required_permission.value} permission for vault",
                 )
             except Exception:  # noqa: BLE001 — a lost audit row must never mask the 403

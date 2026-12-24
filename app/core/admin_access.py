@@ -594,9 +594,9 @@ def _may_record(reason: str, address) -> bool:
     """Whether this attempt gets a row: once per reason and source in a window, and within the deployment's hourly
     ceiling. No row when the counter cannot be asked."""
     from app.core.rate_limiter import rate_limiter
-    from app.core.sign_in_lockout import source_of
+    from app.core.addresses import throttle_subject
     try:
-        mine, _, _ = rate_limiter.check_rate_limit(identifier=f"{reason}:{source_of(address)}", limit=1,
+        mine, _, _ = rate_limiter.check_rate_limit(identifier=f"{reason}:{throttle_subject(address)}", limit=1,
                                                    window=SOURCE_WINDOW_SECONDS, prefix=AUDIT_ACTION,
                                                    fail_open=False)
         if not mine:
@@ -615,8 +615,10 @@ def record(reason: str, template: str, address, method) -> bool:
         return False
     try:
         from app.core import net_utils, surfaces
+        from app.core.addresses import address_for_record
         parsed = net_utils._parse_ip(address) if address else None
-        address = str(parsed) if parsed is not None else None     # only an address goes into the row
+        # Only an address goes into the row, and none in a vault that keeps none.
+        address = address_for_record(str(parsed)) if parsed is not None else None
         from app.core.database import get_db_context
         from app.services.audit_logger import AuditLogger
         with get_db_context() as db:

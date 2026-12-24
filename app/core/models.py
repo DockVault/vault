@@ -19,6 +19,7 @@ from sqlalchemy.engine import Engine as _SaEngine
 from sqlalchemy.ext.compiler import compiles
 
 from app.core import key_wrap_algorithms as _kwa
+from app.core.addresses import ClientAddress
 
 Base = declarative_base()
 
@@ -839,7 +840,8 @@ class ActiveSession(Base):
     user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
     temp_credential_id = Column(UUID(as_uuid=True), ForeignKey('temporary_credentials.id', ondelete='CASCADE'), nullable=True)
     
-    ip_address = Column(String(45), nullable=False)  # IPv6 compatible
+    # Empty in a vault that keeps no addresses (app/core/addresses.py).
+    ip_address = Column(ClientAddress(45, empty=""), nullable=False)  # IPv6 compatible
     started_at = Column(DateTime, default=datetime.utcnow)
     last_activity = Column(DateTime, default=datetime.utcnow)
     expires_at = Column(DateTime, nullable=True)
@@ -1538,7 +1540,8 @@ class AuditPrivacyPolicy(Base):
     emails = Column(String(16), nullable=False)
     ip = Column(String(16), nullable=False)
     user_agent = Column(String(16), nullable=False)
-    # initial, admin, limit (brought within a lowered .env limit) or locked (set to the limit while locked)
+    # initial, admin, limit (brought within a lowered .env limit), locked (set to the limit while locked), or what a
+    # change of KEEP_NO_ADDRESSES wrote: "no addresses", and "addresses kept" once it is off again
     reason = Column(String(16), nullable=False)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     created_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
@@ -2902,7 +2905,7 @@ class ReceiverUploadSession(Base):
                         ForeignKey('chunked_upload_sessions.id', ondelete='CASCADE'), primary_key=True)
     receiver_id = Column(UUID(as_uuid=True), ForeignKey('receivers.id', ondelete='CASCADE'), nullable=False)
     secret_hash = Column(String(64), nullable=True)            # proof the link secret was satisfied (if any)
-    client_ip = Column(String(64), nullable=True)
+    client_ip = Column(ClientAddress(64), nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     __table_args__ = (
@@ -3054,7 +3057,7 @@ class SecurityRecord(Base):
     kind = Column(String(32), nullable=False)
     account_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True, index=True)
     name = Column(String(255), nullable=True)
-    address = Column(String(45), nullable=True, index=True)
+    address = Column(ClientAddress(45), nullable=True, index=True)
     ip_via = Column(String(24), nullable=True)
     channel = Column(String(20), nullable=True)
     reason = Column(String(255), nullable=True)
@@ -3084,7 +3087,7 @@ class SecurityAlert(Base):
     # Context information
     username = Column(String(255), nullable=True)  # Username involved
     user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
-    ip_address = Column(String(45), nullable=True)  # IPv4 or IPv6
+    ip_address = Column(ClientAddress(45), nullable=True)  # IPv4 or IPv6
     # How ip_address was learned, as audit_logs.ip_via. NULL for now; nullable with no default.
     ip_via = Column(String(24), nullable=True)
     details = Column(JSON, nullable=True)  # Additional structured details
@@ -4448,7 +4451,7 @@ class PendingLogin(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
-    client_ip = Column(String(45), nullable=True)
+    client_ip = Column(ClientAddress(45), nullable=True)
     enrollment_required = Column(Boolean, nullable=False, default=False)
     attempts = Column(Integer, nullable=False, default=0, server_default=text('0'))
     expires_at = Column(DateTime, nullable=True)
@@ -4541,7 +4544,8 @@ class SignInLockout(Base):
     """Failed sign-ins to one account, counted per source address and across all addresses, and the
     automatic lock they arm (see app/core/sign_in_lockout.py).
 
-    ``source`` is the client address the failures came from, or '*' for the account-wide count. A
+    ``source`` is the client address the failures came from (its stand-in in a vault that keeps no
+    addresses, app/core/addresses.py), or '*' for the account-wide count. A
     lock here refuses NEW sign-ins only: sessions already signed in, devices and temporary credentials
     keep working, unlike an administrator's lock (users.is_locked with no end), which this never sets.
 
@@ -4571,7 +4575,8 @@ class SignInLockout(Base):
 class SignInPhantom(Base):
     """Failed sign-ins counted for a name that is no account while the cache cannot be reached (see
     app/core/sign_in_lockout.py): the same small value the cache keeps for it, under the same key, kept as
-    long. ``key`` names the source address (an IPv6 address as its /64) or '*', and the name as its keyed
+    long. ``key`` names the source address (an IPv6 address as its /64, or the stand-in of a vault that keeps
+    no addresses) or '*', and the name as its keyed
     stand-in, never as typed (app/core/name_keys.py).
 
     A NEW table, so create_all builds it on an existing deployment, and a release that does not know it

@@ -129,8 +129,8 @@ class SecurityMonitor:
         # The counter's key carries the name's keyed stand-in, never the name as typed, which can be a
         # password typed into the wrong box (app/core/name_keys.py).
         from app.core.name_keys import name_key
-        from app.core.sign_in_lockout import source_of
-        identifier = f"{name_key(username)}:{source_of(ip_address)}"
+        from app.core.addresses import throttle_subject
+        identifier = f"{name_key(username)}:{throttle_subject(ip_address)}"
 
         # Keep an in-memory trail purely as a Redis-outage fallback (see _windowed_count).
         self._login_attempts[identifier].append(now)

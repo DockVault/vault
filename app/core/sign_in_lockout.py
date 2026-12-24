@@ -72,6 +72,8 @@ from typing import Dict, Iterable, NamedTuple, Optional
 
 from sqlalchemy import text, update
 
+from app.core.addresses import (KEY_GRACE_SECONDS, KEY_SECONDS, STAND_IN_PREFIX, address_for_record, throttle_subject,
+                                throttle_subjects)
 from app.core.admin_power import holds_admin_role
 from app.core.models import RoleEnum, SignInLockout, SignInPhantom, User
 
@@ -338,7 +340,7 @@ def _arm(db, user, address, source, row, account, *, threshold, backstop, until,
         db.execute(update(tbl).where(tbl.c.id == row.id).values(locked_at=now, locked_until=until))
         db.add(_audit_row(db, AUTO_LOCKED_ACTION, user, address, {
             "scope": SCOPE_ADDRESS, "failed_attempts": row.failed_attempts,
-            "locked_until": until.isoformat() if until else None, "address": source}))
+            "locked_until": until.isoformat() if until else None, "address": address_for_record(source)}))
         armed.append(Lock(SCOPE_ADDRESS, until, source))
 
     if account.failed_attempts >= backstop and not _in_force(account.locked_at, account.locked_until, now):
@@ -362,7 +364,7 @@ def record_failure(db, user, address, *, arm=True, now=None) -> list:
     threshold, backstop, _window, minutes = limits()
     now = now or utcnow()
     until = _lock_end(now, minutes, is_administrator(user))
-    source = source_of(address)
+    source = throttle_subject(address)
     # Both counts first, the audit rows after: the rows are added to the caller's transaction and
     # written by its commit, with nothing flushed ahead of it. The account-wide row is taken first, so
     # two callers never wait on each other's rows in opposite orders.
@@ -383,7 +385,7 @@ def count_at_limit(db, user_id, address, *, administrator=False, now=None) -> Op
     threshold, backstop, _window, minutes = limits()
     now = now or utcnow()
     until = _lock_end(now, minutes, administrator)
-    source = source_of(address)
+    source = throttle_subject(address)
     rows = {r.source: r for r in db.query(SignInLockout)
             .filter(SignInLockout.user_id == user_id, SignInLockout.source.in_([ACCOUNT_WIDE, source]))
             .populate_existing().all()}
@@ -406,7 +408,7 @@ def lock_in_force(db, user_id, address, *, now=None) -> Optional[Lock]:
     now = now or utcnow()
     rows = (db.query(SignInLockout)
             .filter(SignInLockout.user_id == user_id,
-                    SignInLockout.source.in_([ACCOUNT_WIDE, source_of(address)]),
+                    SignInLockout.source.in_([ACCOUNT_WIDE, *throttle_subjects(address)]),
                     SignInLockout.locked_at.isnot(None))
             .all())
     live = [r for r in rows if _in_force(r.locked_at, r.locked_until, now)]
@@ -443,7 +445,7 @@ def clear_after_success(db, user_id, address) -> None:
     """A successful sign-in from an address ends that address's count. The account-wide count is
     left to run out: the owner signing in does not cancel failures from elsewhere."""
     db.query(SignInLockout).filter(SignInLockout.user_id == user_id,
-                                   SignInLockout.source == source_of(address),
+                                   SignInLockout.source == throttle_subject(address),
                                    SignInLockout.locked_at.is_(None)).delete(synchronize_session=False)
 
 
@@ -471,7 +473,7 @@ def release_expired(db, *, user_id=None, ip_address=None, now=None) -> int:
                        "locked_until": r.locked_until.isoformat(), "failed_attempts": r.failed_attempts,
                        "cleared_by": "timer" if user_id is None else "sign_in"}
             if r.source != ACCOUNT_WIDE:
-                details["address"] = r.source
+                details["address"] = address_for_record(r.source)
             db.add(_audit_row(db, AUTO_UNLOCKED_ACTION, user, ip_address, details))
         if r.source == ACCOUNT_WIDE:
             r.locked_at = None
@@ -485,13 +487,18 @@ def prune_stale(db, *, now=None) -> int:
     """Drop counts that hold no lock and have nothing left to count: an account-wide count that has
     lost every failure (it holds at most the backstop, and loses all of them within ACCOUNT_PERIOD of
     window_start), and an address count untouched for a day. Keeps the table small. A name's count kept
-    in the database (sign_in_phantoms) goes when it is no longer read, as it would leave the cache."""
+    in the database (sign_in_phantoms) goes when it is no longer read, as it would leave the cache. A count or
+    lock under a place's stand-in (app/core/addresses.py) goes when no key is left that could give that stand-in
+    again: nobody can meet it any more, so a lock with no end from one place ends with that day."""
     now = now or utcnow()
     tbl = SignInLockout
     removed = db.query(tbl).filter(tbl.locked_at.is_(None), tbl.source == ACCOUNT_WIDE,
                                    tbl.window_start < now - ACCOUNT_PERIOD).delete(synchronize_session=False)
     removed += db.query(tbl).filter(tbl.locked_at.is_(None), tbl.source != ACCOUNT_WIDE,
                                     tbl.last_failure_at < now - STALE_ADDRESS_COUNT).delete(synchronize_session=False)
+    removed += db.query(tbl).filter(tbl.source.like(f"{STAND_IN_PREFIX}%"),
+                                    tbl.last_failure_at < now - timedelta(seconds=KEY_SECONDS + KEY_GRACE_SECONDS)
+                                    ).delete(synchronize_session=False)
     removed += db.query(SignInPhantom).filter(SignInPhantom.expires_at <= now).delete(synchronize_session=False)
     return removed
 
@@ -686,7 +693,7 @@ def _phantom_keys(identifier, address):
     stand-in, never as typed (app/core/name_keys.py)."""
     from app.core.name_keys import name_key
     name = name_key(identifier)
-    return (f"{PHANTOM_PREFIX}:{source_of(address)}|{name}", f"{PHANTOM_PREFIX}:{ACCOUNT_WIDE}|{name}")
+    return (f"{PHANTOM_PREFIX}:{throttle_subject(address)}|{name}", f"{PHANTOM_PREFIX}:{ACCOUNT_WIDE}|{name}")
 
 
 def _phantom_in_force(state, now) -> bool:
@@ -762,12 +769,14 @@ def phantom_lock(identifier, address, *, now=None, store=None) -> Optional[Lock]
     """The lock a name that is no account is refused with: the account-wide one if in force, else the
     address's, as lock_in_force answers for an account, read from ``store`` (the cache unless given). None
     when neither is, or when the store cannot be read."""
+    from app.core.name_keys import name_key
     try:
         now = now or utcnow()
         store = store or _phantom_store()
-        by_address, account_wide = _phantom_keys(identifier, address)
-        for key, scope, source in ((account_wide, SCOPE_ACCOUNT, ACCOUNT_WIDE),
-                                   (by_address, SCOPE_ADDRESS, source_of(address))):
+        name = name_key(identifier)
+        for key, scope, source in ((f"{PHANTOM_PREFIX}:{ACCOUNT_WIDE}|{name}", SCOPE_ACCOUNT, ACCOUNT_WIDE),
+                                   *((f"{PHANTOM_PREFIX}:{place}|{name}", SCOPE_ADDRESS, place)
+                                     for place in throttle_subjects(address))):
             state = store.get(key)
             if state is _UNAVAILABLE:
                 return None

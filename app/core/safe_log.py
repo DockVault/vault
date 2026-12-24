@@ -76,6 +76,12 @@ def safe_event(code: str, exc: BaseException | None = None, **fields) -> None:
         # silently so. Take the host and drop the ephemeral port, which tells nobody anything.
         if key == "peer" and isinstance(value, (tuple, list)) and value:
             value = value[0]
+        if key == "peer":
+            # Nothing of it in a vault that keeps no addresses.
+            from app.core.addresses import address_for_record
+            value = address_for_record(value)
+            if value is None:
+                continue
         text = str(value)
         parts.append(f"{key}={text if _SAFE_VALUE.fullmatch(text) else '<redacted>'}")
     if exc is not None:

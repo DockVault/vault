@@ -605,6 +605,11 @@ class Settings(BaseSettings):
     audit_max_emails: str = Field(default="full")
     audit_max_ip: str = Field(default="full")
     audit_max_user_agent: str = Field(default="full")
+    # KEEP_NO_ADDRESSES: true keeps no address a client connected from, whole or in part, anywhere that lasts: the
+    # audit log records none (as AUDIT_MAX_IP=none), no other table, Redis key, log line, notice or export holds one,
+    # and what was stored before is removed after the start (app/core/addresses.py, app/core/address_removal.py).
+    # Counts by place go on under a stand-in whose key is only in memory and new every day.
+    keep_no_addresses: bool = Field(default=False)
     # The key of the fingerprints the audit log keeps of names recorded at the fingerprint level
     # (app/core/audit_fingerprints.py): at least 32 characters. Empty derives one from ENCRYPTION_KEY.
     audit_fingerprint_key: str = Field(default="")

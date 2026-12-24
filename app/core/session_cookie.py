@@ -333,7 +333,9 @@ def _note_a_cookie_without_secure(conn: HTTPConnection) -> None:
     if is_this_computer(host):
         return
     _unsecured_warned.set()
+    from app.core.addresses import KEEPS_NONE, address_for_record
     peer = conn.client.host if conn.client else "an unknown address"
+    peer = address_for_record(peer) or f"an address not shown: {KEEPS_NONE}"
     sign = ("the request's X-Forwarded-Proto says https, but TRUSTED_PROXIES does not name the proxy it came "
             f"from ({peer}), so its word is not taken" if _says_https(conn)
             else f"the request (from {peer}) shows no sign of HTTPS")

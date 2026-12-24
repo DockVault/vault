@@ -73,7 +73,8 @@ from app.core import made_aside
 from app.core import opened_note
 from app.core import one_at_a_time
 from app.core.link_attempts import LOCKED_DETAIL, LinkAttempts
-from app.core.sign_in_lockout import source_of
+from app.core.addresses import (address_for_record, current_address_for_record, is_bound_to, place_to_bind,
+                                throttle_subject)
 from app.core import zero_knowledge_rules as zk_rules
 from app.core import redis_guard
 from app.core import removal_notes
@@ -216,11 +217,11 @@ receiver_drop_admission = TransferAdmission(limit=2, max_waiting=64, wait_second
 
 
 def _link_place_key(address):
-    """What a transfer begun over a link holds its place under: the address it comes from, grouped as
-    source_of writes it (an IPv6 one its /64), so one address is one party and \"unknown\" stands for no
-    address. Among the places a link may use, the last few are kept for an address that holds none
+    """What a transfer begun over a link holds its place under: the address it comes from as a count by place names it
+    (app/core/addresses.py throttle_subject: an IPv6 one its /64, a stand-in in a vault that keeps no addresses), so one
+    address is one party. Among the places a link may use, the last few are kept for an address that holds none
     (app/core/transfer_admission), so another visitor always finds one."""
-    return source_of(address)
+    return throttle_subject(address)
 
 
 def _busy_response(exc: TransferBusy) -> HTTPException:
@@ -1113,7 +1114,7 @@ class SecurityHeadersMiddleware(TrueEndMiddleware):
                                                               response.status_code):
                 _dur_ms = int((_t.monotonic() - _req_started) * 1000)
                 log_sink.emit("web", f"{request.method} {_access_target(request.url.path, request.url.query)} -> "
-                                     f"{response.status_code} {get_client_ip(request)} {_dur_ms}ms")
+                                     f"{response.status_code} {get_client_ip(request) or '-'} {_dur_ms}ms")
         except Exception:  # noqa: BLE001 — logging must never affect the response
             pass
 
@@ -2837,14 +2838,13 @@ def _audit_admin_denial(db, user, reason: str) -> None:
     Best-effort by contract: a failure here must never turn the 403 the caller is already getting
     into a 500, so everything is swallowed."""
     try:
-        from app.core.net_utils import current_client_ip
         AuditLogger(db).log_action(
             action="admin_access_denied",
             status="failure",
             user=user,
             resource_type="admin_function",
             resource_id="admin_plane",
-            ip_address=current_client_ip(),
+            ip_address=current_address_for_record(),
             details={"reason": reason},
         )
     except Exception:  # noqa: BLE001 — a lost audit row must never mask the 403
@@ -2913,11 +2913,10 @@ async def require_interactive_user(
         # gap _audit_admin_denial closes for the admin plane. Best-effort: everything is swallowed so
         # a lost audit row never turns the 403 into a 500.
         try:
-            from app.core.net_utils import current_client_ip
             AuditLogger(db).log_action(
                 action="device_access_denied", status="failure", user=current_user,
                 resource_type="device", resource_id="device_management",
-                ip_address=current_client_ip(),
+                ip_address=current_address_for_record(),
                 details={"reason": "temporary credential rejected on a device-management route"},
             )
         except Exception:  # noqa: BLE001 — a lost audit row must never mask the 403
@@ -2929,13 +2928,17 @@ async def require_interactive_user(
     return current_user
 
 
-def get_client_ip(request: Request) -> str:
-    """Get the client IP. Honours X-Forwarded-For ONLY from a trusted proxy peer, so a direct
+def get_client_ip(request: Request) -> Optional[str]:
+    """The client's address as this request may write it down: for its records, its events and its notices. None in a
+    vault that keeps no addresses (app/core/addresses.py), where a count or a binding by place reads the address
+    itself (throttle_subject, place_to_bind). What must know the address to decide asks net_utils.client_ip.
+
+    Honours X-Forwarded-For ONLY from a trusted proxy peer, so a direct
     (untrusted) client can't spoof its IP to poison per-IP throttles or audit logs. See
     net_utils.client_ip (trusted set = settings.trusted_proxies, EMPTY by default => XFF ignored,
     peer used; the operator opts in by declaring their reverse-proxy network)."""
     from app.core.net_utils import client_ip
-    return client_ip(request)
+    return address_for_record(client_ip(request))
 
 
 def get_current_metrics() -> dict:
@@ -7349,7 +7352,7 @@ async def get_invite(token: str, request: Request, db: Session = Depends(get_db)
     client_ip = get_client_ip(request)
     try:
         allowed, _, reset = _rl.check_rate_limit(
-            identifier=source_of(client_ip), limit=settings.rate_limit_api_auth,
+            identifier=throttle_subject(client_ip), limit=settings.rate_limit_api_auth,
             window=settings.rate_limit_api_auth_window, prefix="invite_lookup", fail_open=False)
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
@@ -7464,7 +7467,7 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
 
     # (a) Rate limit — per IP AND per token prefix, both fail-closed (this is an unauthenticated
     # account-creation surface; it must throttle even during a Redis outage).
-    for ident, pfx, lim in ((source_of(client_ip), "invite_accept_ip", settings.rate_limit_api_auth),
+    for ident, pfx, lim in ((throttle_subject(client_ip), "invite_accept_ip", settings.rate_limit_api_auth),
                             (prefix, "invite_accept_prefix", 5)):
         try:
             allowed, _, reset = _rl.check_rate_limit(identifier=ident, limit=lim, window=60,
@@ -8223,7 +8226,7 @@ async def forgot_password(body: ForgotPasswordRequest, request: Request, db: Ses
     ip = get_client_ip(request)
     try:
         allowed, _, reset = _rl.check_rate_limit(
-            identifier=source_of(ip), limit=settings.rate_limit_api_auth, window=settings.rate_limit_api_auth_window,
+            identifier=throttle_subject(ip), limit=settings.rate_limit_api_auth, window=settings.rate_limit_api_auth_window,
             prefix="forgot_password_ip", fail_open=False)
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail="Service temporarily unavailable. Please try again shortly.")
@@ -9694,7 +9697,6 @@ def _refuse_change_above_caller(db, actor, target, *, what) -> None:
     acting on an administrator's account (app/core/account_authority.py). ``what`` names the change in
     the record. Call it once the account has been found and before anything is changed."""
     from app.core import account_authority
-    from app.core.net_utils import current_client_ip
     reason = account_authority.refusal(actor, target)
     if reason is None:
         return
@@ -9704,7 +9706,7 @@ def _refuse_change_above_caller(db, actor, target, *, what) -> None:
     try:
         AuditLogger(db).log_action(
             action="account_change_refused_role", status="failure", user=actor,
-            resource_type="user", resource_id=str(target_id), ip_address=current_client_ip(),
+            resource_type="user", resource_id=str(target_id), ip_address=current_address_for_record(),
             details={"change": what, "target_username": target_name, "target_role": target_role,
                      "reason": reason})
     except Exception:  # noqa: BLE001 - the refusal stands without its row
@@ -9844,7 +9846,7 @@ async def get_reset(token: str, request: Request, db: Session = Depends(get_db))
     ip = get_client_ip(request)
     try:
         allowed, _, _ = _rl.check_rate_limit(
-            identifier=source_of(ip), limit=settings.rate_limit_api_auth, window=settings.rate_limit_api_auth_window,
+            identifier=throttle_subject(ip), limit=settings.rate_limit_api_auth, window=settings.rate_limit_api_auth_window,
             prefix="reset_lookup_ip", fail_open=False)
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
@@ -9974,7 +9976,7 @@ async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db:
     # Whole-space brute force is already infeasible against the 256-bit token and bounded by the per-IP cap.
     try:
         for ident, pfx, lim, win in (
-                (source_of(ip), "reset_do_ip", settings.rate_limit_api_auth, settings.rate_limit_api_auth_window),
+                (throttle_subject(ip), "reset_do_ip", settings.rate_limit_api_auth, settings.rate_limit_api_auth_window),
                 (prefix or "none", "reset_do_prefix", 5, 60)):
             allowed, _, reset = _rl.check_rate_limit(identifier=ident, limit=lim, window=win, prefix=pfx, fail_open=False)
             if not allowed:
@@ -10105,7 +10107,7 @@ async def _self_signup(payload: SignupRequest, request: Request, db: Session):
     # budgets don't collide with login (rate_limit:login_user:* / rate_limit:login_ip:*) or invites
     # (invite_accept_*). The username key is the raw submitted value (lowered), so even a
     # never-existing name is throttled.
-    for ident, pfx, lim in ((source_of(client_ip), "signup_ip", settings.rate_limit_api_auth),
+    for ident, pfx, lim in ((throttle_subject(client_ip), "signup_ip", settings.rate_limit_api_auth),
                             (uname.strip().lower(), "signup_identifier", 5)):
         try:
             allowed, _, reset = _rl.check_rate_limit(identifier=ident, limit=lim, window=60,
@@ -11012,7 +11014,7 @@ def _second_factor_subject(user, client_ip) -> str:
     session taken from them, could use up the account's ten answers every five minutes and keep the person out; so
     each place has a count of its own, and one place gets ten whatever others do."""
     from app.core.name_keys import place_key
-    return f"{place_key(user.id, source_of(client_ip))}:{user.id}"
+    return f"{place_key(user.id, throttle_subject(client_ip))}:{user.id}"
 
 
 class SecondFactorVerifyRequest(BaseModel):
@@ -11151,7 +11153,7 @@ async def finish_sign_in(
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
     client_ip = get_client_ip(request)
     try:
-        allowed, _, reset = _rl.check_rate_limit(identifier=source_of(client_ip), limit=30, window=300,
+        allowed, _, reset = _rl.check_rate_limit(identifier=throttle_subject(client_ip), limit=30, window=300,
                                                  prefix="sign_in_finish", fail_open=False)
     except RateLimiterUnavailable:
         # Fail closed, and say so: without the cache neither the limiter nor the code store can answer.
@@ -12519,8 +12521,7 @@ def _audit_device(action, device, *, status="success", ip=None, details=None, va
         from app.services.audit_logger import AuditLogger
         if ip is None:
             try:
-                from app.core.net_utils import current_client_ip
-                ip = current_client_ip()
+                ip = current_address_for_record()
             except Exception:  # noqa: BLE001 — IP is best-effort context, never load-bearing
                 ip = None
         d = dict(details or {})
@@ -16073,10 +16074,9 @@ def _passkey_sign_in_ready(db) -> bool:
 def _passkey_limit_challenge(client_ip: str) -> None:
     """Issuing a challenge has its own limiter, not the login throttle: the sign-in page asks for one on every
     load, and an office behind one address must not lock itself out of the form. Fails closed."""
-    from app.core import sign_in_lockout
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
     try:
-        allowed, _, reset = _rl.check_rate_limit(identifier=sign_in_lockout.source_of(client_ip),
+        allowed, _, reset = _rl.check_rate_limit(identifier=throttle_subject(client_ip),
                                                  limit=PASSKEY_CHALLENGE_LIMIT, window=PASSKEY_CHALLENGE_WINDOW,
                                                  prefix="passkey_challenge", fail_open=False)
     except RateLimiterUnavailable:
@@ -16387,12 +16387,12 @@ def _passkey_assert(db, user, *, purpose: str, challenge_id, credential, policy)
 def _passkey_challenge_for(db, user, *, purpose: str, request) -> dict:
     """A challenge for the signed-in (or pending) account's own keys, under the session challenge limiter, which is
     asked before anything is read and fails closed."""
-    from app.core import sign_in_lockout, webauthn_challenges
+    from app.core import webauthn_challenges
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
     from app.services import webauthn_service as ws
     client_ip = get_client_ip(request)
     try:
-        allowed, _, reset = _rl.check_rate_limit(identifier=sign_in_lockout.source_of(client_ip),
+        allowed, _, reset = _rl.check_rate_limit(identifier=throttle_subject(client_ip),
                                                  limit=PASSKEY_SESSION_CHALLENGE_LIMIT, window=PASSKEY_CHALLENGE_WINDOW,
                                                  prefix="passkey_challenge_session", fail_open=False)
     except RateLimiterUnavailable:
@@ -16917,7 +16917,7 @@ def _charge_lookup(current_user, request) -> None:
     account (app/core/contacts.py, LOOKUP_*), before anything is looked up: refused (429) past either, and while the
     rate limiter cannot be reached (503), failing closed."""
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
-    for ident, prefix in ((source_of(get_client_ip(request)), "contact_lookup_ip"),
+    for ident, prefix in ((throttle_subject(get_client_ip(request)), "contact_lookup_ip"),
                           (str(current_user.id), "contact_lookup")):
         try:
             allowed, _, reset = _rl.check_rate_limit(identifier=ident, limit=contacts.LOOKUP_LIMIT,
@@ -20084,10 +20084,10 @@ async def redeem_note_link(
     #     is the per-IP throttle GET /invites/{token} and /reset/{token} already apply.
     try:
         allowed, _, reset = _rl.check_rate_limit(
-            identifier=f"{source_of(client_ip)}:{_notelink_token_hash(token)}", limit=_NOTELINK_REDEEM_LIMIT,
+            identifier=f"{throttle_subject(client_ip)}:{_notelink_token_hash(token)}", limit=_NOTELINK_REDEEM_LIMIT,
             window=_NOTELINK_REDEEM_WINDOW, prefix="notelink_redeem", fail_open=False)
         allowed_ip, _, reset_ip = _rl.check_rate_limit(
-            identifier=source_of(client_ip), limit=_NOTELINK_REDEEM_IP_LIMIT,
+            identifier=throttle_subject(client_ip), limit=_NOTELINK_REDEEM_IP_LIMIT,
             window=_NOTELINK_REDEEM_IP_WINDOW, prefix="notelink_redeem_ip", fail_open=False)
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
@@ -20119,7 +20119,7 @@ async def redeem_note_link(
         secret = raw.strip() if secret_kind == "pin" else raw
         if len(secret) > _NOTELINK_SECRET_MAX or not link.password_hash \
                 or not await _hash_off_the_loop(verify_password, secret, link.password_hash):
-            n = _notelink_attempts.record_wrong(_presented_hash, source_of(client_ip))
+            n = _notelink_attempts.record_wrong(_presented_hash, throttle_subject(client_ip))
             _audit("failure", reason="wrong_secret", link_id=link_id)
             if n >= _notelink_attempts.limit:
                 raise _link_locked_refusal(_notelink_attempts)
@@ -20127,7 +20127,7 @@ async def redeem_note_link(
                                 detail={"error": "wrong_secret", "secret_kind": secret_kind})
         # Again: guesses sent at the same moment all passed the look above, and were counted while this one was checked.
         _refuse_a_locked_link(_notelink_attempts, _presented_hash, _audit, link_id)
-        _notelink_attempts.forget_own(_presented_hash, source_of(client_ip))
+        _notelink_attempts.forget_own(_presented_hash, throttle_subject(client_ip))
 
     if peek:
         # A link with no secret, peeked at: the page shows its "Show note" button, nothing is spent.
@@ -20140,7 +20140,7 @@ async def redeem_note_link(
     stored = db.query(long_lists.bytes_of(NoteLink.title_snapshot, NoteLink.body_snapshot)).filter(
         NoteLink.id == link_id).scalar() or 0
     if stored > opened_note.AT_ONCE_BYTES:
-        visitor = long_lists.Visitor(f"{link_id} {source_of(client_ip)}")
+        visitor = long_lists.Visitor(f"{link_id} {throttle_subject(client_ip)}")
         db.close()
 
         def audit_of(session):
@@ -20259,7 +20259,7 @@ def _publiclink_issue_grant(link_id, client_ip: str, minted_at=None) -> str:
         raise RuntimeError("grant store unavailable")
     grant = _secrets.token_urlsafe(32)
     minted_at = minted_at or datetime.utcnow()
-    payload = f"{link_id}|{client_ip or ''}|{minted_at.isoformat()}"
+    payload = f"{link_id}|{place_to_bind(client_ip)}|{minted_at.isoformat()}"
     try:
         # NX so a (astronomically unlikely) hash collision never overwrites a live grant.
         ok = redis_guard.timed_redis(
@@ -20294,7 +20294,7 @@ def _publiclink_consume_grant(grant: str, link_id, client_ip: str, expires_at=No
         return False
     val = raw.decode() if isinstance(raw, (bytes, bytearray)) else str(raw)
     parts = val.split("|")
-    if len(parts) != 3 or parts[0] != str(link_id) or parts[1] != (client_ip or ""):
+    if len(parts) != 3 or parts[0] != str(link_id) or not is_bound_to(parts[1], client_ip):
         return False
     try:
         minted_at = datetime.fromisoformat(parts[2])
@@ -21368,10 +21368,10 @@ async def _publiclink_open(token: str, secret: Optional[str], request, db,
     # alone throttles enumerating many different tokens from one address.
     try:
         allowed, _, reset = _rl.check_rate_limit(
-            identifier=f"{source_of(client_ip)}:{_publiclink_token_hash(token)}", limit=_PUBLINK_REDEEM_LIMIT,
+            identifier=f"{throttle_subject(client_ip)}:{_publiclink_token_hash(token)}", limit=_PUBLINK_REDEEM_LIMIT,
             window=_PUBLINK_REDEEM_WINDOW, prefix="publiclink_redeem", fail_open=False)
         allowed_ip, _, reset_ip = _rl.check_rate_limit(
-            identifier=source_of(client_ip), limit=_PUBLINK_REDEEM_IP_LIMIT,
+            identifier=throttle_subject(client_ip), limit=_PUBLINK_REDEEM_IP_LIMIT,
             window=_PUBLINK_REDEEM_IP_WINDOW, prefix="publiclink_redeem_ip", fail_open=False)
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
@@ -21395,7 +21395,7 @@ async def _publiclink_open(token: str, secret: Optional[str], request, db,
         secret = raw.strip() if link.secret_kind == "pin" else raw
         if len(secret) > _PUBLINK_SECRET_MAX or not link.password_hash \
                 or not await _hash_off_the_loop(verify_password, secret, link.password_hash):
-            n = _publiclink_attempts.record_wrong(token_hash, source_of(client_ip))
+            n = _publiclink_attempts.record_wrong(token_hash, throttle_subject(client_ip))
             _audit("failure", reason="wrong_secret", link_id=link.id)
             if n >= _publiclink_attempts.limit:
                 raise _link_locked_refusal(_publiclink_attempts)
@@ -21403,7 +21403,7 @@ async def _publiclink_open(token: str, secret: Optional[str], request, db,
                                 detail={"error": "wrong_secret", "secret_kind": link.secret_kind})
         # Again: guesses sent at the same moment all passed the look above, and were counted while this one was checked.
         _refuse_a_locked_link(_publiclink_attempts, token_hash, _audit, link.id)
-        _publiclink_attempts.forget_own(token_hash, source_of(client_ip))
+        _publiclink_attempts.forget_own(token_hash, throttle_subject(client_ip))
 
     return _OpenPublicLink(link, vault, _publiclink_target(db, link, vault, _audit), client_ip, _audit)
 
@@ -21472,7 +21472,7 @@ async def redeem_public_link(
     else:
         folder, listing = opened.target, getattr(payload, "listing", None) is not False
         if listing and not long_lists.goes_at_once(db, *_listed_texts(db, vault.id, folder.id)):
-            who = long_lists.Visitor(f"{link.id} {source_of(opened.client_ip)}")
+            who = long_lists.Visitor(f"{link.id} {throttle_subject(opened.client_ip)}")
             db.close()
             return _publiclink_long_folder(token, who, peek, opened.client_ip)
         folders, files = (query.all() if listing else [] for query in _rows_in(db, vault.id, folder.id))
@@ -21708,7 +21708,7 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
     # bucket — a real folder download of many files stays well under it.
     try:
         allowed_ip, _, reset_ip = _rl.check_rate_limit(
-            identifier=source_of(client_ip), limit=_PUBLINK_REDEEM_IP_LIMIT,
+            identifier=throttle_subject(client_ip), limit=_PUBLINK_REDEEM_IP_LIMIT,
             window=_PUBLINK_REDEEM_IP_WINDOW, prefix="publiclink_download_ip", fail_open=False)
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
@@ -21983,14 +21983,13 @@ def _audit_access_change(db, actor, action, resource_type, resource_id, details=
         # silent, six endpoints reported success while recording nothing at all. A best-effort writer
         # hides its own absence, which is why the test for this asserts that a row comes BACK rather
         # than that the call site exists.
-        from app.core.net_utils import current_client_ip
         AuditLogger(db).log_action(
             action=action,
             status=status,
             user=actor,
             resource_type=resource_type,
             resource_id=resource_id,
-            ip_address=current_client_ip(),
+            ip_address=current_address_for_record(),
             details=details or {},
         )
     except Exception as e:                                   # noqa: BLE001 - see docstring
@@ -23049,7 +23048,7 @@ async def receiver_upload_page_info(token: str, request: Request, db: Session = 
         raise HTTPException(status_code=404, detail="This upload link is not available.")
     try:
         allowed, _, reset = _rl.check_rate_limit(
-            identifier=source_of(client_ip), limit=_PUBLINK_REDEEM_IP_LIMIT,
+            identifier=throttle_subject(client_ip), limit=_PUBLINK_REDEEM_IP_LIMIT,
             window=_PUBLINK_REDEEM_IP_WINDOW, prefix="receiver_page", fail_open=False)
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
@@ -23234,10 +23233,10 @@ async def _receiver_admit(token: str, secret: Optional[str], request, db,
 
     try:
         allowed, _, reset = _rl.check_rate_limit(
-            identifier=f"{source_of(client_ip)}:{_receiver_token_hash(token)}", limit=_PUBLINK_REDEEM_LIMIT,
+            identifier=f"{throttle_subject(client_ip)}:{_receiver_token_hash(token)}", limit=_PUBLINK_REDEEM_LIMIT,
             window=_PUBLINK_REDEEM_WINDOW, prefix="receiver_open", fail_open=False)
         allowed_ip, _, reset_ip = _rl.check_rate_limit(
-            identifier=source_of(client_ip), limit=_PUBLINK_REDEEM_IP_LIMIT,
+            identifier=throttle_subject(client_ip), limit=_PUBLINK_REDEEM_IP_LIMIT,
             window=_PUBLINK_REDEEM_IP_WINDOW, prefix="receiver_open_ip", fail_open=False)
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
@@ -23277,7 +23276,7 @@ async def _receiver_admit(token: str, secret: Optional[str], request, db,
         secret = raw.strip() if receiver.secret_kind == "pin" else raw
         if len(secret) > _PUBLINK_SECRET_MAX or not receiver.password_hash \
                 or not await _hash_off_the_loop(verify_password, secret, receiver.password_hash):
-            n = _receiver_attempts.record_wrong(token_hash, source_of(client_ip))
+            n = _receiver_attempts.record_wrong(token_hash, throttle_subject(client_ip))
             _audit("failure", reason="wrong_secret", link_id=receiver.id)
             if n >= _receiver_attempts.limit:
                 raise _link_locked_refusal(_receiver_attempts)
@@ -23285,7 +23284,7 @@ async def _receiver_admit(token: str, secret: Optional[str], request, db,
                                 detail={"error": "wrong_secret", "secret_kind": receiver.secret_kind})
         # Again: guesses sent at the same moment all passed the look above, and were counted while this one was checked.
         _refuse_a_locked_link(_receiver_attempts, token_hash, _audit, receiver.id)
-        _receiver_attempts.forget_own(token_hash, source_of(client_ip))
+        _receiver_attempts.forget_own(token_hash, throttle_subject(client_ip))
         secret_proof = _receiver_token_hash(secret)   # a stored proof the link secret was satisfied
     else:
         secret_proof = None
@@ -38463,8 +38462,9 @@ async def _on_demand_administration_lifespan(app: FastAPI):
                            "finished its start")
     from app.core.health import refresh_schema_state
     refresh_schema_state(recorded=True)
-    from app.core import audit_privacy
+    from app.core import addresses, audit_privacy
     audit_privacy.start()
+    addresses.follow()
     _verify_encryption_key_canary()
     from app.core.admin_password_hygiene import scrub_bootstrap_password_source
     scrub_bootstrap_password_source("already-bootstrapped")
@@ -38568,6 +38568,10 @@ async def lifespan(app: FastAPI):
         # The SFTP host key, written here so a split layout's SFTP container can mount the keys volume read-only.
         from app.sftp.host_key import ensure_host_key
         ensure_host_key(settings.sftp_host_key_path)
+        # In a vault that keeps no addresses: the keys of the stand-ins its counts by place use, made here, in memory
+        # only, and given to the SFTP server and the administration on demand (app/core/addresses.py).
+        from app.core import addresses
+        addresses.serve()
         _verify_encryption_key_canary()     # refuse to boot under a mismatched ENCRYPTION_KEY, BEFORE any seal migration
         if _boot_done:
             # Done by the process that seeded or found the first administrator: this one has it too.

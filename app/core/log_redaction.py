@@ -308,6 +308,17 @@ def unlogged_request(method, target, status) -> bool:
         return False
 
 
+# What stands for the client in a line of a vault that keeps no addresses, as in the vault's own lines.
+NO_CLIENT = "-"
+
+
+def _client_shown(client):
+    """The client uvicorn writes at the head of a request's line ("203.0.113.5:51312"), or a dash in a vault that
+    keeps no addresses (app/core/addresses.py). Asked at each line, so that one place decides."""
+    from app.core import addresses
+    return client if addresses.keeps_addresses() else NO_CLIENT
+
+
 class AccessLogRedactFilter(logging.Filter):
     """Scrub URL-borne secrets and every query value out of uvicorn's access log. The request target is
     rewritten through as_routed and redact_access_path on EVERY line: a hand-kept list of trigger substrings
@@ -321,10 +332,10 @@ class AccessLogRedactFilter(logging.Filter):
                     and unlogged_request(args[1], args[2], args[4])):
                 return False
             if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
-                redacted = redact_access_path(as_routed(args[2]))
-                if redacted != args[2]:
+                redacted, client = redact_access_path(as_routed(args[2])), _client_shown(args[0])
+                if redacted != args[2] or client != args[0]:
                     lst = list(args)
-                    lst[2] = redacted
+                    lst[0], lst[2] = client, redacted
                     record.args = tuple(lst)
         except Exception:  # noqa: BLE001 — logging must never raise
             pass
@@ -334,16 +345,16 @@ class AccessLogRedactFilter(logging.Filter):
 class WebSocketLogRedactFilter(logging.Filter):
     """The same for a WebSocket handshake, which uvicorn writes to its error log (uvicorn.error), not the
     access log: the path and its query are the record's second argument, reduced as an access line's
-    target is. Other records on that log are left as they are. Never raises, never drops a line."""
+    target is, and the client its first. Other records on that log are left as they are. Never raises, never drops a line."""
     def filter(self, record):  # noqa: A003
         try:
             args = record.args
             if (isinstance(args, tuple) and len(args) >= 2 and isinstance(args[1], str)
                     and _WEBSOCKET_LINE in str(record.msg)):
-                redacted = redact_access_path(as_routed(args[1]))
-                if redacted != args[1]:
+                redacted, client = redact_access_path(as_routed(args[1])), _client_shown(args[0])
+                if redacted != args[1] or client != args[0]:
                     lst = list(args)
-                    lst[1] = redacted
+                    lst[0], lst[1] = client, redacted
                     record.args = tuple(lst)
         except Exception:  # noqa: BLE001 — logging must never raise
             pass

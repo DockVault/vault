@@ -30,8 +30,8 @@ REDACTED_NAME_KEYS = tuple(sorted(k for k, kind in _DETAIL_KEYS.items() if kind 
 
 def _request_address():
     """The address the middleware resolved for this request, or None outside one."""
-    from app.core.net_utils import current_client_ip
-    return current_client_ip()
+    from app.core.addresses import current_address_for_record
+    return current_address_for_record()
 
 
 # Both sign-in doors take a name that starts with this as a temporary credential's, whatever the sign-in
@@ -235,8 +235,8 @@ class AuditLogger:
             # The address the middleware resolved for this request. A few callers never passed one,
             # so their rows had no address; outside a request (the SFTP server, a scheduled job)
             # this is None and the caller's own value, if any, is what is stored.
-            from app.core.net_utils import current_client_ip
-            ip_address = current_client_ip()
+            from app.core.addresses import current_address_for_record
+            ip_address = current_address_for_record()
 
         audit_log = AuditLog(
             # Set here, not left to the column default, which SQLAlchemy applies only when the row is

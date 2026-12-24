@@ -1024,8 +1024,8 @@ class RateLimitMiddleware(TrueEndMiddleware):
         # 3. Fall back to IP — trusted-proxy aware (a direct client can't spoof X-Forwarded-For), kept
         # under the address's throttle subject (an IPv6 address grouped to its /64).
         from app.core.net_utils import client_ip
-        from app.core.sign_in_lockout import source_of
-        return f"ip:{source_of(client_ip(request))}"
+        from app.core.addresses import throttle_subject
+        return f"ip:{throttle_subject(client_ip(request))}"
     
     def _should_rate_limit(self, method: str, path: str) -> bool:
         """Check if a request should be rate limited."""
@@ -1142,11 +1142,11 @@ def rate_limit(
             
             # Get identifier based on 'per' parameter (trusted-proxy-aware client IP).
             from app.core.net_utils import client_ip as _client_ip
-            from app.core.sign_in_lockout import source_of
+            from app.core.addresses import throttle_subject
             if per == "user" and hasattr(request.state, "user_id") and request.state.user_id:
                 identifier = f"user:{request.state.user_id}"
             else:
-                identifier = f"ip:{source_of(_client_ip(request))}"
+                identifier = f"ip:{throttle_subject(_client_ip(request))}"
             
             # Initialize rate limiter
             rate_limiter = RateLimiter(redis_client)

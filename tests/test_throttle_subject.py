@@ -43,7 +43,8 @@ SINKS = {"check_rate_limit": "identifier", "_db_throttle_hit": "identifier",
 # A call that returns the client's raw address, and parameter names that carry one.
 RAW_CALLS = {"get_client_ip", "client_ip", "_client_ip"}
 RAW_NAMES = {"ip", "ip_address", "client_ip", "peer", "peer_ip", "address", "addr", "remote_ip"}
-SUBJECT = "source_of"
+# Both give the subject: source_of of an address in hand, throttle_subject of the request's (app/core/addresses.py).
+SUBJECT = {"source_of", "throttle_subject"}
 
 
 def _call_name(node):
@@ -109,7 +110,7 @@ class _Scanner:
         seen = set() if seen is None else seen
         if isinstance(expr, ast.Call):
             name = _call_name(expr)
-            if name == SUBJECT:
+            if name in SUBJECT:
                 return []
             if name in RAW_CALLS:
                 return [f"{name}(...)"]
@@ -176,7 +177,7 @@ class _Scanner:
         for node in ast.walk(expr):
             if isinstance(node, ast.Call):
                 name = _call_name(node)
-                if name == SUBJECT:
+                if name in SUBJECT:
                     return True
                 if name in self.functions and name not in seen:
                     seen.add(name)
@@ -206,7 +207,7 @@ def scanned():
 def test_no_budget_is_keyed_on_a_raw_address(scanned):
     raw = [f"{label}:{fn} {sink}: {sources}" for label, fn, sink, sources, _ in scanned if sources]
     assert not raw, ("a per-address budget is keyed on the raw address; key it on "
-                     "sign_in_lockout.source_of(address):\n" + "\n".join(raw))
+                     "addresses.throttle_subject(address):\n" + "\n".join(raw))
 
 
 # Every per-address budget known when this file was written, by (file, function, sink). A site that

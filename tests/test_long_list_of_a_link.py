@@ -320,6 +320,24 @@ def test_every_refusal_is_the_same_without_the_list(link, long, redis):  # noqa:
     assert [one[0] for one in said[False]] == [401, 401, 401, 200, 401, 401, 401, 401, 429, 429, 429] + [404] * 6
 
 
+def test_two_places_are_two_visitors_where_no_address_is_kept(link, long, monkeypatch):
+    """In a vault that keeps no addresses a visitor is told by the place's stand-in, and no address stands in it.
+    Mutation: the visitor named by what is recorded, which is nothing there: everybody with the link is one."""
+    from app.core import addresses, net_utils
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "keep_no_addresses", True)
+    monkeypatch.setattr(addresses, "_held", None)
+    monkeypatch.setattr(addresses, "_made_here", True)
+    monkeypatch.setattr(api, "get_client_ip", lambda request: None)
+    asked = []
+    for place in (HOME, "198.51.100.7", HOME):
+        monkeypatch.setattr(net_utils, "current_client_ip", lambda place=place: place)
+        _, whole = _ask(link, peek=True, meanwhile=lambda answer: asked.append(answer._account))
+        assert whole
+    assert asked[0] == asked[2] != asked[1] and all(addresses.STAND_IN_PREFIX in who for who in asked)
+    assert not any(place in who for who in asked for place in (HOME, "198.51.100.7"))
+
+
 # --------------------------------------------------------------------------------- the visitors' part of the room
 
 def _visitor(i):

@@ -91,6 +91,9 @@ CLASSIFIED = {
     ("app/core/internal_tls.py", "_sweep"): (["os.remove"], NOT_CONTENT),
     # The notes of deletions under way (app/core/removal_notes.py). The files they name go through the gate.
     ("app/core/removal_notes.py", "_remove"): (["os.unlink"], NOT_CONTENT),
+    # A vault that keeps no addresses: the socket its processes share the key of the counts by place over, which the
+    # start before left.
+    ("app/core/addresses.py", "_listen"): (["path.unlink"], NOT_CONTENT),
 }
 
 DESTRUCTIVE = {"unlink", "rmtree", "secure_delete", "rmdir", "removedirs"}

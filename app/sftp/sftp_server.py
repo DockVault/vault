@@ -1310,11 +1310,12 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         # still record WHERE an out-of-scope SFTP act came from -- matching the IP the success-path
         # _audit already logs from self.server.client_address.
         user._client_ip = getattr(self.server, "client_address", None)
+        live = getattr(self.server, "live_address", user._client_ip)
         # From outside ADMIN_ALLOWED_NETWORKS / ADMIN_ALLOWED_HOSTS no administrator power applies, judged by the
         # rule in force now, as at the web address: the account carries it as get_current_user's does, so it holds
         # wherever the account goes (app/core/admin_access.py). Each operation is judged as a whole too
         # (_MessageSFTPServer._process).
-        if admin_access.peer_refusal(user._client_ip) is not None:
+        if admin_access.peer_refusal(live) is not None:
             user._admin_power_withheld = True
         return user
 
@@ -2520,9 +2521,9 @@ def _sftp_key_subject(ip: str, username: str) -> str:
     """The key-offer budget's subject: the address's throttle subject (an IPv6 address grouped to its
     /64) and the keyed stand-in for the name (app/core/name_keys.py), never the name as typed. The durable
     fallback's row carries it as is; the cache key adds a prefix."""
+    from app.core.addresses import throttle_subject
     from app.core.name_keys import name_key
-    from app.core.sign_in_lockout import source_of
-    return f"{source_of(ip)}:{name_key(username)}"
+    return f"{throttle_subject(ip)}:{name_key(username)}"
 
 
 def _sftp_key_id(ip: str, username: str) -> str:
@@ -2601,8 +2602,9 @@ class _MessageSFTPServer(paramiko.SFTPServer):
         return super()._send_packet(t, packet)
 
     def _peer(self):
-        """The address the connection came from (SFTPServer.client_address), or None."""
-        return getattr(getattr(self.server, "server", None), "client_address", None)
+        """The address the connection came from (SFTPServer.live_address), or None."""
+        server = getattr(self.server, "server", None)
+        return getattr(server, "live_address", getattr(server, "client_address", None))
 
     def _process(self, *args, **kwargs):
         with admin_access.judged_as(self._peer()):
@@ -2657,7 +2659,12 @@ class SFTPServer(paramiko.ServerInterface):
     open_channels = staticmethod(lambda: 0)
 
     def __init__(self, client_address: str):
-        self.client_address = client_address
+        # The address itself, for the rule on where the administration may be used from, and what of it may be
+        # written down: nothing in a vault that keeps no addresses (app/core/addresses.py), where a count by place
+        # reads the address from this connection's threads (_Transport.run).
+        from app.core.addresses import address_for_record
+        self.live_address = client_address
+        self.client_address = address_for_record(client_address)
         self.user: Optional[User] = None
         self.user_id: Optional[uuid.UUID] = None
         self.session_token: Optional[str] = None
@@ -3072,6 +3079,10 @@ def start_sftp_server():
     # row written before that reads the policy itself (app/core/audit_privacy.py).
     from app.core import audit_privacy
     audit_privacy.start(load_now=False)
+    # In a vault that keeps no addresses: the keys of the stand-ins its counts by place use, which the web process
+    # makes (app/core/addresses.py).
+    from app.core import addresses
+    addresses.follow()
     # The stand-in hashes a sign-in checks for a name that is no account, one for each parameter set the stored
     # hashes hold, counted and made on a thread of their own; until then the hasher's own stand-in is used
     # (app/core/stand_in_hashes.py).
@@ -3272,6 +3283,15 @@ class _Transport(paramiko.Transport):
         # The first line the peer sent that was not an SSH identification line. Read only to say what
         # kind of probe it was; never logged, since it is whatever a stranger chose to send.
         self.first_line = None
+
+    def run(self):
+        """The connection's own thread: every sign-in on it is checked here. In a vault that keeps no addresses the
+        address is on it as the web server's middleware puts a request's (app/core/net_utils.py), so that a sign-in
+        is counted by place while what is recorded of it names none (app/core/addresses.py)."""
+        from app.core import addresses, net_utils
+        if self._peer and not addresses.keeps_addresses():
+            net_utils.set_client_ip(self._peer[0])
+        super().run()
 
     def _speaks_ssh(self) -> bool:
         return bool(getattr(self, "remote_version", ""))

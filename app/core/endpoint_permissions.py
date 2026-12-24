@@ -85,10 +85,10 @@ def _audit_endpoint_denial(db, user, group_name: str, reason: str) -> None:
     turn the 403 the caller is already getting into a 500, so everything is swallowed."""
     try:
         from app.services.audit_logger import AuditLogger
-        from app.core.net_utils import current_client_ip
+        from app.core.addresses import current_address_for_record
         # ClientIPMiddleware stamps the trusted-proxy client IP per request into a contextvar, so it
         # is available even on endpoints that declare no `request` parameter.
-        ip = current_client_ip()
+        ip = current_address_for_record()
         AuditLogger(db).log_action(
             action="endpoint_permission_denied",
             status="failure",

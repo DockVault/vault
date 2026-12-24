@@ -465,8 +465,8 @@ def _route_of(scope) -> Optional[str]:
 
 
 def _client_address() -> Optional[str]:
-    from app.core.net_utils import current_client_ip
-    address = current_client_ip()
+    from app.core.addresses import current_address_for_record
+    address = current_address_for_record()
     return address if isinstance(address, str) and _kept("client_ip", address) is not None else None
 
 
@@ -474,8 +474,9 @@ def _socket_address(scope) -> Optional[str]:
     """A WebSocket's client address, as the HTTP side would record it (no layer stamps one for a socket)."""
     try:
         from starlette.requests import HTTPConnection
+        from app.core.addresses import address_for_record
         from app.core.net_utils import client_ip
-        address = client_ip(HTTPConnection(scope))
+        address = address_for_record(client_ip(HTTPConnection(scope)))
     except Exception:  # noqa: BLE001 - the address is left out of the evidence
         return None
     return address if isinstance(address, str) and _kept("client_ip", address) is not None else None

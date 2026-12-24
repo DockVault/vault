@@ -261,10 +261,10 @@ def _on_postgres(db) -> bool:
 
 
 def _limit_start(client_ip: str) -> None:
-    from app.core import sign_in_lockout
+    from app.core import addresses
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable, retry_after_seconds
     try:
-        allowed, _, reset = _rl.check_rate_limit(identifier=sign_in_lockout.source_of(client_ip), limit=START_LIMIT,
+        allowed, _, reset = _rl.check_rate_limit(identifier=addresses.throttle_subject(client_ip), limit=START_LIMIT,
                                                  window=START_WINDOW, prefix="sso_start", fail_open=False)
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail="Sign-in is temporarily unavailable. Try again in a moment.")
@@ -483,13 +483,13 @@ async def start_sign_in(
                 code = sso.chosen_username_reason(why)
                 raise HTTPException(status_code=409, detail={"reason": code, "message": sso.reason_text(code)})
             extras["username"] = body.username
-    from app.core import sign_in_lockout
+    from app.core import addresses
     view = _provider_view(row)
     _release_database(db)
     browser_hash = sign_in_browser.bind(request, response) if purpose == sso_state.SIGN_IN else None
     try:
         url = await _provider_call(sso.start, view, purpose=purpose, browser_hash=browser_hash,
-                                   source=sign_in_lockout.source_of(client_ip), client_ip=client_ip,
+                                   source=addresses.throttle_subject(client_ip), client_ip=client_ip,
                                    verifier_hash=body.verifier_hash, code_challenge=body.code_challenge,
                                    return_to=body.return_to, extras=extras, deadline=_provider_deadline())
     except (sso.Refusal, oc.OidcError, sso_state.TooManyAbandoned, sso_state.Unavailable) as exc:
@@ -957,12 +957,12 @@ async def backchannel_logout(provider_id: str, request: Request, db: Session = D
     on every answer of the API, and the route's tests hold each of its answers to it."""
     api = _api()
     client_ip = api.get_client_ip(request)
-    from app.core import sign_in_lockout
+    from app.core import addresses
     from app.core.models import SsoSession
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
     invalid = JSONResponse(status_code=LOGOUT_REFUSED, content={"error": "invalid_request"})
     failed = JSONResponse(status_code=LOGOUT_REFUSED, content={"error": "logout_failed"})
-    source = sign_in_lockout.source_of(client_ip)
+    source = addresses.throttle_subject(client_ip)
     # Everything this route needs from the provider's row, read at once; the connection then goes back to the pool,
     # before the body is read or anything waits, and the rest of the request takes another.
     row = _provider(db, provider_id)
@@ -1085,13 +1085,13 @@ async def start_reauth(
                                                  ExternalIdentity.user_id == current_user.id).first()
     if identity is None:
         raise HTTPException(status_code=404, detail="Your account has no identity on this provider.")
-    from app.core import sign_in_lockout
+    from app.core import addresses
     view, user_id, login_hint = _provider_view(row), current_user.id, identity.email_at_link or None
     session_hash = api._current_session_hash(request)
     _release_database(db)
     try:
         url = await _provider_call(
-            sso.start, view, purpose=sso_state.STEP_UP, source=sign_in_lockout.source_of(client_ip), client_ip=client_ip,
+            sso.start, view, purpose=sso_state.STEP_UP, source=addresses.throttle_subject(client_ip), client_ip=client_ip,
             verifier_hash=body.verifier_hash, user_id=user_id, session_hash=session_hash,
             step_up_action=body.action, reauthenticate=True, login_hint=login_hint, deadline=_provider_deadline())
     except (sso.Refusal, oc.OidcError, sso_state.TooManyAbandoned, sso_state.Unavailable) as exc:
@@ -1211,10 +1211,10 @@ def _claim_handover(db, request, current_user, body: SsoHandoverFinishRequest, *
     that started it. One refusal for every miss (:func:`_code_refused`)."""
     api = _api()
     client_ip = api.get_client_ip(request)
-    from app.core import sign_in_lockout
+    from app.core import addresses
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable, retry_after_seconds
     try:
-        allowed, _, reset = _rl.check_rate_limit(identifier=sign_in_lockout.source_of(client_ip), limit=FINISH_LIMIT,
+        allowed, _, reset = _rl.check_rate_limit(identifier=addresses.throttle_subject(client_ip), limit=FINISH_LIMIT,
                                                  window=FINISH_WINDOW, prefix="sso_finish", fail_open=False)
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail="Sign-in is temporarily unavailable. Try again in a moment.")
@@ -1352,11 +1352,11 @@ async def start_test(
     why = sso.usable_for(row, sso_state.TEST)
     if why is not None:
         raise _refused_start(sso.Refusal(why))
-    from app.core import sign_in_lockout
+    from app.core import addresses
     view, user_id, session_hash = _provider_view(row), current_user.id, api._current_session_hash(request)
     _release_database(db)
     try:
-        url = await _provider_call(sso.start, view, purpose=sso_state.TEST, source=sign_in_lockout.source_of(client_ip),
+        url = await _provider_call(sso.start, view, purpose=sso_state.TEST, source=addresses.throttle_subject(client_ip),
                                    client_ip=client_ip, verifier_hash=body.verifier_hash, user_id=user_id,
                                    session_hash=session_hash, deadline=_provider_deadline(),
                                    extras={sso.FROM_THE_ADMINISTRATION: True} if here else None)
@@ -1891,13 +1891,13 @@ async def start_link(
                                             ExternalIdentity.user_id == current_user.id).first() is not None:
         raise HTTPException(status_code=409, detail={"reason": sso.NOT_THIS_ACCOUNT,
                                                      "message": "Your account is already linked to this provider."})
-    from app.core import sign_in_lockout
+    from app.core import addresses
     view, user_id, session_hash = _provider_view(row), current_user.id, api._current_session_hash(request)
     _release_database(db)
     try:
         # The provider is asked to sign the person in again: what is linked is to be the identity of whoever is
         # here now, not of whoever was still signed in at the provider in this browser.
-        url = await _provider_call(sso.start, view, purpose=sso_state.LINK, source=sign_in_lockout.source_of(client_ip),
+        url = await _provider_call(sso.start, view, purpose=sso_state.LINK, source=addresses.throttle_subject(client_ip),
                                    client_ip=client_ip, verifier_hash=body.verifier_hash, user_id=user_id,
                                    session_hash=session_hash, reauthenticate=True, deadline=_provider_deadline())
     except (sso.Refusal, oc.OidcError, sso_state.TooManyAbandoned, sso_state.Unavailable) as exc:

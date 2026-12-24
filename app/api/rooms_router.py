@@ -911,11 +911,11 @@ class InvitationAccount(InvitationToken):
 
 
 def _public_charge(request, token: str, *, per_token: int = 10) -> None:
-    from app.api.api_server import get_client_ip, source_of
+    from app.api.api_server import get_client_ip, throttle_subject
     from app.core import invitations
     from app.core.config import settings
     from app.core.rate_limiter import RateLimiterUnavailable, rate_limiter, retry_after_seconds
-    checks = ((source_of(get_client_ip(request)), "room_invitation_ip", settings.rate_limit_api_auth, 60),
+    checks = ((throttle_subject(get_client_ip(request)), "room_invitation_ip", settings.rate_limit_api_auth, 60),
               (invitations.token_prefix(token), "room_invitation_token", per_token, 300))
     for ident, prefix, limit, window in checks:
         try:

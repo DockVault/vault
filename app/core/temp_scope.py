@@ -273,12 +273,12 @@ def _audit_scope_denial(user, vault_id, action: str, details: dict) -> None:
     try:
         from app.core.database import get_db_context
         from app.services.audit_logger import AuditLogger
-        from app.core.net_utils import current_client_ip
+        from app.core.addresses import current_address_for_record
         # REST resolves the client IP into the ClientIPMiddleware contextvar; SFTP has no ASGI
         # request, so its principal carries the connection's client address on `_client_ip` (set in
         # the SFTP _load_principal). Prefer that, then fall back to the contextvar. None is still a
         # fine best-effort value -- the row always records who and which vault.
-        ip = getattr(user, "_client_ip", None) or current_client_ip()
+        ip = getattr(user, "_client_ip", None) or current_address_for_record()
         with get_db_context() as adb:
             AuditLogger(adb).log_action(
                 action=action,
@@ -416,10 +416,10 @@ def _audit_vault_cap_denial(db, user, vault_id, cap: str) -> None:
         return
     try:
         from app.services.audit_logger import AuditLogger
-        from app.core.net_utils import current_client_ip
+        from app.core.addresses import current_address_for_record
         # ClientIPMiddleware stamps the trusted-proxy client IP per request into a contextvar, so it
         # is available even on endpoints that declare no `request` parameter.
-        ip = current_client_ip()
+        ip = current_address_for_record()
         AuditLogger(db).log_action(
             action="vault_cap_denied",
             status="failure",

@@ -91,8 +91,8 @@ def test_device_lifecycle_is_audited_exactly_once(verb, path):
 def test_the_helper_can_actually_reach_everything_it_names():
     """The failure this test exists for: the helper swallowed a NameError and recorded nothing.
 
-    `current_client_ip` is not a module-level name in api_server — every user imports it locally. The
-    helper was written without that import, so every call raised NameError, the deliberately-silent
+    The helper was once written without the import of what reads the client's address
+    (`current_address_for_record` today), so every call raised NameError, the deliberately-silent
     handler ate it, and six endpoints reported success while writing no audit row at all. Six call
     sites, a passing suite, and an empty log.
 
@@ -106,7 +106,8 @@ def test_the_helper_can_actually_reach_everything_it_names():
     before = src[:start]
 
     module_level = re.findall(r"^(?:from [\w.]+ )?import .*$", before, re.M)   # column 0 only
-    for name in ("current_client_ip", "AuditLogger"):
+    for name in ("current_address_for_record", "AuditLogger"):
+        assert re.search(rf"\b{name}\(", body), f"{name} is not what the helper uses any more"
         in_body = re.search(rf"^\s+(?:from [\w.]+ )?import .*\b{name}\b", body, re.M)
         at_module_scope = any(re.search(rf"\b{name}\b", line) for line in module_level)
         assert in_body or at_module_scope, (
