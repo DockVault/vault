@@ -38,6 +38,8 @@ def test_another_look_chosen_in_a_call_keeps_the_call(media_browser, pair):  # n
     _connected(a)
     expect(a.locator(f'.ui-choice[data-ui-choice="{other}"]')).to_have_attribute("aria-current", "true")
 
+    a.click("#profile-btn")                                   # the menu is still open: closed again
+    expect(a.locator(".profile-menu.active")).to_have_count(0)
     # The account's window shows the look that was chosen, and takes another choice without a question: nothing of what
     # is typed there goes, for the page stays.
     open_account(a, "preferences")
