@@ -4,6 +4,7 @@ import asyncio
 import os
 import socket
 import ssl
+import sys
 import tempfile
 import threading
 import time
@@ -12,6 +13,12 @@ from unittest import mock
 import uvicorn
 
 import _mail_tls_server as certificates
+
+if os.name == "nt":
+    # The guard asks the system through fcntl what has come from each that waits. Windows has none, and Python looks for
+    # a missing module anew at every import: with a whole lane collected in 62 folders, some 2.5 ms for each of two
+    # hundred, twenty times a second. Said once, it fails at once. The server runs on Linux, where it is there.
+    sys.modules.setdefault("fcntl", None)
 
 _files = None
 
