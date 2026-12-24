@@ -171,6 +171,9 @@ newest.
   and the administration opens only when the server's operator starts it, for a set time, on the server's loopback
   address, reached through an SSH tunnel. It always asks for the password and a code from an authenticator app (or a
   recovery code), whatever the sign-in settings say. See [The administration on demand](#the-administration-on-demand).
+- **Decide whether the vault keeps addresses at all.** As shipped it records which IP address somebody connected from.
+  With `KEEP_NO_ADDRESSES=true` it writes down none. See
+  [A vault that keeps no addresses](#a-vault-that-keeps-no-addresses) for what that costs and what it cannot reach.
 - **Keep sign-ins short.** Session Timeout is how long a sign-in lasts before the page asks whether to stay
   signed in; "Stay signed in for at most" (24 hours by default) is how long staying can keep one sign-in going.
   During a call the vault keeps its person signed in without asking, up to that limit.
@@ -429,6 +432,70 @@ start and `dockvault.py update` refuses the rollback: stop the administration an
 sign-in settings ask, so an account without an authenticator app gets in there with what the web address asks of
 it, the password alone where no second factor is asked. Each of the release's upgrade conditions that concerns
 accounts gives a query that finds them.
+
+## A vault that keeps no addresses
+
+`KEEP_NO_ADDRESSES=true` in `.env` (`dockvault.py setup` asks for it; restart the vault after a change) makes a vault
+that writes down no IP address anybody connected from, and no part of one: not in the database or the cache, not in
+the web, SFTP, administration or call relay log, not in a notice, an email, an export or the log-access file. The
+browser's description is not an address; its own recording level decides it. An administrator sees in Settings, under
+"What is recorded", that it is on, and cannot turn it off there.
+
+**What you give up.** After an attack nothing in the vault says where it came from. No event can be searched by
+address, no detection can be marked expected by its address, and "one place" in an alert is all it says. If you must be
+able to answer that question, leave it off and choose a level instead: a shortened address, or full addresses for a
+number of days (`AUDIT_MAX_IP`, `AUDIT_IP_FULL_DAYS`).
+
+**What works as before.** Wrong passwords, codes and links are limited by place, `TRUSTED_PROXIES` and the networks the
+administration may be used from are read from the live connection, and the call relay gives its permits. The page where
+an administrator sets those networks still shows them the address they ask from, so that they do not lock themselves
+out: it is read from that request and kept nowhere. A limit that
+asks "the same place as before?" compares a code: 128 bits of HMAC-SHA256 of the address (of an IPv6 address, its /64)
+under a random key. The key is made in the web process, is new every day, and stands in no file, setting, table, cache
+or log. The key before it is kept for one more hour, in memory, for what was locked under it. Without the key a code
+cannot be tried against a list of addresses, by the server's operator either. Two things follow from that:
+
+- a restart of the web server, and each daily change of the key, begins the counts by place again; a lock by place ends
+  with a restart, and at the latest with its key. The count for one account from all places together, and a lock an
+  administrator set, do not depend on the key and stay;
+- whoever can read the memory of the running vault can read the key, and the addresses of the moment with it.
+
+**What was stored before** goes too when a vault that kept addresses is told to keep none. Sessions, counts, locks,
+notices, saved searches, security alerts and the log-access file are cleaned in the first passes of the timer that
+deletes old records (`LOG_PRUNE_INTERVAL_MINUTES`). The activity log's addresses are taken out through its integrity
+chain, which then still verifies: about two hours and a half as shipped, and always within a day of the start. The
+container's log and "What is recorded" in Settings say when it is done, or what it waits for. It waits:
+
+- while the hold switch is on (`RETENTION_HOLD`, or the panel);
+- for each row that a legal hold or an open compliance case keeps, until it is let go;
+- while another removal of recorded values runs.
+
+**What no switch reaches.** Look after these yourself:
+
+- **backups made before**, and the exports people downloaded, those of a compliance case included. Delete them once you
+  no longer need them, or let them age out;
+- **the database's own files.** PostgreSQL overwrites a changed row later, not at once, and its write-ahead log
+  (`pg_wal`) holds the old content until it is written over. On a quiet vault that can take days. To hurry it, run
+  `VACUUM FULL` on the database while nobody works, or move to a new volume with a backup and a restore made after
+  the page says that it is done;
+- **the output Docker kept.** `python dockvault.py restart` and `update` make the containers anew where a setting
+  changed, and the old log goes with the old container. A log sent on to journald, syslog or a collector stays there;
+- **a reverse proxy, a tunnel or a load balancer** in front of the vault, which writes its own log, and names an address
+  in it unless you tell it not to (nginx: `access_log off`, or a `log_format` without `$remote_addr`);
+- **the host**: its firewall, `sshd`, and whatever watches the network. An on-demand administration is reached through
+  SSH, and that server's log names where you came from;
+- **what people type**: an address in a file, a note, a chat or the reason somebody gives for a change is theirs;
+- **the other side.** A mail server, a sign-in provider and a browser's push service see the vault's address, and the
+  sign-in provider the person's as well. In a call, each browser learns the other's address unless "Hide network
+  addresses in calls" is on.
+
+**Turning it off** is allowed. Addresses are kept from then on as the other settings say, and none comes back. The
+activity log holds a row for each change.
+
+No release before 0.41.0 starts while the setting is on, because it would write addresses down again: turn it off and
+start the vault once before you go back. And once addresses were taken out of the activity log of a vault that kept
+them before, no such release starts at all, since it could not verify the log any more: only a backup made before the
+setting was turned on goes back. `python dockvault.py update` says so and refuses.
 
 ## Compliance access
 

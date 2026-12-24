@@ -230,7 +230,8 @@ Each row of `audit_logs` holds:
   deleted;
 - what happened (the action), its outcome, the resource's type and id, and the time;
 - the client address. Behind a reverse proxy, the real client address when the proxy is listed in
-  `TRUSTED_PROXIES`;
+  `TRUSTED_PROXIES`. **New in 0.41.0:** none, and no part of one, in a vault with `KEEP_NO_ADDRESSES=true` (see
+  [A vault that keeps no addresses](#a-vault-that-keeps-no-addresses));
 - **New in 0.33.0:** the browser's user agent (up to 512 characters), the HTTP method, the route and
   the way the request came in (`channel`: web, SFTP, public link, upload link or device sync). They
   are filled on every web, public-link, upload-link and device-sync row; SFTP rows carry no user
@@ -304,7 +305,10 @@ suggests only accounts: it does not read the log for its suggestions, whatever i
 ## Cache (Redis)
 
 In memory only with the shipped compose files. Every key below expires on its own but one:
-`sso:logged-out-since`, a single time with no expiry that holds nothing about a person.
+`sso:logged-out-since`, a single time with no expiry that holds nothing about a person. Where a key or a value below is
+said to hold an address, it holds none in a vault with `KEEP_NO_ADDRESSES=true` (**new in 0.41.0**): a count has a
+stand-in there, and what only noted the address is empty (see
+[A vault that keeps no addresses](#a-vault-that-keeps-no-addresses)).
 
 | Key | Holds | Lifetime |
 |---|---|---|
@@ -367,6 +371,9 @@ credentials no part of the vault opens, with no personal data (see
 [What 0.38.1 added](#what-0381-added)).
 
 ## Logs
+
+In a vault with `KEEP_NO_ADDRESSES=true` (**new in 0.41.0**) no line below holds a client address: the web access log has
+`-` in its place, and so has a library's own message that would name one.
 
 - **Container output** (`docker logs`): the web access log (client address and port, method, path
   with any link, invitation or reset token in it redacted, the query's parameter names but never their
@@ -1586,3 +1593,37 @@ A removed member and the name-index key of a zero-knowledge vault:
 - Nothing new is stored. A removal now fills in `vault_member_index_keys.revoked_at` and `revoked_by` and switches the
   row off, as it does with the member's vault keys: when their copy of the key was ended, and by whom (see
   [Access and collaboration](#access-and-collaboration)).
+
+### A vault that keeps no addresses
+
+With `KEEP_NO_ADDRESSES=true` in `.env` (off as shipped) the vault writes down no address anybody connected from and no
+part of one. What that changes:
+
+- **Tables.** `active_sessions`, `pending_logins`, `receiver_upload_sessions`, `security_alerts`, `security_records` and
+  `audit_logs` hold no address (empty, or an empty text). `sign_in_lockouts.source`, `sign_in_phantoms.key` and
+  `rate_limit_records.identifier` hold a **stand-in** where they held one, and so do the cache's counts: `place-` and 32
+  hexadecimal digits, 128 bits of an HMAC-SHA256 of the address (of an IPv6 address, its /64) under a random key. The
+  stand-in is a pseudonym for as long as its key exists: a day, and one more hour for what was locked under it. The key
+  is only in the memory of the vault's processes and never stored; after that nobody can tie the stand-in to an address.
+  Rows of locks under a key that is gone are deleted with the pruner's passes.
+- **Notices and emails** leave out the address they named. A saved Activity search keeps none, and a detection cannot be
+  marked expected by one.
+- **What stays**: the browser's description, at its own recording level; the networks an administrator listed for the
+  administration (`admin_access_networks`), which are a setting; and what people type.
+- **In memory, for the length of a request or a connection**, the vault still reads the live address: for
+  `TRUSTED_PROXIES`, the administration's networks, the limits on open connections and the call relay's permits. The
+  page where an administrator sets those networks shows that administrator the address they ask from. The
+  setup messages of a call carry the browsers' own addresses from one browser to the other through the vault and its
+  cache, which stores them nowhere.
+- `system_settings` holds the row `address_keeping`: whether addresses are kept, since when, and how far the removal of
+  those stored before has come. No person's data.
+- `audit_logs` holds a row for each change of the setting (`address_keeping_changed`), and
+  `audit_value_removals` one for the removal of the addresses recorded before, asked for by the server itself.
+
+A vault that kept addresses before removes them once the setting is on: from the tables above, the cache, the notices,
+the saved searches and the log-access file with the first passes of the pruner, and from the audit log through its
+integrity chain, within a day of the start. Rows a legal hold or an open case keeps wait until they are let go. Old
+backups, downloaded exports, the database's write-ahead log and the output Docker keeps are out of its reach:
+[the hardening guide](guides/hardening.md#a-vault-that-keeps-no-addresses) says what to do about each.
+
+With `false`, the default, nothing of this applies.

@@ -1138,6 +1138,11 @@ others wait their turn:
 Within 512 MiB nobody was refused, nothing was killed or restarted, and the vault's highest reading was 298 of its
 336 MiB. The database met its limit of 128 MiB in some runs and gave back page cache, nothing more.
 
+A vault that keeps no addresses (`KEEP_NO_ADDRESSES=true`) needs about 50 KiB more in each of its processes: two keys
+of 32 bytes, and the thread that hands them out or asks for them. Measured over 20,000 addresses, 40 to 52 KiB in three
+runs. The cache holds as many counts as before, each under a code of 38 characters in place of the address, and what is
+counted under a key that is gone ends with its own time.
+
 ### What this means for a small server
 
 For a server of 0.5 GB with a 100 Mbit/s uplink running the vault, its database, Redis and the relay:
