@@ -4825,7 +4825,8 @@
                         <p class="mb-md">A file named <strong id="uc-name" class="mono"></strong> <span id="uc-what">already exists in this folder.</span></p>
                         <div class="form-group">
                             <label class="radio-row"><input type="radio" name="uc-action" value="autorename" checked><span>Keep both — save as <span id="uc-auto" class="mono"></span></span></label>
-                            <label class="radio-row"><input type="radio" name="uc-action" value="overwrite"><span id="uc-replace-label">Replace the existing file</span></label>
+                            <label class="radio-row"><input type="radio" name="uc-action" value="overwrite" aria-describedby="uc-links-end"><span id="uc-replace-label">Replace the existing file</span></label>
+                            <p id="uc-links-end" class="text-sm text-secondary" style="margin: 0 0 var(--space-xs) 23px;">If you replace a file, shares and links of the old one stop working.</p>
                             <label class="radio-row"><input type="radio" name="uc-action" value="rename"><span>Rename to:</span></label>
                             <input type="text" id="uc-rename" class="form-control mt-xs" disabled aria-describedby="uc-error">
                             <p id="uc-error" class="alert alert-error mt-xs" role="alert" hidden></p>
@@ -4954,7 +4955,7 @@
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-8u2MF4qfz0OvTGbjE+Gh95eraNER5hcaAASoeXGhRElQwqPg2K+HuGfNYPhRsB93"></script>
     <script src="/static/js/client_task_admin.js?v=20261222a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-Zyw5rt39+SAHiNeC0RnabrZobm/hJ1KlNAwJ800n+Q3bJK3zelUX3PRL3gOy2DsY"></script>
-    <script src="/static/js/app.js?v=20261223b" integrity="sha384-4HoD0EeO4/zcoHwKqsVFZDTzPz4x+195Aeqvb2PUoizSZZCfrHcvXUlN6V3IJwWZ"></script>
+    <script src="/static/js/app.js?v=20261223b" integrity="sha384-X8tI9ckJDqFMvPg4TZtksxD4y274eT2q4C40AS8F5Pnd8DvEHqfjTRCO54cLsmKn"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-CEs8fRPNuuttnnOG63Pw4+LeGD/xNJyrKvTkYkZ81XTlLsIbTLfIHxto5StLPuWh"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-0kTPsd76Xg7rtCOf4O54yqiwgkQBf3dcA0US4y4XZdZhLA2tmh0Jgfcbn49mgXvZ"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-kI0cupDBhFmGo+cKHCliWZE69MKlh9PuzITjGIdz2BlbuaJHzJUbiOxGRo3YZnOf"></script>

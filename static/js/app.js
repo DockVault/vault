@@ -25515,8 +25515,9 @@ function resolveUploadConflict(name, autoName, heldBy, standing) {
         say('uc-replace-label', uploading ? 'Replace the upload in progress' : taken ? 'Replace that file'
             : 'Replace the existing file');
         const replaceRow = document.getElementById('uc-replace-label').closest('label');
-        const mayNot = !!(standing && standing.mayNot);
-        replaceRow.style.display = mayNot || (taken && !standing.canReplace) ? 'none' : '';
+        const mayNot = !!(standing && standing.mayNot), offered = !mayNot && !(taken && !standing.canReplace);
+        replaceRow.style.display = offered ? '' : 'none';
+        document.getElementById('uc-links-end').hidden = !offered;      // what Replace costs, beside it
         document.getElementById('uc-may-not').hidden = !mayNot;
         document.getElementById('uc-auto').textContent = autoName;
         const renameInput = document.getElementById('uc-rename');

@@ -11,6 +11,7 @@ import contextlib
 import os
 import uuid
 from collections import defaultdict
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -232,6 +233,26 @@ def test_an_expired_file_a_write_takes_away_is_named_too(web, counted):
     _stored(w, data=b"the new one")
     assert [name for name, _ in _files(w).values()] == ["plan.txt"]
     assert _rows(w)[-1][1]["replaced"] == old and counted == []
+
+
+def test_shares_and_links_of_the_old_file_end(web):
+    """As the window that offers to replace it says. When they move over to the new file one day, that sentence goes."""
+    w = web
+    old = _stored(w)
+    db = _session(w)
+    try:
+        tag = m.ShareTag(name="t", color="blue")
+        db.add(tag)
+        db.flush()
+        at = dict(vault_id=w.vault, target_type="file", target_file_id=uuid.UUID(old))
+        ends = datetime.utcnow() + timedelta(days=1)
+        db.add_all([m.Share(creator_id=w.owner, tag_id=tag.id, claim_audience="users", expires_at=ends, **at),
+                    m.PublicLink(owner_id=w.owner, token_hash="0" * 64, token_len=22, **at)])
+        db.commit()
+        _stored(w, data=b"the new one", replaces=[old])
+        assert (db.query(m.Share).count(), db.query(m.PublicLink).count()) == (0, 0)
+    finally:
+        db.close()
 
 
 @pytest.mark.parametrize("way", WAYS)

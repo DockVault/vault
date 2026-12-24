@@ -895,7 +895,7 @@ const document = { getElementById: el }, window = {};
 """ + fn + """
 const ask = (by, there) => { resolveUploadConflict('X', 'X - 1', by, there);
     return [els['uc-title'].textContent, els['uc-what'].textContent, els['uc-replace-label'].textContent]
-        .concat(there ? [els.row.style.display, els['uc-may-not'].hidden] : []); };
+        .concat(there ? [els.row.style.display, els['uc-may-not'].hidden, els['uc-links-end'].hidden] : []); };
 process.stdout.write(JSON.stringify({ taken: ask('taken', { words: '20 B by olga', canReplace: true }),
     mayNot: ask('taken', { words: '', canReplace: false }),
     noRight: ask('taken', { words: '20 B', canReplace: false, mayNot: true, wasThere: true }),
@@ -912,21 +912,23 @@ process.stdout.write(JSON.stringify({ taken: ask('taken', { words: '20 B by olga
     # somebody who may.
     assert out["taken"] == [
         "Another file has this name now", "is in this folder now (20 B by olga), and you were not asked about "
-        "that one. Nothing was replaced, and yours is not stored yet.", "Replace that file", "", True], out["taken"]
+        "that one. Nothing was replaced, and yours is not stored yet.", "Replace that file", "", True, False], out
     assert out["mayNot"][1].startswith("is in this folder now, and you were not asked about that one. ")
-    assert out["mayNot"][3] == "none" and out["row"] == ""
+    assert out["mayNot"][3] == "none" and out["mayNot"][5] is True and out["row"] == ""
     # Not another file: the one that was there. And not offered to somebody who may not, with the reason.
     assert out["noRight"] == [
         "A file with this name is already in this folder", "is already in this folder (20 B). Nothing was replaced, "
-        "and yours is not stored yet.", "Replace that file", "none", False], out["noRight"]
+        "and yours is not stored yet.", "Replace that file", "none", False, True], out["noRight"]
     existing = ["File already exists", "already exists in this folder.", "Replace the existing file"]
-    assert out["first"] == [*existing, "none", False], out["first"]
+    assert out["first"] == [*existing, "none", False, True], out["first"]
     assert out["file"] == existing and out["unsaid"] == existing      # and it is set back every time
-    # The page has the three places the wording goes.
+    # The page has the places the wording goes, and what a replacement ends is said beside the choice.
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
-    for anchor in ('id="uc-title"', 'id="uc-what"', 'id="uc-replace-label"', 'id="uc-may-not"'):
+    for anchor in ('id="uc-title"', 'id="uc-what"', 'id="uc-replace-label"', 'id="uc-may-not"',
+                   'id="uc-links-end"', 'aria-describedby="uc-links-end"'):
         assert html.count(anchor) == 1, anchor
     assert "You can add files here, but only somebody who may delete them can replace one." in html
+    assert "If you replace a file, shares and links of the old one stop working." in html
 
 
 def test_the_tray_as_the_shipped_producers_build_it():

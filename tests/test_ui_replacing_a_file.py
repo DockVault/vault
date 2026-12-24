@@ -317,6 +317,7 @@ def test_somebody_who_may_not_delete_is_not_offered_replace_and_is_told_why(admi
     expect(ada.locator("#uc-may-not")).to_have_text(MAY_NOT)
     expect(ada.locator("#uc-may-not")).to_be_visible()
     expect(ada.locator(REPLACE)).to_be_hidden()
+    expect(ada.locator("#uc-links-end")).to_be_hidden()
     _choose(ada, "autorename")
     _done(ada, "a - 1.txt")
     assert _listed(admin, vault) == {"a.txt": b"the old one", "a - 1.txt": b"from Ada"}
@@ -324,6 +325,9 @@ def test_somebody_who_may_not_delete_is_not_offered_replace_and_is_told_why(admi
     _level(admin, vault, ada_is, "delete")
     _pick(ada, "a.txt", b"Ada's version")
     expect(ada.locator(REPLACE)).to_be_visible(timeout=20000)
+    expect(ada.locator(REPLACE).get_by_role("radio")).to_have_accessible_description(
+        "If you replace a file, shares and links of the old one stop working.")
+    expect(ada.locator("#uc-links-end")).to_be_visible()
     expect(ada.locator("#uc-may-not")).to_be_hidden()
     _choose(ada, "overwrite")
     _done(ada, "a.txt")
