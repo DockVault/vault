@@ -377,6 +377,13 @@ def test_whoever_ran_it_reads_what_happened_and_where_to_look(app, monkeypatch, 
     assert "Is the deployment running" not in out
 
 
+def test_a_question_before_a_way_back_that_was_ended_says_so(app, monkeypatch):
+    asked = _ended(app, monkeypatch)
+    offered, blockers, why = app._downgrade_blockers("0.40.0")
+    assert (offered, blockers, len(asked)) == (None, [], 1)
+    assert "The question was ended by the system" in why and "no memory left for it" in why
+
+
 def test_what_only_reads_says_nothing_of_a_change(app, monkeypatch, capsys):
     _ended(app, monkeypatch)
     with pytest.raises(SystemExit):

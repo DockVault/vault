@@ -181,6 +181,9 @@ def _stub(monkeypatch, tool, *, backups):
     monkeypatch.setattr(tool, "_start_secure_stack", lambda *a, **k: True)
     monkeypatch.setattr(tool, "_wait_secure_healthy", lambda *a, **k: True)
     monkeypatch.setattr(tool, "_running_version", lambda *a, **k: ("0.1.0", "the running container"))
+    # The running version was asked before a way back, and names nothing. Where it cannot be asked, update stops there
+    # (tests/test_data_requirements.py).
+    monkeypatch.setattr(tool, "_downgrade_blockers", lambda target: (True, [], ""))
     monkeypatch.setattr(tool, "_do_backup", lambda env, args: backups.append(True))
 
 
@@ -382,7 +385,7 @@ def _going_back_from_0_36(tmp_path, monkeypatch, offered):
     _stub(monkeypatch, tool, backups=[])
     monkeypatch.setattr(dv, "fetch_main_lifecycle_matrix", lambda *a, **k: None)
     monkeypatch.setattr(tool, "_running_version", lambda *a, **k: ("0.36.0", "the running container"))
-    monkeypatch.setattr(tool, "_downgrade_blockers", lambda target: (offered, []))
+    monkeypatch.setattr(tool, "_downgrade_blockers", lambda target: (offered, [], ""))
     _update(tool, tag="v0.35.2", dry_run=True)
 
 
@@ -403,9 +406,10 @@ def test_going_back_from_0_36_0_says_that_only_the_operator_can_stop_what_the_no
 
 def test_whether_anything_stops_the_older_release_is_not_claimed_when_it_could_not_be_asked(
         tmp_path, monkeypatch, capsys):
-    _going_back_from_0_36(tmp_path, monkeypatch, offered=None)
+    with pytest.raises(SystemExit):
+        _going_back_from_0_36(tmp_path, monkeypatch, offered=None)
     out = capsys.readouterr().out
-    assert "Could not ask the running deployment whether v0.35.2 can read its data" in out, out
+    assert "could not ask the running deployment whether v0.35.2 can read its data, so nothing was changed" in out, out
     assert "Nothing in this deployment's data stops" not in out, out
 
 
@@ -413,7 +417,6 @@ def test_a_downgrade_with_no_notes_says_nothing_of_them(tmp_path, monkeypatch, c
     tool = _deployment(tmp_path, version="0.2.0", matrix=_matrix(backup=False, reversible=True))
     _stub(monkeypatch, tool, backups=[])
     monkeypatch.setattr(tool, "_running_version", lambda *a, **k: ("0.2.0", "the running container"))
-    monkeypatch.setattr(tool, "_downgrade_blockers", lambda target: (True, []))
     _update(tool, tag="v0.1.0", dry_run=True)
     out = capsys.readouterr().out
     assert "--dry-run: nothing was changed." in out, out
