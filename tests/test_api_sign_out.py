@@ -520,8 +520,9 @@ def _clears_site_data(r):
 def test_a_session_that_has_ended_is_refused_without_clear_site_data(admin, person):
     """A request a tab sends with the token of a session ended by a sign-out (a poll on its way, a tab told late) is
     refused without Clear-Site-Data, which a browser applies to the whole origin in every tab: by the denylist, by
-    the session's row when the denylist does not hold it, and for a temporary credential's session. A token that
-    has run out is still refused with it (the control)."""
+    the session's row when the denylist does not hold it, and for a temporary credential's session. So is a token that
+    has only run out: the browser would drop the vault's service worker with the storage, and the notices with it. A
+    token this server never signed is refused with it (the control)."""
     one = signed_in(person)
     assert _sign_out(one.token).json()["session_ended"] is True
     refused = _as(one.token, "GET", "/users/me")
@@ -548,10 +549,11 @@ def test_a_session_that_has_ended_is_refused_without_clear_site_data(admin, pers
 
     other = signed_in(person)
     run_out = _as(_expired_copy(other.token), "GET", "/users/me")
-    assert run_out.status_code == 401 and _clears_site_data(run_out), dict(run_out.headers)
-    # The browser keeps its cookies: the web app's sign-out that follows needs the session cookie to end the session's
-    # row, and a browser would clear those of every site of the domain. So too for a token this server never signed.
-    assert run_out.headers.get("Clear-Site-Data") == '"cache", "storage"', dict(run_out.headers)
+    assert run_out.status_code == 401 and not _clears_site_data(run_out), dict(run_out.headers)
+    head, body, signature = _expired_copy(other.token).split(".")
+    tampered = _as(f"{head}.{body}.{signature[::-1]}", "GET", "/users/me")
+    assert tampered.status_code == 401 and _clears_site_data(tampered), dict(tampered.headers)
+    # Never the cookies: a browser would clear those of every site of the domain.
     forged = _as("x.y.z", "GET", "/users/me")
     assert forged.status_code == 401 and forged.headers.get("Clear-Site-Data") == '"cache", "storage"', \
         dict(forged.headers)

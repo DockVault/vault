@@ -428,7 +428,7 @@ def test_a_refusal_removes_no_cookie(monkeypatch):
             run_coroutine(api_server.get_current_user(credentials=credentials, db=None))
         return caught.value
 
-    for refusal in (api_server._not_signed_in(), HTTPException(status_code=401, detail="over"),
+    for refusal in (api_server._not_signed_in("x.y.z"), HTTPException(status_code=401, detail="over"),
                     HTTPException(status_code=403, detail="locked")):
         told = refuse(refusal)
         assert told is refusal and "set-cookie" not in {k.lower() for k in (told.headers or {})}

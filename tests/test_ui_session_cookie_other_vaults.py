@@ -150,7 +150,7 @@ def session_check(monkeypatch):
     def look(token, db):
         claims = verify_access_token(token) or {}
         if claims.get("session_token") in ended:
-            raise api_server._not_signed_in()
+            raise api_server._not_signed_in(token)
         return object()
 
     monkeypatch.setattr(api_server, "_user_for_token", look)

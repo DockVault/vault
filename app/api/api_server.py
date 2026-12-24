@@ -138,7 +138,7 @@ _RANGE_WINDOW = 256 * 1024
 from app.core import download_sink as _download_sink
 from app.services import log_pull  # pure helpers for the authenticated log-pull endpoint
 from app.core.security import (
-    create_access_token, verify_access_token, EncryptionError, ObjectChangedDuringRead,
+    create_access_token, only_ran_out, verify_access_token, EncryptionError, ObjectChangedDuringRead,
     hash_device_secret,
 )
 from app.core.config import advertised_sftp_endpoint, initialize_runtime, settings
@@ -2463,15 +2463,14 @@ async def get_current_device_principal(
     return DevicePrincipal(device, in_grace=in_grace, secret_hash=token_hash)
 
 
-def _not_signed_in() -> HTTPException:
-    return HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid authentication credentials",
-        headers={
-            "WWW-Authenticate": "Bearer",
-            "Clear-Site-Data": CLEAR_SITE_DATA
-        },
-    )
+def _not_signed_in(token: str) -> HTTPException:
+    """The refusal of a token that verify_access_token does not take. One that only ran out leaves the browser what it
+    keeps (app/core/site_data.py)."""
+    headers = {"WWW-Authenticate": "Bearer"}
+    if not only_ran_out(token):
+        headers["Clear-Site-Data"] = CLEAR_SITE_DATA
+    return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid authentication credentials",
+                         headers=headers)
 
 
 async def a_token_of_this_vault(credentials: HTTPAuthorizationCredentials = Depends(session_security)) -> None:
@@ -2479,7 +2478,7 @@ async def a_token_of_this_vault(credentials: HTTPAuthorizationCredentials = Depe
     this vault did not sign, or that has ended, is refused before it waits for a turn, as get_current_user refuses it.
     Reads no database: whether the session still stands is get_current_user's to say, after the turn."""
     if not verify_access_token(credentials.credentials):
-        raise _not_signed_in()
+        raise _not_signed_in(credentials.credentials)
 
 
 @contextlib.asynccontextmanager
@@ -2518,7 +2517,7 @@ def _user_for_token(token, db, *, let_in_before=False) -> User:
     stays refused."""
     payload = verify_access_token(token)
     if not payload:
-        raise _not_signed_in()
+        raise _not_signed_in(token)
     
     user_id = payload.get("sub")
     if not user_id:

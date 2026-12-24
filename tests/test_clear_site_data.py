@@ -2,9 +2,10 @@
 
 A browser applies "cookies" to the whole registrable domain, so a vault at vault.example.com answering an expired or
 malformed token with it signed the person out of every other site under example.com; the vault removes its own cookie
-by its name, at a sign-out. "storage" stays: the web app's sign-out on these refusals relies on the browser emptying
-this origin's storage. Held from the shared value, by a scan of the source for any other value, and by driving each
-refusal that sends the header (get_current_user's, POST /api/logout and the request-body limit's).
+by its name, at a sign-out. A session that only ran out is refused without the header: the browser would drop the
+vault's service worker with the storage, and the notices with it (tests/test_ui_notices_outlast_the_session.py). Held
+from the shared value, by a scan of the source for any other value, and by driving each refusal that sends the header
+(get_current_user's, POST /api/logout and the request-body limit's).
 """
 import re
 from datetime import timedelta
@@ -22,7 +23,8 @@ set_bare_api_env()
 
 import app.api.api_server as S  # noqa: E402
 from app.core import body_limit as bl  # noqa: E402
-from app.core.security import create_access_token  # noqa: E402
+from app.core import admin_run, surfaces  # noqa: E402
+from app.core.security import create_access_token, only_ran_out  # noqa: E402
 from app.core.site_data import CLEAR_SITE_DATA  # noqa: E402
 from test_live_session import CASES, _account, _naive, _now, _regular, _temporary, db  # noqa: E402,F401
 
@@ -155,8 +157,59 @@ def test_api_logout_sends_the_shared_value(db, monkeypatch):
     _holds(sent)
 
 
+def _spent(**claims):
+    """A session's token whose time is over; a claim given as None is left out."""
+    chosen = {"sub": "u-1", "session_token": "s-1", **claims}
+    return create_access_token({k: v for k, v in chosen.items() if v is not None}, timedelta(minutes=-5))
+
+
+def _refused_at_every_door(token):
+    """The header on each refusal of a token that no session check comes before: get_current_user's, the look before
+    a password's hash, and the request-body limit's (None where it is not sent)."""
+    from fastapi.security import HTTPAuthorizationCredentials
+    with pytest.raises(HTTPException) as before_a_hash:
+        run_coroutine(S.a_token_of_this_vault(HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)))
+    limit = dict(bl._session_ended_headers(b"Bearer " + token.encode())).get(b"clear-site-data")
+    return [(_refusal(None, token).headers or {}).get("Clear-Site-Data"),
+            (before_a_hash.value.headers or {}).get("Clear-Site-Data"),
+            limit.decode() if limit else None]
+
+
+def test_a_session_that_only_ran_out_is_refused_without_the_header_at_every_door():
+    assert only_ran_out(_spent())
+    assert _refused_at_every_door(_spent()) == [None, None, None]
+    assert _refused_at_every_door(_spent(is_temporary=True)) == [None, None, None]
+
+
+@pytest.mark.parametrize("name", ["not a token", "another signature", "no account", "no session", "a second factor's",
+                                  "another surface's", "another run's"])
+def test_a_token_refused_for_more_than_its_time_is_refused_with_the_header(monkeypatch, name):
+    """Each of these has run out too, but for the one that is no token: its time is not all that is wrong with it."""
+    token = {
+        "not a token": lambda: "not-a-token",
+        "another signature": lambda: _spent().rsplit(".", 1)[0] + "." + "A" * 43,
+        "no account": lambda: _spent(sub=None),
+        "no session": lambda: _spent(session_token=None),
+        "a second factor's": lambda: create_access_token({"sub": "u-1", "stage": "second_factor", "pre_auth": "p"},
+                                                         timedelta(minutes=-5)),
+        "another surface's": _spent,
+        "another run's": _spent,
+    }[name]()
+    if name == "another surface's":
+        monkeypatch.setattr(surfaces, "accepts_audience", lambda surface, audience: False)
+    if name == "another run's":
+        monkeypatch.setattr(admin_run, "takes", lambda claims: False)
+    assert not only_ran_out(token)
+    assert _refused_at_every_door(token) == [CLEAR_SITE_DATA] * 3
+
+
+def test_a_session_that_still_runs_has_not_run_out():
+    assert not only_ran_out(create_access_token({"sub": "u-1", "session_token": "s-1"}))
+    assert not only_ran_out("") and not only_ran_out(None)
+
+
 def test_a_temporary_session_idle_past_its_grace_is_still_told_to_clear_storage(db):
-    """The sign-out on these answers depends on "storage": the browser empties this origin's saved session."""
+    """Idle past its grace, with a token that still runs: the account's own rule refused it, not the token's time."""
     claims, _ = _temporary(db, _account(db), session={"last_activity": _naive(_now() - timedelta(minutes=90))})
     refused = _refusal(db, create_access_token(claims))
     assert refused.status_code == 401

@@ -364,8 +364,15 @@ async def largest_file_bytes(ask=None) -> int:
 # A token that is no live session is told what get_current_user would tell it; the web app signs the
 # person out on a 401 (a detail that mentions no password).
 SESSION_ENDED_BODY = json.dumps({"detail": "Your session has ended. Please sign in again."}).encode()
-SESSION_ENDED_HEADERS = [(b"www-authenticate", b"Bearer"),
-                         (b"clear-site-data", CLEAR_SITE_DATA.encode())]
+SESSION_RAN_OUT_HEADERS = [(b"www-authenticate", b"Bearer")]
+SESSION_ENDED_HEADERS = SESSION_RAN_OUT_HEADERS + [(b"clear-site-data", CLEAR_SITE_DATA.encode())]
+
+
+def _session_ended_headers(authorization: Optional[bytes]) -> list:
+    """The headers of the 401: for a session that only ran out, the browser keeps what it has, as after
+    get_current_user's refusal of it (app/core/site_data.py)."""
+    from app.core.security import only_ran_out
+    return SESSION_RAN_OUT_HEADERS if only_ran_out(live_session.bearer_token(authorization)) else SESSION_ENDED_HEADERS
 
 
 SESSION_UNCHECKED_BODY = json.dumps(
@@ -486,7 +493,7 @@ class BodyLimitMiddleware:
             else:
                 state = await (self.caller or live_session.caller_state)(authorization)
                 if state == live_session.ENDED:
-                    await _answer(send, 401, SESSION_ENDED_BODY, SESSION_ENDED_HEADERS)
+                    await _answer(send, 401, SESSION_ENDED_BODY, _session_ended_headers(authorization))
                     return
                 if state == live_session.UNKNOWN:
                     await _answer(send, 503, SESSION_UNCHECKED_BODY, SESSION_UNCHECKED_HEADERS)

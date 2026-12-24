@@ -604,6 +604,12 @@
         };
         if (sound.parentElement !== body) body.replaceChildren(sound);
         rest(el('p', 'text-muted', 'Reading\u2026'));
+        // Just signed in: the address this browser holds may still be on its way to the server for this sign-in, and
+        // the switch would show off for a device whose notices are on.
+        if (P.starting) {
+            try { await P.starting; } catch (_) { /* what the server says below stands */ }
+            if (over()) return;
+        }
         const config = await loadConfig();
         if (over()) return;
         const sub = await existing();

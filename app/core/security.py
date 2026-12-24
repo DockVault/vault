@@ -1798,13 +1798,14 @@ def verify_access_token(token: str) -> Optional[dict]:
 def verify_access_token_for_sign_out(token: str) -> Optional[dict]:
     """The claims of a token this server signed, whether or not it has expired; None otherwise.
 
-    For the web app's sign-out only (POST /auth/sign-out): the route reads with it to end the session
+    For the web app's sign-out (POST /auth/sign-out): the route reads with it to end the session
     a token names, and the rate limiter to count the sign-out by that session
     (app/core/rate_limiter.py: sign_out_session_of). A sign-out also follows a session that has run
     out, and ending the session then still matters: its row stays listed as signed in until it is
     ended. The signature, the algorithm and the length limit are checked exactly as
     verify_access_token checks them; the expiry and the surface the token was minted on are not
-    (ending a session lets nobody in). Never use it to let a request in."""
+    (ending a session lets nobody in). only_ran_out asks it too, for what a refusal has the browser clear. Never use
+    it to let a request in."""
     if isinstance(token, (str, bytes)) and len(token) > MAX_ACCESS_TOKEN_LENGTH:
         return None
     try:
@@ -1816,6 +1817,19 @@ def verify_access_token_for_sign_out(token: str) -> Optional[dict]:
         )
     except (jwt.PyJWTError, RecursionError):
         return None
+
+
+def only_ran_out(token: Optional[str]) -> bool:
+    """Whether a token that is refused (verify_access_token) was a session of this vault and is refused for nothing but
+    its time: signed here, for this surface and this run, naming an account and a session, and past its end. Reads no
+    database, so it says nothing of whether the account still stands. For what the refusal asks the browser to clear
+    (app/core/site_data.py), never to let a request in."""
+    claims = verify_access_token_for_sign_out(token) if token else None
+    if not claims or not claims.get("sub") or not claims.get("session_token"):
+        return False
+    from app.core import admin_run, surfaces
+    return (claims["exp"] <= datetime.now(timezone.utc).timestamp()
+            and surfaces.accepts_audience(surfaces.current_surface(), claims.get("aud")) and admin_run.takes(claims))
 
 
 # Session Token Generation
