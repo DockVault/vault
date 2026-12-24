@@ -43,7 +43,8 @@ def bash(line, cwd, stdin=b"", timeout=120):
 
 def typed(line, answer, cwd, timeout=120):
     """Run ``line`` in bash with a terminal of its own and type ``answer`` when a password is asked for: its exit code
-    and what the terminal showed (``shown``)."""
+    and what the terminal showed (``shown``). It is typed once the terminal no longer shows what is typed: wget asks
+    first and turns that off after, and what was typed in between is thrown away."""
     import fcntl
     import pty
     import termios
@@ -55,15 +56,15 @@ def typed(line, answer, cwd, timeout=120):
     shown, asked, ends = b"", False, time.monotonic() + timeout
     try:
         while time.monotonic() < ends:
-            if select.select([main], [], [], 0.2)[0]:
+            if not asked and b"assword for user" in shown and not termios.tcgetattr(main)[3] & termios.ECHO:
+                asked = True
+                os.write(main, answer.encode() + b"\n")
+            if select.select([main], [], [], 0.2 if asked else 0.01)[0]:
                 try:
                     data = os.read(main, 4096)
                 except OSError:             # the last program with the terminal ended
                     break
                 shown += data
-                if not asked and b"assword for user" in shown:
-                    asked = True
-                    os.write(main, answer.encode() + b"\n")
             elif program.poll() is not None:
                 break
         else:
