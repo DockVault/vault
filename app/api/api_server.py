@@ -25349,8 +25349,9 @@ async def create_share(
     # nobody to check (a department, anyone inside who has the link) is refused (app/core/contacts.py).
     if payload.claim_audience != "users" and contacts.bound_to_contacts(current_user, contacts.policy(db)):
         raise HTTPException(status_code=403, detail=contacts.CONTACTS_ONLY_AUDIENCE)
-    aud_users = [str(x) for x in (payload.audience_user_ids or [])]
-    aud_depts = [str(x) for x in (payload.audience_department_ids or [])]
+    # Each once: the share keeps the list, and every list of shares reads it.
+    aud_users = list(dict.fromkeys(str(x) for x in (payload.audience_user_ids or [])))
+    aud_depts = list(dict.fromkeys(str(x) for x in (payload.audience_department_ids or [])))
     if payload.claim_audience == "users":
         if not aud_users:
             raise HTTPException(status_code=400, detail="Select at least one user for a user-audience share.")

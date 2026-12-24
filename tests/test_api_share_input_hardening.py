@@ -104,3 +104,18 @@ def test_out_of_audience_claim_does_not_leak_lifecycle_state(admin):
         admin.delete_user(target["id"])
         admin.delete_user(outsider["id"])
         admin.delete_vault(v["id"])
+
+
+def test_a_person_named_a_thousand_times_is_kept_once(admin):
+    """The share keeps its list of people, and every list of shares reads it."""
+    _enable(admin)
+    v = admin.create_vault(name=unique("twicev"))
+    R = admin.create_user(role="user")
+    tag = _tag(admin, ["users"])
+    try:
+        r = admin.post("/shares", json={"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",
+                                        "claim_audience": "users", "audience_user_ids": [R["id"]] * 1000})
+        assert r.status_code == 200, r.text
+        assert r.json()["audience_user_ids"] == [R["id"]]
+    finally:
+        admin.delete_vault(v["id"])
