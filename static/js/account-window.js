@@ -730,7 +730,7 @@
         const tm = window.themeManager;
         if (tm) {
             el('us-theme').value = tm.currentTheme === 'dark' ? 'dark' : 'light';
-            el('us-skin').value = tm.currentUi === 'v1' ? 'v1' : 'v2';
+            el('us-skin').value = tm.chosenUi === 'v1' ? 'v1' : 'v2';
         }
         // The person's own choice at once; then the vault's rule for everybody, which holds the box on.
         const never = el('us-never-remember-pw');
@@ -925,18 +925,23 @@
     }
 
     // The other interface comes with a reload (themeManager.setUi saves the choice first), which would take what is
-    // typed on the other tabs with it.
+    // typed on the other tabs with it. In a call the page stays, and there is nothing to ask.
     async function changeSkin(e) {
         const pick = e.target;
         const tm = window.themeManager;
         if (!tm || typeof tm.setUi !== 'function') return;
         const wanted = pick.value === 'v1' ? 'v1' : 'v2';
+        if (tm.inACall()) {
+            tm.setUi(wanted);
+            taken([pick]);
+            return;
+        }
         pick.disabled = true;
         const go = await mayLeave('The page loads again to change its interface.', 'Change it without saving?',
             'Change without saving', { then: 'The interface changes after that.' });
         pick.disabled = false;
         if (!go) {
-            pick.value = tm.currentUi === 'v1' ? 'v1' : 'v2';
+            pick.value = tm.chosenUi === 'v1' ? 'v1' : 'v2';
             taken([pick]);
             AccountSaves.place(pick);
             return;

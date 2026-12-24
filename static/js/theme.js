@@ -21,7 +21,8 @@ class ThemeManager {
         this.currentTheme = this.getStoredTheme() || this.getSystemTheme();
         this.currentAccent = this.getStoredAccent();
         this.currentBackground = this.getStoredBackground();
-        this.currentUi = this.getStoredUi();
+        this.currentUi = this.getStoredUi();        // the skin on the screen
+        this.chosenUi = this.currentUi;             // and the one chosen, which differs while a call keeps the page
         this.init();
     }
 
@@ -181,7 +182,9 @@ class ThemeManager {
     // The active stylesheet is chosen pre-paint by ui-boot.js; switching here
     // persists the choice and reloads so the boot script re-applies it and
     // skin-specific behaviour (ui-v2.js) re-initialises cleanly. The session
-    // token + nav state live in local/sessionStorage, so a reload is lossless.
+    // token + nav state live in local/sessionStorage, so a reload loses nothing but
+    // a call: this tab would leave it. While one goes on or rings, the page stays
+    // and the choice is kept for its next load.
     getStoredUi() {
         let stored = null;
         try { stored = localStorage.getItem('ui'); } catch (_) {}
@@ -189,19 +192,36 @@ class ThemeManager {
         return UIS.includes(stored) ? stored : 'v2';
     }
 
+    inACall() {
+        const calls = window.Calls;
+        const groups = window.GroupCalls;
+        return !!((calls && (calls.inCall() || calls._state.incoming.size)) || (groups && groups.inCall()));
+    }
+
     setUi(ui) {
-        if (!UIS.includes(ui) || ui === this.currentUi) return;
+        if (!UIS.includes(ui) || (ui === this.chosenUi && ui === this.currentUi)) return;
         try { localStorage.setItem('ui', ui); } catch (_) { return; }
+        this.chosenUi = ui;
+        this.updateUiPicker();
         // Persist to the server FIRST so the skin choice survives on other devices,
         // then reload (ui-boot.js re-applies the skin pre-paint). The reload would
         // otherwise race the fire-and-forget PUT.
-        const reload = () => window.location.reload();
         let saved = null;
         try {
             if (typeof window !== 'undefined' && typeof window.saveUserPreference === 'function') {
                 saved = window.saveUserPreference({ ui });
             }
         } catch (_) { /* best-effort */ }
+        if (ui === this.currentUi) return;          // the one on the screen, chosen again before the page was loaded
+        const later = () => {
+            if (typeof showToast === 'function') showToast('The new look shows the next time the page is loaded.');
+        };
+        if (this.inACall()) { later(); return; }
+        const reload = () => {
+            if (this.chosenUi !== ui) return;       // chosen back meanwhile
+            if (this.inACall()) later();            // a call that began meanwhile
+            else window.location.reload();
+        };
         if (saved && typeof saved.then === 'function') {
             // Reload once the PUT settles, but don't let a slow/hung server delay the skin
             // swap: reload after at most ~1.2s regardless (the choice is already persisted
@@ -227,7 +247,7 @@ class ThemeManager {
 
     updateUiPicker() {
         document.querySelectorAll('.ui-choice[data-ui-choice]').forEach(btn => {
-            const isSel = btn.getAttribute('data-ui-choice') === this.currentUi;
+            const isSel = btn.getAttribute('data-ui-choice') === this.chosenUi;
             btn.classList.toggle('selected', isSel);
             if (isSel) {
                 btn.setAttribute('aria-current', 'true');
