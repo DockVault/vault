@@ -23,6 +23,8 @@ rides in a release commit.
 import copy
 import datetime
 
+from _later_advisories import without_later_advisories
+
 INTO = "0.38.0"
 # Every edge into INTO leaves from SOURCE_FLOOR or later: 0.37.0, the release 0.38.0 is built on.
 SOURCE_FLOOR = "0.37.0"
@@ -77,17 +79,15 @@ def edge_problems(matrix: dict) -> list:
 
 def before_the_release(matrix: dict) -> dict:
     """A copy of ``matrix`` without INTO: every release from INTO on, every edge to or from one, every line from
-    INTO's on, and every advisory fixed from INTO on, taken out. The same matrix whether or not ``matrix`` already
-    declares INTO, apart from the other lines' dates, which with_the_release sets."""
+    INTO's on, and every advisory fixed from INTO on with each reference to it, taken out. The same matrix whether or
+    not ``matrix`` already declares INTO, apart from the other lines' dates, which with_the_release sets."""
     out = copy.deepcopy(matrix)
     floor = _version_key(INTO)
     out["versions"] = {v: entry for v, entry in out["versions"].items() if _version_key(v) < floor}
     out["edges"] = [e for e in out["edges"] if _version_key(e["from"]) < floor and _version_key(e["to"]) < floor]
     out["lines"] = {line: dict(entry) for line, entry in out.get("lines", {}).items()
                     if _version_key(line + ".0") < floor}
-    for slug, advisory in list(out.get("advisories", {}).items()):
-        if advisory.get("fixed_in") is not None and _version_key(advisory["fixed_in"]) >= floor:
-            del out["advisories"][slug]
+    without_later_advisories(out, INTO)
     return out
 
 

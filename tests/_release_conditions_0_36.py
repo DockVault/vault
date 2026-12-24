@@ -12,6 +12,8 @@ start on (app/core/data_requirements.py is 0.35.2's), so the edge is reversible.
 import copy
 import datetime
 
+from _later_advisories import without_later_advisories
+
 INTO = "0.36.0"
 SOURCE = "0.35.2"
 # The edge's own fields: a direct step that can be taken back, with no backup asked for, since the schema change is
@@ -198,15 +200,16 @@ def edge_problems(matrix: dict) -> list:
 
 
 def before_the_release(matrix: dict) -> dict:
-    """A copy of ``matrix`` without INTO: every release from INTO on, every edge to or from one, and every line from
-    INTO's on taken out. The same matrix whether or not ``matrix`` already declares INTO, apart from the other lines'
-    dates, which with_the_release sets."""
+    """A copy of ``matrix`` without INTO: every release from INTO on, every edge to or from one, every line from
+    INTO's on, and every advisory fixed from INTO on with each reference to it, taken out. The same matrix whether or
+    not ``matrix`` already declares INTO, apart from the other lines' dates, which with_the_release sets."""
     out = copy.deepcopy(matrix)
     floor = _version_key(INTO)
     out["versions"] = {v: entry for v, entry in out["versions"].items() if _version_key(v) < floor}
     out["edges"] = [e for e in out["edges"] if _version_key(e["from"]) < floor and _version_key(e["to"]) < floor]
     out["lines"] = {line: dict(entry) for line, entry in out.get("lines", {}).items()
                     if _version_key(line + ".0") < floor}
+    without_later_advisories(out, INTO)
     return out
 
 
