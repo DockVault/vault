@@ -225,10 +225,39 @@
         return t;
     }
 
-    // The message is gone from the page, also for an answer that is on its way and still has it.
-    function takeAway(id, messageId, asked) {
+    // A message that is gone, or deleted for everybody, stays so, whatever an answer says that comes later: the server
+    // may have read it before the deletion, though it was asked after it.
+    const GONE = Infinity;
+    function takeAway(id, messageId) {
+        const t = S.threads.get(String(id));
+        if (!t) return;
+        t.told.set(String(messageId), GONE);
+        t.messages = t.messages.filter((m) => m.id !== String(messageId));
+    }
+
+    // Deleted for everybody here: the line stays and says so. The one on the page now, which an answer may have
+    // brought since the press, and the one that was pressed.
+    function emptied(id, message) {
         const t = thread(id);
-        if (newest(t.told, messageId, asked)) t.messages = t.messages.filter((m) => m.id !== String(messageId));
+        t.told.set(String(message.id), GONE);
+        [message, ...t.messages.filter((m) => m.id === message.id)].forEach((m) => {
+            Object.assign(m, { deleted: true, text: null, files: [] });
+        });
+    }
+
+    // One message, asked for again.
+    async function readMessage(id, messageId) {
+        S.asks += 1;
+        const asked = S.asks;
+        try {
+            const out = await api(`/chat/messages/${encodeURIComponent(messageId)}`);
+            mergeMessages(id, [out.message], 'merge', asked);
+        } catch (e) {
+            if (e && e.status === 404) {
+                takeAway(id, messageId);
+                emit('messages', id);
+            }
+        }
     }
 
     // The server's answer: numbers follow it, up and down, and what grew where nobody is looking is told once. The
@@ -344,6 +373,7 @@
     function mergeMessages(id, all, where, asked) {
         const t = thread(id);
         const incoming = all.filter((m) => newest(t.told, m.id, asked));
+        incoming.forEach((m) => { if (m.deleted) t.told.set(String(m.id), GONE); });
         incoming.forEach((m) => {
             // The line of a call that nobody answered, before it is drawn and could be taken for read.
             const call = m.kind === 'system' && m.system && m.system.event === 'call' ? m.system.call : null;
@@ -367,6 +397,7 @@
         });
         if (where === 'replace') t.loaded = true;
         emit('messages', String(id));
+        return incoming.length === all.length;
     }
 
     function emit(kind, id) {
@@ -416,15 +447,17 @@
             // newer, or for all of it when something in it changed (``changed``).
             if (o.after == null && !o.changed) return t.loading;
             if (o.changed) t.whole = true;
+            if (o.anew) t.anew = true;
             // One follow-up however many nudges arrive meanwhile: it asks for everything at once, and runs whether
             // the load it waited for worked or not. A first load that did not work is the person's to try again.
             if (!t.again) {
                 t.again = t.loading.catch(() => null).then(() => {
-                    const { whole } = t;
+                    const { whole, anew } = t;
                     t.again = null;
                     t.whole = false;
+                    t.anew = false;
                     if (!t.loaded) return null;
-                    return loadThread(id, whole ? { changed: true } : { after: lastSeq(id) });
+                    return loadThread(id, whole ? { changed: true, anew } : { after: lastSeq(id) });
                 });
             }
             return t.again;
@@ -436,12 +469,20 @@
         if (first) t.lost = false;
         let mine = null;
         const asked = ++S.asks;
+        const known = lastSeq(id);
         mine = (async () => {
             try {
                 const out = await api(path);
                 if (out.conversation) putConversation(out.conversation, asked);
-                if (o.before) t.hasOlder = !!out.has_older;
-                else if (o.after == null) t.hasOlder = !!out.has_older;
+                if (o.anew) {
+                    // Someone who reads further up keeps what they read, and what is newer follows it without a gap.
+                    if (atEnd(id)) dropOlder(t, out.messages || [], known);
+                    else if (out.has_older && !(out.messages[0].seq <= known)) {
+                        if (t.loading === mine) t.loading = null;
+                        return loadThread(id, { after: known });
+                    }
+                }
+                if (o.before || (o.after == null && !reachesBack(t, out.messages || []))) t.hasOlder = !!out.has_older;
                 mergeMessages(id, out.messages || [], o.after == null && !o.before ? 'replace' : 'merge', asked);
                 if (o.after != null && out.has_newer) {
                     if (t.loading === mine) t.loading = null;
@@ -462,6 +503,23 @@
         })();
         t.loading = mine;
         return mine;
+    }
+
+    // Every window that shows the chat stands at its end.
+    function atEnd(id) {
+        return [...S.views].every((v) => v.id !== String(id) || v.stuckToBottom);
+    }
+
+    // Of the messages the page has, up to the last it had when it asked, only those of the answer stay: the others are
+    // gone, or further back, and are read anew when somebody goes there.
+    function dropOlder(t, answer, known) {
+        const there = new Set(answer.map((m) => m.id));
+        t.messages = t.messages.filter((m) => m._local || m.seq > known || there.has(m.id));
+    }
+
+    // The page has messages from before those of the answer: whether there are older ones is not the answer's to say.
+    function reachesBack(t, answer) {
+        return answer.length > 0 && t.messages.some((m) => !m._local && m.seq < answer[0].seq);
     }
 
     function lastSeq(id) {
@@ -650,16 +708,7 @@
                     // Not alone in a conversation whose messages are not there yet.
                     if (!t.loaded) await t.loading.catch(() => {});
                     if (!t.loaded) return;
-                    const asked = ++S.asks;
-                    try {
-                        const out = await api(`/chat/messages/${encodeURIComponent(ev.message_id)}`);
-                        mergeMessages(id, [out.message], 'merge', asked);
-                    } catch (e) {
-                        if (e && e.status === 404) {
-                            takeAway(id, ev.message_id, asked);
-                            emit('messages', id);
-                        }
-                    }
+                    await readMessage(id, ev.message_id);
                 } else {
                     await loadThread(id, { changed: true }).catch(() => {});
                 }
@@ -902,7 +951,8 @@
             const out = await api(`/chat/messages/${encodeURIComponent(message.id)}`, {
                 method: 'PATCH', body: JSON.stringify({ text }),
             });
-            mergeMessages(id, [out.message], 'merge', asked);
+            // The message was read after this went out, by an answer that may or may not have the new text.
+            if (!mergeMessages(id, [out.message], 'merge', asked)) await readMessage(id, message.id);
             return true;
         } catch (err) {
             const c = conv(id);
@@ -931,18 +981,12 @@
                 'Delete for me');
             if (!ok) return;
         }
-        const asked = ++S.asks;
         try {
             await api(`/chat/messages/${encodeURIComponent(message.id)}/delete`, {
                 method: 'POST', body: JSON.stringify({ scope }),
             });
-            if (scope === 'me') takeAway(id, message.id, asked);
-            else {
-                newest(thread(id).told, message.id, asked);
-                message.deleted = true;
-                message.text = null;
-                message.files = [];
-            }
+            if (scope === 'me') takeAway(id, message.id);
+            else emptied(id, message);
             emit('messages', id);
             refreshListSoon();
         } catch (err) {
@@ -4263,15 +4307,14 @@
             if (S.listState === 'lost' && page && page.classList.contains('active')) openPage();
             else loadConversations();
         }
-        S.threads.forEach((t, id) => { if (t.loaded) loadThread(id, { after: lastSeq(id) }).catch(() => {}); });
-        // What changed in a message that is on the page was told to no one either: the chat in view is read whole. Any
-        // other is as it is opened.
-        S.views.forEach((v) => {
-            if (!v.id) return;
-            const t = thread(v.id);
-            if (t.lost) v.read();
-            else if (t.loaded) loadThread(v.id, { changed: true }).catch(() => {});
+        // What changed in a message that is on the page was told to no one either: the chat in view is read anew. Any
+        // other is as it is opened, and gets here what is newer.
+        const inView = new Set([...S.views].map((v) => v.id));
+        S.threads.forEach((t, id) => {
+            if (!t.loaded) return;
+            loadThread(id, inView.has(id) ? { changed: true, anew: true } : { after: lastSeq(id) }).catch(() => {});
         });
+        S.views.forEach((v) => { if (v.id && thread(v.id).lost) v.read(); });
     }
     window.addEventListener('dockvault:catch-up', catchUpThreads);
     // A message posted between the conversation's first load and the socket's subscription is told to no one: once
@@ -4346,7 +4389,8 @@
     }
 
     window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel,
-        visibleIn, readIn, unsent, lost, _state: S, _send: send };
+        visibleIn, readIn, unsent, lost, _state: S,
+        _acts: { send, editMessage, deleteMessage, emptied } };
 
     // ------------------------------------------------------------------ for the search box (static/js/search.js)
 

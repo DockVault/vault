@@ -114,11 +114,66 @@ out({ shows: shows(), left: waiting.length });
     assert out == {"shows": [] if how == "gone" else [["m6", None]], "left": 0}
 
 
+def test_a_message_somebody_deleted_stays_deleted_whatever_comes_later():
+    """Mutation: that a deletion read is final not kept (mergeMessages): caught."""
+    out = _node(HELD + """
+await tell('update', { message_id: 'm6' });
+await answer({ message: Object.assign(as(6, null), { deleted: true }) });
+await tell('update');
+await answer({ messages: [as(6, 'secret')] });
+out(shows());
+""")
+    assert out == [["m6", None]]
+
+
+@pytest.mark.parametrize("scope", ["me", "everyone"])
+def test_a_deletion_stands_though_an_answer_asked_for_after_it_still_has_the_message(scope):
+    """The server read the chat before it carried the deletion out, though it was asked for after it. Mutations: that a
+    message is gone not final (takeAway), or the message the page has by now not emptied (emptied): caught."""
+    out = _node(HELD + """
+ctx.showConfirm = async () => true;
+const pressed = S.threads.get(C1).messages[0];
+if ('%s' === 'me') { Chat._acts.deleteMessage(C1, pressed); await settle(); } else waiting.push({ yes() {} });
+await tell('update');
+waiting[1].yes({ messages: [as(6, 'secret')] });
+await settle();
+const before = shows();
+if ('%s' === 'me') waiting[0].yes({}); else Chat._acts.emptied(C1, pressed);
+await settle();
+const after = shows();
+await tell('update');                                   // and a later answer, of a server a moment behind, neither
+waiting[2].yes({ messages: [as(6, 'secret')] });
+await settle();
+out({ before, after, later: shows() });
+""" % (scope, scope))
+    left = [] if scope == "me" else [["m6", None]]
+    assert out == {"before": [["m6", "secret"]], "after": left, "later": left}
+
+
+@pytest.mark.parametrize("read", ["before", "after"])
+def test_an_edit_shows_though_an_answer_asked_for_after_it_came_first(read):
+    """The server read the chat before or after it took the new text. The page asks for the message once more. Mutation:
+    not asked again (editMessage): caught."""
+    out = _node(HELD + """
+Chat._acts.editMessage(C1, S.threads.get(C1).messages[0], 'corrected');
+await settle();
+await tell('update');
+waiting[1].yes({ messages: [as(6, '%s' === 'before' ? 'first' : 'corrected')] });
+await settle();
+waiting[0].yes({ message: as(6, 'corrected') });
+await settle();
+if (waiting[2]) waiting[2].yes({ message: as(6, 'corrected') });
+await settle();
+out({ asked: asked(), shows: shows() });
+""" % read)
+    assert out["asked"] == ["/m6", "?limit=50", "/m6"] and out["shows"] == [["m6", "corrected"]]
+
+
 def test_the_answer_to_what_was_sent_does_not_hide_what_became_of_it():
     """The file's delivery failed before the page had the answer to its own message. Mutation: the answer to a message
     sent taken for the newest (send): caught."""
     out = _node(HELD + """
-Chat._send(C1, 'letter');
+Chat._acts.send(C1, 'letter');
 await settle();
 await tell('update');
 const own = waiting.shift();
@@ -162,27 +217,79 @@ out({ asked: asked(), shows: shows() });
     assert out == {"asked": ["?limit=50"], "shows": []}
 
 
-def test_a_message_deleted_while_the_connection_was_gone_goes_from_the_chat_in_view():
-    """The page is told of nothing while its live connection is down (a laptop asleep), and asked only for newer
-    messages when it was back: what somebody had deleted for everybody stayed on the page. A chat that is not in view is
-    read when it is opened. Mutation: only what is newer asked for (catchUpThreads): caught."""
-    out = _node(HELD + """
+GAP = """
 S.views.clear();
 S.threads.set(C2, { messages: [as(3, 'elsewhere')], loaded: true });
-S.views.add({ id: C1, changed() {}, read() {} });
+S.views.add({ id: C1, stuckToBottom: %s, changed() {}, read() {} });
 S.roomsOnly = true;                                     // the list of chats is not what this looks at
+S.threads.get(C1).messages = [as(4, 'far back'), as(5, 'gone since'), as(6, 'secret')];
 on('dockvault:catch-up');
 await settle();
 const before = asked();
-waiting.shift().yes({ messages: [] });
-waiting.shift().yes({ messages: [] });
-await settle();
-await answer({ messages: [Object.assign(as(6, null), { deleted: true })] });
-out({ before, asked: asked(), shows: shows(), left: waiting.length });
+waiting.pop().yes({ messages: [] });
+"""
+
+
+def test_a_message_deleted_while_the_connection_was_gone_goes_from_the_chat_in_view():
+    """The page is told of nothing while its live connection is down (a laptop asleep), and asked only for newer
+    messages when it was back: what somebody had deleted for everybody stayed on the page. The chat in view is read
+    anew, with one question as before; what is further back is read when somebody goes there. Mutations: only what is
+    newer asked for (catchUpThreads), or what the answer has not kept (dropOlder): caught."""
+    out = _node(HELD + GAP % "true" + """
+await answer({ messages: [Object.assign(as(6, null), { deleted: true }), as(7, 'new')], has_older: true });
+out({ before, asked: asked(), shows: shows(), older: S.threads.get(C1).hasOlder, left: waiting.length });
 """)
-    assert out["before"] == ["?limit=50&after=6", "?limit=50&after=3"]
-    assert out["asked"] == out["before"] + ["?limit=50"]
-    assert out["shows"] == [["m6", None]] and out["left"] == 0
+    assert out["asked"] == out["before"] == ["?limit=50", "?limit=50&after=3"]
+    assert out["shows"] == [["m6", None], ["m7", "new"]] and out["older"] is True and out["left"] == 0
+
+
+def test_the_chat_in_view_is_read_anew_also_when_it_is_being_read_already():
+    """Once, after that answer; what was sent meanwhile stays, and the next change alone takes nothing off the page.
+    Mutations: that it is to be read anew forgotten or kept for ever (loadThread), or what is newer than the question
+    dropped (dropOlder): caught."""
+    out = _node(HELD + """
+S.views.clear();
+S.views.add({ id: C1, stuckToBottom: true, changed() {}, read() {} });
+S.roomsOnly = true;
+S.threads.get(C1).messages = [as(4, 'far back'), as(6, 'first')];
+await tell('message');
+on('dockvault:catch-up');
+await settle();
+await answer({ messages: [] });
+Chat._acts.send(C1, 'mine');                            // its answer comes before the older question's
+await settle();
+const own = S.threads.get(C1).messages.find((m) => m._local).client_id;
+waiting.pop().yes({ message: Object.assign(as(7, 'mine'), { client_id: own }) });
+await settle();
+await answer({ messages: [as(6, 'first')], has_older: true });
+const anew = shows();
+S.threads.get(C1).messages.unshift(as(4, 'far back'));  // gone back to
+await tell('message');
+await tell('update');
+await answer({ messages: [] });
+await answer({ messages: [as(6, 'first'), as(7, 'mine')], has_older: true });
+out({ asked: asked(), anew, then: shows().map(([id]) => id), left: waiting.length });
+""")
+    assert out["asked"] == ["?limit=50&after=6", "?limit=50", "?limit=50&after=7", "?limit=50"]
+    assert out["anew"] == [["m6", "first"], ["m7", "mine"]]
+    assert out["then"] == ["m4", "m6", "m7"] and out["left"] == 0
+
+
+@pytest.mark.parametrize("gap", [False, True])
+def test_who_reads_further_up_keeps_it_after_the_connection_was_gone(gap):
+    """Nothing moves under them, and nothing is missing between what they read and what is new: with more new messages
+    than one answer holds, those after the last known are asked for. Mutations: the end of the chat not looked at
+    (atEnd), the gap not closed, or the answer's word on older messages taken (reachesBack): caught."""
+    out = _node(HELD + GAP % "false" + ("""
+await answer({ messages: [as(9, 'nine')], has_older: true });
+await answer({ messages: [as(7, 'seven'), as(9, 'nine')], has_newer: false });
+""" if gap else """
+await answer({ messages: [Object.assign(as(6, null), { deleted: true }), as(7, 'seven')], has_older: true });
+""") + "out({ asked: asked().slice(2), shows: shows().map(([id]) => id), older: !!S.threads.get(C1).hasOlder,"
+        " secret: S.threads.get(C1).messages[2].text, left: waiting.length });")
+    assert out["asked"] == (["?limit=50&after=6"] if gap else []) and out["left"] == 0
+    assert out["shows"] == ["m4", "m5", "m6", "m7"] + (["m9"] if gap else []) and out["older"] is False
+    assert out["secret"] == ("secret" if gap else None)
 
 
 def test_older_messages_asked_for_while_the_chat_is_read_are_read():
