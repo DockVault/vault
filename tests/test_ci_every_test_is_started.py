@@ -38,6 +38,9 @@ NOT_STARTED = {
     ("*", "CRYPTO_COMPAT_ROUND_ID"): _CANDIDATE,
     ("test_login_offload_keeps_loop_free", "VAULT_LOOP_FREE_TEST"):
         "times a request beside eight sign-ins, which needs more than eight cores; a workflow's machine has four",
+    ("test_pq_row_life_walk", "PQ_ROW_LIFE_DEEP"):
+        "walks the larger worlds to the end, about 75 minutes: run by hand on a release's final head, by the command "
+        "in the file's first lines",
 }
 # Skips for the other value: the deployment the whole suite runs on, or an environment that leaves the word out, is
 # what these tests need, so they run there.

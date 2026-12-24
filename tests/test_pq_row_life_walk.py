@@ -10,6 +10,11 @@ person's own rows to the point retirement waits for) whatever the dishonest pers
 
 Each rule the walk depends on is mutated back to an older form in a test of its own, and the walk must then find the
 violation the rule prevents, by its shortest trace. ``PQ_ROW_LIFE_DEEP=1`` walks the larger worlds to the end.
+
+No workflow runs that: in one process it takes about 75 minutes. It is run by hand, once, on the final head of a
+release that changes a rule of the key rows:
+
+    PQ_ROW_LIFE_DEEP=1 python -m pytest tests/test_pq_row_life_walk.py -q -p no:randomly
 """
 
 from __future__ import annotations
