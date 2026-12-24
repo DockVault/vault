@@ -30,12 +30,14 @@ CLOSE = """() => {
     const near = [];
     const check = (n, r, what) => {
         if (!r.width || !r.height) return;
-        let goesOn = 0;
+        let goesOn = 0, pinned = false;     // a foot that stays at the edge is measured, however long the list is
         for (let a = n; a !== box; a = a.parentElement) {
             const s = getComputedStyle(a), c = a.getBoundingClientRect();
+            pinned = pinned || s.position === 'sticky';
             if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
             if (r.bottom > c.bottom + 1 || r.right > c.right + 1 || r.left < c.left - 1 || r.top < c.top - 1) return;
-            if (s.overflowY !== 'visible') goesOn += Math.max(0, a.scrollHeight - a.clientHeight - a.scrollTop);
+            if (pinned || !/auto|scroll/.test(s.overflowY)) continue;
+            goesOn += Math.max(0, a.scrollHeight - a.clientHeight - a.scrollTop);
         }
         const gap = Math.min(r.left - edge.left, edge.right - r.right, r.top - edge.top + box.scrollTop);
         if (gap < 12) near.push([what, Math.round(gap)]);
