@@ -869,6 +869,24 @@ def test_a_clock_that_was_ahead_does_not_hold_the_wait(world, still):
     assert wait(world, who)["state"] == "ready"
 
 
+
+def test_a_clock_that_was_ahead_does_not_hold_the_wait_for_an_app_that_never_fetches_again(world, still):
+    """An older app fetches while the clock is 400 days ahead and is never used again; the clock is right again and
+    only the page fetches: the older app's times are brought back at the page's fetch, so the wait ends 30 days
+    after it, not 30 days after the wrong time."""
+    who = person(world, waited=False)
+    world.session = "an old app"
+    still[0] = NOW + timedelta(days=400)
+    assert call(world, who, "GET", path=PRIVATE)[0] == 200
+    world.session = "the page"
+    still[0] = NOW
+    assert call(world, who, "GET", path=PRIVATE, headers=(READS,))[0] == 200
+    old = [f for f in fetches(world, who) if f[1] == session_cookie.session_id("an old app")]
+    assert [f[3:] for f in old] == [(NOW, False, NOW)]
+    still[0] = NOW + timedelta(days=31)
+    assert call(world, who, "GET", path=PRIVATE, headers=(READS,))[0] == 200
+    assert wait(world, who)["state"] == "ready"
+
 def test_a_fetch_that_crosses_a_write_is_answered_and_counted_as_the_envelope_it_gets(world, still, monkeypatch):
     """Another tab stores the first envelope of the new format between the route's first read and the record: the
     fetch is answered as the envelope then stands, refused to a client that cannot read it, and not counted."""

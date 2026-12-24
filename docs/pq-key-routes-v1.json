@@ -5780,7 +5780,7 @@
         "when": "after-reload",
         "what": "Reload the page. The page asks before it reloads and keeps what the person typed. It offers the reload once for this cause; if the same refusal comes again after it, the page stops and shows the detail."
       },
-      "notes": "The write names no replaces hash where one is required: X-DV-Crypto lists 0x0503, or the write stores the new format, or the stored envelope is the new format, or retires is not empty. An older page's restore from a kit gets this. It is asked only where an envelope is stored: an account with a key and no stored envelope writes one without replaces, a restore from a kit included."
+      "notes": "The write names no replaces hash where one is required: X-DV-Crypto lists 0x0503, or the write stores the new format. A write of the older format without that header over a stored envelope of the new format is answered envelope-form-older instead, and a retire form names replaces always (one that names null while an envelope is stored is answered envelope-changed). An older page's restore from a kit gets this. It is asked only where an envelope is stored: an account with a key and no stored envelope writes one without replaces, a restore from a kit included."
     },
     {
       "code": "envelope-form-older",

@@ -618,19 +618,23 @@ def record_fetch(db, user_id, kind: str, ref: str, name: Optional[str], listed_n
     its first fetch, takes the name, the time and whether this fetch listed the new format; a fetch without it that
     counts moves the time the wait starts again from. A fetch that does not count (one refused because the stored
     envelope is newer than the client) is recorded all the same. The person's first fetch is written once, in a row
-    of its own, which later fetches never move, but for a time ahead of this one: a clock that was ahead does not
-    hold the wait for good. The person's rows whose last fetch is over 30 days old are deleted: such a row holds
-    nothing back, and the first fetch is kept apart."""
+    of its own, which later fetches never move, but for a time ahead of this one. A time ahead of this fetch in any
+    of the person's rows, whichever client's, is brought back to it: a clock that was ahead does not hold the wait
+    for good, even for an older app that fetched then and never fetches again. The person's rows whose last fetch is
+    over 30 days old are deleted: such a row holds nothing back, and the first fetch is kept apart."""
     from app.core import pq_wrap_marker
     from app.core.models import UserKeyPair, ZkEnvelopeFetch, ZkWebOnlyChoice
     lock_account(db, user_id)
     pair = db.query(UserKeyPair).populate_existing().filter(UserKeyPair.user_id == user_id).first()
     stored = pair.encrypted_private_key if pair is not None else None
     counts = listed_new or not pq_wrap_marker.is_newer_envelope(stored)
+    for column in (ZkEnvelopeFetch.last_without_header_at, ZkEnvelopeFetch.last_fetch_at):
+        (db.query(ZkEnvelopeFetch).filter(ZkEnvelopeFetch.user_id == user_id, column > at)
+         .update({column: at}, synchronize_session=False))
     (db.query(ZkEnvelopeFetch)
      .filter(ZkEnvelopeFetch.user_id == user_id, ZkEnvelopeFetch.last_fetch_at < at - WAIT)
      .delete(synchronize_session=False))
-    row = (db.query(ZkEnvelopeFetch)
+    row = (db.query(ZkEnvelopeFetch).populate_existing()
            .filter(ZkEnvelopeFetch.user_id == user_id, ZkEnvelopeFetch.client_kind == kind,
                    ZkEnvelopeFetch.client_ref == ref)
            .with_for_update().first())
@@ -639,8 +643,6 @@ def record_fetch(db, user_id, kind: str, ref: str, name: Optional[str], listed_n
         db.add(row)
     row.client_name, row.last_fetch_at, row.last_listed_v2 = name, at, listed_new
     if counts and not listed_new:
-        row.last_without_header_at = at
-    elif row.last_without_header_at is not None and row.last_without_header_at > at:
         row.last_without_header_at = at
     choice = db.query(ZkWebOnlyChoice).filter(ZkWebOnlyChoice.user_id == user_id).with_for_update().first()
     if choice is None:
