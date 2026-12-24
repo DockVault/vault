@@ -275,6 +275,56 @@ out({ asked: asked(), anew, then: shows().map(([id]) => id), left: waiting.lengt
     assert out["then"] == ["m4", "m6", "m7"] and out["left"] == 0
 
 
+def test_a_line_that_says_deleted_is_read_again_with_the_older_messages():
+    """It left the page with the older part, and comes back with it when somebody goes there; also where a whole page
+    of them is such lines, or "older messages" would ask for the same page for ever. Its text, in an answer from before
+    the deletion, does not. Mutation: such a line refused as one that is gone is (counts): caught."""
+    out = _node(HELD + """
+S.views.clear();
+S.views.add({ id: C1, stuckToBottom: true, changed() {}, read() {} });
+S.roomsOnly = true;
+const line = (seq) => Object.assign(as(seq, null), { deleted: true });
+S.threads.get(C1).messages = [as(6, 'first')];
+await tell('update');
+await answer({ messages: [line(4), line(5), as(6, 'first')] });
+on('dockvault:catch-up');
+await settle();
+await answer({ messages: [as(6, 'first')], has_older: true });
+const dropped = shows();
+const older = async (...messages) => {
+    Chat._acts.loadThread(C1, { before: S.threads.get(C1).messages[0].seq });
+    await settle();
+    await answer({ messages, has_older: true });
+};
+await older(line(4), line(5));
+const back = shows();
+await older(as(3, 'three'));
+await tell('update');
+await answer({ messages: [as(4, 'secret'), as(5, 'secret'), as(6, 'first')] });
+out({ dropped, back, asked: asked().slice(2), later: shows() });
+""")
+    assert out["dropped"] == [["m6", "first"]]
+    assert out["back"] == [["m4", None], ["m5", None], ["m6", "first"]]
+    assert out["asked"] == ["?limit=50&before=6", "?limit=50&before=4", "?limit=50"]
+    assert out["later"] == [["m3", "three"], ["m4", None], ["m5", None], ["m6", "first"]]
+
+
+def test_a_message_deleted_for_this_person_does_not_come_back_as_a_deleted_line():
+    """Its sender deleted it for everybody afterwards. Mutation: gone and emptied taken for one (counts): caught."""
+    out = _node(HELD + """
+ctx.showConfirm = async () => true;
+await tell('update');
+await answer({ messages: [Object.assign(as(6, null), { deleted: true })] });
+Chat._acts.deleteMessage(C1, S.threads.get(C1).messages[0]);
+await settle();
+await answer({});
+await tell('update');
+await answer({ messages: [Object.assign(as(6, null), { deleted: true })] });
+out(shows());
+""")
+    assert out == []
+
+
 @pytest.mark.parametrize("gap", [False, True])
 def test_who_reads_further_up_keeps_it_after_the_connection_was_gone(gap):
     """Nothing moves under them, and nothing is missing between what they read and what is new: with more new messages

@@ -221,13 +221,23 @@
         const key = String(id);
         if (!S.threads.has(key)) S.threads.set(key, { messages: [], hasOlder: false, loaded: false, loading: null });
         const t = S.threads.get(key);
-        if (!t.told) t.told = new Map();     // message id -> the question it stands as told by (mergeMessages)
+        if (!t.told) {
+            t.told = new Map();              // message id -> the question it stands as told by (mergeMessages)
+            t.emptied = new Set();           // the ids of those deleted for everybody
+        }
         return t;
     }
 
-    // A message that is gone, or deleted for everybody, stays so, whatever an answer says that comes later: the server
-    // may have read it before the deletion, though it was asked after it.
+    // A message that is gone from this person's view stays so, whatever an answer says that comes later: the server
+    // may have read it before the deletion, though it was asked after it. One deleted for everybody keeps its line,
+    // which may leave the page and be read again (dropOlder): of it, only an answer that says so counts.
     const GONE = Infinity;
+    function counts(t, m, asked) {
+        const key = String(m.id);
+        if (t.told.get(key) !== GONE && t.emptied.has(key)) return !!m.deleted;
+        return newest(t.told, key, asked);
+    }
+
     function takeAway(id, messageId) {
         const t = S.threads.get(String(id));
         if (!t) return;
@@ -239,7 +249,7 @@
     // brought since the press, and the one that was pressed.
     function emptied(id, message) {
         const t = thread(id);
-        t.told.set(String(message.id), GONE);
+        t.emptied.add(String(message.id));
         [message, ...t.messages.filter((m) => m.id === message.id)].forEach((m) => {
             Object.assign(m, { deleted: true, text: null, files: [] });
         });
@@ -372,8 +382,8 @@
 
     function mergeMessages(id, all, where, asked) {
         const t = thread(id);
-        const incoming = all.filter((m) => newest(t.told, m.id, asked));
-        incoming.forEach((m) => { if (m.deleted) t.told.set(String(m.id), GONE); });
+        const incoming = all.filter((m) => counts(t, m, asked));
+        incoming.forEach((m) => { if (m.deleted) t.emptied.add(String(m.id)); });
         incoming.forEach((m) => {
             // The line of a call that nobody answered, before it is drawn and could be taken for read.
             const call = m.kind === 'system' && m.system && m.system.event === 'call' ? m.system.call : null;
@@ -4390,7 +4400,7 @@
 
     window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel,
         visibleIn, readIn, unsent, lost, _state: S,
-        _acts: { send, editMessage, deleteMessage, emptied } };
+        _acts: { send, editMessage, deleteMessage, emptied, loadThread } };
 
     // ------------------------------------------------------------------ for the search box (static/js/search.js)
 
