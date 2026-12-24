@@ -1197,6 +1197,21 @@ def _window_entries(patterns) -> set:
     return {line.strip() for line in done.stdout.splitlines() if line.strip()}
 
 
+def forget_earlier_step_ups():
+    """Take the step-ups charged before the running test began out of every account's sf_step_up window. Ten in five
+    minutes an account and address is a person's measure, and a shard's page tests confirm more often than that with
+    one administrator. The test's own stay, so within a test the limit is reached as a person reaches it. Asked once
+    a test, by the first confirmation it answers in the page."""
+    if _BEGAN["step_ups_from"] == _BEGAN["at"]:
+        return
+    each = (f"for k in $(redis-cli --scan --pattern 'sf_step_up:*'); do "
+            f"redis-cli zremrangebyscore \"$k\" -inf \"({_BEGAN['at']}\"; done")
+    done = subprocess.run(["docker", "exec", REDIS_CONTAINER, "sh", "-c", each],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, f"the earlier step-ups were not taken out: {done.stderr[-300:]}"
+    _BEGAN["step_ups_from"] = _BEGAN["at"]
+
+
 def give_back_a_step_up(user_id, before):
     """Give back the charge of the step-up the suite just answered for the account ``user_id``: one the test did
     not ask for, made to send a receipt to the administration's address or to replace codes running low. It is the
@@ -2909,6 +2924,7 @@ MORE_CONTACTS = {
     "tests/test_zk_key_proof_live.py::test_twenty_shares_of_one_vault_at_once_all_go_through": 20,
 }
 _RUNNING = {"file": "", "test": ""}    # the test file and the test running (pytest_runtest_setup)
+_BEGAN = {"at": 0.0, "step_ups_from": None}    # when it began, and from when step-ups count (forget_earlier_step_ups)
 
 
 def recent_people() -> int:
@@ -3756,6 +3772,7 @@ def pytest_runtest_setup(item):
     tests: a room, say, which cannot be made there."""
     _RUNNING["file"] = item.nodeid.split("::", 1)[0]
     _RUNNING["test"] = item.nodeid
+    _BEGAN["at"] = time.time()
     if item.get_closest_marker("unit") is None and deployment_kind() == PERSONAL:
         why = personal_skip_reason(item)
         if why:

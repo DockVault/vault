@@ -408,6 +408,23 @@ def test_the_suites_own_step_up_given_back_is_the_entry_it_added_and_no_other(mo
     assert conftest.step_up_entries(None) == set() and ran == []
 
 
+def test_the_step_ups_of_earlier_tests_are_taken_out_once_a_test_and_its_own_are_kept(monkeypatch):
+    ran = []
+    monkeypatch.setattr(conftest.subprocess, "run", lambda args, **kw: ran.append(args) or
+                        conftest.subprocess.CompletedProcess(args, 0, "", ""))
+    monkeypatch.setattr(conftest, "_BEGAN", {"at": 1000.5, "step_ups_from": None})
+    conftest.forget_earlier_step_ups()
+    conftest.forget_earlier_step_ups()                      # the test's second confirmation
+    (asked,) = ran
+    assert asked[:3] == ["docker", "exec", conftest.REDIS_CONTAINER]
+    assert "--pattern 'sf_step_up:*'" in asked[-1]
+    # Up to when the test began, and not that moment itself ("("): what it charges afterwards stays.
+    assert 'redis-cli zremrangebyscore "$k" -inf "(1000.5"' in asked[-1]
+    conftest._BEGAN["at"] = 2000.0                          # the next test
+    conftest.forget_earlier_step_ups()
+    assert len(ran) == 2 and '"(2000.0"' in ran[-1][-1]
+
+
 def test_the_place_of_a_code_of_the_suites_is_given_back_and_no_other(monkeypatch):
     windows = {"sf_login_verify:10.0.0.1:u-1": ["test-1"], "sf_login_verify:10.0.0.1:u-2": ["other-1"],
                "sf_step_up:web:u-1": ["test-2"]}

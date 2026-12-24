@@ -36,8 +36,9 @@ def enroll_totp(user, client):
 def confirm_with_the_password(page, username, password):
     """Answer the page's confirmation dialog with ``password``, and with a code beside it where the suite set an
     authenticator up for ``username`` (conftest.authenticator_of_the_suites): the dialog then asks for both."""
-    from conftest import authenticator_of_the_suites
+    from conftest import authenticator_of_the_suites, forget_earlier_step_ups
     page.locator("#stepup-modal.active").wait_for(state="visible", timeout=10000)
+    forget_earlier_step_ups()
     held = authenticator_of_the_suites(username)
     if held is not None:
         if len(held[1]) <= 2:                       # the suite's own codes, replaced before they run out
