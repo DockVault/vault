@@ -512,6 +512,8 @@ PEOPLE_ENV_KEYS = ("PEOPLE_SEE_FULL_NAME", "PEOPLE_SEE_EMAIL", "PEOPLE_SEE_PHONE
                    "PROFILE_PHOTOS_ENABLED")
 # Whether files may go from zero-knowledge vaults to ordinary ones (see .env.example): kept the same way.
 ZK_FILES_ENV_KEYS = ("ZERO_KNOWLEDGE_FILES_MAY_LEAVE",)
+# Whether people are offered to have their notes encrypted in the browser (see .env.example): kept the same way.
+NOTES_ENV_KEYS = ("NOTES_ENCRYPTION",)
 # What kind of deployment this is (see .env.example): standard (the default, right for every deployment that is not a
 # managing operator's) or personal. Setup does not ask for it; the value the current .env sets is kept, as written,
 # across a fresh volume set, and an install that never set it is written without it.
@@ -2209,8 +2211,9 @@ def build_env_lines(cfg):
         if value is not None:
             value = str(value).strip()
             bare(name, "'%s'" % value if re.search(r"\s", value) else value)
-    # How people find each other: each value the .env before this one set, as it was written; none otherwise.
-    for name in DISCOVERY_ENV_KEYS + PEOPLE_ENV_KEYS + ZK_FILES_ENV_KEYS:
+    # How people find each other, what they see of each other, where their files may go and whether notes can be
+    # encrypted: each value the .env before this one set, as it was written; none otherwise.
+    for name in DISCOVERY_ENV_KEYS + PEOPLE_ENV_KEYS + ZK_FILES_ENV_KEYS + NOTES_ENV_KEYS:
         value = str(cfg.get(name.lower()) or "").strip()
         if value:
             bare(name, value)
@@ -4921,9 +4924,10 @@ def new_set_config(current_env, new_prefix, new_id, engine_off=False):
         "webauthn_attestation_roots": (current_env.get("WEBAUTHN_ATTESTATION_ROOTS") or "").strip() or None,
         # And the passkey settings' deployment values, each one the current .env sets (an empty one too).
         **{name.lower(): str(current_env[name]).strip() for name in WEBAUTHN_ENV_KEYS if name in current_env},
-        # And how people find each other, each value the current .env sets.
+        # And how people find each other, what they see of each other, where their files may go and whether notes can be
+        # encrypted, each value the current .env sets.
         **{name.lower(): str(current_env[name]).strip() for name in DISCOVERY_ENV_KEYS + PEOPLE_ENV_KEYS
-           + ZK_FILES_ENV_KEYS if str(current_env.get(name) or "").strip()},
+           + ZK_FILES_ENV_KEYS + NOTES_ENV_KEYS if str(current_env.get(name) or "").strip()},
         # And what kind of deployment this is, when the current .env says.
         **{name.lower(): str(current_env[name]).strip() for name in PROFILE_ENV_KEYS
            if str(current_env.get(name) or "").strip()},

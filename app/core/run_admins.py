@@ -437,6 +437,8 @@ SETTINGS_OPEN = {
         "temp_passcode_require_lowercase", "temp_passcode_require_numbers", "temp_passcode_require_special",
         "temp_passcode_complexity", "temp_passcode_max_lifetime_minutes", "temp_passcode_max_lifetime",
         "max_temp_creds_per_user", "temp_cred_allow_zk_vaults"),
+    "whether people are offered to encrypt their notes: no note changes by it, and what is encrypted stays so": (
+        "notes_encryption",),
     "how people are encrypted for: it names methods, and opens nothing": (
         "crypto_allowed_suites", "crypto_preferred_wrap_suite", "crypto_min_wrap_suite",
         "crypto_require_pq_for_new_vaults", "crypto_rewrap", "crypto_required_key_suites", "crypto_envelope_kdf_cost",

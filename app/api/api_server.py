@@ -37967,6 +37967,25 @@ def _seed_passkey_offer(bootstrap_status):
         print(f"⚠ The offer of passkeys was not turned on: {type(e).__name__}")
 
 
+def _seed_notes_encryption(bootstrap_status):
+    """A new deployment's first start offers people to encrypt their notes (app/core/note_encryption_settings.py). Never
+    on an upgrade. Best-effort; never stops the start."""
+    from app.core import settings_bootstrap
+    if not settings_bootstrap.should_seed_settings(bootstrap_status):
+        return
+    try:
+        from app.core import note_encryption_settings, settings_registry
+        from app.core.database import get_db_context
+        with get_db_context() as db:
+            written = note_encryption_settings.seed_fresh(db)
+            db.commit()
+        if written:
+            settings_registry.refresh()
+            print("[OK] Encrypted notes are offered on this new deployment")
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ Fresh-install notes setting skipped: {type(e).__name__}")
+
+
 def _seed_default_note_link_tags(bootstrap_status=None):
     """Seed the starter public-note-link tags (Open / Restricted / Confidential) on a fresh deployment
     only — no tags AND public links not already enabled — mirroring the share-tag seed. Inert until an
@@ -40404,6 +40423,7 @@ async def lifespan(app: FastAPI):
             _seed_default_settings(_admin_bootstrap_status)
             _seed_rooms_settings(_admin_bootstrap_status)
             _seed_passkey_offer(_admin_bootstrap_status)
+            _seed_notes_encryption(_admin_bootstrap_status)
             _seed_default_share_tags(_admin_bootstrap_status)  # after the admin exists, so seed tags can record it as creator
             _seed_default_note_link_tags(_admin_bootstrap_status)  # public-note-link starter tags (inert until enabled)
             _seed_default_receiver_tags(_admin_bootstrap_status)  # receiver (upload-link) starter tags (inert until enabled)

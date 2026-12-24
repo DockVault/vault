@@ -330,6 +330,9 @@ class Settings(BaseSettings):
     # Whether files may be copied and moved from zero-knowledge vaults to ordinary ones
     # (app/core/zero_knowledge_leaving_settings.py), the same way; its group is zero_knowledge_files.
     zero_knowledge_files_may_leave: bool = Field(default=True)
+    # Whether people with an encryption key are offered to have their notes encrypted in the browser: off or offer
+    # (app/core/note_encryption_settings.py), the same way; its group is notes. Another word stops the start.
+    notes_encryption: str = Field(default="off")
 
     # Security Configuration (loaded from credential_manager)
     encryption_key: str = Field(
