@@ -612,6 +612,8 @@ def test_a_backup_and_a_restore_through_relative_folders_live(tmp_path, monkeypa
     env = _env(tmp_path, prefix)
     tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
     monkeypatch.setattr(dv, "container_running", lambda name, **k: False)
+    # Nor another folder's vault, beside which it refuses (tests/test_dockvault_only_its_own_containers.py).
+    monkeypatch.setattr(dv, "running_folders", lambda *a, **k: [])
     monkeypatch.setattr(tool, "_stop_stack", lambda: None)
     monkeypatch.setattr(tool, "_start_secure_stack", lambda: True)
     monkeypatch.setattr(tool, "_wait_secure_healthy", lambda *a, **k: True)
@@ -656,6 +658,7 @@ def test_an_archive_changed_after_the_backup_leaves_every_volume_as_it_was_live(
     tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
     stopped = []
     monkeypatch.setattr(dv, "container_running", lambda name, **k: False)
+    monkeypatch.setattr(dv, "running_folders", lambda *a, **k: [])
     monkeypatch.setattr(tool, "_stop_stack", lambda: stopped.append(1))
     monkeypatch.setattr(tool, "_start_secure_stack", lambda: True)
     monkeypatch.setattr(tool, "_wait_secure_healthy", lambda *a, **k: True)
@@ -1356,6 +1359,7 @@ def test_an_archive_swapped_after_the_restore_checked_it_is_caught_before_its_ex
     tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
     started = []
     monkeypatch.setattr(dv, "container_running", lambda name, **k: False)
+    monkeypatch.setattr(dv, "running_folders", lambda *a, **k: [])
     monkeypatch.setattr(tool, "_stop_stack", lambda: None)
     monkeypatch.setattr(tool, "_start_secure_stack", lambda: started.append(1) or True)
     monkeypatch.setattr(tool, "_wait_secure_healthy", lambda *a, **k: True)

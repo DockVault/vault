@@ -1980,6 +1980,8 @@ def test_backup_restore_round_trip_live(tmp_path, monkeypatch):
     # lifecycle, so pretend no `vault-db` is up (a real one on the dev host is unrelated to this set).
     # The guard itself is covered by test_restore_aborts_if_database_still_running_after_stop.
     monkeypatch.setattr(dv, "container_running", lambda name, **k: False)
+    # Nor another folder's vault, beside which it refuses (tests/test_dockvault_only_its_own_containers.py).
+    monkeypatch.setattr(dv, "running_folders", lambda *a, **k: [])
     names = dv.set_volume_names(prefix)
     vols = [names["pg"], names["storage"], names["keys"]]
 
@@ -2042,6 +2044,7 @@ def test_backup_lock_restore_round_trip_live(tmp_path, monkeypatch):
     monkeypatch.setattr(tool, "_start_secure_stack", lambda: (calls.append("start"), True)[1])
     monkeypatch.setattr(tool, "_wait_secure_healthy", lambda *a, **k: True)
     monkeypatch.setattr(dv, "container_running", lambda name, **k: False)
+    monkeypatch.setattr(dv, "running_folders", lambda *a, **k: [])
     names = dv.set_volume_names(prefix)
     vols = [names["pg"], names["storage"], names["keys"]]
     pf = tmp_path / "pass.txt"
