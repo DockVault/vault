@@ -1269,9 +1269,9 @@ version-2 team private-key rows: its key check or lineage tag is written by the 
 owner reset that made it, and its `0x0213` row holds back nothing. A name-index row
 needs no check after protection: nothing is sealed under the name-index key yet.
 
-**A stolen key.** A condition for turning on the writing of version-3 rows, not something 0.41.0 does: 0.41.0
-takes no `CRYPTO_REWRAP` value but `off`, so no server of it seals anything to a hybrid key, and no release
-takes another value before the giving up of a key does what this paragraph says. The page asks whether the key
+**A stolen key.** A condition for turning on the writing of version-3 rows, not something 0.41.0 does: no route
+of 0.41.0 stores a version-3 row, so nothing is sealed to a hybrid key there, and no release stores one before
+the giving up of a key does what this paragraph says. The page asks whether the key
 given up may be in someone else's hands. If so, the write ends the person's other sessions, and every vault
 without version-2 wraps that they hold owes a rotation: of the data key in a direct vault, of the team key in
 a hierarchical one, since an epoch sealed to the old generation opens with the stolen key. That rotation does

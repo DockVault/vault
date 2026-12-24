@@ -76,6 +76,15 @@
           "target": "your-ssh-keys"
         },
         {
+          "id": "encryption-key",
+          "short": "a post-quantum key",
+          "title": "A post-quantum key beside your encryption key",
+          "text": "Setting up or unlocking your encryption key adds a post-quantum key beside it, once the vault allows it for you. Save a new recovery key when the page asks: one saved before does not hold it.",
+          "picture": "encryption-key",
+          "for": "everyone",
+          "target": "encryption-key"
+        },
+        {
           "id": "session-cookie",
           "short": "a safer sign-in",
           "title": "Your sign-in is kept safer",

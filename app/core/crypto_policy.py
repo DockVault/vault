@@ -17,21 +17,26 @@ wrap level or a choice has no rank there.
     CRYPTO_MIN_WRAP_SUITE              the lowest wrap level a new wrap may be written at, a name in the same list,
                                        never above the preferred one. Default p384-v2.
     CRYPTO_REQUIRE_PQ_FOR_NEW_VAULTS   true or false; true is refused while no post-quantum wrap level is usable.
-    CRYPTO_REWRAP                      off; on-unlock and admin-run are refused: this release has no re-wrap job.
+    CRYPTO_REWRAP                      on-unlock (the default): a person's first post-quantum key is made beside
+                                       their encryption key when they set it up or unlock it, once their wait is
+                                       over (app/services/hybrid_keys.py, wait_has_passed); off: nobody gets a first
+                                       one, and a key somebody has stays; admin-run is refused, since no run of this
+                                       release starts it.
     CRYPTO_REQUIRED_KEY_SUITES         the key types every member's client holds: ``default`` (the registry's
-                                       preferred key types), or a comma list. One beyond those is refused while the
-                                       version-2 private-key envelope has no writer.
+                                       preferred key types), or a comma list. One beyond those is refused in this
+                                       release, which asks no key type but those of every member.
     CRYPTO_ENVELOPE_KDF_COST           the work factor for new version-2 private-key envelopes, never below the
                                        registry's writer floor (the iterations of the preferred envelope-kdf suite).
-    CRYPTO_PQ_EXPERIMENTAL             off or allow; allow is refused while the version-2 envelope has no writer and
-                                       signed key bundles are not on.
+    CRYPTO_PQ_EXPERIMENTAL             off or allow; allow is refused in this release: signed key bundles are not
+                                       on, and no experimental wrap is written.
     CRYPTO_PQ_VAULT_OPT_IN             owners-and-admins or admins-only: who may turn the experimental wraps on for a
                                        vault.
     CRYPTO_PROFILE                     default or cnsa2.
 
-In this release the settings are checked and reported, and nothing else: no writer reads them to choose what to
-write. They take effect with the post-quantum writer. ``current()`` gives their values in force, resolved against the
-registry, and ``report()`` the same as plain data for a report.
+In this release one setting is read: CRYPTO_REWRAP, by app/services/hybrid_keys.py, decides whether a person's first
+post-quantum key is set up. The others are checked and reported, and nothing else: no writer reads them to choose
+what to write. They take effect with the post-quantum writer. ``current()`` gives their values in force, resolved
+against the registry, and ``report()`` the same as plain data for a report.
 
 Every rule reads the registry this module holds (REGISTRY), never a list of its own, so a suite or a wrap level
 added to the registry file is taken here with no change to this module.
@@ -98,7 +103,8 @@ DEFAULT = "default"
 # The wrap level this build writes, the default of the preferred level and of the floor.
 DEFAULT_WRAP_LEVEL = "p384-v2"
 OFF = "off"
-REWRAP_CHOICES = (OFF, "on-unlock", "admin-run")
+ON_UNLOCK, ADMIN_RUN = "on-unlock", "admin-run"
+REWRAP_CHOICES = (OFF, ON_UNLOCK, ADMIN_RUN)
 ALLOW = "allow"
 PQ_EXPERIMENTAL_CHOICES = (OFF, ALLOW)
 PQ_VAULT_OPT_IN_CHOICES = ("owners-and-admins", "admins-only")
@@ -286,8 +292,8 @@ def require_pq_unavailable() -> Optional[str]:
 
 
 def rewrap_problem(value) -> Optional[str]:
-    if value != OFF:
-        return f"{REWRAP} can only be {OFF}: this release has no re-wrap job"
+    if value == ADMIN_RUN:
+        return f"{REWRAP} cannot be {ADMIN_RUN} in this release, which starts no such run: {ON_UNLOCK} or {OFF}"
     return None
 
 
@@ -362,8 +368,10 @@ _spec(MIN_WRAP_SUITE, "str", DEFAULT_WRAP_LEVEL, "Lowest wrap level for a new wr
       help=f"Never above the preferred level. {_LATER}")
 _spec(REQUIRE_PQ_FOR_NEW_VAULTS, "bool", False, "New vaults need post-quantum wraps", validate=require_pq_problem,
       unavailable=require_pq_unavailable, help=f"Refused while no post-quantum wrap level is usable. {_RAISE} {_LATER}")
-_spec(REWRAP, "enum", OFF, "Re-wrap existing keys", choices=REWRAP_CHOICES, validate=rewrap_problem,
-      help=f"Only off in this release. {_LATER}")
+_spec(REWRAP, "enum", ON_UNLOCK, "Re-wrap existing keys", choices=REWRAP_CHOICES, validate=rewrap_problem,
+      help=f"{ON_UNLOCK}, the default: a person's first post-quantum key is made beside their encryption key when "
+           "they set it up or unlock it, once their 30 days are over or they said they use only the browser. "
+           f"{OFF}: nobody gets a first one, and a key somebody has stays. {ADMIN_RUN} is refused in this release.")
 _spec(REQUIRED_KEY_SUITES, "list", [DEFAULT], "Key types every member holds", validate=key_suites_problem,
       help=f"{DEFAULT}: the registry's preferred key types. {_LATER}")
 _spec(ENVELOPE_KDF_COST, "int", 600000, "Work factor of a new key envelope", maximum=KDF_COST_MAX,

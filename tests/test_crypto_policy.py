@@ -35,7 +35,7 @@ REGISTRY_FILE = ROOT / "docs" / "crypto-suites.json"
 # What each setting is by default, as .env writes it.
 ENV_DEFAULTS = {
     cp.ALLOWED_SUITES: "default", cp.PREFERRED_WRAP_SUITE: "p384-v2", cp.MIN_WRAP_SUITE: "p384-v2",
-    cp.REQUIRE_PQ_FOR_NEW_VAULTS: "false", cp.REWRAP: "off", cp.REQUIRED_KEY_SUITES: "default",
+    cp.REQUIRE_PQ_FOR_NEW_VAULTS: "false", cp.REWRAP: "on-unlock", cp.REQUIRED_KEY_SUITES: "default",
     cp.ENVELOPE_KDF_COST: "600000", cp.PQ_EXPERIMENTAL: "off", cp.PQ_VAULT_OPT_IN: "owners-and-admins",
     cp.PROFILE: "default",
 }
@@ -149,7 +149,7 @@ def test_the_defaults_are_the_suites_the_vault_writes_today(env):
     assert set(r.wrap_level("p384-v2").suites) == written
     assert policy.envelope_kdf_cost == 600000 == r.by_name("dv-envkdf-pbkdf2-sha256").params["iterations"]
     assert cp.kdf_writer_floor() == 600000
-    assert (policy.require_pq_for_new_vaults, policy.rewrap, policy.pq_experimental) == (False, "off", "off")
+    assert (policy.require_pq_for_new_vaults, policy.rewrap, policy.pq_experimental) == (False, "on-unlock", "off")
     assert (policy.pq_vault_opt_in, policy.profile) == ("owners-and-admins", "default")
     assert policy.in_effect is False and cp.IN_EFFECT is False
     assert (cp.ENVELOPE_V2_WRITER, cp.SIGNED_KEY_BUNDLES) == (False, False)
@@ -180,7 +180,7 @@ def test_the_report_names_each_setting_its_value_and_where_it_came_from(env, mon
     assert [row["env"] for row in report["settings"]] == [key.upper() for key in cp.KEYS]
     rows = {row["key"]: row for row in report["settings"]}
     assert (rows[cp.PROFILE]["value"], rows[cp.PROFILE]["source"]) == ("cnsa2", reg.SOURCE_ENV)
-    assert (rows[cp.REWRAP]["value"], rows[cp.REWRAP]["source"]) == ("off", reg.SOURCE_DEFAULT)
+    assert (rows[cp.REWRAP]["value"], rows[cp.REWRAP]["source"]) == ("on-unlock", reg.SOURCE_DEFAULT)
     assert report["required_key_suites"] == ["dv-key-p384"]
     assert report["wrap_levels"] == ["p384-v1", "p384-v2", "mlkem1024-p384-v3"]
     assert report["envelope_kdf_floor"] == 600000
@@ -198,8 +198,7 @@ REFUSED = [
     (cp.PREFERRED_WRAP_SUITE, "p384-v9", "must name a wrap level of the registry: p384-v1, p384-v2"),
     (cp.MIN_WRAP_SUITE, "P384-V2", "must name a wrap level"),
     (cp.REQUIRE_PQ_FOR_NEW_VAULTS, True, "no post-quantum wrap level is usable"),
-    (cp.REWRAP, "on-unlock", "can only be off: this release has no re-wrap job"),
-    (cp.REWRAP, "admin-run", "can only be off: this release has no re-wrap job"),
+    (cp.REWRAP, "admin-run", "cannot be admin-run in this release, which starts no such run: on-unlock or off"),
     (cp.REWRAP, "sometimes", "must be one of off, on-unlock, admin-run"),
     (cp.REQUIRED_KEY_SUITES, "", "names no suite"),
     (cp.REQUIRED_KEY_SUITES, "default,dv-key-p384", "default stands alone"),
@@ -231,7 +230,7 @@ ACCEPTED = [
     (cp.ALLOWED_SUITES, ALL_ALLOWED), (cp.ALLOWED_SUITES, ALL_ALLOWED.replace(",dv-jwt-hs384", "")),
     (cp.MIN_WRAP_SUITE, "p384-v1"), (cp.REQUIRE_PQ_FOR_NEW_VAULTS, False), (cp.REQUIRED_KEY_SUITES, "dv-key-p384"),
     (cp.ENVELOPE_KDF_COST, 600000), (cp.ENVELOPE_KDF_COST, 10_000_000), (cp.PQ_VAULT_OPT_IN, "admins-only"),
-    (cp.PROFILE, "cnsa2"),
+    (cp.PROFILE, "cnsa2"), (cp.REWRAP, "on-unlock"), (cp.REWRAP, "off"),
 ]
 
 
@@ -470,6 +469,33 @@ def test_the_env_example_says_they_take_effect_with_the_post_quantum_writer():
     assert "none of them changes what the vault writes" in section
 
 
+def test_the_way_to_keep_every_key_is_said_alike_where_an_operator_reads_it_and_is_what_the_code_does():
+    """on-unlock is the default and is the value that sets first keys up, after a wait of 30 days; off is taken and
+    sets none up; admin-run is refused. The notes and .env.example say so, with the same way to keep every key, and
+    never that going back needs no restore. Mutation: the default back to off, off refused, admin-run taken, the
+    sentence dropped from either text: caught."""
+    from datetime import timedelta
+    from app.services import hybrid_keys
+    assert Settings.model_fields["crypto_rewrap"].default == reg.spec_for(cp.REWRAP).default == "on-unlock"
+    assert hybrid_keys.FIRST_KEYS_SETTING == "on-unlock" and hybrid_keys.WAIT == timedelta(days=30)
+    assert _refused(cp.REWRAP, "off") == "" and _refused(cp.REWRAP, "admin-run") != ""
+    notes = " ".join((ROOT / "docs" / "release-notes" / "0.41.0.md").read_text(encoding="utf-8").split())
+    before = notes[notes.index("### Before you upgrade"):notes.index("### The session cookie")]
+    assert ("To keep every key as it is, put `CRYPTO_REWRAP=off` into `.env` before the update** (0.40.0 knows the "
+            "setting). Then nobody gets a post-quantum key, and none stands in the way of going back to 0.40.0. Take "
+            "the line out later to begin. A key somebody already has stays.") in before
+    assert "once 30 days have passed since this release first saw them open their key" in before
+    assert ("`on-unlock` is the default" in notes and "`off` makes none" in notes
+            and "`admin-run` is refused in this release" in notes)
+    assert "needs no restore" not in notes
+    example = " ".join(line.lstrip("#").strip() for line in
+                       (ROOT / ".env.example").read_text(encoding="utf-8").splitlines() if line.startswith("#"))
+    assert ("To keep every key as it is, put CRYPTO_REWRAP=off here before the update (0.40.0 knows the setting): "
+            "then none stands in the way of going back to 0.40.0. Take the line out later to begin.") in example
+    assert "on-unlock, the default" in example and "off: nobody gets one" in example
+    assert "admin-run is refused in this release" in example and "no re-wrap job" not in example
+
+
 def test_a_value_below_the_floor_starts_with_a_warning_as_the_env_example_says(env, monkeypatch):
     """.env.example said a work factor below the floor, or a suite list leaving out a suite the vault writes, is
     refused; in this release each starts, with a warning, and is refused only once the policy takes effect."""
@@ -526,15 +552,23 @@ def test_status_says_nothing_of_the_policy_when_env_sets_none_of_it(monkeypatch,
 
 
 def test_status_says_which_lines_env_sets_and_that_they_are_reported_only(monkeypatch, tmp_path):
-    lines = _status(monkeypatch, tmp_path, _dockvault(), {"CRYPTO_PROFILE": "cnsa2", "CRYPTO_REWRAP": "off"})
-    assert lines == [["grey", "  Crypto policy: set in .env: CRYPTO_REWRAP=off, CRYPTO_PROFILE=cnsa2. Checked and "
-                              "reported only in this release: they take effect with the post-quantum writer."]]
+    """CRYPTO_REWRAP is read in this release; the others are reported only."""
+    dv = _dockvault()
+    lines = _status(monkeypatch, tmp_path, dv, {"CRYPTO_PROFILE": "cnsa2", "CRYPTO_REWRAP": "off"})
+    assert lines == [["grey", "  Crypto policy: set in .env: CRYPTO_REWRAP=off, CRYPTO_PROFILE=cnsa2. CRYPTO_REWRAP "
+                              "takes effect in this release. Checked and reported only in this release, to take "
+                              "effect with the post-quantum writer: CRYPTO_PROFILE."]]
+    assert _status(monkeypatch, tmp_path, dv, {"CRYPTO_REWRAP": "on-unlock"}) == [
+        ["grey", "  Crypto policy: set in .env: CRYPTO_REWRAP=on-unlock. CRYPTO_REWRAP takes effect in this release."]]
+    assert _status(monkeypatch, tmp_path, dv, {"CRYPTO_PROFILE": "cnsa2"}) == [
+        ["grey", "  Crypto policy: set in .env: CRYPTO_PROFILE=cnsa2. Checked and reported only in this release, to "
+                 "take effect with the post-quantum writer: CRYPTO_PROFILE."]]
 
 
 def test_status_says_in_red_a_switch_the_vault_refuses_to_start_with(monkeypatch, tmp_path):
-    lines = _status(monkeypatch, tmp_path, _dockvault(), {"CRYPTO_REWRAP": "on-unlock"})
-    assert lines[0] == ["red", "  Crypto policy: CRYPTO_REWRAP=on-unlock in .env is not a value this release takes "
-                               "(off): the vault refuses to start with it."]
+    lines = _status(monkeypatch, tmp_path, _dockvault(), {"CRYPTO_REWRAP": "admin-run"})
+    assert lines[0] == ["red", "  Crypto policy: CRYPTO_REWRAP=admin-run in .env is not a value this release takes "
+                               "(on-unlock, off): the vault refuses to start with it."]
     assert lines[1][0] == "grey" and len(lines) == 2
 
 

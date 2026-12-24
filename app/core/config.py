@@ -703,11 +703,13 @@ class Settings(BaseSettings):
     admin_email: str = Field(default="admin@example.com")
     
     # The crypto policy (app/core/crypto_policy.py has each rule; a value it refuses stops the start, naming the
-    # .env line). Only .env sets them. In this release they are checked and reported, and nothing reads them to
+    # .env line). Only .env sets them. In this release one is read: CRYPTO_REWRAP decides whether people get a
+    # post-quantum key beside their encryption key. The others are checked and reported, and nothing reads them to
     # choose what to write: they take effect with the post-quantum writer. CRYPTO_ALLOWED_SUITES and
     # CRYPTO_REQUIRED_KEY_SUITES: "default" (the registry's own choice) or a comma list of suite names of
     # docs/crypto-suites.json. CRYPTO_PREFERRED_WRAP_SUITE and CRYPTO_MIN_WRAP_SUITE: a level of the registry's
-    # ordered list of wrap levels (wrap_order), the floor never above the preferred one. CRYPTO_REWRAP: off.
+    # ordered list of wrap levels (wrap_order), the floor never above the preferred one. CRYPTO_REWRAP: on-unlock
+    # (the default) or off; admin-run is refused in this release.
     # CRYPTO_ENVELOPE_KDF_COST: the work factor of a new version-2 key envelope, not below the registry's floor (a
     # lower value, like a suite list that leaves out a suite the vault writes, is warned about at the start in this
     # release and refused once the policy takes effect).
@@ -717,7 +719,7 @@ class Settings(BaseSettings):
     crypto_preferred_wrap_suite: str = Field(default="p384-v2")
     crypto_min_wrap_suite: str = Field(default="p384-v2")
     crypto_require_pq_for_new_vaults: bool = Field(default=False)
-    crypto_rewrap: str = Field(default="off")
+    crypto_rewrap: str = Field(default="on-unlock")
     crypto_required_key_suites: str = Field(default="default")
     crypto_envelope_kdf_cost: int = Field(default=600000)
     crypto_pq_experimental: str = Field(default="off")

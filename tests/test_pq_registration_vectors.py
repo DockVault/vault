@@ -3908,9 +3908,9 @@ PINS = {
         "as stolen (10.1, \"A stolen key\").",
     ],
     (V3_DOC, "### 10.1 ") + ("a stolen key, uploading again, a rotation's holders",): [
-        "**A stolen key.** A condition for turning on the writing of version-3 rows, not something 0.41.0 does: "
-        "0.41.0 takes no `CRYPTO_REWRAP` value but `off`, so no server of it seals anything to a hybrid key, and no "
-        "release takes another value before the giving up of a key does what this paragraph says.",
+        "**A stolen key.** A condition for turning on the writing of version-3 rows, not something 0.41.0 does: no "
+        "route of 0.41.0 stores a version-3 row, so nothing is sealed to a hybrid key there, and no release stores "
+        "one before the giving up of a key does what this paragraph says.",
         "The page asks whether the key given up may be in someone else's hands. If so, the write ends the person's "
         "other sessions, and every vault without version-2 wraps that they hold owes a rotation: of the data key in "
         "a direct vault, of the team key in a hierarchical one, since an epoch sealed to the old generation opens "

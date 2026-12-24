@@ -339,6 +339,9 @@
             row('key', 'Laptop', 'Added today', small('Remove')),
             row('lock', 'Confirm with your password', 'Asked before a key is added'),
             row('bell', 'An SSH key was added to your account', null, dot(), 'is-new')),
+        'encryption-key': () => piece('key', 'Encryption key',
+            row('key', 'Your encryption key', 'Set up', icon('check')),
+            row('shield', 'A post-quantum key', 'Made beside it', icon('check'))),
         lock: () => piece('lock', 'Your session',
             row('shield', 'Kept away from scripts', 'No script on the page can read it', icon('check')),
             row(['MA', 1], 'maria', 'The one account of this browser')),
@@ -593,6 +596,7 @@
     // ``after``: puts back what ``go`` changed, unless the person used the thing.
     const TARGETS = {
         'my-photo': inAccountMenu('my-photo-btn'),
+        'encryption-key': inAccountMenu('encryption-key-btn'),
         // Your account opens on the tab the highlight is about, when the menu's item is pressed.
         'your-account': inAccountMenu('settings-btn', 'profile'),
         'your-sounds': inAccountMenu('settings-btn', 'preferences'),

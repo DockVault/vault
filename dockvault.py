@@ -1696,14 +1696,15 @@ def sftp_kex_status_line(env, profiles):
 
 # The crypto policy (app/core/crypto_policy.py), set in .env (see .env.example; the admin panel may raise two of them
 # above it), as (config key, .env name, the vault's default): written only when they differ from the default, and
-# kept across a fresh volume set. In this release the vault checks and reports them, and nothing else: they take
-# effect with the post-quantum writer.
+# kept across a fresh volume set. In this release the vault reads CRYPTO_REWRAP (whether people get a post-quantum
+# key beside their encryption key), and checks and reports the others, and nothing else: they take effect with the
+# post-quantum writer.
 CRYPTO_ENV_KEYS = (
     ("crypto_allowed_suites", "CRYPTO_ALLOWED_SUITES", "default"),
     ("crypto_preferred_wrap_suite", "CRYPTO_PREFERRED_WRAP_SUITE", "p384-v2"),
     ("crypto_min_wrap_suite", "CRYPTO_MIN_WRAP_SUITE", "p384-v2"),
     ("crypto_require_pq_for_new_vaults", "CRYPTO_REQUIRE_PQ_FOR_NEW_VAULTS", "false"),
-    ("crypto_rewrap", "CRYPTO_REWRAP", "off"),
+    ("crypto_rewrap", "CRYPTO_REWRAP", "on-unlock"),
     ("crypto_required_key_suites", "CRYPTO_REQUIRED_KEY_SUITES", "default"),
     ("crypto_envelope_kdf_cost", "CRYPTO_ENVELOPE_KDF_COST", "600000"),
     ("crypto_pq_experimental", "CRYPTO_PQ_EXPERIMENTAL", "off"),
@@ -1714,7 +1715,7 @@ CRYPTO_ENV_KEYS = (
 # the wrap levels and the work factor the vault checks against its suite registry (docs/crypto-suites.json) itself.
 CRYPTO_STATUS_CHOICES = {
     "CRYPTO_REQUIRE_PQ_FOR_NEW_VAULTS": ("false",),
-    "CRYPTO_REWRAP": ("off",),
+    "CRYPTO_REWRAP": ("on-unlock", "off"),
     "CRYPTO_PQ_EXPERIMENTAL": ("off",),
     "CRYPTO_PQ_VAULT_OPT_IN": ("owners-and-admins", "admins-only"),
     "CRYPTO_PROFILE": ("default", "cnsa2"),
@@ -1725,8 +1726,9 @@ _CRYPTO_FALSE = ("false", "0", "no", "off", "f", "n")
 
 def crypto_policy_status_lines(env):
     """What status says about the crypto policy, as [(text, colour)]: nothing when .env sets none of it; a red line
-    for each switch set to a value this release refuses to start with; then which lines .env sets, and that they are
-    checked and reported only. Pure: ``env`` is the parsed .env."""
+    for each switch set to a value this release refuses to start with; then which lines .env sets, that
+    CRYPTO_REWRAP takes effect, and that the others are checked and reported only. Pure: ``env`` is the parsed
+    .env."""
     env = env or {}
     named = [(name, str(env.get(name) or "").strip()) for _cfg, name, _default in CRYPTO_ENV_KEYS if name in env]
     if not named:
@@ -1740,8 +1742,14 @@ def crypto_policy_status_lines(env):
         if not taken:
             lines.append(("%s=%s in .env is not a value this release takes (%s): the vault refuses to start with "
                           "it." % (name, server_text(value), ", ".join(choices)), "red"))
-    lines.append(("set in .env: %s. Checked and reported only in this release: they take effect with the "
-                  "post-quantum writer." % ", ".join("%s=%s" % (n, server_text(v)) for n, v in named), "grey"))
+    said = "set in .env: %s." % ", ".join("%s=%s" % (n, server_text(v)) for n, v in named)
+    if "CRYPTO_REWRAP" in [n for n, _v in named]:
+        said += " CRYPTO_REWRAP takes effect in this release."
+    rest = [n for n, _v in named if n != "CRYPTO_REWRAP"]
+    if rest:
+        said += (" Checked and reported only in this release, to take effect with the post-quantum writer: %s."
+                 % ", ".join(rest))
+    lines.append((said, "grey"))
     return lines
 
 
