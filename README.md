@@ -1298,9 +1298,9 @@ sets safely:
   and lists them when run interactively.
 
 One Docker runs one vault of this tool: its containers have fixed names, whichever folder it was set up
-in. While a vault runs from another folder, `setup`, `start`, `restart`, `stop`, `down`, `update`,
-`reset`, a restore and a repoint change nothing and name that folder. For a second vault, use another
-computer or virtual machine. To manage the same vault from a new folder, copy its `.env` there first.
+in. While a vault runs from another folder, every command that would start, stop, replace or delete a
+vault changes nothing and names that folder. For a second vault, use another computer or virtual
+machine. To manage the same vault from a new folder, copy its `.env` there first.
 
 The secret check opens the set's database with the `.env`'s `VAULT_DB_PASSWORD`, then checks its
 `ENCRYPTION_KEY` against the key check the vault keeps in that database: a `.env` with the right

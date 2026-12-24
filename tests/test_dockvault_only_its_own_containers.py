@@ -2,6 +2,7 @@
 --remove-orphans, which removes every container of the project that is in none of the files the command names: a reverse
 proxy an operator had added with an override file was gone after an update, without a word."""
 import argparse
+import ast
 import os
 import re
 import shutil
@@ -166,18 +167,67 @@ def test_a_vault_that_runs_from_another_folder_is_left_alone(tmp_path, monkeypat
 
 @unit
 @pytest.mark.parametrize("command, args", [("backup", {"backup_action": "restore", "force": True}),
-                                           ("volumes", {"volume_action": "repoint", "target_prefix": "x"})])
-def test_a_restore_or_a_repoint_beside_it_is_refused_before_anything_is_looked_for(tmp_path, monkeypatch, capsys,
-                                                                                  command, args):
+                                           ("volumes", {"volume_action": "repoint", "target_prefix": "x"}),
+                                           ("tls", {"tls_action": "renew"}), ("tls", {"tls_action": "off"}),
+                                           ("logs", {"enable": True}), ("storage", {"set_gb": 7}),
+                                           ("audit", {"audit_action": "change-key"})])
+def test_a_command_that_ends_in_a_start_is_refused_beside_it_before_it_changes_anything(tmp_path, monkeypatch, capsys,
+                                                                                       command, args):
     """With --force a restore stopped the running vault, and could write a backup over its volumes; a repoint stopped
-    it. Mutation: _refuse_beside_another left out of either."""
+    it, and the others put this folder's own vault in its place. Mutation: _refuse_beside_another left out of one."""
     tool, docker, there = _beside(tmp_path, monkeypatch)
     monkeypatch.setattr(tool, "_volumes_overview", lambda *a, **k: None, raising=False)
+    here = {p.name: p.read_bytes() for p in Path(tool.root).iterdir() if p.is_file()}
     with pytest.raises(SystemExit) as ended:
         getattr(tool, command)(argparse.Namespace(non_interactive=True, bundle_dir=str(tmp_path / "none"), **args))
     said = capsys.readouterr().out
     assert ended.value.code == 1 and str(there) in said and "backup bundle not found" not in said, said
-    assert docker.containers and docker.composed() == []
+    assert "so a start here" not in said                            # refused by the command itself, not by the backstop
+    assert docker.containers and [c for c in docker.composed() if c[0] != "exec"] == []     # storage asks for figures
+    assert {p.name: p.read_bytes() for p in Path(tool.root).iterdir() if p.is_file()} == here
+
+
+@unit
+def test_the_stack_is_never_recreated_beside_it_whatever_asked(tmp_path, monkeypatch, capsys):
+    tool, docker, there = _beside(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit):
+        tool._recreate_stack(build=False)
+    assert str(there) in capsys.readouterr().out and docker.containers and docker.composed() == []
+
+
+@unit
+def test_no_command_starts_stops_or_removes_containers_without_asking():
+    """Every public command, followed through what it calls: a new one that reaches Docker's containers is red here."""
+    text = Path(dv.__file__).read_text(encoding="utf-8")
+    tool = next(n for n in ast.parse(text).body if isinstance(n, ast.ClassDef) and n.name == "DockVault")
+    source = {n.name: ast.get_source_segment(text, n) for n in tool.body if isinstance(n, ast.FunctionDef)}
+    calls = {name: set(re.findall(r"self\.(\w+)\(", code)) & set(source) for name, code in source.items()}
+    acts = {name for name, code in source.items()
+            if re.search(r'_run_dc\([^\n]*\n?[^\n]*"(up|stop|down|restart|rm|kill)"', code)
+            or re.search(r'"docker", "(stop|rm|restart|start|kill)"', code)}
+    asks = {name for name, code in source.items() if "self._refuse_beside_another(" in code}
+    assert {"_compose_down", "stop"} <= acts and {"setup", "_recreate_stack"} <= asks
+
+    def reached(name, seen):
+        if name in asks or name in seen:
+            return []
+        seen.add(name)
+        return [name] if name in acts else next(([name] + way for way in (reached(c, seen) for c in calls[name]) if way), [])
+    assert [way for way in (reached(n, set()) for n in sorted(source) if not n.startswith("_")) if way] == []
+
+
+@unit
+def test_docker_that_does_not_answer_is_not_taken_for_nothing_runs(tmp_path, monkeypatch, capsys):
+    tool, docker, _there = _beside(tmp_path, monkeypatch)
+    monkeypatch.setattr(dv, "running_folders", lambda *a, **k: None)
+    with pytest.raises(SystemExit):
+        tool.stop(argparse.Namespace())
+    assert "did not say" in capsys.readouterr().out and docker.containers
+
+    def slow(cmd, **k):
+        raise subprocess.TimeoutExpired(cmd, 30)
+    monkeypatch.undo()
+    assert dv.running_folders("x", run=slow) is None
 
 
 @unit
@@ -205,6 +255,41 @@ def test_which_folder_counts_as_another_one(tmp_path, monkeypatch, how, stands_a
     if how != "not running" and not stands_apart:
         _down(tool)
         assert not docker.containers
+
+
+@unit
+def test_a_folder_this_account_may_not_look_into_counts_as_another_one(tmp_path, monkeypatch, capsys):
+    """A vault set up by root in /root was taken for a moved one, and a second person's stop took it down. Mutation:
+    os.path.exists for file_is_there."""
+    tool, docker, there = _beside(tmp_path, monkeypatch, theirs=None)
+    look = os.stat
+
+    def closed(path, *a, **k):
+        if str(path).startswith(str(there) + os.sep):
+            raise PermissionError(13, "Permission denied")
+        return look(path, *a, **k)
+    monkeypatch.setattr(dv.os, "stat", closed)
+    assert tool._runs_from_elsewhere() == str(there)
+    with pytest.raises(SystemExit):
+        tool.stop(argparse.Namespace())
+    assert str(there) in capsys.readouterr().out and docker.containers and docker.composed() == []
+
+
+@unit
+def test_a_folder_noted_by_windows_or_by_wsl_is_looked_for_under_this_systems_name(tmp_path, monkeypatch):
+    """Docker Desktop runs both. A path the other system wrote is never "gone" because it has no such name here."""
+    here = dv.folder_from_here
+    assert here("/mnt/c/Users/alice/vault", windows=True) == "C:\\Users\\alice\\vault"
+    assert here("C:\\vault", windows=True) == "C:\\vault" and here("/home/ada/vault", windows=True) is None
+    assert here("/srv/vault", windows=False) == "/srv/vault"
+    monkeypatch.setattr(dv.os.path, "isdir", lambda path: path == "/mnt/c")
+    assert here("C:\\Users\\alice\\vault", windows=False) == "/mnt/c/Users/alice/vault"
+    assert here("D:\\vault", windows=False) is None
+    monkeypatch.undo()
+    tool, docker, there = _beside(tmp_path, monkeypatch, theirs=None)
+    assert tool._runs_from_elsewhere() is None
+    monkeypatch.setattr(dv, "folder_from_here", lambda folder: None)
+    assert tool._runs_from_elsewhere() == str(there)
 
 
 @unit

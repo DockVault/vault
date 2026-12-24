@@ -1287,15 +1287,43 @@ def project_containers(project, run=subprocess.run):
 
 def running_folders(project, run=subprocess.run):
     """The folders the running vault containers of a Compose project were started from, as Compose noted them; [] when
-    none runs or Docker did not answer."""
+    none runs or there is no Docker to ask, None when Docker did not answer in time."""
     fmt = '{{.Label "com.docker.compose.service"}}\t{{.Label "com.docker.compose.project.working_dir"}}'
     try:
         r = run(["docker", "ps", "--filter", "label=com.docker.compose.project=%s" % project, "--format", fmt],
                 capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return None
     except (OSError, ValueError, subprocess.SubprocessError):
         return []
     rows = [line.split("\t") for line in (getattr(r, "stdout", "") or "").splitlines()]
     return sorted({row[1] for row in rows if len(row) == 2 and row[0] in OWN_SERVICES and row[1]})
+
+
+def folder_from_here(folder, windows=os.name == "nt"):
+    """``folder``, as Compose noted it, by the name this system opens it under: Docker Desktop runs what Windows started
+    and what WSL started side by side, and each notes its own form. None when this system has no name for it."""
+    drive = re.match(r"([A-Za-z]):[\\/](.*)$", folder)
+    mounted = re.match(r"/mnt/([A-Za-z])(?:/(.*))?$", folder)
+    if windows:
+        if mounted:
+            return "%s:\\%s" % (mounted.group(1).upper(), (mounted.group(2) or "").replace("/", "\\"))
+        return None if folder.startswith("/") else folder
+    if drive:
+        root = "/mnt/" + drive.group(1).lower()
+        return "%s/%s" % (root, drive.group(2).replace("\\", "/")) if os.path.isdir(root) else None
+    return folder
+
+
+def file_is_there(path):
+    """Whether ``path`` exists; None when this account may not see. os.path.exists says "no" to both."""
+    try:
+        os.stat(path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return None
 
 
 def _allowed_hosts_name(value):
@@ -7865,13 +7893,21 @@ class DockVault:
     def _runs_from_elsewhere(self):
         """The other folder on this computer whose vault runs under this deployment's project, or None. Every folder has
         the same project and container names, so what is done here is done to that vault. A folder that is gone or holds
-        no .env was moved, and one whose .env has this one's keys was copied: this is the same deployment."""
-        for folder in running_folders(compose_project(self._admin_env(lenient=True)), run=subprocess.run):
-            if os.path.realpath(folder) == os.path.realpath(self.root):
+        no .env was moved, and one whose .env has this one's keys was copied: this is the same deployment. One that this
+        account may not look into is another."""
+        folders = running_folders(compose_project(self._admin_env(lenient=True)), run=subprocess.run)
+        if folders is None:
+            self._fail("Docker did not say within 30 seconds whether a vault runs here from another folder. Nothing was "
+                       "changed: run this again when Docker answers (docker ps).")
+        for folder in folders:
+            near = folder_from_here(folder)
+            if near is None:
+                return folder
+            if os.path.realpath(near) == os.path.realpath(self.root):
                 continue
-            theirs = os.path.join(folder, os.path.basename(self._env_path()))
-            sealed = os.path.join(folder, os.path.basename(self._env_lock_path()))
-            if not os.path.exists(theirs) and not os.path.exists(sealed):
+            theirs = os.path.join(near, os.path.basename(self._env_path()))
+            sealed = os.path.join(near, os.path.basename(self._env_lock_path()))
+            if file_is_there(theirs) is False and file_is_there(sealed) is False:
                 continue
             try:
                 with open(theirs, encoding="utf-8", errors="replace") as handle:
@@ -7892,7 +7928,8 @@ class DockVault:
             self._fail("a vault is running on this computer from another folder, %s. One Docker runs one vault of this "
                        "tool, so %s here would act on that one. Nothing was changed. To manage it, run the tool in "
                        "%s. For a second vault, use another computer or virtual machine. If this folder is to take "
-                       "over from that one, copy its .env here first." % (folder, command, folder))
+                       "over from that one, copy its .env here first (and stop its containers with docker stop if this "
+                       "account cannot read that folder)." % (folder, command, folder))
 
     def _atomic_write_secret(self, path, data):
         """Write `data` to `path` atomically (temp in the same dir -> fsync -> os.replace) and tighten
@@ -10007,8 +10044,11 @@ class DockVault:
 
         Never either over what the vault would refuse to start on (_refuse_what_the_vault_refuses): with build=True the
         checkout is built first, so that the image asked is the one about to start. A command that asked already,
-        before it changed anything, or that has changed something a refusal must name, says so in _before_recreate."""
+        before it changed anything, or that has changed something a refusal must name, says so in _before_recreate.
+
+        Nor over a vault that runs from another folder (_refuse_beside_another), the backstop for that as well."""
         self._refuse_incomplete_restore(None, notes=False)
+        self._refuse_beside_another("a start")
         if not self._container_logs_readable():
             return False
         try:
@@ -10459,6 +10499,7 @@ class DockVault:
         if not ok:
             self._fail("Docker is not available: %s" % msg)
         self._refuse_incomplete_restore("tls %s" % action)
+        self._refuse_beside_another("tls %s" % action)
         env = self._load_env()
         running = self._app_running()
         if running is None:
@@ -13585,6 +13626,7 @@ class DockVault:
             return
         # Enabling recreates the stack: never that of a set whose restore did not finish.
         self._refuse_incomplete_restore("logs", tail="Nothing was changed.")
+        self._refuse_beside_another("logs")
         self._set_env_key(self._env_path(), "PLAN_LOG_PULL", "true")
         if not pepper_ok:
             self._set_env_key(self._env_path(), "LOG_TOKEN_PEPPER", gen_hex(32))
@@ -13685,6 +13727,7 @@ class DockVault:
         if (requested is not None or interactive) and not (args and getattr(args, "no_restart", False)):
             self._refuse_incomplete_restore("storage", tail="Nothing was changed (with --no-restart, storage writes "
                                                             ".env only).")
+            self._refuse_beside_another("storage")
 
         wanted = parse_transfer_limit(getattr(args, "set_transfers", None) if args else None)
         if wanted is None and interactive:
@@ -14153,6 +14196,8 @@ class DockVault:
                        "changed." % self.root)
         # The change recreates the stack under the new key: never that of a set whose restore did not finish.
         self._refuse_incomplete_restore("audit change-key", tail="Nothing was changed.")
+        # Nor the chain of a vault that runs from another folder, which would be moved under this folder's key.
+        self._refuse_beside_another("audit change-key")
         with self._chain_key_lock("audit change-key"):
             self._audit_change_key_held(args)
 
