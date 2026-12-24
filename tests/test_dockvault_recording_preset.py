@@ -118,3 +118,38 @@ def test_setup_asks_until_it_gets_a_preset_then_whether_to_lock(tmp_path, monkey
     assert got["min_free_space_gb"] is None
     assert got["audit_max_names"] == "none"
     assert got["settings_locked_keys"] == ("audit_levels" if lock else None)
+
+
+def test_a_vault_that_keeps_no_addresses_is_asked_for_and_written(tmp_path, monkeypatch):
+    # Default: nothing is written, and the .env is the one setup always wrote.
+    assert "KEEP_NO_ADDRESSES" not in _env(dv.recording_preset_config("full"))
+    args = argparse.Namespace(non_interactive=True, server_name="vault.example.com",
+                              admin_password="Strong-Pass-1234", keep_no_addresses=True)
+    got = _tool(tmp_path, monkeypatch)._collect_setup_config(args)
+    assert got["keep_no_addresses"] == "true"
+    env = _env({"keep_no_addresses": got["keep_no_addresses"]})
+    assert env["KEEP_NO_ADDRESSES"] == "true"
+    # Kept when a .env is written again over a fresh set of volumes.
+    assert dv.new_set_config(env, "prefix-2", "dep-2")["keep_no_addresses"] == "true"
+    parsed = dv.build_parser().parse_args(["setup", "--keep-no-addresses"])
+    assert parsed.keep_no_addresses is True and dv.build_parser().parse_args(["setup"]).keep_no_addresses is None
+
+
+@pytest.mark.parametrize("answer", [False, True])
+def test_setup_explains_keeping_no_addresses_and_asks_with_no_as_the_default(tmp_path, monkeypatch, capsys, answer):
+    answers = iter(["vault.example.com", "admin", "admin@example.com", "full", ""])
+    asked = []
+
+    def confirm(prompt, pal, default=True):
+        if "KEEP_NO_ADDRESSES" in prompt:
+            asked.append(default)
+            return answer
+        return False
+
+    monkeypatch.setattr(dv, "ask", lambda prompt, pal, default=None: next(answers))
+    monkeypatch.setattr(dv, "ask_secret", lambda prompt, pal: "Strong-Pass-1234")
+    monkeypatch.setattr(dv, "confirm", confirm)
+    monkeypatch.setattr(dv, "prompt_free_port", lambda pal, label, default: default)
+    got = _tool(tmp_path, monkeypatch)._collect_setup_config(argparse.Namespace(non_interactive=False))
+    assert asked == [False] and got["keep_no_addresses"] == ("true" if answer else None)
+    assert "no record says which network" in capsys.readouterr().out

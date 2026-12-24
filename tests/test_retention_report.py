@@ -56,9 +56,9 @@ def test_the_host_tool_keeps_every_one_of_those_lines_across_a_fresh_volume_set(
     import dockvault as dv
     kept = {env for _cfg, env, _default in dv.RETENTION_ENV_KEYS}
     assert LINES <= kept
-    # The rest it keeps are the recording levels' limits and the chain's head file.
+    # The rest it keeps are the recording levels' limits, whether addresses are kept, and the chain's head file.
     assert kept - LINES == {"AUDIT_MAX_NAMES", "AUDIT_MAX_SIGNIN_NAMES", "AUDIT_MAX_EMAILS", "AUDIT_MAX_IP",
-                            "AUDIT_MAX_USER_AGENT", "AUDIT_CHAIN_HEAD_FILE"}
+                            "AUDIT_MAX_USER_AGENT", "KEEP_NO_ADDRESSES", "AUDIT_CHAIN_HEAD_FILE"}
 
 
 @pytest.mark.parametrize("given, ok", [

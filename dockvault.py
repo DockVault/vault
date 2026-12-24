@@ -340,6 +340,8 @@ RETENTION_ENV_KEYS = (
     ("audit_max_emails", "AUDIT_MAX_EMAILS", "full"),
     ("audit_max_ip", "AUDIT_MAX_IP", "full"),
     ("audit_max_user_agent", "AUDIT_MAX_USER_AGENT", "full"),
+    # Whether the vault writes no client address down at all (it counts for every record, not the audit log alone).
+    ("keep_no_addresses", "KEEP_NO_ADDRESSES", "false"),
     # The audit log's integrity chain: when an hour is sealed, and where the head record lives.
     ("audit_seal_lag_minutes", "AUDIT_SEAL_LAG_MINUTES", "60"),
     ("audit_chain_head_file", "AUDIT_CHAIN_HEAD_FILE", "/app/keys/audit-chain-head.json"),
@@ -676,6 +678,12 @@ RECORDING_PRESET_HELP = (
     "minimal  = none of these is recorded; every event still is (who, what, when, the outcome)",
 )
 RECORDING_LOCK_GROUP = "audit_levels"
+# KEEP_NO_ADDRESSES (see .env.example), as setup explains it before it asks.
+KEEP_NO_ADDRESSES_HELP = (
+    "This vault can write down no address anyone connected from: not in its records, sessions, logs, notices or",
+    "emails. Limits on wrong passwords go on, under a random code that is only in memory and new every day.",
+    "What you lose: no record says which network an attack or a sign-in came from.",
+)
 
 
 def recording_preset_config(preset, lock=False, locked_keys=None):
@@ -9415,6 +9423,11 @@ class DockVault:
             recording = recording_preset_config(preset or "full", lock_levels)
         except ValueError as exc:
             self._fail(str(exc))
+        no_addresses = a("keep_no_addresses")
+        if interactive and no_addresses is None:
+            for line in KEEP_NO_ADDRESSES_HELP:
+                print(line)
+            no_addresses = confirm("Keep no addresses at all (KEEP_NO_ADDRESSES)?", pal, default=False)
         # The free space the storage volume keeps (MIN_FREE_SPACE_GB). Asked when no flag gave it; left blank, the
         # application's own default applies and nothing is written.
         min_free = a("min_free_space_gb")
@@ -9527,6 +9540,7 @@ class DockVault:
                 getattr(args, "max_single_request_upload_mb", None) if args else None),
             "_generated_pw": generated,
             **recording,
+            "keep_no_addresses": "true" if no_addresses else None,
         }
 
     def _resolve_cert_cfg(self, args):
@@ -15863,6 +15877,9 @@ def build_parser():
     sp.add_argument("--lock-recording-levels", dest="lock_recording_levels", action="store_true",
                     help="make the AUDIT_MAX_* limits also the recording levels, which the panel cannot lower "
                          "(adds audit_levels to SETTINGS_LOCKED_KEYS)")
+    sp.add_argument("--keep-no-addresses", dest="keep_no_addresses", action="store_true", default=None,
+                    help="write down no address anyone connected from, anywhere (KEEP_NO_ADDRESSES=true; limits on "
+                         "wrong passwords go on under a code that is only in memory)")
     sp.add_argument("--webauthn-attestation-roots", dest="webauthn_attestation_roots",
                     help="a PEM file of authenticator vendors' attestation root certificates, for direct passkey "
                          "attestation (turned on in Settings -> Sign-in methods): copied into certs/ and named in "
