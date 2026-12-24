@@ -12,7 +12,7 @@
  * only that form: a line between the markers written another way stops the start, so a handler is never counted
  * that is not there.
  *
- * Nothing is listed in this release: no task yet changes stored data in the browser.
+ * Listed: the encryption of the notes a person had before they chose it (static/js/notes-takeover.js).
  *
  * The runner. At each sign-in and unlock the app calls ClientTasks.at(): one GET /client-tasks/mine. With nothing
  * listed that is all it does: no other request, nothing shown, nothing written to the console, and a refusal or a
@@ -32,6 +32,8 @@
  *   password or a passphrase, a secret, a seed, a plaintext, a private key or key material. That is a tripwire on
  *   names and forms, not a proof: a handler must still send only what its step needs, and never key material under
  *   another name;
+ * - stops quietly, with nothing reported, when a need is met no more (the key was locked): the next unlock on this
+ *   page goes on with the same turn;
  * - stops quietly, with nothing reported, when the lease is lost or held by another app (409 lease_lost or
  *   lease_held), and when the vault's keys moved on (409 generation_old: its team generation or its key epoch, which
  *   every step on a vault carries back as listed): the next sign-in takes it again;
@@ -66,8 +68,12 @@ const ClientTasks = (() => {
     // The members of a JWK that hold its private part.
     const JWK_PRIVATE = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'];
 
+    // The notes from before the person chose to encrypt them (static/js/notes-takeover.js).
+    const encryptNotes = (ctx) => NotesTakeOver.run(ctx);
+
     const HANDLERS = [
 // @@ begin client task handlers
+        { key: 'notes.encrypt', version: 1, routes: ['GET /notes', 'PUT /notes/{note_id}/beside', 'GET /notes/{note_id}/beside', 'POST /notes/{note_id}/beside/confirm'], run: encryptNotes },
 // @@ end client task handlers
     ];
 
@@ -231,6 +237,8 @@ const ClientTasks = (() => {
         let unmeetable = Object.create(null);
         // The units as the last list gave them, by id.
         let listedById = Object.create(null);
+        // The turns kept while a need is not met any more, by unit id: they are this page's own to go on with.
+        let kept = Object.create(null);
         // The last sign-in's or unlock's environment, for an answer or a retry on this page.
         let lastEnv = null;
 
@@ -329,7 +337,10 @@ const ClientTasks = (() => {
             const leaseBody = Object.assign({ lease: null }, fence);
             let stopped = null;
 
-            const taken = await env.request('POST', leasePath, leaseBody);
+            const mine = kept[task.id];
+            delete kept[task.id];
+            let taken = mine ? await env.request('POST', leasePath, Object.assign({ lease: mine }, fence)) : null;
+            if (!taken || taken.status !== 200) taken = await env.request('POST', leasePath, leaseBody);
             if (!taken || taken.status !== 200 || !taken.data || typeof taken.data.lease !== 'string') {
                 update(view, { status: stopStatus(taken) });
                 return;
@@ -348,6 +359,12 @@ const ClientTasks = (() => {
             async function live() {
                 if (stopped) stop(stopped);
                 if (!env.live()) stop('stopped');
+                const need = unmetNeed(task, env);
+                if (need) {
+                    kept[task.id] = leaseId;
+                    view.waitingFor = need;
+                    stop('waiting');
+                }
                 if (now() - takenAt < leaseSeconds * 500) return;
                 const body = Object.assign({ lease: leaseId }, fence);
                 const renewed = await env.request('POST', leasePath, body);
@@ -598,6 +615,7 @@ const ClientTasks = (() => {
             views = [];
             answers = Object.create(null);
             unmeetable = Object.create(null);
+            kept = Object.create(null);
             listedById = Object.create(null);
             lastEnv = null;
             if (had) notify();

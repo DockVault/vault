@@ -1900,5 +1900,8 @@ Notes encrypted in the browser, off unless an administrator offers them (`NOTES_
 - `user_preferences`: `notes_encryption_choice`, what the person chose.
 - Audit rows `note_encrypted`, `note_made_readable` (the note's id) and `note_encryption_choice` (the choice), with who
   and when, as for every row. None holds anything of a note.
+- `client_task_progress` gets its first rows (see [Access and collaboration](#access-and-collaboration)): the change
+  `notes.encrypt`, by which a person's browser encrypts the notes they had before they chose it. A row holds how many
+  notes are done and how many there are, never which.
 - In the browser: `dv-note-revisions:<account id>`, by the id of each encrypted note the last revision number this
   browser has seen and the first bytes of a hash of its encrypted text. No title, no text.

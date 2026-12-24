@@ -22,6 +22,7 @@ const NotesPage = (() => {
     let policy = NOTHING;
     let askedForKey = false;        // this tab has asked for the passphrase by itself
     let askedToEncrypt = false;     // and whether to encrypt
+    let askedForOld = false;        // and that the notes that are readable still be encrypted
     let opening = false;
     let again = false;              // rows came while others were being opened
     let trouble = false;            // the browser itself could not: not tried again by a mere drawing
@@ -75,6 +76,7 @@ const NotesPage = (() => {
         trouble = false;
         if (Array.isArray(state.notes)) drawn();        // the cards fill in one by one: the keyboard stays where it is
         askWhetherToEncrypt().catch(() => { /* asked again at the next visit */ });
+        encryptOld().catch(() => { /* asked again after the next sign-in */ });
     }
 
     // What was opened goes first, whatever becomes of the drawing: a lock and a sign-out go on in any case.
@@ -93,7 +95,7 @@ const NotesPage = (() => {
     function signedOut() {
         EncryptedNotes.signedOut();
         policy = NOTHING;
-        askedForKey = askedToEncrypt = again = trouble = false;
+        askedForKey = askedToEncrypt = askedForOld = again = trouble = false;
         const said = byId('notes-state');
         if (said) said.textContent = '';
     }
@@ -390,6 +392,7 @@ const NotesPage = (() => {
         }
         if (choice === 'on') {
             showSuccess('Your notes will be encrypted');
+            askedForOld = true;             // the answer itself started it
             if (await mayWrite(FOR_ALL)) clientTasksAt('unlock');      // those there are, in the background
         }
         return true;
@@ -403,6 +406,20 @@ const NotesPage = (() => {
             await unlock();
         }
         await askWhetherToEncrypt();
+    }
+
+    // Notes that are readable although the person wants them encrypted: written by an older page, or left when the
+    // encryption was turned off here for a while. The choice said again starts the task for them, once in a tab.
+    async function encryptOld() {
+        if (askedForOld || !sealsNew() || !(policy.readable > 0)) return;
+        askedForOld = true;
+        await choose('on');
+        clientTasksAt('unlock');
+    }
+
+    // Notes were encrypted in the background: the lists show it.
+    function tookOver() {
+        if (state.notes && onPage()) loadNotes().catch(() => { /* drawn at the next visit */ });
     }
 
     // ---- the encryption key's page ----------------------------------------------------------------------------
@@ -480,7 +497,7 @@ const NotesPage = (() => {
 
     return Object.freeze({
         policyIs, sealsNew, keyIs, keyOpened, keyLocked, signedOut, drawn, came, readable, wordsFor, wordsForOlder,
-        mayWrite, kept, send, drawChoice, accept,
+        mayWrite, kept, send, drawChoice, accept, tookOver,
     });
 })();
 

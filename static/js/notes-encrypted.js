@@ -257,23 +257,28 @@ const EncryptedNotes = (() => {
 
     // The note encrypted by its owner for themselves as revision `revision`: `sealed`, {key, text, key_sha384} for a
     // request, and `hash`, of the encrypted text. The library has opened it again and found the same words
-    // (sealNote); where it could not, this rejects and there is nothing to send.
-    async function seal({ title, body }, id, revision, privateKey) {
+    // (sealNote); where it could not, this rejects and there is nothing to send. `savedAt`: when the words were
+    // written, now where it is left out.
+    async function seal({ title, body }, id, revision, privateKey, savedAt) {
         if (!publicKey || !privateKey) throw new Error('Unlock your encryption key first.');
         const mine = turn;
         const made = await eccLib().sealNote({ title, text: body },
-            { noteId: id, ownerId: account, revision }, { privateKey, publicKey });
+            { noteId: id, ownerId: account, revision, savedAt }, { privateKey, publicKey });
         return { sealed: { key: made.sealedKey, text: base64Of(made.sealedText), key_sha384: keyHash },
             hash: await digest('SHA-256', made.sealedText), turn: mine };
     }
 
     // What was just saved, so that it need not be opened: `made` by seal(), and the answer's revision. It is the last
     // one seen, whatever number was there: after a restored backup the numbers go on from a lower one. Locked since,
-    // the words are not kept.
+    // the words are not kept. `made.savedAt`, where it is not now.
     function saved(id, revision, made, { title, body }) {
         const { hash, sealed } = made;
-        if (made.turn === turn) opened.set(id, { revision, wrap: sealed.key, hash, title, body, savedAt: Date.now() });
-        else opened.delete(id);
+        if (made.turn === turn) {
+            const savedAt = made.savedAt || Date.now();
+            opened.set(id, { revision, wrap: sealed.key, hash, title, body, savedAt });
+        } else {
+            opened.delete(id);
+        }
         sawAll([[id, revision, hash]], true);
     }
 

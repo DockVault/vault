@@ -24,6 +24,10 @@ OFFER = "offer"
 CHOICES = (OFF, OFFER)
 KEYS = (KEY,)
 
+# What a person chose for their notes, among their preferences (users' own; PUT /notes/encryption-choice): "on" or
+# "later".
+CHOICE = "notes_encryption_choice"
+
 # While True nothing is encrypted whatever the setting says, and a new deployment starts with "off": the format is not
 # settled yet, and a note written in one that changes could not be opened again.
 HELD = True

@@ -15,7 +15,7 @@ from _async_run import run_coroutine
 from app.api import api_server as api
 from app.core import models as m
 from app.core import note_encryption as ne
-from app.core import note_encryption_settings
+from app.core import note_encryption_settings, note_takeover
 from app.core.note_migrations import keep_what_was_written_over
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
@@ -127,6 +127,27 @@ def test_two_confirmations_are_one(sessions, engine, ann, monkeypatch):         
     assert _at_once(sessions, engine, _held(note), _confirm(note, ann, raw), _confirm(note, ann, raw)) == [
         ("confirmed", 1), ("confirmed", 1)]
     assert _stands(sessions, note) == (*WORDS, 1, True, raw, 1) and told == ["note_encrypted"]
+
+
+def test_a_choice_said_again_while_the_task_is_being_found_done_starts_it_again(sessions, engine, ann):  # noqa: F811
+    """An older page wrote a readable note after the task looked for one. Mutation: the task's row read without waiting
+    for the report being written: the note stays readable and nothing is left to do."""
+    _note(sessions, ann)
+    with sessions() as db:
+        note_takeover.start(db, ann)
+        db.commit()
+    unit = f"client_task_progress WHERE user_id = '{ann}'"
+
+    async def choose(db):
+        out = await api.choose_notes_encryption(api.NotesEncryptionChoice(choice="on"),
+                                                current_user=db.get(m.User, ann), db=db)
+        return out["choice"]
+    found_done = text(f"UPDATE {unit.replace(' WHERE', ' SET state = ' + repr('done') + ', items_done = 4 WHERE')}")
+    assert _at_once(sessions, engine, f"SELECT 1 FROM {unit}", choose,
+                    then=lambda on: on.execute(found_done)) == ["on"]
+    with sessions() as db:
+        one = db.query(m.ClientTaskProgress).filter_by(user_id=ann).one()
+        assert (one.state, one.items_done, one.completed_at) == ("pending", 0, None)
 
 
 def test_bytes_replaced_meanwhile_are_not_confirmed_by_the_digest_of_others(sessions, engine, ann):  # noqa: F811

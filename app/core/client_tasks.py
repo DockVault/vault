@@ -82,7 +82,7 @@ are listed in static/js/client_tasks.js between two marker lines, one entry per 
 :func:`parse_browser_routes` reads: anything else between the markers is refused, so a handler commented out or
 written another way is not counted. The start refuses to run while :func:`contract_problems` finds anything.
 
-The catalog is empty in this release: nothing yet changes stored data in the browser.
+The catalog's first task encrypts the notes a person had before they chose it (app/core/note_takeover.py).
 """
 from __future__ import annotations
 
@@ -94,6 +94,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
+from app.core import note_takeover
 from app.core.paths import PROJECT_ROOT
 
 _log = logging.getLogger(__name__)
@@ -184,8 +185,19 @@ class ClientTask:
         return (self.mode,) + tuple(m for m in self.modes if m != self.mode)
 
 
-# The tasks the server hands to clients. Empty in this release.
-CATALOG: Tuple[ClientTask, ...] = ()
+NOTES_ENCRYPT = ClientTask(
+    key=note_takeover.KEY, version=note_takeover.VERSION, trigger=PRODUCT, mode=BACKGROUND, scope=SCOPE_USER,
+    needs=(UNLOCKED_KEY, ONLINE), access_before_done=OLD_WAY,
+    steps=(TaskStep("read", ("GET /notes",)),
+           TaskStep("keep-beside", ("PUT /notes/{note_id}/beside", "GET /notes/{note_id}/beside")),
+           TaskStep("confirm", ("POST /notes/{note_id}/beside/confirm",))),
+    audit=("note_encrypted",), derive_done=note_takeover.is_done, keeps_old_until_done=note_takeover.keeps_old,
+    says="Your browser is encrypting your notes.",
+    why="You chose that the server cannot read them.",
+    meanwhile="You can read and change your notes as before.")
+
+# The tasks the server hands to clients.
+CATALOG: Tuple[ClientTask, ...] = (NOTES_ENCRYPT,)
 
 
 # --------------------------------------------------------------------------------------------------------- the browser

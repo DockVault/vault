@@ -1,7 +1,7 @@
 """Client tasks (app/core/client_tasks.py): the catalog, its contract with the browser's handlers, and the progress
 table, offline.
 
-  * the catalog is empty in this release, and the start's contract holds;
+  * the catalog holds the one task there is, and the start's contract holds;
   * the contract: a task with no browser handler of the same key and version fails it, at the start too; a
     definition with a field out of its set fails it;
   * the browser's handler list (static/js/client_tasks.js): what the server reads and what the script itself holds
@@ -32,6 +32,7 @@ from app.core import models as m  # noqa: E402
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent.parent
+NOTES = [("notes.encrypt", 1)]     # listed in the shipped script
 HARNESS = Path(__file__).parent / "js" / "client_tasks.js"
 SHIPPED = ROOT / "static" / "js" / "client_tasks.js"
 
@@ -60,18 +61,19 @@ def _entry(key, version, run="runForTest", routes=("POST /client-tasks/{key}/ste
 
 
 def _js(*entries):
-    """The shipped script with ``entries`` between its markers."""
-    text = SHIPPED.read_text(encoding="utf-8")
-    return text.replace(ct.BEGIN_MARKER + "\n", ct.BEGIN_MARKER + "\n" + "".join(e + "\n" for e in entries), 1)
+    """The shipped script with ``entries``, and no others, between its markers."""
+    head, rest = SHIPPED.read_text(encoding="utf-8").split(ct.BEGIN_MARKER + "\n")
+    tail = rest[rest.index(ct.END_MARKER):]
+    return head + ct.BEGIN_MARKER + "\n" + "".join(e + "\n" for e in entries) + tail
 
 
 # --------------------------------------------------------------------------------------------------- the catalog
 
-def test_the_catalog_is_empty_in_this_release_and_the_start_contract_holds():
-    assert ct.CATALOG == ()
+def test_the_catalog_holds_the_one_task_there_is_and_the_start_contract_holds():
+    assert [(t.key, t.version, t.mode) for t in ct.CATALOG] == [NOTES[0] + (ct.BACKGROUND,)]
     assert ct.contract_problems() == []
     api._assert_client_task_boot_contract()
-    assert ct.browser_handlers() == frozenset()
+    assert ct.browser_handlers() == frozenset(NOTES)
     assert ct.BROWSER_HANDLERS_FILE == SHIPPED
 
 
@@ -204,7 +206,8 @@ def _node(*args):
 
 
 def test_the_script_lists_what_the_server_reads(tmp_path):
-    assert _node("listed") == {"ok": True, "listed": [], "found": True}
+    got = _node("listed")
+    assert got["ok"] and got["found"] and [(h["key"], h["version"]) for h in got["listed"]] == NOTES
     entries = tmp_path / "entries.txt"
     lines = [_entry("key.create", 1), _entry("wrap.add-pq", 3)]
     entries.write_text("".join(line + "\n" for line in lines), encoding="utf-8")

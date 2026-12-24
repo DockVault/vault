@@ -99,6 +99,7 @@ from app.core import sftp_switches
 from app.core.models import User, RoleEnum, PermissionEnum, VaultPermissionEnum, Vault, File, Folder, Group, user_groups, ChunkedUploadSession, UserPreference, ShareTag, Share, ShareClaim, RetiredObjectId, VaultStorageGrant, SchemaStep, NoteLinkTag, NoteLink, PublicLink, ReceiverTag, Receiver, ReceiverUploadSession, SecondFactorEnrollment, SecondFactorRecoveryCode, SecondFactorAction, PendingLogin
 from app.core import sharing_policy
 from app.core import note_link_policy
+from app.core.note_encryption_settings import CHOICE as NOTES_ENCRYPTION_CHOICE
 from app.core import passkey_offer, whats_new
 from app.core import receiver_policy
 from app.core import upload_link_deadlines
@@ -15155,7 +15156,6 @@ _PREF_NOT_FOR_TEMP_SESSIONS = frozenset({"hide_note_text", "activity_page_size",
 # app/api/whats_new_router.py), and what they answered to the offer of a passkey (written only by
 # PUT /users/me/passkeys/offer, app/api/passkey_offer_router.py). PUT /users/me/preferences sets none of them.
 WELCOME_TOUR_SEEN = "welcome_tour_seen_at"
-NOTES_ENCRYPTION_CHOICE = "notes_encryption_choice"
 _PREF_PATTERNS = {"settings_seen": re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}"),
                   WELCOME_TOUR_SEEN: re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"),
                   "push_hide_names": re.compile(r"on|off"),
@@ -26880,7 +26880,7 @@ async def confirm_note_beside(
     text is gone. ``sha256`` names the bytes of the text it opened. Only for the same revision and the same bytes, under
     the note's lock; asked again after it was done, it answers the same and does nothing. Answers ``{"revision",
     "encrypted": true}``."""
-    from app.core import note_encryption
+    from app.core import client_tasks, note_encryption
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
     n = _get_owned_note(db, current_user, note_id, to_change=True)
@@ -26896,6 +26896,10 @@ async def confirm_note_beside(
         raise _note_refused("nothing_beside", "There is no encrypted version of this note.")
     if not same:
         raise _note_refused("beside_changed", "The encrypted version of this note was replaced meanwhile.")
+    try:
+        client_tasks.refuse_unless_old_form_kept(db, client_tasks.NOTES_ENCRYPT, n)
+    except client_tasks.Refused:
+        raise _note_refused("beside_changed", "The encrypted version of this note is of another text.")
     _refuse_encrypting_a_note(db, current_user)
     _refuse_another_key(db, current_user, n.sealed_key_sha384, revision=revision)
     _make_encrypted(n, n.sealed_key, n.sealed_text, n.sealed_key_sha384)
@@ -26912,8 +26916,9 @@ async def choose_notes_encryption(
     db: Session = Depends(get_db),
 ):
     """Whether my notes are encrypted in the browser: ``on``, or ``later`` for not now. ``on`` needs that the deployment
-    offers it and that I have an encryption key. No note changes by it. Answers what GET /zk-enabled says of it."""
-    from app.core import note_encryption_settings
+    offers it and that I have an encryption key. No note changes by it: with ``on`` my app gets the task to encrypt those
+    that are readable (app/core/note_takeover.py). Answers what GET /zk-enabled says of it."""
+    from app.core import note_encryption_settings, note_takeover
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
     if body.choice == "on":
@@ -26923,14 +26928,20 @@ async def choose_notes_encryption(
         if not _has_key_pair(db, current_user):
             raise _note_refused("no_encryption_key", "Set up your encryption key first.")
     user_id = current_user.id
-    changed = _keep_notes_encryption_choice(db, user_id, body.choice)
-    try:
-        db.commit()
-    except IntegrityError:
-        # Another request made the account's row first: keep the choice on it.
-        db.rollback()
+
+    def choose() -> bool:
         changed = _keep_notes_encryption_choice(db, user_id, body.choice)
+        db.flush()
+        if body.choice == "on":
+            note_takeover.start(db, user_id)
         db.commit()
+        return changed
+    try:
+        changed = choose()
+    except IntegrityError:
+        # Another request made the account's row, or the task's, first: go on from it.
+        db.rollback()
+        changed = choose()
     answer = _notes_encryption(db, current_user)
     if changed:
         _audit_change(db, current_user, "note_encryption_choice", "user", user_id, {"choice": body.choice})
