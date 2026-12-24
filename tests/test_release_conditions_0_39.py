@@ -453,7 +453,9 @@ def test_the_edge_into_the_first_published_release_carries_the_conditions_naming
 def test_the_unpublished_release_is_declared_so_and_the_published_one_is_the_newest():
     matrix = _matrix()
     unpublished, published = matrix["versions"][rc.INTO], matrix["versions"][rc.PUBLISHED_AS]
-    assert unpublished["notes"].startswith("Not published.") and unpublished["support"] == {"eol": True, "secure": True}
+    # Secure, but where an advisory fixed in a later release lists it, as it lists every release before its fix.
+    assert unpublished["notes"].startswith("Not published.") and unpublished["support"] == {
+        "eol": True, "secure": not unpublished.get("vulnerabilities")}
     assert published["released"] >= unpublished["released"]
     assert matrix["lines"]["0.38"]["security_fixes_until"] == published["released"]
     newest = max(matrix["versions"], key=rc._version_key)
