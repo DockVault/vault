@@ -784,3 +784,17 @@ def test_the_level_this_build_writes_holds_exactly_the_preferred_wraps_to_a_key(
     assert [level.name for level in written] == ["p384-v2"]
     assert not written[0].post_quantum
     assert [level.name for level in r.wrap_order if level.post_quantum] == ["mlkem1024-p384-v3"]
+
+
+def test_the_list_of_purposes_is_the_registrys():
+    """One byte, one meaning, in every version of the family (docs/design/vault-crypto-suite-registry.md)."""
+    text = (ROOT / "docs" / "design" / "vault-crypto-suite-registry.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\| `0x([0-9a-f]{2})` \| `([a-z-]+)` \| ([0-9, ]+) \|$", text, re.M)
+    listed = {(int(number, 16), kind): sorted(int(v) for v in versions.split(",")) for number, kind, versions in rows}
+    used = {}
+    for suite in crypto_suites.REGISTRY.suites:
+        if "purpose" in suite.params:
+            used.setdefault((suite.params["purpose"], suite.kind), set()).add(suite.params["version"])
+    assert listed == {key: sorted(versions) for key, versions in used.items()}
+    numbers = [number for number, _ in listed]
+    assert numbers == list(range(1, len(numbers) + 1)) and len(numbers) == len(rows)

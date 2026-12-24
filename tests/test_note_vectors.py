@@ -169,6 +169,19 @@ def test_the_reference_uses_the_values_the_document_gives():
     assert "44 56 4e 31" in text and ref.BLOCK_MAGIC.hex(" ") == "44 56 4e 31"
 
 
+def test_the_largest_block_holds_the_largest_note_the_server_takes():
+    """The ceilings are the server's own; raised above what a block holds, a note could not be saved encrypted."""
+    server = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
+    limits = [int(re.search(rf"^{name} = ([0-9_]+)", server, re.M).group(1)) for name in (
+        "_NOTE_TITLE_MAX", "_NOTE_BODY_MAX_CEILING", "_LINK_MESSAGE_MAX")]
+    assert limits == [255, 1_000_000, 500]
+    title, text, message = ("\U0001f512" * n for n in limits)
+    assert len(ref.build_block(0, title, text, message)) < ref.MAX_BLOCK / 2
+    assert ref.BLOCK_FIXED + 4 * (255 + 2_000_000 + 500) <= ref.MAX_BLOCK
+    said = (ROOT / SPEC).read_text(encoding="utf-8")
+    assert "1,000,000\ncharacters" in said and "2,000,000 characters" in said
+
+
 # ----------------------------------------------------------------------------------------------------------------
 # The cases
 # ----------------------------------------------------------------------------------------------------------------

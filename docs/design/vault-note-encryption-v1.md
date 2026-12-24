@@ -57,6 +57,11 @@ The block's size is one of 512, 1,024, 2,048 and 4,096 bytes or a larger multipl
 takes the smallest that holds the fields. A reader accepts any of these sizes that holds them, so that a later writer may
 hide more of the length without a new format.
 
+The largest block has room for every note the server takes. An administrator can allow a text of up to 1,000,000
+characters; with a title of 255 and a link's message of 500, at most four bytes each, and the fixed bytes, that is less than
+half of it. A text of up to 2,000,000 characters of any kind would fit, and a limit above that needs another version of this
+format.
+
 `message` is what a link's owner writes to whoever opens the link. In a note it is empty.
 
 A writer MUST refuse text that is not well-formed Unicode (half of a surrogate pair): it would come back changed. A reader

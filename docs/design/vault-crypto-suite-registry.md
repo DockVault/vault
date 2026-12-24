@@ -317,6 +317,23 @@ suite ranks differently for it, and a level stays the whole of what a build writ
 **Adding a kind** is a line in `kinds`. A view that serves the kind is code. A kind that protects a
 key, and any new column that stores one, also needs its entry in `app/core/crypto_stores.py`.
 
+**The purposes of the `DVZ2` family.** A payload that begins with `DVZ2` says in its sixth byte what it is for. This is the
+one list of those bytes. A number has one meaning in every version and is never given again; a new one takes the next
+free line here and comes with a new version of its header (`vault-client-crypto-errors-v1.md`, the amendment of
+2026-11-25). `tests/test_crypto_suites_drift.py` holds the list to the registry.
+
+| Purpose | Kind | Versions |
+|---|---|---|
+| `0x01` | `wrap-direct` | 2, 3 |
+| `0x02` | `wrap-team` | 2, 3 |
+| `0x03` | `wrap-teampriv` | 2, 3 |
+| `0x04` | `content-zk` | 2 |
+| `0x05` | `wrap-index` | 2, 3 |
+| `0x06` | `wrap-linktoken` | 2, 3 |
+| `0x07` | `wrap-proofkey` | 2 |
+| `0x08` | `wrap-note` | 4 |
+| `0x09` | `wrap-notelink` | 4 |
+
 **Changing a status** is a change to the file, held to the same bar as any release change, and it
 follows the order that keeps stored data readable: a reader ships one release before any writer can
 be switched on, a writer flag is a deployment decision, and no status makes a stored object
