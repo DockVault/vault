@@ -380,14 +380,16 @@ const YES = { newerKit: async () => true, knowsPassphrase: async () => false, go
     loss: async () => true, newPassphrase: async () => 'new' };
 const NO_QUESTION = new Proxy({}, { get: (_, name) => async () => { throw new Error(`asked: ${String(name)}`); } });
 
-function page(server, { lib = toyLibrary(), ask = NO_QUESTION, request, pauses = [] } = {}) {
+function page(server, { lib = toyLibrary(), ask = NO_QUESTION, request, pauses = [], breaths = [],
+    breathe = () => {} } = {}) {
     const flows = ZkHybridKeys.create({
         lib, ask,
         request: request || ((route, options) => server.request(route, options)),
         pause: async (ms) => { pauses.push(ms); },
+        breathe: async (ms) => { breaths.push(ms); breathe(); },
         release: async () => { server.releases += 1; server.heldBack = false; },
     });
-    return Object.assign(Object.create(flows), { lib, pauses });
+    return Object.assign(Object.create(flows), { lib, pauses, breaths });
 }
 
 /** What a run came to: its answer or its refusal, without what differs from run to run. */
@@ -424,16 +426,23 @@ const toy = {
     },
 
     /** Two tabs set up at once: one is 0 to 10 requests ahead, then every order of the next ten, then in turn. */
-    async twoTabs() {
+    async twoTabs(given = { orders: 2 ** 10, fails: 0 }) {
         const out = { orders: 0, unsound: [], unfinished: [], twoActive: 0, failed: {}, tries: 0 };
-        for (let run = 0; run < 11 * 2 ** 10; run++) {
-            const start = Math.floor(run / 2 ** 10);
-            const order = run % 2 ** 10;
+        for (let run = 0; run < 11 * given.orders; run++) {
+            const start = Math.floor(run / given.orders);
+            const order = run % given.orders;
             const server = toyServer({ last: run % 2 });   // half of them for a person who had a key before
             const gates = [[], []];
             const open = [true, true];
             const tabs = [0, 1].map((t) => {
-                const p = page(server, { request: async (route, options) => {
+                const lib = toyLibrary();
+                const answer = lib.answerPossession;
+                let fails = given.fails;
+                lib.answerPossession = async (asked) => {
+                    if (fails > 0) { fails -= 1; throw coded('CRYPTO_OPERATION_FAILED', 'answer'); }
+                    return answer(asked);
+                };
+                const p = page(server, { lib, request: async (route, options) => {
                     await new Promise((resolve) => { gates[t].push(resolve); });
                     return server.request(route, options);
                 } });
@@ -458,6 +467,9 @@ const toy = {
         }
         return out;
     },
+
+    /** The same, where the first try of each tab to show the stored key fails in the browser. */
+    twoTabsAgain() { return toy.twoTabs({ orders: 2 ** 8, fails: 1 }); },
 
     /** The page goes away, or its connection does, at every request; then the person sets up again. */
     async broken() {
@@ -558,8 +570,69 @@ const toy = {
             ? refusal(409, 'something-new', 'A sentence of the server.') : null) });
         await from('an older page', { fault: (n, m, r) => (r.endsWith('/pop')
             ? refusal(400, 'zk-key-proof-malformed', 'Not understood.') : null) });
+        await from('an answer it could not read', { fault: (n, m, r) => (r.endsWith('/pop')
+            ? refusal(422, undefined, 'body.answer: field required') : null) });
         await from('a request it could not read', { fault: (n, m) => (m === 'POST'
             ? refusal(422, undefined, 'body.component_id: field required') : null) });
+        return out;
+    },
+
+    /** Showing the stored key fails without a reason, some times or always: for a new key, and at a later unlock. */
+    async shownAgain() {
+        const HOW = {
+            'the cryptography fails': () => coded('CRYPTO_OPERATION_FAILED', 'answerPossession.decapsulate'),
+            'the challenge does not open': () => coded('WRAP_FAILED', 'answerPossession.open'),
+            'an error page': () => refusal(403, undefined, 'Server error: 403 Forbidden'),
+            'no answer': () => new TypeError('Failed to fetch'),
+        };
+        const out = {};
+        for (const [name, how] of Object.entries(HOW)) {
+            for (const [when, given] of Object.entries({
+                'a new key': () => ({}),
+                'an unlock': () => ({ text: toyEnvelope([{ generation: 1, seed: 'a' }]), last: 1,
+                    rows: [toyRow(1, 'a', 'pending-pop')] }),
+            })) {
+                for (const times of [1, 2, 99]) {
+                    let failed = 0;
+                    const lib = toyLibrary();
+                    const answer = lib.answerPossession;
+                    lib.answerPossession = async (asked) => {
+                        if (how().isCryptoError && failed < times) { failed += 1; throw how(); }
+                        return answer(asked);
+                    };
+                    const server = toyServer({ ...given(), fault: (n, m, r) => {
+                        if (how().isCryptoError || !r.endsWith('/pop') || failed >= times) return null;
+                        failed += 1;
+                        return how();
+                    } });
+                    const p = page(server, { lib });
+                    let error = null;
+                    const got = await settle(() => p.setUp('old').catch((e) => { error = e; throw e; }));
+                    out[`${name}, ${when}, ${times}`] = { got, failed, breaths: p.breaths, pauses: p.pauses,
+                        code: (error && error.code) || null, operation: (error && error.operation) || null,
+                        ...summary(server, lib) };
+                }
+            }
+        }
+        // Locked in the wait before the next try.
+        const lib = toyLibrary();
+        lib.answerPossession = async () => { throw HOW['the cryptography fails'](); };
+        const server = toyServer();
+        let p = null;
+        let asked = 0;
+        p = page(server, { lib, breathe: () => { asked = server.log.length; p.forgetAll(); } });
+        out.locked = { got: await settle(() => p.setUp('old')), ...summary(server, lib),
+            after: server.log.length - asked, breaths: p.breaths };
+        // The wait of the module itself, which the page does not name.
+        const own = toyServer();
+        let once = true;
+        const flows = ZkHybridKeys.create({ lib: toyLibrary(), ask: NO_QUESTION, pause: async () => {},
+            release: async () => {}, request: async (route, options) => {
+                if (route.endsWith('/pop') && once) { once = false; throw HOW['an error page'](); }
+                return own.request(route, options);
+            } });
+        const from = Date.now();
+        out.byItself = { got: await settle(() => flows.setUp('old')), waited: Date.now() - from };
         return out;
     },
 

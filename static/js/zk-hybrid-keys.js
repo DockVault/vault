@@ -15,7 +15,8 @@
  *  - a key is given up only by name, and one that is in use only after the person has confirmed what is lost;
  *  - what is written stands on a look taken after the person's last answer, which may have taken them minutes;
  *  - whatever a write is answered, what is stored says whether it was carried out;
- *  - it decides on a refusal's `reason`, never on its sentence, and tries at most three times.
+ *  - it decides on a refusal's `reason`, never on its sentence, and tries at most three times;
+ *  - once the server has a key and the envelope holds its seed, a step that fails without a reason is tried again.
  * See docs/design/vault-private-key-envelope-v2.md (sections 8 to 10) and docs/design/vault-zk-key-proof-v1.md
  * (section 14).
  */
@@ -27,6 +28,8 @@ const ZkHybridKeys = (() => {
     const READS = '0x0503';
     const TRIES = 3;
     const LONGEST_WAIT_MS = 30000;
+    // Before the second and the third try to show a stored key, where what failed gives no reason.
+    const BREATHS_MS = [300, 1000];
     const LONGEST_COUNT_MS = 30000;
     // PBKDF2 iterations of a new envelope: never below the first, and an answer above the second is not followed.
     const COST_FLOOR = 600000;
@@ -105,6 +108,14 @@ const ZkHybridKeys = (() => {
     /** No answer of the server's own (a lost connection, a proxy's error page): it may have carried the request out. */
     const unknown = e => !!e && !e.problem && !e.isCryptoError
         && (e.status === undefined || e.status === 408 || (e.status >= 500 && e.status !== 503));
+    /**
+     * Showing a stored key failed, and no answer of the server says why: a step of the browser's own cryptography, a
+     * lost connection, an error page of something in between. It may pass, and a further try does nothing the next
+     * unlock would not do. Not so where the server could not read the request (422), or is busy or out of service
+     * (429, 503).
+     */
+    const mayPass = e => !!e && !e.problem
+        && (unknown(e) || (e.reason === undefined && ![422, 429, 503].includes(e.status)));
     /** Thrown by a flow whose question was answered: it starts again from what is stored now. */
     const ANSWERED = new Error('answered');
 
@@ -147,7 +158,8 @@ const ZkHybridKeys = (() => {
      *   lib       the ECCCryptoLibrary instance
      *   request   (path, options) => the answer; a refusal is an Error with `status`, `reason` and `retryAfterMs`, and
      *             a request that got no answer is a TypeError. It never settles once the person has signed out.
-     *   pause     (ms) => a promise, on the same terms
+     *   pause     (ms) => a promise, on the same terms: a wait the server asked for, of which the page may tell
+     *   breathe   (ms) => a promise: a short wait of this module's own, of which nobody is told
      *   release   () => asks for the emailed code that releases a held envelope
      *   ask       the questions about a key that would be given up, each a promise. `about` is { kitSavedAt, madeAt }:
      *             of a restore, newerKit(about), knowsPassphrase(about) and newPassphrase(the recovery passphrase);
@@ -157,7 +169,8 @@ const ZkHybridKeys = (() => {
      *   server    what is known of the server, for as long as the person is signed in: { makes }, whether it makes
      *             post-quantum keys. null until it has given an answer this page understands
      */
-    function create({ lib, request, pause, release, ask, making = () => {}, server = { makes: null } }) {
+    function create({ lib, request, pause, release, ask, making = () => {}, server = { makes: null },
+        breathe = ms => new Promise((resolve) => { setTimeout(resolve, ms); }) }) {
         // The private keys these flows hold. A sign-out leaves a flow where it stood, so what it held is overwritten
         // from outside: forgetAll().
         const alive = new Set();
@@ -316,16 +329,23 @@ const ZkHybridKeys = (() => {
 
         /**
          * Run a flow, and again from a fresh look when an answer says that what it stood on has changed, or when the
-         * person has answered a question. Only the first counts as a try.
+         * person has answered a question. Only the first counts as a try. A stored key that could not be shown has
+         * tries of its own: another tab that sets up at the same moment may need the others.
          */
         async function rounds(flow) {
-            for (let round = 0; ;) {
+            for (let round = 0, breaths = 0; ;) {
                 const mine = new Set();
                 try {
                     return await flow(mine);
                 } catch (e) {
                     if (ended && !(e && e.problem)) throw problem('locked', { cause: e });
                     if (e === ANSWERED) continue;
+                    if (e && e.passes && breaths < BREATHS_MS.length) {
+                        await breathe(BREATHS_MS[breaths]);
+                        if (ended) throw problem('locked', { cause: e });
+                        breaths += 1;
+                        continue;
+                    }
                     if (round < TRIES - 1 && e && (LOOK_AGAIN.has(e.reason) || e.again)) {
                         round += 1;
                         continue;
@@ -658,7 +678,7 @@ const ZkHybridKeys = (() => {
                 if (component.status !== 'active') {
                     await possess(account, opened.pem, component.component_id, key, sha256)
                         .then(answer => saysOf(answer, 'active'))
-                        .catch(e => { throw unanswered(e); });
+                        .catch(e => { throw mayPass(e) ? Object.assign(e, { passes: true }) : e; });
                 }
                 return { state: 'active', made: true, kitSavedAt: null };
             }).catch((e) => {

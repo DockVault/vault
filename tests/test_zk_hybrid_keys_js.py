@@ -38,9 +38,9 @@ def _run(*names, **env) -> dict:
 
 @pytest.fixture(scope="module")
 def toy() -> dict:
-    return _run("setUp", "broken", "startingPoints", "cost", "passphrase", "restore", "kit", "early", "unlock",
-                "concerns", "status", "sentences", "answers", "late", "meanwhile", "between", "without", "reasons",
-                "overtaken", "tooLong", "seedsAtTheEnd", "almost", "cannot", "notFinished")
+    return _run("setUp", "broken", "startingPoints", "shownAgain", "cost", "passphrase", "restore", "kit", "early",
+                "unlock", "concerns", "status", "sentences", "answers", "late", "meanwhile", "between", "without",
+                "reasons", "overtaken", "tooLong", "seedsAtTheEnd", "almost", "cannot", "notFinished")
 
 
 @pytest.fixture(scope="module")
@@ -129,6 +129,15 @@ def test_two_tabs_end_with_one_key_that_the_stored_envelope_holds():
     assert got["orders"] == 11 * 2 ** 10
     assert (got["unsound"], got["unfinished"], got["twoActive"], got["failed"]) == ([], [], 0, {})
     assert got["tries"] <= 60
+
+
+def test_two_tabs_that_both_have_to_try_again_end_with_one_key_too():
+    """In a few orders one tab runs out of tries just as the other finishes the key: it reports a failure, and the key
+    is there all the same."""
+    got = _run("twoTabsAgain")["twoTabsAgain"]
+    assert got["orders"] == 11 * 2 ** 8 and got["tries"] <= 60
+    assert (got["unsound"], got["unfinished"], got["twoActive"]) == ([], [], 0)
+    assert set(got["failed"]) <= {"pop-challenge-unavailable"} and sum(got["failed"].values()) < 50
 
 
 def test_a_set_up_that_broke_off_anywhere_is_finished_by_the_next(toy):
@@ -238,6 +247,7 @@ def test_nothing_is_tried_more_than_three_times(toy):
     logs = {name: got["log"] for name, got in toy["startingPoints"].items()}
     assert logs["a proof always refused"].count(SHOW[1]) == 3
     assert logs["an answer nobody knows"].count(SHOW[1]) == 1
+    assert logs["an answer it could not read"].count(SHOW[1]) == 1
     assert logs["busy for good"].count(STORE[0]) == 3
     assert logs["a long wait"].count(STORE[0]) == 1
     assert toy["startingPoints"]["busy twice"]["pauses"] == [1000, 1000]
@@ -245,6 +255,39 @@ def test_nothing_is_tried_more_than_three_times(toy):
     assert logs["busy at the answer"].count(SHOW[0]) == 2, "a challenge was used again after a wait"
     assert toy["passphrase"]["proof always refused"]["log"].count(STORE[1]) == 2
     assert toy["restore"]["the server names another list for good"]["puts"] == 3
+
+
+@pytest.mark.parametrize("when", ["a new key", "an unlock"])
+@pytest.mark.parametrize("how, failed, code, operation", [
+    ("the cryptography fails", "CRYPTO_OPERATION_FAILED", "CRYPTO_OPERATION_FAILED", "answerPossession.decapsulate"),
+    ("the challenge does not open", "WRAP_FAILED", "WRAP_FAILED", "answerPossession.open"),
+    ("an error page", "Server error: 403 Forbidden", None, None),
+    ("no answer", "Failed to fetch", None, None),
+])
+def test_a_stored_key_that_could_not_be_shown_is_shown_again(toy, when, how, failed, code, operation):
+    """Nothing says why it failed, the seed is stored and the server has the key: a further try changes neither."""
+    writes = (1, 1) if when == "a new key" else (0, 0)
+    for times, breaths in ((1, [300]), (2, [300, 1000]), (99, [300, 1000])):
+        got = toy["shownAgain"][f"{how}, {when}, {times}"]
+        assert (got["log"].count(STORE[1]), got["log"].count("POST /ecc/keys/hybrid")) == writes, times
+        assert (got["breaths"], got["pauses"], got["records"], got["sound"], got["left"]) == (
+            breaths, [], [1], True, 0), times
+        if times < 3:
+            assert (got["got"], got["rows"]) == (MADE, ["1 active"]), times
+        else:
+            assert (got["got"]["failed"], got["failed"], got["rows"]) == (failed, 3, ["1 pending-pop"])
+            assert (got["code"], got["operation"]) == (code, operation), "the page cannot say what failed"
+
+
+def test_a_lock_ends_the_wait_before_the_next_try(toy):
+    got = toy["shownAgain"]["locked"]
+    assert (got["got"]["failed"], got["breaths"], got["after"]) == ("locked", [300], 0)
+    assert (got["rows"], got["left"]) == (["1 pending-pop"], 0)
+
+
+def test_the_wait_before_the_next_try_needs_nothing_of_the_page(toy):
+    got = toy["shownAgain"]["byItself"]
+    assert got["got"] == MADE and got["waited"] >= 290
 
 
 @pytest.mark.parametrize("reason", ["crypto-unavailable", "no reason"])
