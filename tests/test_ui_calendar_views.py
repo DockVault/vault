@@ -1,0 +1,613 @@
+"""UI: the calendar's views (static/js/calendar_views.js) on the vault's own page and styles, with invented events
+(tests/_calendar_page.py). No server is asked, so a browser is all that is needed.
+
+  * every event stands where its time is, also on the days the clocks change, past midnight and beside others;
+  * what the picture shows by a line or a pattern is in the event's label as words; what cannot be read yet says "Busy"
+    and nothing else;
+  * all of it with the keyboard, and with a mouse: going, opening, moving, making longer, drawing a new one;
+  * from 360 to 1920 wide, in both looks and themes: nothing runs off the side, nothing is too pale to read.
+"""
+import random
+from datetime import date, timedelta
+
+import pytest
+from playwright.sync_api import expect
+
+from _calendar_page import ZONE, at, event, show, told, week, whole
+
+pytestmark = pytest.mark.ui
+
+HOUR = 52
+
+
+@pytest.fixture
+def opened(browser):
+    """opened(width, height, ...) gives a page of its own; what went wrong in one fails the test."""
+    pages, wrong = [], []
+
+    def new(width=1280, height=860, locale="en-GB", **more):
+        page = browser.new_context(viewport={"width": width, "height": height}, locale=locale,
+                                   reduced_motion="reduce", **more).new_page()
+        page.on("pageerror", lambda e: wrong.append(str(e)))
+        page.on("console", lambda m: wrong.append(m.text) if m.type == "error" and not any(
+            x in m.text for x in ("Failed to load", "about:blank")) else None)      # the page's own empty frames
+        pages.append(page)
+        return page
+    yield new
+    for page in pages:
+        page.context.close()
+    assert wrong == []
+
+
+def _ev(page, title, day=None):
+    return page.locator(".cal-ev" + (f'[data-at="{day}"]' if day else "")).filter(has_text=title)
+
+
+def _focused(page) -> str:
+    return page.evaluate("""() => {
+        const n = document.activeElement;
+        return n.getAttribute('aria-label') || n.textContent;
+    }""")
+
+
+# ---- where things stand ----
+
+def test_events_beside_each_other_never_cover_each_other(opened):
+    """Made days: no two that overlap share a place, each takes all the room to its right that is free, and no
+    stretch is divided more often than events overlap at one moment of it."""
+    page = opened()
+    show(page, [])
+    rng = random.Random(20270120)
+    made = []
+    for _ in range(600):
+        day = []
+        for _ in range(rng.randint(1, 14)):
+            a = rng.randrange(0, 1380, 15)
+            day.append({"a": a, "b": a + rng.choice([20, 25, 55, 90, 300])})
+        made.append(day)
+    for day in page.evaluate("(days) => days.map((d) => CalendarViews.columns(d))", made):
+        for p in day:
+            together = [q for q in day if q is not p and q["a"] < p["b"] and p["a"] < q["b"]]
+            for q in together:
+                assert p["at"] + p["wide"] <= q["at"] or q["at"] + q["wide"] <= p["at"], (p, q)
+            right = [q["at"] for q in together if q["at"] > p["at"]]
+            assert p["at"] + p["wide"] == min([p["of"], *right])
+        # Each stretch without a gap is divided by its own most crowded moment, not by the day's.
+        deep, ends, runs = {}, 0, 0
+        for p in sorted(day, key=lambda q: q["a"]):
+            runs += p["a"] >= ends
+            ends = max(ends, p["b"])
+            deep.setdefault(runs, [[], 0])[0].append(p)
+            deep[runs][1] = max(deep[runs][1], sum(q["a"] <= p["a"] < q["b"] for q in day))
+        for parts, most in deep.values():
+            assert {p["of"] for p in parts} == {most}
+
+
+@pytest.mark.parametrize("zone,day", [(ZONE, "2027-01-20"), (ZONE, "2027-03-28"), (ZONE, "2027-10-31"),
+                                      ("America/Toronto", "2027-03-14"), ("Australia/Sydney", "2027-04-04")])
+def test_an_event_stands_at_its_time_also_when_the_clocks_change(opened, zone, day):
+    page = opened()
+    hours = [(0, 45), (1, 30), (4, 60), (9, 25), (13, 90), (20, 55)]
+    items = [{"id": str(h), "from": at(day, f"{h:02d}:00", zone), "to": at(day, f"{h:02d}:00", zone) + m * 60000,
+              "title": f"At {h}", "kind": "blue"} for h, m in hours]
+    show(page, items, now=f"{day}T12:00", zone=zone, view="day", day=day)
+    top = page.locator(".cal-day").bounding_box()["y"]
+    for h, m in hours:
+        box = _ev(page, f"At {h}").first.bounding_box()
+        assert box["y"] - top == pytest.approx(h * HOUR, abs=1), h
+        assert box["height"] == pytest.approx(m / 60 * HOUR, abs=1), h
+
+
+def test_an_event_that_lasts_while_the_clocks_are_turned_back_is_as_tall_as_it_is_long(opened):
+    page = opened()
+    start = at("2027-10-31", "03:30")                    # the first half past three; an hour later it is that again
+    show(page, [{"id": "a", "from": start, "to": start + 3600000, "title": "Backup", "kind": "teal"}],
+         now="2027-10-31T12:00", view="day", day="2027-10-31")
+    assert _ev(page, "Backup").bounding_box()["height"] == pytest.approx(HOUR, abs=1)
+
+
+def test_the_hours_are_written_as_the_events_are(opened):
+    page = opened()
+    show(page)
+    expect(page.locator(".cal-hours span").nth(9)).to_have_text("09:00")
+    expect(_ev(page, "Supplier terms")).to_contain_text("11:00–11:55")
+
+
+def test_past_midnight_to_midnight_and_longer_than_a_day(opened):
+    page = opened()
+    show(page, [event("2027-01-19", "23:00", "01:30", "Night work", until="2027-01-20"),
+                event("2027-01-21", "22:00", "00:00", "Until midnight", until="2027-01-22"),
+                event("2027-01-18", "15:00", "15:00", "A whole day long", until="2027-01-19")])
+    assert _ev(page, "Night work").count() == 2
+    assert _ev(page, "Night work", "2027-01-20").bounding_box()["height"] == pytest.approx(1.5 * HOUR, abs=1)
+    # Written with its own end, not with a midnight between or with dates.
+    assert _ev(page, "Night work", "2027-01-19").locator("small").inner_text() == "23:00 – 01:30"
+    assert _ev(page, "Until midnight").count() == 1
+    band = page.locator(".cal-band").filter(has_text="A whole day long").bounding_box()
+    days = [page.locator(".cal-day").nth(i).bounding_box() for i in range(3)]
+    assert days[0]["x"] <= band["x"] and days[1]["x"] < band["x"] + band["width"] <= days[2]["x"] + 1
+    page.evaluate("() => views.show('agenda', '2027-01-19')")
+    # The first day says when it ends, the next that it goes on until then.
+    assert page.locator(".cal-agenda-row", has_text="Night work").locator("time").all_inner_texts() == [
+        "23:00\n01:30", "until\n01:30"]
+
+
+def test_the_line_of_now_moves_and_the_day_turns(opened):
+    page = opened()
+    page.clock.install()
+    show(page, now="2027-01-20T23:58", view="week")
+    line = page.locator(".cal-day[data-day='2027-01-20'] .cal-now")
+    before = line.evaluate("(n) => n.offsetTop")
+    page.evaluate("() => { window.now += 60000; }")
+    page.clock.run_for(31000)
+    assert line.evaluate("(n) => n.offsetTop") == pytest.approx(before + HOUR / 60, abs=1)
+    page.evaluate("() => { window.now += 120000; }")
+    page.clock.run_for(31000)
+    expect(page.locator(".cal-day[data-day='2027-01-21'] .cal-now")).to_have_count(1)
+    expect(page.locator(".cal-head.is-today")).to_contain_text("21")
+
+
+# ---- in words ----
+
+def test_the_label_says_what_the_picture_shows(opened):
+    page = opened()
+    show(page)
+    labels = page.locator(".cal-ev, .cal-band").evaluate_all("(all) => all.map((n) => n.getAttribute('aria-label'))")
+    for said in ("Security training, Thursday 21 January, 13:00 to 13:50, call, not answered yet",
+                 "Hiring, next steps, Thursday 21 January, 13:15 to 14:15, maybe",
+                 "Budget, first draft, Tuesday 19 January, 15:00 to 15:50, cancelled",
+                 "Write the report, Wednesday 20 January, 14:00 to 15:30, private",
+                 "Contract, second reading, Tuesday 19 January, 10:00 to 11:25, room Merger",
+                 "Elif is away, Tuesday 19 January to Thursday 21 January, all day"):
+        assert said in labels
+    expect(page.locator(".cal-day[data-day='2027-01-18']")).to_have_attribute(
+        "aria-label", "Monday 18 January, 3 events")
+
+
+@pytest.mark.parametrize("view", ["work", "month", "agenda"])
+def test_what_cannot_be_read_yet_says_busy_and_nothing_else(opened, view):
+    page = opened()
+    show(page, [event("2027-01-20", "14:00", "15:30", None, place="The clinic", room="Merger", call=True, private=True,
+                      join=True, answer="ask", own=True, kind="rose")], view=view)
+    body = page.locator(".cal-main")
+    expect(body).to_contain_text("Busy")
+    whole_page = body.evaluate("(n) => n.outerHTML")
+    for word in ("clinic", "Merger", "is-ask", "rose", "Call", "Join", "Private", "Answer"):
+        assert word not in whole_page, word
+
+
+def test_a_text_is_shown_as_text(opened):
+    page = opened()
+    evil = "<img src=x onerror=window.hit=1><b>bold"
+    items = [event("2027-01-20", "14:00", "16:30", evil, place=evil, own=True),
+             event("2027-01-20", "17:00", "18:30", evil + "2", room=evil),
+             whole("2027-01-20", "2027-01-20", evil + "3")]
+    for view in ("work", "month", "agenda"):
+        show(page, items, view=view)
+        expect(page.locator(".cal-main").get_by_text(evil).first).to_be_visible()
+        assert page.locator(".cal-main img").count() == 0
+    assert page.evaluate("() => window.hit") is None
+
+
+# ---- with the keyboard ----
+
+def test_the_arrows_go_from_event_to_event(opened):
+    page = opened()
+    show(page)
+    assert page.locator(".cal-times [tabindex='0']").count() == 1       # one stop for the whole week
+    page.locator(".cal-times [tabindex='0']").focus()
+    assert _focused(page).startswith("Design talk")                   # the next to come
+    seen, days = [], []
+    for key in ("ArrowUp", "ArrowUp", "ArrowUp", "ArrowRight", "ArrowDown", "ArrowDown", "ArrowLeft", "Home", "End"):
+        page.keyboard.press(key)
+        seen.append(_focused(page).split(", ")[0])
+        days.append(_focused(page).split("day ")[1].split(" ")[0])
+    assert days == ["20", "20", "20", "21", "21", "21", "20", "18", "22"]
+    # Above the first of a day is nothing; to the side is what stands nearest to the same hour; Home and End are the
+    # first and the last of the week.
+    assert seen == ["Team start", "Team start", "Team start", "Team start", "Visit", "Security training",
+                    "Write the report", "Team start", "Week's news"]
+    assert page.locator(".cal-times [tabindex='0']").count() == 1
+    page.keyboard.press("Enter")
+    assert told(page, "open") == [["Week's news 2027-01-22", "node"]]
+    page.keyboard.press("PageDown")
+    expect(page.locator(".cal-bar h2")).to_contain_text("25 – 29 January 2027")
+    page.keyboard.press("PageUp")
+    assert page.evaluate("() => document.activeElement.matches('.cal-ev, .cal-band, h2')")
+
+
+def test_the_focus_stays_where_it_was_when_the_events_come_again(opened):
+    page = opened()
+    show(page)
+    _ev(page, "Lunch with Elif").focus()
+    page.evaluate("() => views.set(window.items)")
+    assert _focused(page).startswith("Lunch with Elif")
+    page.evaluate("() => views.set(window.items.filter((i) => !i.title.startsWith('Lunch')))")
+    assert _focused(page).startswith("18")                              # gone: the heading, not the page's beginning
+
+
+def test_an_event_is_moved_with_the_keys(opened):
+    page = opened()
+    show(page)
+    said = page.locator(".cal [role='status']")
+    _ev(page, "Lunch with Elif").focus()
+    page.keyboard.press("m")
+    expect(said).to_contain_text("Lunch with Elif is picked up")
+    for key in ("ArrowRight", "ArrowDown", "ArrowDown", "Shift+ArrowUp"):
+        page.keyboard.press(key)
+    expect(said).to_have_text("Wednesday 20 January, 13:30 to 14:15")
+    assert told(page, "move") == []
+    page.keyboard.press("Enter")
+    assert told(page, "move") == [
+        ["Lunch with Elif 2027-01-19", {"day": "2027-01-20", "clock": "13:30", "minutes": 45}]]
+    expect(_ev(page, "Lunch with Elif", "2027-01-20")).to_be_focused()
+    assert told(page, "open") == []                                     # Enter put it down and opened nothing
+    # Past the week's end the next one is shown; Escape brings everything back.
+    # The working week goes from Friday to Monday.
+    page.keyboard.press("m")
+    for _ in range(3):
+        page.keyboard.press("ArrowRight")
+    expect(page.locator(".cal-bar h2")).to_contain_text("25 – 29 January")
+    expect(said).to_have_text("Monday 25 January, 13:30 to 14:15")
+    expect(page.locator(".cal-held").first).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(said).to_have_text("Put back.")
+    assert len(told(page, "move")) == 1 and page.locator(".cal-held").count() == 0
+    # Earlier than midnight is the day before.
+    page.evaluate("() => views.show('week', '2027-01-20')")
+    _ev(page, "Moving the servers", "2027-01-21").focus()
+    page.keyboard.press("m")
+    for _ in range(5):
+        page.keyboard.press("ArrowDown")
+    expect(said).to_have_text("Friday 22 January, 00:15 to 02:45")
+    page.keyboard.press("Escape")
+
+
+def test_a_band_is_moved_by_days(opened):
+    page = opened()
+    show(page)
+    page.locator(".cal-band", has_text="Invoices due").focus()
+    page.keyboard.press("M")
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.press("Enter")
+    assert told(page, "move") == [["Invoices due 2027-01-22", {"day": "2027-01-21"}]]
+
+
+def test_only_what_is_ones_own_moves_and_a_move_refused_puts_itself_back(opened):
+    page = opened()
+    show(page)
+    _ev(page, "Contract").focus()
+    page.keyboard.press("m")
+    assert page.locator(".cal-held").count() == 0
+    page.evaluate("() => { window.refuse = true; }")
+    was = _ev(page, "Write the report").bounding_box()
+    _ev(page, "Write the report").focus()
+    for key in ("m", "ArrowLeft", "Enter"):
+        page.keyboard.press(key)
+    assert len(told(page, "move")) == 1
+    expect(page.locator(".cal-held")).to_have_count(0)
+    assert _ev(page, "Write the report").bounding_box() == was
+
+
+def test_the_days_of_the_month_with_the_keys(opened):
+    page = opened()
+    show(page, view="month")
+    page.locator(".cal-month [tabindex='0']").focus()
+    assert _focused(page) == "Wednesday 20 January, 5 events"
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowDown")                                    # into the next month, which is then shown
+    expect(page.locator(".cal-bar h2")).to_have_text("February 2027")
+    assert _focused(page) == "Wednesday 3 February, nothing planned"
+    page.keyboard.press("PageUp")
+    page.keyboard.press("Home")
+    page.keyboard.press("Enter")
+    expect(page.locator(".cal-day")).to_have_attribute("data-day", "2026-12-28")     # the Monday of 3 January's week
+    # The small month walks the same way, and says which days there are events on.
+    page.locator(".cal-mini-days [tabindex='0']").focus()
+    page.keyboard.press("PageDown")
+    assert page.evaluate("() => document.activeElement.closest('.cal-mini-days') !== null")
+
+
+# ---- with a mouse ----
+
+def _drag(page, start, end, drop=True):
+    page.mouse.move(*start)
+    page.mouse.down()
+    page.mouse.move(start[0] + 6, start[1] + 6)
+    page.mouse.move(*end, steps=4)
+    if drop:
+        page.mouse.up()
+        expect(page.locator(".is-holding")).to_have_count(0)            # the move is answered
+
+
+def _middle(box):
+    return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+
+def test_dragging_moves_an_event_and_opens_nothing(opened):
+    page = opened()
+    show(page)
+    x, y = _middle(_ev(page, "Lunch with Elif").bounding_box())
+    wide = page.locator(".cal-day").first.bounding_box()["width"]
+    _drag(page, (x, y), (x + wide, y + HOUR * 1.5))
+    assert told(page, "move") == [
+        ["Lunch with Elif 2027-01-19", {"day": "2027-01-20", "clock": "14:30", "minutes": 60}]]
+    # Only a little, so that it is let go over the same event.
+    x, y = _middle(_ev(page, "Write the report").bounding_box())
+    _drag(page, (x, y), (x, y + HOUR / 4))
+    assert told(page, "move")[-1][1]["clock"] == "14:15"
+    assert told(page, "open") == [] and told(page, "create") == []
+    _ev(page, "Lunch with Elif").click()                                # and a press still opens
+    assert len(told(page, "open")) == 1
+
+
+def test_the_lower_edge_makes_it_longer_and_escape_puts_it_back(opened):
+    page = opened()
+    show(page)
+    box = _ev(page, "Write the report").bounding_box()
+    edge = (box["x"] + 20, box["y"] + box["height"] - 1)
+    _drag(page, edge, (edge[0], edge[1] + HOUR / 2), drop=False)
+    expect(page.locator(".cal-held")).to_contain_text("14:00–16:00")
+    page.keyboard.press("Escape")
+    page.mouse.up()
+    assert told(page, "move") == [] and page.locator(".cal-held").count() == 0
+    _drag(page, edge, (edge[0], edge[1] + HOUR / 2))
+    assert told(page, "move") == [
+        ["Write the report 2027-01-20", {"day": "2027-01-20", "clock": "14:00", "minutes": 120}]]
+    # Not shorter than a quarter of an hour.
+    box = _ev(page, "Write the report").bounding_box()
+    _drag(page, (box["x"] + 20, box["y"] + box["height"] - 1), (box["x"] + 20, box["y"] - 200))
+    assert told(page, "move")[-1][1]["minutes"] == 15
+
+
+def test_another_s_event_stays_where_it_is(opened):
+    page = opened()
+    show(page)
+    x, y = _middle(_ev(page, "Contract").bounding_box())
+    _drag(page, (x, y), (x, y + 200))
+    assert told(page, "move") == []
+
+
+def test_a_new_event_is_drawn_or_pressed(opened):
+    page = opened()
+    show(page)
+    top = page.locator(".cal-day").nth(4).bounding_box()
+    x = top["x"] + 40
+    _drag(page, (x, top["y"] + 13.1 * HOUR), (x, top["y"] + 14.25 * HOUR))
+    page.mouse.click(x, top["y"] + 17.7 * HOUR)
+    page.get_by_role("button", name="New event").click()
+    assert told(page, "create") == [[{"day": "2027-01-22", "clock": "13:00", "minutes": 75}],
+                                    [{"day": "2027-01-22", "clock": "17:30"}], [{"day": "2027-01-20"}]]
+
+
+def test_in_the_month_an_event_goes_to_another_day_and_keeps_its_time(opened):
+    page = opened()
+    show(page, view="month")
+    line = page.locator(".cal-line", has_text="Lunch with Elif").bounding_box()
+    _drag(page, _middle(line), _middle(page.locator(".cal-month [data-day='2027-01-28']").bounding_box()))
+    assert told(page, "move") == [
+        ["Lunch with Elif 2027-01-19", {"day": "2027-01-28", "clock": "13:00", "minutes": 60}]]
+    _drag(page, _middle(page.locator(".cal-line", has_text="Contract").bounding_box()), (900, 300))
+    assert len(told(page, "move")) == 1
+
+
+# ---- the views ----
+
+def test_the_month_shows_what_fits_and_counts_the_rest(opened):
+    page = opened()
+    many = [event("2027-01-20", f"{h:02d}:00", f"{h:02d}:30", f"Talk {h}") for h in range(8, 20)]
+    show(page, many + [whole("2027-01-18", "2027-01-20", "Conference")], view="month")
+    square = page.locator(".cal-month [data-day='2027-01-20']")
+    lines = square.locator(".cal-line").count()
+    more = square.locator(".cal-more")
+    expect(more).to_have_text(f"{13 - lines} more")
+    box, last = square.bounding_box(), more.bounding_box()
+    assert last["y"] + last["height"] <= box["y"] + box["height"]
+    # The name of what lasts several days is written once, and it is one band.
+    bands = page.locator(".cal-line.is-band")
+    assert [t.strip() for t in bands.all_inner_texts()] == ["Conference", "", ""]
+    edges = [bands.nth(i).bounding_box() for i in range(3)]
+    assert len({round(e["y"]) for e in edges}) == 1
+    for left, right in zip(edges, edges[1:]):
+        assert left["x"] + left["width"] >= right["x"] - 1.5
+    more.click()
+    expect(page.locator(".cal-day")).to_have_attribute("data-day", "2027-01-20")
+
+
+def test_the_agenda_leaves_empty_days_out_but_not_today(opened):
+    page = opened()
+    show(page, [event("2027-01-23", "10:00", "11:00", "Market"), event("2027-02-09", "10:00", "11:00", "Dentist"),
+                event("2027-02-10", "10:00", "11:00", "Too far")], view="agenda")
+    assert page.locator(".cal-agenda h3").all_inner_texts() == [
+        "Today, Wednesday 20 January", "Saturday 23 January", "Tuesday 9 February"]
+    expect(page.locator(".cal-nothing")).to_have_text("Nothing planned")
+    page.get_by_role("button", name="Go on after 9 February").click()
+    assert page.locator(".cal-agenda h3").all_inner_texts() == ["Wednesday 10 February"]
+
+
+def test_no_more_than_62_days_are_ever_asked_for(opened):
+    page = opened()
+    show(page, [])
+    for i in range(0, 800, 9):
+        day = (date(2027, 1, 1) + timedelta(days=i)).isoformat()
+        page.evaluate("(d) => ['day', 'work', 'week', 'month', 'agenda'].forEach((v) => views.show(v, d))", day)
+    page.evaluate("() => { views.show('agenda', '2027-05-31'); }")
+    for _ in range(15):
+        page.get_by_role("button", name="Next month").click()
+    asked = [r[0] for r in told(page, "range")]
+    assert len(asked) > 90
+    assert max((date.fromisoformat(r["last"]) - date.fromisoformat(r["first"])).days + 1 for r in asked) <= 62
+    # What is on the screen is always within what was last asked for.
+    page.evaluate("() => views.show('week', '2027-08-31')")
+    last = told(page, "range")[-1][0]
+    days = page.locator(".cal-day").evaluate_all("(all) => all.map((n) => n.dataset.day)")
+    assert last["first"] <= days[0] and days[-1] <= last["last"]
+
+
+def test_the_31st_steps_to_the_last_day_of_the_next_month(opened):
+    page = opened()
+    show(page, [], view="month", day="2027-01-31")
+    seen = []
+    for name in ("Later month", "Later month", "Earlier month", "Earlier month", "Earlier month"):
+        page.get_by_role("button", name=name).click()
+        seen.append(page.locator(".cal-bar h2").inner_text())
+    assert seen == ["February 2027", "March 2027", "February 2027", "January 2027", "December 2026"]
+    # From the 31st to the last day a shorter month has, not to its 28th.
+    page.evaluate("() => views.show('month', '2027-03-31')")
+    page.get_by_role("button", name="Later month").click()
+    assert told(page, "seen")[-1][0] == {"view": "month", "day": "2027-04-30"}
+
+
+# ---- on every screen ----
+
+LOOK = """() => {
+    const box = document.getElementById('calendar-section');
+    const seen = (n) => n.checkVisibility() && n.getBoundingClientRect().width > 1;
+    const over = [...box.querySelectorAll('.cal-bar *, .cal-mini *, .cal-corner *, .cal-hours span, .cal-strip *, h3')]
+        .filter((n) => seen(n) && !n.closest('svg') && n.scrollWidth > n.clientWidth + 1 && n.clientWidth)
+        .map((n) => n.textContent.trim().slice(0, 30));
+    const hours = [...box.querySelectorAll('.cal-hours span')].filter((n) => seen(n)
+        && n.getBoundingClientRect().left < box.querySelector('.cal-times').getBoundingClientRect().left).length;
+    return { sideways: document.documentElement.scrollWidth - innerWidth, over, hours };
+}"""
+
+
+@pytest.mark.parametrize("skin", ["v2", "v1"])
+@pytest.mark.parametrize("width,height", [(360, 640), (390, 844), (768, 1024), (1060, 800), (1280, 860), (1920, 1080)])
+def test_nothing_runs_off_the_side_or_is_cut(opened, skin, width, height):
+    page = opened(width, height)
+    for view in ("day", "work", "week", "month", "agenda"):
+        show(page, skin=skin, view=view, second="America/Toronto")
+        assert page.evaluate(LOOK) == {"sideways": 0, "over": [], "hours": 0}, view
+
+
+def test_a_twelve_hour_clock_has_room(opened):
+    page = opened(locale="en-US")
+    show(page)
+    expect(_ev(page, "Lunch with Elif")).to_contain_text("1:00 – 2:00 PM")
+    expect(_ev(page, "Lunch with Elif")).to_have_attribute(
+        "aria-label", "Lunch with Elif, Tuesday, January 19, 1:00 PM to 2:00 PM, Corner café")
+    for second in (None, "Asia/Kolkata"):
+        show(page, view="day", second=second)
+        expect(page.locator(".cal-hours span").nth(13)).to_contain_text("1:00 PM")
+        assert page.evaluate(LOOK) == {"sideways": 0, "over": [], "hours": 0}
+        if second:
+            marks = page.locator(".cal-hours span").nth(22)
+            em, b = marks.locator("em").bounding_box(), marks.locator("b").bounding_box()
+            assert em["x"] + em["width"] < b["x"]
+
+
+PALE = """() => {
+    const g = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    const rgba = (c) => {
+        g.clearRect(0, 0, 1, 1);
+        g.fillStyle = c;
+        g.fillRect(0, 0, 1, 1);
+        return g.getImageData(0, 0, 1, 1).data;
+    };
+    const over = (top, under) => [0, 1, 2].map((i) => (top[i] * top[3] + under[i] * (255 - top[3])) / 255);
+    const straight = (v) => (v <= 10.31 ? v / 255 / 12.92 : ((v / 255 + .055) / 1.055) ** 2.4);
+    const light = (c) => .2126 * straight(c[0]) + .7152 * straight(c[1]) + .0722 * straight(c[2]);
+    const out = [];
+    const words = document.createTreeWalker(document.getElementById('calendar-section'), NodeFilter.SHOW_TEXT);
+    for (let n = words.nextNode(); n; n = words.nextNode()) {
+        const e = n.parentElement;
+        if (!n.textContent.trim() || !e.checkVisibility() || e.closest('.sr-only, .is-gone, .cal-bar, .btn')) continue;
+        const under = [];
+        for (let a = e; a; a = a.parentElement) under.unshift(rgba(getComputedStyle(a).backgroundColor));
+        const ground = under.reduce((b, t) => over(t, b), [255, 255, 255]);
+        let faint = 1;
+        for (let a = e; a; a = a.parentElement) faint *= parseFloat(getComputedStyle(a).opacity);
+        const ink = rgba(getComputedStyle(e).color);
+        const text = over([ink[0], ink[1], ink[2], ink[3] * faint], ground);
+        const [x, y] = [light(text), light(ground)].sort((p, q) => q - p);
+        const ratio = (x + .05) / (y + .05);
+        const where = e.className || e.parentElement.className;
+        if (ratio < 4.5) out.push([n.textContent.trim().slice(0, 24), Number(ratio.toFixed(2)), where]);
+    }
+    return out;
+}"""
+
+
+@pytest.mark.parametrize("skin", ["v2", "v1"])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_every_word_can_be_read(opened, skin, theme):
+    page = opened(color_scheme=theme)
+    kinds = [event("2027-01-20", f"{8 + i:02d}:00", f"{8 + i:02d}:55", f"Kind {k}", k, place="Here")
+             for i, k in enumerate(("teal", "blue", "plum", "amber", "rose", "grey"))]
+    for view in ("work", "month", "agenda"):
+        show(page, week() + kinds + [event("2027-01-19", "17:00", "17:55", None)], skin=skin, theme=theme, view=view)
+        assert page.evaluate(PALE) == [], view
+
+
+def test_on_a_phone(opened):
+    page = opened(390, 844, has_touch=True, is_mobile=True)
+    show(page, view="work")
+    # The working week is the day there, and stays the working week when the window is wide again.
+    assert page.locator(".cal .seg-btn").all_inner_texts() == ["Agenda", "Day", "Month"]
+    expect(page.locator(".cal-day")).to_have_count(1)
+    expect(page.locator(".cal-heads")).to_be_hidden()                   # the strip has the days already
+    page.locator(".cal-strip button").nth(3).tap()
+    expect(page.locator(".cal-day")).to_have_attribute("data-day", "2027-01-21")
+    page.set_viewport_size({"width": 1100, "height": 800})
+    expect(page.locator(".cal-day")).to_have_count(5)
+    page.set_viewport_size({"width": 390, "height": 844})
+    # The month has dots, and the chosen day's events below it.
+    page.get_by_role("button", name="Month", exact=True).tap()
+    assert page.locator(".cal-month [data-day='2027-01-20'] .cal-dots i").count() == 4      # of five
+    assert page.locator(".cal-month button").count() == 0
+    page.locator(".cal-month [data-day='2027-01-24']").tap()
+    expect(page.locator(".cal-agenda h3")).to_have_text("Sunday 24 January")
+    page.get_by_role("button", name="Race in the park").tap()
+    assert told(page, "open") == [["Race in the park 2027-01-24", "node"]]
+    # What a finger presses is big enough: a row of the agenda is pressed anywhere.
+    page.get_by_role("button", name="Agenda").tap()
+    small = page.locator(".cal button").evaluate_all("""(all) => all.filter((b) => b.checkVisibility()).map((b) => {
+        const row = b.matches('.cal-open') ? b.closest('.cal-agenda-row') : b;
+        return [b.textContent.trim().slice(0, 20), Math.round(row.getBoundingClientRect().height), row === b ? 40 : 44];
+    }).filter(([, h, least]) => h < least)""")
+    assert small == []
+
+
+@pytest.mark.parametrize("view,event_is", [("day", ".cal-ev"), ("month", ".cal-line")])
+def test_a_finger_scrolls_and_moves_nothing(opened, view, event_is):
+    page = opened(1024, 1366, has_touch=True)                           # a tablet: wide enough for the whole month
+    show(page, view=view)
+    x, y = _middle(page.locator(event_is, has_text="Write the report").bounding_box())
+    held = page.evaluate("""([x, y]) => ['touch', 'mouse'].map((pointerType) => {
+        const n = document.elementFromPoint(x, y);
+        const at = (type, dy) => n.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: y + dy,
+            pointerType, pointerId: 7 }));
+        at('pointerdown', 0);
+        at('pointermove', 40);
+        at('pointermove', 90);
+        const held = document.querySelectorAll('.is-holding').length;
+        at('pointercancel', 90);
+        return held;
+    })""", [x, y])
+    assert held == [0, 1]                                               # the mouse as the control
+    assert told(page, "move") == []
+
+
+def test_a_moved_event_stays_at_its_new_place_until_the_answer(opened):
+    page = opened()
+    show(page)
+    page.evaluate("() => { window.answerIn = 1500; }")
+    x, y = _middle(_ev(page, "Lunch with Elif").bounding_box())
+    _drag(page, (x, y), (x, y + HOUR), drop=False)
+    page.mouse.up()
+    expect(page.locator(".cal-held.is-waiting")).to_contain_text("14:00–15:00")
+    assert told(page, "move")
+    expect(page.locator(".cal-held")).to_have_count(0)
+    expect(_ev(page, "Lunch with Elif")).to_contain_text("14:00–15:00")
+
+
+def test_what_is_being_moved_waits_for_nothing_that_arrives(opened):
+    page = opened()
+    show(page)
+    x, y = _middle(_ev(page, "Lunch with Elif").bounding_box())
+    _drag(page, (x, y), (x, y + HOUR), drop=False)
+    page.evaluate("() => views.set(window.items)")
+    expect(page.locator(".cal-held")).to_have_count(1)
+    page.mouse.up()
+    assert told(page, "move")[0][1]["clock"] == "14:00"
