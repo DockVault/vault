@@ -777,7 +777,7 @@ def test_downgrade_blockers_names_it(make, monkeypatch):
 LATER = {rbm.RUN_ADMINISTRATORS: "0.39.0", rbm.SECURE_ROOMS: "0.40.0", rbm.FROM_OUTSIDE: "0.40.0",
          rbm.CASE_CHATS: "0.40.0", rbm.GROUP_CHOICES: "0.41.0", rbm.PQ_WRAPS: "0.41.0",
          rbm.PQ_ONLY_VAULTS: "0.43.0", rbm.PQ_KEY_WRAPS: "0.43.0",
-         rbm.NO_ADDRESSES: "0.42.0", rbm.ADDRESSES_REMOVED: "0.42.0"}
+         rbm.NO_ADDRESSES: "0.42.0", rbm.ADDRESSES_REMOVED: "0.42.0", rbm.ENCRYPTED_NOTES: "0.43.0"}
 
 
 def _guest(db, *, room_guest=True, active=True):
@@ -967,8 +967,9 @@ def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
     """Built as 0.42.0, every row asks for the release that introduced it and says so, so 0.37.0 and 0.38.1 still
     start on the first rows' state; the temporary administrators' asks for 0.39.0, the two of the rooms for 0.40.0,
     people's choice about groups and the hybrid keys for 0.41.0, the two of a vault without addresses for 0.42.0, the
-    version-3 wraps and the vaults only they open for 0.43.0, which this build, older than that, writes as its own
-    version. Mutation: required_version answering one version for every row, or texts naming it: caught."""
+    encrypted notes, the version-3 wraps and the vaults only they open for 0.43.0, which this build, older than that,
+    writes as its own version. Mutation: required_version answering one version for every row, or texts naming it:
+    caught."""
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.42.0")
     db = _all_rows_written(make, monkeypatch)
     rows = _rows(make)
@@ -987,12 +988,13 @@ def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.39.0")}
     assert unmet & set(rbm.KEYS) == {rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.CASE_CHATS, rbm.GROUP_CHOICES,
                                      rbm.NO_ADDRESSES, rbm.ADDRESSES_REMOVED, rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS,
-                                     rbm.PQ_KEY_WRAPS}
+                                     rbm.PQ_KEY_WRAPS, rbm.ENCRYPTED_NOTES}
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.40.0")}
-    assert unmet & set(rbm.KEYS) == {rbm.GROUP_CHOICES, rbm.NO_ADDRESSES, rbm.ADDRESSES_REMOVED,
-                                     rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS}
+    assert unmet & set(rbm.KEYS) == {rbm.GROUP_CHOICES, rbm.NO_ADDRESSES, rbm.ADDRESSES_REMOVED, rbm.PQ_WRAPS,
+                                     rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS, rbm.ENCRYPTED_NOTES}
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.41.0")}
-    assert unmet & set(rbm.KEYS) == {rbm.NO_ADDRESSES, rbm.ADDRESSES_REMOVED, rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS}
+    assert unmet & set(rbm.KEYS) == {rbm.NO_ADDRESSES, rbm.ADDRESSES_REMOVED, rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS,
+                                     rbm.ENCRYPTED_NOTES}
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.38.1")
     assert rbm.required_version(rbm.RUN_ADMINISTRATORS) == "0.38.1", "a build before the release starts on its data"
     assert rbm.required_version(rbm.CREDENTIALS) == "0.37.0"
@@ -1026,6 +1028,7 @@ def _all_rows_written(make, monkeypatch):
     db.add(m.KeyWrap(kind="direct", subject_type="vault", subject_id=v3_only.id, vault_id=v3_only.id,
                      recipient_type="user", recipient_id=eve.id, recipient_user_component_id=hybrid.id, epoch=1,
                      wrap_suite_id=0x0204, blob="eA=="))
+    db.add(m.Note(owner_id=eve.id, title="t", body="b", sealed_key="k", sealed_text=b"t", sealed_at=NOW))
     db.commit()
     monkeypatch.setattr(settings, "share_with_contacts_only", True)
     monkeypatch.setattr(settings, "admin_allowed_networks", "gateway")
@@ -1350,7 +1353,8 @@ def test_the_listener_sees_each_change_that_moves_a_row(make):
     db.rollback()
     db.delete(ada)
     assert rbm.changed_rows(db) == {rbm.CREDENTIALS, rbm.PRIVACY, rbm.LINKS, rbm.RUN_ADMINISTRATORS,
-                                    rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.GROUP_CHOICES, rbm.PQ_ONLY_VAULTS}
+                                    rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.GROUP_CHOICES, rbm.PQ_ONLY_VAULTS,
+                                    rbm.ENCRYPTED_NOTES}
     db.rollback()
     settings_store.write(db, "global", {"directory_discovery": "off"})
     db.add(m.SystemSetting(key="something_else", value={}))

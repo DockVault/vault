@@ -130,6 +130,7 @@ def test_the_start_reads_the_mark_before_its_wait_so_that_an_unreadable_one_is_t
 # ---- the start: what a process that waited skips, and what every process does -----------------------------------
 
 ONCE = {"init_db", "_run_lightweight_migrations", "_rehash_plaintext_session_tokens", "_backfill_note_content",
+        "_set_encrypted_notes_right",
         "_backfill_encrypted_names", "_backfill_file_checksums", "_purge_audit_log_names", "_backfill_notelink_tokens",
         "_relabel_name_index_keys", "_release_finished_cred_slots", "_clear_kept_dates_under_standing_holds",
         "_confirm_invited_addresses",

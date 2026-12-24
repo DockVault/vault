@@ -19,13 +19,13 @@ BYTES_TOGETHER = 4 * 1024 * 1024
 ROWS_TOGETHER = 500
 
 
-def _a_few_at_a_time(db, model, columns):
-    """The ids of all rows, so many together that their ``columns`` stay within BYTES_TOGETHER. PostgreSQL tells the
-    length of a value without reading it."""
+def _a_few_at_a_time(db, model, columns, *only):
+    """The ids of all rows (those ``only`` says), so many together that their ``columns`` stay within BYTES_TOGETHER.
+    PostgreSQL tells the length of a value without reading it."""
     from sqlalchemy import func
     length = sum(func.coalesce(func.octet_length(column), 0) for column in columns)
     ids, together = [], 0
-    for row_id, size in db.query(model.id, length).yield_per(1000):
+    for row_id, size in db.query(model.id, length).filter(*only).yield_per(1000):
         if ids and (together + size > BYTES_TOGETHER or len(ids) >= ROWS_TOGETHER):
             yield ids
             ids, together = [], 0
@@ -89,3 +89,52 @@ def backfill_note_content(db) -> int:
             "seal on the next edit)." % skipped_undecryptable
         )
     return rows_updated
+
+
+def drop_versions_kept_beside(db) -> int:
+    """At each start, drop the encrypted versions that wait beside a readable text (Note.sealed_key with no sealed_at).
+    An older release that ran meanwhile changes the text and knows nothing of what stands beside it, which must never
+    take the place of a newer text. Nothing is lost: the text is the note, and its owner's browser encrypts it again.
+    Returns how many. The caller commits."""
+    from app.core.models import Note
+    return db.query(Note).filter(Note.sealed_key.isnot(None), Note.sealed_at.is_(None)).update(
+        {Note.sealed_key: None, Note.sealed_text: None, Note.updated_at: Note.updated_at}, synchronize_session=False)
+
+
+def keep_what_was_written_over(db) -> int:
+    """At each start, what an older release let somebody write into an encrypted note becomes a readable note of its
+    own, and the words that stand in the encrypted one's place are put back; the encrypted note is as it was.
+
+    Only a release started by force on encrypted notes can have done it (app/core/note_encryption_marker.py): it shows
+    the words as if they were the note. A field left as it was is empty in the new note, and words only taken away make
+    none. A value that does not decrypt is left alone, as in backfill_note_content. Returns how many notes were made.
+    The caller commits."""
+    from app.core import note_encryption as ne
+    from app.core.database import carries
+    from app.core.models import Note
+    from app.core.security import decrypt_note_field, encrypt_note_field, is_note_sealed
+
+    made, words = 0, {"title": ne.PLACEHOLDER_TITLE, "body": ne.PLACEHOLDER_BODY}
+    encrypted = (Note.sealed_key.isnot(None), Note.sealed_at.isnot(None))
+    for ids in _a_few_at_a_time(db, Note, (Note.title, Note.body), *encrypted):
+        for row_id, owner_id, *values in db.query(Note.id, Note.owner_id, Note.title, Note.body).filter(
+                Note.id.in_(ids)).all():
+            there = {}
+            for field, value in zip(words, values):
+                carries(db, value)
+                try:
+                    there[field] = decrypt_note_field(row_id, value, field) if is_note_sealed(value) else value or ""
+                except Exception:  # noqa: BLE001 -- not opened by this key: not known to be anybody's words
+                    break
+            if len(there) < len(words) or there == words:
+                continue
+            written = {field: "" if there[field] == words[field] else there[field] for field in words}
+            if any(written.values()):
+                db.add(Note(owner_id=owner_id, adopted=True, **written))
+                made += 1
+            db.query(Note).filter(Note.id == row_id).update(
+                {**{getattr(Note, field): encrypt_note_field(row_id, words[field], field) for field in words},
+                 Note.updated_at: Note.updated_at}, synchronize_session=False)
+        db.flush()
+        db.expunge_all()
+    return made

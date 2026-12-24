@@ -53,6 +53,9 @@ ANSWER_COUNT_SECONDS = 10.0     # and those of one answer
 READS_AT_ONCE = 2
 PLACES_LOCK = 0x6b6c            # advisory locks (app/core/one_at_a_time.py lists every class): a key for each place
 KEPT_ROWS_AT_ONCE = 200         # kept rows, up to 11 KB each, read and sent at a time
+# A note is encrypted to its owner's P-384 key alone (note_encryption.WRAP_HEADER), which giving up this one leaves as
+# it is: none is lost. To be counted here, as links are, from the release that takes notes encrypted to a hybrid key.
+NOTES_LOST = 0
 QUERY_CANCELED = "57014"        # PostgreSQL's code for a statement its timeout ended
 
 
@@ -334,9 +337,10 @@ def _entries(team_key: Optional[str]) -> Iterator[tuple]:
 def loss_answer(db, user_id) -> dict:
     """The answer of GET /ecc/keys/loss?for=restore: the key in use, what lost_vaults names, and for each vault whether
     it is lost in whole and how many files are sealed under what is lost (None where they were not counted in time),
-    and how many saved link addresses go. A loss longer than LONGEST_LOSS_BYTES, which the write could not be sent, is
-    ``too_long`` and has no ``vaults`` at all: never an empty list, which would read as nothing lost. ``db`` is a
-    session of this read's own: the answer is one snapshot, of a transaction that begins and ends here."""
+    and how many saved link addresses and encrypted notes go. A loss longer than LONGEST_LOSS_BYTES, which the write
+    could not be sent, is ``too_long`` and has no ``vaults`` at all: never an empty list, which would read as nothing
+    lost. ``db`` is a session of this read's own: the answer is one snapshot, of a transaction that begins and ends
+    here."""
     db.rollback()
     if db.get_bind().dialect.name == "postgresql":
         db.connection(execution_options={"isolation_level": "REPEATABLE READ", "postgresql_readonly": True})
@@ -352,7 +356,8 @@ def _answer(db, user_id) -> dict:
     for vault in _losses(db, user_id):
         size += len(_compact(_named(vault))) + (1 if losses else 0)
         if size > LONGEST_LOSS_BYTES:
-            return {**named, "too_long": True, "links_lost": _links_lost(db, component)}
+            return {**named, "too_long": True, "links_lost": _links_lost(db, component),
+                    "notes_lost": NOTES_LOST}
         losses.append(vault)
     losses.sort(key=_by_id)
     unread = [vault for vault in losses if vault.team and not vault.epochs]
@@ -362,7 +367,7 @@ def _answer(db, user_id) -> dict:
     ends, vaults = time.monotonic() + ANSWER_COUNT_SECONDS, []
     for vault in losses:
         vaults.append({**_named(vault), "whole": vault.whole(), "files": _files(db, vault, ends - time.monotonic())})
-    return {**named, "vaults": vaults, "links_lost": links}
+    return {**named, "vaults": vaults, "links_lost": links, "notes_lost": NOTES_LOST}
 
 
 def _files(db, vault: _Vault, seconds: float) -> Optional[int]:

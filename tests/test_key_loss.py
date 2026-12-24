@@ -164,7 +164,7 @@ def test_a_loss_is_named_up_to_the_bound_and_past_it_is_too_long(world, db, monk
     monkeypatch.setattr(key_loss, "LONGEST_LOSS_BYTES", size - 1)
     status, _headers, answer = call(world, me, "GET", path=LOSS)
     assert status == 200 and answer == {"component_id": str(key_loss.key_in_use(db, me)), "too_long": True,
-                                        "links_lost": 0}
+                                        "links_lost": 0, "notes_lost": 0}
     assert key_loss.lost_vaults(db, me) == lost         # the write's own question has no such bound
 
 
@@ -282,7 +282,8 @@ def test_without_a_key_in_use_nothing_is_lost(db, status):
     me, _c = kw.person(db, component=status)
     kw.key_row(db, kw.vault(db, me), me, 1)
     assert key_loss.lost_vaults(db, me) == []
-    assert key_loss._answer(db, me) == {"component_id": None, "vaults": [], "links_lost": 0}
+    assert key_loss._answer(db, me) == {"component_id": None, "vaults": [], "links_lost": 0,
+                                          "notes_lost": 0}
 
 
 def test_an_open_failure_report_stops_a_row_counting_exactly_while_it_stands(db):
@@ -450,7 +451,7 @@ def test_the_loss_route_answers_the_loss(world, db):  # noqa: F811
     db.commit()
     status, headers, answer = call(world, me, "GET", path=LOSS)
     assert status == 200 and "no-store" in headers["cache-control"]
-    assert answer == {"component_id": str(key_loss.key_in_use(db, me)), "links_lost": 0,
+    assert answer == {"component_id": str(key_loss.key_in_use(db, me)), "links_lost": 0, "notes_lost": 0,
                       "vaults": [{"vault_id": str(vid), "epochs": [1], "whole": True, "files": 1}]}
     assert list(answer["vaults"][0]) == ["vault_id", "epochs", "whole", "files"]
     assert world.limits == []

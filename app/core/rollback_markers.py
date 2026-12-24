@@ -68,11 +68,14 @@ The rows (ROWS), each with the question that says whether its state holds now (h
   serves no version-3 wrap cannot open them.
 - ``older-releases-refuse-version-3-wraps``: a version-3 key wrap of any kind exists (app/core/pq_key_wraps_marker.py).
   A release with no reader of them serves none and leaves them behind.
+- ``older-releases-refuse-encrypted-notes``: a note its owner's browser encrypted exists
+  (app/core/note_encryption_marker.py). A release before 0.42.0 shows placeholder text in its place.
 
 Each row asks for the release that introduced it (Row.introduced): 0.37.0 for the first rows, 0.39.0 for
 ``run-administrators``, 0.40.0 for the two of the rooms and ``cases-asking-for-chats``, 0.41.0 for
-``people-group-choices`` and the hybrid keys, 0.42.0 for the two of addresses. A build made before that release asks
-for its own version instead, so it starts on its own data (required_version). A row about records no release up to 0.42
+``people-group-choices`` and the hybrid keys, 0.42.0 for the two of addresses, 0.43.0 for the
+encrypted notes. A build made before that release asks for its own version instead, so it starts on its own data
+(required_version). A row about records no release up to 0.42
 reads (the version-3 wraps and the vaults that only they open) asks for 0.43.0, so that none of them starts on data a
 later release wrote; a release without the reader raises it, the one that brings the reader makes it its own version
 (see ROWS). A build older than the version a row already asks for leaves that row as it is, also when
@@ -111,7 +114,7 @@ from typing import Callable, Optional
 
 from sqlalchemy import text
 
-from app.core import pq_key_wraps_marker, pq_retire_marker, pq_wrap_marker
+from app.core import note_encryption_marker, pq_key_wraps_marker, pq_retire_marker, pq_wrap_marker
 
 TABLE = "data_requirements"
 # The first release that keeps these rows: the oldest that can be gone back to while their state holds.
@@ -137,6 +140,7 @@ ADDRESSES_REMOVED = "addresses-taken-out-of-the-audit-log"
 PQ_WRAPS = pq_wrap_marker.KEY
 PQ_ONLY_VAULTS = pq_retire_marker.KEY
 PQ_KEY_WRAPS = pq_key_wraps_marker.KEY
+ENCRYPTED_NOTES = note_encryption_marker.KEY
 # The settings that narrow what accounts from outside may do, each with the value that narrows (app/core/room_settings.py).
 FROM_OUTSIDE_NARROWED = {"externals_only_through_rooms": True, "external_temp_credentials": False,
                          "external_sftp": False}
@@ -514,6 +518,8 @@ ROWS = (
         "is never rewritten. ALLOW_START_ON_NEWER_DATA starts this version all the same, with its check of the audit "
         "log failing while it runs.",
         _addresses_removed, ("system_settings",), "0.42.0"),
+    Row(ENCRYPTED_NOTES, note_encryption_marker.REASON, note_encryption_marker.UNDO, note_encryption_marker.holds,
+        note_encryption_marker.TABLES, "0.43.0"),
 )
 BY_KEY = {row.key: row for row in ROWS}
 KEYS = tuple(row.key for row in ROWS)
@@ -735,15 +741,17 @@ _CHANGES = {
                               {column: (CREDENTIALS,) for column in (
                                   "is_active", "slot_released_at", "deactivate_at", "expires_at",
                                   "minted_with_admin_power", "user_id")}),
-    # A deleted account's member rows go by the database's ON DELETE CASCADE, which no listener sees: the deletion
-    # itself moves the post-quantum vaults' row (every vault is asked: the rows are gone by then).
+    # A deleted account's member rows and notes go by the database's ON DELETE CASCADE, which no listener sees: the
+    # deletion itself moves the post-quantum vaults' row (every vault is asked: the rows are gone by then) and the
+    # encrypted notes'.
     "users": ((), (CREDENTIALS, PRIVACY, LINKS, RUN_ADMINISTRATORS, SECURE_ROOMS, FROM_OUTSIDE, GROUP_CHOICES,
-                   PQ_ONLY_VAULTS),
+                   PQ_ONLY_VAULTS, ENCRYPTED_NOTES),
               {"role": (CREDENTIALS, RUN_ADMINISTRATORS, FROM_OUTSIDE), "findable_by": (PRIVACY,), "reachable_by": (PRIVACY,),
                "group_addable_by": (GROUP_CHOICES,),
                "public_links_entitled": (LINKS,), "is_active": (RUN_ADMINISTRATORS, SECURE_ROOMS, FROM_OUTSIDE),
                "admin_run_id": (RUN_ADMINISTRATORS,), "room_guest": (SECURE_ROOMS,)}),
     "rooms": ((SECURE_ROOMS,), (SECURE_ROOMS,), {"state": (SECURE_ROOMS,)}),
+    "notes": ((ENCRYPTED_NOTES,), (ENCRYPTED_NOTES,), {"sealed_at": (ENCRYPTED_NOTES,)}),
     "compliance_cases": ((), (CASE_CHATS,), {"status": (CASE_CHATS,)}),
     "compliance_case_scopes": ((CASE_CHATS,), (CASE_CHATS,), {"kind": (CASE_CHATS,), "case_id": (CASE_CHATS,)}),
     **{table: ((LINKS,), (LINKS,), {column: (LINKS,) for column in ("revoked", "expires_at", "owner_id",
@@ -804,6 +812,8 @@ def _moved(obj, which: int) -> tuple:
                 + ((GROUP_CHOICES,) if getattr(obj, "group_addable_by", None) is not None else ())
                 + ((SECURE_ROOMS,) if getattr(obj, "room_guest", None) else ())
                 + ((FROM_OUTSIDE,) if getattr(obj, "role", None) == RoleEnum.EXTERNAL else ()))
+    if table == "notes" and which < 2:          # a readable note, made or deleted, asks nothing
+        return rule[which] if getattr(obj, "sealed_at", None) is not None else ()
     if table == "vaults" and which == 0:
         return (PQ_ONLY_VAULTS,) if getattr(obj, "v3_only_epoch", None) is not None else ()
     if table == "vault_member_keys" and which == 0:

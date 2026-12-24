@@ -40021,6 +40021,23 @@ def _backfill_note_content():
         print(f"⚠ note-content backfill skipped: {first_line(e)}")
 
 
+def _set_encrypted_notes_right():
+    """After an older release ran on them: no encrypted version waits beside a text it may not be of, and what was
+    written over an encrypted note is a note of its own. Best-effort: never block boot. The logic lives in
+    app.core.note_migrations."""
+    try:
+        from app.core.database import get_db_context
+        from app.core.note_migrations import drop_versions_kept_beside, keep_what_was_written_over
+        with get_db_context() as db:
+            drop_versions_kept_beside(db)
+            made = keep_what_was_written_over(db)
+            db.commit()
+            if made:
+                print(f"[OK] {made} text(s) written over encrypted notes by an older release kept as notes")
+    except Exception as e:  # noqa: BLE001 -- the encrypted notes themselves are whole either way
+        print(f"⚠ encrypted notes not set right: {type(e).__name__}")
+
+
 def _backfill_encrypted_names():
     """One-time, idempotent eager encryption of existing plaintext file/folder names in
     STANDARD vaults (so names already on disk before this version stop being stored in
@@ -40413,6 +40430,7 @@ async def lifespan(app: FastAPI):
         else:
             _rehash_plaintext_session_tokens()  # hash any legacy plaintext session tokens at rest (no logout)
             _backfill_note_content()            # seal any legacy plaintext note/link content at rest
+            _set_encrypted_notes_right()        # after an older release ran on notes encrypted in the browser
             _backfill_encrypted_names()
             _backfill_file_checksums()          # seal any legacy plaintext file content checksums at rest
             _purge_audit_log_names()            # strip residual plaintext names from legacy audit-log rows
