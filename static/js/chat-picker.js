@@ -263,7 +263,7 @@
             let out;
             try {
                 out = await apiRequest(`/vaults/${encodeURIComponent(v.id)}/files` + (folder ? `?folder_id=${encodeURIComponent(folder)}` : ''),
-                    { headers, silent: true });
+                    { headers, silent: true, whenFree: true });
             } catch (e) {
                 if (!live() || mine !== B.seq) return;
                 if (v.has_password && /password/i.test((e && e.message) || '')) {

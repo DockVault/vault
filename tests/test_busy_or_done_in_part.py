@@ -49,7 +49,7 @@ ROUTES = {
     ("api_server.py", "grant_vault_permission"): SAFE,           # told and mailed only as the person is added
     ("api_server.py", "revoke_vault_permission"): GONE,
     ("api_server.py", "rotate_vault_encryption_key"): SAFE,      # it always refuses
-    ("api_server.py", "list_vault_files"): READS,
+    ("api_server.py", "_listing_refusals"): READS,               # list_vault_files', on the loop and in a thread
     ("api_server.py", "upload_file"): DONE_IN_PART,
     ("api_server.py", "_complete_chunked_upload"): DONE_IN_PART,
     ("api_server.py", "_serve_file"): DONE_IN_PART,              # only where the share's count was not given back

@@ -1,5 +1,5 @@
 """The page waits and sends again what a busy server refused, where that is safe: every request of an upload, the
-reads of a vault with a password (a listing, a preview), and the lists of notes.
+reads of a vault with a password (a listing, a preview), and the lists of files, of shares and of notes.
 
 Each such request has the vault's password checked, and on a small server the checks go one at a time, so a few people
 uploading into vaults with a password at once may be answered 503 with Retry-After. A file then failed on one such

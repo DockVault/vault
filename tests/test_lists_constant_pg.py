@@ -143,6 +143,33 @@ def _plan(c, sql, params):
     return "\n".join(row[0] for row in c.execute(text("EXPLAIN " + sql), params))
 
 
+@pytest.mark.parametrize("who, path", (
+    ("person", "/shares/shared-with-me"), ("admin", "/shares"), ("person", "/vaults/{vault}/files")))
+def test_a_list_made_in_a_thread_is_the_one_made_on_the_loop(deployment, measured, monkeypatch, who, path):
+    """app/core/long_lists.py: the same bytes and headers, for shares given and received and a folder."""
+    from app.api import api_server
+    from app.core import database, long_lists
+    d = deployment
+    path, who = path.format(vault=d.group_vault), d.admin if who == "admin" else d.people[0]
+    with d.background.begin() as c:
+        for name in ("2025", "2026") if path.endswith("/files") else ():
+            d._ins(c, "folders", vault_id=d.group_vault, name=name)
+    # The session is asked after by its token, and these people have none (tests/test_live_session.py has).
+    asked = []
+    monkeypatch.setattr(api_server, "_user_for_token",
+                        lambda token, db, let_in_before: asked.append(token) or db.get(m.User, who))
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=d.request_engine))
+    lw.answer(d, who, "GET", path)          # the first opening of a vault in a while is noted
+    answers = []
+    for at_once, thread in ((10 ** 9, False), (-1, True)):
+        monkeypatch.setattr(long_lists, "AT_ONCE_ROWS", at_once)
+        status, headers, body, _took, _seen = lw.answer(d, who, "GET", path)
+        assert status == 200, body
+        assert bool(asked) is thread
+        answers.append((body, {k: v for k, v in headers.items() if k != "x-request-id"}))
+    assert answers[0] == answers[1] and len(answers[0][0]) > 100
+
+
 def test_the_credentials_indexes_are_what_their_lookups_read(deployment, measured):
     d = deployment
     someone = d.people[1]

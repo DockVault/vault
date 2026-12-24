@@ -599,6 +599,30 @@ its thread (`tests/test_pool_never_waits_on_the_loop.py` pins the thread's wait 
 hash never waits behind them: its threads are its own (8), and there it waits only for a turn, at most 10 seconds,
 with its request's connection held meanwhile.
 
+**A long list of files or shares is made in parts, off the event loop.** The files of a folder and the shares somebody
+gave or was given are read, their names opened and the answer written row by row, some 0.1 to 0.2 ms each. A list of
+more than 100 rows, or of more than 256 KB of names, is made in parts of at most 500 rows (`app/core/long_lists.py`),
+each in a thread, on a database session of its own and under a place in the memory that long notes and large files
+share, and the event loop answers the others meanwhile. In every part what let the request in is asked again. The rows
+of a part are read by their ids alone. Only the text is kept until the last part is there: the answer is the same as
+before, with the same ETag, which is known only then.
+
+The list is that of one moment, though its parts are read one after the other. The last step looks at all its rows once
+more in one transaction (`REPEATABLE READ`), and reads there what was added, changed, moved or replaced since its
+part was made, by the version PostgreSQL keeps of each row. So a file that a backup program replaces meanwhile is in the
+list, and no database connection is held in a wait. What stands beside a row, as the name of who changed a file, is of
+the moment its part was read.
+
+What is made and not yet taken is counted as for the lists of notes: of the answers above 4 MB one at a time is made
+and sent, beside smaller ones up to 16 MB together. Who waits 20 seconds for that room, for the turn to have a part
+made or for a place in memory is told "busy" (503 with Retry-After, reason `busy`). Meanwhile no database connection is
+held and no list of rows, and the page asks again and keeps what it shows. One such list takes longer than if it were
+made at once, up to twice as long: every part asks again what let the request in, and the others are answered in
+between.
+
+The page does not ask for the open folder again while its last question waits, and after an answer that took long it
+leaves the same folder alone for ten times as long.
+
 **When the system ends a server for lack of memory,** the one-container vault's log says so:
 `app.api.api_server was stopped by the system (signal 9), most likely for lack of memory: this container may use 336
 MiB; stopping the container`. Where the host has less memory than the container's limit, the line says both, for
@@ -798,10 +822,12 @@ twelve files of 60 MB took as long as before.
 **Long lists of notes go out in parts.** A person's notes, the notes sent to them and their note links are answered
 whole, but a list with more than 256 KiB of text, or more than 1,000 rows, is read, decrypted and sent 512 KiB at a
 time, the next part when the client has taken the last. One part is made at a time, and takes a place as above for that
-moment only, however slowly its client reads. What waits for the clients is counted apart: 16 MiB together, 4 MiB and
-three lists for one account; one larger answer counts as 4 MiB, one such at a time. A list that gets no room within 20
-seconds is answered `503` with the reason `busy`. A client that takes nothing for a minute loses the connection; one
-that takes less than 64 KiB a second does after half a minute, if somebody else waits for its room.
+moment only, however slowly its client reads. What waits for the clients is counted apart, as long as it is in the
+answer: 16 MiB together, 4 MiB and three lists for one account; one larger answer counts as 4 MiB, one such at a time.
+A list that waits 20 seconds for its room or its turn is answered `503` with the reason `busy`. A client that takes
+nothing for a minute loses the connection, and a slow one that goes on taking does not. Only if somebody else waits for
+room do those give way that have taken less than 64 KiB a second for half a minute, or so little of an answer above 4
+MiB that it would not be through in a minute: the slowest first, and no more of them than it takes.
 
 The other two forms the framework writes to `/tmp`, a brand's logo and an email image, take places among the small
 ones. A file sent to an upload link with `curl` does not go through `/tmp`: it is read as it arrives and stored in

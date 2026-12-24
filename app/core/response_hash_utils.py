@@ -31,8 +31,11 @@ import hashlib
 import json
 from typing import Any, Union, List
 from fastapi import Request, Response
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+
+from app.core.long_lists import InPieces, PIECE_BYTES
 
 
 def compute_response_hash(data: Any) -> str:
@@ -185,6 +188,72 @@ def create_not_modified_response() -> Response:
             "Cache-Control": "no-cache"
         }
     )
+
+
+class JsonList:
+    """The answer the web framework makes of a route that returns a list, written item by item. One ``json.dumps`` of a
+    whole long list lets no other thread run until it is done, the event loop's neither, and holds the text twice."""
+
+    _begin, _between, _end = b"[", b",", b"]"
+
+    def __init__(self):
+        self._pieces, self._piece, self._empty = [], bytearray(self._begin), True
+
+    def text(self, item) -> bytes:
+        """What ``item`` is in the answer."""
+        return JSONResponse(jsonable_encoder(item)).body
+
+    def add(self, items: list) -> None:
+        """The next items. ``items`` is empty afterwards: each is let go once it is written."""
+        items.reverse()
+        while items:
+            item = items.pop()
+            self.add_text(self.text(item), item)
+
+    def add_text(self, text: bytes, _item=None) -> None:
+        """The next item, as ``text`` made it."""
+        if not self._empty:
+            self._piece += self._between
+        self._piece += text
+        self._empty = False
+        if len(self._piece) >= PIECE_BYTES:
+            self._pieces.append(bytes(self._piece))
+            self._piece.clear()
+
+    def _all(self) -> List[bytes]:
+        return [*self._pieces, bytes(self._piece + self._end)]
+
+    def answer(self) -> Response:
+        return InPieces(self._all())
+
+
+class ItemsWithETag(JsonList):
+    """The answer of a list ``{"items": [...]}``: 304 when the caller has it already, else the list with its ETag. Byte
+    for byte what ``compute_response_hash`` and ``create_cached_response`` make of ``{"items": items}``."""
+
+    _begin, _between, _end = b'{"items": [', b", ", b"]}"
+
+    def __init__(self, request: Request):
+        super().__init__()
+        self._request, self._digest = request, hashlib.sha256(self._begin)
+
+    def text(self, item) -> bytes:
+        return json.dumps(item, default=str).encode("utf-8")
+
+    def add_text(self, text: bytes, item=None) -> None:
+        if not self._empty:
+            self._digest.update(self._between)
+        # The mark is made of the item with its keys in order. Kept beside each text, that would be the list twice.
+        item = json.loads(text) if item is None else item
+        self._digest.update(json.dumps(item, default=str, sort_keys=True).encode("utf-8"))
+        super().add_text(text)
+
+    def answer(self) -> Response:
+        self._digest.update(self._end)
+        etag = self._digest.hexdigest()
+        if check_if_none_match(self._request, etag):
+            return create_not_modified_response()
+        return InPieces(self._all(), headers={"ETag": f'"{etag}"', "Cache-Control": "no-cache"})
 
 
 # Convenience function combining hash check and response creation

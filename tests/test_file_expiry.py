@@ -626,7 +626,7 @@ SERVICE = _code((ROOT / "app" / "services" / "vault_service.py").read_text(encod
 
 # (source, function head, how many times it must consult the rule)
 _READ_PATHS = [
-    (API, "async def list_vault_files(", 1),
+    (API, "def _rows_in(", 1),                      # what a folder holds, for its list
     (API, "async def _serve_file(", 1),             # the body of both the download and the preview route
     (API, "async def get_file_info(", 1),
     (API, "async def preview_render_file(", 1),

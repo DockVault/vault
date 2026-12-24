@@ -339,19 +339,21 @@ class DownloadSession:
     A temporary credential's session is asked about at the first piece already: let in in its last idle minute, the
     download would find it idle at the first question, before its own use of it was written (note_use).
 
-    ``ask(claims, stored)`` answers with the stored token of the session the download goes on with, or None."""
+    ``ask(claims, stored)`` answers with the stored token of the session the download goes on with, or None. A long
+    list, which has few parts and may have waited for the first, is asked about at every one: ``every`` 0."""
 
-    def __init__(self, token: str, ask=None, clock=time.monotonic):
+    def __init__(self, token: str, ask=None, clock=time.monotonic, every: float = None):
         from app.core.session_hash_utils import hash_session_token
         self._claims = session_claims(b"Bearer " + token.encode("latin-1", "replace"))
         self._stored = hash_session_token(self._claims["session_token"]) if self._claims else None
         self._ask, self._clock = ask, clock
+        self._every = DOWNLOAD_RECHECK_SECONDS if every is None else every
         self._asked_at = clock()     # the route that serves the download has just asked
         if self._claims and self._claims.get("is_temporary", False):
-            self._asked_at -= DOWNLOAD_RECHECK_SECONDS
+            self._asked_at -= self._every
 
     def _due(self) -> bool:
-        return self._clock() - self._asked_at >= DOWNLOAD_RECHECK_SECONDS
+        return self._clock() - self._asked_at >= self._every
 
     def ended(self) -> bool:
         """Whether the session has ended, where it is time to ask; else False. It waits for the database: from the

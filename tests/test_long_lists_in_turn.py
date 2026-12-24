@@ -1,0 +1,603 @@
+"""Offline: whose turn it is among long lists, whose client is let go, and that no list is ever shorter than it says
+(app/core/long_lists.py). Each test names the change to the code that it notices and the others do not.
+
+  * a client that takes steadily gets the whole list however slow its line is; one that takes nothing, or keeps others
+    waiting for hardly anything, is let go, and no more of them than the one who waits needs;
+  * what waits for its client is counted as it was written, not as it is stored; who waits for room keeps nothing, and
+    who has left does not wait;
+  * what cannot be made in the middle breaks the answer off;
+  * in every part the session is asked after again, on a session of the database that is not the request's.
+"""
+import asyncio
+import json
+import uuid
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from _async_run import run_coroutine
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_host_accounts import _insert, _person, world  # noqa: E402,F401
+from test_long_lists import _lists, _long, _rows, _sent  # noqa: E402
+from test_long_lists_whole import _got, _list, _raw, _request, folder, places, signed_in  # noqa: E402,F401
+
+from app.api import api_server as api  # noqa: E402
+from app.core import database, forms_in_memory as fm, hash_slots, live_session  # noqa: E402
+from app.core import long_lists as ll, models as m, response_hash_utils as R  # noqa: E402
+from app.core.paging import Page  # noqa: E402
+
+pytestmark = pytest.mark.unit
+KiB, MiB = 1024, 1024 * 1024
+
+
+def _body(sent):
+    return b"".join(one.get("body", b"") for one in sent)
+
+
+def _whole(rows, read, account="ada", lists=None):
+    return ll.WholeList(account, lambda s: None, lambda s, who: [(key, "", size) for key, size in rows],
+                        lambda s, who, keys: read(keys), R.JsonList(), lists=lists)
+
+
+@pytest.fixture
+def no_database(monkeypatch):
+    class Session:
+        def close(self):
+            pass
+        rollback = close
+
+        def get_transaction(self):
+            return None
+
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="none"))
+    monkeypatch.setattr(database, "SessionLocal", Session)
+
+
+def _piece(size):
+    return {"type": "http.response.body", "body": b"x" * size}
+
+
+# ---- the numbers -------------------------------------------------------------------------------------------------
+
+def test_the_numbers_are_those_of_the_paper():
+    """docs/resource-budgets.md names them. One that is changed is changed there too."""
+    assert (ll.SHORT_BYTES, ll.SHORT_ROWS, ll.PART_BYTES, ll.PART_ROWS) == (256 * KiB, 1000, 512 * KiB, 500)
+    assert (ll.TOGETHER, ll.ONE_ACCOUNT, ll.OPEN_OF_ONE, ll.MOST_WAITING_OF_ONE) == (16 * MiB, 4 * MiB, 3, 16)
+    assert (ll.WAIT_SECONDS, ll.STILL_SECONDS, ll.LARGE_THROUGH_SECONDS) == (20, 60, 60)
+    assert (ll.SLOW_BYTES_A_SECOND, ll.SLOW_AFTER_SECONDS, ll.SLOW_WINDOW_SECONDS) == (64 * KiB, 30, 10)
+    assert (ll.AT_ONCE_ROWS, ll.PIECE_BYTES, ll.TAKEN_BYTES, ll.LOOKS) == (100, 256 * KiB, 32 * KiB, 4)
+    assert ll.LISTED == (MiB, 5, None) and ll.PART_OF_ROWS == (3000 * KiB + 24 * KiB, 5, None)
+    assert (ll.ROW_TEXT, ll.ROW_MADE, ll.MAKING_TRIES) == (KiB, 4 * KiB, 3)
+
+
+# ---- nothing is missing, or the answer breaks off ----------------------------------------------------------------
+
+def test_a_part_longer_than_a_piece_comes_whole():
+    """(a byte lost at the edge of a piece)"""
+    text = "".join(chr(97 + i % 26) for i in range(1_000_000))
+    got = run_coroutine(_sent(_long(count=2, size=600_000, read=lambda ids: [{"id": i, "body": text} for i in ids])))
+    assert json.loads(_body(got)) == {"notes": [{"id": i, "body": text} for i in (0, 1)]}
+    assert max(len(one.get("body", b"")) for one in got) == ll.TAKEN_BYTES
+
+
+@pytest.mark.parametrize("refusals, whole", ((1, True), (2, True), (3, False)))
+def test_no_memory_in_the_middle_is_tried_three_times_and_never_makes_a_shorter_list(refusals, whole):
+    """(one try; the part left out in silence)"""
+    lists, places = _lists()
+    take, left, sent = places.take, [refusals], []
+
+    async def short(*args, **kw):
+        if places.taken and left[0]:
+            left[0] -= 1
+            raise fm.NoRoom()
+        return await take(*args, **kw)
+    places.take = short
+
+    async def send(message):
+        sent.append(message)
+    if whole:
+        run_coroutine(_sent(_long(lists=lists), send=send))
+        assert len(json.loads(_body(sent))["notes"]) == 40
+    else:
+        with pytest.raises(ConnectionError):
+            run_coroutine(_sent(_long(lists=lists), send=send))
+        assert sent and all(one.get("more_body", True) for one in sent)
+
+
+def test_before_the_first_byte_there_is_one_wait_for_memory():
+    lists, places = _lists()
+    asked_for = []
+
+    async def none(*args, **_kw):
+        asked_for.append(args)
+        raise fm.NoRoom()
+    places.take = none
+    with pytest.raises(hash_slots.Busy):
+        run_coroutine(_sent(_long(lists=lists)))
+    assert len(asked_for) == 1
+
+
+def test_a_page_of_a_long_list_says_how_many_there_are(world, monkeypatch):
+    w = world
+    ada = _person(w, "ada")
+    for i in range(3):
+        _insert(w, "notes", owner_id=ada, title=f"n{i}", body="x", adopted=True, is_favorite=False,
+                created_at=datetime(2026, 1, 1), updated_at=datetime(2026, 1, 1))
+    for short in (ll.SHORT_ROWS, -1):
+        monkeypatch.setattr(ll, "SHORT_ROWS", short)
+        with w.factory() as db:
+            got = run_coroutine(api.list_notes(request=None, current_user=db.get(m.User, ada), db=db, page=Page(1, 1)))
+        assert isinstance(got, ll.LongList) == (short < 0)
+        got = json.loads(_body(run_coroutine(_sent(got)))) if short < 0 else got
+        assert {k: v for k, v in got.items() if k != "notes"} == {"total": 3, "skip": 1, "limit": 1}
+
+
+# ---- who may still see it ----------------------------------------------------------------------------------------
+
+def test_the_answer_hands_on_whether_the_session_ended():
+    db = SimpleNamespace(close=lambda: None)
+    long = ll.answer(db, "notes", _rows(3, ll.SHORT_BYTES), lambda s, ids: [], {}, "ada", ended=lambda: True)
+    with pytest.raises(ConnectionError):
+        run_coroutine(_sent(long))
+
+
+@pytest.mark.parametrize("route", ("list_notes", "list_received_notes", "list_note_links"))
+def test_a_session_that_ended_while_its_list_waited_gets_no_part_at_all(world, monkeypatch, route):
+    """(the token not handed over; asked for the first time after 15 seconds, as a download is)"""
+    w = world
+    ada, asked_for = _person(w, "ada"), []
+    monkeypatch.setattr(live_session, "session_claims", lambda _bearer: {"session_token": "s"})
+    monkeypatch.setattr(live_session, "_ask_for_a_download", lambda claims, _stored: asked_for.append(claims))
+    monkeypatch.setattr(ll, "SHORT_ROWS", -1)
+    page = {} if route == "list_note_links" else {"page": None}
+    with w.factory() as db:
+        long = run_coroutine(getattr(api, route)(request=_request(), current_user=db.get(m.User, ada), db=db, **page))
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+    with pytest.raises(ConnectionError):
+        run_coroutine(_sent(long, send=send))
+    assert asked_for == [{"session_token": "s"}] and not sent
+
+
+def _my_shares(w):
+    with w.factory() as db:
+        return run_coroutine(_raw(api.list_my_shares)(request=_request(), current_user=db.get(m.User, w.olga), db=db))
+
+
+def test_my_shares_are_mine_and_the_newest_first(signed_in, monkeypatch):
+    """(everybody's shares, or in no order: on the event loop and in parts)"""
+    w = signed_in
+    w.who = "olga"
+    shares = w.md.tables["shares"]
+    with w.engine.begin() as c:
+        first = dict(c.execute(shares.select()).mappings().one())
+    more = {k: v for k, v in first.items() if k != "id"}
+    theirs = _insert(w, "shares", **{**more, "creator_id": w.max})
+    newer, older = (_insert(w, "shares", **{**more, "created_at": first["created_at"] + timedelta(hours=by)})
+                    for by in (1, -1))
+    want = [str(one) for one in (newer, first["id"], older)]
+    assert [one["id"] for one in _my_shares(w)] == want and str(theirs) not in want
+    monkeypatch.setattr(ll, "AT_ONCE_ROWS", -1)
+    assert [one["id"] for one in json.loads(_got(_my_shares(w))[2])] == want
+
+
+def test_the_session_is_asked_after_in_every_part_of_my_shares(signed_in, monkeypatch):
+    w = signed_in
+    w.who = "olga"
+    monkeypatch.setattr(ll, "AT_ONCE_ROWS", -1)
+    long = _my_shares(w)
+    rows = long._rows
+
+    def then_ends(*args):
+        w.ended = True
+        return rows(*args)
+    long._rows = then_ends
+    with pytest.raises(HTTPException) as refused:
+        _got(long)
+    assert refused.value.status_code == 401
+
+
+def test_a_part_asks_nothing_of_the_requests_own_session(world, monkeypatch):
+    """(it is closed, and one used again in a thread takes a connection nobody gives back)"""
+    w = world
+    ada = _person(w, "ada")
+    tag = _insert(w, "note_link_tags", name="Open", is_active=True)
+    _insert(w, "note_public_links", owner_id=ada, token_hash=uuid.uuid4().hex, token_len=24, title_snapshot="t",
+            body_snapshot="b", created_at=datetime.utcnow(), tag_id=tag)
+    monkeypatch.setattr(ll, "SHORT_ROWS", -1)
+    with w.factory() as db:
+        long = run_coroutine(api.list_note_links(request=None, current_user=db.get(m.User, ada), db=db))
+
+        def used(*_args, **_kw):
+            raise AssertionError("the request's own session is used in a part")
+        monkeypatch.setattr(db, "query", used)
+        assert len(json.loads(_body(run_coroutine(_sent(long))))["links"]) == 1
+
+
+# ---- slow clients ------------------------------------------------------------------------------------------------
+
+def _after(seconds):
+    async def send(_message):
+        await asyncio.sleep(seconds)
+    return send
+
+
+def _fast(monkeypatch, **seconds):
+    monkeypatch.setattr(ll, "_LOOK_SECONDS", 0.01)
+    for name, value in seconds.items():
+        monkeypatch.setattr(ll, name, value)
+
+
+def test_a_slow_line_is_not_one_that_stands_still(monkeypatch):
+    """A piece of 256 KiB takes longer than the 60 seconds on a line of 4 KiB a second, and is taken all the same.
+    (the time counted for a whole piece; added up over the pieces)"""
+    _fast(monkeypatch, STILL_SECONDS=0.2)
+    lists, _ = _lists()
+
+    async def go():
+        async with lists.going_out("ada", MiB) as out:
+            await out.taken(_after(0.1), _piece(ll.PIECE_BYTES))
+            for _ in range(3):
+                await out.taken(_after(0.1), _piece(1))
+    run_coroutine(go())
+
+
+def test_a_whole_answer_too_loses_a_client_that_stands_still(no_database, monkeypatch):
+    _fast(monkeypatch, STILL_SECONDS=0.1)
+    lists, _ = _lists()
+
+    async def go():
+        with pytest.raises(ConnectionError):
+            await asyncio.wait_for(_sent(_whole(_rows(3, 10), dict.fromkeys, lists=lists), send=_after(3600)), 5)
+        assert not lists._out
+    run_coroutine(go())
+
+
+def test_a_hold_up_of_the_server_itself_counts_two_seconds_at_most(monkeypatch):
+    lists, _ = _lists()
+    now = [0.0]
+
+    def clock():
+        now[0] += 100.0
+        return now[0]
+    monkeypatch.setattr(ll, "_clock", clock)
+    monkeypatch.setattr(ll, "_LOOK_SECONDS", 0.05)
+
+    async def go():
+        out = ll.GoingOut(lists, "ada", MiB)
+        await out.taken(_after(0.08), _piece(1))
+        assert out._waited <= 2 * ll.COUNTED_AT_ONCE == 4
+    run_coroutine(go())
+
+
+def test_a_client_that_takes_steadily_stays_though_others_wait(monkeypatch):
+    """(what it took not counted; nobody given the 30 seconds)"""
+    _fast(monkeypatch, SLOW_AFTER_SECONDS=0.1, SLOW_WINDOW_SECONDS=0.05)
+    lists, _ = _lists()
+
+    async def go():
+        async with lists.going_out("ada", 4 * MiB) as out:
+            lists._out += [ll.GoingOut(lists, str(n), 4 * MiB) for n in range(3)]
+            lists._line.append(("ben", 4 * MiB, asyncio.Event()))
+            for _ in range(8):                             # 20 KiB in 20 ms: a MiB a second, for longer than the 0.1 s
+                await out.taken(_after(0.02), _piece(20 * KiB))
+            assert not out.is_slow() and out._waited > 0.1
+            lists._line.clear()
+    run_coroutine(go())
+
+
+def _slow(lists, account, size, rate):
+    """An answer whose client takes ``rate`` bytes a second, for longer than the 30 seconds."""
+    out = ll.GoingOut(lists, account, size)
+    out._waited, out._sent = 40.0, 40 * rate
+    return out
+
+
+def test_who_gives_way_and_for_whom():
+    lists, _ = _lists()
+    out, w, x, y = (_slow(lists, who, 4 * MiB, 1) for who in ("ada", "w", "x", "y"))
+    fast = [ll.GoingOut(lists, who, 4 * MiB) for who in ("w", "x", "y")]
+    lists._out = [out, *fast]
+    for waits, so in ((("ben", MiB), True), (("ada", MiB), False), (("w", MiB), False)):
+        lists._line = [(*waits, None)]                     # ada's own next one, or w's who has 4 MiB, waits for itself
+        assert out._gives_way() is so, waits
+    lists._line = [("ben", MiB, None)]
+    lists._out = [out]
+    assert not out._gives_way(), "there is room"
+    lists._out = [out, *fast, ll.GoingOut(lists, "z", 4 * MiB)]
+    assert not out._gives_way(), "there would be none without it either"
+    small = _slow(lists, "ada", MiB, 1)
+    lists._out, lists._line = [small, *fast, ll.GoingOut(lists, "z", 4 * MiB)], [("ada", MiB, None)]
+    assert not small._gives_way(), "nobody's own list for their next one"
+    lists._line = [("ben", MiB, None)]
+    lists._out = [w, x, y, out]
+    assert sum(one._gives_way() for one in lists._out) == 1, "one is enough"
+
+
+def test_several_that_stand_in_the_way_together_go_the_slowest_first_and_no_more_than_it_takes():
+    """Where no one of them makes enough room, several do. (one alone looked at: none goes, and the others wait)"""
+    lists, _ = _lists()
+    small = [_slow(lists, f"p{n}", MiB, rate=1000 * (16 - n)) for n in range(16)]
+    lists._out, lists._line = list(small), [("ben", 9 * MiB, None)]
+    go = [one for one in small if one._gives_way()]
+    assert go == small[-4:], "4 MiB is what a large one is counted as"
+    large = _slow(lists, "large", 9 * MiB, rate=50_000)
+    lists._out = small[-12:] + [large]
+    assert [one for one in lists._out if one._gives_way()] == [large], "the small ones would not do, it does alone"
+
+
+# ---- turns -------------------------------------------------------------------------------------------------------
+
+def test_what_grows_in_the_writing_waits_for_the_room_it_takes_and_keeps_nothing_meanwhile():
+    """Some characters are one byte in a text and six in the answer. (more held than the 16 MiB)"""
+    lists, _ = _lists()
+    text, made, most = "\x01" * (300 * KiB), [], [0]
+
+    def read(ids):
+        made.append(ids)
+        return [{"id": i, "body": text} for i in ids]
+
+    async def send(_message):
+        most[0] = max(most[0], sum(one.size for one in lists._out))
+        await asyncio.sleep(0)
+
+    async def go():
+        await asyncio.gather(*(_sent(_long(count=3, size=600 * KiB, lists=lists, account=str(n), read=read), send=send)
+                               for n in range(20)))
+    run_coroutine(go())
+    assert 10 * MiB < most[0] <= ll.TOGETHER
+    assert len(made) == 20 * (3 + 1), "the first part is made again, and then the room is asked for as it is"
+
+
+def test_who_waits_for_room_keeps_no_rows(no_database):
+    """(the rows asked for before there is room, and kept)"""
+    lists, _ = _lists()
+    alive, most = [0], [0]
+
+    class Rows(list):
+        def __init__(self, *args):
+            super().__init__(*args)
+            alive[0] += 1
+            most[0] = max(most[0], alive[0])
+
+        def __del__(self):
+            alive[0] -= 1
+
+    async def go():
+        lists._out = [ll.GoingOut(lists, "ada", 1) for _ in range(3)]
+        long = [ll.WholeList("ada", lambda s: None, lambda s, who: Rows([(1, "", 1)]), lambda s, who, keys: {1: 1},
+                             R.JsonList(), lists=lists) for _ in range(5)]
+        waiting = [asyncio.ensure_future(_sent(one)) for one in long]
+        while len(lists._line) < 5:
+            await asyncio.sleep(0.01)
+        assert most[0] == 1 and not alive[0]
+        lists._out.clear()
+        for got in await asyncio.gather(*waiting):
+            assert _body(got) == b"[1]"
+    run_coroutine(go())
+    assert not alive[0] and not lists._out and not lists._makers
+
+
+def test_a_whole_list_counts_what_is_written_and_a_row_made_again_once(no_database):
+    """(only what the rows were said to take; what was made of an older version counted on)"""
+    lists, _ = _lists()
+    held, text = [], "x" * 4000
+
+    def read(keys):
+        held.append(lists._out[0].size)
+        return {key: {"id": key, "text": text} for key in keys}
+    run_coroutine(_sent(_whole([(n, 0) for n in range(ll.PART_ROWS * 3)], read, lists=lists)))
+    assert held[0] == ll.PART_ROWS * 3 * ll.ROW_TEXT and held[1] > ll.PART_ROWS * len(text)
+    assert held[2] > 2 * ll.PART_ROWS * len(text)
+    again = _whole([], lambda keys: {key: {"id": key, "text": text} for key in keys}, lists=lists)
+    again._make(None, None, [(1, "a")])
+    once = again._bytes
+    again._make(None, None, [(1, "b")])
+    assert again._bytes == once > len(text)
+
+
+@pytest.mark.parametrize("kind", ("in parts", "whole"))
+def test_who_has_left_waits_no_longer(no_database, kind):
+    lists, _ = _lists()
+
+    async def left():
+        return {"type": "http.disconnect"}
+
+    async def go():
+        lists._out = [ll.GoingOut(lists, "ada", 1) for _ in range(3)]
+        long = _long(lists=lists) if kind == "in parts" else _whole(_rows(3, 10), dict.fromkeys, lists=lists)
+        got = await asyncio.wait_for(_sent(long, receive=left), 5)
+        assert [one.get("status") for one in got] == [499, None] and not lists._line and len(lists._out) == 3
+    run_coroutine(go())
+
+
+@pytest.mark.parametrize("kind", ("in parts", "whole"))
+def test_nothing_is_made_for_who_left_before_the_turn_came(no_database, monkeypatch, kind):
+    """(a part made for nobody while others wait for theirs)"""
+    lists, places = _lists()
+    made = []
+
+    def read(keys):
+        made.append(keys)
+        return [] if kind == "in parts" else {}
+    first = _whole(_rows(3, 10), read, lists=lists)
+    monkeypatch.setattr(first, "_rows", lambda s, who: made.append("rows") or [])
+
+    async def go():
+        left = asyncio.Event()
+
+        async def receive():
+            await left.wait()
+            return {"type": "http.disconnect"}
+        async with lists._making:
+            asked = asyncio.ensure_future(_sent(_long(lists=lists, read=read) if kind == "in parts" else first,
+                                                receive=receive))
+            await asyncio.sleep(0.02)
+            left.set()
+            await asyncio.sleep(0.02)
+        got = await asyncio.wait_for(asked, 5)
+        assert [one.get("status") for one in got] == [499, None]
+        assert not made and not places.taken and not lists._out and not lists._makers
+    run_coroutine(go())
+
+
+def test_the_pieces_end_when_the_client_leaves():
+    async def go():
+        left, sent, made = asyncio.Event(), [], []
+
+        async def receive():
+            await left.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+            left.set()
+            await asyncio.sleep(0)
+
+        def read(ids):
+            made.append(ids)
+            return [{"id": i, "body": "x" * 1_000_000} for i in ids]
+        await _sent(_long(count=3, size=1_100_000, read=read), receive=receive, send=send)
+        assert len(made) == 1 and sum(len(one.get("body", b"")) for one in sent) <= ll.PIECE_BYTES
+    run_coroutine(go())
+
+
+def test_the_room_is_asked_for_by_the_longest_part():
+    async def go():
+        lists, _ = _lists()
+        lists._out, sent = [ll.GoingOut(lists, "ben", 5 * MiB)], []
+
+        async def send(message):
+            sent.append(message)
+        long = ll.LongList("notes", [(1, 10), (2, 5 * MiB)], lambda ids: [{"id": i} for i in ids], {}, "ada", lists)
+        asked = asyncio.ensure_future(_sent(long, send=send))
+        await asyncio.sleep(0.1)
+        assert not sent, "one of more than 4 MiB at a time"
+        lists._out.clear()
+        await asked
+        assert sent
+    run_coroutine(go())
+
+
+def test_who_has_none_on_its_way_goes_before_who_has_one():
+    async def go():
+        lists, _ = _lists()
+        lists._served.update(ben=9, ada=1)
+        lists._out = [ll.GoingOut(lists, "ada", 1), *(ll.GoingOut(lists, str(n), 4 * MiB) for n in range(4))]
+        order = []
+
+        async def one(account):
+            async with lists.going_out(account, 1):
+                order.append(account)
+        waiting = [asyncio.ensure_future(one(who)) for who in ("ada", "ben")]
+        await asyncio.sleep(0.01)
+        assert not order
+        lists._out[1].holds(MiB)
+        await asyncio.gather(*waiting)
+        assert order == ["ben", "ada"]
+    run_coroutine(go())
+
+
+def test_one_account_waits_with_sixteen_and_is_busy_after():
+    async def go():
+        lists, _ = _lists()
+        lists._out = [ll.GoingOut(lists, "ada", 1) for _ in range(3)]
+        waiting = [asyncio.ensure_future(_sent(_long(lists=lists))) for _ in range(16)]
+        await asyncio.sleep(0.01)
+        with pytest.raises(hash_slots.Busy):
+            await asyncio.wait_for(_sent(_long(lists=lists)), 1)
+        lists._out.clear()
+        await asyncio.gather(*waiting)
+    run_coroutine(go())
+
+
+def test_the_wait_for_room_ends_after_its_time(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(ll, "_clock", lambda: now[0])
+
+    async def go():
+        lists, _ = _lists()
+        lists._out = [ll.GoingOut(lists, "ada", 1) for _ in range(3)]
+        waits = asyncio.ensure_future(_sent(_long(lists=lists)))
+        now[0] = 19.9
+        await asyncio.sleep(0.3)
+        assert not waits.done()
+        now[0] = 40.0
+        with pytest.raises(hash_slots.Busy):
+            await asyncio.wait_for(waits, 1)
+    run_coroutine(go())
+
+
+def test_who_waits_for_the_turn_to_make_a_part_keeps_no_place_in_memory():
+    """(the place taken first: a note or a file that comes in waits for lists that only wait themselves)"""
+    import time
+    lists, places = _lists()
+    most = [0]
+
+    def read(ids):
+        most[0] = max(most[0], places.held)
+        time.sleep(0.002)
+        return [{"id": i} for i in ids]
+
+    async def go():
+        await asyncio.gather(*(_sent(_long(lists=lists, account=str(n), read=read)) for n in range(10)))
+    run_coroutine(go())
+    assert most[0] == 1 and not places.held and not lists._makers
+
+
+def test_one_account_with_many_lists_stands_in_the_line_for_making_once(monkeypatch):
+    """(first come, first served)"""
+    lists, _ = _lists()
+    order = []
+
+    async def go():
+        async with lists._making:
+            asked = [asyncio.ensure_future(lists.made(lambda who=who: order.append(who), who, 1))
+                     for who in ["ada"] * 6 + ["ben", "cy"]]
+            await asyncio.sleep(0.01)
+        await asyncio.gather(*asked)
+        assert order[:3] == ["ada", "ben", "cy"] and len(order) == 8 and not lists._makers
+        monkeypatch.setattr(ll, "WAIT_SECONDS", 0.05)
+        async with lists._making:
+            with pytest.raises(hash_slots.Busy):
+                await lists.made(lambda: None, "ada", 1)
+        assert await lists.made(lambda: 7, "ada", 1) == 7
+        monkeypatch.setattr(ll, "WAIT_SECONDS", 20)
+        async with lists._making:
+            asked = [asyncio.ensure_future(lists.made(lambda: None, "ada", 1)) for _ in range(17)]
+            await asyncio.sleep(0.01)
+            with pytest.raises(hash_slots.Busy):
+                await asyncio.wait_for(lists.made(lambda: None, "ada", 1), 1)
+        await asyncio.gather(*asked)
+    run_coroutine(go())
+
+
+# ---- through the whole application -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kind", ("in parts", "whole"))
+def test_busy_while_the_answer_is_made_reaches_the_client_as_busy(no_database, monkeypatch, kind):
+    """The refusal comes when the route has long returned, out of its answer."""
+    from _lists_world import _asgi
+
+    async def full(*_args):
+        raise hash_slots.Busy("no room was free for one more long answer")
+    monkeypatch.setattr(ll.Lists, "_room", full)
+
+    async def route():
+        return _long() if kind == "in parts" else _whole(_rows(1, 1), dict.fromkeys, lists=_lists()[0])
+    api.app.add_api_route("/a-long-list", route, methods=["GET"])
+    mine = api.app.router.routes.pop()
+    api.app.router.routes.insert(0, mine)
+    try:
+        status, headers, body = _asgi("GET", "/a-long-list")
+    finally:
+        api.app.router.routes.remove(mine)
+    assert status == 503 and int(headers["retry-after"]) > 0 and json.loads(body)["reason"] == "busy"

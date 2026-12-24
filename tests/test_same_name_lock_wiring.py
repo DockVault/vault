@@ -91,5 +91,5 @@ def test_a_direct_upload_takes_over_nothing_and_always_lets_go():
 
 def test_the_listing_hides_only_the_viewers_own_browser_uploads():
     body = API[API.index("_marker_rows = _um.list_folder(vault_id, folder_uuid)"):]
-    body = body[:body.index("response_data = {'items': items}")]
-    assert 'if _r.get("web") and _r.get("member_id") == str(current_user.id):\n                        continue' in body
+    body = body[:body.index("return items\n")]
+    assert 'if _r.get("web") and _r.get("member_id") == str(current_user.id):\n                    continue' in body

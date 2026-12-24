@@ -64,6 +64,7 @@ from app.core import vault_attempt_throttle
 from app.core import link_terminal
 from app.core import page_files
 from app.core import lock_wait
+from app.core import long_lists
 from app.core import one_at_a_time
 from app.core.link_attempts import LOCKED_DETAIL, LinkAttempts
 from app.core.sign_in_lockout import source_of
@@ -151,7 +152,7 @@ from app.core.temp_scope import require_vault_cap, scope_denials_as_filter
 from app.api.answers import HeldChange, HeldChanges, SecondFactorAccepted, SignInStep
 from app.api.user_management_api import router as user_management_router
 from app.core.paths import PROJECT_ROOT
-from app.core.response_hash_utils import handle_conditional_response, compute_response_hash, check_if_none_match, create_cached_response, create_not_modified_response
+from app.core.response_hash_utils import handle_conditional_response, ItemsWithETag, JsonList
 
 # Global tracking for active operations
 import threading
@@ -23961,6 +23962,7 @@ def _share_notice_context(share) -> dict:
 
 @app.get("/shares")
 async def list_my_shares(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -23968,7 +23970,31 @@ async def list_my_shares(
     create). A temp session owns no shares."""
     if getattr(current_user, "_is_temp_session", False):
         return []
-    shares = db.query(Share).filter(Share.creator_id == current_user.id).order_by(Share.created_at.desc()).all()
+    who = current_user.id
+
+    def given(session):
+        return session.query(Share).filter(Share.creator_id == who).order_by(Share.created_at.desc())
+    if long_lists.goes_at_once(db, (given(db), ())):
+        return _my_shares(db, given(db).all())
+    db.close()
+    return _long_list_of_shares(
+        request, who, lambda session: given(session).with_entities(Share.id, long_lists.version_of(Share)).all(),
+        lambda session, ids: {uuid.UUID(card["id"]): card
+                              for card in _my_shares(session, _these(given(session), Share, ids))})
+
+
+def _long_list_of_shares(request, who, ids, cards):
+    """The answer of a list of the account ``who`` whose cards are ``cards(session, ids)``, {id: card}, of the ids and
+    versions ``ids(session)`` (app/core/long_lists.py). Their names are of vaults that are not zero-knowledge, so none
+    is long. Whether the session still stands is asked before each part."""
+    return long_lists.WholeList(
+        who, lambda session: _user_for_token(_bearer_credentials(request).credentials, session, let_in_before=True),
+        lambda session, _user: [(*one, 0) for one in ids(session)],
+        lambda session, _user, some: cards(session, some), JsonList())
+
+
+def _my_shares(db: Session, shares) -> list:
+    """The cards of list_my_shares for these ``shares``."""
     # One GROUP BY for all the creator's shares instead of a COUNT per row.
     from sqlalchemy import func as _func
     ids = [s.id for s in shares]
@@ -24354,6 +24380,7 @@ def _shared_available_dict(db: Session, share: Share) -> Optional[dict]:
 
 @app.get("/shares/shared-with-me")
 async def list_shared_with_me(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -24362,13 +24389,58 @@ async def list_shared_with_me(
     have not claimed yet ('available'). NEVER a token. A temp session owns nothing."""
     if getattr(current_user, "_is_temp_session", False):
         return []
-    rows = (
-        db.query(ShareClaim, Share)
-        .join(Share, Share.id == ShareClaim.share_id)
-        .filter(ShareClaim.user_id == current_user.id)
-        .order_by(ShareClaim.claimed_at.desc())
-        .all()
-    )
+    who = current_user.id
+    gids, claimed, pushed = _shares_to(db, who)
+    if long_lists.goes_at_once(db, (claimed, ()), (pushed, ())):
+        claims = claimed.all()
+        have = {share.id for _claim, share in claims}
+        return _shares_received(db, who, gids, claims, [share for share in pushed.all() if share.id not in have])
+    db.close()
+
+    def ids(session):
+        _gids, claimed, pushed = _shares_to(session, who)
+        claims = claimed.with_entities(ShareClaim.id, Share.id, long_lists.version_of(ShareClaim, Share)).all()
+        have = {share for _claim, share, _version in claims}
+        return ([((ShareClaim, claim), version) for claim, _share, version in claims]
+                + [((Share, one), version) for one, version in
+                   pushed.with_entities(Share.id, long_lists.version_of(Share)) if one not in have])
+
+    def cards(session, some):
+        gids, claimed, pushed = _shares_to(session, who)
+        wanted = [one for of, one in some if of is ShareClaim]
+        claims = claimed.filter(ShareClaim.id.in_(wanted)).all() if wanted else []
+        found = {claim.id: (claim, share) for claim, share in claims}
+        key = {str(one): (of, one) for of, one in some}
+        return {key[card["claim_id"] or card["share_id"]]: card for card in _shares_received(
+            session, who, gids, [found[one] for one in wanted if one in found],
+            _these(pushed, Share, [one for of, one in some if of is Share]))}
+    return _long_list_of_shares(request, who, ids, cards)
+
+
+def _shares_to(db: Session, who):
+    """For the account ``who``: its departments' ids, the shares it claimed, and the shares addressed to it, the newest
+    first."""
+    # Direct push: active named-audience shares addressed to this user that they haven't claimed appear
+    # as 'available' cards. Narrowed SERVER-SIDE via JSONB @> containment (GIN-indexed) so we fetch only
+    # the shares addressed to THIS user, instead of scanning every active named-audience share in the
+    # deployment. The Python user_matches_claim_audience check of _shares_received stays as the authoritative filter.
+    from sqlalchemy import or_, and_
+    now = datetime.utcnow()
+    gids = [str(g) for g in _user_group_ids(db, who)]
+    audience_or = [and_(Share.claim_audience == "users", Share.audience_user_ids.contains([str(who)]))]
+    for g in gids:
+        audience_or.append(and_(Share.claim_audience == "departments",
+                                Share.audience_department_ids.contains([g])))
+    claimed = (db.query(ShareClaim, Share).join(Share, Share.id == ShareClaim.share_id)
+               .filter(ShareClaim.user_id == who).order_by(ShareClaim.claimed_at.desc()))
+    pushed = (db.query(Share).filter(Share.status == "active", Share.expires_at > now, or_(*audience_or))
+              .order_by(Share.created_at.desc()))
+    return gids, claimed, pushed
+
+
+def _shares_received(db: Session, who, gids, rows, pushed) -> list:
+    """The cards of list_shared_with_me for the account ``who`` in the departments ``gids``: of the shares it claimed,
+    ``rows`` (each with its claim), and of those addressed to it that it has not, ``pushed``."""
     # The sharers' names for every card in one query, not one query per card.
     creator_ids = {share.creator_id for _claim, share in rows if share.creator_id}
     sharer_names = dict(db.query(User.id, User.username).filter(User.id.in_(creator_ids)).all()) if creator_ids else {}
@@ -24378,31 +24450,10 @@ async def list_shared_with_me(
                                      and _share_effective_status(share) != "expired"])
     out = [_shared_with_me_dict(db, claim, share, sharer_names, names) for claim, share in rows]
 
-    # Direct push: active named-audience shares addressed to this user that they haven't claimed appear
-    # as 'available' cards. Narrowed SERVER-SIDE via JSONB @> containment (GIN-indexed) so we fetch only
-    # the shares addressed to THIS user, instead of scanning every active named-audience share in the
-    # deployment. The Python user_matches_claim_audience check below stays as the authoritative filter.
-    from sqlalchemy import or_, and_
-    claimed_ids = {r[1].id for r in rows}
-    now = datetime.utcnow()
-    gids = [str(g) for g in _user_group_ids(db, current_user.id)]
-    uid = str(current_user.id)
-    audience_or = [and_(Share.claim_audience == "users", Share.audience_user_ids.contains([uid]))]
-    for g in gids:
-        audience_or.append(and_(Share.claim_audience == "departments",
-                                Share.audience_department_ids.contains([g])))
-    pushed = (
-        db.query(Share)
-        .filter(Share.status == "active", Share.expires_at > now, or_(*audience_or))
-        .order_by(Share.created_at.desc())
-        .all()
-    )
     for share in pushed:
-        if share.id in claimed_ids:
-            continue
         if sharing_policy.user_matches_claim_audience(
                 share.claim_audience, share.audience_user_ids, share.audience_department_ids,
-                current_user.id, gids):
+                who, gids):
             d = _shared_available_dict(db, share)
             if d is not None:
                 out.append(d)
@@ -24685,7 +24736,8 @@ def _answer_long(db, name: str, query, model, texts, page, as_rows, account_id, 
     sized = query.with_entities(model.id, stored)
     rows, total = (sized.all(), None) if page is None else paging.take(sized, page)
     rest = {} if page is None else {k: v for k, v in paging.envelope(name, [], total, page).items() if k != name}
-    asked_in = live_session.DownloadSession(_bearer_credentials(request).credentials) if request is not None else None
+    asked_in = (live_session.DownloadSession(_bearer_credentials(request).credentials, every=0)
+                if request is not None else None)
 
     def read(session, ids):
         there = {row.id: row for row in query.with_session(session).order_by(None).filter(model.id.in_(ids))}
@@ -28485,6 +28537,17 @@ def _listed_folder(db, principal, vault_id, folder_id: Optional[str]) -> Optiona
     return found
 
 
+def _rows_in(db, vault_id, folder_uuid):
+    """The queries of what a folder of a vault holds (``folder_uuid`` None: the vault's top): its folders, its files."""
+    folder_query = db.query(Folder).filter(Folder.vault_id == vault_id)
+    # An expired file is gone the moment it expires, not when the sweep next runs.
+    file_query = db.query(File).filter(File.vault_id == vault_id, file_expiry.live_clause())
+    if folder_uuid:
+        return (folder_query.filter(Folder.parent_folder_id == folder_uuid),
+                file_query.filter(File.folder_id == folder_uuid))
+    return folder_query.filter(Folder.parent_folder_id.is_(None)), file_query.filter(File.folder_id.is_(None))
+
+
 @app.get("/vaults/{vault_id}/files")
 @require_endpoint_permission("FILE_VIEW")
 @require_vault_cap("vault.see_files")
@@ -28501,203 +28564,81 @@ async def list_vault_files(
     Requires vault password if vault is password-protected (via X-Vault-Password header).
     
     Performance: CRITICAL OPTIMIZATION - Supports ETag caching.
-    This endpoint is polled every 5 seconds, generating significant traffic.
+    The page asks for the open folder every few seconds, less often where its list took long.
     With ETag support, returns 304 Not Modified when file list unchanged,
     reducing bandwidth by 80-90% during idle periods.
     """
-    permission_service = PermissionService(db)
-    vault_service = VaultService(db, permission_service)
-    
-    try:
+    vault_service = VaultService(db, PermissionService(db))
+    with _listing_refusals():
+        # Before the password is checked, as the other callers of _admitted_again read it: one that is changed
+        # meanwhile must not pass for the one that was right.
+        password_hash_before = _vault_credential_fingerprint(db, vault_id)
         # Verify vault access and password (require_password=True for file access).
         # allow_share=True: a recipient with an active whole-vault share claim may list
         # the vault's contents (read-only). SFTP listing never passes this flag.
         vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
                                                              require_password=True, allow_share=True)
-
         folder_uuid = _listed_folder(db, current_user, vault_id, folder_id)
+        if long_lists.goes_at_once(db, *_listed_texts(db, vault_id, folder_uuid)):
+            here = db, vault, current_user, vault_id, folder_uuid
+            folder_query, file_query = _rows_in(db, vault_id, folder_uuid)
+            # Answered conditionally, by its ETag: the page asks for the open folder again every few seconds.
+            answer = ItemsWithETag(request)
+            # Asked first, and shown last: an upload that ends in between is a file already.
+            under_way = _uploads_under_way(*here)
+            answer.add(_listed_items(*here, folder_query.all(), file_query.all()) + under_way)
+            return answer.answer()
+        account = current_user.id
+        db.close()
 
-        # Query folders in this location
-        folder_query = db.query(Folder).filter(Folder.vault_id == vault_id)
-        if folder_uuid:
-            folder_query = folder_query.filter(Folder.parent_folder_id == folder_uuid)
-        else:
-            folder_query = folder_query.filter(Folder.parent_folder_id.is_(None))
-        
-        folders = folder_query.all()
-        
-        # Query files in this location. An expired file is gone the moment it expires, not when
-        # the sweep next runs.
-        file_query = db.query(File).filter(File.vault_id == vault_id, file_expiry.live_clause())
-        if folder_uuid:
-            file_query = file_query.filter(File.folder_id == folder_uuid)
-        else:
-            file_query = file_query.filter(File.folder_id.is_(None))
-        
-        files = file_query.all()
+    def admitted(session):
+        """What let the request in, asked again, as for a transfer that waited for its slot, and the folder too."""
+        with _listing_refusals():
+            user, again = _admitted_again(session, _bearer_credentials(request).credentials, vault_id,
+                                          password_hash_before, "FILE_VIEW", "vault.see_files", allow_share=True)
+            return again, user, vault_id, _listed_folder(session, user, vault_id, folder_id)
 
-        # A path-scoped temp credential sees only its in-scope files/folders (+ the ancestor folders
-        # needed to navigate to them). This is the anti-enumeration gate (out-of-scope names/sizes
-        # are never emitted); the @require_vault_cap("vault.see_files") above still gates listing at all.
-        folders, files = filter_listing_for_scope(db, current_user, vault_id, folder_uuid, folders, files)
+    def rows(session, who):
+        with _listing_refusals():
+            both = zip((Folder, File), _listed_texts(session, vault_id, who[-1]))
+            return [((table, one), version, size) for table, (query, texts) in both for one, version, size in
+                    query.with_entities(table.id, long_lists.version_of(table), long_lists.bytes_of(*texts))]
 
-        # "Last modified by" for the list column: a file's last in-place modifier (the renamer), or
-        # its uploader when it was never renamed (creation is then the last change). Resolved to a
-        # username in ONE query. Shown ONLY to a NON-scoped principal -- a scoped temp credential or a
-        # share recipient must not learn the org member identities behind the files (an info leak the
-        # raw listing would otherwise add on top of the names/sizes it already returns) -- and only where
-        # the member list names that person (_names_found); the id stays, for the chip's colour.
-        _show_actor = _member_grade_principal(current_user, vault_id)
-        _actor_names = {}
-        if _show_actor:
-            _actor_names = _names_found(db, current_user, vault, {(f.modified_by or f.uploaded_by) for f in files})
+    def read(session, who, ids):
+        with _listing_refusals():
+            folders, files = (_still_in(session, table, [one for of, one in ids if of is table], vault_id, who[-1])
+                              for table in (Folder, File))
+            key = {str(one): (of, one) for of, one in ids}
+            return {key[item["id"]]: item for item in _listed_items(session, *who, folders, files)}
 
-        # Build response
-        items = []
-        # Zero-knowledge vaults: names/MIME are encrypted client-side under the vault DEK,
-        # so the server returns the opaque enc_* blobs + the name's DEK epoch for the
-        # BROWSER to decrypt (the server holds no key). 'name'/'mime_type' are NULL for
-        # sealed ZK rows (plaintext only for not-yet-migrated legacy rows). Standard vaults
-        # are unchanged: 'name' is the server-decrypted plaintext, no enc_* fields sent.
-        is_zk = _is_zk_vault(vault)
-        # Read guard: the server must NEVER surface plaintext zero-knowledge metadata.
-        # A SEALED row decrypts in the browser from enc_name (its plaintext name is already
-        # NULL); a legacy/UNSEALED row (enc_name NULL but a plaintext name left over from
-        # before client-side sealing was enforced on the write paths) gets masked with a
-        # neutral placeholder so cleartext the ZK contract says we don't hold is never served.
-        from app.core.security import is_zk_sealed_name as _zk_sealed
-        _ZK_UNSEALED = "[encrypted - re-seal required]"
+    def under_way(session, who):
+        with _listing_refusals():
+            return _uploads_under_way(session, *who)
 
-        # The fixed folder of a main vault (Shared), and who sent each file the caller received
-        # into it (app/core/default_vault.py, app/core/chat.py): two queries over the listed rows alone.
-        # Who sent a file, and from which conversation, goes only to the person themselves: a temporary
-        # credential acts for its owner but learns nothing of their chats, as it learns no uploader's name.
-        from app.core import default_vault as _default_vault
-        _fixed = {} if is_zk else _default_vault.system_roles(db, [f.id for f in folders])
-        _received = {} if is_zk or not _show_actor else _shared_from(db, current_user, [f.id for f in files])
+    return long_lists.WholeList(account, admitted, rows, read, ItemsWithETag(request), beside=under_way)
 
-        # Add folders
-        for folder in folders:
-            entry = {
-                'id': str(folder.id),
-                'name': folder.name,
-                'type': 'folder',
-                'size': 0,
-                'modified': folder.updated_at.isoformat(),
-                # UNIMPLEMENTED: folder passwords are not wired end-to-end — no endpoint sets one
-                # and no access path enforces one — so this flag is cosmetic today (always False in
-                # practice). See VaultService.get_folder for the full state.
-                'has_password': folder.password_hash is not None,
-                # 'shared' for the fixed folder of a main vault, which cannot be renamed, moved
-                # or deleted; else None.
-                'system_role': _fixed.get(str(folder.id)),
-            }
-            if is_zk:
-                entry['enc_name'] = folder.enc_name
-                entry['name_key_version'] = folder.name_key_version or 1
-                # Sealed -> browser decrypts from enc_name (name already NULL); unsealed
-                # legacy -> mask the leftover plaintext instead of serving it.
-                entry['name'] = None if _zk_sealed(folder.enc_name) else _ZK_UNSEALED
-            items.append(entry)
 
-        # Add files
-        for file in files:
-            meta = file.encryption_metadata if isinstance(file.encryption_metadata, dict) else None
-            entry = {
-                'id': str(file.id),
-                'name': file.original_name,
-                'type': 'file',
-                'size': file.size_bytes,
-                'mime_type': file.mime_type,
-                'modified': file.updated_at.isoformat(),
-                'has_password': file.password_hash is not None,
-                # Zero-knowledge DEK epoch this file was encrypted under (forward-only
-                # rotation). Absent/None => epoch 1; the browser uses it to fetch the
-                # matching wrapped DEK on download AND to decrypt the name. Null for Standard.
-                'key_version': (meta or {}).get('key_version') if meta else None,
-                # Last-modifier username for the list column (None for scoped/share principals).
-                'modified_by_name': (_actor_names.get(file.modified_by or file.uploaded_by)
-                                     if _show_actor else None),
-                # The same account's id, for the chip's colour (the list keys on it, never on the name).
-                'modified_by_id': (str(file.modified_by or file.uploaded_by)
-                                   if _show_actor and (file.modified_by or file.uploaded_by) else None),
-                # Who sent the caller this file, for a file somebody sent them (their Shared folder): the
-                # sender's id and name, when, and the conversation. None for every other file.
-                'shared_from': _received.get(str(file.id)),
-            }
-            if is_zk:
-                entry['enc_name'] = file.enc_name
-                entry['enc_mime'] = file.enc_mime
-                # Sealed -> browser decrypts from enc_name/enc_mime; unsealed legacy ->
-                # mask the leftover plaintext name + never serve a plaintext ZK mime.
-                entry['name'] = None if _zk_sealed(file.enc_name) else _ZK_UNSEALED
-                entry['mime_type'] = None
-            items.append(entry)
+def _still_in(db, table, ids, vault_id, folder_uuid) -> list:
+    """Of the folders or files ``ids``, in their order, those _rows_in would still find. Read by their ids alone and
+    looked at here: asked for the vault and the folder too, PostgreSQL may go through the top of every vault there is
+    (idx_file_folder) for each part."""
+    folder_of = table.parent_folder_id if table is Folder else table.folder_id
+    return [row for row in _these(db.query(table), table, ids)
+            if (str(row.vault_id), str(getattr(row, folder_of.key))) == (str(vault_id), str(folder_uuid))
+            and not (table is File and file_expiry.is_expired(row))]
 
-        # In-flight upload markers (Standard vaults only): UNION the ephemeral "uploading by
-        # <member>" rows an SFTP write-open published for THIS folder, as disabled rows the SPA
-        # renders non-interactive. Best-effort -- with Redis down list_folder returns [] (no rows),
-        # so an outage never blocks the listing or invents rows. The FINAL name is decrypted here
-        # (the server holds the Standard filename key). A scoped principal sees a marker only where
-        # it may see this folder's files (the folder is in its file scope), and the uploader identity
-        # is revealed only to a member-grade principal -- never a scoped cred / share recipient --
-        # mirroring modified_by_name.
-        if not is_zk:
-            from app.core import upload_marker as _um
-            from app.core.security import decrypt_upload_marker_name as _dec_marker
-            from app.core.temp_scope import scope_ids as _scope_ids
-            from app.core.id_scope import id_in_scope as _id_in_scope
-            _scope = _scope_ids(current_user, vault_id)
-            _folder_visible = (
-                _scope is None
-                or (folder_uuid is not None
-                    and _id_in_scope(_scope, str(folder_uuid),
-                                     folder_ancestry(db, vault_id, folder_uuid))))
-            _marker_rows = _um.list_folder(vault_id, folder_uuid) if _folder_visible else []
-            if _marker_rows:
-                _m_names = {}
-                if _show_actor:
-                    _m_uuids = []
-                    for _mid in {mr.get("member_id") for mr in _marker_rows if mr.get("member_id")}:
-                        try:
-                            _m_uuids.append(uuid.UUID(_mid))
-                        except (ValueError, TypeError):
-                            pass
-                    _m_names = {str(_uid): _uname
-                                for _uid, _uname in _names_found(db, current_user, vault, _m_uuids).items()}
-                _now_iso = datetime.utcnow().isoformat()
-                for _r in _marker_rows:
-                    # The viewer's OWN browser upload is in their upload tray already; listing it as a
-                    # locked row too would put their own upload in their way. Everyone else's shows.
-                    if _r.get("web") and _r.get("member_id") == str(current_user.id):
-                        continue
-                    try:
-                        _final = _dec_marker(vault_id, folder_uuid, _r["enc_name"])
-                    except Exception:  # noqa: BLE001 -- a marker that won't decrypt here is skipped
-                        continue
-                    items.append({
-                        'id': 'upload:' + str(_r["enc_name"])[:22],  # synthetic; never a real file id
-                        'name': _final,
-                        'type': 'file',
-                        'size': 0,                 # no percentage / size for an in-flight row
-                        'mime_type': None,
-                        'modified': _now_iso,
-                        'has_password': False,
-                        'in_progress': True,       # the SPA renders this row disabled
-                        'uploading_by': (_m_names.get(_r.get("member_id")) if _show_actor else None),
-                        'key_version': None,
-                        'modified_by_name': None,
-                    })
 
-        response_data = {'items': items}
-        
-        # Use conditional response with ETag - critical for 5s polling optimization
-        response_hash = compute_response_hash(response_data)
-        if check_if_none_match(request, response_hash):
-            return create_not_modified_response()
-        
-        return create_cached_response(response_data, response_hash)
-        
+def _these(query, table, ids) -> list:
+    """The rows of ``query`` with these ``ids``, in their order."""
+    found = {row.id: row for row in query.filter(table.id.in_(ids)).all()} if ids else {}
+    return [found[one] for one in ids if one in found]
+
+
+@contextlib.contextmanager
+def _listing_refusals():
+    """What list_vault_files answers when a folder is not listed."""
+    try:
+        yield
     except HTTPException:
         raise   # _listed_folder's own answer
     except RateLimitExceededError as e:
@@ -28721,6 +28662,178 @@ async def list_vault_files(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to list files"
         ) from e
+
+
+def _listed_texts(db, vault_id, folder_uuid) -> list:
+    """For app/core/long_lists.py: a folder's rows and the texts of theirs that may be long."""
+    folder_query, file_query = _rows_in(db, vault_id, folder_uuid)
+    return [(folder_query, (Folder.name, Folder.enc_name)),
+            (file_query, (File.original_name, File.enc_name, File.enc_mime))]
+
+
+def _listed_items(db, vault, current_user, vault_id, folder_uuid, folders, files) -> list:
+    """The items list_vault_files answers for these ``folders`` and ``files`` of a folder, whose checks passed: all of a
+    short folder on the event loop, a part of a long one in a thread (app/core/long_lists.py)."""
+    # A path-scoped temp credential sees only its in-scope files/folders (+ the ancestor folders
+    # needed to navigate to them). This is the anti-enumeration gate (out-of-scope names/sizes
+    # are never emitted); the @require_vault_cap("vault.see_files") above still gates listing at all.
+    folders, files = filter_listing_for_scope(db, current_user, vault_id, folder_uuid, folders, files)
+
+    # "Last modified by" for the list column: a file's last in-place modifier (the renamer), or
+    # its uploader when it was never renamed (creation is then the last change). Resolved to a
+    # username in ONE query. Shown ONLY to a NON-scoped principal -- a scoped temp credential or a
+    # share recipient must not learn the org member identities behind the files (an info leak the
+    # raw listing would otherwise add on top of the names/sizes it already returns) -- and only where
+    # the member list names that person (_names_found); the id stays, for the chip's colour.
+    _show_actor = _member_grade_principal(current_user, vault_id)
+    _actor_names = {}
+    if _show_actor:
+        _actor_names = _names_found(db, current_user, vault, {(f.modified_by or f.uploaded_by) for f in files})
+
+    # Build response
+    items = []
+    # Zero-knowledge vaults: names/MIME are encrypted client-side under the vault DEK,
+    # so the server returns the opaque enc_* blobs + the name's DEK epoch for the
+    # BROWSER to decrypt (the server holds no key). 'name'/'mime_type' are NULL for
+    # sealed ZK rows (plaintext only for not-yet-migrated legacy rows). Standard vaults
+    # are unchanged: 'name' is the server-decrypted plaintext, no enc_* fields sent.
+    is_zk = _is_zk_vault(vault)
+    # Read guard: the server must NEVER surface plaintext zero-knowledge metadata.
+    # A SEALED row decrypts in the browser from enc_name (its plaintext name is already
+    # NULL); a legacy/UNSEALED row (enc_name NULL but a plaintext name left over from
+    # before client-side sealing was enforced on the write paths) gets masked with a
+    # neutral placeholder so cleartext the ZK contract says we don't hold is never served.
+    from app.core.security import is_zk_sealed_name as _zk_sealed
+    _ZK_UNSEALED = "[encrypted - re-seal required]"
+
+    # The fixed folder of a main vault (Shared), and who sent each file the caller received
+    # into it (app/core/default_vault.py, app/core/chat.py): two queries over the listed rows alone.
+    # Who sent a file, and from which conversation, goes only to the person themselves: a temporary
+    # credential acts for its owner but learns nothing of their chats, as it learns no uploader's name.
+    from app.core import default_vault as _default_vault
+    _fixed = {} if is_zk else _default_vault.system_roles(db, [f.id for f in folders])
+    _received = {} if is_zk or not _show_actor else _shared_from(db, current_user, [f.id for f in files])
+
+    # Add folders
+    for folder in folders:
+        entry = {
+            'id': str(folder.id),
+            'name': folder.name,
+            'type': 'folder',
+            'size': 0,
+            'modified': folder.updated_at.isoformat(),
+            # UNIMPLEMENTED: folder passwords are not wired end-to-end — no endpoint sets one
+            # and no access path enforces one — so this flag is cosmetic today (always False in
+            # practice). See VaultService.get_folder for the full state.
+            'has_password': folder.password_hash is not None,
+            # 'shared' for the fixed folder of a main vault, which cannot be renamed, moved
+            # or deleted; else None.
+            'system_role': _fixed.get(str(folder.id)),
+        }
+        if is_zk:
+            entry['enc_name'] = folder.enc_name
+            entry['name_key_version'] = folder.name_key_version or 1
+            # Sealed -> browser decrypts from enc_name (name already NULL); unsealed
+            # legacy -> mask the leftover plaintext instead of serving it.
+            entry['name'] = None if _zk_sealed(folder.enc_name) else _ZK_UNSEALED
+        items.append(entry)
+
+    # Add files
+    for file in files:
+        meta = file.encryption_metadata if isinstance(file.encryption_metadata, dict) else None
+        entry = {
+            'id': str(file.id),
+            'name': file.original_name,
+            'type': 'file',
+            'size': file.size_bytes,
+            'mime_type': file.mime_type,
+            'modified': file.updated_at.isoformat(),
+            'has_password': file.password_hash is not None,
+            # Zero-knowledge DEK epoch this file was encrypted under (forward-only
+            # rotation). Absent/None => epoch 1; the browser uses it to fetch the
+            # matching wrapped DEK on download AND to decrypt the name. Null for Standard.
+            'key_version': (meta or {}).get('key_version') if meta else None,
+            # Last-modifier username for the list column (None for scoped/share principals).
+            'modified_by_name': (_actor_names.get(file.modified_by or file.uploaded_by)
+                                 if _show_actor else None),
+            # The same account's id, for the chip's colour (the list keys on it, never on the name).
+            'modified_by_id': (str(file.modified_by or file.uploaded_by)
+                               if _show_actor and (file.modified_by or file.uploaded_by) else None),
+            # Who sent the caller this file, for a file somebody sent them (their Shared folder): the
+            # sender's id and name, when, and the conversation. None for every other file.
+            'shared_from': _received.get(str(file.id)),
+        }
+        if is_zk:
+            entry['enc_name'] = file.enc_name
+            entry['enc_mime'] = file.enc_mime
+            # Sealed -> browser decrypts from enc_name/enc_mime; unsealed legacy ->
+            # mask the leftover plaintext name + never serve a plaintext ZK mime.
+            entry['name'] = None if _zk_sealed(file.enc_name) else _ZK_UNSEALED
+            entry['mime_type'] = None
+        items.append(entry)
+
+    return items
+
+
+def _uploads_under_way(db, vault, current_user, vault_id, folder_uuid) -> list:
+    """The items of uploads that are under way into a folder, after its folders and files (list_vault_files)."""
+    is_zk, _show_actor, items = _is_zk_vault(vault), _member_grade_principal(current_user, vault_id), []
+    # In-flight upload markers (Standard vaults only): UNION the ephemeral "uploading by
+    # <member>" rows an SFTP write-open published for THIS folder, as disabled rows the SPA
+    # renders non-interactive. Best-effort -- with Redis down list_folder returns [] (no rows),
+    # so an outage never blocks the listing or invents rows. The FINAL name is decrypted here
+    # (the server holds the Standard filename key). A scoped principal sees a marker only where
+    # it may see this folder's files (the folder is in its file scope), and the uploader identity
+    # is revealed only to a member-grade principal -- never a scoped cred / share recipient --
+    # mirroring modified_by_name.
+    if not is_zk:
+        from app.core import upload_marker as _um
+        from app.core.security import decrypt_upload_marker_name as _dec_marker
+        from app.core.temp_scope import scope_ids as _scope_ids
+        from app.core.id_scope import id_in_scope as _id_in_scope
+        _scope = _scope_ids(current_user, vault_id)
+        _folder_visible = (
+            _scope is None
+            or (folder_uuid is not None
+                and _id_in_scope(_scope, str(folder_uuid),
+                                 folder_ancestry(db, vault_id, folder_uuid))))
+        _marker_rows = _um.list_folder(vault_id, folder_uuid) if _folder_visible else []
+        if _marker_rows:
+            _m_names = {}
+            if _show_actor:
+                _m_uuids = []
+                for _mid in {mr.get("member_id") for mr in _marker_rows if mr.get("member_id")}:
+                    try:
+                        _m_uuids.append(uuid.UUID(_mid))
+                    except (ValueError, TypeError):
+                        pass
+                _m_names = {str(_uid): _uname
+                            for _uid, _uname in _names_found(db, current_user, vault, _m_uuids).items()}
+            _now_iso = datetime.utcnow().isoformat()
+            for _r in _marker_rows:
+                # The viewer's OWN browser upload is in their upload tray already; listing it as a
+                # locked row too would put their own upload in their way. Everyone else's shows.
+                if _r.get("web") and _r.get("member_id") == str(current_user.id):
+                    continue
+                try:
+                    _final = _dec_marker(vault_id, folder_uuid, _r["enc_name"])
+                except Exception:  # noqa: BLE001 -- a marker that won't decrypt here is skipped
+                    continue
+                items.append({
+                    'id': 'upload:' + str(_r["enc_name"])[:22],  # synthetic; never a real file id
+                    'name': _final,
+                    'type': 'file',
+                    'size': 0,                 # no percentage / size for an in-flight row
+                    'mime_type': None,
+                    'modified': _now_iso,
+                    'has_password': False,
+                    'in_progress': True,       # the SPA renders this row disabled
+                    'uploading_by': (_m_names.get(_r.get("member_id")) if _show_actor else None),
+                    'key_version': None,
+                    'modified_by_name': None,
+                })
+
+    return items
 
 
 def _names_found(db: Session, viewer, vault, ids) -> dict:
@@ -33179,7 +33292,7 @@ def _vault_again(db, user, vault_id, password_hash_before, *, allow_share=False)
         vault_id, user, None, require_password=False, allow_share=allow_share)
     if _vault_credential_fingerprint(db, vault_id) != password_hash_before:
         raise PasswordRequiredError(
-            "This vault's password changed while the transfer waited for its turn. Enter the password again.",
+            "This vault's password changed in the meantime. Enter the password again.",
             vault_id)
     return vault
 

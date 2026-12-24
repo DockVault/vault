@@ -18,25 +18,25 @@ API = ROOT / "app" / "api" / "api_server.py"
 APPJS = ROOT / "static" / "js" / "app.js"
 
 
-def _list_vault_files_src():
+def _listed_items_src():
     s = API.read_text(encoding="utf-8")
-    start = s.index("async def list_vault_files(")
+    start = s.index("def _listed_items(")
     end = s.index("\ndef _member_grade_principal(", start)
     return s[start:end]
 
 
 def test_the_listing_unions_markers_only_for_standard_vaults():
-    body = _list_vault_files_src()
+    body = _listed_items_src()
     union = body[body.index("In-flight upload markers"):]
     # Guarded to Standard vaults (SFTP never serves zero-knowledge), just after the comment block.
-    assert "\n        if not is_zk:\n" in union, "the marker union must be guarded to Standard vaults"
+    assert "\n    if not is_zk:\n" in union, "the marker union must be guarded to Standard vaults"
     assert "upload_marker" in union and "list_folder(vault_id, folder_uuid)" in union
     # The final name is decrypted server-side (Standard filename key), bound to (vault, folder).
     assert "decrypt_upload_marker_name" in union and "_dec_marker(vault_id, folder_uuid" in union
 
 
 def test_the_marker_rows_are_scope_gated_and_member_gated():
-    body = _list_vault_files_src()
+    body = _listed_items_src()
     union = body[body.index("In-flight upload markers"):]
     # A scoped principal sees a marker only where it may see this folder's files (folder in scope).
     assert "_folder_visible" in union and "id_in_scope" in union and "folder_ancestry(db, vault_id, folder_uuid)" in union
@@ -50,7 +50,7 @@ def test_the_marker_rows_are_scope_gated_and_member_gated():
 
 
 def test_the_marker_union_is_best_effort_no_percentage():
-    body = _list_vault_files_src()
+    body = _listed_items_src()
     union = body[body.index("In-flight upload markers"):]
     assert "'size': 0" in union            # no percentage / size for an in-flight row
     # list_folder is the best-effort (guarded) call; a decrypt failure skips that one row.

@@ -9,8 +9,10 @@ the length of its texts, which the database knows without reading them:
   and the next one is read when the client has taken this one.
 
 The answer is the same, whole and to the letter, whichever way it goes: a client sees no difference, and no note is
-left out of a list that says nothing of it. Only a row deleted while its list is on its way is missing, as if the
-list had been asked for a moment later. Where a part cannot be read, the answer breaks off and is no whole JSON, so
+left out of a list that says nothing of it. Only a row that left the list while it is on its way may be missing. A part
+is sent before the next one is read and cannot be made again, so this holds for rows that keep their id for as long as
+they exist: one that is replaced by another with a new id would be in no part, though it was there all the time. Lists
+of such rows are sent whole (``WholeList``). Where a part cannot be read, the answer breaks off and is no whole JSON, so
 it can never be taken for the whole list.
 
 What it takes, and what keeps anybody from taking it all:
@@ -22,23 +24,30 @@ What it takes, and what keeps anybody from taking it all:
   account ONE_ACCOUNT of them and at most OPEN_OF_ONE answers. One answer that is larger than ONE_ACCOUNT goes beside
   the others, counted as that much, one such at a time: so nobody's keeps everybody else's out. Of those that fit, the
   next is the one whose account has fewest on their way, then the one whose last turn is longest ago;
-- a client that takes nothing of a piece of PIECE_BYTES for STILL_SECONDS loses the connection, as one that is gone.
-  One that takes too little does when somebody else waits for its room: after SLOW_AFTER_SECONDS, less than
-  SLOW_BYTES_A_SECOND over the last SLOW_WINDOW_SECONDS, or than the whole of a large one needs to be through in
-  LARGE_THROUGH_SECONDS. All of these are seconds in which the server waited for the client;
+- it is counted as it is written: a part whose text is longer in the answer than it is stored is let
+  go, waits for the room it really takes, and is made again;
+- a client that takes nothing for STILL_SECONDS loses the connection, as one that is gone. It is handed TAKEN_BYTES at
+  a time, so that a slow line is not taken for one that stands still. One that takes too little loses it when somebody
+  else waits for room: after SLOW_AFTER_SECONDS, less than SLOW_BYTES_A_SECOND over the last SLOW_WINDOW_SECONDS, or
+  than the whole of a large one needs to be through in LARGE_THROUGH_SECONDS. All of these are seconds in which the
+  server waited for the client. As many of them go as the one who waits needs, the slowest first;
 - whoever is signed out or switched off meanwhile gets no further part: the answer breaks off.
 
-A list that gets no room and no place in memory in time is answered busy (hash_slots.Busy: 503 with Retry-After and
-the reason "busy") before its first byte, and the page asks again. While it waits it holds no database connection and
-no thread.
+A list that waits WAIT_SECONDS for its room, for its turn or for a place in memory is answered busy (hash_slots.Busy:
+503 with Retry-After and the reason "busy") before its first byte, and the page asks again. While it waits it holds no
+database connection, no thread and no list of rows. One whose client has left waits no longer.
 """
 import asyncio
 import collections
 import contextlib
+import functools
 import json
 import time
 from typing import Callable, List, Optional, Sequence, Tuple
 
+from sqlalchemy import String, literal_column
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
 from starlette.responses import Response
 
 from app.core import forms_in_memory, hash_slots, off_loop
@@ -52,6 +61,7 @@ PART_ROWS = 500
 LISTED = forms_in_memory.Kind(1024 * KiB, 5)
 MAKING_TRIES = 3                                         # waits for a place in the middle of an answer
 PIECE_BYTES = 256 * KiB
+TAKEN_BYTES = 32 * KiB
 TOGETHER = 16 * 1024 * KiB
 ONE_ACCOUNT = 4 * 1024 * KiB
 OPEN_OF_ONE = 3                                          # a page asks for its three lists at once
@@ -112,6 +122,13 @@ class GoingOut:
 
     async def taken(self, send, message: dict) -> None:
         """Send ``message`` and wait until the client takes it, however long it does while it goes on taking."""
+        body = message.get("body", b"")
+        for at in range(TAKEN_BYTES, len(body), TAKEN_BYTES):
+            await self._taken(send, {**message, "body": body[at - TAKEN_BYTES:at], "more_body": True})
+        await self._taken(send, {**message, "body": body[(len(body) - 1) // TAKEN_BYTES * TAKEN_BYTES:]} if body
+                          else message)
+
+    async def _taken(self, send, message: dict) -> None:
         going, still = asyncio.ensure_future(send(message)), 0.0
         try:
             while not going.done():
@@ -136,12 +153,25 @@ class GoingOut:
         if self._waited - self._marks[-1][0] >= 1.0:
             self._marks.append((self._waited, self._sent))
 
+    def pace(self) -> float:
+        """The bytes a second its client took lately."""
+        at, had = self._marks[0]
+        return (self._sent - had) / max(self._waited - at, 0.001)
+
+    def is_slow(self) -> bool:
+        return self._waited >= SLOW_AFTER_SECONDS and self.pace() < self._least
+
     def _gives_way(self) -> bool:
         """Whether it keeps somebody else waiting for a client that hardly takes anything."""
-        if self._waited < SLOW_AFTER_SECONDS or not self._owner.others_wait_for(self):
-            return False
-        at, had = self._marks[0]
-        return self._sent - had < (self._waited - at) * self._least
+        return self.is_slow() and self._owner.others_wait_for(self)
+
+    async def grows_to(self, size: int, gone=None) -> None:
+        """Waits for room for ``size`` instead of what it has, and keeps nothing meanwhile. Busy as at the start."""
+        self._owner._out.remove(self)
+        self._owner._wake()
+        await self._owner._room(self.account, size, gone)
+        self.size = size
+        self._owner._out.append(self)
 
 
 class Lists:
@@ -150,6 +180,7 @@ class Lists:
     def __init__(self, places: Optional[Callable[[], forms_in_memory.FormsInMemory]] = None):
         self._places = places or forms_in_memory.forms
         self._making = asyncio.Lock()
+        self._makers = {}                                # account -> [its own turn, how many wait for it or have it]
         self._out: List[GoingOut] = []
         self._line: List[tuple] = []                     # (account, size, its event), the first to come first
         self._served = collections.OrderedDict()         # account -> the count of its last turn
@@ -162,12 +193,12 @@ class Lists:
         mine = self._of(account)
         return not mine or (len(mine) < OPEN_OF_ONE and sum(out.size for out in mine) + size <= ONE_ACCOUNT)
 
-    def _fits(self, size: int, without: Optional[GoingOut] = None) -> bool:
-        """Whether there is room for ``size`` more, ``without`` one that is on its way."""
-        out = [min(one.size, ONE_ACCOUNT) for one in self._out if one is not without]
-        if size > ONE_ACCOUNT and any(one.size > ONE_ACCOUNT for one in self._out if one is not without):
+    def _fits(self, size: int, without: Sequence[GoingOut] = ()) -> bool:
+        """Whether there is room for ``size`` more, ``without`` some of those that are on their way."""
+        out = [one.size for one in self._out if one not in without]
+        if size > ONE_ACCOUNT and any(one > ONE_ACCOUNT for one in out):
             return False
-        return sum(out) + min(size, ONE_ACCOUNT) <= TOGETHER
+        return sum(min(one, ONE_ACCOUNT) for one in [*out, size]) <= TOGETHER
 
     def _next(self) -> Optional[tuple]:
         """Whose turn it is, of those there is room for: ``min`` keeps the first to come among equals."""
@@ -175,9 +206,23 @@ class Lists:
                    default=None, key=lambda me: (len(self._of(me[0])), self._served.get(me[0], 0)))
 
     def others_wait_for(self, out: GoingOut) -> bool:
-        """Whether somebody else waits who would have room without ``out``."""
-        return any(me[0] != out.account and self._its_account_lets(me[0], me[1]) and not self._fits(me[1])
-                   and self._fits(me[1], without=out) for me in self._line)
+        """Whether somebody else waits for whom ``out`` has to go."""
+        return any(out in self._to_go_for(account, size) for account, size, _ in self._line
+                   if self._its_account_lets(account, size))
+
+    def _to_go_for(self, account: str, size: int) -> List[GoingOut]:
+        """Those that have to go for ``account`` to have room for ``size``: of the others' that are taken too slowly
+        the slowest, and no more than it needs. None where all of them would not do."""
+        slow, go = sorted((one for one in self._out if one.account != account and one.is_slow()), key=GoingOut.pace), []
+        while slow and not self._fits(size, go):
+            go.append(slow.pop(0))
+        if not self._fits(size, go):
+            return []
+        for one in go[::-1]:                             # a larger one that came after it may do alone
+            without_it = [other for other in go if other is not one]
+            if self._fits(size, without_it):
+                go = without_it
+        return go
 
     def _served_now(self, account: str) -> None:
         self._turns += 1
@@ -192,9 +237,21 @@ class Lists:
             turn[2].set()
 
     @contextlib.asynccontextmanager
-    async def going_out(self, account: str, size: int):
+    async def going_out(self, account: str, size: int, gone=None):
         """Around one long answer of ``account``, of which ``size`` bytes at most wait for its client at once: its
-        ``GoingOut``. Busy where it gets no room within the wait."""
+        ``GoingOut``. Busy where it gets no room within the wait, _Gone where the client has left (``gone``: _left)."""
+        await self._room(account, size, gone)
+        out = GoingOut(self, account, size)
+        self._out.append(out)
+        try:
+            yield out
+        finally:
+            if out in self._out:                         # not where it asked for more and got none
+                self._out.remove(out)
+            self._wake()
+
+    async def _room(self, account: str, size: int, gone) -> None:
+        """Returns once there is room for ``size`` bytes of ``account``, which are to be counted at once."""
         if sum(me[0] == account for me in self._line) >= MOST_WAITING_OF_ONE:
             raise hash_slots.Busy("too many long answers of one account waited")
         me, until = (account, size, asyncio.Event()), _clock() + WAIT_SECONDS
@@ -202,37 +259,57 @@ class Lists:
         try:
             while True:
                 me[2].clear()
+                if gone is not None and _is_gone(gone):
+                    raise _Gone()
                 if self._next() is me:
                     break
                 if _clock() >= until:
                     raise hash_slots.Busy("no room was free for one more long answer")
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(me[2].wait(), _LOOK_AGAIN_SECONDS)
-            out = GoingOut(self, account, size)
-            self._out.append(out)
             self._served_now(account)
         finally:
             self._line.remove(me)
-            self._wake()
-        try:
-            yield out
-        finally:
-            self._out.remove(out)
-            self._wake()
+            asyncio.get_running_loop().call_soon(self._wake)       # once this one is counted
 
-    async def made(self, make: Callable, account: str, body: int, kind: forms_in_memory.Kind = LISTED):
-        """What ``make`` returns, run in a thread under a place for ``body`` bytes of ``kind``, one at a time. Busy
-        where no place came."""
+    @contextlib.asynccontextmanager
+    async def _turn(self, account: str):
+        """Around the making of one part, one at a time in the process. Of one account one alone stands in the line for
+        it, so many lists of one person come between two of another as one would."""
+        its = self._makers.setdefault(account, [asyncio.Lock(), 0])
+        if its[1] > MOST_WAITING_OF_ONE:
+            raise hash_slots.Busy("too many long lists of one account waited to be made")
+        its[1] += 1
         try:
-            place = await self._places().take(body, f"lists:{account}", kind)
-        except forms_in_memory.NoRoom:
-            raise hash_slots.Busy("no memory was free for a long list") from None
-        place.whole()
-        try:
-            async with self._making:
-                return await off_loop.run_to_end(make)
+            async with contextlib.AsyncExitStack() as has:
+                try:
+                    async with asyncio.timeout(WAIT_SECONDS):
+                        await has.enter_async_context(its[0])
+                        await has.enter_async_context(self._making)
+                except TimeoutError:
+                    raise hash_slots.Busy("no turn came to make a part of a long list") from None
+                yield
         finally:
-            place.let_go()
+            its[1] -= 1
+            if not its[1]:
+                del self._makers[account]
+
+    async def made(self, make: Callable, account: str, body: int, kind: forms_in_memory.Kind = LISTED, gone=None):
+        """What ``make`` returns, run in a thread under a place for ``body`` bytes of ``kind``, one at a time. The place
+        is asked for when its turn has come: who waits for that keeps none. Busy where no turn or no place came, and
+        _Gone, with nothing made, where the client had left (``gone``: _left) when its turn came."""
+        async with self._turn(account):
+            if gone is not None:
+                _go_on(gone)
+            try:
+                place = await self._places().take(body, f"lists:{account}", kind)
+            except forms_in_memory.NoRoom:
+                raise hash_slots.Busy("no memory was free for a long list") from None
+            place.whole()
+            try:
+                return await off_loop.run_to_end(make)
+            finally:
+                place.let_go()
 
 
 _lists: Optional[Lists] = None
@@ -272,29 +349,39 @@ class LongList(Response):
         return bytes(out), begun
 
     async def __call__(self, scope, receive, send) -> None:
-        largest = max((size for _, size in self._parts), default=0)
-        async with self._lists.going_out(self._account, largest) as out:
-            gone = asyncio.ensure_future(_left(receive))
-            try:
-                await self._send_parts(out, send, gone, largest)
-            finally:
-                gone.cancel()
+        largest = max((size + len(ids) * ROW_TEXT for ids, size in self._parts), default=0)
+        gone, started = asyncio.ensure_future(_left(receive)), []
+        try:
+            async with self._lists.going_out(self._account, largest, gone) as out:
+                await self._send_parts(out, send, gone, started)
+        except _Gone:
+            if not started:
+                await _to_nobody(scope, receive, send)
+        finally:
+            gone.cancel()
 
-    async def _send_parts(self, out: GoingOut, send, gone, largest: int) -> None:
-        begun, started = False, False
+    async def _send_parts(self, out: GoingOut, send, gone, started: list) -> None:
+        begun, room = False, out.size
         for ids, size in self._parts or [([], 0)]:
-            if _is_gone(gone):
-                return
-            piece, begun = await self._made(ids, size, begun, started)
+            _go_on(gone)
+            piece, now_begun = await self._made(ids, size, begun, started, gone)
+            while len(piece) > room:                       # longer than its texts are as they are stored
+                room, piece = len(piece) + PIECE_BYTES, b""        # and a little more for a next one like it
+                try:
+                    await out.grows_to(room, gone)
+                except hash_slots.Busy:
+                    if not started:
+                        raise
+                    raise ConnectionError("no room was free for the rest of a long list") from None
+                piece, now_begun = await self._made(ids, size, begun, started, gone)
+            begun = now_begun
             if not started:                                # a first part that cannot be read is an error of its own
-                started = True
+                started.append(True)
                 await out.taken(send, {"type": "http.response.start", "status": self.status_code,
                                        "headers": self.raw_headers})
                 piece = b"{" + _json(self._name) + b":[" + piece
-            out.holds(max(largest, len(piece)))
             for at in range(0, len(piece), PIECE_BYTES):
-                if _is_gone(gone):
-                    return
+                _go_on(gone)
                 await out.taken(send, {"type": "http.response.body", "body": piece[at:at + PIECE_BYTES],
                                        "more_body": True})
             piece = b""                                    # not kept while the next one is made
@@ -302,10 +389,10 @@ class LongList(Response):
         await out.taken(send, {"type": "http.response.body", "more_body": False,
                                "body": b"]" + (b"," if self._rest else b"") + rest})
 
-    async def _made(self, ids: list, size: int, begun: bool, started: bool) -> Tuple[bytes, bool]:
+    async def _made(self, ids: list, size: int, begun: bool, started: list, gone) -> Tuple[bytes, bool]:
         for left in range(MAKING_TRIES if started else 1, 0, -1):
             try:
-                return await self._lists.made(lambda: self._make(ids, begun), self._account, size)
+                return await self._lists.made(lambda: self._make(ids, begun), self._account, size, gone=gone)
             except hash_slots.Busy:
                 if not started:
                     raise
@@ -324,6 +411,21 @@ def _is_gone(left) -> bool:
     return left.done() and not left.cancelled() and left.exception() is None
 
 
+class _Gone(Exception):
+    """The client has left: nothing more is made or sent."""
+
+
+def _go_on(left) -> None:
+    if _is_gone(left):
+        raise _Gone()
+
+
+async def _to_nobody(scope, receive, send) -> None:
+    """Ends a request nobody waits for any more and of which nothing was sent. Without any answer, or raised, it would
+    stand in the log as a failure of the server."""
+    await Response(status_code=499)(scope, receive, send)
+
+
 def answer(db, name: str, rows: Sized, read: Callable, rest: dict, account, ended=None):
     """The answer of a route with ``rows``, the whole list or the page asked for. ``read(session, ids)``: the rows with
     those ids that are still there and still in the list, as they are answered, in the order of ``ids``. ``db``, the
@@ -332,9 +434,235 @@ def answer(db, name: str, rows: Sized, read: Callable, rest: dict, account, ende
     if is_short(rows):
         return {name: read(db, [one for one, _ in rows]), **rest}
     db.close()
+    return LongList(name, rows, lambda ids: _on_its_own_session(read, ids), rest, account, ended=ended)
 
-    def on_its_own(ids):
-        from app.core.database import SessionLocal
-        with contextlib.closing(SessionLocal()) as session:
-            return read(session, ids)
-    return LongList(name, rows, on_its_own, rest, account, ended=ended)
+
+def _new_session():
+    from app.core.database import SessionLocal
+    return SessionLocal()
+
+
+def _on_its_own_session(work, *args):
+    with contextlib.closing(_new_session()) as session:
+        return work(session, *args)
+
+
+# ---- An answer that is sent whole ---------------------------------------------------------------------------------
+#
+# The files of a folder and the shares somebody gave or was given: often many rows, each short. Their answer says by
+# its ETag whether it is the one the client has, which is known only once the last row is written, so it cannot go out
+# as its parts are made. It is made in the same parts all the same, each in a thread under a place in memory, on a
+# session that is closed after it, and only the text of the parts is kept until the last one is there. So everybody
+# else is answered between two parts, other lists get theirs in between, and the memory is that of the text, not of the
+# rows and what was read for them. ``Lists.going_out`` counts that text from the start, with the ids and versions that
+# are kept with it: of the long ones one at a time is made and sent. Who waits for that room keeps no ids: how many
+# rows there are is asked first, and the rows once there is room.
+#
+# It is the list of one moment, though its parts are read one after the other: the last step looks at all its rows once
+# more, in one transaction that sees the database as it stood when it began (REPEATABLE READ), and makes there what was
+# added, changed or replaced since its part was read, by the rows' versions. That transaction is one step in a thread:
+# no connection is held in a wait. Only where more changed than fits a part are more parts made first, and after LOOKS
+# such looks the last one makes all that is missing, so a list in which something changes all the time gets done too.
+# So which rows there are, their order and what is their own is of that moment. What stands beside a row, as the name
+# of who changed a file or how many have claimed a share, is of the moment its part was read. An upload that ends just
+# then may be in one answer as a file and as under way, and is never in neither.
+#
+# What let the request in is asked again in every part, on its session: the list may have waited, and nothing that was
+# read on the event loop is touched in the thread. Nothing is sent before the last part, so a refusal is an answer of
+# its own. A list of at most AT_ONCE_ROWS rows and SHORT_BYTES of names is answered on the event loop, as it always was.
+
+AT_ONCE_ROWS = 100
+LOOKS = 4
+# What a row takes until its answer is sent, beside its texts, about; and in the making of a part, as it is read.
+ROW_TEXT = 1 * KiB
+ROW_MADE = 4 * KiB
+PART_OF_ROWS = forms_in_memory.Kind(LISTED.always + PART_ROWS * ROW_MADE, LISTED.times)
+
+
+def bytes_of(*texts):
+    """The bytes of a row's ``texts`` as they are stored, which the database knows without reading them."""
+    from sqlalchemy import func, literal
+    return functools.reduce(lambda a, b: a + b, (func.coalesce(func.octet_length(t), 0) for t in texts), literal(0))
+
+
+class _Version(FunctionElement):
+    """See ``version_of``."""
+    type, inherit_cache, name = String(), True, "version_of"
+
+
+def version_of(*tables) -> _Version:
+    """What is another value once a row of one of ``tables`` was written again: the transaction that wrote it."""
+    return _Version(*(literal_column(f"{table.__tablename__}.xmin") for table in tables))
+
+
+@compiles(_Version)
+def _no_version(_element, _compiler, **_kw):
+    return "''"                                            # a database only tests use
+
+
+@compiles(_Version, "postgresql")
+def _the_version(element, compiler, **kw):
+    return " || '/' || ".join(f"{compiler.process(one, **kw)}::text" for one in element.clauses)
+
+
+@contextlib.contextmanager
+def _one_moment(session):
+    """All that ``session`` reads within is as the database stood at the first statement."""
+    session.rollback()
+    if session.get_bind().dialect.name == "postgresql":
+        session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+    transaction = session.get_transaction()
+    yield
+    if transaction is not None and session.get_transaction() is not transaction:
+        raise RuntimeError("something ended the transaction in which a list is read as of one moment")
+
+
+def goes_at_once(db, *queries) -> bool:
+    """Whether a list of the rows of ``queries``, each (a query, the texts of its rows that may be long), is answered
+    on the event loop. One statement, which looks at no more rows than it takes to know."""
+    from sqlalchemy import func, select
+    asked = []
+    for query, texts in queries:
+        rows = query.order_by(None).with_entities(bytes_of(*texts).label("size")).limit(AT_ONCE_ROWS + 1).subquery()
+        asked += [select(func.count()).select_from(rows).scalar_subquery(),
+                  select(func.coalesce(func.sum(rows.c.size), 0)).scalar_subquery()]
+    found = db.execute(select(*asked)).one()
+    return sum(found[0::2]) <= AT_ONCE_ROWS and sum(found[1::2]) <= SHORT_BYTES
+
+
+class InPieces(Response):
+    """A JSON answer that is whole, in pieces of about PIECE_BYTES, so that a long one is not held twice."""
+
+    media_type = "application/json"
+
+    def __init__(self, pieces: List[bytes], headers=None):
+        self.pieces = []
+        super().__init__(headers=headers)
+        self.pieces = pieces
+        self.headers["content-length"] = str(sum(map(len, pieces)))
+
+    @property
+    def body(self) -> bytes:
+        return b"".join(self.pieces)
+
+    @body.setter
+    def body(self, _none):
+        pass
+
+    async def __call__(self, scope, receive, send, out: Optional[GoingOut] = None) -> None:
+        async def taken(message):
+            await (out.taken(send, message) if out else send(message))
+        await taken({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+        left = int(self.headers["content-length"])
+        self.pieces.reverse()
+        while self.pieces:                                 # each let go once the client has it
+            if out:
+                out.holds(left)
+            piece = self.pieces.pop()
+            left -= len(piece)
+            await taken({"type": "http.response.body", "body": piece, "more_body": bool(self.pieces)})
+
+
+def _text_of(rows) -> int:
+    """What the answer for ``rows`` takes until it is sent, about."""
+    return sum(size or 0 for _, _, size in rows) + len(rows) * ROW_TEXT
+
+
+class WholeList(Response):
+    """The answer of a route whose list does not go at once.
+
+    ``let_in(session)``: asks again what let the request in, and gives what the others need of it (``who``). It may
+    commit, the others may not.
+    ``rows(session, who)``: its rows in their order, each (a key, its ``version_of``, the bytes of its texts).
+    ``read(session, who, keys)``: what is answered for those of them that are still there, {key: item}.
+    ``beside(session, who)``: items after those of the rows, which are not in the database; asked before the last look,
+    so that what becomes a row meanwhile is not missing from both.
+    All raise what the route would. ``written`` puts the items together and gives the answer
+    (app/core/response_hash_utils.py). The route closes its own session: nothing of it may be used in any of them, which
+    run in a thread."""
+
+    def __init__(self, account, let_in: Callable, rows: Callable, read: Callable, written,
+                 beside: Optional[Callable] = None, lists: Optional[Lists] = None):
+        super().__init__()
+        self._account, self._let_in, self._rows, self._read = str(account), let_in, rows, read
+        self._written, self._beside = written, beside or (lambda session, who: [])
+        self._lists = lists or _of_this_process()
+        self._made = {}                                    # key -> (the version its text is of, the text or None)
+        self._bytes = 0                                    # of those texts
+
+    async def __call__(self, scope, receive, send) -> None:
+        gone = asyncio.ensure_future(_left(receive))
+        try:
+            text = await self._step(functools.partial(_on_its_own_session, self._size), 0, gone)
+            async with self._lists.going_out(self._account, text, gone) as out:
+                await self._make_all(out, gone)
+                answer = self._written.answer()
+                if isinstance(answer, InPieces):
+                    await answer(scope, receive, send, out)
+                else:
+                    await answer(scope, receive, send)
+        except _Gone:
+            await _to_nobody(scope, receive, send)
+        finally:
+            gone.cancel()
+
+    async def _make_all(self, out: GoingOut, gone) -> None:
+        rows = await self._step(functools.partial(_on_its_own_session, self._first), 0, gone)
+        for look in range(1, LOOKS + 1):
+            parts, text, rows = self._missing(rows), _text_of(rows), None      # not kept beside those of the look
+            while parts:
+                _go_on(gone)
+                part, size = parts.pop(0)
+                await self._step(functools.partial(_on_its_own_session, self._part, part), size, gone)
+                out.holds(max(text, self._bytes))
+            _go_on(gone)
+            rows = await self._step(functools.partial(self._look, look == LOOKS), PART_BYTES, gone)
+            if rows is None:
+                return
+
+    async def _step(self, make: Callable, size: int, gone):
+        return await self._lists.made(make, self._account, size, PART_OF_ROWS, gone)
+
+    def _missing(self, rows) -> List[Tuple[list, int]]:
+        """The parts of what is not made yet, or was made of another version."""
+        return parts_of([((key, version), size) for key, version, size in rows
+                         if self._made.get(key, (None,))[0] != version])
+
+    def _first(self, session) -> list:
+        return self._rows(session, self._let_in(session))
+
+    def _size(self, session) -> int:
+        return _text_of(self._first(session))
+
+    def _part(self, session, part: list) -> None:
+        self._make(session, self._let_in(session), part)
+
+    def _make(self, session, who, part: list) -> None:
+        # The version is the one the rows were asked for with, before they are read here. One that is written between
+        # the two has another at the next look, and is made again.
+        items = self._read(session, who, [key for key, _ in part])
+        for key, version in part:
+            item = items.pop(key, None)
+            text = None if item is None else self._written.text(item)
+            self._bytes += len(text or "") - len(self._made.get(key, (None, None))[1] or "")
+            self._made[key] = (version, text)
+
+    def _look(self, last: bool) -> Optional[list]:
+        """The rows as they stand now, where too much of them is missing still; None once all is put together."""
+        with contextlib.closing(_new_session()) as session:
+            who = self._let_in(session)
+            beside = self._beside(session, who)
+            with _one_moment(session):
+                rows = self._rows(session, who)
+                missing = self._missing(rows)
+                if len(missing) > 1 and not last:
+                    return rows
+                for part, _ in missing:
+                    self._make(session, who, part)
+        for key, _, _ in rows:
+            text = self._made.pop(key)[1]                  # let go once it is in the answer
+            if text is not None:
+                self._written.add_text(text)
+        self._made.clear()
+        self._written.add(beside)
+        return None

@@ -555,7 +555,8 @@ def test_a_creators_shares_and_their_names_take_as_many_statements_for_3_as_for_
     for who in (few, many):
         with world.factory() as db:
             user = db.get(m.User, who)
-            answer, seen = _statements(world, lambda: run_coroutine(api.list_my_shares(current_user=user, db=db)))
+            answer, seen = _statements(world, lambda: run_coroutine(
+                api.list_my_shares(request=_req(), current_user=user, db=db)))
         counts[who], names[who] = len(seen), {(a["vault_name"], a["target_name"]) for a in answer}
     assert counts[few] == counts[many], counts
     assert names[many] == {(f"V{i}", f"Folder {i}" if i % 2 else None) for i in range(30)}
@@ -584,7 +585,7 @@ def test_a_shares_names_are_its_vaults_and_its_folders_or_live_files_only(world,
                 audience_user_ids=[], audience_department_ids=[], expires_at=datetime.utcnow() + timedelta(days=1),
                 view_only=False, view_only_preview=False, status="active", created_at=datetime.utcnow(), **target)
     with world.factory() as db:
-        answer = run_coroutine(api.list_my_shares(current_user=db.get(m.User, who), db=db))
+        answer = run_coroutine(api.list_my_shares(request=_req(), current_user=db.get(m.User, who), db=db))
     assert sorted((a["vault_name"], a["target_name"] or "") for a in answer) == [
         ("Holiday", ""), ("Holiday", ""), ("Holiday", "Photos"), ("Holiday", "live.txt")]
 

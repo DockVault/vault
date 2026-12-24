@@ -5474,7 +5474,7 @@ async function loadDashboardStats() {
         // of the dashboard, so it is caught inside renderDashboardLanes.
         let sharedWithMe = [];
         try {
-            sharedWithMe = await apiRequest('/shares/shared-with-me', { silent: true }) || [];
+            sharedWithMe = await apiRequest('/shares/shared-with-me', { silent: true, whenFree: true }) || [];
         } catch (error) {
             console.log('Shared-with-me not available:', errorKind(error));
         }
@@ -6262,7 +6262,7 @@ async function loadShared() {
     if (container) container.replaceChildren(_el('div', 'spinner'));
     wireClaimLinkBox();
     try {
-        state.sharedWithMe = await apiRequest('/shares/shared-with-me');
+        state.sharedWithMe = await apiRequest('/shares/shared-with-me', { whenFree: true });
         renderShared();
     } catch (error) {
         if (container) container.replaceChildren(_el('div', 'alert alert-error', 'Failed to load shared items: ' + (error.message || '')));
@@ -6456,7 +6456,7 @@ async function loadSharedByMe() {
     const container = document.getElementById('shared-by-me-list');
     if (container) container.replaceChildren(_el('div', 'spinner'));
     try {
-        state.sharedByMe = await apiRequest('/shares');
+        state.sharedByMe = await apiRequest('/shares', { whenFree: true });
         renderSharedByMe();
     } catch (error) {
         if (container) container.replaceChildren(_el('div', 'alert alert-error', 'Failed to load your shares: ' + (error.message || '')));
@@ -16917,7 +16917,7 @@ async function loadVaultFiles(how = {}) {
         }
         
         const shown = state.unlockedVaultId === vault.id;   // a refusal of what is on screen is put in words below
-        const data = await apiRequest(url, { headers, silent: !!how.refused || shown });
+        const data = await apiRequest(url, { headers, silent: !!how.refused || shown, whenFree: true });
         if (!wanted()) return true;
         if (how.password && state.currentVault === vault) state.setVaultPassword(how.password);
         if (folder) goneLineOver();    // the line said the person is back at the top
@@ -22851,9 +22851,15 @@ function filesSignature(items) {
         .sort()
         .join('|');
 }
+// The open folder is asked for again every FILE_WATCH_MS, never while the last question waits for its answer. A long
+// folder takes the server as long as it has files: after an answer that took t, the same folder is left alone for
+// FILE_WATCH_REST times t. What the person does here themselves is shown at once all the same (loadVaultFiles).
+const FILE_WATCH_MS = 6000;
+const FILE_WATCH_REST = 10;
 function startVaultFileWatch() {
     stopVaultFileWatch();
-    state.fileWatchInterval = setInterval(refreshFilesIfChanged, 6000);
+    state.fileWatch = { asking: false, folder: null, notBefore: 0 };
+    state.fileWatchInterval = setInterval(refreshFilesIfChanged, FILE_WATCH_MS);
 }
 function stopVaultFileWatch() {
     if (state.fileWatchInterval) { clearInterval(state.fileWatchInterval); state.fileWatchInterval = null; }
@@ -22867,6 +22873,10 @@ async function refreshFilesIfChanged() {
     if (!filesTab || !filesTab.classList.contains('active')) return;
     const vault = state.currentVault;
     const folder = state.currentFolderId;
+    const watch = state.fileWatch || (state.fileWatch = { asking: false, folder: null, notBefore: 0 });
+    const asked = performance.now();
+    if (watch.asking || (watch.folder === (folder || null) && asked < watch.notBefore)) return;
+    watch.asking = true;
     try {
         let url = `${API_BASE}/vaults/${state.currentVault.id}/files`;
         if (state.currentFolderId) url += `?folder_id=${state.currentFolderId}`;
@@ -22890,7 +22900,12 @@ async function refreshFilesIfChanged() {
             await loadVaultFiles();  // something changed (another user) — re-render
         }
         state.lastFilesSignature = sig;
-    } catch (_) { /* transient — retry next tick */ }
+    } catch (_) { /* transient — retry next tick */ } finally {
+        watch.asking = false;
+        const answered = performance.now();
+        watch.folder = folder || null;
+        watch.notBefore = answered + FILE_WATCH_REST * (answered - asked);
+    }
 }
 
 // ---- An open vault, or folder, that is gone --------------------------------------------------------------------

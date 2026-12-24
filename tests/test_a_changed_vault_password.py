@@ -40,7 +40,8 @@ def _function(name, js=APP):
     return _between(js[found.start() + 1:], "", "\n" + (found.group(1) or "") + "}\n")
 
 
-PAGE = _between(APP, "const state = {", "\n};\n") + REQUESTS + "".join(_function(n) for n in (
+PAGE = _between(APP, "const state = {", "\n};\n") + REQUESTS + _between(
+    APP, "const FILE_WATCH_MS = ", "const FILE_WATCH_REST = 10;\n") + "".join(_function(n) for n in (
     "loadVaultFiles", "listedHere", "backToTheListed", "filesSignature", "startVaultFileWatch", "stopVaultFileWatch", "refreshFilesIfChanged",
     "coverVault", "uncoverVault", "openCoveredVault")) + _between(
     APP, "let _leavingGone = null;", "\n// ---- An open vault whose password changed")
@@ -76,7 +77,10 @@ const uploadManager = { refreshResumable() {}, vaultUnlocked(id) { resumed.push(
 let ticks = [];
 globalThis.setInterval = (fn) => { ticks.push(fn); return ticks.length; };
 globalThis.clearInterval = (n) => { ticks[n - 1] = null; };
-const tick = async () => { for (const fn of ticks.slice()) if (fn) await fn(); };
+// The page's clock: it stands still but for the six seconds between two ticks, and what a test adds.
+let clock = 0;
+Object.defineProperty(globalThis, 'performance', { value: { now: () => clock }, configurable: true });
+const tick = async () => { clock += FILE_WATCH_MS; for (const fn of ticks.slice()) if (fn) await fn(); };
 
 const el = (tag, id, into) => { const e = document.createElement(tag); e.id = id; into.appendChild(e); return e; };
 const page = el('main', 'page', document.body); page.className = 'main-content';
