@@ -255,6 +255,16 @@
         });
     }
 
+    // What a change asks for of a conversation this page holds. While its first answer is still on its way, that comes
+    // after it, and nothing else waits for it: the number beside the conversation goes on (onNudge, refreshListSoon).
+    async function follow(id, read) {
+        if (!holds(id)) return;
+        const t = S.threads.get(id);
+        const { loaded } = t;
+        const done = read(t).catch(() => {});
+        if (loaded) await done;
+    }
+
     // One message, asked for again.
     async function readMessage(id, messageId) {
         S.asks += 1;
@@ -706,23 +716,18 @@
         }
         if (kind === 'message') {
             clearTyping(id, String(ev.actor_id));
-            if (holds(id)) await loadThread(id, { after: lastSeq(id) }).catch(() => {});
+            await follow(id, () => loadThread(id, { after: lastSeq(id) }));
             if (inRoom) return;
             refreshListSoon();
             return;
         }
         if (kind === 'update') {
-            const t = S.threads.get(id);
-            if (holds(id)) {
-                if (ev.message_id) {
-                    // Not alone in a conversation whose messages are not there yet.
-                    if (!t.loaded) await t.loading.catch(() => {});
-                    if (!t.loaded) return;
-                    await readMessage(id, ev.message_id);
-                } else {
-                    await loadThread(id, { changed: true }).catch(() => {});
-                }
-            }
+            await follow(id, async (t) => {
+                if (!ev.message_id) return loadThread(id, { changed: true });
+                // Not alone in a conversation whose messages are not there yet.
+                if (!t.loaded) await t.loading.catch(() => {});
+                return t.loaded ? readMessage(id, ev.message_id) : null;
+            });
             if (!inRoom) refreshListSoon();
             return;
         }
@@ -742,7 +747,7 @@
                 const out = await api(`/chat/conversations/${encodeURIComponent(id)}`);
                 putConversation(out.conversation, asked);
                 if (!known && !mine) tellGroup(out.conversation, 'You were added to');
-                if (holds(id)) await loadThread(id, { after: lastSeq(id) }).catch(() => {});
+                await follow(id, () => loadThread(id, { after: lastSeq(id) }));
             } catch (e) {
                 if (e && e.status === 404) {
                     forget(id);

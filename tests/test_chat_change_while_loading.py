@@ -62,6 +62,21 @@ out({ before, after, later: asked().slice(2), shows: shown, left: waiting.length
     assert out["shows"] == [["m6", "first"], ["m7", "not delivered"]] and out["left"] == 0
 
 
+@pytest.mark.parametrize("kind", ["message", "update", "members"])
+def test_the_numbers_beside_the_chats_do_not_wait_for_a_chat_being_read(kind):
+    """While a chat's first answer takes its time, the list of chats is read at a change all the same. Mutation: the
+    list waits for the chat (follow): caught."""
+    out = _node(HELD + """
+S.threads.delete(C1);
+Chat._acts.loadThread(C1);
+await settle();
+S.listTimer = null;
+await tell('%s', '%s' === 'update' ? { message_id: 'm6' } : {});
+out({ held: waiting.length, list: S.listTimer !== null });
+""" % (kind, kind))
+    assert out == {"held": 1, "list": True}
+
+
 def test_a_change_is_read_also_when_the_answer_on_its_way_never_comes():
     out = _node(HELD + """
 await tell('message');
