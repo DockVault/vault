@@ -61,6 +61,10 @@ def admitted_at_most(limit) -> int:
     return ceiling(limit) + link_ceiling(limit)
 
 
+# What a transfer refused because every slot is taken is told to wait, in seconds, before it asks again.
+BUSY_ASK_AGAIN_SECONDS = 5
+
+
 class TransferBusy(Exception):
     """The deployment is carrying as many transfers as it will, and this one waited long enough.
 
@@ -271,7 +275,10 @@ class TransferAdmission:
 
     def _busy(self, party, waiting) -> TransferBusy:
         own = party is not None and not party.is_link and party.held and party.held >= self._even_part()
-        return (OwnBusy if own else TransferBusy)(self._retry_after(), waiting, self._limit)
+        # It has waited its time here: asked again soon, it waits here again. The web app asks again only where the
+        # vault names no longer than it waits (static/js/app.js, BUSY_WAIT_MOST_MS), whatever the time to wait is here.
+        return (OwnBusy if own else TransferBusy)(min(BUSY_ASK_AGAIN_SECONDS, self._retry_after()), waiting,
+                                                  self._limit)
 
     def _even_part(self) -> float:
         """The slots each account has when those that transfer, or did a short while ago, share them evenly. When there

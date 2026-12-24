@@ -18,6 +18,7 @@ import inspect
 import re
 import threading
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -206,8 +207,8 @@ def test_a_full_ceiling_refuses_it_as_it_refuses_an_upload(monkeypatch, kind):
 
     world, refused, stats = run_coroutine(scenario())
     assert refused is not None and refused.status_code == 503, refused
-    assert refused.headers["Retry-After"] == "20" and "transfers" in refused.detail
-    expected = S._busy_response(S.TransferBusy(retry_after=20, waiting=0, limit=1))
+    assert refused.headers["Retry-After"] == "5" and "transfers" in refused.detail
+    expected = S._busy_response(S.TransferBusy(retry_after=5, waiting=0, limit=1))
     assert (refused.detail, refused.headers) == (expected.detail, expected.headers)
     assert world.ran == [], "the work ran without a slot"
     assert stats["refused"] == 1 and stats["in_flight"] == 1 and world.db.held == 0
@@ -362,6 +363,22 @@ def test_a_full_deployment_and_a_full_share_are_told_apart():
     assert alone.detail == ("This account already has 4 copies or moves running at once, the most one account may "
                             "run. Try again when one has finished.")
     assert full.headers == share.headers == alone.headers == {"Retry-After": "20"}
+
+
+@pytest.mark.parametrize("wait", [1, 20, 3600])
+def test_a_transfer_refused_at_a_full_ceiling_is_asked_again_by_the_web_app(wait):
+    """The page asks again only where the vault names no longer than BUSY_WAIT_MOST_MS. The vault named the time to wait
+    for a slot, 20 s as shipped, so a finished upload that found every slot taken was never asked again."""
+    page = (Path(__file__).resolve().parent.parent / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    (most,) = re.findall(r"^const BUSY_WAIT_MOST_MS = (\d+);$", page, re.M)
+
+    async def scenario():
+        gate = TransferAdmission(limit=1, max_waiting=0, wait_seconds=wait)
+        await gate.acquire()
+        with pytest.raises(S.TransferBusy) as refused:
+            await gate.acquire()
+        return refused.value.retry_after
+    assert 1000 <= run_coroutine(scenario()) * 1000 <= int(most)
 
 
 # ---- the pool ----------------------------------------------------------------------------------------------------
