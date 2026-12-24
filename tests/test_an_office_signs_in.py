@@ -2,6 +2,10 @@
 
 The sign-in page's own reading does not take from that limit. Who meets it is told how long to wait and why, and the
 page waits and sends the sign-in again by itself; an account's own pause after wrong passwords is never waited out so.
+
+Opening the page comes before that. The page is a file and always opens, and what it asks as it opens is counted apart
+from the other requests without a sign-in: enough for a hundred and fifty people in a minute. A question refused after
+that is asked again by itself.
 """
 import json
 import re
@@ -14,7 +18,7 @@ import pytest
 from starlette.requests import Request
 from starlette.responses import Response
 
-from app.core.rate_limiter import RateLimitMiddleware
+from app.core.rate_limiter import OPENING_PATHS, RateLimitMiddleware, is_opening, is_page
 from _async_run import run_coroutine
 
 pytestmark = pytest.mark.unit
@@ -40,15 +44,21 @@ class _Counts:
 @pytest.fixture
 def ask(monkeypatch):
     monkeypatch.setattr("app.core.net_utils.client_ip", lambda _request: "203.0.113.7")
-    counting = RateLimitMiddleware(None, _Counts(), default_limit=100, default_window=60, auth_limit=10, auth_window=60)
+    monkeypatch.setattr("app.core.security.verify_access_token",
+                        lambda token: {"sub": token} if token.startswith("person-") else None)
+    counts = _Counts()
+    counting = RateLimitMiddleware(None, counts, default_limit=100, default_window=60, auth_limit=10, auth_window=60,
+                                   poll_limit=600, poll_window=60)
 
     async def answer(_request):
         return Response("ok")
 
-    def request(method, path):
-        scope = {"type": "http", "method": method, "path": path, "headers": [], "client": ("203.0.113.7", 1234),
+    def request(method, path, token=None):
+        headers = [(b"authorization", f"Bearer {token}".encode())] if token else []
+        scope = {"type": "http", "method": method, "path": path, "headers": headers, "client": ("203.0.113.7", 1234),
                  "scheme": "https", "server": ("vault.example", 443), "query_string": b""}
         return run_coroutine(counting.dispatch(Request(scope), answer))
+    request.counted = counts.seen
     return request
 
 
@@ -65,7 +75,95 @@ def test_who_is_over_the_limit_is_told_why_and_how_long(ask):
     assert said["detail"] == f"Many sign-ins are coming from your network at the moment. Try again in {seconds} seconds."
 
 
+# ------------------------------------------------------------------------------------------------ opening the page
+
+ASKED = ("/branding", "/info", "/features", "/auth/policy")     # by the page as it opens, before the sign-in
+
+
+def test_the_page_asks_for_what_is_counted_so():
+    """The questions above are the page's own: each is asked by the scripts the sign-in page loads."""
+    scripts = APP_JS.read_text(encoding="utf-8") + (APP_JS.parent / "brand.js").read_text(encoding="utf-8")
+    assert OPENING_PATHS == set(ASKED)
+    assert all(f"fetch(`${{API_BASE}}{path}`" in scripts or f"fetch('{path}'" in scripts for path in ASKED)
+
+
+@pytest.mark.parametrize("people", [24, 60, 150])
+def test_so_many_people_of_one_address_open_the_page_within_a_minute(ask, people):
+    answers = [[ask("GET", path).status_code for path in ("/", *ASKED)] for _ in range(people)]
+    assert answers == [[200] * 5] * people
+    # What they do next has its budgets whole: a hundred other requests, and ten sign-ins.
+    assert [ask("GET", "/invites/a").status_code for _ in range(101)] == [200] * 100 + [429]
+    assert [ask("POST", "/auth/login").status_code for _ in range(11)] == [200] * 10 + [429]
+
+
+def test_there_is_an_end_to_it_and_with_a_sign_in_it_is_counted_for_the_account(ask):
+    assert [ask("GET", "/info").status_code for _ in range(601)] == [200] * 600 + [429]
+    assert ask("GET", "/").status_code == 200, "the page opens, and asks again by itself"
+    assert [ask("GET", "/info", "person-a").status_code for _ in range(101)] == [200] * 100 + [429]
+    assert ask("GET", "/notifications", "person-a").status_code == 200, "an account's polled reads were used up"
+
+
+@pytest.mark.parametrize("path", ["/", "/recording", "/l/a", "/p/a", "/u/a"])
+def test_a_page_is_a_file_and_is_counted_as_little_as_the_files_it_names(ask, path):
+    for method in ("GET", "HEAD"):
+        assert {ask(method, path).status_code for _ in range(700)} == {200}
+    assert not ask.counted
+
+
+@pytest.mark.parametrize("method, path", [
+    ("POST", "/"), ("POST", "/p/a"), ("GET", "/l"), ("GET", "/l/"), ("GET", "/l/a/b"), ("GET", "//l/a"),
+    ("GET", "/x/a"), ("HEAD", "/info"), ("POST", "/auth/policy"), ("GET", "/invites/a"),
+    ("GET", "/receivers/a/page"), ("GET", "")])
+def test_nothing_else_is_taken_for_a_page_or_its_questions(method, path):
+    assert not is_page(method, path) and not is_opening(method, path)
+
+
 # ------------------------------------------------------------------------------------------------ the page
+
+ASKING = """
+const waits = [], timers = [], asked = [];
+const setTimeout = (fn, ms) => { waits.push(ms); timers.push(fn); return timers.length; };
+const refused = (after) => ({ status: 429, headers: { get: () => after } });
+%s
+const out = {};
+%s
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def _asking(script: str) -> dict:
+    js = APP_JS.read_text(encoding="utf-8")
+    start = js.index("const OPENING_TRIES = ")
+    shipped = js[start:js.index("\n}\n", start) + 3]
+    done = subprocess.run([shutil.which("node"), "-"], input=ASKING % (shipped, script), capture_output=True, text=True,
+                          encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout)
+
+
+def test_a_question_refused_is_asked_again_after_the_time_the_refusal_names():
+    out = _asking("""
+    askAgainWhenTold('policy', refused('30'), () => asked.push('policy'));
+    askAgainWhenTold('policy', refused('30'), () => asked.push('twice'));
+    askAgainWhenTold('info', refused(null), () => asked.push('info'));
+    askAgainWhenTold('features', { status: 200 }, () => asked.push('no'));
+    askAgainWhenTold('features', { status: 503, headers: { get: () => '1' } }, () => asked.push('no'));
+    timers.splice(0).forEach((fn) => fn());
+    out.asked = asked; out.waits = waits;
+    out.told = [refused('30'), { status: 404 }].map((resp) => askAgainWhenTold('invite', resp, () => 0));
+    """)
+    assert out["asked"] == ["policy", "info"] and 30 <= out["told"][0] <= 50 and out["told"][1] == 0
+    assert 30000 <= out["waits"][0] <= 50000 and 60000 <= out["waits"][1] <= 80000
+
+
+def test_it_does_not_ask_for_ever():
+    out = _asking("""
+    const ask = () => { out.n = (out.n || 0) + 1; askAgainWhenTold('policy', refused('1'), ask); };
+    ask();
+    while (timers.length) timers.shift()();
+    """)
+    assert out["n"] == 10
+
 
 HARNESS = """
 const waits = [], said = [];

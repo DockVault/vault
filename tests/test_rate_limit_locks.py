@@ -137,13 +137,13 @@ def test_a_saved_override_of_a_locked_bucket_never_reaches_the_general_api_polic
             db.add(SystemSetting(key="global", value={"rate_limit_api_default": 150}))
             db.commit()
             locks("rate_limit_api_default")
-            run_coroutine(api.update_settings(payload={"rate_limit_api_poll": 170},
+            run_coroutine(api.update_settings(payload={"rate_limit_api_poll": 370},
                                               request=SimpleNamespace(headers={}, client=None),
                                               current_user=admin, db=db))
         finally:
             db.close()
             engine.dispose()
-    assert replaced == [{"rate_limit_api_poll": 170}]
+    assert replaced == [{"rate_limit_api_poll": 370}]
 
 
 def test_the_save_keeps_a_limit_and_its_window_together(monkeypatch, tmp_path):

@@ -31,8 +31,9 @@ def _function(name, source=APP):
 
 def _ask(answers):
     """Call tempCredsOfferedKnown once per answer in ``answers`` (a JSON body, "fail", or "hang" for a request that
-    never answers; the wait is cut to 50 ms here): what each call resolved to, what tempCredsOffered was after it, how
-    many requests were sent, how many times the page was hidden, and whether each hung request was called off."""
+    never answers, or "refused" for one too many; the wait is cut to 50 ms here): what each call resolved to, what
+    tempCredsOffered was after it, how many requests were sent, how many times the page was hidden, whether each hung
+    request was called off, and how often it was put down to be asked again."""
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
     code = r"""
@@ -46,8 +47,14 @@ global.fetch = async (url, options) => {
     const answer = answers[sent++];
     if (answer === 'fail') throw new Error('offline');
     if (answer === 'hang') { hung.push(options && options.signal); return new Promise(() => {}); }
-    return { ok: true, json: async () => answer };
+    if (answer === 'refused') return { ok: false, status: 429, json: async () => ({}) };
+    return { ok: true, status: 200, json: async () => answer };
 };
+const again = [];
+function askAgainWhenTold(name, resp, ask) {
+    if (resp.status === 429) again.push([name, ask === tempCredsOfferedKnown]);
+}
+function openingHeaders() { return {}; }
 const stalled = setTimeout(() => { console.log(JSON.stringify({ stalled: true })); process.exit(0); }, 3000);
 """.replace("__ANSWERS__", json.dumps(answers)) + r"""
 let tempCredsOffered = null;
@@ -62,7 +69,7 @@ function applyTempCredsOffered() { if (tempCredsOffered === false) applied++; }
     }
     clearTimeout(stalled);
     const called_off = hung.map((signal) => !!(signal && signal.aborted));
-    console.log(JSON.stringify({ seen, sent, applied, called_off }));
+    console.log(JSON.stringify({ seen, sent, applied, called_off, again }));
 })().catch((e) => { console.error(e); process.exit(1); });
 """
     done = subprocess.run([node, "-"], input=code, capture_output=True, text=True, encoding="utf-8", timeout=60,
@@ -300,6 +307,12 @@ def test_sftp_runs_is_kept_for_the_dialog_and_asked_afresh_when_generate_opens()
     assert "_tcSftpRuns().then((runs) => {" in _function("showTempCredsModal"), "the dialog reads that answer"
 
 
+def test_refused_because_many_ask_it_is_put_down_to_be_asked_again():
+    got = _ask(["refused", {"services": {"temp_credentials": False}}])
+    assert got["seen"][0] == {"resolved": True, "offered": None, "not_offered": False}
+    assert got["again"] == [["features", True]] and got["seen"][1]["not_offered"]
+
+
 def _quick_actions(*, offered, scoped=False, told=True):
     """Draw the dashboard's quick actions (static/js/dashboard-actions.js) for a person who may make a temporary
     credential: ``offered`` is what tempCredsOfferedKnown resolves to, "absent" for a page without it, or "hang" for
@@ -338,6 +351,7 @@ let tempCredsOffered = null;
 let _tempCredsOfferedAsk = null;
 function applyTempCredsOffered() {}
 global.fetch = () => new Promise(() => {});   // GET /features never answers
+function openingHeaders() { return {}; }
 """ + _function("tempCredsOfferedKnown") + "global.tempCredsOfferedKnown = tempCredsOfferedKnown;\n"
         if offered == "hang" else "") + module + r"""
 window.DashboardActions.renderQuickActions({ vaults: [] }).then(() => {

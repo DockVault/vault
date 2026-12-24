@@ -232,13 +232,17 @@ const { document } = dom.install();
 const API_BASE = 'https://vault.test';
 let currentUser = null;
 let userPermissions = [];
-const fetched = [];
+let authToken = null;
+const authHeaders = (token) => ({ 'X-DV-Session': token });
+const fetched = [], sentWith = [];
 let fetchAnswers = [];
-global.fetch = async (url) => {
+global.fetch = async (url, options) => {
     fetched.push(url);
+    sentWith.push(options.headers['X-DV-Session'] || null);
     const next = fetchAnswers.shift();
     if (next instanceof Error) throw next;
-    return { ok: next.ok !== false, json: async () => next.body };
+    return { ok: next.ok !== false, status: next.status || 200, headers: { get: () => '30' },
+             json: async () => next.body };
 };
 const page = document.createElement('div'); page.id = 'dashboard-section'; document.body.appendChild(page);
 const title = document.createElement('h1'); page.appendChild(title);
@@ -288,6 +292,24 @@ out({ first, again, asked, none, noneAsked, offered: offeredNone, later, laterAs
     assert got == {"first": "combined", "again": "combined", "asked": ["https://vault.test/info"] * 2,
                    "none": "user", "noneAsked": 2, "offered": False, "later": "combined", "laterAsked": 3,
                    "kept": "combined", "keptAsked": 3}
+
+
+def test_refused_because_many_open_the_page_it_is_asked_with_the_session_at_the_sign_in():
+    """Refused by the address's budget, it is not asked again at once; the sign-in that follows asks for its account,
+    which has a budget of its own, so an administrator does not find the administration missing."""
+    got = _node("""
+const real = setTimeout; const waits = [];
+global.setTimeout = (fn, ms) => { waits.push(ms); return 1; };
+fetchAnswers = [{ ok: false, status: 429, body: {} }, { body: { surface: 'combined' } }];
+const refused = await askPageSurface();
+const askedOnce = fetched.length;
+authToken = 'a-session';
+const signedIn = await askPageSurface();
+global.setTimeout = real;
+out({ refused, askedOnce, signedIn, sentWith, waits: waits.filter((ms) => ms >= 30000 && ms <= 50000).length });
+""")
+    assert got == {"refused": "user", "askedOnce": 1, "signedIn": "combined", "sentWith": [None, "a-session"],
+                   "waits": 1}
 
 
 def test_the_app_acts_with_the_account_as_the_page_offers_it_everywhere_it_takes_one():

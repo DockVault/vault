@@ -259,13 +259,23 @@
         if (cached) apply(cached);
     } catch (e) { /* no/blocked/corrupt cache -> fall through to fetch */ }
 
-    // 2. fetch fresh, apply + cache
-    fetch('/branding', { headers: { 'Accept': 'application/json' } })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (b) {
-            if (!b) return;
-            apply(b);
-            try { localStorage.setItem(CACHE_KEY, JSON.stringify(b)); } catch (e) { /* ignore */ }
-        })
-        .catch(function () { /* offline / error -> keep static + cached defaults */ });
+    // 2. fetch fresh, apply + cache; refused because many open pages from one address (429), asked again after the
+    // time the refusal names and up to twenty seconds more
+    function ask(tries) {
+        fetch('/branding', { headers: { 'Accept': 'application/json' } })
+            .then(function (r) {
+                if (r.status === 429 && tries > 1) {
+                    var named = Math.min(Math.max(Number(r.headers.get('Retry-After')) || 60, 1), 300);
+                    setTimeout(function () { ask(tries - 1); }, named * 1000 + Math.random() * 20000);
+                }
+                return r.ok ? r.json() : null;
+            })
+            .then(function (b) {
+                if (!b) return;
+                apply(b);
+                try { localStorage.setItem(CACHE_KEY, JSON.stringify(b)); } catch (e) { /* ignore */ }
+            })
+            .catch(function () { /* offline / error -> keep static + cached defaults */ });
+    }
+    ask(10);
 })();

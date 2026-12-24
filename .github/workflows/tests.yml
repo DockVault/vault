@@ -212,6 +212,7 @@ jobs:
             echo "RATE_LIMIT_API_AUTH=100000"
             echo "RATE_LIMIT_API_UPLOAD=100000"
             echo "RATE_LIMIT_API_DOWNLOAD=100000"
+            echo "RATE_LIMIT_API_POLL=100000"
             # The shipped default, stated rather than left implicit: the SSH-key throttle
             # test asks the deployment what budget it is enforcing, so that it can tell a
             # throttle which should have engaged from a deployment that cannot show one.
@@ -503,6 +504,7 @@ jobs:
             echo "RATE_LIMIT_API_AUTH=100000"
             echo "RATE_LIMIT_API_UPLOAD=100000"
             echo "RATE_LIMIT_API_DOWNLOAD=100000"
+            echo "RATE_LIMIT_API_POLL=100000"
             # The shipped default, stated rather than left implicit: the SSH-key throttle
             # test asks the deployment what budget it is enforcing, so that it can tell a
             # throttle which should have engaged from a deployment that cannot show one.

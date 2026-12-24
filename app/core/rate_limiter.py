@@ -44,11 +44,13 @@ API_RATE_LIMIT_MAX_WINDOW_SECONDS = 86_400
 # auth; signing in with a code from an app 41 default, 4 auth and 2 poll; opening Settings 13 default; saving a limit 2
 # default. Together 60 default, 5 auth and 2 poll; opening the page afresh in between, 44 default, 3 auth and 2 poll
 # more. A person, on the web: signing in 33 default, 4 auth and 1 poll in all, the page opened afresh 33, 3 and 1. A
-# page left open reads the poll class once or twice a minute, Activity more often. The other classes are people's files
-# and calls: ten small files up in a minute (two requests each), 3 GB in pieces of 5 MB, a file a second down, and what
-# one person sends in the first minute of a call.
+# page left open reads the poll class once or twice a minute, Activity more often. What a page asks as it opens, before
+# anybody signed in, is counted in the poll class by address (OPENING_PATHS, four each): its least lets 75 people behind
+# one address open the vault in a minute. The other classes are people's files and calls: ten small files up in a minute
+# (two requests each), 3 GB in pieces of 5 MB, a file a second down, and what one person sends in the first minute of a
+# call.
 API_RATE_LIMIT_SAVED_MIN = MappingProxyType({
-    "default": 100, "auth": 10, "upload": 20, "upload_chunk": 600, "download": 60, "poll": 60, "call": 300})
+    "default": 100, "auth": 10, "upload": 20, "upload_chunk": 600, "download": 60, "poll": 300, "call": 300})
 API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS = 60
 
 
@@ -97,6 +99,35 @@ RATE_LIMIT_EXCLUDE_PATHS = ("/docs", "/openapi.json", "/redoc", "/health")
 # it is counted as any other read. Counted with the sign-ins, which go by address and ten a minute, it took half of them:
 # in an office behind one address the sixth person of a minute was refused.
 SIGN_IN_PAGE_PATH = "/auth/policy"
+
+
+# The pages a browser opens by their address: the web app's, the recording notice, and a note's, a file's and an upload
+# link's (/l/{token}, /p/{token}, /u/{token}: one file for every token, which the server does not look at). Each answer
+# is a file of static/, as it stands, so a page is counted as little as the scripts and styles it names. Refused, it
+# showed a person the refusal's JSON in its place, with nothing on it to go on from. A page of another text would not
+# do: whoever checks the vault's pages against its release's list takes any page not on it for a changed vault.
+PAGES = frozenset({"/", "/recording"})
+LINK_PAGES = frozenset({"l", "p", "u"})
+
+# What the web app's page asks as it opens, before anybody signed in, to show the sign-in form. The same for everybody,
+# and none takes a password or a link's token to try. People behind one address share the budget of requests without a
+# sign-in: with the page and these in the default class, a hundred a minute, the twenty-first person of a minute was
+# refused. So without a sign-in they are counted in the poll class (six hundred a minute), by address, and with one as
+# before, for the account. The page asks again by itself when one is refused.
+OPENING_PATHS = frozenset({"/branding", "/info", "/features", SIGN_IN_PAGE_PATH})
+
+
+def is_page(method: str, path: str) -> bool:
+    """Whether a request is for one of the pages (PAGES, LINK_PAGES)."""
+    if (method or "").upper() not in ("GET", "HEAD"):
+        return False
+    parts = (path or "/").split("/")
+    return path in PAGES or len(parts) == 3 and not parts[0] and parts[1] in LINK_PAGES and bool(parts[2])
+
+
+def is_opening(method: str, path: str) -> bool:
+    """Whether a request is one the page makes as it opens (OPENING_PATHS)."""
+    return (method or "").upper() == "GET" and (path or "/").rstrip("/") in OPENING_PATHS
 
 
 def classify_api_rate_limit(method: str, path: str) -> str:
@@ -1000,6 +1031,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         """Check if a request should be rate limited."""
         if method not in ("GET", "HEAD"):
             return True
+        if is_page(method, path):
+            return False
         # Exclude health checks and documentation
         for excluded in self.exclude_paths:
             if path.startswith(excluded):
@@ -1028,6 +1061,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # address) is counted in the default class, so it never gets more than any other request without one.
         if category in ("call", "photo") and not identifier.startswith("user:"):
             category = "default"
+        # What the page asks before anybody signed in (OPENING_PATHS).
+        elif identifier.startswith("ip:") and is_opening(request.method, path):
+            category = "poll"
         policy = self._static_policy
         if self.policy_provider is not None:
             try:

@@ -281,8 +281,10 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "api",
         "API poll requests",
         "Timer-polled read endpoints (security events, notifications, audit, monitor). Kept lenient "
-        "so normal polling never trips the shared default bucket.",
-        "Triggers only if a client polls these read endpoints far above the normal rate.",
+        "so normal polling never trips the shared default bucket. Also what a page asks as it opens, before "
+        "anybody signed in: four requests each, counted for everybody behind one network address.",
+        "Triggers if a client polls these read endpoints far above the normal rate, or if very many people "
+        "open the vault from one network address within a minute (a quarter of this number).",
         custom_min=API_RATE_LIMIT_SAVED_MIN["poll"],
     ),
     RateLimitSpec(

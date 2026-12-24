@@ -181,8 +181,9 @@ newest.
 The limits on how many requests the vault takes count everybody's, the administrators' too. What administrators save for
 them under Settings, Security always leaves room for a page, a sign-in with a second factor and a change in Settings,
 over a minute at most: at least 100 general requests, 10 sign-in requests, 20 file uploads started or finished, 600
-pieces of files, 60 downloads, 60 reads of open pages and 300 call messages. A smaller number saved before 0.41.0 is
-read as that least number. A limit saved with a longer time is read as the same rate over 60 seconds, and never as less
+pieces of files, 60 downloads, 300 reads of open pages (people who open the vault before they sign in count there too,
+four each, all behind one address together) and 300 call messages. A smaller number saved before 0.41.0 is read as
+that least number. A limit saved with a longer time is read as the same rate over 60 seconds, and never as less
 than that least number: 600 requests over 300 seconds, for example, as 120 a minute.
 
 `RATE_LIMIT_API_*` in `.env` has no such floor. If a value there shuts everybody out, change it and restart the vault.

@@ -23,6 +23,7 @@ set_bare_api_env()
 
 import app.api.api_server as S  # noqa: E402
 from app.core.log_redaction import SECRET_PATH_ROUTES  # noqa: E402
+from app.core.rate_limiter import classify_api_rate_limit, is_opening, is_page  # noqa: E402
 from _route_walk import served_routes  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -145,6 +146,40 @@ def test_head_on_a_page_answers_what_get_does_without_a_body():
         assert ("content-length", str(len(got_body))) in head_headers, url
         assert ("x-robots-tag", "noindex, nofollow") in head_headers, url
         assert any(k == "cache-control" and "no-store" in v for k, v in head_headers), url
+
+
+def _the_same_each_time(headers):
+    return [(name, value) for name, value in headers if name not in PER_REQUEST]
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_a_page_is_the_same_file_whatever_stands_for_the_token_and_repeats_none_of_it(page):
+    """Nobody's opening of a page is counted (app/core/rate_limiter.py, is_page), so nothing a caller writes there may
+    cost more or come back."""
+    _status, plain, body = _call("GET", _sample(page))
+    for odd in ("t" * 4096, "odd%00token", "odd\x00token", "odd<script>token", "odd token"):
+        status, headers, got = _call("GET", page.replace("{token}", odd))
+        assert status == 200 and got == body, odd[:20]
+        assert _the_same_each_time(headers) == _the_same_each_time(plain), odd[:20]
+    for no_page in (page.replace("{token}", "odd/token"), page.replace("{token}", "")):
+        status, headers, got = _call("GET", no_page)
+        assert status == 404 and b"odd" not in got and "x-ratelimit-limit" in dict(headers), no_page
+
+
+def test_every_route_that_looks_at_a_links_token_is_counted_as_before():
+    """Only the pages, which look at no token, are not counted. What redeems, downloads or uploads is counted by
+    address among the requests without a sign-in, before the limits those routes keep for a link."""
+    counted = {(method, path): classify_api_rate_limit(method, _sample(path))
+               for path, route in _link_routes() for method in route.methods if not is_page(method, _sample(path))}
+    assert not {key for key in counted if is_opening(key[0], _sample(key[1]))}
+    assert set(counted.values()) == {"default"}
+    assert {path for method, path in counted if method != "GET"} >= {
+        "/note-links/{token}/redeem", "/public-links/{token}/redeem", "/p/{token}", "/u/{token}",
+        "/receivers/{token}/upload-session", "/receivers/{token}/upload-session/{session_id}/chunks/{chunk_index}"}
+    assert {path for method, path in counted if method == "GET"} >= {
+        "/public-links/{token}/download/{file_id}", "/receivers/{token}/page"}
+    assert {path for path, route in _link_routes() for method in route.methods
+            if is_page(method, _sample(path))} == set(PAGES)
 
 
 def test_head_on_every_other_link_route_answers_405():

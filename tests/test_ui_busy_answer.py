@@ -324,8 +324,9 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     429 only; the sign-out, which must reach the server and is owed until it does (it waits on a 429 or any server
     error); the sign-in form, on the one 429 that says many sign-ins come from the network (_whenSignInsAreTaken); and
     _fetchWhenFree, for an upload's requests and the reads of a vault with a password alone. The steps of an account's
-    keys wait too, all in one place (afterTheWait). No other 503 leads to a wait, and nothing after one sends a request
-    again unless the person asks for it."""
+    keys wait too, all in one place (afterTheWait), and so does what the page asks as it opens, before a sign-in, on a
+    429 (askAgainWhenTold; brand.js, ask), ten times at most. No other 503 leads to a wait, and nothing after one
+    sends a request again unless the person asks for it."""
     seen, resends = [], set()
     for path in sorted((ROOT / "static" / "js").glob("*.js")):
         code = strip_comments(path.read_text(encoding="utf-8"))
@@ -342,7 +343,7 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
                 if sends:
                     assert "showConfirm(" in after[:min(sends)], (path.name, name, after[:400])
     assert resends == {("app.js", "_pasteOne"), ("app.js", "_sendSignOut"), ("app.js", "_fetchWhenFree"),
-                       ("app.js", "_whenSignInsAreTaken")}, resends
+                       ("app.js", "_whenSignInsAreTaken"), ("brand.js", "ask")}, resends
     assert [s for s in seen if s[1] == "_whenSignInsAreTaken"] == [("app.js", "_whenSignInsAreTaken", "429")]
     # Who asks through it: the two previews, the reads of apiRequest, and the uploads' one way out (_send).
     users = [path.name for path in sorted((ROOT / "static" / "js").glob("*.js"))

@@ -100,21 +100,45 @@ function surfaceFromInfo(info) {
     return PAGE_SURFACES.indexOf(info.surface) !== -1 ? info.surface : 'user';
 }
 
+// What a page asks as it opens (GET /auth/policy, /features, /info; /branding in brand.js) is counted without a
+// sign-in for everybody behind one address. Refused there (429), the page goes on with what it can show, and asks
+// again by itself after the time the refusal names, and up to twenty seconds more so that those who wait do not all
+// come back at once. ``ask`` makes the request anew; at most OPENING_TRIES times for each question. Returns the seconds
+// until then, or 0 where it is not asked again.
+const OPENING_TRIES = 10;
+const _openingTries = {};
+const _openingTimers = {};
+function askAgainWhenTold(name, resp, ask) {
+    if (!resp || resp.status !== 429 || _openingTimers[name]) return 0;
+    _openingTries[name] = (_openingTries[name] || 0) + 1;
+    if (_openingTries[name] >= OPENING_TRIES) return 0;
+    const named = resp.headers ? Number(resp.headers.get('Retry-After')) : 0;
+    const wait = Math.min(Math.max(named || 60, 1), 300) * 1000 + Math.random() * 20000;
+    _openingTimers[name] = setTimeout(() => { delete _openingTimers[name]; ask(); }, wait);
+    return Math.ceil(wait / 1000);
+}
+
+// The headers of such a question: with the session where there is one, so that it is counted for the account.
+function openingHeaders() {
+    return Object.assign({ Accept: 'application/json' }, authToken ? authHeaders(authToken) : {});
+}
+
 // Ask GET /info for the page (twice if the first try gets no answer, each within ten seconds); resolves with the
 // surface. An answer is kept for the page; no answer counts as the user surface for now, and the next sign-in on
-// the page asks again.
+// the page asks again. So does the page itself, where it was refused because many opened it at once.
 function askPageSurface() {
     if (!pageSurfaceAsked) {
         pageSurfaceAsked = (async () => {
             for (let tries = 0; tries < 2; tries += 1) {
                 try {
-                    const r = await fetch(`${API_BASE}/info`, { headers: { Accept: 'application/json' },
+                    const r = await fetch(`${API_BASE}/info`, { headers: openingHeaders(),
                         signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout)
                             ? AbortSignal.timeout(10000) : undefined });
                     if (r.ok) {
                         pageSurface = surfaceFromInfo(await r.json());
                         return pageSurface;
                     }
+                    if (r.status === 429) { askAgainWhenTold('info', r, askPageSurface); break; }
                 } catch (_) { /* asked once more below, then counted as the user surface */ }
             }
             pageSurface = 'user';
@@ -584,9 +608,12 @@ function tempCredsOfferedKnown() {
             timer = setTimeout(() => { if (stop) stop.abort(); resolve(null); }, TEMP_CREDS_ASK_MS);
         });
         const asked = Promise.resolve()
-            .then(() => fetch(`${API_BASE}/features`, { headers: { Accept: 'application/json' },
+            .then(() => fetch(`${API_BASE}/features`, { headers: openingHeaders(),
                                                         signal: stop ? stop.signal : undefined }))
-            .then((resp) => (resp.ok ? resp.json() : null))
+            .then((resp) => {
+                askAgainWhenTold('features', resp, tempCredsOfferedKnown);
+                return resp.ok ? resp.json() : null;
+            })
             .catch(() => null);
         _tempCredsOfferedAsk = Promise.race([asked, late])
             .then((features) => {
@@ -1669,10 +1696,12 @@ function updateProfileUI(user) {
 // cannot read the admin-only /settings, so a tiny public endpoint exposes only which identifier
 // to ask for. textContent only (no innerHTML — house XSS rule); the value comes from a fixed
 // vocabulary regardless. Not cached: the policy can be flipped by an admin, and a stale label
-// would mislabel the form. On any failure the static "Username" fallback stays.
+// would mislabel the form. On any failure the static "Username" fallback stays. Refused because many people open the
+// page from one address, it is asked again (askAgainWhenTold): the buttons come then, and what was typed stays.
 async function applyLoginPolicyLabel() {
     try {
-        const res = await fetch(`${API_BASE}/auth/policy`, { headers: { Accept: 'application/json' } });
+        const res = await fetch(`${API_BASE}/auth/policy`, { headers: openingHeaders() });
+        askAgainWhenTold('policy', res, applyLoginPolicyLabel);
         if (!res.ok) return;
         const policy = await res.json();
         const mode = policy.login_identifier;
@@ -1903,7 +1932,8 @@ function _signupSucceeded(username) {
 // Reached via /?invite=<token>. Bare fetch only (never apiRequest — it would attach a stale Bearer
 // token to an unauth endpoint); DOM built with _el/textContent (no innerHTML); no token is ever
 // stored (success routes to the login screen, it does NOT sign the visitor in). Every failure shows
-// ONE generic message so the page can't be used to probe which tokens are valid.
+// ONE generic message so the page can't be used to probe which tokens are valid. An invitation that was not looked at,
+// for many were opened from one address (429), is not such a failure: the page says so and asks again by itself.
 const _INVITE_GENERIC_ERROR = 'This invitation link is invalid or has expired.';
 
 function _inviteCard() {
@@ -1923,6 +1953,13 @@ async function initInviteFlow(token) {
     try {
         const res = await fetch(`${API_BASE}/invites/${encodeURIComponent(token)}`,
                                 { headers: { Accept: 'application/json' } });
+        if (res.status === 429) {
+            const seconds = askAgainWhenTold('invite', res, () => initInviteFlow(token));
+            _inviteMessage('Many people are opening invitations from your network right now. '
+                + (seconds ? `This page tries again by itself in about ${seconds} second${seconds === 1 ? '' : 's'}.`
+                    : 'Open your link again in a few minutes.'), 'info');
+            return;
+        }
         if (!res.ok) { _inviteMessage(_INVITE_GENERIC_ERROR); return; }
         info = await res.json();
     } catch (_) {
@@ -3141,6 +3178,7 @@ function _applyLocalSignIn(policy) {
         return;
     }
     if (toggle) return;              // already behind its link, or opened by the person: left as it is
+    if (_openingTries.policy && _signInFormInUse()) return;     // an answer that came late: not under who is typing
     _showLocalSignIn(false);
     toggle = _el('button', 'btn btn-link btn-sm btn-block mt-sm', 'Sign in with a local account');
     toggle.type = 'button';
@@ -3153,6 +3191,12 @@ function _applyLocalSignIn(policy) {
     });
     const form = document.getElementById('login-form');
     if (form) form.appendChild(toggle);
+}
+
+function _signInFormInUse() {
+    const form = document.getElementById('login-form');
+    const typed = ['username', 'password'].some((id) => (document.getElementById(id) || {}).value);
+    return typed || !!(form && form.contains(document.activeElement));
 }
 
 // What a step of a sign-in answered: the session, or a hold for one more step (the password, the second factor, an

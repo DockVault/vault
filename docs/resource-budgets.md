@@ -836,6 +836,18 @@ server has a number of places for connections, by the memory its container may u
   them yet. So about 150 people a minute can open it before they begin to wait, on a server like the one measured. Of
   200 within a minute all got it, half of them after 14 to 21 seconds. A faster processor raises that, memory does not.
 
+- **From one address 150 people a minute can open it at once complete.** The page is a file, and like its scripts and
+  styles it is not counted. What it asks as it opens, before a sign-in, is counted by address in
+  `RATE_LIMIT_API_POLL` (600 requests, four for each opening: the vault's name and colours, what serves it, what it
+  offers and how one signs in here), apart from the hundred a minute of all other requests without a sign-in. For
+  whoever comes after them the page opens too, and asks again when the minute is over, spread over 20 seconds.
+  Measured with 512 MB: 600 openings of the page in a minute take 3 seconds of one processor, 600 loads of its largest
+  script 5, and 600 answers to one of the four questions 1.4 to 2.6. Asked for as fast as eight connections can, the
+  page costs 3.2 ms of processor time each time and the script 6.7, and somebody signed in opened a vault in 85 to
+  112 ms instead of 51. The vault used 312 MB at most. A page leaves a line in the vault's log, which is cut to size,
+  as every request does, and nothing in the database or in Redis: 100,000 of them, with as many different links,
+  changed neither.
+
 A request's head has bounds too: 32 KiB and 128 lines for its first line and headers together, over which the answer is
 `431`. It must be whole within 30 seconds, and a TLS handshake within 60, or within 10 while somebody waits for a place
 and nobody idle is left to give theirs. An answer whose reader takes nothing for 30 seconds, or less than 1 KiB a

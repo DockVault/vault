@@ -63,6 +63,7 @@ the Fast workflow uses only the test lock so the same lane works on Linux and Wi
 | `RATE_LIMIT_LOGIN_ATTEMPTS` | `5` (IP limit is 2x = 10 / 5 min) | login 429s; most tests error at fixture setup |
 | `RATE_LIMIT_VAULT_ATTEMPTS` / `_ADMIN` | `5` / `20` per 5 min | vault-open 429s across the file + vault suites |
 | `RATE_LIMIT_API_DEFAULT` / `_AUTH` / `_UPLOAD` / `_DOWNLOAD` | `100` / `10` / `20` / `50` per min | the general middleware 429s almost everything |
+| `RATE_LIMIT_API_POLL` | `600` per min | a fast browser run: each page opened before a sign-in counts four there |
 | `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | the admin logs in ONCE (session fixture) and the run takes ~35 min, so the token expires ~two thirds through and everything after it 401s |
 
 Put these in the stack's `.env` before running (this is what a dev stack does):
@@ -75,6 +76,7 @@ RATE_LIMIT_API_DEFAULT=100000
 RATE_LIMIT_API_AUTH=100000
 RATE_LIMIT_API_UPLOAD=100000
 RATE_LIMIT_API_DOWNLOAD=100000
+RATE_LIMIT_API_POLL=100000
 JWT_ACCESS_TOKEN_EXPIRE_MINUTES=240
 ```
 

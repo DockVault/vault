@@ -1,5 +1,6 @@
 """Live general-API rate-limit classes, Settings overrides, and authorization."""
 
+import json
 import os
 import subprocess
 import time
@@ -9,7 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 import requests
 
-from conftest import ApiClient, put_back_or_stop, wait_out_breaker_cooldown
+from _account_change_helpers import psql
+from _settings_rows import set_value
+from conftest import BASE_URL, ApiClient, put_back_or_stop, wait_out_breaker_cooldown
 
 from app.core.rate_limiter import API_RATE_LIMIT_SAVED_MIN
 
@@ -200,6 +203,63 @@ def test_concurrent_requests_cannot_overshoot_the_budget(admin):
         put_back_or_stop(editor, restore, "The API rate-limit policy")
         admin.delete_user(traffic_user["id"])
         admin.delete_user(editor_user["id"])
+
+
+@pytest.fixture
+def poll_limit(admin):
+    """Puts the poll limit back as it was."""
+    before = admin.get("/settings").json()
+    yield
+    put_back_or_stop(admin, {key: before.get(key, 0) for key in ("rate_limit_api_poll", "rate_limit_api_poll_window")},
+                     "The API poll limit")
+
+
+def _poll_row(admin):
+    return next(r for r in admin.get("/settings").json()["rate_limit_settings"] if r["key"] == "rate_limit_api_poll")
+
+
+@pytest.mark.parametrize("old", [5, 60, 299])
+def test_a_poll_limit_an_earlier_release_saved_counts_as_the_least_and_is_shown_so(admin, poll_limit, old):
+    """0.40.0 took any number from 1 up. Such a row counts as the least now, the page shows that number, and it stands
+    in the way of no other save."""
+    least = API_RATE_LIMIT_SAVED_MIN["poll"]
+    changed = json.dumps({"rate_limit_api_poll": old, "rate_limit_api_poll_window": 60})
+    psql(set_value(f"(value::jsonb || '{changed}'::jsonb)::json"))
+    deadline = time.time() + 20
+    while requests.get(f"{BASE_URL}/info", timeout=10).headers["X-RateLimit-Limit"] != str(least):
+        assert time.time() < deadline, "the stored limit never came into force as the least"
+        time.sleep(0.5)
+    row = _poll_row(admin)
+    assert (row["effective"], row["custom"], row["min"]) == (least, least, least)
+    days = admin.get("/settings").json()["rate_limit_api_download"]
+    assert admin.put("/settings", json={"rate_limit_api_download": days}).status_code == 200
+    assert _poll_row(admin)["effective"] == least
+
+
+def test_the_page_opens_past_the_poll_limit_and_what_it_asks_is_counted_there(admin, poll_limit):
+    """What the page asks before the sign-in counts there, for the address: at the least that may be saved, 75 people of
+    one address open the page in a minute. After them the page still opens, and its questions say when to ask again."""
+    least = API_RATE_LIMIT_SAVED_MIN["poll"]
+    saved = admin.put("/settings", json={"rate_limit_api_poll": least, "rate_limit_api_poll_window": 60})
+    assert saved.status_code == 200, saved.text
+    office, asked = ApiClient(), ("/branding", "/info", "/features", "/auth/policy")
+    deadline = time.time() + 20
+    while (first := office.get("/info")).headers["X-RateLimit-Limit"] != str(least):
+        assert time.time() < deadline, "the limit just saved never came into force"
+        time.sleep(0.5)
+    left = int(first.headers["X-RateLimit-Remaining"])      # other tests' clients may share the address
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        answers = list(pool.map(lambda n: office.get(asked[n % len(asked)]), range(left)))
+    assert {(a.status_code, a.headers["X-RateLimit-Limit"]) for a in answers} == {(200, str(least))}
+    for path in asked:
+        refused = office.get(path)
+        assert refused.status_code == 429 and int(refused.headers["Retry-After"]) >= 1, path
+    for path in ("/", "/l/a-token", "/p/a-token", "/u/a-token", "/recording"):
+        page = office.get(path)
+        assert page.status_code == 200 and "<!DOCTYPE html>" in page.text and "X-RateLimit-Limit" not in page.headers
+    # Other requests from there, and people who are signed in, have budgets of their own.
+    assert office.get("/invites/not-a-token").status_code != 429
+    assert admin.get("/info").status_code == 200
 
 
 def test_rate_limit_settings_require_interactive_admin(admin, temp_user_client):

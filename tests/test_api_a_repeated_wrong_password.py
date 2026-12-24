@@ -12,6 +12,8 @@ import pytest
 from _device_boundary_helpers import register_device
 from conftest import ApiClient, put_back_or_stop, skip_if_container_absent, unique
 
+from app.core.rate_limiter import API_RATE_LIMIT_SAVED_MIN
+
 pytestmark = pytest.mark.integration
 
 REDIS = os.environ.get("VAULT_REDIS_CONTAINER", "vault-redis")
@@ -102,7 +104,7 @@ def test_a_password_that_was_refused_opens_the_vault_once_it_is_the_vaults(admin
 def test_the_request_limit_still_stops_one_that_repeats_for_ever(admin, member):
     """A repeat counts nothing at the vault's limit; the limit on an account's requests counts it like any other."""
     client, path, key = member
-    limits = {"rate_limit_api_default": 100, "rate_limit_api_poll": 60}      # the least that may be saved
+    limits = {f"rate_limit_api_{name}": API_RATE_LIMIT_SAVED_MIN[name] for name in ("default", "poll")}
     before = admin.get("/settings").json()
     restore = {name: before.get(name, 0) for name in limits}
     # The low limit holds for the save that takes it away too. An administrator of its own has made no other request
