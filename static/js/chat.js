@@ -4264,7 +4264,14 @@
             else loadConversations();
         }
         S.threads.forEach((t, id) => { if (t.loaded) loadThread(id, { after: lastSeq(id) }).catch(() => {}); });
-        S.views.forEach((v) => { if (v.id && thread(v.id).lost) v.read(); });
+        // What changed in a message that is on the page was told to no one either: the chat in view is read whole. Any
+        // other is as it is opened.
+        S.views.forEach((v) => {
+            if (!v.id) return;
+            const t = thread(v.id);
+            if (t.lost) v.read();
+            else if (t.loaded) loadThread(v.id, { changed: true }).catch(() => {});
+        });
     }
     window.addEventListener('dockvault:catch-up', catchUpThreads);
     // A message posted between the conversation's first load and the socket's subscription is told to no one: once

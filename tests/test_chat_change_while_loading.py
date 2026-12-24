@@ -156,6 +156,29 @@ out({ asked: asked(), shows: shows() });
     assert out == {"asked": ["?limit=50"], "shows": []}
 
 
+def test_a_message_deleted_while_the_connection_was_gone_goes_from_the_chat_in_view():
+    """The page is told of nothing while its live connection is down (a laptop asleep), and asked only for newer
+    messages when it was back: what somebody had deleted for everybody stayed on the page. A chat that is not in view is
+    read when it is opened. Mutation: only what is newer asked for (catchUpThreads): caught."""
+    out = _node(HELD + """
+S.views.clear();
+S.threads.set(C2, { messages: [as(3, 'elsewhere')], loaded: true });
+S.views.add({ id: C1, changed() {}, read() {} });
+S.roomsOnly = true;                                     // the list of chats is not what this looks at
+on('dockvault:catch-up');
+await settle();
+const before = asked();
+waiting.shift().yes({ messages: [] });
+waiting.shift().yes({ messages: [] });
+await settle();
+await answer({ messages: [Object.assign(as(6, null), { deleted: true })] });
+out({ before, asked: asked(), shows: shows(), left: waiting.length });
+""")
+    assert out["before"] == ["?limit=50&after=6", "?limit=50&after=3"]
+    assert out["asked"] == out["before"] + ["?limit=50"]
+    assert out["shows"] == [["m6", None]] and out["left"] == 0
+
+
 # What the page asks at each change elsewhere, with the last word on the page: the SHIPPED functions, cut out of their
 # files with the counters they keep.
 ELSEWHERE = {
