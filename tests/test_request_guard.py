@@ -1840,12 +1840,18 @@ def test_a_crowd_that_finds_no_place_waits_and_is_answered(monkeypatch):
     """Eight places and two hundred at once, a body of each among its first words; none is ended or loses a byte."""
     monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(8, line=512))
     body = _head(b"/a", b"Content-Length: 20000\r\nConnection: close\r\n", b"POST") + b"a" * 20000
+
+    def ask(s):
+        """Waits long for the first word: places come free after some three seconds, and a busy computer adds to it."""
+        with s.connect() as c:
+            c.sendall(body)
+            return _bodies(gs.heard(c, quiet=30, until=b"/a 20000"))
     for how in HOW:
         with gs.Server(rg.server_options(), **how.values[0]) as s:
             held = [s.bare() for _ in range(8)]                 # say nothing, and give way after a while
             assert gs.wait_for(lambda: len(s.connections.places) == 6), "one address has three quarters"
             with ThreadPoolExecutor(200) as pool:
-                said = list(pool.map(lambda _: _bodies(s.ask(body)), range(200)))
+                said = list(pool.map(ask, [s] * 200))
             assert said == [["/a 20000"]] * 200, how.id
             for c in held:
                 c.close()
