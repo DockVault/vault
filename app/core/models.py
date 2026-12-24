@@ -2932,7 +2932,9 @@ def _decrypt_notelink_snapshot(target, *_args):
     from app.core.database import carries
     from app.core.security import decrypt_note_field, is_note_sealed
     for _field in ('title_snapshot', 'body_snapshot'):
-        _v = getattr(target, _field, None)
+        # Only what was read: a list that leaves the long text out (defer) must not fetch it here, a row at a time.
+        # Asked for later, it comes with a 'refresh', which decrypts it then.
+        _v = target.__dict__.get(_field)
         if is_note_sealed(_v):
             carries(_object_session(target), _v)
             try:

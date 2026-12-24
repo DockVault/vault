@@ -199,6 +199,72 @@ def test_a_public_link_snapshot_is_sealed(_pg):
         s.close()
 
 
+def _long_notes_link(session, body):
+    from datetime import datetime, timedelta
+    from app.core.models import NoteLink
+    now = datetime.utcnow()
+    link = NoteLink(owner_id=_a_user(session).id, token=secrets.token_hex(8), token_len=16, title_snapshot="a title",
+                    body_snapshot=body, secret_kind="none", created_at=now - timedelta(days=30),
+                    expires_at=now + timedelta(hours=2))
+    session.add(link)
+    session.commit()
+    lid = link.id
+    session.expire_all()
+    session.expunge_all()
+    return lid
+
+
+@pytest.mark.docker
+def test_a_links_text_left_out_of_a_read_is_not_fetched_and_reads_back_when_asked_for(_pg):
+    from sqlalchemy.orm import defer
+    from app.core.models import NoteLink
+    s = _session(_pg)
+    try:
+        lid = _long_notes_link(s, "the long text")
+        got = s.query(NoteLink).options(defer(NoteLink.body_snapshot)).filter(NoteLink.id == lid).one()
+        assert "body_snapshot" not in got.__dict__ and got.title_snapshot == "a title"
+        assert got.body_snapshot == "the long text" and got.title_snapshot == "a title"
+        got.use_count = 1
+        s.commit()                                # neither field is written again, nor sealed twice
+        s.expire_all()
+        assert (got.title_snapshot, got.body_snapshot) == ("a title", "the long text")
+    finally:
+        s.close()
+
+
+@pytest.mark.docker
+def test_the_administrators_list_and_the_reminders_do_not_read_the_texts(_pg):
+    """Up to a thousand links in the list, and every link that ends soon in the reminders: each could carry a text
+    of a million characters that neither of them shows."""
+    from types import SimpleNamespace
+    from sqlalchemy import event
+    from _async_run import run_coroutine
+    from app.api import api_server as api
+    from app.core import expiry_reminders
+    from app.core.models import RoleEnum
+    s = _session(_pg)
+    asked = []
+
+    def note(_conn, _cur, statement, *_rest):
+        if "FROM note_public_links" in statement:
+            asked.append(statement)
+    event.listen(_pg, "before_cursor_execute", note)
+    try:
+        lid = str(_long_notes_link(s, "the long text"))
+        asked.clear()
+        listed = run_coroutine(api.admin_list_note_links(
+            current_user=SimpleNamespace(id=None, role=RoleEnum.ADMIN), db=s, page=None))
+        assert [r["title"] for r in listed["links"] if r["id"] == lid] == ["a title"]
+        assert asked and not [q for q in asked if "body_snapshot" in q]
+        s.expunge_all()
+        asked.clear()
+        assert lid in [i["id"] for i in expiry_reminders.due(s)]
+        assert asked and not [q for q in asked if "body_snapshot" in q or "title_snapshot" in q]
+    finally:
+        event.remove(_pg, "before_cursor_execute", note)
+        s.close()
+
+
 @pytest.mark.docker
 def test_a_note_whose_plaintext_starts_with_the_marker_is_still_sealed(_pg):
     from app.core.models import Note

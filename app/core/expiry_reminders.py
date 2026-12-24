@@ -54,6 +54,7 @@ def due(db, now: Optional[datetime] = None, within_hours: int = WINDOW_HOURS) ->
     expires_at, target (the page in the web app that manages it). A link whose owner may no longer publish
     (deactivated, locked by an administrator, or an account that does not include public links:
     app/core/link_owner.py) is dead and is not reminded."""
+    from sqlalchemy.orm import load_only
     from app.core.models import Share, PublicLink, NoteLink, Receiver, NoteLinkTag, User
     from app.core.link_owner import may_publish
     from app.core.account_limits import stored_settings
@@ -101,9 +102,13 @@ def due(db, now: Optional[datetime] = None, within_hours: int = WINDOW_HOURS) ->
                       "title": f"Your public link ({tag} link)" if tag else "Your public link",
                       "expires_at": l.expires_at, "target": f"#vault/{l.vault_id}/public-links"})
 
-    # Never the note's title: it is sealed at rest, like the note it was copied from.
-    notes = (db.query(NoteLink).filter(NoteLink.revoked.is_(False), NoteLink.expires_at.isnot(None),
-                                       NoteLink.expires_at > now, NoteLink.expires_at <= until)
+    # Never the note's title: it is sealed at rest, like the note it was copied from. Only the columns
+    # used below are read: the text a link carries may be long.
+    notes = (db.query(NoteLink)
+             .options(load_only(NoteLink.owner_id, NoteLink.created_at, NoteLink.expires_at, NoteLink.use_count,
+                                NoteLink.max_uses))
+             .filter(NoteLink.revoked.is_(False), NoteLink.expires_at.isnot(None),
+                     NoteLink.expires_at > now, NoteLink.expires_at <= until)
              .order_by(NoteLink.expires_at).all())
     for n in notes:
         if (not _long_lived(n.created_at, n.expires_at, window) or _spent(n.use_count, n.max_uses)

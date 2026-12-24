@@ -45,7 +45,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request as StarletteRequest
 from pydantic import BaseModel, EmailStr, Field, RootModel, ValidationError, field_validator, model_validator
 import sqlalchemy
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 import io
 import os
 import shutil
@@ -19023,16 +19023,17 @@ def _notelink_status(link, now=None) -> str:
     return "active"
 
 
-def _notelink_public_dict(link, tag=None) -> dict:
+def _notelink_public_dict(link, tag=None, body=True) -> dict:
     """Owner-facing view of a link. Includes the frozen title + body SNAPSHOT so the owner can recall
     what a link contains from the Shared tab (it is their OWN note's content). The admin-oversight
-    variant (_notelink_admin_dict) strips body + token — an admin must not read others' content."""
+    variant (_notelink_admin_dict) has no body and no token — an admin must not read others' content.
+    With ``body`` false the text is not touched: a list that left it out of its read stays without it."""
     return {
         "id": str(link.id),
         # No token / url_path: the plaintext token is shown ONCE at creation and is hashed at rest,
         # so the owner list never re-shows it. "Show link again" comes from the owner-encrypted copy.
         "title": link.title_snapshot or "",
-        "body": link.body_snapshot or "",
+        **({"body": link.body_snapshot or ""} if body else {}),
         "tag_id": str(link.tag_id) if link.tag_id else None,
         "tag_name": getattr(tag, "name", None),
         "tag_border_color": getattr(tag, "border_color", None),
@@ -19789,10 +19790,9 @@ async def delete_note_link(
 # --- Admin oversight of public note links (the review-flagged gap: admins had no way to see or stop
 # OTHER users' public links besides the feature kill-switch). ---------------------------------------
 def _notelink_admin_dict(link, tag, owner) -> dict:
-    d = _notelink_public_dict(link, tag)
-    # Admin oversight must not expose others' note CONTENT or a redeemable token: drop the body
-    # snapshot, the token, and the URL. Admins see owner/title/status metadata only; revoke uses the id.
-    d.pop("body", None)
+    # Admin oversight must not expose others' note CONTENT or a redeemable token: no body snapshot, no token
+    # and no URL. Admins see owner/title/status metadata only; revoke uses the id.
+    d = _notelink_public_dict(link, tag, body=False)
     d.pop("token", None)
     d.pop("url_path", None)
     d["owner_id"] = str(link.owner_id)
@@ -19816,7 +19816,9 @@ async def admin_list_note_links(
     page = paging.asked(page)
     from app.core import run_admins
     _CAP = 1000
-    query = db.query(NoteLink).order_by(NoteLink.created_at.desc(), NoteLink.id)
+    # Without the texts of the notes (up to 1,000,000 characters each), which this list never shows.
+    query = (db.query(NoteLink).options(defer(NoteLink.body_snapshot))
+             .order_by(NoteLink.created_at.desc(), NoteLink.id))
     links, total = paging.take(query, page) if page is not None else (query.limit(_CAP).all(), None)
     tag_ids = {l.tag_id for l in links if l.tag_id}
     owner_ids = {l.owner_id for l in links}
