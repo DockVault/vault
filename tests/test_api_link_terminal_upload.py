@@ -220,7 +220,8 @@ def _slow(link, tmp_path, during, extra=""):
 
 def test_a_sender_that_breaks_off_leaves_nothing(receive, tmp_path):
     link = receive()
-    gone, session = _slow(link, tmp_path, lambda: None, extra="timeout -s KILL 3")
+    # --preserve-status: the timeout of Ubuntu 26.04 answers 124 without it, the GNU one 137 either way.
+    gone, session = _slow(link, tmp_path, lambda: None, extra="timeout --preserve-status -s KILL 3")
     assert gone.code == 137
     link.wait_for((0, 0, 0))
     assert _staged(session) == [] and link.files() == {}
