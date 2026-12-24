@@ -686,12 +686,10 @@ The check costs one lookup per session every 5 seconds, and only for a body over
 the container, about 5 ms when the database is asked (a Redis read and two small queries, off the
 event loop) and about 50 µs when the answer is kept.
 
-**A body has a minute to come.** One of up to 64 KiB, which anyone may send, is read into memory without a question. It
-had no end: one account that began a hundred a minute and finished none restarted a vault of 512 MiB in 67 seconds, and
-through the health check, whose requests were not counted by address, nobody needed an account for it (35 seconds). Now
-a body that is not whole after 60 seconds is answered `408`, all that are on their way together hold at most 16 MiB, the
-oldest being ended first when there is more, and only a `GET` or `HEAD` of the health check is left uncounted. A longer
-body waits its turn for memory, as follows.
+**A body has a minute to come.** One of up to 64 KiB, which anyone may send, is read into memory without a question. One
+that is not whole after 60 seconds is answered `408`. All that are on their way together hold at most 16 MiB: when there
+is more, the oldest is ended first. Requests to the health check count toward the request limits, except a `GET` or
+`HEAD`. A longer body waits its turn for memory, as follows.
 
 A signed-in multipart upload is still received whole before the handler runs. Its parts are spooled
 to `/tmp`, which the shipped compose files mount as a tmpfs, so until the handler has read them they
