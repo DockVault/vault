@@ -20338,6 +20338,34 @@ def _refuse_without_public_links(db, user, what: Optional[str] = None) -> None:
             else account_limits.PUBLIC_LINKS_NOT_INCLUDED))
 
 
+# An upload link's vault is a standard one: the server encrypts what strangers send, with a key it has.
+LINK_ONLY_ZERO_KNOWLEDGE = ("This vault allows zero-knowledge vaults only, and an upload link's vault is a standard "
+                            "one.")
+LINK_REQUIRES_ZERO_KNOWLEDGE = ("Your organization requires zero-knowledge vaults, and an upload link's vault is a "
+                                "standard one.")
+
+
+def _no_standard_vault_for_a_link(db, user) -> Optional[str]:
+    """Why ``user`` may not make an upload link, whose vault is always a standard one, or None: only zero-knowledge
+    vaults may be made here (PLAN_ALLOWED_VAULT_TYPES), or they are required of this person. What every other vault's
+    create asks (_resolve_vault_type_for_create), so whom that lets make a standard vault makes upload links too. A
+    link made before keeps its vault and goes on."""
+    if "standard" not in _allowed_vault_types():
+        return LINK_ONLY_ZERO_KNOWLEDGE
+    try:
+        _resolve_vault_type_for_create(user, "standard", db)
+    except HTTPException:
+        return LINK_REQUIRES_ZERO_KNOWLEDGE
+    return None
+
+
+def _refuse_without_a_standard_vault(db, user) -> None:
+    """Refuse (403) making an upload link for a person who may not make a standard vault, before anything is made."""
+    why = _no_standard_vault_for_a_link(db, user)
+    if why:
+        raise HTTPException(status_code=403, detail=why)
+
+
 def _shown_paused_by_plan(item: dict, paused: bool, live=("active",)) -> dict:
     """An owner's list entry of a link (``item``, with its ``status``) for an owner whose account does not include
     public links (``paused``): a link that would answer (its status one of ``live``) is shown paused, with
@@ -21885,6 +21913,7 @@ async def create_receiver(
     if not receiver_policy.public_receivers_enabled(_global_settings_blob(db)):
         raise HTTPException(status_code=403, detail="Upload links are disabled on this deployment.")
     _refuse_without_public_links(db, current_user)
+    _refuse_without_a_standard_vault(db, current_user)
 
     tag = db.query(ReceiverTag).filter(ReceiverTag.id == payload.tag_id).first()
     if not tag or not tag.is_active:
@@ -22071,7 +22100,8 @@ async def get_receiver_policy(
     shape its controls. FAIL-CLOSED: feature off -> no tags; a temp session -> no tags; a tag whose
     allowlist excludes the user is dropped. v1 hides confidential-floor tags (not creatable yet). An account
     that does not include public links -> no tags; ``entitled`` and ``reason`` as GET /note-link-policy answers
-    them. ``drop_vaults_counted``: whether a link's vault counts toward its owner's vaults (false under the personal
+    them. A person who may not make a standard vault -> no tags, with that ``reason`` (_no_standard_vault_for_a_link).
+    ``drop_vaults_counted``: whether a link's vault counts toward its owner's vaults (false under the personal
     profile, whether the link is live or has ended: account_limits.drop_vaults_counted). ``max_open_days`` and
     ``keep_days_after_close``: the deployment's own limits (receiver_policy), or null, so the create dialog says them;
     ``keep_days_after_close`` also when no link may be made, as the revoke of a link the person has says what revoking
@@ -22086,6 +22116,7 @@ async def get_receiver_policy(
     counted = account_limits.drop_vaults_counted()
     reason = _link_policy_reason(enabled, entitled, getattr(current_user, "_is_temp_session", False),
                                  "Upload links are turned off on this deployment.")
+    reason = reason or _no_standard_vault_for_a_link(db, current_user)
     if reason:
         return _without_owners_extra({"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": [],
                                       "entitled": entitled, "reason": reason, "drop_vaults_counted": counted,

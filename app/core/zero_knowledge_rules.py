@@ -114,7 +114,7 @@ def switch_lock(allowed: Set[str]) -> Optional[str]:
     if plan_forces():
         return "This deployment's plan requires zero-knowledge vaults."
     if allowed == {ZK}:
-        return "This deployment allows only zero-knowledge vaults, so they cannot be turned off."
+        return "This deployment allows only zero-knowledge vaults, for everyone, so they cannot be turned off."
     return None
 
 

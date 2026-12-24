@@ -175,7 +175,7 @@ def test_while_the_plan_requires_zero_knowledge_the_administrators_choice_is_kep
     ("plan_allowed_vault_types", "standard", "This deployment does not allow zero-knowledge vaults.",
      {"force_zero_knowledge": True}),
     ("plan_allowed_vault_types", "zero_knowledge",
-     "This deployment allows only zero-knowledge vaults, so they cannot be turned off.",
+     "This deployment allows only zero-knowledge vaults, for everyone, so they cannot be turned off.",
      {"zero_knowledge_enabled": False}),
 ])
 def test_every_lock_keeps_the_saved_switches(db, monkeypatch, name, value, reason, change):
@@ -196,7 +196,7 @@ def test_a_save_that_would_leave_no_vault_to_make_is_refused(db, monkeypatch):
     """Only zero-knowledge vaults allowed: turning zero-knowledge off would leave nothing to make."""
     monkeypatch.setattr(settings, "plan_allowed_vault_types", "zero_knowledge")
     detail = _refused(db, {"zero_knowledge_enabled": False})
-    assert "allows only zero-knowledge vaults, so they cannot be turned off" in detail
+    assert "allows only zero-knowledge vaults, for everyone, so they cannot be turned off" in detail
     assert _create(db, _person(db), "zero_knowledge") == "zero_knowledge"
 
 
@@ -216,7 +216,7 @@ REFUSES_ZERO_KNOWLEDGE = ("This deployment's plan does not include zero-knowledg
                           "This deployment's plan allows no zero-knowledge vaults.",
                           "This deployment does not allow zero-knowledge vaults.")
 REFUSES_STANDARD = ("This deployment's plan requires zero-knowledge vaults.",
-                    "This deployment allows only zero-knowledge vaults, so they cannot be turned off.")
+                    "This deployment allows only zero-knowledge vaults, for everyone, so they cannot be turned off.")
 
 
 def test_what_the_settings_page_is_told_is_what_people_can_make(db, monkeypatch):

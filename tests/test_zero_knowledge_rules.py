@@ -116,7 +116,7 @@ def test_what_the_force_is_in_effect_for_someone_in_no_department(plan, plan_arg
     ({"zk": False}, BOTH, "This deployment's plan does not include zero-knowledge vaults."),
     ({"cap": 0}, BOTH, "This deployment's plan allows no zero-knowledge vaults."),
     ({"force": True}, BOTH, "This deployment's plan requires zero-knowledge vaults."),
-    ({}, ZK_ONLY, "This deployment allows only zero-knowledge vaults, so they cannot be turned off."),
+    ({}, ZK_ONLY, "This deployment allows only zero-knowledge vaults, for everyone, so they cannot be turned off."),
     ({}, STANDARD_ONLY, "This deployment does not allow zero-knowledge vaults."),
     ({"force": True}, STANDARD_ONLY, "This deployment does not allow zero-knowledge vaults."),
     ({"force": True}, ZK_ONLY, "This deployment's plan requires zero-knowledge vaults."),

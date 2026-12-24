@@ -271,7 +271,9 @@ class Settings(BaseSettings):
     # deployment's own admin; an env ceiling cannot). Defaults are PERMISSIVE so an
     # un-gated / local-dev vault (no PLAN_* env) behaves exactly as before.
     plan_zero_knowledge: bool = Field(default=True)         # may zero-knowledge vaults be created at all
-    plan_force_zero_knowledge: bool = Field(default=False)  # plan mandates zero-knowledge org-wide (Enterprise)
+    # New vaults must be zero-knowledge, but for the exempt departments and accounts without zero-knowledge vaults;
+    # whom it binds gets no main vault and makes no secure room or upload link (their vaults are standard ones).
+    plan_force_zero_knowledge: bool = Field(default=False)
     plan_max_zk_vaults: int = Field(default=-1)             # cap on ZK vaults (-1 unlimited, 0 none, N capped)
     plan_max_users: int = Field(default=-1)                 # active accounts + unused invitations (-1 unlimited, 0 none)
     # Secure rooms (app/core/rooms.py): how many rooms the deployment may hold, how many people from outside one room

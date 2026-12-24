@@ -2646,11 +2646,11 @@
                                         <input type="checkbox" id="setting-force-zero-knowledge">
                                         <span>Require zero-knowledge for all new vaults</span>
                                     </label>
-                                    <p class="text-secondary text-sm mt-sm">When enabled (and zero-knowledge is allowed above), new vaults must be zero-knowledge — except for members of the exempt departments below, who may still create standard vaults.</p>
+                                    <p class="text-secondary text-sm mt-sm">When this is on and zero-knowledge is allowed above, new vaults must be zero-knowledge. Vaults that exist stay as they are. Whoever this applies to gets no main vault and makes no secure rooms or upload links, because those use standard vaults; the ones they have already stay. It does not apply to members of the exempt departments below, nor to people whose account does not include zero-knowledge vaults.</p>
                                     <!-- Shown when the PLAN mandates zero-knowledge (Enterprise): the box above is
                                          checked + locked, because the plan is a floor this local toggle can't lower. -->
                                     <p class="alert alert-info mt-sm" id="force-zk-plan-note" style="display:none;">
-                                        Zero-knowledge is <strong>required by your plan</strong> — every new vault is encrypted in the browser and this can’t be turned off here.
+                                        Zero-knowledge is <strong>required by your plan</strong>, and this can’t be turned off here. The exempt departments below still apply.
                                     </p>
                                     <!-- Shown when the two zero-knowledge switches cannot change anything now; the server's reason. -->
                                     <p class="alert alert-info mt-sm" id="zk-switches-locked-note" style="display:none;"></p>
