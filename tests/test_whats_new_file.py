@@ -92,7 +92,7 @@ MEANT = {
     "profile-photo": (EVERYONE, ["photos"]), "person-card": (EVERYONE, ["directory"]),
     "vault-groups": (EVERYONE, ["vault-groups"]), "shows-by-itself": (EVERYONE, []),
     "call-comes-back": (EVERYONE, ["calls"]), "links-terminal": (EVERYONE, ["links"]), "ssh-keys": (EVERYONE, ["sftp"]),
-    "encryption-key": (EVERYONE, []), "session-cookie": (EVERYONE, []), "people-see": (ADMINISTRATORS, ["directory"]),
+    "encryption-key": (EVERYONE, ["post-quantum-key"]), "session-cookie": (EVERYONE, []), "people-see": (ADMINISTRATORS, ["directory"]),
     "step-up-groups": (ADMINISTRATORS, []), "tell-people": (ADMINISTRATORS, []),
     "chats": (EVERYONE, ["chats"]), "rooms": (EVERYONE, ["rooms"]), "calls": (EVERYONE, ["calls"]),
     "group-calls": (EVERYONE, ["group-calls"]), "device-notices": (EVERYONE, ["push"]),

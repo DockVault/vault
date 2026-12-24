@@ -23,6 +23,7 @@ from app.api.user_management_api import get_current_user
 from app.core import (account_limits, admin_power, chat, data_requirements, deployment_profile, group_calls,
                       profile_photo_settings, push_settings, rooms, settings_store, sftp_versions, surfaces, whats_new)
 from app.core import endpoint_permissions, models as m
+from app.services import hybrid_keys
 from test_host_accounts import _insert, _person, _rows, _vault, api, world  # noqa: F401 -- the fixture is used below
 
 pytestmark = pytest.mark.unit
@@ -372,6 +373,22 @@ def test_a_version_with_nothing_for_this_person_is_not_named(vault):
                                                                                          "more": False})
 
 
+def test_nobody_reads_about_a_post_quantum_key_their_server_never_makes(vault):
+    """With CRYPTO_REWRAP=off nobody gets one: a person is not told of it, and an administrator sees it as off here."""
+    vault.file.write_text(json.dumps({"versions": [{"version": "0.41.0", "name": "x", "highlights": [
+        _highlight("encryption-key", needs=["post-quantum-key"]), _highlight("plain")]}]}), encoding="utf-8")
+    whats_new.versions.cache_clear()
+    ada, boss = _somebody(vault), _somebody(vault, "boss", role=m.RoleEnum.ADMIN)
+    vault.set(hybrid_keys, "rewrap_setting", lambda: "on-unlock")
+    assert _told(vault, ada)["items"]["0.41.0"] == ["encryption-key", "plain"]
+    vault.set(hybrid_keys, "rewrap_setting", lambda: "off")
+    assert _told(vault, ada)["items"]["0.41.0"] == ["plain"]
+    told = _told(vault, boss)
+    assert "encryption-key" in told["items"]["0.41.0"] and told["off"] == ["encryption-key"]
+    # The setting as it is read: the registry's value, the default making keys.
+    assert hybrid_keys.FIRST_KEYS_SETTING == "on-unlock"
+
+
 def test_every_feature_has_a_state_for_everybody(vault):
     for role in (m.RoleEnum.USER, m.RoleEnum.ADMIN):
         who = _somebody(vault, f"one-{role.value}", role=role)
@@ -413,6 +430,8 @@ NO = "no"
     ("directory", [(deployment_profile, "is_personal", lambda: True)], {}, ABSENT),
     ("administration-on-demand", [(surfaces, "deployment_mode", lambda: surfaces.ON_DEMAND)], {}, ON),
     ("administration-on-demand", [(surfaces, "deployment_mode", lambda: surfaces.COMBINED)], {}, OFF),
+    ("post-quantum-key", [(hybrid_keys, "rewrap_setting", lambda: "on-unlock")], {}, ON),
+    ("post-quantum-key", [(hybrid_keys, "rewrap_setting", lambda: "off")], {}, OFF),
 ])
 def test_the_state_of_each_feature(vault, name, patches, blob, state):
     from app.core import chat_settings, room_settings

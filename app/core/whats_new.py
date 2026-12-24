@@ -231,6 +231,12 @@ def _sftp(db, user, blob):
     return ON if user.sftp_enabled else ABSENT
 
 
+def _post_quantum_key(db, user, blob):
+    """A post-quantum key beside one's encryption key: only where the server makes one (CRYPTO_REWRAP)."""
+    from app.services import hybrid_keys
+    return _on(hybrid_keys.rewrap_setting() == hybrid_keys.FIRST_KEYS_SETTING)
+
+
 def _on_demand(db, user, blob):
     from app.core import surfaces
     return _on(surfaces.deployment_mode() == surfaces.ON_DEMAND)
@@ -240,7 +246,7 @@ def _on_demand(db, user, blob):
 FEATURES: dict[str, Callable] = {
     "photos": _photos, "directory": _directory, "chats": _chats, "calls": _calls, "group-calls": _group_calls,
     "rooms": _rooms, "push": _push, "links": _links, "vault-groups": _vault_groups, "sftp": _sftp,
-    "administration-on-demand": _on_demand,
+    "administration-on-demand": _on_demand, "post-quantum-key": _post_quantum_key,
 }
 
 
