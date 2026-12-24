@@ -84,6 +84,9 @@ def _save_rate_limits(page: Page):
     ) as resp:
         page.click("#save-rate-limits-btn")
     assert resp.value.ok, f"PUT /settings failed: {resp.value.status}"
+    # The page then reads the settings and puts them into the rows again, over anything changed before that.
+    expect(page.locator("#rate-limit-msg")).to_be_visible(timeout=15000)
+    expect(page.locator("#rate-limit-msg")).to_contain_text("Rate limits saved.")
 
 
 @pytest.fixture(autouse=True)
