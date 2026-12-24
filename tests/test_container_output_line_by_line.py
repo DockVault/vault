@@ -30,7 +30,8 @@ WAITS = "import sys; sys.stdin.readline()\n"        # not input(), which sends o
 
 def _child(script, *, unbuffered=False, stderr=subprocess.DEVNULL):
     env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
-    env.update(PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1")
+    # Its output is UTF-8, as a container's is: threads may change over inside the encoder of Windows' own code page.
+    env.update(PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
     if unbuffered:
         env["PYTHONUNBUFFERED"] = "1"
     return subprocess.Popen([sys.executable, "-c", script], cwd=ROOT, env=env, stdin=subprocess.PIPE,
