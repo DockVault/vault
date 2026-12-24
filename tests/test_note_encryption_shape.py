@@ -14,6 +14,7 @@ pytestmark = pytest.mark.unit
 
 VECTORS = Path(__file__).resolve().parent / "fixtures" / "crypto" / "note-v1"
 ALLOWED = 1_000_000 + 255                 # the longest note any deployment allows, with its title
+LARGEST = (ne.MAX_BLOCK - ne.BLOCK_FIXED_BYTES) // ne.BYTES_PER_CHARACTER      # as long as the largest block holds
 
 
 def _joined(value):
@@ -64,7 +65,7 @@ def test_what_a_page_writes_is_taken_as_it_came():
             assert ne.block_of(sealed["length"]) == case["block_size"], case["name"]
             sealed = _text(case["block_size"]).hex()
         raw = bytes.fromhex(_joined(sealed))
-        assert ne.checked(key, _b64(raw), ALLOWED) == (key, raw), case["name"]
+        assert ne.checked(key, _b64(raw), LARGEST) == (key, raw), case["name"]
         assert ne.block_of(len(raw)) == case["block_size"]
         taken += 1
     assert taken >= 5
