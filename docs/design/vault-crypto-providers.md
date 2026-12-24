@@ -288,9 +288,9 @@ derived under `envelope.kdf`, the use of the one envelope-kdf suite the browser 
 binds only the AES-256-GCM of the slot and the body. A test holds that this is the only such component, and that
 the suite it names has a vector for each of its own. The key-update transcript's SHA-256 is a component of its
 suite, as the key-change transcript's is: that entry was completed before the registry first shipped. Every
-suite the registry gives `static/js/ecc_crypto.js` as its source has a use, and no other suite does, but for
-one: the use `proof.possession` names a suite that is still reserved, so it answers `CRYPTO_UNAVAILABLE @
-provider.reserved`. The module exports `USES`, so the table, each entry and each list of unlisted algorithms is
+suite the registry gives `static/js/ecc_crypto.js` as its source has a use, and no other suite does; the use
+`proof.possession` names `dv-proof-registration-hybrid-v1`, which is allowed, and answers the hybrid key's proof of
+possession. The module exports `USES`, so the table, each entry and each list of unlisted algorithms is
 frozen: nothing on the page can send a use to another suite.
 
 **Families.** WebCrypto providers, each with `name`, `library()` and `selfTest()`, and one provider that is not

@@ -470,7 +470,7 @@ LOCK_WAIT_RAN_OUT = "55P03"          # PostgreSQL's lock_not_available
 DEADLOCK_DETECTED = "40P01"          # PostgreSQL's deadlock_detected
 BUSY_TRY_AGAIN = "The vault is busy with this right now. Try again in a moment."
 # The reason every busy answer carries beside its sentence, which a page tells apart from a 503 that is not busy (one
-# answered crypto-unavailable, below): the page tries a busy request again after the wait, the other never.
+# answered crypto-unavailable, above): the page tries a busy request again after the wait, the other never.
 BUSY_REASON = "busy"
 
 
