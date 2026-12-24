@@ -213,7 +213,8 @@ run. `dockvault.py setup` writes it (default **combined**) and `.env.example` sh
 - **`combined` (default, recommended):** a **single container** runs both the web/API and — when
   `RUN_SFTP=1` — the SFTP server, supervised by `run_combined.py`. Simplest to operate: one
   container, one shared storage/keys volume, one restart policy. SFTP is **opt-in** (`RUN_SFTP=1`),
-  so a base install is web-only.
+  so a base install is web-only. If you limit the container's memory, give it at least 512 MB with SFTP
+  turned on.
 - **`split`:** the web app and SFTP run as **two containers** (`vault-api` + `vault-sftp`) over the
   same volumes. Choose this if you want to scale, restart, or resource-limit them independently, or
   run SFTP on a different host.

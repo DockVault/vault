@@ -182,9 +182,10 @@ class ThemeManager {
     // The active stylesheet is chosen pre-paint by ui-boot.js; switching here
     // persists the choice and reloads so the boot script re-applies it and
     // skin-specific behaviour (ui-v2.js) re-initialises cleanly. The session
-    // token + nav state live in local/sessionStorage, so a reload loses nothing but
-    // a call: this tab would leave it. While one goes on or rings, the page stays
-    // and the choice is kept for its next load.
+    // is in a cookie and the nav state in the browser's storage, so both stay. A
+    // reload loses what is only on this page: a half-written message, an upload that
+    // is running, and a call, which this tab would leave. While a call goes on or
+    // rings, the page stays and the choice is kept for its next load.
     getStoredUi() {
         let stored = null;
         try { stored = localStorage.getItem('ui'); } catch (_) {}
