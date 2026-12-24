@@ -222,6 +222,15 @@ NOT_STORES: Tuple[NotAStore, ...] = (
     NotAStore("held_chat_attachments", "enc_meta", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("item_key_copies", "sealed_key", "field-seal",
               "The server's copy of the key of an item a browser sealed, under a key the server derives."),
+    # The calendar's wraps: each names its suite in its own header, and nothing writes one before the registry has their
+    # kinds. They are stores (HEADER) from then on.
+    *(NotAStore(table, column, None, "The key of what a person's browser sealed, wrapped there for one person; no "
+                                     "page writes one yet.")
+      for table, column in (("calendar_people", "sealed_key"), ("calendar_answers", "sealed_organiser_key"),
+                            ("calendar_answers", "sealed_own_key"), ("calendar_books", "sealed_key"))),
+    *(NotAStore(table, column, "content-zk", "A text sealed in a browser, which the server keeps as it came.")
+      for table, column in (("calendar_events", "sealed_text"), ("calendar_answers", "sealed_note"),
+                            ("calendar_books", "sealed_text"))),
     NotAStore("notes", "title", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("notes", "body", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("notes", "sealed_text", "content-zk",

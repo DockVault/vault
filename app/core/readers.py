@@ -37,8 +37,6 @@ import uuid
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple, Union
 
-from sqlalchemy import DDL, event
-
 from app.core import case_context
 from app.core import settings_registry as registry
 from app.core.security import open_item_key, seal_item_key
@@ -222,22 +220,6 @@ def settle(db, item: Item, readers: str, key: Optional[bytes], *, opens: Callabl
         db.add(ItemKeyCopy(kind=item.kind, item_id=item.id, number=item.number, holder=SERVER, created_by=by,
                            sealed_key=seal_item_key(key, item.text, kind=item.kind, item_id=item.id,
                                                     number=item.number, holder=SERVER)))
-
-
-def copies_go_with(table, kind: str) -> None:
-    """Whoever deletes a row of ``table`` (its ``id`` is an item of ``kind``) deletes its copies, in the same statement:
-    a delete here, a cascade from an account, an earlier release that knows nothing of the copies. Called once, where
-    the table is declared: the trigger is made with it."""
-    if not (kind.isascii() and kind.isidentifier() and len(kind) <= 16):
-        raise ValueError(f"not a kind of item: {kind!r}")
-    name = f"{table.name}_key_copies"
-    gone = f"DELETE FROM item_key_copies WHERE kind = '{kind}' AND item_id = OLD.id;"
-    event.listen(table, "after_create", DDL(
-        f"CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN {gone} RETURN NULL; END $$; "
-        f"CREATE TRIGGER {name} AFTER DELETE ON {table.name} FOR EACH ROW EXECUTE FUNCTION {name}()"
-    ).execute_if(dialect="postgresql"))
-    event.listen(table, "after_create", DDL(
-        f"CREATE TRIGGER {name} AFTER DELETE ON {table.name} BEGIN {gone} END").execute_if(dialect="sqlite"))
 
 
 class NoKey(NamedTuple):

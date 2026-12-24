@@ -5675,7 +5675,7 @@ class ItemKeyCopy(Base):
     derived from ENCRYPTION_KEY, bound to all of these and to the sealed text (app/core/security.py, seal_item_key).
     An item has one copy at most: a new revision replaces it, and it goes when only the people may open the item.
     No foreign key names the item, since its kind says which table it is in: that table's rows take their copies with
-    them (readers.copies_go_with).
+    them (item_copies_go_with).
 
     A NEW table, created by create_all(), so it needs no lightweight-migration entry; an earlier release does not know
     it and leaves it alone."""
@@ -5695,3 +5695,194 @@ class ItemKeyCopy(Base):
         CheckConstraint("holder IN ('server')", name='ck_item_key_copy_holder'),
         CheckConstraint('number >= 1', name='ck_item_key_copy_number'),
     )
+
+
+def item_copies_go_with(table, kind: str) -> None:
+    """Whoever deletes a row of ``table`` (its ``id`` is an item of ``kind``) deletes its copies, in the same statement:
+    a delete here, a cascade from an account, an earlier release that knows nothing of the copies. Called once, where
+    the table is declared: the trigger is made with it."""
+    if not (kind.isascii() and kind.isidentifier() and len(kind) <= 16):
+        raise ValueError(f"not a kind of item: {kind!r}")
+    name = f"{table.name}_key_copies"
+    gone = f"DELETE FROM item_key_copies WHERE kind = '{kind}' AND item_id = OLD.id;"
+    _sa_event.listen(table, "after_create", DDL(
+        f"CREATE OR REPLACE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN {gone} RETURN NULL; END $$; "
+        f"CREATE TRIGGER {name} AFTER DELETE ON {table.name} FOR EACH ROW EXECUTE FUNCTION {name}()"
+    ).execute_if(dialect="postgresql"))
+    _sa_event.listen(table, "after_create", DDL(
+        f"CREATE TRIGGER {name} AFTER DELETE ON {table.name} BEGIN {gone} END").execute_if(dialect="sqlite"))
+
+
+# ============================================================================
+# The calendar (app/core/calendar.py)
+# ============================================================================
+
+class CalendarEvent(Base):
+    """One event, as its organiser's browser sealed it: what it is called, what is said about it, where it is and how
+    it repeats are in ``sealed_text``, which the server stores as it came. Beside it stands what the server works with:
+    who is invited (CalendarPerson), when it takes place (CalendarTime), and what follows.
+
+    ``id`` is the browser's choice, since the text is bound to it. ``revision`` goes up by one with every change of the
+    event, which is sealed under a new key each time; ``asked_revision`` is the one in which its times last changed, so
+    an answer given to an earlier one is shown and asked for again. ``change_no`` goes up with whatever else changes in
+    it (somebody added, an answer, a cancellation): with the two a page knows whether what it has is what there is.
+
+    ``readers``: who can open it, ``server`` (the people and the server) or ``nobody`` (only the people), never empty.
+    The sealed text says it too, and a page does not write where the two differ (app/core/readers.py).
+    ``sender_key_sha384``: which key of the organiser made it, the SHA-384 of the public one.
+    ``month_from`` and ``month_to``: the first and the last month it takes place in, as year times 100 plus month. They
+    are what a calendar is asked by, and all there is where an event has no times here.
+    ``series_id`` and ``replaces``: this event stands for that time of that series, with people and a key of its own.
+
+    A NEW table, as the four after it: created by create_all(), no lightweight-migration entry; an earlier release does
+    not know them and leaves them alone."""
+    __tablename__ = 'calendar_events'
+
+    id = Column(UUID(as_uuid=True), primary_key=True)
+    organiser_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    series_id = Column(UUID(as_uuid=True), ForeignKey('calendar_events.id', ondelete='CASCADE'), nullable=True)
+    replaces = Column(Integer, nullable=True)
+    revision = Column(Integer, nullable=False, default=1)
+    asked_revision = Column(Integer, nullable=False, default=1)
+    change_no = Column(Integer, nullable=False, default=0)
+    readers = Column(String(16), nullable=False)
+    sealed_text = Column(LargeBinary, nullable=False)
+    sender_key_sha384 = Column(String(96), nullable=False)
+    state = Column(String(16), nullable=False, default='planned')
+    all_day = Column(Boolean, nullable=False, default=False)
+    people_visible = Column(Boolean, nullable=False, default=True)
+    month_from = Column(Integer, nullable=False)
+    month_to = Column(Integer, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    changed_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint('series_id', 'replaces', name='uq_calendar_event_replaces'),
+        CheckConstraint("readers IN ('server', 'nobody')", name='ck_calendar_event_readers'),
+        CheckConstraint("state IN ('planned', 'vote', 'cancelled')", name='ck_calendar_event_state'),
+        CheckConstraint('(series_id IS NULL) = (replaces IS NULL)', name='ck_calendar_event_replaces'),
+        CheckConstraint('month_from <= month_to', name='ck_calendar_event_months'),
+        CheckConstraint('revision >= 1 AND asked_revision >= 1 AND asked_revision <= revision',
+                        name='ck_calendar_event_revision'),
+    )
+
+
+class CalendarTime(Base):
+    """When an event takes place: one row for each time, in UTC, as the organiser's browser worked them out. The server
+    does not know the rule of a series or the event's time zone, only these moments, by which it reminds people and
+    says when they are busy. ``number`` counts them from 0. ``left_out``: this time of a series does not take place, or
+    another event stands for it. For an event of whole days the moments are midnight UTC of its dates. An event may have
+    none: then the server knows only its months."""
+    __tablename__ = 'calendar_times'
+
+    event_id = Column(UUID(as_uuid=True), ForeignKey('calendar_events.id', ondelete='CASCADE'), primary_key=True)
+    number = Column(Integer, primary_key=True, autoincrement=False)
+    starts_at = Column(DateTime, nullable=False)
+    ends_at = Column(DateTime, nullable=False)
+    left_out = Column(Boolean, nullable=False, default=False)
+
+    __table_args__ = (
+        Index('idx_calendar_time_start', 'starts_at'),
+        CheckConstraint('ends_at >= starts_at', name='ck_calendar_time_order'),
+        CheckConstraint('number >= 0', name='ck_calendar_time_number'),
+    )
+
+
+class CalendarPerson(Base):
+    """One person of one event, the organiser among them. ``sealed_key``: the event's key, wrapped for this person by
+    the organiser's browser (base64), with the revision it opens and which key of the person it was wrapped for (the
+    SHA-384 of the public one); all three empty for somebody who has no encryption key yet. ``shows_as`` and
+    ``reminder_minutes`` are the person's own: busy or free to others, and how long before they are reminded (NULL: as
+    their calendar says; -1: not at all). ``change_no`` goes up with these. ``answer_no`` counts what they answered."""
+    __tablename__ = 'calendar_people'
+
+    event_id = Column(UUID(as_uuid=True), ForeignKey('calendar_events.id', ondelete='CASCADE'), primary_key=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    sealed_key = Column(Text, nullable=True)
+    key_sha384 = Column(String(96), nullable=True)
+    key_revision = Column(Integer, nullable=True)
+    shows_as = Column(String(8), nullable=False, default='busy')
+    reminder_minutes = Column(Integer, nullable=True)
+    answer_no = Column(Integer, nullable=False, default=0)
+    change_no = Column(Integer, nullable=False, default=0)
+    added_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        Index('idx_calendar_person_user', 'user_id'),
+        CheckConstraint('(sealed_key IS NULL) = (key_sha384 IS NULL) AND '
+                        '(sealed_key IS NULL) = (key_revision IS NULL)', name='ck_calendar_person_key'),
+        CheckConstraint("shows_as IN ('busy', 'free')", name='ck_calendar_person_shows_as'),
+        CheckConstraint('reminder_minutes >= -1', name='ck_calendar_person_reminder'),
+    )
+
+
+class CalendarAnswer(Base):
+    """What one invited person answered: ``yes``, ``no`` or ``maybe``, to all of an event (``time_number`` -1) or to one
+    of its times, and to which ``revision``. A note, or another time they propose, is sealed in their browser
+    (``sealed_note``) under a key wrapped for the organiser and for themselves; ``number`` counts this person's answers
+    to this event, and the note is bound to it. ``readers`` says who can open the note, as for an event, and is empty
+    where there is none. Goes with the person's place in the event."""
+    __tablename__ = 'calendar_answers'
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    event_id = Column(UUID(as_uuid=True), nullable=False)
+    user_id = Column(UUID(as_uuid=True), nullable=False)
+    time_number = Column(Integer, nullable=False, default=-1)
+    answer = Column(String(8), nullable=False)
+    revision = Column(Integer, nullable=False)
+    number = Column(Integer, nullable=False)
+    readers = Column(String(16), nullable=True)
+    sealed_note = Column(LargeBinary, nullable=True)
+    sealed_organiser_key = Column(Text, nullable=True)
+    organiser_key_sha384 = Column(String(96), nullable=True)
+    sealed_own_key = Column(Text, nullable=True)
+    own_key_sha384 = Column(String(96), nullable=True)
+    answered_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        ForeignKeyConstraint(['event_id', 'user_id'], ['calendar_people.event_id', 'calendar_people.user_id'],
+                             ondelete='CASCADE', name='fk_calendar_answer_person'),
+        UniqueConstraint('event_id', 'user_id', 'time_number', name='uq_calendar_answer'),
+        CheckConstraint("answer IN ('yes', 'no', 'maybe')", name='ck_calendar_answer'),
+        CheckConstraint('number >= 1 AND revision >= 1 AND time_number >= -1', name='ck_calendar_answer_numbers'),
+        CheckConstraint("readers IS NULL OR readers IN ('server', 'nobody')", name='ck_calendar_answer_readers'),
+        CheckConstraint(' AND '.join(f'(sealed_note IS NULL) = ({column} IS NULL)' for column in (
+            'readers', 'sealed_organiser_key', 'organiser_key_sha384', 'sealed_own_key', 'own_key_sha384')),
+            name='ck_calendar_answer_note'),
+    )
+
+
+class CalendarBook(Base):
+    """One person's own calendar beside the events. Sealed in their browser: the names of their kinds of event, and
+    which event has which (``sealed_text`` and ``sealed_key``, empty until they make one; ``revision`` counts its
+    changes). For the server to work with, and shown to whoever looks for a time with them: their working days (bit 0 is
+    Monday) and hours (minutes of the day), their time zone, and whether others see when they are busy.
+    ``pause_minutes``: how much earlier their own events end, 0 for not at all."""
+    __tablename__ = 'calendar_books'
+
+    user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    revision = Column(Integer, nullable=False, default=0)
+    sealed_text = Column(LargeBinary, nullable=True)
+    sealed_key = Column(Text, nullable=True)
+    key_sha384 = Column(String(96), nullable=True)
+    working_days = Column(Integer, nullable=False, default=31)
+    work_from = Column(Integer, nullable=False, default=540)
+    work_to = Column(Integer, nullable=False, default=1020)
+    zone = Column(String(64), nullable=True)
+    pause_minutes = Column(Integer, nullable=False, default=5)
+    reminder_minutes = Column(Integer, nullable=False, default=10)
+    busy_shown = Column(Boolean, nullable=False, default=True)
+    changed_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        CheckConstraint('(sealed_text IS NULL) = (sealed_key IS NULL) AND '
+                        '(sealed_text IS NULL) = (key_sha384 IS NULL)', name='ck_calendar_book_sealed'),
+        CheckConstraint('working_days BETWEEN 0 AND 127', name='ck_calendar_book_days'),
+        CheckConstraint('work_from >= 0 AND work_from < work_to AND work_to <= 1440', name='ck_calendar_book_hours'),
+        CheckConstraint('pause_minutes BETWEEN 0 AND 30', name='ck_calendar_book_pause'),
+        CheckConstraint('reminder_minutes BETWEEN -1 AND 40320', name='ck_calendar_book_reminder'),
+    )
+
+
+item_copies_go_with(CalendarEvent.__table__, "event")
+item_copies_go_with(CalendarAnswer.__table__, "answer")

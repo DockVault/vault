@@ -26,8 +26,10 @@ ENABLED = "calendar_enabled"
 READERS = "calendar_readers"
 KEYS = (ENABLED, READERS)
 
-# The kind of an event, as app/core/readers.py knows it.
+# The kinds of item, as app/core/readers.py knows them: an event, and the note somebody puts to their answer to one. The
+# note is asked for with the event it answers, so both follow one rule.
 EVENT = "event"
+ANSWER = "answer"
 PROPOSED = readers.CHOOSE_SERVER
 
 registry.register(registry.SettingSpec(
@@ -44,6 +46,7 @@ registry.register(registry.SettingSpec(
           "knows when an event is and who is invited."),
     step_up=STEP_UP))
 readers.register(EVENT, READERS)
+readers.register(ANSWER, READERS)
 
 
 def enabled() -> bool:

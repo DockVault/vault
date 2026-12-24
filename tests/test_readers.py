@@ -260,7 +260,7 @@ def test_a_deleted_item_takes_its_copies_with_it_whoever_deletes_it():
     owners = sa.Table("owners", md, sa.Column("id", sa.Integer, primary_key=True))
     things = sa.Table("things", md, sa.Column("id", sa.Integer, primary_key=True),
                       sa.Column("owner", sa.ForeignKey("owners.id", ondelete="CASCADE")))
-    readers.copies_go_with(things, "thing")
+    m.item_copies_go_with(things, "thing")
     with engine.begin() as c:
         c.execute(sa.text("PRAGMA foreign_keys=ON"))
         md.create_all(c)
@@ -272,7 +272,7 @@ def test_a_deleted_item_takes_its_copies_with_it_whoever_deletes_it():
         left = {tuple(row) for row in c.execute(sa.select(copies))}
     assert left == {("thing", 3), ("paper", 1), ("paper", 2), ("paper", 3)}
     with pytest.raises(ValueError):
-        readers.copies_go_with(things, "x'; --")
+        m.item_copies_go_with(things, "x'; --")
 
 
 # --------------------------------------------------------------------------- opening
