@@ -648,7 +648,7 @@ _READ_PATHS = [
     (SERVICE, "    def rename_file(", 4),           # the file, and each look for who holds the name it takes
     (SERVICE, "    def copy_file(", 1),
     (SERVICE, "    def move_file(", 1),
-    (SERVICE, "    def _copy_folder_recursive(", 1),
+    (SERVICE, "    def _copy_folder_recursive(", 2),    # its files, and each as its turn comes
 ]
 
 

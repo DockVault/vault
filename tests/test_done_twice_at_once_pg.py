@@ -325,6 +325,26 @@ def test_a_record_refused_because_its_account_is_gone_leaves_the_request_busy(se
         assert api._what_another_did_meanwhile(raised.value) == api.GONE_MEANWHILE
 
 
+def test_a_deletion_refused_because_something_names_the_row_is_an_error_of_the_server(sessions):   # noqa: F811
+    """The database's same error the other way round: nothing went, and "busy, try again" would never come true.
+    Mutation: the deletion not told apart in _was_refused_as_gone."""
+    from sqlalchemy.exc import PendingRollbackError
+    who = _person(sessions)
+    with sessions() as db:
+        share = _share(db, who)
+        db.commit()
+        tag = db.get(m.Share, share).tag_id
+        me = db.get(m.User, who)
+        db.expire(me)
+        db.delete(db.get(m.ShareTag, tag))
+        with pytest.raises(IntegrityError):
+            db.commit()
+        with pytest.raises(PendingRollbackError) as raised:
+            me.username
+        assert "ForeignKeyViolation" in str(raised.value)
+        assert api._what_another_did_meanwhile(raised.value) is None
+
+
 class _Name(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     username: str

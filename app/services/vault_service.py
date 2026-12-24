@@ -3867,6 +3867,8 @@ class VaultService:
                 # Somebody deleted or replaced the source as it was copied: it is there and no longer here, which is
                 # all a move does. Answered "not found", nobody was told of the copy, or of a file it replaced.
                 self.db.rollback()
+                if self.db.query(File.id).filter(File.id == file_id).first() is not None:
+                    raise                             # it stands, moved out of what a limited credential reaches
                 new_file.original_went = True         # for a caller that says so (app/core/upload_link_move.py)
         except DestinationGoneError as gone:
             raise DestinationGoneError(gone.gone, f"{gone} {_NOT_MOVED}") from None
@@ -3941,10 +3943,13 @@ class VaultService:
             # the vault owner's file size. A tree of folders alone copies no bytes, and is not asked, as before.
             self._refuse_a_copy_without_room(dest_vault_id, size, largest=largest, user=user)
         counter = [0]
-        copy = said_when_its_vault_went(self.db, dest_vault_id)(self._copy_folder_recursive)(
+        copy_id = said_when_its_vault_went(self.db, dest_vault_id)(self._copy_folder_recursive)(
             folder, user, dest_vault_id, dest_parent_folder_id, counter)
+        copy = self.db.query(Folder).filter(Folder.id == copy_id).first()
+        if copy is None:
+            raise self._the_copy_went(dest_vault_id)
         if counter[0] < folders + files:            # never answered as a whole copy: the original may be gone
-            raise SourceChangedError(copy.id, counter[0], folders + files)
+            raise SourceChangedError(copy_id, counter[0], folders + files)
         return copy
 
     def _folder_tree_size(self, folder):
@@ -3965,26 +3970,38 @@ class VaultService:
         return folders, files, size, largest
 
     def _copy_folder_recursive(self, folder, user, dest_vault_id, dest_parent_folder_id, counter):
+        """The id of the copy of ``folder``; ``counter`` counts the folders and files copied. Each is read again as its
+        turn comes: one that went while those before it were copied is left out, and the count says so (copy_folder)."""
         counter[0] += 1
         if counter[0] > self._COPY_MAX_ITEMS:
             raise FileServiceError("Folder is too large to copy (item limit reached).")
-        new_folder = self.create_folder(
-            dest_vault_id, folder.name, user, parent_folder_id=dest_parent_folder_id)
+        source_vault, source_id = folder.vault_id, folder.id
+        new_id = self.create_folder(
+            dest_vault_id, folder.name, user, parent_folder_id=dest_parent_folder_id).id
         # Copy the files directly under this folder. An expired file is gone, so it is not copied.
-        child_files = self.db.query(File).filter(
-            File.vault_id == folder.vault_id, File.folder_id == folder.id,
-            file_expiry.live_clause()).all()
-        for f in child_files:
-            counter[0] += 1
-            if counter[0] > self._COPY_MAX_ITEMS:
+        for (file_id,) in self.db.query(File.id).filter(
+                File.vault_id == source_vault, File.folder_id == source_id, file_expiry.live_clause()).all():
+            standing = self.db.query(File).filter(File.id == file_id, file_expiry.live_clause())
+            f = standing.first()
+            if f is None:
+                continue
+            if counter[0] >= self._COPY_MAX_ITEMS:
                 raise FileServiceError("Folder is too large to copy (item limit reached).")
-            self._stream_copy_file_record(f, user, dest_vault_id, new_folder.id)
+            try:
+                self._stream_copy_file_record(f, user, dest_vault_id, new_id)
+            except FileNotFoundError:
+                self.db.rollback()
+                if standing.first() is not None:    # not that it went: its bytes are missing, for one
+                    raise
+                continue
+            counter[0] += 1
         # Recurse into subfolders.
-        child_folders = self.db.query(Folder).filter(
-            Folder.vault_id == folder.vault_id, Folder.parent_folder_id == folder.id).all()
-        for sub in child_folders:
-            self._copy_folder_recursive(sub, user, dest_vault_id, new_folder.id, counter)
-        return new_folder
+        for (sub_id,) in self.db.query(Folder.id).filter(
+                Folder.vault_id == source_vault, Folder.parent_folder_id == source_id).all():
+            sub = self.db.query(Folder).filter(Folder.id == sub_id).first()
+            if sub is not None:
+                self._copy_folder_recursive(sub, user, dest_vault_id, new_id, counter)
+        return new_id
 
     def _get_vault_path(self, vault_id: uuid.UUID) -> Path:
         """Get physical path for vault directory."""

@@ -500,6 +500,31 @@ def test_a_move_to_another_vault_whose_file_goes_meanwhile_is_done(signed_in, mo
         db.close()
 
 
+def test_a_move_whose_file_left_the_reach_of_a_limited_credential_is_not_called_done(signed_in, monkeypatch):
+    """The deletion says "not found" of that too, but the file stands: it is in both vaults, and never "moved".
+    Mutation: every "not found" taken for a source that went."""
+    w = signed_in
+    db = _session(w)
+    try:
+        service, me = vs.VaultService(db, PermissionService(db)), db.get(m.User, w.owner)
+        there = service.create_vault(name="there-" + secrets.token_hex(3), owner=me, description="d",
+                                     vault_type="standard", size_limit=16 * MIB).id
+        db.add(m.Folder(id=(seen := uuid.uuid4()), vault_id=w.vault, name="seen"))
+        db.commit()
+        mine = _stored(w)
+        _move(w, mine, seen)
+        caps = ["vault.view", "vault.see_files", "file.download", "file.upload", "file.delete"]
+        me._is_temp_session, me._temp_vault_mode, me._temp_scope = True, "selected", {"v": 1}
+        me._temp_vault_caps = {str(v): caps for v in (w.vault, there)}
+        me._temp_vault_scope = {str(w.vault): {"files": [], "folders": [str(seen)]}}
+        _once(monkeypatch, "delete_file", lambda: _move(w, mine, None))
+        with pytest.raises(vs.FileNotFoundError):
+            service.move_file(uuid.UUID(mine), me, there)
+        assert set(_files(w)) == {mine} and len(_files(w, there)) == 1
+    finally:
+        db.close()
+
+
 def test_a_copy_and_a_move_say_it_too(signed_in):
     w = signed_in
     db = _session(w)

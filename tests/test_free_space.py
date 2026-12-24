@@ -338,7 +338,7 @@ def _folder_copy(monkeypatch, files, *, under=(), size_limit=None, stored=0, gon
     def copied(folder, user, vault_id, parent, counter):
         made.append(folder.name)
         counter[0] = 1 + len(under) + sum(not expired for _name, _size, expired in files) - gone
-        return folder
+        return folder.id
     svc._copy_folder_recursive = copied
     return (lambda: svc.copy_folder(folders["top"].id, SimpleNamespace(id="u"), vault.id, None)), made, svc
 
