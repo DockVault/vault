@@ -133,10 +133,11 @@ Run the offline lane from the repository root. It does not probe localhost and d
 Docker. Run it across several workers with pytest-xdist, which the test lock installs. On a
 developer machine use at most four (`-n 4`): a worker can hold about 2 GB, and twelve workers, one
 for each CPU of a laptop with 15 GB, left it almost no free memory. CI keeps `-n auto`, one worker
-per CPU, which is four on GitHub's runners.
+per CPU, which is four on GitHub's runners. With `--dist worksteal` a worker that has no tests left
+takes some of another's, so that none runs the slowest file alone at the end.
 
 ```powershell
-tests\.venv\Scripts\python -m pytest -m "unit and not docker" --maxfail=1 -n 4
+tests\.venv\Scripts\python -m pytest -m "unit and not docker" --maxfail=1 -n 4 --dist worksteal
 ```
 
 The serial command still works: without `-n` every test runs in one process, as before, and the
@@ -176,7 +177,7 @@ CI runs every collected test once, split into lanes. Each lane writes a JUnit re
 
 | Lane | Where | What it runs |
 |------|-------|--------------|
-| Offline | `preflight.yml`, on Linux with the production lock | `-m "unit and not docker"`, stopping at the first failure, across the runner's CPUs (`-n auto`) |
+| Offline | `preflight.yml`, on Linux with the production lock | `-m "unit and not docker"`, stopping at the first failure, across the runner's CPUs (`-n auto --dist worksteal`) |
 | Fast | `fast-tests.yml`, on Linux and on Windows with the test lock only | the same command, with a report of its own |
 | Shards | `tests.yml`, job `integration`: six jobs, each on a stack of its own | `-m "not (unit and not docker)"`, which is everything the offline lane leaves out; a shard stops after 25 failures and does not stop the others |
 | Scenarios | `tests.yml`, job `scenarios` | the few files that need a reconfigured stack, a second time |

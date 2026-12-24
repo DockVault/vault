@@ -76,11 +76,12 @@ def test_the_shards_select_what_the_offline_lane_leaves_out():
     same expression, negated. Its own files only, read from the file the shard script wrote."""
     # All three offline lanes run across the runner's CPUs (pytest-xdist), with the same selection and report
     # as one process. The Fast lane reads its workers from its matrix, so one system can be set back to one
-    # process ("0") without touching the other.
+    # process ("0") without touching the other. A worker with no tests left takes some of another's (worksteal).
     assert _step(_OFFLINE_LANE, "Run the offline fast lane")["run"] == (
-        f'python -m pytest -m "{_OFFLINE}" --maxfail=1 --junitxml=offline-results.xml -n auto')
+        f'python -m pytest -m "{_OFFLINE}" --maxfail=1 --junitxml=offline-results.xml -n auto --dist worksteal')
     assert _step(_FAST_LANE, "Run the offline fast lane")["run"] == (
-        f'python -m pytest -m "{_OFFLINE}" --maxfail=1 --junitxml=fast-results.xml -n ${{{{ matrix.workers }}}}')
+        f'python -m pytest -m "{_OFFLINE}" --maxfail=1 --junitxml=fast-results.xml -n ${{{{ matrix.workers }}}} '
+        '--dist worksteal')
     assert {entry["os"]: entry["workers"] for entry in _FAST_LANE["strategy"]["matrix"]["include"]} == {
         "ubuntu-latest": "auto", "windows-latest": "auto"}
 
