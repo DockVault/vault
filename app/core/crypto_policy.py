@@ -371,7 +371,8 @@ _spec(REQUIRE_PQ_FOR_NEW_VAULTS, "bool", False, "New vaults need post-quantum wr
 _spec(REWRAP, "enum", ON_UNLOCK, "Re-wrap existing keys", choices=REWRAP_CHOICES, validate=rewrap_problem,
       help=f"{ON_UNLOCK}, the default: a person's first post-quantum key is made beside their encryption key when "
            "they set it up or unlock it, once their 30 days are over or they said they use only the browser. "
-           f"{OFF}: nobody gets a first one, and a key somebody has stays. {ADMIN_RUN} is refused in this release.")
+           f"With {OFF}, nobody gets a first one, and a key somebody has stays. The value {ADMIN_RUN} is refused in "
+           "this release.")
 _spec(REQUIRED_KEY_SUITES, "list", [DEFAULT], "Key types every member holds", validate=key_suites_problem,
       help=f"{DEFAULT}: the registry's preferred key types. {_LATER}")
 _spec(ENVELOPE_KDF_COST, "int", 600000, "Work factor of a new key envelope", maximum=KDF_COST_MAX,
