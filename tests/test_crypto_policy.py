@@ -70,7 +70,7 @@ def _crypto_problems():
 
 # What the registry lists as allowed because the web app reads it, and nothing in this release writes.
 # The labels of a member row with no version-2 wrap are read and not yet written (no code retires a wrap yet).
-READ_AND_NOT_WRITTEN = {"dv-key-mlkem1024-p384-cg", "dv-envelope-v1", "dv-envelope-v2",
+READ_AND_NOT_WRITTEN = {"dv-envelope-v1",
                         "dv-sealed-secret-aes256gcm-v1", "dv-fingerprint-sha384", "dv-wrap-direct-none-label",
                         "dv-wrap-teampriv-none-label", "dv-wrap-index-none-label",
                         *crypto_suites.REGISTRY.wrap_level("mlkem1024-p384-v3").suites}
@@ -152,12 +152,16 @@ def test_the_defaults_are_the_suites_the_vault_writes_today(env):
     assert (policy.require_pq_for_new_vaults, policy.rewrap, policy.pq_experimental) == (False, "on-unlock", "off")
     assert (policy.pq_vault_opt_in, policy.profile) == ("owners-and-admins", "default")
     assert policy.in_effect is False and cp.IN_EFFECT is False
-    assert (cp.ENVELOPE_V2_WRITER, cp.SIGNED_KEY_BUNDLES) == (False, False)
+    # This release makes the hybrid key and writes the version-2 envelope; it asks for no other key type, has no
+    # signed key bundles, and writes no post-quantum wrap.
+    assert (cp.ENVELOPE_V2_WRITER, cp.OTHER_KEY_TYPES_ASKED, cp.SIGNED_KEY_BUNDLES, cp.WRAP_V3_WRITER) == (
+        True, False, False, False)
 
 
-def test_the_default_offers_no_suite_that_no_code_writes(monkeypatch):
+def test_the_default_offers_no_suite_that_no_code_writes():
     """The registry allows a suite some build may write; the report and the panel say what this one may. Each suite
-    left out by name is one the registry has, and a version-2 envelope is offered once its writer is on."""
+    left out by name is one the registry has; the hybrid key and the version-2 envelope, which this release makes, are
+    offered."""
     from app.core import security
     shipped = {s.name: s for s in crypto_suites.REGISTRY.suites}
     assert cp.NO_WRITER <= {name for name, s in shipped.items() if s.status == "allowed"}
@@ -168,8 +172,10 @@ def test_the_default_offers_no_suite_that_no_code_writes(monkeypatch):
     assert not security.is_sealed_secret(security.encrypt_secret("a secret"))
     page = (ROOT / "static" / "js" / "ecc_crypto.js").read_text(encoding="utf-8")
     assert "this.PRIV_ENVELOPE_WRITE_V1 = false;" in page
-    monkeypatch.setattr(cp, "ENVELOPE_V2_WRITER", True)
-    assert "dv-envelope-v2" in cp.default_allowed() and not cp.NO_WRITER & set(cp.default_allowed())
+    made = {"dv-key-mlkem1024-p384-cg", "dv-envelope-v2"}
+    assert made <= set(cp.default_allowed()) and not cp.NO_WRITER & set(cp.default_allowed())
+    for name in made:
+        assert cp.allowed_mismatch(ALL_ALLOWED.split(",") + [name]) is None, name
 
 
 def test_the_report_names_each_setting_its_value_and_where_it_came_from(env, monkeypatch):
@@ -207,7 +213,7 @@ REFUSED = [
     (cp.REQUIRED_KEY_SUITES, "dv-key-p384,dv-key-pure-mlkem768", "dv-key-pure-mlkem768 is reserved"),
     (cp.ENVELOPE_KDF_COST, 10_000_001, "must be at most 10000000"),
     (cp.ENVELOPE_KDF_COST, True, "must be a whole number"),
-    (cp.PQ_EXPERIMENTAL, "allow", "needs the version-2 private-key envelope's writer and signed key bundles"),
+    (cp.PQ_EXPERIMENTAL, "allow", "signed key bundles are not on, and no experimental wrap is written"),
     (cp.PQ_EXPERIMENTAL, "on", "must be one of off, allow"),
     (cp.PQ_VAULT_OPT_IN, "everyone", "must be one of owners-and-admins, admins-only"),
     (cp.PROFILE, "CNSA2", "must be one of default, cnsa2"),
@@ -249,8 +255,7 @@ MISMATCHED = [
      "dv-wrap-direct-p384-aeskw-v1 is legacy-read-only"),
     (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-wrap-direct-mlkem1024-p384-v3",
      "dv-wrap-direct-mlkem1024-p384-v3 is a wrap this release reads and does not write"),
-    (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-key-mlkem1024-p384-cg",
-     "dv-key-mlkem1024-p384-cg is a key type this release does not make"),
+    (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-envelope-v1", "dv-envelope-v1 is a format this release does not write"),
     (cp.ALLOWED_SUITES, ALL_ALLOWED.replace("dv-jwt-hs256,", ""), "leaves out dv-jwt-hs256"),
     (cp.PREFERRED_WRAP_SUITE, "p384-v1", "holds dv-wrap-direct-default-label, which is legacy-read-only"),
     (cp.PREFERRED_WRAP_SUITE, "mlkem1024-p384-v3",
@@ -359,13 +364,19 @@ def test_the_panel_says_of_the_allowed_suites_what_this_release_may_write():
                     "release: it takes effect with the post-quantum writer.")
 
 
-def test_the_post_quantum_switch_waits_for_both_the_envelope_writer_and_signed_key_bundles(env, monkeypatch):
-    for writer, bundles in ((True, False), (False, True)):
+def test_the_post_quantum_switch_waits_for_signed_key_bundles_and_the_wraps_writer(env, monkeypatch):
+    """The envelope's writer being on lets nobody turn the experimental wraps on: the refusal names what is missing."""
+    assert _refused(cp.PQ_EXPERIMENTAL, "allow") == (
+        f"{cp.PQ_EXPERIMENTAL} cannot be allow in this release: signed key bundles are not on, and no experimental "
+        "wrap is written")
+    for writer, bundles, wraps in ((True, True, False), (True, False, True), (False, True, True)):
         monkeypatch.setattr(cp, "ENVELOPE_V2_WRITER", writer)
         monkeypatch.setattr(cp, "SIGNED_KEY_BUNDLES", bundles)
+        monkeypatch.setattr(cp, "WRAP_V3_WRITER", wraps)
         assert "signed key bundles" in _refused(cp.PQ_EXPERIMENTAL, "allow")
     monkeypatch.setattr(cp, "ENVELOPE_V2_WRITER", True)
     monkeypatch.setattr(cp, "SIGNED_KEY_BUNDLES", True)
+    monkeypatch.setattr(cp, "WRAP_V3_WRITER", True)
     assert _refused(cp.PQ_EXPERIMENTAL, "allow") == ""
 
 
@@ -397,12 +408,13 @@ def test_a_suite_and_a_wrap_level_added_to_the_registry_are_taken_with_no_change
     monkeypatch.setattr(cp, "IN_EFFECT", True)
     assert together in _crypto_problems()
     monkeypatch.setattr(cp, "IN_EFFECT", False)
-    # A new key type waits for the version-2 envelope's writer, and is taken once it ships.
+    # A new key type is not asked for while the release asks for no other key type, and is taken once it does; the
+    # browser's code does not make it, so it is not offered.
     both = f"dv-key-p384,{DUMMY_KEY['name']}"
-    assert "needs the version-2 private-key envelope" in _refused(cp.REQUIRED_KEY_SUITES, both)
+    assert "asks no key type but those every member holds" in _refused(cp.REQUIRED_KEY_SUITES, both)
     assert "leaves out dv-key-p384" in cp.key_suites_mismatch([DUMMY_KEY["name"]])
-    monkeypatch.setattr(cp, "ENVELOPE_V2_WRITER", True)
-    assert _refused(cp.REQUIRED_KEY_SUITES, both) == "" and DUMMY_KEY["name"] in cp.default_allowed()
+    monkeypatch.setattr(cp, "OTHER_KEY_TYPES_ASKED", True)
+    assert _refused(cp.REQUIRED_KEY_SUITES, both) == "" and DUMMY_KEY["name"] not in cp.default_allowed()
     assert (ROOT / "app" / "core" / "crypto_policy.py").read_bytes() == source
 
 

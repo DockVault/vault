@@ -54,8 +54,8 @@ from app.core.crypto_providers import uses
 REGISTRY = crypto_suites.REGISTRY
 
 # What this build can write beyond what the registry says. A release that ships one turns it on here, in the same
-# change that ships it.
-ENVELOPE_V2_WRITER = False
+# change that ships it. This release makes the hybrid key and writes the version-2 private-key envelope that holds it.
+ENVELOPE_V2_WRITER = True
 # The wraps of a post-quantum level: the web app reads them, and nothing in this release makes a vault use them.
 # It is not turned on before all five of these are built (tests/test_wrap_writer_conditions.py fails if it is):
 # (1) the "verified" account statement, and with it a person's kept rows going once they have opened their row to
@@ -71,6 +71,11 @@ ENVELOPE_V2_WRITER = False
 #     person's account (app/services/kept_rows.py).
 WRAP_V3_WRITER = False
 SIGNED_KEY_BUNDLES = False
+# Whether a vault may ask its members for a key type beyond those every member holds. Not in this release: the hybrid
+# key is made for those who may have one, and nothing may require it.
+OTHER_KEY_TYPES_ASKED = False
+# Where the registry names the code that makes a key or an envelope in the browser.
+BROWSER_CRYPTO = "static/js/ecc_crypto.js"
 # The suites no writer uses yet, by name.
 NO_WRITER = frozenset(suite.name for suite in uses.NOT_WRITTEN)
 
@@ -134,10 +139,11 @@ def _not_written(suite) -> Optional[str]:
     written by some build; whether this one writes it, the constants above say. Every rule on writing asks here."""
     if suite.status not in WRITABLE:
         return f"is {suite.status}, and only a preferred or allowed suite may be written"
-    if suite.kind == KEY_KIND and suite.status != "preferred" and not ENVELOPE_V2_WRITER:
+    # A key type or envelope beyond the preferred one is made only by the browser's own code, once its writer is on.
+    made = ENVELOPE_V2_WRITER and BROWSER_CRYPTO in suite.source
+    if suite.kind == KEY_KIND and suite.status != "preferred" and not made:
         return "is a key type this release does not make"
-    if suite.name in NO_WRITER or (suite.kind == ENVELOPE_KIND and suite.status != "preferred"
-                                   and not ENVELOPE_V2_WRITER):
+    if suite.name in NO_WRITER or (suite.kind == ENVELOPE_KIND and suite.status != "preferred" and not made):
         return "is a format this release does not write"
     if not WRAP_V3_WRITER and any(suite.name in level.suites for level in _registry().wrap_order
                                   if level.post_quantum):
@@ -309,9 +315,9 @@ def key_suites_problem(value) -> Optional[str]:
         if not keys[name].usable:
             return f"{REQUIRED_KEY_SUITES}: {name} is reserved, and nothing makes such a key"
     extra = [n for n in _named(value) if n not in default_key_suites()]
-    if extra and not ENVELOPE_V2_WRITER:
-        return (f"{REQUIRED_KEY_SUITES}: {extra[0]} needs the version-2 private-key envelope, which this "
-                "release does not write")
+    if extra and not (ENVELOPE_V2_WRITER and OTHER_KEY_TYPES_ASKED):
+        return (f"{REQUIRED_KEY_SUITES}: {extra[0]} is refused: this release asks no key type but those every "
+                "member holds")
     return _when_in_effect(key_suites_mismatch(value))
 
 
@@ -340,9 +346,9 @@ def kdf_cost_mismatch(value) -> Optional[str]:
 
 
 def pq_experimental_problem(value) -> Optional[str]:
-    if value == ALLOW and not (ENVELOPE_V2_WRITER and SIGNED_KEY_BUNDLES):
-        return (f"{PQ_EXPERIMENTAL} cannot be {ALLOW}: it needs the version-2 private-key envelope's writer and "
-                "signed key bundles, which this release does not have")
+    if value == ALLOW and not (ENVELOPE_V2_WRITER and SIGNED_KEY_BUNDLES and WRAP_V3_WRITER):
+        return (f"{PQ_EXPERIMENTAL} cannot be {ALLOW} in this release: signed key bundles are not on, and no "
+                "experimental wrap is written")
     return None
 
 
@@ -374,14 +380,16 @@ _spec(REWRAP, "enum", ON_UNLOCK, "Re-wrap existing keys", choices=REWRAP_CHOICES
            f"With {OFF}, nobody gets a first one, and a key somebody has stays. The value {ADMIN_RUN} is refused in "
            "this release.")
 _spec(REQUIRED_KEY_SUITES, "list", [DEFAULT], "Key types every member holds", validate=key_suites_problem,
-      help=f"{DEFAULT}: the registry's preferred key types. {_LATER}")
+      help=f"{DEFAULT}: the registry's preferred key types. Another key type is refused in this release, which "
+           f"asks no key type but those of every member. {_LATER}")
 _spec(ENVELOPE_KDF_COST, "int", 600000, "Work factor of a new key envelope", maximum=KDF_COST_MAX,
       validate=kdf_cost_problem, unit="iterations",
       help=f"Not below the registry's floor for a new envelope: a lower value is warned about in this release, "
            f"and refused once the policy takes effect. {_RAISE} {_LATER}")
 _spec(PQ_EXPERIMENTAL, "enum", OFF, "Experimental post-quantum wraps", choices=PQ_EXPERIMENTAL_CHOICES,
       validate=pq_experimental_problem,
-      help=f"allow lets a vault opt in. Refused until the release that can write them. {_LATER}")
+      help=f"allow lets a vault opt in. Refused in this release: signed key bundles are not on, and no "
+           f"experimental wrap is written. {_LATER}")
 _spec(PQ_VAULT_OPT_IN, "enum", "owners-and-admins", "Who may opt a vault in", choices=PQ_VAULT_OPT_IN_CHOICES,
       help=_LATER)
 _spec(PROFILE, "enum", "default", "Crypto profile", choices=PROFILE_CHOICES,

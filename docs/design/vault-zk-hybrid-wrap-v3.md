@@ -571,7 +571,9 @@ subject or recipient that is gone, and the start leaves it below either floor to
 person, and the start runs on what an older image may have left, without the records uploaded again that a
 manager's retirement of old epochs waits for. A kept row goes only as that paragraph says. The start itself
 deletes one only when its recipient has no active key row at its epoch or generation, after the same grace as
-the other rows: an older image that removes a member does not know the row and leaves it.
+the other rows: an older image that removes a member does not know the row and leaves it. This deletion at the
+start is not built yet: in this release no start deletes a `key_wraps` row, kept or not, and the only statement
+that deletes one is a giving up's, which never deletes a kept row (`app/services/kept_rows.py`).
 
 So in a hierarchical vault whose `vaults.team_key` is NULL, after retirement, the team floor is the lowest
 generation of a `0x0213` row at or above the data floor; with neither such a row nor such an entry, no team
