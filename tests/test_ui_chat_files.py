@@ -831,6 +831,52 @@ def test_the_sender_is_told_who_did_not_get_the_file(page: Page, pair, errors, b
     assert errors == []
 
 
+def test_the_sender_is_told_also_while_the_page_still_reads_the_message(page: Page, pair, errors):
+    """The word that the copy failed comes while the page still reads the message it belongs to, in an answer asked for
+    before: on a busy server that answer was taken for the new one, and the file looked on its way for ever.
+    Mutation: the load on its way taken for the one after the change (static/js/chat.js loadThread): caught."""
+    from _account_change_helpers import psql
+    ada, bob = pair
+    ada_c, bob_c = _client(ada), _client(bob)
+    vault = ada_c.create_vault(name=unique("Projects"))
+    cid = _direct(bob_c, ada)
+    _send(ada_c, cid, "the plan", vault["id"], _upload_one(ada_c, vault["id"], "plan.txt", b"the plan"))
+    _copy_of(bob_c, cid, "plan.txt")
+    main = bob_c.get("/vaults/default").json()["vault_id"]
+    page.add_init_script("window.__told = []; window.addEventListener('dockvault:chat', (e) => {"
+                         " window.__told.push(e.detail.chat_event); });")
+    _login(page, ada["_username"], ada["_password"])
+    _open_conversation(page, cid)
+    sent = page.locator(".chat-main .chat-file")
+    expect(sent).to_have_count(1)
+    page.wait_for_timeout(2500)                             # the page's own look for what is newer is over
+    kept = []
+
+    def as_it_was(route):
+        """The answer of now, given later, with the copy still on its way as it was when the page asked."""
+        if kept:
+            return route.continue_()
+        answer = route.fetch()
+        body = answer.json()
+        for m in body["messages"]:
+            for f in m.get("files") or []:
+                f["undelivered"] = []
+        return kept.append((route, answer, body))
+    page.route(re.compile(rf"/chat/conversations/{cid}/messages\?.*after="), as_it_was)
+    psql(f"UPDATE vaults SET size_limit = 20 WHERE id = '{main}'")
+    page.evaluate("() => { window.__told.length = 0; }")
+    _send(ada_c, cid, "the letter", vault["id"], _upload_one(ada_c, vault["id"], "letter.txt", b"a letter" * 9))
+    page.wait_for_function("() => window.__told.includes('message') && window.__told.includes('update')", timeout=15000)
+    end = time.monotonic() + 10
+    while not kept and time.monotonic() < end:
+        page.wait_for_timeout(50)
+    route, answer, body = kept[0]
+    route.fulfill(response=answer, json=body)
+    letter = sent.filter(has_text="letter.txt")
+    expect(letter).to_contain_text(f"Not delivered to {bob['_username']}. Their chat says why.", timeout=15000)
+    assert errors == []
+
+
 def test_a_received_copy_moved_to_a_folder_keeps_its_card(page: Page, pair, admin, errors):
     ada, bob = pair
     ada_c, bob_c = _client(ada), _client(bob)

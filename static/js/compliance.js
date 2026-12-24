@@ -154,11 +154,18 @@
         return 'Vault ' + String(id).slice(0, 8);
     }
 
+    let accessAsks = 0;                      // how often it was asked, and the question whose answer it shows
+    let accessTold = 0;
+
     async function checkAccessBanner() {
         const nb = window.NoticeBanner;
         if (!nb) return;
+        accessAsks += 1;
+        const asked = accessAsks;
         let page;
         try { page = await call('/me/compliance-access'); } catch (_) { return; }
+        if (asked < accessTold) return;          // asked before a change, answered after it
+        accessTold = asked;
         const unseen = (page && page.unseen) || [];
         if (!unseen.length) { nb.hide(ACCESS_BANNER); return; }
         const newest = unseen[0].at;
@@ -726,7 +733,12 @@
         return user && !temp ? user : null;
     }
 
+    let standingAsks = 0;                    // how often it was asked, and the question whose answer it shows
+    let standingTold = 0;
+
     async function refreshStanding() {
+        standingAsks += 1;
+        const asked = standingAsks;
         const user = signedInUser();
         CP.admin = !!(user && user.role === 'admin');
         let me = null;
@@ -736,6 +748,8 @@
         if (user && here) {
             try { me = await cmp('/compliance/me'); } catch (_) { me = null; }
         }
+        if (asked < standingTold) return;        // asked before a change, answered after it
+        standingTold = asked;
         CP.me = me && me.grant ? me.grant : null;
         CP.live = !!(CP.me && CP.me.live);
         // The Activity page lets an auditor whose right is in force read the log (app/api/activity_viewer.py).

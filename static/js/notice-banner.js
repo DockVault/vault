@@ -89,9 +89,16 @@
         return Promise.reject(new Error('not signed in'));
     }
 
+    let asks = 0;                            // how often it was asked, and the question whose answer it shows
+    let told = 0;
+
     async function checkRecording() {
+        asks += 1;
+        const asked = asks;
         let status;
         try { status = await request('/privacy/recording/status'); } catch (_) { return; }
+        if (asked < told) return;                // asked before a change, answered after it
+        told = asked;
         if (!status || !status.show) { hide(RECORDING); return; }
         show({
             id: RECORDING, text: status.text, linkText: 'Privacy', href: '/recording',

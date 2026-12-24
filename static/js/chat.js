@@ -37,7 +37,9 @@
         answered: false,         // the list was read once since the sign-in
         away: false,             // the live connection was gone: what grew meanwhile is told in one line
         byId: new Map(),
-        threads: new Map(),      // conversation id -> {messages: [], hasOlder, loaded, loading}
+        threads: new Map(),      // conversation id -> {messages: [], hasOlder, loaded, loading, told}
+        asks: 0,                 // the number of the last question whose answer says how a message or a chat stands
+        told: new Map(),         // conversation id -> the question it stands as told by (putConversation)
         typing: new Map(),       // conversation id -> Map(user id -> timer)
         activeId: null,          // the conversation open on the page
         views: new Set(),
@@ -218,7 +220,15 @@
     function thread(id) {
         const key = String(id);
         if (!S.threads.has(key)) S.threads.set(key, { messages: [], hasOlder: false, loaded: false, loading: null });
-        return S.threads.get(key);
+        const t = S.threads.get(key);
+        if (!t.told) t.told = new Map();     // message id -> the question it stands as told by (mergeMessages)
+        return t;
+    }
+
+    // The message is gone from the page, also for an answer that is on its way and still has it.
+    function takeAway(id, messageId, asked) {
+        const t = thread(id);
+        if (newest(t.told, messageId, asked)) t.messages = t.messages.filter((m) => m.id !== String(messageId));
     }
 
     // The server's answer: numbers follow it, up and down, and what grew where nobody is looking is told once. The
@@ -295,8 +305,18 @@
 
     // A conversation as one route answers it. Only the list's answer carries the last message and the unread count
     // (the others send null and 0), so those are kept from the list until it is read again.
-    function putConversation(c) {
-        if (!c) return;
+    // Whether the answer to question ``asked`` says how ``id`` stands: not one that is older than what is known of it.
+    // Answers do not come in the order they were asked for, and the page is told of a change only once. ``asked`` is
+    // taken as the question goes out; without it the answer counts, and leaves what is known as it was.
+    function newest(told, id, asked) {
+        if (!asked) return true;
+        if (asked < (told.get(String(id)) || 0)) return false;
+        told.set(String(id), asked);
+        return true;
+    }
+
+    function putConversation(c, asked) {
+        if (!c || !newest(S.told, c.id, asked)) return;
         // A secure room's channel is on the Rooms page only, and known here once it was opened there.
         if (c.room_id && !S.channels.has(String(c.id))) return;
         if (S.channels.has(String(c.id))) {
@@ -321,7 +341,9 @@
         emit('conversation', c.id);
     }
 
-    function mergeMessages(id, incoming, where) {
+    function mergeMessages(id, all, where, asked) {
+        const t = thread(id);
+        const incoming = all.filter((m) => newest(t.told, m.id, asked));
         incoming.forEach((m) => {
             // The line of a call that nobody answered, before it is drawn and could be taken for read.
             const call = m.kind === 'system' && m.system && m.system.event === 'call' ? m.system.call : null;
@@ -329,7 +351,6 @@
                 window.Calls.unanswered(call.id);
             }
         });
-        const t = thread(id);
         const byKey = new Map(t.messages.map((m) => [m.id || m.client_id, m]));
         incoming.forEach((m) => {
             // A message written here and answered: the bubble shown while it was on its way gives way to it.
@@ -390,15 +411,20 @@
         const t = thread(id);
         const o = opts || {};
         if (t.loading) {
-            // A load already on its way may have been asked before what this one is for was posted (a nudge that
-            // arrives while the conversation is still loading): a load of what is newer runs again once it lands.
-            if (o.after == null) return t.loading;
-            // One follow-up however many nudges arrive meanwhile: it asks for everything newer at once, and runs
-            // whether the load it waited for worked or not.
+            // A load already on its way may have been asked before what this one is for was posted or changed (a nudge
+            // that arrives while the conversation is still loading): it runs again once that one lands, for what is
+            // newer, or for all of it when something in it changed (``changed``).
+            if (o.after == null && !o.changed) return t.loading;
+            if (o.changed) t.whole = true;
+            // One follow-up however many nudges arrive meanwhile: it asks for everything at once, and runs whether
+            // the load it waited for worked or not. A first load that did not work is the person's to try again.
             if (!t.again) {
                 t.again = t.loading.catch(() => null).then(() => {
+                    const { whole } = t;
                     t.again = null;
-                    return loadThread(id, { after: lastSeq(id) });
+                    t.whole = false;
+                    if (!t.loaded) return null;
+                    return loadThread(id, whole ? { changed: true } : { after: lastSeq(id) });
                 });
             }
             return t.again;
@@ -409,13 +435,14 @@
         const first = !t.loaded && o.after == null && !o.before;
         if (first) t.lost = false;
         let mine = null;
+        const asked = ++S.asks;
         mine = (async () => {
             try {
                 const out = await api(path);
-                if (out.conversation) putConversation(out.conversation);
+                if (out.conversation) putConversation(out.conversation, asked);
                 if (o.before) t.hasOlder = !!out.has_older;
                 else if (o.after == null) t.hasOlder = !!out.has_older;
-                mergeMessages(id, out.messages || [], o.after == null && !o.before ? 'replace' : 'merge');
+                mergeMessages(id, out.messages || [], o.after == null && !o.before ? 'replace' : 'merge', asked);
                 if (o.after != null && out.has_newer) {
                     if (t.loading === mine) t.loading = null;
                     const last = lastSeq(id);
@@ -589,6 +616,12 @@
 
     // ------------------------------------------------------------------ live updates
 
+    // The page has the conversation's messages, or is reading them for the first time.
+    function holds(id) {
+        const t = S.threads.get(id);
+        return !!t && (t.loaded || !!t.loading);
+    }
+
     async function onNudge(ev) {
         if (!S.ready || !ev) return;
         const id = String(ev.conversation_id || '');
@@ -605,27 +638,30 @@
         }
         if (kind === 'message') {
             clearTyping(id, String(ev.actor_id));
-            const t = S.threads.get(id);
-            if (t && t.loaded) await loadThread(id, { after: lastSeq(id) }).catch(() => {});
+            if (holds(id)) await loadThread(id, { after: lastSeq(id) }).catch(() => {});
             if (inRoom) return;
             refreshListSoon();
             return;
         }
         if (kind === 'update') {
             const t = S.threads.get(id);
-            if (t && t.loaded) {
+            if (holds(id)) {
                 if (ev.message_id) {
+                    // Not alone in a conversation whose messages are not there yet.
+                    if (!t.loaded) await t.loading.catch(() => {});
+                    if (!t.loaded) return;
+                    const asked = ++S.asks;
                     try {
                         const out = await api(`/chat/messages/${encodeURIComponent(ev.message_id)}`);
-                        mergeMessages(id, [out.message], 'merge');
+                        mergeMessages(id, [out.message], 'merge', asked);
                     } catch (e) {
                         if (e && e.status === 404) {
-                            t.messages = t.messages.filter((m) => m.id !== String(ev.message_id));
+                            takeAway(id, ev.message_id, asked);
                             emit('messages', id);
                         }
                     }
                 } else {
-                    await loadThread(id).catch(() => {});
+                    await loadThread(id, { changed: true }).catch(() => {});
                 }
             }
             if (!inRoom) refreshListSoon();
@@ -633,20 +669,21 @@
         }
         if (kind === 'read') {
             if (mine) { if (!inRoom) refreshListSoon(); return; }
+            const asked = ++S.asks;
             try {
                 const out = await api(`/chat/conversations/${encodeURIComponent(id)}`);
-                putConversation(out.conversation);
+                putConversation(out.conversation, asked);
             } catch (_) { /* next change */ }
             return;
         }
         if (kind === 'members') {
             const known = conv(id);
+            const asked = ++S.asks;
             try {
                 const out = await api(`/chat/conversations/${encodeURIComponent(id)}`);
-                putConversation(out.conversation);
+                putConversation(out.conversation, asked);
                 if (!known && !mine) tellGroup(out.conversation, 'You were added to');
-                const t = S.threads.get(id);
-                if (t && t.loaded) await loadThread(id, { after: lastSeq(id) }).catch(() => {});
+                if (holds(id)) await loadThread(id, { after: lastSeq(id) }).catch(() => {});
             } catch (e) {
                 if (e && e.status === 404) {
                     forget(id);
@@ -737,10 +774,11 @@
         try {
             // A room's channel: its files from this computer go up first, and join body.files (sendInChannel).
             if (e.prepare) await e.prepare(local, body);
+            const asked = ++S.asks;
             const out = await api(`/chat/conversations/${encodeURIComponent(id)}/messages`, {
                 method: 'POST', body: JSON.stringify(body),
             });
-            mergeMessages(id, [out.message], 'merge');
+            mergeMessages(id, [out.message], 'merge', asked);
             const c = conv(id);
             if (c) { c.last_read_seq = Math.max(c.last_read_seq || 0, out.message.seq); }
             refreshListSoon();
@@ -764,10 +802,11 @@
         emit('messages', id);
         try {
             if (local._prepare) await local._prepare(local, local._body);
+            const asked = ++S.asks;
             const out = await api(`/chat/conversations/${encodeURIComponent(id)}/messages`, {
                 method: 'POST', body: JSON.stringify(local._body),
             });
-            mergeMessages(id, [out.message], 'merge');
+            mergeMessages(id, [out.message], 'merge', asked);
             refreshListSoon();
         } catch (err) {
             await notSent(id, local, err);
@@ -858,11 +897,12 @@
 
     async function editMessage(id, message, text) {
         const { drafts } = S;
+        const asked = ++S.asks;
         try {
             const out = await api(`/chat/messages/${encodeURIComponent(message.id)}`, {
                 method: 'PATCH', body: JSON.stringify({ text }),
             });
-            mergeMessages(id, [out.message], 'merge');
+            mergeMessages(id, [out.message], 'merge', asked);
             return true;
         } catch (err) {
             const c = conv(id);
@@ -891,13 +931,14 @@
                 'Delete for me');
             if (!ok) return;
         }
+        const asked = ++S.asks;
         try {
             await api(`/chat/messages/${encodeURIComponent(message.id)}/delete`, {
                 method: 'POST', body: JSON.stringify({ scope }),
             });
-            const t = thread(id);
-            if (scope === 'me') t.messages = t.messages.filter((m) => m.id !== message.id);
+            if (scope === 'me') takeAway(id, message.id, asked);
             else {
+                newest(thread(id).told, message.id, asked);
                 message.deleted = true;
                 message.text = null;
                 message.files = [];
@@ -1437,6 +1478,8 @@
             if (!first) return;
             const before = this.scroller.scrollHeight - this.scroller.scrollTop;
             this.older.disabled = true;
+            // One read at a time (loadThread): a press meanwhile waits for it, or it would be given that one's answer.
+            while (t.loading) await t.loading.catch(() => {});
             try { await loadThread(this.id, { before: first.seq }); } catch (_) { /* button stays */ }
             this.older.disabled = false;
             this.scroller.scrollTop = this.scroller.scrollHeight - before;
@@ -4175,6 +4218,7 @@
         S.drafts = new Map();
         S.checking = new Set();
         S.threads = new Map();
+        S.told = new Map();
         S.typing.forEach((m) => m.forEach((t) => clearTimeout(t)));
         S.typing = new Map();
         S.activeId = null;
@@ -4295,7 +4339,7 @@
     }
 
     window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel,
-        visibleIn, readIn, unsent, lost, _state: S };
+        visibleIn, readIn, unsent, lost, _state: S, _send: send };
 
     // ------------------------------------------------------------------ for the search box (static/js/search.js)
 

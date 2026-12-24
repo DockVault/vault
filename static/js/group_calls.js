@@ -83,6 +83,8 @@
         bars: new Map(),            // bar node -> conversation id
         dismissed: new Set(),       // call ids whose card was put away
         cards: new Map(),           // conversation id -> {call} as last read
+        asks: 0,                    // the number of the last question for a card
+        told: new Map(),            // conversation id -> the question its card stands as told by
         config: null,
         endings: new Map(),         // calls this tab left, which the vault has not heard yet: id -> the repeated leave
         vaultAhead: null,           // how far the vault's clock is ahead of this page's (ms), as best known
@@ -247,14 +249,23 @@
 
     async function refreshCard(conversationId) {
         if (!offered(conversationId)) { G.cards.delete(conversationId); renderBars(conversationId); return; }
+        // Asked at each change, and the answers do not come in that order: an older one would put a call that ended back.
+        G.asks += 1;
+        const asked = G.asks;
+        const newest = () => {
+            if (asked < (G.told.get(conversationId) || 0)) return false;
+            G.told.set(conversationId, asked);
+            return true;
+        };
         try {
             const out = await api(`/chat/conversations/${encodeURIComponent(conversationId)}/group-call`);
+            if (!newest()) return;
             if (out && out.call) G.cards.set(conversationId, out.call);
             else G.cards.delete(conversationId);
         } catch (e) {
             // Only by the vault's own word. Where it could not be reached (a Join lost on its way asks again here), the
             // call goes on for all this page knows, and its card with Join stays.
-            if (e && e.status >= 400 && e.status < 500 && e.status !== 429) G.cards.delete(conversationId);
+            if (e && e.status >= 400 && e.status < 500 && e.status !== 429 && newest()) G.cards.delete(conversationId);
         }
         renderBars(conversationId);
     }
@@ -2177,6 +2188,7 @@
         // Not said on with the session of whoever signs in next.
         if (leaving) leaving.then(() => G.endings.forEach((end) => end.stop()));
         G.cards.clear();
+        G.told.clear();
         G.dismissed.clear();
         G.config = null;
         return leaving;
