@@ -102,6 +102,17 @@ def test_a_heading_inside_a_code_block_ends_no_section():
     assert f"{SECTIONS[2]}\n\n{back}\n\n**Full release notes**" in page(long_notes(back=back))
 
 
+def test_a_line_that_starts_with_code_between_backticks_opens_no_block():
+    text = page(long_notes(before="```x``` is a command.\n\n- Two."))
+    assert "```x``` is a command.\n\n- Two.\n\n### Going back\n\nThree." in text
+
+
+@pytest.mark.parametrize("indent, heading", [(1, True), (3, True), (4, False)])
+def test_a_heading_may_stand_up_to_three_spaces_in(indent, heading):
+    text = page(long_notes(before="- Two.\n\n" + " " * indent + "### Else\n\nNot asked for."))
+    assert ("Not asked for." in text) is not heading
+
+
 def test_a_heading_of_a_higher_level_ends_a_section_and_a_lower_one_does_not():
     text = page(long_notes(before="#### Smaller\n\n- Two.\n\n## Larger\n\nNot on the page."))
     assert "#### Smaller\n\n- Two.\n\n### Going back" in text and "Not on the page." not in text

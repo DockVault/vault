@@ -57,8 +57,8 @@ PAGE_SECTIONS = ("In short", "Before you upgrade", "Going back")
 IN_PARTS = ("This page has the parts to read before an update. Everything else is in the "
             "[full release notes]({url}): sections named here that you do not find on this page are there.")
 WHOLE_FILE = "**Full release notes**: {url}"
-_FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})")
-_HEADING_RE = re.compile(r"(#{1,3}) +(.*?)[ #]*")
+_FENCE_RE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
+_HEADING_RE = re.compile(r" {0,3}(#{1,3}) +(.*?)[ #]*")
 
 
 class ReleaseNotesError(RuntimeError):
