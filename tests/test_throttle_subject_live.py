@@ -70,9 +70,10 @@ bootstrap_entrypoint("throttle-subject-test")
 from app.sftp import sftp_server as S
 from app.core.rate_limiter import rate_limiter
 from app.core.config import settings
+from app.core.name_keys import name_key
 
 user = "subject-" + uuid.uuid4().hex[:8]
-key = "rate_limit:sftp_pk:2001:db8:77:5::/64:" + user
+key = "rate_limit:sftp_pk:2001:db8:77:5::/64:" + name_key(user)
 S._sftp_key_throttled("2001:db8:77:5::1", user)
 S._sftp_key_throttled("2001:db8:77:5:ffff::2", user)
 charged = rate_limiter.redis.zcard(key)

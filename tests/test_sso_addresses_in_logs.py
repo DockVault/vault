@@ -14,6 +14,7 @@ import uuid
 
 import pytest
 
+from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
@@ -64,6 +65,29 @@ def test_the_access_logs_own_filter_reduces_the_callbacks_line(case):
     assert line == f'203.0.113.9:51234 - "GET {CALLBACK}?{names} HTTP/1.1" 302'
     for secret in (CODE, STATE, SESSION_STATE, "idp.example"):
         assert secret not in line
+
+
+@pytest.mark.parametrize("level, shown", [("full", "from 198.51.100.7"), ("shortened", "from 198.51.100.0/24"),
+                                          ("none", "from (not recorded)")])
+def test_a_callback_with_a_spent_state_shows_the_address_as_the_recording_levels_say(level, shown, monkeypatch,
+                                                                                    caplog):
+    """Anybody can send the callback a state that is unknown or spent. Its line in the container's output holds the
+    address it came from at the recording level for addresses, as every other line does."""
+    import logging
+    from types import SimpleNamespace
+    from app.api import sso_router
+    from app.core import audit_privacy as ap
+    monkeypatch.setattr(sso_router, "_provider_place_free", lambda: True)
+    monkeypatch.setattr(sso_router.sso_state, "take", lambda _state: None)
+    monkeypatch.setattr(sso_router, "_api", lambda: SimpleNamespace(get_client_ip=lambda _request: "198.51.100.7"))
+    monkeypatch.setattr(ap._cache, "policy", ap.Policy(2, {**ap.POLICY_ONE, ap.IP: level}))
+    with caplog.at_level(logging.INFO, logger=sso_router.log.name):
+        answer = run_coroutine(sso_router.sign_in_callback(PROVIDER, SimpleNamespace(), state="gone", db=None))
+    assert answer.status_code in (302, 303, 307), answer.status_code
+    lines = [r.getMessage() for r in caplog.records if "spent state" in r.getMessage()]
+    assert len(lines) == 1 and lines[0].endswith(shown), lines
+    if level != "full":
+        assert "198.51.100.7" not in lines[0]
 
 
 def test_the_filter_is_put_on_the_access_log_when_the_app_starts():

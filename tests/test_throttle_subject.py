@@ -398,17 +398,24 @@ def test_the_failed_sign_in_alert_counts_one_subject_per_client(monkeypatch):
 
 def test_the_sftp_key_offer_limit_keys_one_subject_per_client(monkeypatch):
     from app.core import rate_limiter as RL
+    from app.core.name_keys import name_key
     from app.sftp import sftp_server as S
     rec = _Recorder()
     monkeypatch.setattr(RL, "rate_limiter", rec)
     for a in (SAME_A, SAME_B, OTHER, MAPPED, PLAIN):
         assert S._sftp_key_throttled(a, "alice") is False
-    assert [i for _p, i in rec.calls] == ["sftp_pk:2001:db8:1:2::/64:alice"] * 2 + \
-        ["sftp_pk:2001:db8:1:3::/64:alice"] + ["sftp_pk:198.51.100.7:alice"] * 2
+    alice = name_key("alice")
+    assert [i for _p, i in rec.calls] == [f"sftp_pk:2001:db8:1:2::/64:{alice}"] * 2 + \
+        [f"sftp_pk:2001:db8:1:3::/64:{alice}"] + [f"sftp_pk:198.51.100.7:{alice}"] * 2
+    # The name is its keyed stand-in, in the cache key and in the durable fallback's row, never as typed.
+    assert not [i for _p, i in rec.calls if "alice" in i] and "alice" not in S._sftp_key_subject(PLAIN, "alice")
+    S._sftp_key_throttled(PLAIN, "bob")
+    assert rec.calls[-1][1] == f"sftp_pk:198.51.100.7:{name_key('bob')}" != rec.calls[-2][1], "each name has its own"
 
 
 def test_the_sftp_key_offer_limit_fallback_and_clear_use_the_same_subject(monkeypatch):
     from app.core import rate_limiter as RL
+    from app.core.name_keys import name_key
     from app.core import database, redis_guard
     from app.sftp import sftp_server as S
 
@@ -446,9 +453,10 @@ def test_the_sftp_key_offer_limit_fallback_and_clear_use_the_same_subject(monkey
     monkeypatch.setattr(database, "get_db_context", lambda: _Ctx())
     S._sftp_key_throttled(SAME_A, "alice")
     S._sftp_key_clear(SAME_B, "alice")
-    assert hits == ["2001:db8:1:2::/64:alice"]
-    assert deleted == ["rate_limit:sftp_pk:2001:db8:1:2::/64:alice"], "the cache key cleared is the one charged"
-    assert filtered == ["2001:db8:1:2::/64:alice"], "the durable row cleared is the one charged"
+    alice = name_key("alice")
+    assert hits == [f"2001:db8:1:2::/64:{alice}"]
+    assert deleted == [f"rate_limit:sftp_pk:2001:db8:1:2::/64:{alice}"], "the cache key cleared is the one charged"
+    assert filtered == [f"2001:db8:1:2::/64:{alice}"], "the durable row cleared is the one charged"
 
 
 def test_sftp_admission_counts_one_subject_per_client():
@@ -510,6 +518,10 @@ def _routes():
     ]
 
 
+# The budgets kept for a place and an account together, whose key names no address (api_server._second_factor_subject).
+NAMES_NO_ADDRESS = {"sf_login_verify", "sf_step_up"}
+
+
 # A budget that sits in a helper is tested through every route that calls the helper.
 HELPERS = {"_serve_public_link_download": {"download_public_link"},
            "_publiclink_open": {"redeem_public_link"},
@@ -547,8 +559,26 @@ def test_every_public_route_budget_keys_one_subject_per_client(monkeypatch):
             assert prefix in a, (fn.__name__, prefix, a)
             assert a[prefix] == b[prefix], f"{fn.__name__} {prefix}: one /64 must share the bucket"
             assert a[prefix] != other[prefix], f"{fn.__name__} {prefix}: another /64 has its own"
-            assert "2001:db8:1:2::/64" in a[prefix] and SAME_A not in a[prefix]
-            assert m[prefix] == p[prefix] and "198.51.100.7" in p[prefix], (fn.__name__, prefix, m, p)
+            assert SAME_A not in a[prefix] and m[prefix] == p[prefix], (fn.__name__, prefix, m, p)
+            if prefix in NAMES_NO_ADDRESS:
+                assert not [k for k in (a, m) if "2001:db8" in k[prefix] or "198.51.100" in k[prefix]], (prefix, a, m)
+            else:
+                assert "2001:db8:1:2::/64" in a[prefix] and "198.51.100.7" in p[prefix], (fn.__name__, prefix, a, p)
+
+
+def test_a_second_factors_count_is_the_places_own_and_names_neither_place_nor_other_accounts():
+    """Ten answers in five minutes from one place for one account: the place is a keyed stand-in made for the
+    account, so the key names no address and does not tell which accounts were used from one place. It stays a count
+    of the place: somebody with a person's password, or a session taken from them, who uses up a count of their own
+    leaves the person's own place its ten."""
+    from app.api import api_server as A
+    ann, ben = SimpleNamespace(id="u-ann"), SimpleNamespace(id="u-ben")
+    subject = A._second_factor_subject
+    assert subject(ann, SAME_A) == subject(ann, SAME_B) and subject(ann, MAPPED) == subject(ann, PLAIN)
+    assert len({subject(ann, PLAIN), subject(ann, OTHER), subject(ann, SAME_A)}) == 3, "each place has its own count"
+    place, account = subject(ann, PLAIN).split(":")
+    assert account == "u-ann" and len(place) == 32 and set(place) <= set("0123456789abcdef")
+    assert place != subject(ben, PLAIN).split(":")[0], "one place has another stand-in for each account"
 
 
 def test_every_public_route_budget_answers_503_while_the_limiter_cannot_count(monkeypatch):
@@ -672,4 +702,4 @@ def test_every_compliance_step_up_counts_one_subject_per_client(monkeypatch):
         a, b, other = (_route_keys(monkeypatch, A.second_factor_step_up, kwargs, x) for x in (SAME_A, SAME_B, OTHER))
         assert a["sf_step_up"] == b["sf_step_up"], (action, a, b)
         assert a["sf_step_up"] != other["sf_step_up"], (action, a, other)
-        assert "2001:db8:1:2::/64" in a["sf_step_up"] and SAME_A not in a["sf_step_up"], (action, a)
+        assert a["sf_step_up"].endswith(":u-1") and "2001:db8" not in a["sf_step_up"], (action, a)

@@ -11003,6 +11003,18 @@ async def get_enrolling_principal(
     return user, None
 
 
+def _second_factor_subject(user, client_ip) -> str:
+    """What an account's second-factor answers are counted under: the place they come from, as a keyed stand-in
+    made for this account (app/core/name_keys.py place_key), and the account. The key names no address, and does not
+    tell which accounts were used from one place.
+
+    The place stays part of the count. Counted by the account alone, somebody who has a person's password, or a
+    session taken from them, could use up the account's ten answers every five minutes and keep the person out; so
+    each place has a count of its own, and one place gets ten whatever others do."""
+    from app.core.name_keys import place_key
+    return f"{place_key(user.id, source_of(client_ip))}:{user.id}"
+
+
 class SecondFactorVerifyRequest(BaseModel):
     method: str = ""
     code: str = ""
@@ -11023,7 +11035,7 @@ async def second_factor_login_verify(
     user, pending = principal
     client_ip = get_client_ip(request)
     try:
-        allowed, _, reset = _rl.check_rate_limit(identifier=f"{source_of(client_ip)}:{user.id}",
+        allowed, _, reset = _rl.check_rate_limit(identifier=_second_factor_subject(user, client_ip),
                                                  limit=10, window=300, prefix="sf_login_verify", fail_open=False)
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
@@ -11274,7 +11286,7 @@ async def second_factor_step_up(
         raise HTTPException(status_code=404, detail="Unknown action.")
     client_ip = get_client_ip(request)
     try:
-        allowed, _, reset = _rl.check_rate_limit(identifier=f"{source_of(client_ip)}:{current_user.id}",
+        allowed, _, reset = _rl.check_rate_limit(identifier=_second_factor_subject(current_user, client_ip),
                                                  limit=10, window=300, prefix="sf_step_up", fail_open=False)
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
@@ -16503,13 +16515,12 @@ async def passkey_second_factor_verify(
     the pipeline asks its table with the passkey added (``amr`` ``[pwd, hwk|swk]``, ``mfa_at``). A wrong answer
     counts against the pending login as a wrong code does. On the budget of the second step whatever the factor,
     which fails closed: refused with 503 while it cannot count."""
-    from app.core import sign_in_lockout
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
     from app.services import webauthn_service as ws
     user, pending = principal
     client_ip = get_client_ip(request)
     try:
-        allowed, _, reset = _rl.check_rate_limit(identifier=f"{sign_in_lockout.source_of(client_ip)}:{user.id}",
+        allowed, _, reset = _rl.check_rate_limit(identifier=_second_factor_subject(user, client_ip),
                                                  limit=10, window=300, prefix="sf_login_verify", fail_open=False)
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail="Service temporarily unavailable.")

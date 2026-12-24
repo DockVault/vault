@@ -219,4 +219,4 @@ def test_the_step_up_is_limited_to_ten_an_account_in_five_minutes():
     assert len(calls) == 1
     kw = {k.arg: ast.unparse(k.value) for k in calls[0].keywords}
     assert (kw["limit"], kw["window"], kw["prefix"], kw["fail_open"]) == ("10", "300", "'sf_step_up'", "False"), kw
-    assert "current_user.id" in kw["identifier"], kw
+    assert kw["identifier"] == "_second_factor_subject(current_user, client_ip)", kw       # the place and the account

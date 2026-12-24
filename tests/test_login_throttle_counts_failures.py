@@ -83,7 +83,7 @@ def _breaker_closed(monkeypatch):
 
     monkeypatch.setattr(R, "_cb_probe_sleep", lambda seconds: stop.wait(seconds))
     monkeypatch.setattr(R, "_cb_ping", _no_cache)
-    monkeypatch.setattr(name_keys, "_key", lambda: b"a fixed test secret|sign-in-name-key")
+    monkeypatch.setattr(name_keys, "_key", lambda _label=None: b"a fixed test secret|sign-in-name-key")
     earlier = list(R._cb_probe_threads)
     R._cb_record_success()
     yield

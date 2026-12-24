@@ -539,7 +539,9 @@ async def sign_in_callback(
     except sso_state.Unavailable:
         return _redirect("sso-error=" + oc.TEMPORARILY_UNAVAILABLE)
     if login is None:
-        log.info("sso callback with an unknown or spent state from %s", client_ip)
+        from app.core import audit_privacy
+        log.info("sso callback with an unknown or spent state from %s",
+                 audit_privacy.for_output(audit_privacy.ADDRESS, client_ip))
         return _redirect("sso-error=" + sso.STATE_UNKNOWN)
     row = _provider(db, provider_id)
     if row is None or str(row.id) != login.provider_id:

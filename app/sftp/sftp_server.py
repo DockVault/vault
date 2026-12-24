@@ -2518,9 +2518,11 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
 # credential control.
 def _sftp_key_subject(ip: str, username: str) -> str:
     """The key-offer budget's subject: the address's throttle subject (an IPv6 address grouped to its
-    /64) and the name. The durable fallback's row carries it as is; the cache key adds a prefix."""
+    /64) and the keyed stand-in for the name (app/core/name_keys.py), never the name as typed. The durable
+    fallback's row carries it as is; the cache key adds a prefix."""
+    from app.core.name_keys import name_key
     from app.core.sign_in_lockout import source_of
-    return f"{source_of(ip)}:{username}"
+    return f"{source_of(ip)}:{name_key(username)}"
 
 
 def _sftp_key_id(ip: str, username: str) -> str:

@@ -355,7 +355,7 @@ def door(monkeypatch):
               "rate_limit_login_window_seconds": 300, "lockout_duration": 15}
     monkeypatch.setattr(A.rate_limit_settings, "effective", lambda key: values[key])
     monkeypatch.setattr(L, "_phantom_store", lambda: _CacheDown())
-    monkeypatch.setattr(name_keys, "_key", lambda: b"a fixed test secret|sign-in-name-key")
+    monkeypatch.setattr(name_keys, "_key", lambda _label=None: b"a fixed test secret|sign-in-name-key")
     from app.core import deployment_profile
     monkeypatch.setattr(deployment_profile, "sftp_closed", lambda settings=None: False)
     checked = []
