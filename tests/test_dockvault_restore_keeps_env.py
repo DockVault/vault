@@ -692,6 +692,9 @@ def test_the_volumes_of_the_set_the_host_was_on_open_again_from_the_kept_env(tmp
     mine = [names_a[r] for r in ("pg", "storage", "keys")] + [names_b[r] for r in ("pg", "storage", "keys")]
     tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
     monkeypatch.setattr(dv, "container_running", lambda name, **k: False)   # no vault-db is this test's
+    # A vault that runs on this Docker is another folder's, and a restore beside it is refused (asked in
+    # tests/test_dockvault_only_its_own_containers.py). This test's sets have their own names and touch nothing of it.
+    monkeypatch.setattr(dv, "running_folders", lambda *a, **k: [])
     monkeypatch.setattr(tool, "_stop_stack", lambda: None)
     monkeypatch.setattr(tool, "_start_secure_stack", lambda: True)
     monkeypatch.setattr(tool, "_wait_secure_healthy", lambda *a, **k: True)
