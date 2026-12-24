@@ -13042,7 +13042,7 @@ class DockVault:
         # first. An image older than that has no check and starts regardless, so going back to one
         # over such data is refused here even when forced: this is the only check there is.
         if down and version_source == "the running container":
-            offered, blockers = self._downgrade_blockers(tag)
+            offered, blockers, why = self._downgrade_blockers(tag)
             target_checks = checks_newer_data(tag)
             if blockers:
                 print(pal.paint("\n  %s has changed this deployment's data in a way %s cannot read:"
@@ -13074,18 +13074,25 @@ class DockVault:
                     "  --force-downgrade given: going on. %s refuses to start on this data unless "
                     "%s=true is set in .env." % (tag, NEWER_DATA_ESCAPE), "yellow"))
             elif offered is None:
-                if target_checks:
-                    print(pal.paint(
-                        "  Could not ask the running deployment whether %s can read its data. If it "
-                        "cannot, %s refuses to start and says how to undo the change." % (tag, tag),
-                        "yellow"))
-                else:
-                    print(pal.paint(
-                        "  Could not ask the running deployment whether %s can read its data. %s is "
-                        "older than %s, the first version that checks for this: if %s changed the data "
-                        "in a way %s cannot read, %s starts anyway and may delete or change what %s "
-                        "keeps." % (tag, tag, FIRST_NEWER_DATA_CHECK, current, tag, tag, current),
-                        "yellow"))
+                # Nobody can say what stands in the way, as when the version is only a guess (below): the same rule.
+                could_not = "could not ask the running deployment whether %s can read its data%s" % (
+                    tag, (" (it answered: %s)" % why.rstrip(".")) if why else "")
+                if not target_checks:
+                    self._fail(
+                        "%s, so nothing was changed. %s is older than %s, the first version that checks for this: "
+                        "if %s changed the data in a way %s cannot read, it would start anyway and may delete or "
+                        "change what %s keeps. --force-downgrade does not go back to a version older than %s "
+                        "without the running version's answer. Run update again when the vault answers "
+                        "(python dockvault.py status)."
+                        % (could_not, tag, FIRST_NEWER_DATA_CHECK, current, tag, current, FIRST_NEWER_DATA_CHECK))
+                if not (args and getattr(args, "force_downgrade", False)):
+                    self._fail(
+                        "%s, so nothing was changed. Run update again when the vault answers "
+                        "(python dockvault.py status). Or pass --force-downgrade to go back without its answer: %s "
+                        "refuses to start on data it cannot read, and says how to undo the change." % (could_not, tag))
+                print(pal.paint(
+                    "  --force-downgrade given: going on, though the tool %s. %s refuses to start on data it cannot "
+                    "read." % (could_not, tag), "yellow"))
             elif plan["conditions"]:
                 # The running version answered, and nothing it wrote stops the older one: the notes about
                 # going back (plan_downgrade_path) are then the only thing between the operator and them.
@@ -13311,7 +13318,7 @@ class DockVault:
         return True
 
     def _downgrade_blockers(self, target):
-        """What the running deployment says stops it going back to `target`: (offered, blockers).
+        """What the running deployment says stops it going back to `target`: (offered, blockers, why).
 
         Asked of the host operator in the running web container (the one-container layout names the
         service `vault`, the split one `vault-api`):
@@ -13324,22 +13331,39 @@ class DockVault:
         action (argparse calls it an invalid choice), or the container has no host operator at all
         (Python finds no such module), which is every release before the one that added the action
         and is not a problem: such a release wrote nothing an older one cannot read; None when it
-        could not be asked at all.
+        could not be asked at all, and why is then what the deployment said instead, if anything.
+
+        A vault with too little memory free for the question answers that first: whether it is put all the
+        same is decided as for every command that needs the memory (_with_the_memory_for_it).
         """
         version = str(target).lstrip("vV")
-        for service in ("vault", "vault-api"):
-            try:
-                r = self._run_dc("exec", "-T", service, "python", "-m", "app.core.host_operator",
-                                 "downgrade-blockers", "--target", version, timeout=180)
-            except (OSError, subprocess.SubprocessError):
-                continue
-            blockers = parse_downgrade_blockers(parse_operator_answer(getattr(r, "stdout", "")))
-            if blockers is not None:
-                return True, blockers
-            stderr = getattr(r, "stderr", "") or ""
-            if "invalid choice" in stderr or _NO_HOST_OPERATOR.search(stderr):
-                return False, []
-        return None, []
+        offers_none = {"offered": False}
+
+        def put(*more):
+            for service in ("vault", "vault-api"):
+                try:
+                    r = self._run_dc("exec", "-T", service, "python", "-m", "app.core.host_operator",
+                                     "downgrade-blockers", "--target", version, *more, timeout=180)
+                except (OSError, subprocess.SubprocessError):
+                    continue
+                answer = parse_operator_answer(getattr(r, "stdout", ""))
+                stderr = getattr(r, "stderr", "") or ""
+                if parse_downgrade_blockers(answer) is None and (
+                        "invalid choice" in stderr or _NO_HOST_OPERATOR.search(stderr)):
+                    return offers_none
+                if answer is not None:
+                    return answer
+                if getattr(r, "returncode", 0) == ENDED_BY_THE_SYSTEM:
+                    return {"ok": False, "error": ended_by_the_system("The question")}
+            return None
+
+        answer = self._with_the_memory_for_it(put)
+        if answer is offers_none:
+            return False, [], ""
+        blockers = parse_downgrade_blockers(answer)
+        if blockers is not None:
+            return True, blockers, ""
+        return None, [], server_text(answer.get("error")) if isinstance(answer, dict) else ""
 
     def _perform_leg(self, tag, from_source, index=1, total=1, wrote_key=False):
         """Move the deployment onto one version and prove it came up before going on.
@@ -15642,9 +15666,11 @@ def build_parser():
     up.add_argument("--backup-verified", dest="backup_verified", action="store_true", help="you keep backups elsewhere; skip taking one (not checked)")
     up.add_argument("--force-downgrade", dest="force_downgrade", action="store_true",
                     help="go back even though the running version says the older one cannot read data it "
-                         "changed (the older one then starts only with %s=true). Not accepted for a "
-                         "version older than %s, which has no such check and would start on that data "
-                         "regardless" % (NEWER_DATA_ESCAPE, FIRST_NEWER_DATA_CHECK))
+                         "changed, or cannot be asked (the older one then starts only with %s=true). Not "
+                         "accepted for a version older than %s, which has no such check and would start on "
+                         "that data regardless" % (NEWER_DATA_ESCAPE, FIRST_NEWER_DATA_CHECK))
+    up.add_argument("--anyway", dest="anyway", action="store_true",
+                    help="going back asks the running version what stands in the way: " + ANYWAY_HELP)
     up.add_argument("--no-chain-key", dest="no_chain_key", action="store_true",
                     help="do not write AUDIT_CHAIN_KEY: the audit log's chain key stays derived from ENCRYPTION_KEY")
     up.add_argument("--non-interactive", dest="non_interactive", action="store_true", help="use flags, never prompt")

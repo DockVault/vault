@@ -497,7 +497,7 @@ def test_a_running_version_without_the_action_is_not_a_problem(tmp_path, monkeyp
 
     out = capsys.readouterr().out
     assert len(deployment.asked()) == 1, "asked once, of the first service that answered"
-    assert "Could not ask" not in out
+    assert "ould not ask" not in out
     assert deployment.image().endswith(":v0.33.0")
 
 
@@ -505,31 +505,89 @@ def _cannot_be_asked(_args):
     return argparse.Namespace(returncode=1, stdout="", stderr="service \"vault\" is not running")
 
 
-def test_a_deployment_that_cannot_be_asked_is_said_so(tmp_path, monkeypatch, capsys):
+def test_a_deployment_that_cannot_be_asked_does_not_go_back(tmp_path, monkeypatch, capsys):
     deployment = _Deployment(tmp_path, monkeypatch, ask=_cannot_be_asked)
 
-    deployment.update("v0.33.1")
+    with pytest.raises(SystemExit):
+        deployment.update("v0.33.1")
 
     out = capsys.readouterr().out
     assert [c[2] for c in deployment.asked()] == ["vault", "vault-api"]
-    assert ("Could not ask the running deployment whether v0.33.1 can read its data. If it cannot, "
-            "v0.33.1 refuses to start and says how to undo the change.") in out
+    assert "could not ask the running deployment whether v0.33.1 can read its data, so nothing was changed" in out
+    assert "--force-downgrade to go back without its answer: v0.33.1 refuses to start on data it cannot read" in out
+    assert deployment.image() == deployment.dv.LOCAL_IMAGE, "the downgrade went ahead"
+
+
+def test_a_deployment_that_cannot_be_asked_goes_back_when_forced(tmp_path, monkeypatch, capsys):
+    deployment = _Deployment(tmp_path, monkeypatch, ask=_cannot_be_asked)
+
+    deployment.update("v0.33.1", force_downgrade=True)
+
+    out = capsys.readouterr().out
+    assert "--force-downgrade given: going on, though the tool could not ask the running deployment" in out
+    assert "v0.33.1 refuses to start on data it cannot read" in out
     assert deployment.image().endswith(":v0.33.1")
 
 
-def test_a_deployment_that_cannot_be_asked_about_a_version_without_the_check_is_told_what_that_risks(
-        tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("forced", [False, True])
+def test_a_deployment_that_cannot_be_asked_never_goes_back_to_a_version_without_the_check(
+        tmp_path, monkeypatch, capsys, forced):
+    """Nothing but the answer stands between 0.33.0 and data it cannot read, so without it nothing forces it past."""
     deployment = _Deployment(tmp_path, monkeypatch, ask=_cannot_be_asked)
 
-    deployment.update("v0.33.0")
+    with pytest.raises(SystemExit):
+        deployment.update("v0.33.0", force_downgrade=forced)
 
     out = capsys.readouterr().out
-    assert ("Could not ask the running deployment whether v0.33.0 can read its data. v0.33.0 is older "
-            "than 0.33.1, the first version that checks for this: if 0.34.0 changed the data in a way "
-            "v0.33.0 cannot read, v0.33.0 starts anyway and may delete or change what 0.34.0 keeps."
-            ) in out
+    assert "could not ask the running deployment whether v0.33.0 can read its data, so nothing was changed" in out
+    assert ("v0.33.0 is older than 0.33.1, the first version that checks for this: if 0.34.0 changed the data in a "
+            "way v0.33.0 cannot read, it would start anyway and may delete or change what 0.34.0 keeps") in out
+    assert "--force-downgrade does not go back to a version older than 0.33.1" in out
     assert "refuses to start" not in out
-    assert deployment.image().endswith(":v0.33.0")
+    assert deployment.image() == deployment.dv.LOCAL_IMAGE, "the downgrade went ahead"
+
+
+_SHORT = {"ok": False, "reason": "not_enough_memory", "needs_mib": 165, "free_mib": 137,
+          "error": "Not enough memory: this command needs about 165 MiB and 137 MiB are free. Nothing was done."}
+
+
+def _short_of_memory(blockers):
+    """A vault whose container has too little memory free: it answers so, and the question itself with --anyway."""
+    def ask(args):
+        if "--anyway" in args:
+            return _answers(blockers)(args)
+        return argparse.Namespace(returncode=3, stderr="", stdout=json.dumps(_SHORT) + "\n")
+    return ask
+
+
+@pytest.mark.parametrize("target", ["v0.33.0", "v0.33.1"])
+def test_too_little_memory_for_the_question_stops_the_way_back(tmp_path, monkeypatch, capsys, target):
+    """Taken for "could not be asked", it let the older version start on data it cannot read."""
+    deployment = _Deployment(tmp_path, monkeypatch, ask=_short_of_memory([_HOLD]))
+    deployment.tool._never_ask = True               # as main() sets it for --non-interactive
+
+    with pytest.raises(SystemExit) as stopped:
+        deployment.update(target, force_downgrade=True)
+
+    assert stopped.value.code == deployment.dv.NOT_ENOUGH_MEMORY_EXIT
+    assert "137 MiB are free. Nothing was done." in capsys.readouterr().out
+    assert len(deployment.asked()) == 1 and deployment.image() == deployment.dv.LOCAL_IMAGE
+
+
+def test_with_too_little_memory_the_question_can_be_put_all_the_same(tmp_path, monkeypatch, capsys):
+    deployment = _Deployment(tmp_path, monkeypatch, ask=_short_of_memory([_HOLD]))
+    deployment.tool._anyway = True                  # as main() sets it for --anyway
+
+    with pytest.raises(SystemExit):
+        deployment.update("v0.33.1")
+
+    assert "keeps records under a hold (needs 0.34.0 or later)" in capsys.readouterr().out
+    assert deployment.asked()[-1][-1] == "--anyway" and deployment.image() == deployment.dv.LOCAL_IMAGE
+
+
+def test_update_takes_anyway(monkeypatch):
+    dv = _dockvault()
+    assert dv.build_parser().parse_args(["update", "--tag", "v0.33.1", "--anyway"]).anyway is True
 
 
 def test_an_import_failure_inside_the_host_operator_is_not_read_as_not_offered(
@@ -541,9 +599,11 @@ def test_an_import_failure_inside_the_host_operator_is_not_read_as_not_offered(
             "Traceback (most recent call last):\n  File \"/app/app/core/host_operator.py\", line 3\n"
             "ModuleNotFoundError: No module named 'app.core.host_operator_helpers'\n")))
 
-    deployment.update("v0.33.1")
+    with pytest.raises(SystemExit):
+        deployment.update("v0.33.1")
 
-    assert "Could not ask the running deployment" in capsys.readouterr().out
+    assert "could not ask the running deployment" in capsys.readouterr().out
+    assert deployment.image() == deployment.dv.LOCAL_IMAGE, "the downgrade went ahead"
 
 
 @pytest.mark.parametrize("answer", [
@@ -559,9 +619,11 @@ def test_an_answer_that_does_not_say_is_not_read_as_nothing_in_the_way(tmp_path,
     deployment = _Deployment(tmp_path, monkeypatch, ask=lambda _a: argparse.Namespace(
         returncode=0, stderr="", stdout=json.dumps(answer) + "\n"))
 
-    deployment.update("v0.33.1")
+    with pytest.raises(SystemExit):
+        deployment.update("v0.33.1")
 
-    assert "Could not ask the running deployment" in capsys.readouterr().out
+    assert "could not ask the running deployment" in capsys.readouterr().out
+    assert deployment.image() == deployment.dv.LOCAL_IMAGE, "the downgrade went ahead"
 
 
 def test_an_upgrade_does_not_ask(tmp_path, monkeypatch):

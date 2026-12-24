@@ -336,10 +336,17 @@ def test_a_line_of_status_neither_asks_nor_insists(app, monkeypatch):
 
 
 def test_an_update_that_could_not_ask_for_want_of_memory_knows_that_it_did_not(app, monkeypatch):
-    """What stands in the way of an older version is then unknown, not nothing."""
-    asked, _questions = _short_of_memory(app, monkeypatch, yes=True)
+    """What stands in the way of an older version is then unknown, not nothing: the question is put all the same where
+    the person says so, and otherwise the update ends there."""
+    asked, questions = _short_of_memory(app, monkeypatch, yes=False)
+    with pytest.raises(SystemExit) as ended:
+        app._downgrade_blockers("0.40.0")
+    assert ended.value.code == 3 and len(questions) == len(asked) == 1
+
+    asked, questions = _short_of_memory(app, monkeypatch, yes=True)
     monkeypatch.setattr(app, "_run_dc", lambda *a, **k: asked.append(a) or _Proc(3, json.dumps(SHORT)))
-    assert app._downgrade_blockers("0.40.0") == (None, [])
+    assert app._downgrade_blockers("0.40.0") == (None, [], SHORT["error"])
+    assert len(questions) == 1 and "--anyway" in asked[-1]
 
 
 def _ended(app, monkeypatch, answer=""):

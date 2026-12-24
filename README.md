@@ -1179,9 +1179,13 @@ and the tool says so: the highest of the stopped container's own version, the re
 names, and the checkout's `VERSION` (which an update by pull leaves where it was). Going back from a
 guess cannot ask what the data holds that the older version cannot read, so `update` takes it only with
 `--force-downgrade`, and to a version older than 0.33.1 (which checks nothing itself) not even then:
-start the deployment and run `update` again, so that it can ask. A setup re-run never goes back to an
-older version either (pulling the release of an older checkout's `VERSION`, or building it): it stops,
-before anything changes, and names the `update --tag` command to use instead.
+start the deployment and run `update` again, so that it can ask. The same holds when the running vault
+gives no answer. When it has too little memory free to answer, `update` asks you whether to put the
+question all the same (with `--non-interactive` it stops with exit status 3, unless you give `--anyway`).
+
+A setup re-run never goes back to an older version either (pulling the release of an older checkout's
+`VERSION`, or building it): it stops, before anything changes, and names the `update --tag` command to
+use instead.
 
 ### Support lifecycle and end-of-life
 
