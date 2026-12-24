@@ -908,6 +908,40 @@ def test_a_giving_up_whose_audit_row_the_database_refuses_changes_nothing_and_is
     assert _changes(before, _every_table(pg)) == {}
 
 
+@pytest.mark.parametrize("table, op, busy", [("user_keypairs", "UPDATE", False), ("audit_logs", "INSERT", True)])
+def test_an_error_of_the_envelope_is_its_own_and_a_refused_audit_row_is_said_in_the_log(pg, monkeypatch, capfd,
+                                                                                         table, op, busy):
+    """The database refuses the new envelope, or the audit row. The envelope's error is its own, not busy and not
+    called the audit row's; a refused audit row answers busy, and the server's log names the kind of error and none
+    of its words. Either way nothing of the giving up is left. Mutation: the write's own flush left inside the catch
+    (the envelope's error answered busy), or the log line dropped: caught."""
+    from app.core import hash_slots
+    w = _giving_up_world(pg)
+    _retiring(monkeypatch, loss=None)
+    with pg.engine.begin() as c:
+        c.execute(text("CREATE OR REPLACE FUNCTION pq_refuse() RETURNS trigger AS $$ BEGIN "
+                       "RAISE EXCEPTION 'pq refused this row'; END $$ LANGUAGE plpgsql"))
+        c.execute(text(f"CREATE TRIGGER pq_refuse BEFORE {op} ON {table} FOR EACH ROW EXECUTE FUNCTION pq_refuse()"))
+    before = _every_table(pg)
+    capfd.readouterr()
+    try:
+        with pytest.raises(Exception) as raised:
+            _retire(pg, w.ada, keeps=[w.waiting], retires=[w.in_use], gives_up=w.in_use, lost=_loss(w))
+    finally:
+        with pg.engine.begin() as c:
+            c.execute(text(f"DROP TRIGGER pq_refuse ON {table}"))
+            c.execute(text("DROP FUNCTION pq_refuse()"))
+    out = capfd.readouterr()
+    said = [line for line in (out.out + out.err).splitlines() if "key-retirement.audit-row" in line]
+    assert isinstance(raised.value, hash_slots.Busy) is busy, repr(raised.value)
+    if busy:
+        assert said and all(line.startswith("event key-retirement.audit-row err=") for line in said), said
+        assert not [line for line in said if "pq refused" in line]
+    else:
+        assert said == [] and "pq refused this row" in str(raised.value)
+    assert _changes(before, _every_table(pg)) == {}
+
+
 def test_a_deadlock_after_the_audit_rows_are_added_writes_them_once(pg, monkeypatch):
     """A deadlock after the rows are added rolls them back with the giving up; the rerun writes each once."""
     from sqlalchemy.exc import OperationalError

@@ -224,9 +224,13 @@ def record_retirement(db, user_id, username: str, value: dict, rows: dict) -> No
     so that its commit writes them with the change and its rollback drops them, and a rerun after a deadlock writes
     them once: the keys retired, the key given up, how many vaults it lost and how many rows sealed to the keys it
     kept and deleted; and, since the write replaces the envelope, the passphrase change every envelope write is
-    recorded as. A row that cannot be written stops the write: nothing is retired, and the answer is busy."""
+    recorded as. The write's own changes are flushed first, so that an error of theirs stays their own and is not
+    taken for the rows'. A row that cannot be written stops the write: nothing is retired, the answer is busy, and
+    the server's log says the kind of error (never its words)."""
     from app.core import deadlock_retry, hash_slots
+    from app.core.safe_log import safe_event
     from app.services.audit_logger import AuditLogger
+    db.flush()
     try:
         logger = AuditLogger(db)
         named = dict(status="success", user_id=user_id, username=username, resource_type="user",
@@ -239,6 +243,7 @@ def record_retirement(db, user_id, username: str, value: dict, rows: dict) -> No
     except Exception as exc:  # noqa: BLE001 -- whatever stops the row stops the write it records
         if deadlock_retry.is_deadlock(exc):
             raise
+        safe_event("key-retirement.audit-row", exc)
         db.rollback()
         raise hash_slots.Busy("the audit row") from None
 
