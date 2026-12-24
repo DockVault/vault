@@ -159,6 +159,8 @@ def test_kept_copy_pastes_into_two_folders(page: Page, admin, admin_creds):
 
         # Paste into A.
         page.click(f'.file-name[data-folder-id="{a}"]')
+        # The folder is open once the other one is gone from the page: a paste goes where the page is.
+        expect(page.locator(f'.file-name[data-folder-id="{b}"]')).to_have_count(0)
         page.locator('#ci-action-buttons button:has-text("Paste")').click()
         expect(page.locator("#vault-view-section .file-name[data-file-id]")).to_be_visible(timeout=10000)
         expect(page.locator("#copied-items-count")).to_have_text("1")  # still staged
@@ -166,6 +168,7 @@ def test_kept_copy_pastes_into_two_folders(page: Page, admin, admin_creds):
         # Back to root, into B, paste again (the selection persists).
         _open_vault(page, vid)
         page.click(f'.file-name[data-folder-id="{b}"]')
+        expect(page.locator(f'.file-name[data-folder-id="{a}"]')).to_have_count(0)
         page.locator('#ci-action-buttons button:has-text("Paste")').click()
         expect(page.locator("#vault-view-section .file-name[data-file-id]")).to_be_visible(timeout=10000)
 
