@@ -810,6 +810,7 @@ const TOAST_LEAST_MS = 5000;
 const TOAST_SEEN_AFTER_MS = 2000;
 const TOAST_CHARACTERS_A_SECOND = 12;
 const TOAST_STAYS_ABOVE = 80;       // characters
+const TOASTS_THAT_STAY = 5;         // at most: an upload of fifty files may fail file by file
 const TOAST_TICK_MS = 250;
 
 // In milliseconds, 0 for one that stays. `named`: what the caller asks for, which is never less than the text needs.
@@ -857,6 +858,8 @@ function showToast(message, type = 'info', duration = TOAST_LEAST_MS) {
         container.querySelectorAll(`.toast-stays.toast-${type}`).forEach((before) => {
             if (before.querySelector('.toast-message').textContent === String(message)) before.remove();
         });
+        const staying = container.querySelectorAll('.toast-stays');
+        if (staying.length >= TOASTS_THAT_STAY) staying[0].remove();        // the oldest
     }
     const toast = document.createElement('div');
     toast.className = `toast toast-${type}${time ? '' : ' toast-stays'}`;

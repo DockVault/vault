@@ -1,7 +1,7 @@
 """UI: a message at the edge of the page can be read before it goes (showToast in static/js/app.js).
 
   * it stays as long as its text takes to read, never less than the caller asked for, and a warning or an error of more
-    than a line or two stays until it is closed; said again, it is there once;
+    than a line or two stays until it is closed; said again, it is there once, and of many the five newest stay;
   * its time stands still under the pointer, under a finger and with the keyboard in it, and goes on after;
   * several at once on a phone, in both looks, light and dark: the newest is read in full, each can be closed with a
     finger, and none lies over the buttons of a question or of the encryption key window;
@@ -98,6 +98,18 @@ def test_a_long_warning_or_error_stays_until_it_is_closed_and_is_there_once(sign
     for left in (1, 0):
         page.locator(TOAST).last.get_by_role("button", name=CLOSE).click()
         expect(page.locator(TOAST)).to_have_count(left)
+
+
+def test_of_many_long_errors_the_five_newest_stay(signed_in):
+    """An upload of fifty files may fail file by file, and each message that stays wants a press. (mutation: no end to
+    how many stay -> red.)"""
+    page = signed_in()
+    for n in range(10):
+        _say(page, f"File {n} could not be uploaded, so nothing of it was stored. Make room in the vault and add it "
+             "again.", "error")
+    _say(page, "Copied", "success")                                     # takes the place of none
+    said = page.locator(f"{TOAST} .toast-message").all_inner_texts()
+    assert [text.split(" could")[0] for text in said] == [*(f"File {n}" for n in range(5, 10)), "Copied"]
 
 
 def test_the_time_stands_still_while_the_person_is_at_the_message(signed_in):
