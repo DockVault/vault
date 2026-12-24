@@ -47,12 +47,12 @@ class _Counted:
         return getattr(self._sock, name)
 
 
-@pytest.mark.parametrize("start", [
-    HELLO + struct.pack(">I", 0x7ffffff4) + b"\0" * 4,
-    HELLO + struct.pack(">I", pg.PACKET_BEFORE + 12) + b"\0" * 4,
-    b"", b"no such line\r\n" * 10 + b"SSH-2.0-",
+@pytest.mark.parametrize("start, most", [
+    (HELLO + struct.pack(">I", 0x7ffffff4) + b"\0" * 4, KiB),
+    (HELLO + struct.pack(">I", pg.PACKET_BEFORE + 12) + b"\0" * 4, KiB),
+    (b"", pg.LINE + 128), (b"no such line\r\n" * 10 + b"SSH-2.0-", pg.LINE + 128),     # paramiko reads 128 at a time
 ], ids=["the longest packet", "a little too long", "a line", "a line after others"])
-def test_what_has_no_end_is_not_read_on(connect, monkeypatch, start):  # noqa: F811
+def test_what_has_no_end_is_not_read_on(connect, monkeypatch, start, most):  # noqa: F811
     """Counted where the server reads: how much the other end could send says little, since the systems hold megabytes
     of it for a connection that nobody reads (Windows did 64 MB)."""
     read, begin = [], pg.PacketGuard.__init__
@@ -62,7 +62,7 @@ def test_what_has_no_end_is_not_read_on(connect, monkeypatch, start):  # noqa: F
         sock.sendall(start)
         _send_until_closed(sock, b"a" * 64 * KiB)
     connect(client)
-    assert 0 < sum(read) <= pg.PACKET_BEFORE
+    assert 0 < sum(read) <= most
 
 
 @pytest.mark.parametrize("others", [b"", b"hello\r\n" * 5], ids=["the first", "after others"])
