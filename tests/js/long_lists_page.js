@@ -1,0 +1,503 @@
+'use strict';
+// The page's own scripts (tests/js/whole_page.js) asking for lists that may be long, with a server stood in for and a
+// clock the scenario moves. Run from the root of the tree: node tests/js/long_lists_page.js <scenario>; it prints what
+// the scenario saw as JSON (tests/test_long_lists_on_the_page.py).
+const path = require('path');
+const { document, print } = require(path.resolve('tests/js/whole_page.js')).load(
+    { scripts: ['people.js', 'person-card.js', 'tables.js', 'live.js', 'follow.js', 'dashboard-actions.js',
+                'chat-picker.js'] });
+const realImmediate = setImmediate;
+
+// ---- the clock: timers run when the scenario moves it
+let now = 0, serial = 0;
+const timers = new Map();
+global.setTimeout = (fn, ms) => { serial += 1; timers.set(serial, { at: now + (ms || 0), fn }); return serial; };
+global.clearTimeout = (id) => { timers.delete(id); };
+global.setInterval = (fn, ms) => { serial += 1; timers.set(serial, { at: now + ms, fn, every: ms }); return serial; };
+global.clearInterval = (id) => { timers.delete(id); };
+const started = Date.now();
+Date.now = () => started + now;
+Object.defineProperty(globalThis, 'performance', { value: { now: () => now }, configurable: true });
+const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((done) => realImmediate(done)); };
+async function pass(ms) {
+    const end = now + ms;
+    await settle();
+    for (;;) {
+        const next = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+        if (!next) break;
+        now = Math.max(now, next[1].at);
+        if (next[1].every) next[1].at = now + next[1].every; else timers.delete(next[0]);
+        next[1].fn();
+        await settle();
+    }
+    now = end;
+}
+
+// ---- the server: routes[path] is an answer, or (n) => the answer to the n-th request of that path.
+// An answer: { status, json | raw, takes (ms), fails (no answer), breaks (cut on its way), headers }. A request whose
+// signal aborts while it takes is cut off as in a browser, and noted; one marked `late` comes all the same, as an
+// answer that was on its way when the request was given up.
+const asked = [];
+const aborted = [];
+const routes = {};
+const counts = {};
+const BUSY = { status: 503,
+    json: { detail: 'The vault is busy with this right now. Try again in a moment.', reason: 'busy' },
+    headers: { 'retry-after': '5' }, takes: 20000 };
+function response(how) {
+    const raw = how.raw !== undefined ? how.raw : JSON.stringify(how.json === undefined ? {} : how.json);
+    const headers = Object.assign({ 'content-type': 'application/json' }, how.headers || {});
+    const text = async () => { if (how.breaks) throw new TypeError('network error'); return raw; };
+    return { ok: how.status < 400, status: how.status, statusText: '',
+        headers: { get: (h) => headers[h.toLowerCase()] || null },
+        text, json: async () => JSON.parse(await text()), clone() { return response(how); } };
+}
+const cut = () => Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+global.fetch = async (url, opts) => {
+    const at = String(url).replace(API_BASE, '');
+    const signal = opts && opts.signal;
+    if (signal && signal.aborted) throw cut();
+    const n = counts[at] = (counts[at] || 0) + 1;
+    asked.push([now, at]);
+    let how = routes[at];
+    if (typeof how === 'function') how = how(n, (opts && opts.headers) || {});
+    if (how === undefined) how = { status: 200, json: {} };
+    if (how.status === undefined && !how.fails) how = { status: 200, json: how };
+    if (how.takes) {
+        await new Promise((done, fail) => {
+            const timer = global.setTimeout(done, how.takes);
+            if (signal && !how.late) {
+                signal.addEventListener('abort', () => { clearTimeout(timer); aborted.push([now, at]); fail(cut()); });
+            }
+        });
+    }
+    if (how.fails) throw new TypeError('Failed to fetch');
+    return response(how);
+};
+const ask = (at) => asked.filter(([, p]) => p === at).map(([t]) => t);
+
+// ---- the page
+const el = (tag, id, parent, cls) => {
+    const made = document.createElement(tag);
+    if (id) made.id = id;
+    if (cls) made.className = cls;
+    (parent || document.body).appendChild(made);
+    return made;
+};
+const LISTS = { shared: ['shared-list'], notes: ['notes-list', 'notes-received-list', 'notes-shared-list'],
+    dashboard: ['lane-waiting', 'lane-favourites', 'lane-recent', 'lane-attention'], vaults: [], settings: [] };
+Object.entries(LISTS).forEach(([name, boxes]) => {
+    const section = el('div', name + '-section', null, 'content-section');
+    boxes.forEach((id) => el('div', id, section));
+});
+const byMe = el('div', 'shared-tab-by-me', document.getElementById('shared-section'));
+byMe.style.display = 'none';
+el('div', 'shared-by-me-list', byMe);
+el('div', 'notif-list');
+const view = el('div', 'vault-view-section', null, 'content-section');
+el('div', 'vault-files-tab', view, 'vault-tab-content active');
+const table = el('table', null, view);
+el('tbody', 'vault-files-table-body', table);
+el('div', 'vault-files-grid', view);
+const open = (name) => document.querySelectorAll('.content-section').forEach((s) => {
+    s.classList.toggle('active', s.id === name + '-section');
+});
+const box = (id) => document.getElementById(id);
+const words = (id) => box(id).textContent.replace(/\s+/g, ' ').trim();
+global.getComputedStyle = ({ style }) => ({ overflowY: style.overflowY || '', position: style.position || '' });
+window.scrollTo = () => {}; globalThis.scrollTo = () => {};
+document.scrollingElement = document.documentElement;
+document.documentElement.scrollTop = 0;
+require(path.resolve('tests/js/mini_dom.js')).Element.prototype.getBoundingClientRect =
+    () => ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 });
+const frame = (target) => handleSocketFrame(
+    { type: 'monitor', event: { type: 'notification', owner_user_id: 'me', target } });
+const share = (id, name, more) => Object.assign({ id, share_id: id, vault_id: 'v-' + id, target_type: 'vault',
+    vault_name: name, status: 'active' }, more || {});
+
+const said = [];
+const VAULT = '11111111-2222-3333-4444-555555555555';
+const FILES = `/vaults/${VAULT}/files`;
+const file = (id, name) => ({ id, type: 'file', name, size: 1, modified: '2026-12-24T10:00:00' });
+function signIn() {
+    authToken = 'made-up'; currentUser = { id: 'me', username: 'ada', role: 'user' };
+    isScopedTemp = false; sessionAccess = {};
+    ['showError', 'showWarning', 'showInfo', 'showSuccess'].forEach((n) => {
+        globalThis[n] = (m) => { said.push([Math.round(now / 1000), n, m]); };
+    });
+    globalThis.showToast = (m, t) => { said.push([Math.round(now / 1000), 'toast ' + t, m]); };
+    routes['/features'] = { temp_credentials: true };
+    routes['/notifications?limit=20'] = { notifications: [], unread_count: 0 };
+    routes['/notifications/unread-count'] = { count: 0 };
+    routes['/shares'] = []; routes['/shares/shared-with-me'] = [];
+}
+function openVaultPage(folder) {
+    open('vault-view');
+    state.currentVault = { id: VAULT, name: 'Plans', type: 'standard', has_password: false };
+    state.currentVaultId = VAULT; state.currentFolderId = folder || null; state.currentPath = [];
+    state.unlockedVaultId = VAULT;
+    uploadManager.refreshResumable = () => {};
+}
+const drawn = () => (state.currentFiles || []).map((f) => f.name);
+async function watching(items) {
+    openVaultPage(); routes[FILES] = { items };
+    await loadVaultFiles(); startVaultFileWatch(); asked.length = 0; counts[FILES] = 0;
+}
+
+const S = {
+    // The open folder's watch rests ten times as long as its last answer took, at most two minutes.
+    async watch_rest_is_bounded() {
+        await watching([file('a', 'a.txt')]);
+        routes[FILES] = () => ({ status: 200, json: { items: [file('a', 'a.txt')] }, takes: 60000 });
+        await pass(6000 + 60000);
+        const answered = now;
+        await pass(400000);
+        return { next_after_s: (ask(FILES)[1] - answered) / 1000 };
+    },
+    // What the rest after a slow answer leaves as it was: one question at a time, what the person does shows at once,
+    // a busy answer keeps the list on the screen, and another folder is watched at once.
+    async watch_keeps_its_promises() {
+        await watching([file('a', 'a.txt')]);
+        routes[FILES] = () => ({ status: 200, json: { items: [file('a', 'a.txt')] }, takes: 60000 });
+        await pass(6000 + 60000);
+        const while_one_waits = ask(FILES).length;
+        routes[FILES] = { items: [file('a', 'a.txt'), file('c', 'c.txt')] };
+        loadVaultFiles(); await pass(1000);
+        const own_change = drawn();
+        let once = true;
+        routes[FILES] = () => (once ? (once = false, BUSY) : { items: [file('a', 'a.txt'), file('c', 'c.txt')] });
+        loadVaultFiles(); await pass(22000);
+        const while_busy = drawn();
+        await pass(20000);
+        const other = `${FILES}?folder_id=f2`;
+        routes[other] = { items: [file('d', 'd.txt')] };
+        state.currentFolderId = 'f2'; await loadVaultFiles();
+        routes[other] = { items: [file('d', 'd.txt'), file('e', 'e.txt')] };
+        const opened = now;
+        for (let m = 0; m < 40 && !drawn().includes('e.txt'); m += 1) await pass(1000);
+        return { while_one_waits, own_change, while_busy, other_folder_seen_after_s: (now - opened) / 1000 };
+    },
+    // Three lanes send small files, half a second each, for a minute, into a folder whose list takes `takes` ms. Each
+    // finished upload asks for the list (filesAfterUpload); no list is given up for one, and the last upload is shown.
+    async uploads(takes) {
+        openVaultPage(); let there = 1;
+        routes[FILES] = () => ({ status: 200, takes,
+            json: { items: Array.from({ length: there }, (_, i) => file('f' + i, i + '.txt')) } });
+        const first = loadVaultFiles(); await pass(takes + 100); await first;
+        asked.length = 0; aborted.length = 0;
+        let last = state.listed, stop = false;
+        const drawings = [], from = now;
+        const lane = async () => {
+            while (!stop) {
+                await new Promise((done) => setTimeout(done, 500));
+                there += 1; filesAfterUpload(VAULT);
+            }
+        };
+        lane(); lane(); lane();
+        for (let t = 0; t < 60000; t += 100) {
+            await pass(100);
+            if (state.listed !== last) { last = state.listed; drawings.push((now - from) / 1000); }
+        }
+        stop = true;
+        await pass(2 * takes + 12000);
+        const thereAtEnd = there;               // the lanes' last files too, sent as they stopped
+        const gaps = drawings.concat([60]).map((d, i, a) => d - (i ? a[i - 1] : 0));
+        return { requests: ask(FILES).length, given_up: aborted.length, drawn_times: drawings.length,
+            longest_gap_s: Math.max(...gaps), there: thereAtEnd, shown_afterwards: (state.currentFiles || []).length };
+    },
+    uploads_fast() { return S.uploads(40); },
+    uploads_1s() { return S.uploads(1000); },
+    uploads_3s() { return S.uploads(3000); },
+    // The new password is typed over a covered vault; while its list is on the way an upload of before ends.
+    async uncover_and_upload() {
+        openVaultPage(); state.currentVault.has_password = true; state.setVaultPassword('old');
+        routes[FILES] = (n, h) => (h['X-Vault-Password'] === 'new'
+            ? { status: 200, takes: 2000, json: { items: [file('a', 'a.txt')] } }
+            : { status: 403, takes: 30, json: { detail: 'Invalid vault password' } });
+        state.vaultCovered = true;
+        let took = null;
+        loadVaultFiles({ uncovering: true, password: 'new', refused: () => true }).then((v) => { took = v; });
+        // An upload of before ends, and something asks for the plain list (as an upload did before).
+        await pass(1000); filesAfterUpload(VAULT); loadVaultFiles().catch(() => {}); await pass(10000);
+        return { took, shows: drawn(), password_kept: state.vaultPassword === 'new', cut_off: aborted.length };
+    },
+    // A vault with a password is being listed with the password typed just now; a plain list does not give it up.
+    async typed_password_and_upload() {
+        openVaultPage(); state.currentVault.has_password = true; state.setVaultPassword(null);
+        routes[FILES] = (n, h) => (h['X-Vault-Password'] === 'right'
+            ? { status: 200, takes: 2000, json: { items: [file('a', 'a.txt')] } }
+            : { status: 403, takes: 30, json: { detail: 'Vault password is required' } });
+        let took = null;
+        loadVaultFiles({ password: 'right' }).then((v) => { took = v; });
+        await pass(1000); loadVaultFiles().catch(() => {}); await pass(10000);
+        return { took, shows: drawn(), password_kept: state.vaultPassword === 'right', cut_off: aborted.length, said };
+    },
+    // The person opens a folder; while its list is on the way, an upload into the vault ends.
+    async folder_and_upload() {
+        openVaultPage(); routes[FILES] = { items: [file('a', 'a.txt')] }; await loadVaultFiles();
+        routes[FILES + '?folder_id=F'] = { status: 200, takes: 3000, json: { items: [file('b', 'b.txt')] } };
+        const t = now; state.currentFolderId = 'F'; let ok = null, at = null;
+        loadVaultFiles().then((v) => { ok = v; at = now - t; });
+        await pass(2500); filesAfterUpload(VAULT); await pass(10000);
+        return { ok, after_ms: at, shows: drawn() };
+    },
+    // A question that failed after a minute does not make the watch rest ten minutes.
+    async watch_failure_does_not_count() {
+        await watching([file('a', 'a.txt')]);
+        const dies = now + 1000;
+        routes[FILES] = () => (now < dies + 5500 ? { fails: true, takes: 60000 }
+            : { items: [file('a', 'a.txt'), file('b', 'b.txt')] });
+        await pass(6000); await pass(61000);
+        const back = now;
+        for (let m = 0; m < 200 && !drawn().includes('b.txt'); m += 1) await pass(6000);
+        return { seen_after_s: (now - back) / 1000 };
+    },
+    // The list read after a change, told busy for a while, is not part of the rest.
+    async watch_reload_does_not_count() {
+        await watching([file('a', 'a.txt')]);
+        const many = { status: 200, json: { items: [file('b', 'b.txt')] }, takes: 7000 };
+        routes[FILES] = (n) => (n === 1 ? many : n < 4 ? BUSY : many);
+        await pass(6000 + 7000);
+        const answered = now;
+        await pass(900000);
+        // Its next own question, after the list read for the change (its 2nd to 4th requests).
+        return { next_after_s: (ask(FILES)[4] - answered) / 1000, shows: drawn() };
+    },
+    // Back to the tab: asked at once, unless an answer came a moment ago.
+    async watch_focus() {
+        await watching([file('a', 'a.txt')]);
+        routes[FILES] = () => ({ status: 200, json: { items: [file('a', 'a.txt')] }, takes: 7000 });
+        await pass(6000 + 7000);
+        let before = ask(FILES).length;
+        refreshFilesIfChanged(); await pass(1000);
+        const at_once = ask(FILES).length - before;
+        await pass(9000); before = ask(FILES).length;
+        refreshFilesIfChanged(); await pass(100);
+        return { a_moment_after_an_answer: at_once, ten_seconds_after: ask(FILES).length - before };
+    },
+    // A change the watch saw, whose list was told busy until the waits ran out, is read again on a later turn.
+    async watch_change_kept_until_read() {
+        await watching([file('a', 'a.txt')]);
+        const whole = { items: [file('a', 'a.txt'), file('b', 'b.txt')] };
+        routes[FILES] = (n) => (n >= 2 && n <= 6 ? BUSY : whole);
+        await pass(6000); await pass(200000);
+        return { shows: drawn() };
+    },
+    // Folders opened and left while the server is busy: nothing more is asked of them, and the one on its way is cut
+    // off.
+    async abandoned_folders() {
+        openVaultPage(); routes[FILES] = { items: [file('a', 'a.txt')] };
+        await loadVaultFiles(); asked.length = 0;
+        const F = (f) => `${FILES}?folder_id=${f}`;
+        ['one', 'two'].forEach((f) => { routes[F(f)] = () => BUSY; });
+        for (const f of ['one', 'two']) { state.currentFolderId = f; loadVaultFiles(); await pass(2000); }
+        state.currentFolderId = null; await loadVaultFiles();
+        const left = now;
+        await pass(300000);
+        return { shows: drawn(), asked_after_leaving: asked.filter(([t, p]) => t > left && p !== FILES).length,
+            cut_off: aborted.filter(([, p]) => p !== FILES).length, said };
+    },
+    // The page left: what it asked for is given up.
+    async page_left() {
+        open('notes'); ['/notes', '/notes/received', '/note-links'].forEach((p) => { routes[p] = () => BUSY; });
+        loadNotes(); await pass(3000);
+        cleanupPreviousView('dashboard');
+        const left = now; await pass(300000);
+        return { asked_after_leaving: asked.filter(([t]) => t > left).length, cut_off: aborted.length };
+    },
+    async notes_opened_again() {
+        open('notes'); ['/notes', '/notes/received', '/note-links'].forEach((p) => { routes[p] = () => BUSY; });
+        for (let i = 0; i < 5; i += 1) { loadNotes(); await pass(3000); }
+        await pass(400000);
+        return { asked: asked.length, said };
+    },
+    async dashboard_opened_again() {
+        open('dashboard'); routes['/vaults'] = []; routes['/temp-creds/list'] = [];
+        routes['/note-links'] = { links: [] }; routes['/public-links'] = { links: [] };
+        routes['/receivers'] = { receivers: [] };
+        routes['/shares/shared-with-me'] = () => BUSY;
+        for (let i = 0; i < 5; i += 1) { loadDashboardStats(); await pass(3000); }
+        await pass(400000);
+        return { asked: ask('/shares/shared-with-me').length };
+    },
+    // The dashboard, with the server busy for the lists of shares.
+    async dashboard_busy() {
+        open('dashboard');
+        routes['/vaults'] = [{ id: 'v', name: 'One', is_favorite: true }]; routes['/note-links'] = { links: [] };
+        routes['/public-links'] = { links: [] }; routes['/receivers'] = { receivers: [] };
+        routes['/temp-creds/list'] = [];
+        routes['/shares'] = () => BUSY; routes['/shares/shared-with-me'] = () => BUSY;
+        const lanes = () => ['lane-waiting', 'lane-attention'].map(words);
+        loadDashboardStats();
+        await pass(30000); const meanwhile = lanes();
+        await pass(400000);
+        return { meanwhile, in_the_end: lanes() };
+    },
+    // A folder of the open vault, opened while the server is busy: its place says the list is still coming.
+    async folder_still_coming() {
+        openVaultPage(); routes[FILES] = { items: [file('a', 'a.txt')] }; await loadVaultFiles();
+        const F = `${FILES}?folder_id=one`;
+        routes[F] = (n) => (n < 3 ? BUSY : { items: [file('o', 'one.txt')] });
+        state.currentFolderId = 'one'; loadVaultFiles();
+        await pass(25000); const meanwhile = words('vault-files-table-body');
+        await pass(60000);
+        return { meanwhile, shows: drawn() };
+    },
+    // A vault opened while the server is busy: it is said at the first busy answer.
+    async vault_opened_busy() {
+        open('vaults');
+        routes[`/vaults/${VAULT}`] = { id: VAULT, name: 'Plans', type: 'standard', has_password: false,
+            my_permission: 'owner', owner_id: 'me' };
+        uploadManager.refreshResumable = () => {};
+        routes[FILES] = () => BUSY;
+        openVault(VAULT);
+        await pass(30000);
+        return { said };
+    },
+    // follow.js reads the shares as the page does: it waits its turn, and a body that is no list is no answer.
+    async follow_shares() {
+        const got = {};
+        for (const [name, how] of [['busy once', (n) => (n === 1 ? BUSY : [share('a', 'Atlas'), share('b', 'Birch')])],
+                                   ['empty body', () => ({ status: 200, raw: '' })]]) {
+            open('shared'); state.sharedWithMe = [share('a', 'Atlas')]; renderShared();
+            const at = '/shares/shared-with-me'; asked.length = 0; counts[at] = 0; routes[at] = how;
+            frame('#shared'); await pass(600000);
+            got[name] = { asked: ask(at).length, shows: words('shared-list'),
+                kept: Array.isArray(state.sharedWithMe) ? state.sharedWithMe.length : null };
+        }
+        return got;
+    },
+    // The links were missing; read again by follow.js, there are none: the page says so, and not that they are missing.
+    async follow_notes_links_come() {
+        open('notes'); state.notesTab = 'shared';
+        routes['/notes'] = { notes: [] }; routes['/notes/received'] = { notes: [] };
+        routes['/note-links'] = { status: 500, json: { detail: 'no' } };
+        await loadNotes(); await settle(); const first = words('notes-shared-list');
+        routes['/note-links'] = { links: [] };
+        frame('#notes'); await pass(20000);
+        return { first, then: words('notes-shared-list') };
+    },
+    // The links' list does not come again: the ones shown are said to be the earlier ones.
+    async notes_links_kept() {
+        open('notes'); state.notesTab = 'shared';
+        const l = (id) => ({ id, title: 'Link ' + id, status: 'active' });
+        routes['/notes'] = { notes: [] }; routes['/notes/received'] = { notes: [] };
+        routes['/note-links'] = { links: [l('1')] };
+        await loadNotes();
+        routes['/note-links'] = { status: 500, json: { detail: 'no' } }; await loadNotes();
+        return { shows: words('notes-shared-list') };
+    },
+    // What a person reads when a list did not come: never the words of the browser or of a parser.
+    async words_of_a_failure() {
+        const got = {};
+        open('notes');
+        routes['/notes/received'] = { notes: [] }; routes['/note-links'] = { links: [] };
+        const whole = JSON.stringify({ notes: [{ id: 'n', title: 'Salary', body: 'x'.repeat(50) }] });
+        const answers = [['cut', { status: 200, raw: whole.slice(0, 60) }], ['empty', { status: 200, raw: '' }],
+            ['breaks', { status: 200, breaks: true }], ['offline', { fails: true }],
+            ['proxy 502', { status: 502, raw: '<html>', headers: { 'content-type': 'text/html' } }]];
+        for (const [name, how] of answers) {
+            state.noteLinks = undefined; state.notes = undefined; routes['/notes'] = how; asked.length = 0;
+            const t = now; loadNotes(); await pass(30000);
+            got['notes ' + name] = { shows: words('notes-list'), asked_s: ask('/notes').map((x) => (x - t) / 1000) };
+        }
+        open('shared');
+        for (const [name, how] of answers) {
+            routes['/shares'] = how; routes['/shares/shared-with-me'] = how;
+            let a = loadShared(); await pass(30000); await a;
+            a = loadSharedByMe(); await pass(30000); await a;
+            got['shares ' + name] = { shows: [words('shared-list'), words('shared-by-me-list')] };
+        }
+        return got;
+    },
+    // An answer of the folder with no list in it leaves the list on screen.
+    async empty_folder_body() {
+        openVaultPage(); routes[FILES] = { items: [file('a', 'a.txt'), file('b', 'b.txt')] };
+        await loadVaultFiles();
+        routes[FILES] = { status: 200, raw: '' }; await loadVaultFiles();
+        return { shows: drawn() };
+    },
+    // An older answer never stands over a newer one.
+    async older_answers() {
+        open('shared'); byMe.style.display = '';
+        routes['/shares'] = (n) => (n === 1 ? { status: 200, json: [share('a', 'Old')], takes: 9000, late: true }
+            : { status: 200, json: [share('a', 'Old'), share('b', 'New')], takes: 1000 });
+        loadSharedByMe(); await pass(500); loadSharedByMe(); await pass(20000);
+        const share_shown = words('shared-by-me-list').includes('New');
+        open('notes'); routes['/notes/received'] = { notes: [] }; routes['/note-links'] = { links: [] };
+        const kept = { notes: [{ id: 'n', title: 'Kept note' }] };
+        routes['/notes'] = (n) => (n === 1 ? { status: 500, json: { detail: 'Internal' }, takes: 9000, late: true }
+            : { status: 200, json: kept, takes: 1000 });
+        loadNotes(); await pass(500); loadNotes(); await pass(20000);
+        // The list of vaults: the first answer comes late, after the newer one was drawn.
+        open('vaults');
+        routes['/vaults'] = (n) => (n === 1
+            ? { status: 200, json: [{ id: 'a', name: 'Atlas' }], takes: 9000, late: true }
+            : { status: 200, json: [{ id: 'a', name: 'Atlas' }, { id: 'b', name: 'Birch' }], takes: 1000 });
+        loadVaults(); await pass(500); loadVaults(); await pass(20000);
+        const late = state.allVaults.map((v) => v.name);
+        // And while the names of the first answer are still being opened.
+        routes['/vaults'] = (n) => (n === 3 ? [{ id: 'a', name: 'Atlas' }]
+            : [{ id: 'a', name: 'Atlas' }, { id: 'b', name: 'Birch' }, { id: 'c', name: 'Cedar' }]);
+        const opens = zkDecryptVaultNames;
+        let first = true;
+        zkDecryptVaultNames = (all) => (first ? (first = false, new Promise((done) => setTimeout(done, 5000)))
+            : opens(all));
+        loadVaults(); await pass(1000); loadVaults(); await pass(20000);
+        zkDecryptVaultNames = opens;
+        return { share_shown, notes: words('notes-list'), vaults: late,
+            opening: state.allVaults.map((v) => v.name) };
+    },
+    // The lists of shares wait while the server is busy, and say meanwhile that they are still coming.
+    async shares_wait() {
+        open('shared'); byMe.style.display = '';
+        const once = (list) => (n) => (n === 1 ? BUSY : list);
+        routes['/shares/shared-with-me'] = once([share('a', 'Atlas')]);
+        routes['/shares'] = once([share('b', 'Birch')]);
+        loadShared(); loadSharedByMe();
+        await pass(22000); const meanwhile = [words('shared-list'), words('shared-by-me-list')];
+        await pass(30000);
+        return { meanwhile, then: [words('shared-list'), words('shared-by-me-list')] };
+    },
+    // The dashboard's links of notes wait too, and are read from the answer's own field.
+    async dashboard_note_links_wait() {
+        open('dashboard');
+        const soon = new Date(Date.now() + 86400e3).toISOString();
+        routes['/vaults'] = []; routes['/public-links'] = { links: [] }; routes['/receivers'] = { receivers: [] };
+        routes['/temp-creds/list'] = [];
+        routes['/note-links'] = (n) => (n === 1 ? BUSY : { links: [{ id: 'l', title: 'Plan', expires_at: soon }] });
+        loadDashboardStats(); await pass(60000);
+        return { attention: words('lane-attention') };
+    },
+    // The picker waits for a vault's list of files, and says meanwhile that it is still coming.
+    async picker_files_wait() {
+        const panel = el('div', 'picker-files');
+        const at = '/vaults/v1/files';
+        routes['/vaults'] = [{ id: 'v1', name: 'Atlas', type: 'standard' }];
+        routes[at] = (n) => (n === 1 ? BUSY : { items: [file('f', 'paper.pdf')] });
+        ChatPicker.mount(panel, { onAdd: () => {}, onClose: () => {} }).open();
+        await pass(1000);
+        panel.querySelector('.chat-picker-vault').click();
+        await pass(22000); const meanwhile = panel.textContent.replace(/\s+/g, ' ').trim();
+        await pass(30000);
+        return { meanwhile, then: panel.textContent.replace(/\s+/g, ' ').trim() };
+    },
+    // After a sign-out nothing more is asked.
+    async signed_out() {
+        openVaultPage(); routes[FILES] = { items: [file('a', 'a.txt')] }; await loadVaultFiles(); asked.length = 0;
+        routes[`${FILES}?folder_id=one`] = () => BUSY; routes['/shares'] = () => BUSY; routes['/notes'] = () => BUSY;
+        routes['/notes/received'] = { notes: [] }; routes['/note-links'] = { links: [] };
+        state.currentFolderId = 'one';
+        loadVaultFiles(); loadSharedByMe(); loadNotes();
+        await pass(21000); const before = asked.length; said.length = 0;
+        _sessionsEnded += 1; await pass(300000);
+        return { asked_after: asked.length - before, said };
+    },
+};
+
+(async () => {
+    signIn();
+    const got = await S[process.argv[2]]();
+    print(JSON.stringify(got));
+    process.exit(0);
+})().catch((e) => { print('FAILED ' + e.stack); process.exit(1); });

@@ -29,7 +29,7 @@ def test_a_vault_list_that_cannot_be_read_shows_the_answer_as_text(page: Page, a
         if route.request.method == "GET" else route.continue_())
     page.evaluate("() => loadVaults()")
     alert = page.locator("#vaults-list .alert.alert-error")
-    expect(alert).to_have_text(f"Failed to load vaults: {DETAIL}", timeout=15000)
+    expect(alert).to_have_text(f"Your vaults could not be loaded. {DETAIL}", timeout=15000)
     assert page.locator("#bold-from-the-answer, #italic-from-the-answer").count() == 0
     assert alert.evaluate("(n) => n.children.length") == 0
     assert errors == []

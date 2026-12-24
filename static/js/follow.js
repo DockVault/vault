@@ -32,6 +32,18 @@
     const ask = (path) => apiRequest(path, { silent: true });
     const text = (value) => JSON.stringify(value === undefined ? null : value);
     const list = (value) => (Array.isArray(value) ? value : []);
+    // A list that may be long, as the page itself asks for it: its turn is waited for while the server is busy, and
+    // a newer read of it (or leaving its page) gives it up. What is not a list is no answer: never taken for none.
+    async function whole(path, key, section) {
+        const q = listQuestion('follow ' + key, section);
+        try {
+            const got = await apiRequest(path, { silent: true, whenFree: true, list: q });
+            if (!Array.isArray(got)) throw listNotWhole();
+            return got;
+        } finally {
+            q.over();
+        }
+    }
 
     function administrator() {
         return !!currentUser && currentUser.role === 'admin' && !isScopedTemp
@@ -251,14 +263,14 @@
 
     const SHARED_WITH_ME = {
         shows: () => shows('shared'), boxes: ['shared-list'], row: '[data-share-id]', id: data('shareId'),
-        have: () => state.sharedWithMe, read: async () => list(await ask('/shares/shared-with-me')),
+        have: () => state.sharedWithMe, read: () => whole('/shares/shared-with-me', 'shared with me', 'shared'),
         key: (it) => it.share_id,
         draw: (now) => { state.sharedWithMe = now; renderShared(); },
     };
     const SHARED_BY_ME = {
         shows: () => shows('shared') && byId('shared-tab-by-me').style.display !== 'none',
         boxes: ['shared-by-me-list'], row: '[data-share-id]', id: data('shareId'),
-        have: () => state.sharedByMe, read: async () => list(await ask('/shares')),
+        have: () => state.sharedByMe, read: () => whole('/shares', 'shared by me', 'shared'),
         draw: (now) => { state.sharedByMe = now; renderSharedByMe(); },
         // The recipients of a card that shows them stay shown, and are read again.
         carry: (was, now) => {
@@ -287,17 +299,25 @@
         shows: () => shows('notes') && !!state.noteLinks,
         boxes: ['notes-list', 'notes-received-list', 'notes-shared-list'], row: '[data-note-id], [data-link-id]',
         id: (el) => el.dataset.noteId || el.dataset.linkId,
-        have: () => ({ mine: state.notes, received: state.notesReceived, links: state.noteLinks }),
+        // Whether the links' last read failed is part of what the page shows (renderNotes says so).
+        have: () => ({ mine: state.notes, received: state.notesReceived, links: state.noteLinks,
+            missing: !!state.noteLinksMissing }),
         read: async () => {
-            const whole = (path, name) => wholeList(path, name, { silent: true });
-            const [mine, received, links] = await Promise.all([whole('/notes', 'notes'),
-                whole('/notes/received', 'notes'), whole('/note-links', 'links').catch(() => null)]);
-            if (links) state.noteLinksMissing = false;
-            return { mine, received, links: links || state.noteLinks };
+            const q = listQuestion('follow notes', 'notes');
+            const of = (path, name) => wholeList(path, name, { silent: true, list: q });
+            try {
+                const [mine, received, links] = await Promise.all([of('/notes', 'notes'),
+                    of('/notes/received', 'notes'),
+                    of('/note-links', 'links').catch((e) => { if (isGivenUp(e)) throw e; return null; })]);
+                return { mine, received, links: links || state.noteLinks, missing: !links };
+            } finally {
+                q.over();
+            }
         },
         items: (all) => [].concat(list(all.mine), list(all.received), list(all.links)),
         draw: (now) => {
             state.notes = now.mine; state.notesReceived = now.received; state.noteLinks = now.links;
+            state.noteLinksMissing = now.missing;
             renderNotes();
         },
     };
@@ -307,7 +327,7 @@
         part: '.vault-group', partId: (el) => el.dataset.group || '',
         have: () => state.allVaults,
         read: async () => {
-            const now = list(await ask('/vaults')).filter((v) => !v.is_receiver);
+            const now = (await whole('/vaults', 'vaults', 'vaults')).filter((v) => !v.is_receiver);
             try { await zkDecryptVaultNames(now); } catch (_) { /* their labels stay */ }
             return now;
         },
@@ -357,8 +377,9 @@
     const laneShows = () => shows('dashboard') && Array.isArray(state.dashboardShared);
     const DASHBOARD = Object.assign({
         shows: laneShows, have: () => state.dashboardShared,
-        read: async () => list(await ask('/shares/shared-with-me')),
-        same: equal, draw: (now) => { state.dashboardShared = now; renderWaitingLane(now); },
+        read: () => whole('/shares/shared-with-me', 'dashboard', 'dashboard'),
+        same: equal,
+        draw: (now) => { state.dashboardShared = now; state.dashboardSharedMissing = false; renderWaitingLane(now); },
     }, LANE);
 
     // The pages by what a target begins with; what stands after that names a part of the page. Each is a list of what

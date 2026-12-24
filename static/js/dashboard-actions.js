@@ -40,6 +40,20 @@
         try { return await apiRequest(path, { silent: true }); } catch (_) { return null; }
     }
 
+    // A list of the attention lane, asked for as a question of the dashboard's (`q`, given up when the dashboard is
+    // drawn again or left): it waits while the server is busy, and the lane says meanwhile that it is still coming.
+    // Null where the server refused it (none of it is this person's); MISSING where it did not come.
+    const MISSING = Object.freeze({ missing: true });
+    async function listed(path, q) {
+        try {
+            return await apiRequest(path, { silent: true, whenFree: true, list: q,
+                onBusy: () => laneSays('lane-attention', LANE_STILL_COMING) });
+        } catch (e) {
+            if (isGivenUp(e)) throw e;
+            return e && (e.status === 403 || e.status === 404) ? null : MISSING;
+        }
+    }
+
     // The session a draw begins for, and whether it has ended since (a sign-out, or another person signed in): an
     // answer that comes back after that is the last person's, and none of it is drawn.
     function session() { return typeof authToken !== 'undefined' ? authToken : null; }
@@ -217,15 +231,22 @@
         const box = document.getElementById('lane-attention');
         if (!box) return;
         const who = session();
+        const q = ctx.list || null;
         const rows = [];
+        const missing = [];      // what could not be loaded: the lane says so, never that nothing needs attention
+        const got = (value, name) => { if (value === MISSING) missing.push(name); return value; };
         const scoped = typeof isScopedTemp !== 'undefined' && isScopedTemp;
         if (!scoped) {
             // Upload links switched off: their page is not asked for, here as anywhere else.
             const [shares, publicLinks, noteLinks, receivers] = await Promise.all([
-                quiet('/shares'), quiet('/public-links'),
-                wholeList('/note-links', 'links', { silent: true }).catch(() => null),
-                receiversSwitchedOn().then(on => (on ? quiet('/receivers') : null))]);
-            if (gone(who)) return;
+                listed('/shares', q), listed('/public-links', q),
+                wholeList('/note-links', 'links', { silent: true, list: q,
+                    onBusy: () => laneSays('lane-attention', LANE_STILL_COMING) })
+                    .catch(e => { if (isGivenUp(e)) throw e; return MISSING; }),
+                receiversSwitchedOn().then(on => (on ? listed('/receivers', q) : null))]);
+            if (gone(who) || (q && q.gone)) return;
+            got(shares, 'your shares'); got(publicLinks, 'your public links'); got(noteLinks, 'your note links');
+            got(receivers, 'your upload links');
             // Each expiry row opens the place its Extend button is: the "Shared by me" tab and the card, the
             // Notes "Shared" tab, the Drop vaults tab, or the vault's "My public links" dialog (openAppTarget in
             // app.js understands the same targets the reminder notices carry).
@@ -251,8 +272,10 @@
         }
         if (isAdmin()) {
             const [invites, requests] = await Promise.all([
-                may('USER_VIEW') ? quiet('/invites') : null, may('USER_MANAGE') ? quiet('/admin/credential-requests') : null]);
-            if (gone(who)) return;
+                may('USER_VIEW') ? listed('/invites', q) : null,
+                may('USER_MANAGE') ? listed('/admin/credential-requests', q) : null]);
+            if (gone(who) || (q && q.gone)) return;
+            got(invites, 'the invitations'); got(requests, 'the credential changes');
             const pending = list(invites, 'invites').filter(i => i.status === 'pending').length;
             if (pending) rows.unshift(row('users', `${pending} invitation${pending === 1 ? '' : 's'} pending`,
                                           'Not accepted yet', () => navigateToSection('users')));
@@ -261,13 +284,16 @@
                                        'Approve or deny on the Users page', () => navigateToSection('users')));
         }
         box.replaceChildren();
-        const listed = rows.slice(0, LANE_LIMIT);
-        shown = new Set(listed.map(r => r.getAttribute('data-kind')).filter(Boolean));
-        if (!rows.length) box.appendChild(el('p', 'dashboard-lane-empty text-secondary', 'Nothing needs your attention.'));
-        else listed.forEach(r => box.appendChild(r));
+        const shownRows = rows.slice(0, LANE_LIMIT);
+        shown = new Set(shownRows.map(r => r.getAttribute('data-kind')).filter(Boolean));
+        if (!rows.length && !missing.length) {
+            box.appendChild(el('p', 'dashboard-lane-empty text-secondary', 'Nothing needs your attention.'));
+        }
+        shownRows.forEach(r => box.appendChild(r));
+        if (missing.length) laneSays('lane-attention', 'Could not be loaded: ' + missing.join(', ') + '.');
         // "What's waiting for you" was drawn first; drawn again, it leaves out what this lane now lists.
         if (typeof renderWaitingLane === 'function' && typeof state !== 'undefined') {
-            try { renderWaitingLane(state.dashboardShared || []); } catch (_) {}
+            try { renderWaitingLane(state.dashboardShared); } catch (_) {}
         }
     }
 

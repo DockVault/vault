@@ -124,14 +124,15 @@ function same(a, b) {
     return a.childNodes.every((c, i) => same(c, b.childNodes[i]));
 }
 
-// One compound selector (tag, classes, id, attributes, :not) against one element.
+// One compound selector (tag, classes, id, attributes, :not, :disabled) against one element.
 function matchCompound(el, compound) {
     if (!el || el.nodeType !== 1) return false;
     let rest = compound;
     const m = rest.match(/^[a-zA-Z][\w-]*|^\*/);
     if (m) { if (m[0] !== '*' && el.localName !== m[0].toLowerCase()) return false; rest = rest.slice(m[0].length); }
     let consumed = 0;
-    for (const t of rest.matchAll(/\.([\w-]+)|#([\w-]+)|\[([\w-]+)(?:(\*)?="([^"]*)")?\]|:not\(([^)]*)\)/g)) {
+    const parts = /\.([\w-]+)|#([\w-]+)|\[([\w-]+)(?:(\*)?="([^"]*)")?\]|:not\(([^)]*)\)|(:disabled)/g;
+    for (const t of rest.matchAll(parts)) {
         if (t.index !== consumed) throw new Error('unsupported selector: ' + compound);
         consumed += t[0].length;
         if (t[1] !== undefined) { if (!el.classList.contains(t[1])) return false; }
@@ -141,6 +142,7 @@ function matchCompound(el, compound) {
             const held = el.getAttribute(t[3]);
             if (t[5] !== undefined && !(t[4] ? held.includes(t[5]) : held === t[5])) return false;
         } else if (t[6] !== undefined) { if (el.matches(t[6])) return false; }
+        else if (t[7] !== undefined) { if (!el.disabled) return false; }
     }
     if (consumed !== rest.length) throw new Error('unsupported selector: ' + compound);
     return true;

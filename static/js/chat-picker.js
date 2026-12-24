@@ -80,6 +80,14 @@
 
         function live() { return B.alive && ui.list.isConnected; }
 
+        // A list this picker reads: the one before it is given up (and so is the last one when the picker closes), and
+        // while the server is busy the place of the list says that it is still coming.
+        function read(path, how) {
+            const q = listQuestion(B);
+            return apiRequest(path, Object.assign({ silent: true, list: q,
+                onBusy: () => { if (live() && !q.gone) message(LIST_STILL_COMING); } }, how)).finally(() => q.over());
+        }
+
         function placed() { if (o.onPlace) o.onPlace(); }
 
         // After the person moved (into a vault or folder, or back along the path), the focus goes on with them:
@@ -135,10 +143,11 @@
             message('Loading your vaults…');
             let vaults = [];
             try {
-                vaults = await apiRequest('/vaults', { silent: true });
+                vaults = await read('/vaults');
+                if (!Array.isArray(vaults)) throw listNotWhole();
             } catch (e) {
                 if (!live() || mine !== B.seq) return;
-                message('Your vaults could not be read.', e && e.message);
+                message('Your vaults could not be read.', serverWords(e) || 'Try again in a moment.');
                 return;
             }
             if (!live() || mine !== B.seq) return;
@@ -160,7 +169,7 @@
                 sections = await o.sources();
             } catch (e) {
                 if (!live() || mine !== B.seq) return;
-                message('These files could not be read.', e && e.message);
+                message('These files could not be read.', serverWords(e) || 'Try again in a moment.');
                 settle();
                 return;
             }
@@ -262,17 +271,18 @@
             if (v.has_password && B.passwords[v.id]) headers['X-Vault-Password'] = B.passwords[v.id];
             let out;
             try {
-                out = await apiRequest(`/vaults/${encodeURIComponent(v.id)}/files` + (folder ? `?folder_id=${encodeURIComponent(folder)}` : ''),
-                    { headers, silent: true, whenFree: true });
+                const where = folder ? `?folder_id=${encodeURIComponent(folder)}` : '';
+                out = await read(`/vaults/${encodeURIComponent(v.id)}/files` + where, { headers, whenFree: true });
+                if (!out || !Array.isArray(out.items)) throw listNotWhole();
             } catch (e) {
                 if (!live() || mine !== B.seq) return;
                 if (v.has_password && /password/i.test((e && e.message) || '')) {
                     delete B.passwords[v.id];
                     showToast('That password is not right.', 'error');
-                    if (o.home === false) { message('This vault could not be opened.', e && e.message); return; }
+                    if (o.home === false) { message('This vault could not be opened.', serverWords(e)); return; }
                     return showVaults();
                 }
-                message('This folder could not be read.', e && e.message);
+                message('This folder could not be read.', serverWords(e) || 'Try again in a moment.');
                 settle();
                 return;
             }
@@ -390,7 +400,11 @@
             get vault() { return B.vault; },
             get folder() { return B.path.length ? B.path[B.path.length - 1] : null; },
             passwords: B.passwords,
-            stop() { B.alive = false; B.seq += 1; },
+            stop() {
+                B.alive = false; B.seq += 1;
+                const asking = _listQuestions.get(B);
+                if (asking) asking.giveUp();
+            },
         };
     }
 

@@ -1,5 +1,6 @@
 """The page waits and sends again what a busy server refused, where that is safe: every request of an upload, the
-reads of a vault with a password (a listing, a preview), and the lists of files, of shares and of notes.
+reads of a vault with a password (a listing, a preview), and the lists that may be long: a folder's files, the notes,
+the shares and the vaults (tests/test_long_lists_on_the_page.py follows those lists on the page).
 
 Each such request has the vault's password checked, and on a small server the checks go one at a time, so a few people
 uploading into vaults with a password at once may be answered 503 with Retry-After. A file then failed on one such
@@ -49,6 +50,23 @@ def test_a_busy_answer_is_waited_out_as_long_as_it_asks_and_the_request_sent_aga
     assert 5000 <= out["waits"][0] <= 7500 and 2000 <= out["waits"][1] <= 3000
 
 
+def test_the_page_is_told_once_at_the_first_busy_answer_before_it_waits():
+    out = _run("""
+    const told = [];
+    answers = [[503, '5'], [503, '5'], [503, '5'], [200]];
+    await _fetchWhenFree('/list', {}, undefined, () => told.push(waits.length));
+    out.three = [...told];
+    told.length = 0; answers = [[200]];
+    await _fetchWhenFree('/list', {}, undefined, () => told.push(waits.length));
+    out.none = told.length;
+    answers = [[503, '5'], [200]];
+    out.thrown = (await _fetchWhenFree('/list', {}, undefined, () => { throw new Error('x'); })).status;
+    """)
+    # Told before the first wait, and only once however many busy answers follow; never when there was none; a
+    # mistake of whoever is told does not stop the wait.
+    assert out["three"] == [0] and out["none"] == 0 and out["thrown"] == 200
+
+
 def test_it_gives_up_after_a_few_and_never_repeats_another_answer():
     out = _run("""
     answers = Array.from({ length: 9 }, () => [503, '1']);
@@ -87,8 +105,10 @@ def test_the_uploads_the_listing_and_the_previews_go_through_it():
     assert re.search(r"const reads = \(headers\['X-Vault-Password'\] \|\| options\.whenFree\) && "
                      r"\(options\.method \|\| 'GET'\) === 'GET';\s+"
                      r"const sent = \{ \.\.\.options, headers \};\s+"
+                     r"delete sent\.list;\s+delete sent\.onBusy;\s+"
+                     r"if \(options\.list\) sent\.signal = options\.list\.signal;\s+"
                      r"const response = await \(reads\s+\? _fetchWhenFree\(`\$\{API_BASE\}\$\{endpoint\}`, sent, "
-                     r"\(\) => sentEnded === _sessionsEnded\)", js)          # a sign-out ends the wait
+                     r"\(\) => sentEnded === _sessionsEnded, options\.onBusy\)", js)  # a sign-out ends the wait
     previews = re.findall(r"(\w+)\(`[^`]*/files/\$\{\w+\}/preview`", js)
     assert len(previews) == 2 and set(previews) == {"_fetchWhenFree"}, previews
 
@@ -99,6 +119,15 @@ def _function(name: str) -> str:
     return js[start:js.index("\n}\n", start) + 3]
 
 
+def _list_questions() -> str:
+    js = APP_JS.read_text(encoding="utf-8")
+    again = re.search(r"^const WHOLE_LIST_AGAIN_MS = \d+;$", js, re.M).group(0)
+    return again + "\n" + js[js.index("const _listQuestions = new Map();"):js.index("\nfunction apiRequest(")]
+
+
+LIST_QUESTIONS = _list_questions()
+
+
 NOTES_PAGE = """
 const asked = [], state = {}, boxes = {};
 const box = () => ({ replaceChildren(...all) { this.shown = all.map((x) => x.text); }, style: {}, dataset: {} });
@@ -106,6 +135,9 @@ const document = { getElementById: (id) => (boxes[id] ||= box()), querySelectorA
 const _el = (tag, cls, text) => ({ tag, text });
 const _notesState = () => {}, wireNotesOnce = () => {}, _markCurrentTab = () => {}, setupNotesSearch = () => {};
 const _refreshAccountKeypairFlag = async () => {};
+// The page's pauses before a list is asked for again: noted, and over at once.
+const paused = [];
+globalThis.setTimeout = ((real) => (fn, ms) => { paused.push(ms); return real(fn, 0); })(globalThis.setTimeout);
 const _noteCard = (n) => ({ text: n.title }), _noteLinkCard = _noteCard;
 let links = null, whole = true, tries = 0, shownError = null;
 const showError = (text) => { shownError = text; };
@@ -125,22 +157,25 @@ for (const how of [false, null]) {
     whole = how; tries = 0; shownError = null; await loadNotes();
     out['cut ' + how] = [tries, boxes['notes-list'].shown, shownError];
 }
-state.noteLinks = undefined; await loadNotes(); out.first = boxes['notes-list'].shown;
+state.noteLinks = undefined; await loadNotes(); out.first = boxes['notes-list'].shown; out.paused = paused;
 process.stdout.write(JSON.stringify(out)); })();
 """
 
 
 def test_the_lists_of_notes_wait_too_and_links_that_could_not_be_read_are_never_shown_as_none():
     done = subprocess.run([shutil.which("node"), "-"], capture_output=True, text=True, encoding="utf-8", timeout=60,
-                          input=NOTES_PAGE % (_function("wholeList") + _function("loadNotes")
+                          input=NOTES_PAGE % (LIST_QUESTIONS + _function("wholeList") + _function("loadNotes")
                                                        + _function("renderNotes")))
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
     assert out["asked"] == [["/notes", True], ["/notes/received", True], ["/note-links", True]]
     assert out["mine"] == ["/notes"], "the notes are there without the links"
     assert "could not be loaded" in out["missing"][0] and "No public links" in out["none"][0]
-    assert out["one"] == out["kept"] == ["one"], "what was read before stays"
+    assert out["one"] == ["one"]
+    assert out["kept"] == ["Your public links could not be loaded again. These are the ones you saw before.", "one"], \
+        "what was read before stays, and is said to be what was read before"
     for how in ("cut false", "cut null"):                             # broken JSON, and a body a proxy left empty
         tries, shown, said = out[how]
         assert tries == 2 and shown == ["/notes"] and "as they were before" in said, how
-    assert "Failed to load notes" in out["first"][0], "never an empty list"
+    assert "could not be loaded" in out["first"][0], "never an empty list"
+    assert out["paused"] and min(out["paused"]) >= 2000, "the second question after a cut list waits a moment"

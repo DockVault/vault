@@ -1298,15 +1298,19 @@ let _sessionsEnded = 0;
 // any other. For requests into a vault that may be sent twice: an upload's, a listing, a preview. Every request into a vault
 // with a password has it checked, one at a time on a small server, so a few people uploading at once may meet it.
 // The request's signal ends the wait; ``again``, when given, is asked before each further request. Where it may not be
-// sent any more it throws, or returns false: the busy answer is then the caller's.
+// sent any more it throws, or returns false: the busy answer is then the caller's. ``busy``, when given, is called at
+// the first busy answer, before the wait: the page says there that what was asked for is still coming.
 const BUSY_RETRIES = 4;
 const BUSY_WAIT_MOST_MS = 15000;
-async function _fetchWhenFree(url, opts, again) {
+async function _fetchWhenFree(url, opts, again, busy) {
     for (let attempt = 0; ; attempt++) {
         const resp = await fetch(url, opts);
         if (resp.status === 401) await noteVaultRefusal(url, (opts && opts.headers) || {}, resp);
         const wait = resp.status === 503 ? _retryAfterMs(resp.headers.get('Retry-After')) : null;
         if (wait === null || wait > BUSY_WAIT_MOST_MS || attempt >= BUSY_RETRIES) return resp;
+        if (attempt === 0 && typeof busy === 'function') {
+            try { busy(); } catch (_) { /* a sentence that could not be drawn does not stop the wait */ }
+        }
         const signal = opts && opts.signal;
         await new Promise((resolve, reject) => {
             const gone = () => { clearTimeout(timer); reject(new DOMException('The wait was ended.', 'AbortError')); };
@@ -1374,12 +1378,91 @@ function vaultPasswordRefused(vaultId, password) {
     coverVault(!!password);
 }
 
+// ---- A list somebody waits for --------------------------------------------------------------------------------
+// A list the page asks for (a folder's, the notes', the shares'): its question. A newer question with the same `key`
+// gives up the one before it, and so do leaving the page it is drawn on (`section`, see cleanupPreviousView) and
+// signing out. A question given up is not asked again and its answer is not read; one still on its way is aborted, and
+// the server stops making a long answer that nobody reads. Every request of a question carries it as `list`
+// (apiRequest), and one given up rejects with an error whose `givenUp` is true: its caller lets it pass without a word.
+const _listQuestions = new Map();
+function listQuestion(key, section) {
+    const before = _listQuestions.get(key);
+    if (before) before.giveUp();
+    const control = new AbortController();
+    const q = {
+        key, section: section || null, gone: false, signal: control.signal,
+        giveUp() {
+            if (q.gone) return;
+            q.gone = true;
+            q.over();
+            control.abort();
+        },
+        over() { if (_listQuestions.get(key) === q) _listQuestions.delete(key); },
+    };
+    _listQuestions.set(key, q);
+    return q;
+}
+
+// Leaving for `section` gives up the questions of the other pages; null (signing out) gives up all of them.
+function giveUpListQuestions(section) {
+    [..._listQuestions.values()].forEach((q) => { if (!section || (q.section && q.section !== section)) q.giveUp(); });
+}
+
+function listGivenUp() {
+    return Object.assign(new Error('Nobody waits for this list any more.'), { name: 'AbortError', givenUp: true });
+}
+
+function isGivenUp(e) {
+    return !!(e && e.givenUp);
+}
+
+// An answer that is not the list it should be (an empty body, a proxy's page): no whole answer, as one that broke off.
+function listNotWhole() {
+    return Object.assign(new Error('The list did not come whole. Try again.'), { unanswered: true });
+}
+
+// A pause before a list is asked for again, as long as `q` (when given) is wanted.
+function listPause(ms, q) {
+    return new Promise((resolve, reject) => {
+        const gone = () => { clearTimeout(timer); reject(listGivenUp()); };
+        const timer = setTimeout(() => {
+            if (q) q.signal.removeEventListener('abort', gone);
+            resolve();
+        }, ms + Math.random() * ms / 2);
+        if (q && q.gone) gone();
+        else if (q) q.signal.addEventListener('abort', gone, { once: true });
+    });
+}
+
+// What the page says at the first busy answer to a list, where the list will be.
+const LIST_STILL_COMING = 'The vault is busy. The list is still coming.';
+
+// That sentence in `box`, after the spinner it holds, once, while `q` is wanted.
+function listStillComing(box, q) {
+    if (!box || (q && q.gone) || box.querySelector(':scope > .list-still-coming')) return;
+    box.appendChild(_el('p', 'text-secondary p-md list-still-coming', LIST_STILL_COMING));
+}
+
+// The server's own sentence for a request that failed, where it answered with one; else ''. Never the words of the
+// browser or of a parser (no answer, an answer cut off or not readable): they mean nothing to a person.
+function serverWords(e) {
+    const own = e && !e.unanswered && typeof e.status === 'number' && e.status >= 400 && typeof e.message === 'string';
+    return own ? e.message : '';
+}
+
+// Why a list is not shown: `what` (a sentence), then the server's words, or that it may be asked for again.
+function listFailedWords(e, what) {
+    return `${what} ${serverWords(e) || 'Try again in a moment.'}`;
+}
+
 function apiRequest(endpoint, options = {}) {
     const asked = _sessionsEnded;
     const dropped = () => new Promise(() => {});
+    // A list's question given up meanwhile (listQuestion): whatever came is nobody's.
+    const list = options.list || null;
     return _apiRequestNow(endpoint, options).then(
-        (value) => (asked === _sessionsEnded ? value : dropped()),
-        (err) => (asked === _sessionsEnded ? Promise.reject(err) : dropped()));
+        (value) => (asked !== _sessionsEnded ? dropped() : list && list.gone ? Promise.reject(listGivenUp()) : value),
+        (err) => (asked !== _sessionsEnded ? dropped() : Promise.reject(list && list.gone ? listGivenUp() : err)));
 }
 
 // Utility: API Request with auth and enhanced error handling
@@ -1415,9 +1498,14 @@ async function _apiRequestNow(endpoint, options = {}) {
     try {
         // A read of a vault with a password, and one that asks for it, waits while the server is busy (_fetchWhenFree).
         const reads = (headers['X-Vault-Password'] || options.whenFree) && (options.method || 'GET') === 'GET';
+        // `list` (a list's question: its signal aborts the request) and `onBusy` (said at the first busy answer) are
+        // the page's own, not the browser's.
         const sent = { ...options, headers };
+        delete sent.list;
+        delete sent.onBusy;
+        if (options.list) sent.signal = options.list.signal;
         const response = await (reads
-            ? _fetchWhenFree(`${API_BASE}${endpoint}`, sent, () => sentEnded === _sessionsEnded)
+            ? _fetchWhenFree(`${API_BASE}${endpoint}`, sent, () => sentEnded === _sessionsEnded, options.onBusy)
             : fetch(`${API_BASE}${endpoint}`, sent));
         
         if (!silent || response.ok) {
@@ -1641,7 +1729,7 @@ async function _apiRequestNow(endpoint, options = {}) {
         // Return parsed data (or response for non-JSON like file downloads)
         return data || response;
     } catch (error) {
-        if (!silent) {
+        if (!silent && !(options.list && options.list.gone)) {
             console.error(`API Error: ${endpoint}`, errorKind(error));
         }
         if (!answered && error && typeof error === 'object') error.unanswered = true;
@@ -1653,8 +1741,8 @@ async function _apiRequestNow(endpoint, options = {}) {
 // answer's status), else the caller's `fallback`: no answer at all (offline), or a failure of the page's own. A
 // sentence apiRequest has shown already (a refusal of permission or a rate limit, for a caller that is not silent) is
 // not said twice: the caller's own words follow it. A busy answer (503, "Try again in a moment") is said: its wait is
-// for the person. Only an upload, the reads of a vault with a password and the lists of notes are sent again first
-// (_fetchWhenFree).
+// for the person. Only an upload, the reads of a vault with a password and the lists that may be long (files, notes,
+// shares, vaults) are sent again first (_fetchWhenFree).
 function serverSaid(e, fallback) {
     return (e && !e.shown && typeof e.status === 'number' && e.status >= 400 && typeof e.message === 'string'
         && e.message) ? e.message : fallback;
@@ -5089,6 +5177,7 @@ function logout(how, reason) {
     const asked = _signOutAskedFor(how);
     if (window.SessionTabs) SessionTabs.sessionEnded(authToken, asked);  // whose it was and where, before it is cleared
     _sessionsEnded += 1;      // answers to calls made until now are dropped (apiRequest)
+    giveUpListQuestions(null);    // and nothing more of them is asked, nor made by the server
     // The next person's sign-in on this page holds its token here until the page goes (the wait for /users/me after
     // a second factor, the moment before the replacement unloads it): no tail of this session may sign it out.
     _renewedAway.clear();
@@ -5248,6 +5337,7 @@ function logout(how, reason) {
     state.allVaults = [];
     state.dashboardVaults = null;   // the lanes' vaults, with any decrypted zero-knowledge names
     state.dashboardShared = null;
+    state.dashboardSharedMissing = false;
     // What the server said of upload links for this person (on, and with which tags): the next person asks again.
     state._receiverPolicy = undefined;
     state._receiversEnabled = undefined;
@@ -5427,8 +5517,13 @@ async function loadDashboardCounts(who) {
     return true;
 }
 
+// What the dashboard's lanes say of a list they are drawn from while it is still coming.
+const LANE_STILL_COMING = 'Still coming: the vault is busy.';
+
 async function loadDashboardStats() {
     const who = authToken;
+    // The dashboard's lists, given up when it is drawn again or left (listQuestion).
+    const q = listQuestion('dashboard', 'dashboard');
     try {
         // Load vaults count (silent: the dashboard polls endpoints a non-admin
         // can't reach — surface nothing, just leave those tiles blank).
@@ -5439,8 +5534,19 @@ async function loadDashboardStats() {
             await window.MainVault.main();
             if (_dashboardSessionGone(who)) return;
         }
-        const vaults = noVaults ? [] : await apiRequest('/vaults', { silent: true });
-        if (_dashboardSessionGone(who)) return;
+        const vaultLanes = ['lane-favourites', 'lane-recent'];
+        let vaults = [];
+        try {
+            if (!noVaults) {
+                vaults = await apiRequest('/vaults', { silent: true, list: q });
+                if (!Array.isArray(vaults)) throw listNotWhole();
+            }
+        } catch (error) {
+            if (isGivenUp(error)) return;
+            vaultLanes.forEach(id => laneSays(id, 'Your vaults could not be loaded.'));
+            throw error;
+        }
+        if (_dashboardSessionGone(who) || q.gone) return;
         const vaultsCountEl = document.getElementById('dashboard-vaults-count');
         if (vaultsCountEl) {
             vaultsCountEl.textContent = vaults.length;
@@ -5481,29 +5587,39 @@ async function loadDashboardStats() {
             }
         }
         
-        // Personal lanes (shown to every account). The vault list is already in hand; pull the
-        // shared-with-me list too (silent — the endpoint is fine for any account). Notifications
-        // come from the global bell state loaded at login. A failure here must not blank the rest
-        // of the dashboard, so it is caught inside renderDashboardLanes.
-        let sharedWithMe = [];
-        try {
-            sharedWithMe = await apiRequest('/shares/shared-with-me', { silent: true, whenFree: true }) || [];
-        } catch (error) {
-            console.log('Shared-with-me not available:', errorKind(error));
-        }
-        if (_dashboardSessionGone(who)) return;
-        // Zero-knowledge vaults by their real names when the key is unlocked, else by their labels;
-        // never a prompt from the dashboard. Kept so a later unlock or lock redraws the lanes.
+        // Personal lanes (shown to every account). Zero-knowledge vaults by their real names when the key is
+        // unlocked, else by their labels; never a prompt from the dashboard. Kept so a later unlock or lock redraws
+        // the lanes. The vaults' lanes are drawn at once; "What's waiting for you" once what was shared is here.
         state.dashboardVaults = vaults;
-        state.dashboardShared = sharedWithMe;
         try { await zkDecryptVaultNames(vaults); } catch (_) {}
-        if (_dashboardSessionGone(who)) return;
-        renderDashboardLanes(vaults, sharedWithMe);
-        // Quick actions, the attention lane and the administrators' checklist (static/js/dashboard-actions.js).
-        if (window.DashboardActions) {
-            try { await DashboardActions.render({ vaults, sharedWithMe }); }
-            catch (error) { console.error('Failed to render dashboard actions:', errorKind(error)); }
-            if (_dashboardSessionGone(who)) return;
+        if (_dashboardSessionGone(who) || q.gone) return;
+        renderDashboardLanes(vaults, null);
+        // Meanwhile quick actions, the attention lane and the administrators' checklist (dashboard-actions.js).
+        const actions = window.DashboardActions
+            ? DashboardActions.render({ vaults, list: q })
+                .catch((error) => {
+                    if (!isGivenUp(error)) console.error('Failed to render dashboard actions:', errorKind(error));
+                })
+            : null;
+        // What was shared with this person (silent: the endpoint is fine for any account). One that could not be read
+        // is said to be missing, never taken for none.
+        let sharedWithMe = null;
+        try {
+            sharedWithMe = await apiRequest('/shares/shared-with-me', { silent: true, whenFree: true, list: q,
+                onBusy: () => laneSays('lane-waiting', LANE_STILL_COMING) });
+            if (!Array.isArray(sharedWithMe)) throw listNotWhole();
+        } catch (error) {
+            if (isGivenUp(error)) return;
+            console.log('Shared-with-me not available:', errorKind(error));
+            sharedWithMe = error && error.status === 403 ? [] : null;      // a refusal: nothing is shared with them
+        }
+        if (_dashboardSessionGone(who) || q.gone) return;
+        state.dashboardShared = sharedWithMe;
+        state.dashboardSharedMissing = sharedWithMe === null;
+        renderWaitingLane(sharedWithMe);
+        if (actions) {
+            await actions;
+            if (_dashboardSessionGone(who) || q.gone) return;
         }
 
         // Update system status (the gating also runs at profile-render time, before first paint;
@@ -5512,8 +5628,19 @@ async function loadDashboardStats() {
         updateSystemStatus();
 
     } catch (error) {
-        console.error('Failed to load dashboard stats:', errorKind(error));
+        if (!isGivenUp(error)) console.error('Failed to load dashboard stats:', errorKind(error));
+    } finally {
+        q.over();
     }
+}
+
+// A line of a dashboard lane about a list it is drawn from (still coming, could not be loaded): after the lane's rows,
+// or in the place of the words that say the lane is empty.
+function laneSays(id, text) {
+    const box = document.getElementById(id);
+    if (!box) return;
+    box.querySelectorAll(':scope > .dashboard-lane-empty, :scope > .dashboard-lane-note').forEach(n => n.remove());
+    box.appendChild(_el('p', 'dashboard-lane-note text-secondary', text));
 }
 
 // ---- Dashboard personal lanes ----------------------------------------------------------------
@@ -5539,7 +5666,7 @@ function renderDashboardLanes(vaults, sharedWithMe) {
                   'No favourites yet. Tap the star on a vault to pin it here.');
         _fillLane('lane-recent', recent.map(_laneVaultRow),
                   'Vaults you open will show up here.');
-        renderWaitingLane(sharedWithMe);
+        if (sharedWithMe !== null) renderWaitingLane(sharedWithMe);
     } catch (error) {
         console.error('Failed to render dashboard lanes:', errorKind(error));
     }
@@ -5549,14 +5676,18 @@ function renderDashboardLanes(vaults, sharedWithMe) {
 // that still need claiming, then items already shared with you that you can open — capped together.
 // A notice about something the Needs-attention lane already lists (an expiry, files waiting in a drop
 // vault) is left out here, so one thing shows once (static/js/dashboard-actions.js).
+// ``sharedWithMe``: what was shared with this person, or null where it is not here: still coming (the lane waits for
+// it), or missing (state.dashboardSharedMissing), which the lane says.
 function renderWaitingLane(sharedWithMe) {
+    const missing = !Array.isArray(sharedWithMe);
+    if (missing && !state.dashboardSharedMissing) return;
     const rows = [];
     const listed = (n) => !!(window.DashboardActions && DashboardActions.listsNotice && DashboardActions.listsNotice(n));
     const unread = (typeof notifItems !== 'undefined' && Array.isArray(notifItems))
         ? notifItems.filter(n => !n.is_read && !listed(n)) : [];
     unread.slice(0, _DASHBOARD_LANE_LIMIT).forEach(n => rows.push(_laneNotifRow(n)));
 
-    const shared = Array.isArray(sharedWithMe) ? sharedWithMe : [];
+    const shared = missing ? [] : sharedWithMe;
     const remaining = () => _DASHBOARD_LANE_LIMIT - rows.length;
     if (remaining() > 0) {
         shared.filter(s => s.status === 'available').slice(0, remaining())
@@ -5566,7 +5697,9 @@ function renderWaitingLane(sharedWithMe) {
         shared.filter(s => s.status === 'active').slice(0, remaining())
               .forEach(s => rows.push(_laneSharedRow(s)));
     }
-    _fillLane('lane-waiting', rows, "You're all caught up.");
+    if (!missing) { _fillLane('lane-waiting', rows, "You're all caught up."); return; }
+    _fillLane('lane-waiting', rows, '');
+    laneSays('lane-waiting', 'What was shared with you could not be loaded.');
 }
 
 // The dashboard lanes drawn again from the vaults they were last drawn from: after an unlock the real
@@ -5578,7 +5711,7 @@ async function redrawDashboardLanes() {
     if (zkKeyUnlocked()) { try { await zkDecryptVaultNames(vaults); } catch (_) {} }
     else zkRelockVaultNames(vaults);
     if (_dashboardSessionGone(who)) return;
-    renderDashboardLanes(vaults, state.dashboardShared || []);
+    renderDashboardLanes(vaults, Array.isArray(state.dashboardShared) ? state.dashboardShared : null);
 }
 
 function _fillLane(id, rows, emptyText) {
@@ -5934,23 +6067,30 @@ async function readVaultList() {
     if (allBtn) allBtn.onclick = () => { state.vaultFilter = 'all'; renderVaults(); };
     if (favBtn) favBtn.onclick = () => { state.vaultFilter = 'favorites'; renderVaults(); };
 
+    // A newer read gives this one up (listQuestion). Other pages read the list it keeps, so leaving this one does not.
+    const q = listQuestion('vaults');
     try {
-        const _allV = await apiRequest('/vaults');
+        const _allV = await apiRequest('/vaults', { list: q });
+        if (!Array.isArray(_allV)) throw listNotWhole();
         // The main Vaults page shows only real vaults; the throwaway drop vaults behind upload links
         // are managed from the Upload Links page (which opens straight into them), so keep them out here.
-        state.allVaults = Array.isArray(_allV) ? _allV.filter(v => !v.is_receiver) : _allV;
+        const vaults = _allV.filter(v => !v.is_receiver);
         // Decrypt any zero-knowledge vault names/descriptions IN PLACE if the account key is already
         // unlocked; otherwise they keep their non-secret labels (no prompt). Best-effort — a decrypt
         // hiccup must not stop the list from rendering.
-        try { await zkDecryptVaultNames(state.allVaults); } catch (_) { /* labels remain */ }
+        try { await zkDecryptVaultNames(vaults); } catch (_) { /* labels remain */ }
+        // An answer a newer read overtook, here or while its names were opened, is not kept.
+        if (q.gone) return;
+        state.allVaults = vaults;
         updateZkLockControl();
         renderVaults();
     } catch (error) {
-        // The message is text (a server's detail, an error of the page), never markup.
-        const alert = document.createElement('div');
-        alert.className = 'alert alert-error';
-        alert.textContent = `Failed to load vaults: ${(error && error.message) || error}`;
-        container.replaceChildren(alert);
+        if (isGivenUp(error)) return;
+        // The message is text (the server's words), never markup.
+        container.replaceChildren(_el('div', 'alert alert-error',
+            listFailedWords(error, 'Your vaults could not be loaded.')));
+    } finally {
+        q.over();
     }
 }
 
@@ -6274,11 +6414,21 @@ async function loadShared() {
     const container = document.getElementById('shared-list');
     if (container) container.replaceChildren(_el('div', 'spinner'));
     wireClaimLinkBox();
+    const q = listQuestion('shared-with-me', 'shared');
     try {
-        state.sharedWithMe = await apiRequest('/shares/shared-with-me', { whenFree: true });
+        const got = await apiRequest('/shares/shared-with-me', { whenFree: true, list: q,
+            onBusy: () => listStillComing(container, q) });
+        if (!Array.isArray(got)) throw listNotWhole();
+        state.sharedWithMe = got;
         renderShared();
     } catch (error) {
-        if (container) container.replaceChildren(_el('div', 'alert alert-error', 'Failed to load shared items: ' + (error.message || '')));
+        if (isGivenUp(error)) return;
+        if (container) {
+            container.replaceChildren(_el('div', 'alert alert-error',
+                listFailedWords(error, 'What was shared with you could not be loaded.')));
+        }
+    } finally {
+        q.over();
     }
 }
 
@@ -6468,11 +6618,21 @@ function switchSharedTab(which) {
 async function loadSharedByMe() {
     const container = document.getElementById('shared-by-me-list');
     if (container) container.replaceChildren(_el('div', 'spinner'));
+    const q = listQuestion('shared-by-me', 'shared');
     try {
-        state.sharedByMe = await apiRequest('/shares', { whenFree: true });
+        const got = await apiRequest('/shares', { whenFree: true, list: q,
+            onBusy: () => listStillComing(container, q) });
+        if (!Array.isArray(got)) throw listNotWhole();
+        state.sharedByMe = got;
         renderSharedByMe();
     } catch (error) {
-        if (container) container.replaceChildren(_el('div', 'alert alert-error', 'Failed to load your shares: ' + (error.message || '')));
+        if (isGivenUp(error)) return;
+        if (container) {
+            container.replaceChildren(_el('div', 'alert alert-error',
+                listFailedWords(error, 'Your shares could not be loaded.')));
+        }
+    } finally {
+        q.over();
     }
 }
 
@@ -16908,7 +17068,79 @@ async function openVault(vaultId, options) {
 
 // Load files in current vault. ``how.password``: list them with this password, and keep it for the vault once the
 // server took it. ``how.refused(error)``: told why they were not listed; answering true, it has said so itself.
-async function loadVaultFiles(how = {}) {
+// A newer list gives up the one before it (listQuestion), and the watch's question on its way too: a caller whose list
+// was given up for a newer one of the same vault is answered what the newer one is.
+function loadVaultFiles(how = {}) {
+    // What will not be asked for gives nothing up: no vault, one that is covered and not being unlocked, no table.
+    if (!state.currentVault) {
+        console.log('Skipping loadVaultFiles - no current vault');
+        return Promise.resolve();
+    }
+    if (state.vaultCovered && !how.uncovering) return Promise.resolve(false);
+    if (!document.getElementById('vault-files-table-body')) {
+        console.error('Table body not found');
+        return Promise.resolve();
+    }
+    const vaultId = state.currentVault.id;
+    const folder = state.currentFolderId || null;
+    // A list asked for with a password typed just now is given up only by another one with a typed password, or for
+    // another vault or folder: a plain one waits for it and takes its answer.
+    const before = state.filesListing;
+    if (before && !before.over && before.typed && !how.password && before.vaultId === vaultId
+            && before.folder === folder) return before.run;
+    const q = listQuestion('files', 'vault-view');
+    const watching = _listQuestions.get('watch');
+    if (watching) watching.giveUp();
+    const listing = { q, vaultId, folder, typed: !!how.password, over: false, asked: performance.now() };
+    state.filesListing = listing;
+    listing.run = _listVaultFiles(how, q).finally(() => { q.over(); listing.over = true; });
+    return listing.run;
+}
+
+// ---- The list after a finished upload ----------------------------------------------------------------------------
+// A finished upload reads the open folder again, and is not waited for: the upload's place is the next one's. It gives
+// up no list of the same folder that is on its way (three lanes of small files would give up every list, and none
+// would ever come): it leaves a mark, and once that list is there ONE more is asked for, after a rest as long as the
+// last one took, at least UPLOAD_LIST_REST_LEAST_MS (a short list is not drawn again many times a second) and at most
+// UPLOAD_LIST_REST_MOST_MS. What the person does (open, rename, delete) still asks at once.
+const UPLOAD_LIST_REST_LEAST_MS = 1000;
+const UPLOAD_LIST_REST_MOST_MS = 10000;
+
+function filesAfterUpload(vaultId) {
+    const vault = state.currentVault;
+    if (!vault || String(vault.id) !== String(vaultId)) return;
+    const key = `${vault.id}/${state.currentFolderId || ''}`;
+    let after = state.filesAfterUpload;
+    if (!after || after.key !== key) {
+        if (after && after.timer) clearTimeout(after.timer);
+        after = state.filesAfterUpload = { key, marked: false, waiting: false, timer: null };
+    }
+    after.marked = true;
+    _filesAfterUploadTurn(after);
+}
+
+function _filesAfterUploadTurn(after) {
+    if (state.filesAfterUpload !== after || after.waiting || after.timer || !after.marked) return;
+    const vault = state.currentVault;
+    const folder = state.currentFolderId || null;
+    if (!vault || `${vault.id}/${folder || ''}` !== after.key) return;     // elsewhere now: its own list shows it
+    const listing = state.filesListing;
+    const onTheWay = listing && !listing.over && listing.vaultId === vault.id && listing.folder === folder;
+    if (!onTheWay) after.marked = false;
+    const asked = onTheWay ? listing : null;
+    const run = onTheWay ? listing.run : loadVaultFiles();
+    const since = asked ? asked.asked : performance.now();
+    after.waiting = true;
+    Promise.resolve(run).catch(() => {}).then(() => {
+        after.waiting = false;
+        if (state.filesAfterUpload !== after) return;
+        const took = performance.now() - since;
+        const rest = Math.min(Math.max(UPLOAD_LIST_REST_LEAST_MS, took), UPLOAD_LIST_REST_MOST_MS);
+        after.timer = setTimeout(() => { after.timer = null; _filesAfterUploadTurn(after); }, rest);
+    });
+}
+
+async function _listVaultFiles(how, q) {
     // Check if we have a current vault to load
     if (!state.currentVault) {
         console.log('Skipping loadVaultFiles - no current vault');
@@ -16929,6 +17161,7 @@ async function loadVaultFiles(how = {}) {
     const wanted = () => !!state.currentVault && state.currentVault.id === vault.id
         && (state.currentFolderId || null) === (folder || null)
         && !(state.listed && state.listed.turn > turn && listedHere());
+    let stillComing = false;    // the place of the list says that it is still coming (filesStillComing)
 
     try {
         console.log('Loading files for vault:', state.currentVault.id, 'folder:', state.currentFolderId);
@@ -16947,8 +17180,11 @@ async function loadVaultFiles(how = {}) {
         }
         
         const shown = state.unlockedVaultId === vault.id;   // a refusal of what is on screen is put in words below
-        const data = await apiRequest(url, { headers, silent: !!how.refused || shown, whenFree: true });
+        const onBusy = () => { if (wanted() && !q.gone) stillComing = filesStillComing(vault) || stillComing; };
+        const data = await apiRequest(url,
+            { headers, silent: !!how.refused || shown, whenFree: true, list: q, onBusy });
         if (!wanted()) return true;
+        if (!data || !Array.isArray(data.items)) throw listNotWhole();
         if (how.password && state.currentVault === vault) state.setVaultPassword(how.password);
         if (folder) goneLineOver();    // the line said the person is back at the top
 
@@ -16996,6 +17232,12 @@ async function loadVaultFiles(how = {}) {
         return true;
     } catch (error) {
         console.error('Failed to load files:', errorKind(error));
+        // Given up for a newer list: that one is drawn, and its answer is this caller's too. Given up as the person
+        // left: nothing is drawn.
+        if (isGivenUp(error)) {
+            const newer = state.filesListing;
+            return newer && newer.q !== q && newer.vaultId === vault.id ? newer.run : false;
+        }
 
         // Return false so callers (openVault) know the load failed and can decide
         // what to do — do NOT navigate away from here, or a wrong password ends up
@@ -17018,6 +17260,9 @@ async function loadVaultFiles(how = {}) {
         // The page still shows the folder that was open before: that one is the open one again, or what is done next
         // would be done in a folder nobody sees.
         const stayed = backToTheListed(vault);
+        // The place that said the list was still coming shows the list that is open again, or that none came.
+        if (stillComing && listedHere()) renderVaultFiles();
+        else if (stillComing) filesPlaceSays('The list could not be loaded. Open the folder again to try again.');
 
         // 2. Asked too often (429): in the server's words. Many a limit answers this, and few of them are about a
         // password. Said already where the request was not a silent one.
@@ -17035,9 +17280,35 @@ async function loadVaultFiles(how = {}) {
         }
 
         // 4. Other errors
-        showError((stayed ? stayed + ' ' : '') + 'Failed to load files: ' + error.message);
+        showError((stayed ? stayed + ' ' : '') + listFailedWords(error, 'The files could not be loaded.'));
         return false;
     }
+}
+
+// The first busy answer to a folder's list: the place where the list will be says it is still coming. A vault that is
+// being opened shows nothing yet, so it is said in a message; a list on screen that is this folder's stays until the
+// new one comes. Answers whether the place was drawn.
+function filesStillComing(vault) {
+    if (state.unlockedVaultId !== vault.id) { showInfo(LIST_STILL_COMING); return false; }
+    if (listedHere()) return false;
+    return filesPlaceSays(LIST_STILL_COMING);
+}
+
+// One sentence in the place of the open folder's list, in the table and the grid alike.
+function filesPlaceSays(text) {
+    const tbody = document.getElementById('vault-files-table-body');
+    const grid = document.getElementById('vault-files-grid');
+    if (!tbody && !grid) return false;
+    if (tbody) {
+        const row = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 7;
+        td.appendChild(_el('p', 'text-secondary p-md files-place-says', text));
+        row.appendChild(td);
+        tbody.replaceChildren(row);
+    }
+    if (grid) grid.replaceChildren(_el('p', 'text-secondary p-md files-place-says', text));
+    return true;
 }
 
 // Is the list on the screen the open folder's? Not while a folder is being opened, nor before the first list.
@@ -22843,18 +23114,30 @@ function filesSignature(items) {
 }
 // The open folder is asked for again every FILE_WATCH_MS, never while the last question waits for its answer. A long
 // folder takes the server as long as it has files: after an answer that took t, the same folder is left alone for
-// FILE_WATCH_REST times t. What the person does here themselves is shown at once all the same (loadVaultFiles).
+// FILE_WATCH_REST times t, at most FILE_WATCH_REST_MOST_MS. Only the watch's own answered question counts: one that
+// failed leaves the rest as it was, and the list read after a change (with a passphrase it may ask for) is not part of
+// it. Coming back to the tab asks at once, unless an answer came within FILE_WATCH_FRESH_MS. What the person does here
+// themselves is shown at once all the same (loadVaultFiles).
 const FILE_WATCH_MS = 6000;
 const FILE_WATCH_REST = 10;
+const FILE_WATCH_REST_MOST_MS = 120000;
+const FILE_WATCH_FRESH_MS = 5000;
+function _freshFileWatch() {
+    return { asking: false, folder: null, notBefore: 0, rest: 0, answered: -Infinity };
+}
 function startVaultFileWatch() {
     stopVaultFileWatch();
-    state.fileWatch = { asking: false, folder: null, notBefore: 0 };
-    state.fileWatchInterval = setInterval(refreshFilesIfChanged, FILE_WATCH_MS);
+    state.fileWatch = _freshFileWatch();
+    state.fileWatchInterval = setInterval(() => refreshFilesIfChanged({ byTheClock: true }), FILE_WATCH_MS);
 }
 function stopVaultFileWatch() {
     if (state.fileWatchInterval) { clearInterval(state.fileWatchInterval); state.fileWatchInterval = null; }
+    const watching = _listQuestions.get('watch');
+    if (watching) watching.giveUp();
 }
-async function refreshFilesIfChanged() {
+// ``how.byTheClock``: the watch's own turn, which keeps the rest. Without it (the tab is back in front) the folder is
+// asked for at once.
+async function refreshFilesIfChanged(how = {}) {
     if (!state.currentVault || state.vaultCovered || _leavingGone) return;
     const view = document.getElementById('vault-view-section');
     const filesTab = document.getElementById('vault-files-tab');
@@ -22862,21 +23145,27 @@ async function refreshFilesIfChanged() {
     if (!view || !view.classList.contains('active')) return;
     if (!filesTab || !filesTab.classList.contains('active')) return;
     const vault = state.currentVault;
-    const folder = state.currentFolderId;
-    const watch = state.fileWatch || (state.fileWatch = { asking: false, folder: null, notBefore: 0 });
+    const folder = state.currentFolderId || null;
+    const watch = state.fileWatch || (state.fileWatch = _freshFileWatch());
     const asked = performance.now();
-    if (watch.asking || (watch.folder === (folder || null) && asked < watch.notBefore)) return;
+    if (watch.asking) return;
+    if (watch.folder === folder
+            && (how.byTheClock ? asked < watch.notBefore : asked - watch.answered < FILE_WATCH_FRESH_MS)) return;
     watch.asking = true;
+    const q = listQuestion('watch', 'vault-view');
+    const here = () => !q.gone && state.currentVault === vault && (state.currentFolderId || null) === folder;
+    let took = null;
     try {
-        let url = `${API_BASE}/vaults/${state.currentVault.id}/files`;
-        if (state.currentFolderId) url += `?folder_id=${state.currentFolderId}`;
+        let url = `${API_BASE}/vaults/${vault.id}/files`;
+        if (folder) url += `?folder_id=${folder}`;
         const headers = { ...authHeaders(authToken) };
-        if (state.currentVault.has_password && state.vaultPassword) {
+        if (vault.has_password && state.vaultPassword) {
             headers['X-Vault-Password'] = state.vaultPassword;
         }
         // Refused for the password, the vault is covered and this watch ends (coverVault): sent again every few
         // seconds, the old password would lock the person out of the vault in half a minute.
-        const resp = await fetchFromVault(url, { headers });
+        const resp = await fetchFromVault(url, { headers, signal: q.signal });
+        if (!here()) return;
         if (resp.status === 403 || resp.status === 404) {
             const why = await resp.json();
             if (why && why.reason === 'folder_gone') folderIsGone(vault, folder);
@@ -22885,16 +23174,23 @@ async function refreshFilesIfChanged() {
         }
         if (!resp.ok) return;
         const data = await resp.json();
+        if (!here() || !data || !Array.isArray(data.items)) return;
+        took = performance.now() - asked;
+        q.over();
         const sig = filesSignature(data.items);
-        if (state.lastFilesSignature !== null && sig !== state.lastFilesSignature) {
-            await loadVaultFiles();  // something changed (another user) — re-render
-        }
-        state.lastFilesSignature = sig;
-    } catch (_) { /* transient — retry next tick */ } finally {
+        // Something changed (another person): the list is read again, and it notes the new signature once it is drawn.
+        // A list that could not be read leaves the old one, so the next turn reads it again.
+        if (state.lastFilesSignature === null) state.lastFilesSignature = sig;
+        else if (sig !== state.lastFilesSignature) await loadVaultFiles();
+    } catch (_) { /* transient: the next turn asks again */ } finally {
+        q.over();
         watch.asking = false;
-        const answered = performance.now();
-        watch.folder = folder || null;
-        watch.notBefore = answered + FILE_WATCH_REST * (answered - asked);
+        if (watch.folder !== folder) Object.assign(watch, _freshFileWatch(), { folder });
+        if (took !== null) {
+            watch.rest = Math.min(FILE_WATCH_REST * took, FILE_WATCH_REST_MOST_MS);
+            watch.answered = asked + took;
+        }
+        watch.notBefore = (took !== null ? watch.answered : performance.now()) + watch.rest;
     }
 }
 
@@ -24471,8 +24767,9 @@ const uploadManager = {
                 this._say(it, () => showInfo(n === 1 ? `The earlier upload of "${it.fileName}" was replaced by this one.`
                                                       : `${n} earlier uploads of "${it.fileName}" were replaced by this one.`));
             }
-            // Refresh the file list so the new file appears; drop the row shortly after.
-            if (state.currentVault && state.currentVault.id === it.vaultId) await loadVaultFiles();
+            // Refresh the file list so the new file appears; drop the row shortly after. Not waited for: the upload's
+            // place is the next one's while the list is read (a long folder may take the server a while).
+            filesAfterUpload(it.vaultId);
             setTimeout(() => { this.items.delete(id); this.render(); }, 4000);
         } catch (err) {
             // Signed out while running: the run stops where it was, and writes nothing down -- the
@@ -24497,9 +24794,7 @@ const uploadManager = {
             }
             this.render();
             if (it.watch) { const w = it.watch; it.watch = null; try { w.failed(it.error); } catch (_) { /* ignored */ } }
-            if (unanswered && state.currentVault && state.currentVault.id === it.vaultId) {
-                try { await loadVaultFiles(); } catch (_) { /* the list shows it the next time it is read */ }
-            }
+            if (unanswered) filesAfterUpload(it.vaultId);     // the list shows whether it was stored
         } finally {
             this._aborts.delete(it._abort);
             it._running = false;
@@ -25409,7 +25704,7 @@ const uploadManager = {
                 it.status = 'done';
                 this.render();
                 if (!forReplacement) this._say(it, () => showInfo(`"${it.fileName}" had already finished uploading. Its file is in the vault.`));
-                if (state.currentVault && state.currentVault.id === it.vaultId) await loadVaultFiles();
+                filesAfterUpload(it.vaultId);
                 setTimeout(() => { this.items.delete(id); this.render(); }, 4000);
                 return true;
             }
@@ -27934,17 +28229,20 @@ function _notesState() {
 }
 
 // A list that the server sends in parts when it is long (app/core/long_lists.py), whole: its rows, at most two tries.
-// One that broke off on its way, or came through a proxy that cut it, is no whole answer and is asked for once more;
-// after that it is an error. It is never taken for an empty list or a shorter one.
+// One that broke off on its way, or came through a proxy that cut it, is no whole answer and is asked for once more,
+// after a pause; after that it is an error. It is never taken for an empty list or a shorter one. ``options.list``: the
+// question it belongs to (listQuestion).
+const WHOLE_LIST_AGAIN_MS = 2000;
 async function wholeList(path, name, options = {}) {
     for (let again = false; ; again = true) {
         try {
             const got = await apiRequest(path, { ...options, whenFree: true });
             if (got && Array.isArray(got[name])) return got[name];
-            throw Object.assign(new Error('The list did not come whole. Try again.'), { unanswered: true });
+            throw listNotWhole();
         } catch (e) {
-            if (again || !(e && e.unanswered)) throw e;
+            if (again || !(e && e.unanswered) || isGivenUp(e)) throw e;
         }
+        await listPause(WHOLE_LIST_AGAIN_MS, options.list);
     }
 }
 
@@ -27954,27 +28252,40 @@ async function loadNotes() {
     wireNotesOnce();
     const mine = document.getElementById('notes-list');
     if (mine) mine.replaceChildren(_el('div', 'spinner'));
+    // The page opened again gives up what it asked for before, and so does leaving it (listQuestion).
+    const q = listQuestion('notes', 'notes');
+    const how = { list: q, onBusy: () => listStillComing(mine, q) };
     try {
         // Public links are best-effort: if the endpoint is unavailable the notes still render, and Shared says that
         // the links are not there, never that there are none.
         const [a, b, c] = await Promise.all([
-            wholeList('/notes', 'notes'),
-            wholeList('/notes/received', 'notes'),
-            wholeList('/note-links', 'links', { silent: true }).catch(() => null),
+            wholeList('/notes', 'notes', how),
+            wholeList('/notes/received', 'notes', how),
+            wholeList('/note-links', 'links', { ...how, silent: true }).catch((e) => {
+                if (isGivenUp(e)) throw e;
+                return null;
+            }),
         ]);
         state.notes = a;
         state.notesReceived = b;
         state.noteLinksMissing = !c;
         state.noteLinks = c || state.noteLinks || [];
         await _refreshAccountKeypairFlag();
+        if (q.gone) return;
         renderNotes();
     } catch (e) {
+        if (isGivenUp(e)) return;
         if (had) {
             renderNotes();
             showError('Your notes could not be loaded again. You see them as they were before.');
             return;
         }
-        if (mine) mine.replaceChildren(_el('div', 'alert alert-error', 'Failed to load notes: ' + ((e && e.message) || '')));
+        if (mine) {
+            mine.replaceChildren(_el('div', 'alert alert-error',
+                listFailedWords(e, 'Your notes could not be loaded.')));
+        }
+    } finally {
+        q.over();
     }
 }
 
@@ -28021,15 +28332,19 @@ function renderNotes() {
     const shared = document.getElementById('notes-shared-list');
     if (shared) {
         const shownLinks = links.filter(l => byTitle(l.title));
+        // The links shown are those the server gave last; where the last read of them failed, the list says so.
+        const before = state.noteLinksMissing
+            ? [_el('p', 'text-secondary p-md notes-links-before',
+                'Your public links could not be loaded again. These are the ones you saw before.')] : [];
         if (!links.length && state.noteLinksMissing) {
             shared.replaceChildren(_el('p', 'text-secondary p-md',
                 'Your public links could not be loaded. Reload the page to try again.'));
         } else if (!links.length) {
             shared.replaceChildren(_el('p', 'text-secondary p-md', 'No public links yet. Use Share → Public link on a note to create one.'));
         } else if (!shownLinks.length) {
-            shared.replaceChildren(nothingMatches());
+            shared.replaceChildren(...before, nothingMatches());
         } else {
-            shared.replaceChildren(...shownLinks.map(_noteLinkCard));
+            shared.replaceChildren(...before, ...shownLinks.map(_noteLinkCard));
         }
     }
     // My notes
@@ -30346,6 +30661,9 @@ function cleanupPreviousView(newSection) {
     ensureAppSocket();
     
     goneLineOver();
+
+    // The lists the page left asked for are given up: nobody reads them now (listQuestion).
+    giveUpListQuestions(newSection);
 
     // Cleanup temp creds refresh intervals
     if (newSection !== 'temp-creds') {

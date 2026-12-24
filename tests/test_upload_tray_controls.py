@@ -190,6 +190,10 @@ const showError = (m) => log.push('toast error ' + m);
 const showInfo = (m) => log.push('toast info ' + m);
 const showWarning = (m) => log.push('toast warning ' + m);
 let loadVaultFiles = async () => {};
+// What a finished upload asks of the open folder's list (its own pace is tested in test_long_lists_on_the_page.py).
+const filesAfterUpload = (vaultId) => {
+    if (state.currentVault && state.currentVault.id === vaultId) loadVaultFiles().catch(() => {});
+};
 const um = {
     items: new Map(), _landed: [], _aborts: new Set(), preparing: new Map(), seq: 100, _vaultHeaders() { return {}; }, render() {},
     run(id) { return (this.lastRun = this._run(id)); },

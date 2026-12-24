@@ -166,7 +166,7 @@ def test_files_that_are_refused_do_not_close_a_vault_that_may_be_opened():
     await loadVaultFiles(); await settle();
     out({ quiet, pressed: now() });""")
     assert got["quiet"]["lines"] == [] and got["quiet"]["said"] == [] and got["quiet"]["open"]
-    assert got["pressed"]["said"] == ["Failed to load files: You may not see these files"]
+    assert got["pressed"]["said"] == ["The files could not be loaded. You may not see these files"]
     assert got["pressed"]["open"] and got["pressed"]["folder"] == "in"
 
 
