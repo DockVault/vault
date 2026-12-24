@@ -40,13 +40,8 @@ def readable_vault_ids(db, viewer, vault_ids) -> set:
     """Of these vaults, the ones the viewer may read, by the permission service's own rule (no share
     claims, no administrator override)."""
     from app.core.authorization import PermissionService
-    perms = PermissionService(db)
-    out = set()
-    for vid in set(vault_ids):
-        p = perms.get_vault_permissions(viewer, vid)
-        if p and p.get("read"):
-            out.add(vid)
-    return out
+    held = PermissionService(db).get_vault_permissions_many(viewer, vault_ids)
+    return {vid for vid, p in held.items() if p and p.get("read")}
 
 
 def names_for(db, viewer, events: List[dict]) -> List[Dict[str, Optional[str]]]:

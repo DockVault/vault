@@ -158,3 +158,24 @@ def test_a_share_that_could_only_be_refused_is_not_offered(deployment):
         d._ins(c, "share_claims", share_id=good[-1], user_id=d.admin, download_count=0, preview_count=0, revoked=True)
     cards, _seen = _offered(d, refused + good)
     assert [c["share_id"] for c in cards] == [str(i) for i in good]
+
+
+def test_a_page_of_events_about_fifty_vaults_takes_as_many_statements_as_one_about_five(deployment):
+    d, now = deployment, datetime.utcnow()
+    d.grow(50)
+    with d.engine.begin() as c:
+        for n, vault in enumerate(c.execute(sa.select(d.tables["vaults"].c.id).where(
+                d.tables["vaults"].c.name.like("Vault %"))).scalars().all()):
+            d._ins(c, "audit_logs", user_id=d.admin, username="admin", action="vault_accessed", resource_type="vault",
+                   resource_id=str(vault), timestamp=now - timedelta(seconds=n), status="success", channel="web",
+                   details={})
+    since = b"&from_date=" + (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S").encode()
+    lw.ask(d, d.admin, "GET", "/activity/events", b"limit=5" + since)
+    counts = {}
+    for limit in (5, 50):
+        status, _headers, body, _took, seen = lw.answer(d, d.admin, "GET", "/activity/events",
+                                                        b"limit=%d" % limit + since)
+        assert status == 200, body
+        assert body.count(b'"Vault ') == limit, body[:600]
+        counts[limit] = len(seen)
+    assert counts[5] == counts[50], counts
