@@ -166,17 +166,7 @@ const ZK_NEW_PASSPHRASE = {
 };
 
 // `other`, called `otherName`: a passphrase the new one may not be.
-async function zkHybridAskNew(step, [question, title, again, againTitle, called], other, otherName) {
-    const next = await step(() => showPrompt(question, title, { password: true }));
-    if (next === null) throw new Error('Cancelled.');
-    const nextProblem = zkPassphraseProblem(next);
-    if (nextProblem) throw new Error(nextProblem.replace('The passphrase', called));
-    if (next === other) throw new Error(`${called} must be different from ${otherName}.`);
-    const confirm = await step(() => showPrompt(again, againTitle, { password: true }));
-    if (confirm === null) throw new Error('Cancelled.');
-    if (confirm !== next) throw new Error('Passphrases do not match.');
-    return next;
-}
+const zkHybridAskNew = (step, words, other, otherName) => zkAskNewPassphrase(step, words, { other, otherName });
 
 async function zkHybridAskCurrent(step, question, title) {
     const current = await step(() => showPrompt(question, title, { password: true }));
@@ -364,6 +354,8 @@ function zkHybridRemindOfTheFile() {
 
 // --- Set-up ----------------------------------------------------------------------------------------------------------
 
+const ZK_FILE_LATER = 'You can save one later under Your account, Encryption key, Export recovery key.';
+
 // The post-quantum key beside an account key that stands already. It never fails the caller's own work: what went
 // wrong is said here. Where the server has not said by now that it makes such keys, the next unlock makes it.
 async function zkHybridSetUp(passphrase, finishes = false) {
@@ -394,12 +386,15 @@ async function zkHybridSetUp(passphrase, finishes = false) {
         _zkFileReminded = _zkSignOuts;
         if (await step(() => showConfirm('Your encryption key now has a post-quantum key beside it. Save a recovery '
             + 'key file: it is the only way back if you forget your passphrase, and a file from before does not hold '
-            + 'the new key.', 'Save a recovery key', null, 'Save it now'))) {
+            + `the new key. ${ZK_FILE_LATER}`, 'Save a recovery key', null, 'Save it now'))) {
             await zkHybridExport(passphrase);
         }
     } catch (e) {
-        if (/cancelled/i.test((e && e.message) || '')) return;
-        showWarning(`Your encryption key is ready, but no recovery key was saved. ${zkHybridSaid(e, 'export')}`);
+        if (/cancelled/i.test((e && e.message) || '')) showInfo(`No recovery key was saved. ${ZK_FILE_LATER}`);
+        else {
+            showWarning('Your encryption key is ready, but no recovery key was saved. '
+                + `${zkHybridSaid(e, 'export')} ${ZK_FILE_LATER}`);
+        }
     }
 }
 

@@ -1013,10 +1013,19 @@ function settleConfirmModal() {
 
 // What the dialog asks, and the word on its button. Every question is written here, so none keeps the word of the
 // one before it ("Delete for me" on New folder).
-function writeConfirmModal(title, message, act) {
+// `problem`: why what was typed before did not do, where the question is asked again. It stands over the field.
+function writeConfirmModal(title, message, act, problem = null) {
+    writeConfirmProblem(problem);
     document.getElementById('confirm-modal-title').textContent = title;
     document.getElementById('confirm-modal-message').textContent = message;
     document.getElementById('confirm-modal-confirm-btn').textContent = act || 'Confirm';
+}
+
+function writeConfirmProblem(problem) {
+    const why = document.getElementById('confirm-modal-problem');
+    if (!why) return;
+    why.textContent = problem || '';
+    why.hidden = !problem;
 }
 
 function showConfirm(message, title = 'Confirm Action', requireInput = null, confirmLabel = null) {
@@ -1117,7 +1126,7 @@ function showConfirm(message, title = 'Confirm Action', requireInput = null, con
 // Prompt the user for a value (reuses the confirm modal). Resolves to the entered
 // string, or null if cancelled. Unlike showConfirm, this RETURNS THE INPUT VALUE.
 function showPrompt(message, title = 'Enter value', options = {}) {
-    const { password = false, placeholder = '', defaultValue = '', confirmLabel = null } = options;
+    const { password = false, placeholder = '', defaultValue = '', confirmLabel = null, problem = null } = options;
     return new Promise((resolve) => {
         const modal = document.getElementById('confirm-modal');
         const inputEl = document.getElementById('confirm-modal-input');
@@ -1127,7 +1136,8 @@ function showPrompt(message, title = 'Enter value', options = {}) {
         if (!modal) { resolve(null); return; }
         settleConfirmModal();
 
-        writeConfirmModal(title, message, confirmLabel);
+        writeConfirmModal(title, message, confirmLabel, problem);
+        if (problem) inputEl.setAttribute('aria-describedby', 'confirm-modal-problem');
         inputEl.style.display = 'block';
         inputEl.type = password ? 'password' : 'text';
         // This one <input> is reused for every prompt, including the ZK master passphrase. Mark a
@@ -1157,6 +1167,8 @@ function showPrompt(message, title = 'Enter value', options = {}) {
             inputEl.value = '';
             inputEl.type = 'text';
             inputEl.style.display = 'none';
+            inputEl.removeAttribute('aria-describedby');
+            writeConfirmProblem(null);
             confirmBtn.removeEventListener('click', onConfirm);
             cancelBtn.removeEventListener('click', onCancel);
             closeBtn.removeEventListener('click', onCancel);
@@ -18857,6 +18869,28 @@ function zkPassphraseProblem(pass) {
     });
 }
 
+// Ask for a new passphrase and for it once more. One that will not do is asked for again, with the reason in the
+// window: only Cancel ends it, for the person has come through several questions to get here. `words`: the question, its
+// title, the question for it once more, its title, and what it is called. `other`, called `otherName`: a passphrase the
+// new one may not be. No passphrase is put back into the field.
+async function zkAskNewPassphrase(step, words, { other = null, otherName = '', cancelled = 'Cancelled.' } = {}) {
+    const [question, title, again, againTitle, called = 'The passphrase'] = words;
+    for (let problem = null; ;) {
+        const next = await step(() => showPrompt(question, title, { password: true, problem }));
+        if (next === null) throw new Error(cancelled);
+        if (!next && problem) continue;   // the second half of a double click: the reason stays the one it was
+        problem = zkPassphraseProblem(next);
+        if (problem) problem = problem.replace('The passphrase', called);
+        else if (next === other) problem = `${called} must be different from ${otherName}.`;
+        else {
+            const confirm = await step(() => showPrompt(again, againTitle, { password: true }));
+            if (confirm === null) throw new Error(cancelled);
+            if (confirm === next) return next;
+            problem = 'The two entries do not match. Enter the passphrase again.';
+        }
+    }
+}
+
 // A passphrase that unlocked the key but would be refused as a new one: the person is told once per
 // session, and nothing stops the unlock.
 let _zkWeakPassphraseTold = false;
@@ -18970,16 +19004,10 @@ async function zkRegisterNewKeypair() {
         'Zero-knowledge: your passphrase cannot be recovered'
     ));
     if (!acknowledged) throw new Error('Setup cancelled.');
-    const pass = await step(() => showPrompt(
+    const pass = await zkAskNewPassphrase(step, [
         'Create a passphrase to protect your encryption key: at least 12 characters, and not a common one. You will need it to open zero-knowledge vaults — it CANNOT be recovered if lost.',
-        'Set up encryption key', { password: true }
-    ));
-    if (pass === null) throw new Error('Setup cancelled.');
-    const passProblem = zkPassphraseProblem(pass);
-    if (passProblem) throw new Error(passProblem);
-    const confirm = await step(() => showPrompt('Re-enter your passphrase to confirm.', 'Confirm passphrase', { password: true }));
-    if (confirm === null) throw new Error('Setup cancelled.');
-    if (confirm !== pass) throw new Error('Passphrases do not match.');
+        'Set up encryption key', 'Re-enter your passphrase to confirm.', 'Confirm passphrase',
+    ], { cancelled: 'Setup cancelled.' });
 
     const kp = await step(() => lib.generateKeypair());
     const publicPem = await step(() => lib.exportPublicKeyPEM(kp.publicKey));
@@ -19063,13 +19091,9 @@ async function zkChangePassphrase() {
         throw new Error(safeMessageForCode(e && e.code, 'change'));   // the browser's fault, not the key's
     }
     if (!isAccounts) throw new Error(safeMessageForCode('KEY_MISMATCH', 'change'));
-    const next = await step(() => showPrompt('Enter a NEW passphrase. It protects your key and CANNOT be recovered if lost.', 'New passphrase', { password: true }));
-    if (next === null) throw new Error('Cancelled.');
-    const nextProblem = zkPassphraseProblem(next);
-    if (nextProblem) throw new Error(nextProblem);
-    const confirm = await step(() => showPrompt('Re-enter your NEW passphrase to confirm.', 'Confirm new passphrase', { password: true }));
-    if (confirm === null) throw new Error('Cancelled.');
-    if (confirm !== next) throw new Error('Passphrases do not match.');
+    const next = await zkAskNewPassphrase(step, [
+        'Enter a NEW passphrase. It protects your key and CANNOT be recovered if lost.', 'New passphrase',
+        'Re-enter your NEW passphrase to confirm.', 'Confirm new passphrase']);
 
     const enc = await step(() => zkWrapPrivateKey(pem, next));  // legacy shape, or v1 when enabled
     // Re-wrapping replaces the account's only copy, so prove possession of the registered key.
@@ -19125,13 +19149,10 @@ async function zkExportRecoveryKey() {
         throw new Error(safeMessageForCode(e && e.code, 'export'));   // the browser's fault, not the key's
     }
     if (!isAccounts) throw new Error(safeMessageForCode('KEY_MISMATCH', 'export'));
-    const rec = await step(() => showPrompt('Choose a RECOVERY passphrase. Store it somewhere safe and SEPARATE from your normal passphrase — it protects the recovery key you are about to download.', 'Recovery passphrase', { password: true }));
-    if (rec === null) throw new Error('Cancelled.');
-    const recProblem = zkPassphraseProblem(rec);
-    if (recProblem) throw new Error(recProblem.replace('The passphrase', 'The recovery passphrase'));
-    const confirm = await step(() => showPrompt('Re-enter your RECOVERY passphrase to confirm.', 'Confirm recovery passphrase', { password: true }));
-    if (confirm === null) throw new Error('Cancelled.');
-    if (confirm !== rec) throw new Error('Passphrases do not match.');
+    const rec = await zkAskNewPassphrase(step, [
+        'Choose a RECOVERY passphrase. Store it somewhere safe and SEPARATE from your normal passphrase — it protects the recovery key you are about to download.',
+        'Recovery passphrase', 'Re-enter your RECOVERY passphrase to confirm.', 'Confirm recovery passphrase',
+        'The recovery passphrase']);
 
     const enc = await step(() => zkWrapPrivateKey(pem, rec));  // legacy shape, or v1 when enabled
     await step(() => beside.stillStored(priv.encrypted_private_key));
@@ -19224,13 +19245,9 @@ async function zkRestoreFromRecoveryKey(kitText) {
     if (!isAccounts) {
         throw new Error("This recovery key does not match your account's encryption key and cannot be restored.");
     }
-    const next = await step(() => showPrompt('Set a NEW encryption passphrase. It replaces your forgotten one and CANNOT be recovered if lost.', 'New passphrase', { password: true }));
-    if (next === null) throw new Error('Cancelled.');
-    const nextProblem = zkPassphraseProblem(next);
-    if (nextProblem) throw new Error(nextProblem);
-    const confirm = await step(() => showPrompt('Re-enter your NEW passphrase to confirm.', 'Confirm new passphrase', { password: true }));
-    if (confirm === null) throw new Error('Cancelled.');
-    if (confirm !== next) throw new Error('Passphrases do not match.');
+    const next = await zkAskNewPassphrase(step, [
+        'Set a NEW encryption passphrase. It replaces your forgotten one and CANNOT be recovered if lost.',
+        'New passphrase', 'Re-enter your NEW passphrase to confirm.', 'Confirm new passphrase']);
 
     const enc = await step(() => zkWrapPrivateKey(pem, next));
     // Recovery works precisely because a valid kit reconstructs the SAME key: the key recovered

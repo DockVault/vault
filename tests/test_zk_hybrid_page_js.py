@@ -410,9 +410,6 @@ def test_an_older_key_changed_elsewhere_meanwhile_is_not_written_over(page, flow
 
 @pytest.mark.parametrize("name, says, asked", [
     ("wrong passphrase", "Incorrect current passphrase", 1),
-    ("typed differently", "Passphrases do not match.", 3),
-    ("the same passphrase", "The passphrase must be different from the one you have now.", 2),
-    ("refused by the rule", "The passphrase is too short.", 2),
     ("cancelled", "Cancelled.", 2),
     ("locked meanwhile", "Your encryption key was locked before this was finished.", 3),
     ("a request it could not read", "This page sent a request the server could not read.", 3),
@@ -422,6 +419,73 @@ def test_a_passphrase_that_is_not_changed(page, name, says, asked):
     got = page["change"][name]
     assert got["got"].startswith(says) and got["titles"] == CHANGE[:asked]
     assert got["same"] and not got["opensWithNew"] and not got["unlocked"]
+
+
+SHORT = "The passphrase is too short."
+DIFFERENTLY = "The two entries do not match. Enter the passphrase again."
+THE_SAME = "The passphrase must be different from the one you have now."
+ASKED, ONCE_MORE = CHANGE[1:]
+
+
+@pytest.mark.parametrize("name, questions, reasons", [
+    ("refused by the rule", [ASKED, ASKED, ONCE_MORE], [SHORT]),
+    ("the same passphrase", [ASKED, ASKED, ONCE_MORE], [THE_SAME]),
+    ("typed differently", [ASKED, ONCE_MORE, ASKED, ONCE_MORE], [DIFFERENTLY]),
+    ("three times", [ASKED, ASKED, ASKED, ASKED, ONCE_MORE, ASKED, ONCE_MORE],
+     [SHORT, SHORT, THE_SAME, DIFFERENTLY]),
+])
+def test_a_new_passphrase_that_will_not_do_is_asked_for_again_with_the_reason(page, name, questions, reasons):
+    """The window comes back; the person does not begin all over. An empty field, as after a double click, leaves the
+    reason as it is. (mutation: end it at the first bad entry -> red.)"""
+    got = page["change"][name]
+    assert (got["got"], got["titles"]) == ("done", [CHANGE[0], *questions])
+    assert got["again"] == [["New passphrase", why] for why in reasons]
+    assert got["opensWithNew"] and got["unlocked"] and got["warned"] == []
+
+
+@pytest.mark.parametrize("name, questions", [
+    ("refused by the rule", [ASKED, ASKED]), ("the same passphrase", [ASKED, ASKED]),
+    ("typed differently", [ASKED, ONCE_MORE, ASKED]),
+])
+def test_cancel_in_the_window_that_came_back_changes_nothing(page, name, questions):
+    got = page["change"][f"{name}, then cancelled"]
+    assert (got["got"], got["titles"]) == ("Cancelled.", [CHANGE[0], *questions])
+    assert got["same"] and not got["opensWithNew"] and not got["unlocked"] and got["warned"] == []
+
+
+SET_UP = ["ask: Set up encryption key", "ask: Confirm passphrase"]
+
+
+@pytest.mark.parametrize("name, questions, why", [
+    ("refused by the rule", [SET_UP[0], *SET_UP], SHORT), ("typed differently", [*SET_UP, *SET_UP], DIFFERENTLY),
+])
+def test_the_first_set_up_asks_again_too(page, name, questions, why):
+    got = page["setUp"][name]
+    assert (got["got"], got["unlocked"], got["asked"][1:]) == ("done", True, questions)
+    assert (got["again"], got["warned"]) == ([["Set up encryption key", why]], [])
+    left = page["setUp"]["refused by the rule, then cancelled"]
+    assert (left["got"], left["unlocked"], left["asked"][1:]) == ("Setup cancelled.", False, [SET_UP[0]] * 2)
+    assert (left["format"], left["warned"], left["informed"]) == (None, [], []), "a key was stored, or something said"
+
+
+LATER = "You can save one later under Your account, Encryption key, Export recovery key."
+
+
+def test_a_set_up_does_not_end_without_a_file_because_a_passphrase_was_used_twice(page):
+    """The person has come through six questions by then, and the file is the only way back."""
+    got = page["setUp"]["one passphrase for both"]
+    assert (got["got"], got["titles"]) == ("done", [OFFER, KIT[0], *KIT, FILE])
+    assert got["again"] == [["Recovery passphrase",
+                             "The recovery passphrase must be different from your encryption passphrase."]]
+    assert (len(got["files"]), got["acknowledged"], got["warned"], got["informed"]) == (1, True, [], [])
+
+
+def test_whoever_ends_a_set_up_without_a_file_is_told_where_to_save_one_later(page):
+    got = page["setUp"]["one passphrase for both, then cancelled"]
+    assert (got["got"], got["unlocked"], got["rows"], got["files"]) == ("done", True, ["1 active"], [])
+    assert (got["informed"], got["warned"]) == ([f"No recovery key was saved. {LATER}"], [])
+    # Who says no to the question itself has read it there.
+    assert page["setUp"]["no recovery key now"]["offered"].endswith(f"{LATER} <Save it now>")
 
 
 def test_a_passphrase_is_changed_without_the_post_quantum_key_only_after_both_questions(page):
@@ -503,8 +567,8 @@ def test_giving_a_key_up_is_not_said_to_shut_anybody_out(page):
 
 def test_the_recovery_passphrase_does_not_become_the_passphrase_of_the_key(page):
     got = page["restore"]["the recovery passphrase again"]
-    assert got["got"] == "The passphrase must be different from your recovery passphrase."
-    assert (got["titles"], got["same"]) == (RESTORE[:2], True)
+    assert got["again"] == [["New passphrase", "The passphrase must be different from your recovery passphrase."]]
+    assert (got["got"], got["titles"], got["opensWithNew"]) == ("done", [*RESTORE[:2], *RESTORE[1:]], True)
 
 
 def test_what_is_lost_is_named_and_must_be_typed(page):
@@ -582,8 +646,9 @@ def test_an_exported_recovery_key(page, name, titles, kit, acknowledged):
 def test_a_recovery_key_never_has_the_passphrase_of_the_key_itself(page):
     """Whoever learned the one would have the other, and a passphrase that is forgotten would lose both."""
     got = page["exported"]["one passphrase for both"]
-    assert got["got"].endswith("The recovery passphrase must be different from your encryption passphrase."), got
-    assert (got["titles"], got["files"]) == (["ask: Export recovery key", "ask: Recovery passphrase"], 0)
+    assert got["again"] == [["Recovery passphrase",
+                             "The recovery passphrase must be different from your encryption passphrase."]]
+    assert (got["got"], got["titles"], got["files"]) == ("done", ["ask: Export recovery key", KIT[0], *KIT, FILE], 1)
 
 
 def test_what_the_key_window_says(page):
@@ -731,9 +796,9 @@ def test_the_key_window_opened_twice_at_once_says_everything_once(page):
     assert page["working"]["twice"] == [2, 3]
 
 
-@pytest.mark.parametrize("name, least, uses", [("setUp", 34, 30), ("unlock", 4, 6), ("finish", 15, 19),
+@pytest.mark.parametrize("name, least, uses", [("setUp", 37, 30), ("unlock", 4, 6), ("finish", 15, 19),
                                                ("finishNow", 14, 10),
-                                               ("change", 18, 18), ("goOn", 40, 38), ("exported", 18, 16),
+                                               ("change", 19, 18), ("goOn", 40, 38), ("exported", 18, 16),
                                                ("restore", 40, 38)])
 def test_a_sign_out_at_any_moment_ends_it_there(name, least, uses):
     """No later question, request, key, file or sentence: the next person on the tab sees nothing of it. At each

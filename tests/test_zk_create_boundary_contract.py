@@ -105,13 +105,15 @@ def test_first_identity_key_registration_remains_interactive_and_pop_bound():
 
     # Each await is a step of the setup, which a sign-out ends (_zkSteps).
     warning = registration.index("await step(() => showConfirm(")
-    first_prompt = registration.index("await step(() => showPrompt(")
+    first_prompt = registration.index("await zkAskNewPassphrase(step, [")
     key_generation = registration.index("await step(() => lib.generateKeypair())")
     challenge = registration.index("'/ecc/keys/register/challenge'")
     proof = registration.index("await step(() => lib.computeRegistrationPoP(")
     register = registration.index("'/ecc/keys/register'")
 
-    assert registration.count("await step(() => showPrompt(") >= 2
+    # It asks for the passphrase and for it once more.
+    asks = _between("async function zkAskNewPassphrase(", "// A passphrase that unlocked the key")
+    assert asks.count("await step(() => showPrompt(") == 2
     assert warning < first_prompt < key_generation < challenge < proof < register
 
 

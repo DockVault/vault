@@ -448,11 +448,9 @@ def test_every_fetch_of_the_envelope_goes_through_the_hold():
 
 
 def test_every_new_passphrase_passes_the_rule_and_an_old_one_is_only_nudged():
-    for name, var in (("zkRegisterNewKeypair", "pass"), ("zkChangePassphrase", "next"),
-                      ("zkExportRecoveryKey", "rec"), ("zkRestoreFromRecoveryKey", "next")):
-        fn = _function(name)
-        assert f"Problem = zkPassphraseProblem({var});" in fn, name
-        assert f"{var}.length < 8" not in fn, name
+    for name in ("zkRegisterNewKeypair", "zkChangePassphrase", "zkExportRecoveryKey", "zkRestoreFromRecoveryKey"):
+        assert _function(name).count("await zkAskNewPassphrase(step, [") == 1, name
+    assert "problem = zkPassphraseProblem(next);" in _function("zkAskNewPassphrase")
     unlock = _function("_zkUnlockOnce")
     # After the key is in memory: the unlock has already succeeded when the person is told.
     assert "    zkNudgeWeakPassphrase(pass);\n    return zkState.privateKey;\n}\n" in unlock

@@ -62,7 +62,7 @@ const SHIPPED = ['ZK_MISMATCH_SENTENCE', 'ZK_AUTH_SENTENCE', 'SET_UP_TWO_FACTOR'
     'zkFetchPrivateEnvelope', '_zkUnlockOnce', 'zkRegisterNewKeypair', 'zkChangePassphrase', 'zkExportRecoveryKey',
     'zkRestoreFromRecoveryKey', 'zkPutPrivateEnvelope', 'zkWrapPrivateKey', 'zkIsPossessionChallengeRefusal',
     'errorKind', 'safeMessageForCode', 'isCodedCryptoError', 'formatBytes', 'zkBeside', 'refreshEncryptionKeyStatus',
-    'openEncryptionKeyModal', 'setupEncryptionKey',
+    'openEncryptionKeyModal', 'setupEncryptionKey', 'zkAskNewPassphrase',
 ].map(shipped).join('');
 
 /** The server with the routes an account begins with, its list of vaults and the keys of those. */
@@ -99,6 +99,7 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
     const files = [];
     const headers = [];
     const waits = [];
+    const again = [];   // each question that came back, with the reason in its window
     const alive = new Set();
     const make = lib.hybridKeyOfEnvelope.bind(lib);
     lib.hybridKeyOfEnvelope = async (...args) => { const key = await make(...args); alive.add(key); return key; };
@@ -141,8 +142,9 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
             stop();
         }
     };
-    const dialog = (kind, message, title) => {
+    const dialog = (kind, message, title, problem = null) => {
         shown.push([kind, title, message]);
+        if (problem) again.push([title, problem]);
         event(`${kind}: ${title}`);
         if (stopAt !== null && events.length >= stopAt) return Promise.resolve(kind === 'ask' ? null : false);
         const given = says[title];
@@ -174,7 +176,7 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
             return { ok: status < 400, status, text: async () => JSON.stringify(body), headers: {
                 get: name => ({ 'content-type': 'application/json', 'Retry-After': wait }[name] || null) } };
         },
-        showPrompt: (message, title) => dialog('ask', message, title),
+        showPrompt: (message, title, { problem }) => dialog('ask', message, title, problem),
         showConfirm: (message, title, typed, button) => dialog('confirm', message + (typed ? ` [${typed}]` : '')
             + (button ? ` <${button}>` : ''), title),
         showWarning: message => shown.push(['warning', message]),
@@ -221,8 +223,8 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
             signOut() { zkResetKeys(); _zkSignOuts += 1; _sessionsEnded += 1; _zkUnlockInFlight = null; },
         };`)(...names.map(name => env[name])));
     const inMemory = () => alive.size + secrets.filter(s => s.some(b => b)).length;
-    return Object.assign(p, { left: inMemory, server, events, calls, shown, files, headers, waits, state: env.state,
-        lib,
+    return Object.assign(p, { left: inMemory, server, events, calls, shown, files, headers, waits, again, lib,
+        state: env.state,
         titles: () => events.filter(e => /^(ask|confirm): /.test(e)),
         read: () => shown.filter(([kind]) => kind === 'confirm').map(([, , text]) => text),
         warned: () => shown.filter(([kind]) => kind === 'warning').map(([, text]) => text) });
@@ -245,9 +247,10 @@ const SAVE_KIT = {
     'Save a recovery key': true, 'Recovery passphrase': 'recovery', 'Confirm recovery passphrase': 'recovery',
     'Check the file': true,
 };
+const RULE = text => (text === 'short' ? 'The passphrase is too short.' : null);
 const UNLOCK = { 'Unlock encryption key': 'old' };
 const CHANGE = { 'Change passphrase': 'old', 'New passphrase': 'new', 'Confirm new passphrase': 'new' };
-const SAME_KIT = { ...SAVE_KIT, 'Recovery passphrase': 'old', 'Confirm recovery passphrase': 'old' };
+const SAME_KIT = { ...SAVE_KIT, 'Recovery passphrase': ['old', 'recovery'] };
 const EXPORT = { 'Export recovery key': 'old', ...SAVE_KIT };
 const RESTORE = { 'Restore access': 'recovery', 'New passphrase': 'new', 'Confirm new passphrase': 'new' };
 
@@ -329,9 +332,12 @@ const scenarios = {
                     return answer(route, options);
                 };
             }
-            const p = tab(server, { ...NEW_KEY, ...says }, { lib });
+            const p = tab(server, { ...NEW_KEY, ...says }, { lib, ...(how.rule ? { passphraseRule: RULE } : {}) });
             const got = await run(p, 'unlock', () => p.zkRegisterNewKeypair());
-            out[name] = { got, titles: p.titles().slice(3), rows: rows(server), format: formatOf(server.text),
+            out[name] = { got, titles: p.titles().slice(3), rows: rows(server),
+                format: server.text ? formatOf(server.text) : null, asked: p.titles(), again: p.again,
+                offered: (p.shown.find(([, title]) => title === 'Save a recovery key') || [])[2],
+                informed: p.shown.filter(([kind]) => kind === 'info').map(([, text]) => text),
                 unlocked: !!p.zkState.privateKey, warned: p.warned(), left: p.left(), files: p.files.map(f => f[0]),
                 acknowledged: server.rows.some(r => !!r.kit),
                 console: p.shown.filter(([kind]) => kind === 'console').map(([, text]) => text),
@@ -341,6 +347,13 @@ const scenarios = {
         const EARLY = 'Do you use DockVault only in the browser?';
         await Promise.all([
             from('made at once', {}, SAVE_KIT),
+            from('typed differently', { older: true }, { 'Set up encryption key': ['new', 'old'],
+                'Confirm passphrase': ['newer', 'old'] }),
+            from('refused by the rule', { older: true }, { 'Set up encryption key': ['short', 'old'] }, { rule: true }),
+            from('refused by the rule, then cancelled', { older: true },
+                { 'Set up encryption key': ['short', null] }, { rule: true }),
+            from('one passphrase for both', {}, SAME_KIT),
+            from('one passphrase for both, then cancelled', {}, { ...SAVE_KIT, 'Recovery passphrase': ['old', null] }),
             from('made by another tab', {}, SAVE_KIT, { anotherTab: true }),
             from('no recovery key now', {}, { 'Save a recovery key': false }),
             from('file not found again', {}, { ...SAVE_KIT, 'Check the file': false }),
@@ -487,7 +500,7 @@ const scenarios = {
             const got = await run(p, 'change', () => p.zkChangePassphrase());
             const again = tab(server, { 'Unlock encryption key': 'new' });
             out[name] = { got, titles: p.titles(), same: server.text === before, format: formatOf(server.text),
-                rows: rows(server), read: p.read(), left: p.left(), warned: p.warned(),
+                rows: rows(server), read: p.read(), left: p.left(), warned: p.warned(), again: p.again,
                 script: !!p.zkState.privateKey && p.zkState.privateKey.extractable, armed: p.armed || 0,
                 unlocked: !!p.zkState.privateKey,
                 releases: server.releases,
@@ -501,7 +514,8 @@ const scenarios = {
         const loss = { vaults: [{ vault_id: 'one', whole: true, files: 0, epochs: [1] }], links_lost: 0 };
         await Promise.all([
             from('changed', {}),
-            from('the same passphrase', {}, { 'New passphrase': 'old' }),
+            from('the same passphrase', {}, { 'New passphrase': ['old', 'new'] }),
+            from('the same passphrase, then cancelled', {}, { 'New passphrase': ['old', null] }),
             from('key in use missing, goes on', { ...bare, loss }, GO_ON),
             from('key in use missing, has a file', { ...bare, loss }, { 'Do you have a recovery key file?': false }),
             from('key in use missing, not confirmed', { ...bare, loss }, { ...GO_ON, 'Go on and lose access?': false }),
@@ -520,9 +534,16 @@ const scenarios = {
                 lib.writePrivateEnvelope = async (...given) => ({ ...await write(...given), droppedUnlocks: true });
             } }),
             from('wrong passphrase', {}, { 'Change passphrase': 'x' }),
-            from('typed differently', {}, { 'Confirm new passphrase': 'newer' }),
+            from('typed differently', {}, { 'New passphrase': ['other', 'new'], 'Confirm new passphrase': ['newer',
+                'new'] }),
+            from('typed differently, then cancelled', {}, { 'New passphrase': ['new', null],
+                'Confirm new passphrase': 'newer' }),
+            from('three times', {}, { 'New passphrase': ['short', '', 'old', 'other', 'new'],
+                'Confirm new passphrase': ['newer', 'new'] }, { passphraseRule: RULE }),
             from('after a lock', {}, {}, { first: async (p) => { await p.zkExportRecoveryKey(); p.lock(); } }),
-            from('refused by the rule', {}, {}, { passphraseRule: () => 'The passphrase is too short.' }),
+            from('refused by the rule', {}, { 'New passphrase': ['short', 'new'] }, { passphraseRule: RULE }),
+            from('refused by the rule, then cancelled', {}, { 'New passphrase': ['short', null] },
+                { passphraseRule: RULE }),
             from('cancelled', {}, { 'New passphrase': null }),
             from('held back', { heldBack: true }),
             from('no second factor given', { fault: secondFactor('step_up_required') }),
@@ -570,6 +591,7 @@ const scenarios = {
             const again = tab(server, { 'Unlock encryption key': 'new' });
             out[name] = { got, titles: p.titles(), rows: rows(server), same: server.text === before,
                 format: formatOf(server.text), left: p.left(), warned: p.warned(), releases: server.releases,
+                again: p.again,
                 asked: (p.shown.find(([, title]) => title === LOSS) || [])[2],
                 known: (p.shown.find(([, title]) => title === KNOWN) || [])[2],
                 unlocked: !!p.zkState.privateKey,
@@ -581,7 +603,7 @@ const scenarios = {
         const loss = { vaults, links_lost: 2 };
         await Promise.all([
             from('newest file', 'newest', {}),
-            from('the recovery passphrase again', 'newest', {}, { 'New passphrase': 'recovery' }),
+            from('the recovery passphrase again', 'newest', {}, { 'New passphrase': ['recovery', 'new'] }),
             from('while the stored key is held back', 'newest', { heldBack: true }),
             from('stored key damaged', 'newest', { text: '{"v":0}' }),
             from('early file, no post-quantum key', 'early', { hybrid: false }),
@@ -704,6 +726,7 @@ const scenarios = {
             p.events.length = 0;
             const got = await run(p, 'export', () => p.zkExportRecoveryKey());
             out[name] = { got, titles: p.titles(), files: p.files.length, warned: p.warned(), left: p.left(),
+                again: p.again,
                 looks: p.events.filter(e => e === 'GET /ecc/keys/private').length,
                 kit: p.files.length ? p.lib.parseRecoveryKitFile(p.files[0][1]).kit.version : null,
                 acknowledged: server.rows.some(r => !!r.kit) };
@@ -892,7 +915,8 @@ const scenarios = {
             'Restore and lose access?': true };
         const operations = {
             setUp: [async () => ({ server: new Account(checks, { state: 'waiting', offered: true }) }),
-                { ...NEW_KEY, 'Do you use DockVault only in the browser?': true, ...SAVE_KIT },
+                { ...NEW_KEY, 'Set up encryption key': ['new', 'old'], 'Confirm passphrase': ['newer', 'old'],
+                    'Do you use DockVault only in the browser?': true, ...SAME_KIT },
                 p => p.zkRegisterNewKeypair()],
             unlock: [account, UNLOCK, p => p.zkEnsureUnlocked()],
             finish: [() => account({ hybrid: false }), UNLOCK,
@@ -903,7 +927,7 @@ const scenarios = {
                     await settled();
                     if (theButton(p)) await theButton(p).onclick();
                 }],
-            change: [account, CHANGE, p => p.zkChangePassphrase()],
+            change: [account, { ...CHANGE, 'New passphrase': ['old', 'new'] }, p => p.zkChangePassphrase()],
             goOn: [async () => account({ text: (await originals()).plain.text,
                 loss: { vaults: [{ vault_id: 'one', whole: true, files: 1, epochs: [1] }], links_lost: 0 } }),
             { ...CHANGE, 'Do you have a recovery key file?': true, 'Go on and lose access?': true, ...SAVE_KIT },

@@ -482,7 +482,7 @@ def _function(source: str, name: str) -> str:
 
 
 PAGE_FUNCTIONS = ("_zkLeftBehind", "_zkSteps", "_zkUnlockOnce", "zkChangePassphrase", "zkExportRecoveryKey",
-                  "zkRestoreFromRecoveryKey")
+                  "zkRestoreFromRecoveryKey", "zkAskNewPassphrase")
 
 PAGE_HARNESS = """
 const { webcrypto } = require('crypto');

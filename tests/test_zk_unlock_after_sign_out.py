@@ -262,7 +262,7 @@ def test_a_name_index_key_minted_across_a_sign_out_is_kept_in_the_cache_it_was_m
 # request, derivation and import is held until the test answers it, in the order the operation asks.
 KEYOPS_SHIPPED = "".join(_function(n) for n in (
     "_zkLeftBehind", "_zkSteps", "zkRegisterNewKeypair", "zkChangePassphrase", "zkExportRecoveryKey",
-    "zkRestoreFromRecoveryKey"))
+    "zkRestoreFromRecoveryKey", "zkAskNewPassphrase"))
 
 KEYOPS_HARNESS = """
 let _zkUnlockInFlight = null;
