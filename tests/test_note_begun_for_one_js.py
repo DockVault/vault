@@ -93,6 +93,26 @@ def test_what_comes_late_for_one_link_does_nothing_to_the_form_of_the_next():
     assert (got["making"], got["over"]) == (False, True) and got["sent"] == []
 
 
+def test_what_a_lock_needs_to_know_is_kept():
+    """NotesPage.keyLocked goes by these: what the editor began with, whether a question names a note, and whether the
+    link in the form is an encrypted one, also where that shows only while it is made. Mutations: each left out, a
+    question over still taken for open: each caught."""
+    got = _page(r"""
+    openNoteEditor(one); out.began = state.noteEdited.began;
+    const ask = [];
+    global.showConfirm = async (text) => { ask.push([text.includes('one'), state.noteQuestion]); return false; };
+    await deleteNoteItem('one', 'one'); out.ask = [ask, state.noteQuestion];
+    await editNote({ ...one, older: true }); out.older = ask.pop()[1];
+    await openNotePublicLink('one'); out.form = [state.noteLinkForm.sealed];
+    NotesPage.sealsLink = () => true;
+    NotesPage.sealLink = async () => ({ id: 'link-one', sealed: {}, key: 'k' });
+    await make(); out.form.push(state.noteLinkForm.sealed);
+    await openNotePublicLink('two'); out.form.push(state.noteLinkForm.sealed);
+    """)
+    assert got["began"] == ["one", "first"] and got["ask"] == [[[True, True]], False] and got["older"] is True
+    assert got["form"] == [False, True, True]
+
+
 def test_an_editor_that_had_to_wait_does_not_open_over_another_ones_text():
     got = _page(r"""
     NotesPage.sealsNew = () => true;

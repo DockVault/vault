@@ -217,7 +217,7 @@ def test_a_lock_takes_the_dialogs_with_words_away(did):
     assert did["a_lock_takes_the_dialogs_with_words_away"] == {
         "same": [False, "", "", False], "typed": [True, "secret", "text and more", True], "saving": kept,
         "another": kept, "readable": kept, "closed": [False, "", "", False],
-        "other": [True, 0], "question": [False, "", [["taken back"]]], "link": [False, "", "", "", None]}
+        "other": [True, 'Delete note "secret"?', 0], "question": [False, "", [["taken back"]]], "link": [False, "", "", "", None]}
 
 
 def test_a_yes_is_for_the_list_that_was_shown(did):

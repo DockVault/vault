@@ -327,7 +327,7 @@ const SCENARIOS = {
         ask.textContent = 'Delete note "secret"?';
         ask.classList.add('active');
         lock();                                                 // a question about something else stays
-        out.other = [ask.classList.contains('active'), t.said.length];
+        out.other = [ask.classList.contains('active'), ask.textContent, t.said.length];
         state.noteQuestion = true;
         lock();
         state.noteQuestion = false;
