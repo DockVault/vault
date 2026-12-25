@@ -2412,7 +2412,8 @@ def _signed(db, uid, mfa=True):
     return user
 
 
-def test_a_room_that_asks_for_a_second_factor_refuses_every_sign_in_without_one(deal):
+def test_a_room_that_asks_for_a_second_factor_refuses_every_sign_in_without_one(deal, monkeypatch):
+    from app.core import webauthn_settings
     w = deal
     cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
     with w.factory() as db:
@@ -2423,6 +2424,13 @@ def test_a_room_that_asks_for_a_second_factor_refuses_every_sign_in_without_one(
         assert _status(R.set_second_factor, db, _signed(db, w.bob), w.rid, True)[0] == 403
         room, without = R.set_second_factor(db, _signed(db, w.ada), w.rid, True)
         assert room.require_second_factor is True and without == 3        # ada, bob, eve: none holds a factor
+        # Bob takes a passkey from the vault's offer: signing in with it opens the room to him.
+        monkeypatch.setattr(webauthn_settings, "address_now", lambda: "vault.example.test")
+        db.add(m.WebAuthnCredential(id=uuid.uuid4(), user_id=w.bob, credential_id=b"bobs", public_key_cose=b"key",
+                                    cose_alg=-7, rp_id="vault.example.test", uv_initialized=True,
+                                    created_at=datetime.utcnow(), asked_after_password=False))
+        db.commit()
+        assert R.set_second_factor(db, _signed(db, w.ada), w.rid, True)[1] == 2
     vaults = 0
     for mfa in (False, True):
         with w.factory() as db:

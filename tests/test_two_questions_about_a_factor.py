@@ -353,6 +353,26 @@ def test_sftp_under_temporary_credentials_only_is_as_before_the_offer(db):
     assert S._mfa_sftp_requires_temp_cred(db, offered) is True
 
 
+def test_a_provider_and_a_held_sign_in_take_an_offered_key_for_no_factor(db, monkeypatch):
+    """Where the account holds a factor of its own, a provider that linked it by address is not believed about its
+    own, and a held sign-in sets nothing up before that factor is given. An offered key is none: such an account goes
+    on as one without. Mutation: sign_in.holds_a_factor or the provider's question asked of what can be shown."""
+    from fastapi import HTTPException
+    from app.services import sign_in, sso_sign_in
+    offered, before, shown = _person(db, "offered"), _person(db, "before"), _person(db, "shown")
+    _key(db, offered)
+    _key(db, before, asked=None)
+    assert [sign_in.holds_a_factor(db, u) for u in (offered, before, shown)] == [False, True, False]
+    by_address = types.SimpleNamespace(linked_by=sso_sign_in.LINKED_BY_EMAIL)
+    assert [sso_sign_in.linked_on_the_providers_word(db, u, by_address) for u in (offered, before)] == [False, True]
+    monkeypatch.setattr(sign_in, "methods_so_far", lambda pending: [sign_in.PASSWORD])
+    monkeypatch.setattr(sign_in, "provider_of", lambda pending: None)
+    sign_in.refuse_enrollment_before_the_accounts_factor(db, offered, {"held": True})
+    with pytest.raises(HTTPException) as refused:
+        sign_in.refuse_enrollment_before_the_accounts_factor(db, before, {"held": True})
+    assert refused.value.status_code == 401 and "second factor first" in refused.value.detail
+
+
 # --------------------------------------------------------------------------- at the routes
 
 def _row(user, asked=False, **extra):

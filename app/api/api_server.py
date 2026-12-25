@@ -16515,7 +16515,7 @@ def _ask_for_the_passkey_a_demand_was_met_with(db, user, row, request) -> None:
         if not _demand_left_open_beside(db, user, row):
             return
         user_id, key_id = user.id, row.id
-        _sessions_turn(db, user_id)
+        _with_the_wait_of_the_loop(db, lambda: _sessions_turn(db, user_id))
         user = db.query(User).filter(User.id == user_id).populate_existing().first()
         row = db.query(WebAuthnCredential).filter(WebAuthnCredential.id == key_id).populate_existing().first()
         if user is None or row is None or not _demand_left_open_beside(db, user, row):

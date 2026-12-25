@@ -673,6 +673,21 @@ def test_a_link_needs_a_session_that_proved_the_password_and_the_factor(monkeypa
         h.session_claims = claims
         status, out = h.start_link(p)
         assert status == 403 and out["detail"]["reason"] == "password_proof_required", claims
+    # A passkey taken from the vault's offer is not asked for after the password, so no sign-in could have given it.
+    from app.core import webauthn_settings
+    from app.core.models import WebAuthnCredential
+    monkeypatch.setattr(webauthn_settings, "address_now", lambda: "vault.example.test")
+    key = types.SimpleNamespace(id=uuid.uuid4(), user_id=alice.id, rp_id="vault.example.test", uv_initialized=True, cose_alg=-7,
+                                retired_at=None, provisional_until=None, created_at=datetime.utcnow(),
+                                asked_after_password=False)
+    del h.db.rows_of(SecondFactorEnrollment)[:]
+    h.db.rows_of(WebAuthnCredential).append(key)
+    asked(**{"account.second_factor": False, "login": True})
+    h.session_claims = {"amr": ["pwd"]}
+    assert h.start_link(p)[0] == 200
+    key.asked_after_password = None
+    assert h.start_link(p)[1]["detail"]["reason"] == "second_factor_proof_required"
+    del toggles[:]
     h.session_claims = {"amr": ["pwd", "totp"], "mfa_at": 1}
     assert _call(h.S, "POST", f"/users/me/identities/{p.id}/start", {})[0] == 422          # the tab verifier is required
     alice._is_temp_session = True
