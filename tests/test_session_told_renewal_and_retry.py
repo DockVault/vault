@@ -443,7 +443,8 @@ out({ watch: Object.keys(watch).sort(), back, strange,
 def test_the_next_page_says_what_was_lost_with_the_session_by_either_way():
     """A message being written, a download under way, something still being saved under Your account: by the tab's
     storage, and by the tab's name when a refusal has emptied that. The name can add these three sentences and nothing
-    else. Mutation: the download left out of either way: caught."""
+    else. After a new password it can add a fourth: that passkeys go on signing in, which the storage names.
+    Mutation: the download left out of either way: caught."""
     keys = _slice("let _endedReason = '';", "// How long a sign-out waits for the notices")
     out = _node(r"""
 globalThis._nameNote = null;
@@ -452,12 +453,13 @@ globalThis.SIGNED_OUT_REASON_KEY = 'reason'; globalThis.SIGNED_OUT_TOLD_KEY = 't
 const kept = new Map();
 globalThis.sessionStorage = { setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) };
 vm.runInThisContext(""" + json.dumps(REASONS + keys + """
-globalThis.__end = (reason, unsent, stopped, unsaved) => {
+globalThis.__end = (reason, unsent, stopped, unsaved, keys) => {
     _endedReason = reason; _endedUnsent = unsent; _endedDownload = stopped; _endedUnsaved = unsaved;
+    _endedKeys = keys || '';
     _writeSignedOutKeys();
     const said = JSON.parse(window.name);
     globalThis._nameNote = { code: said.c, told: false, unsent: said.u === true, stopped: said.d === true,
-        unsaved: said.s === true };
+        unsaved: said.s === true, keys: said.k === true };
     return [_nameNoteReason(), window.name];
 };
 """) + r""", { filename: 'app-reasons.js' });
@@ -468,9 +470,10 @@ const ENDS = [['ended', SessionWatch.REASONS.ran_out, true, false],
     ['no_reason', '', true, false],
     ['download', SessionWatch.REASONS.ran_out, false, true],
     ['save', 'Your password was changed. Sign in again.', false, false, true],
-    ['both', '', true, true]];
-for (const [name, reason, unsent, stopped, unsaved] of ENDS) {
-    const [named, note] = globalThis.__end(reason, unsent, stopped, unsaved);
+    ['both', '', true, true],
+    ['passkeys', 'Your password was changed. Sign in again.', false, false, false, 'Your account keeps 1 passkey: Mac.']];
+for (const [name, reason, unsent, stopped, unsaved, keys] of ENDS) {
+    const [named, note] = globalThis.__end(reason, unsent, stopped, unsaved, keys);
     got[name] = { kept: kept.get('reason'), named, note: JSON.parse(note) };
 }
 out(got);
@@ -481,6 +484,10 @@ out(got);
     changed = "Your password was changed. Sign in again. What you were saving under Your account may not be saved."
     assert out == {
         "save": {"kept": changed, "named": changed, "note": {"c": "password_changed", "t": False, "s": True}},
+        "passkeys": {"kept": "Your password was changed. Sign in again. Your account keeps 1 passkey: Mac.",
+                     "named": "Your password was changed. Sign in again. Your passkeys still sign you in without the "
+                              "password. Look at them under Your account.",
+                     "note": {"c": "password_changed", "t": False, "k": True}},
         "ended": {"kept": f"{ran_out} {lost}", "named": f"{ran_out} {lost}",
                   "note": {"c": "ran_out", "t": False, "u": True}},
         "nothing": {"kept": ran_out, "named": ran_out, "note": {"c": "ran_out", "t": False}},
@@ -492,10 +499,10 @@ out(got);
         "both": {"kept": f"{lost} {cut}", "named": f"{lost} {cut}",
                  "note": {"c": "", "t": False, "u": True, "d": True}},
     }
-    # The name is read back as five plain facts, and a sign-out the person asked for never looks for a message, nor
+    # The name is read back as six plain facts, and a sign-out the person asked for never looks for a message, nor
     # says that it stopped a download or a save.
     assert ("note = { code, told: said.t === true, unsent: said.u === true, stopped: said.d === true,\n"
-            "                    unsaved: said.s === true };") in APP
+            "                    unsaved: said.s === true, keys: said.k === true };") in APP
     ending = APP[APP.index("\nfunction logout("):]
     assert ending.index("const stopped = !asked && _downloadsOfThisSession.size > 0;") < \
         ending.index("_downloadsOfThisSession.clear();"), "counted before they are put away"

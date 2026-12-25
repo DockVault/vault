@@ -8454,7 +8454,8 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
         if for_someone_else:
             # The sessions end; the account's passkeys and SSH keys do not, and sign in as before. The person is told.
             _remind_of_ssh_keys_once_committed(db, target)
-        return {}
+        # And whoever set or approved it is told which passkeys go on signing the account in without it.
+        return _passkeys_that_stay(db, target)
     if kind == cc.RESET_LINK:
         # Asked while the account could hold a password and approved after its provider stopped that (a request
         # held for a second administrator), or made by a caller that did not look: no link is made for an account
@@ -17903,6 +17904,8 @@ async def update_user(
     _announce_lost_standing(db, lost, request)
     handed_over = _hand_over_promotion_reset(db, taken_back, by=current_user, request=request)
 
+    # A new password is no answer to a passkey somebody made with the old one: whoever set it is told which there are.
+    stay = next((o.result.get("passkeys_that_stay") for kind, o in made if kind == "password"), None)
     if held:
         # Everything else in the request was saved; the held credential changes wait. 202 with the
         # account as it now stands, plus what is waiting and why.
@@ -17910,17 +17913,14 @@ async def update_user(
             _announce_held_change(db, outcome.change, user)
         answer = _with_details(db, current_user, UserResponse.model_validate(user), user.id)
         answer.promotion_password_reset = handed_over
-        if any(kind == "password" for kind, _outcome in made):
-            answer = answer.model_copy(update=_passkeys_that_stay(db, user))
+        answer.passkeys_that_stay = stay
         body = answer.model_dump(mode="json")
         body["held_changes"] = [_held_body(o, user, current_user.id) for o in held]
         body["message"] = " ".join(h["message"] for h in body["held_changes"])
         return JSONResponse(status_code=202, content=body)
     answer = _with_details(db, current_user, UserResponse.model_validate(user), user.id)
     answer.promotion_password_reset = handed_over
-    if any(kind == "password" for kind, _outcome in made):
-        # A new password is no answer to a passkey somebody made with the old one: whoever set it is told.
-        answer = answer.model_copy(update=_passkeys_that_stay(db, user))
+    answer.passkeys_that_stay = stay
     return answer
 
 

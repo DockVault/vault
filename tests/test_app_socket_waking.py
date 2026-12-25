@@ -764,3 +764,33 @@ closed(old, 4401);
 out({ asked });
 """)
     assert out == {"asked": []}
+
+
+def test_a_line_closed_by_the_persons_own_new_password_waits_for_what_the_vault_answered():
+    """A new password ends the session, and the server closes the line before its answer reaches the page. The answer
+    names the passkeys that go on signing in, which the sign-in screen has to say: the page looks for the end of its
+    session once it is there, and at the latest three seconds on. Mutation: not waited for: caught."""
+    out = _node("""
+const settle = () => new Promise((done) => setImmediate(done));
+let saving = true, answered;
+window.AccountSaves = { has: (form) => form === 'password' && saving,
+                        all: () => new Promise((done) => { answered = done; }) };
+(async () => {
+    steady();
+    closed(current(), 4401);
+    await settle();
+    const before = asked.length;
+    saving = false; answered();
+    await settle();
+    const after = asked.length;
+    steady();
+    saving = true;                       // and one whose answer never comes
+    closed(current(), 4401);
+    await settle();
+    const lost = asked.length;
+    waiting().filter((t) => t.ms === 3000).forEach((t) => { t.live = false; t.fn(); });
+    await settle();
+    out({ before, after, lost, late: asked.length });
+})();
+""")
+    assert out == {"before": 0, "after": 1, "lost": 1, "late": 2}

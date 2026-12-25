@@ -2301,9 +2301,10 @@ async function applyLoginPolicyLabel() {
 // shown or focused, as the told tab itself would have: many tabs told at once must not spend the request budget the
 // sign-in that follows needs. Any other page asks at once.
 // The note in the tab's name (SIGNED_OUT_NAME, written by _writeSignedOutKeys), read once as the page loads and the
-// name emptied at once. Any page can name a tab, so only a reason code from the app's own list and four flags (told;
-// a message was not sent; a download was stopped; something was still being saved) are taken from it; anything else is
-// ignored, and the note never drops or hides a session (_nameNoteReason).
+// name emptied at once. Any page can name a tab, so only a reason code from the app's own list and five flags (told;
+// a message was not sent; a download was stopped; something was still being saved; passkeys go on signing in after a
+// new password) are taken from it; anything else is ignored, and the note never drops or hides a session
+// (_nameNoteReason).
 var _nameNote = (function () {
     let note = null;
     try {
@@ -2314,7 +2315,7 @@ var _nameNote = (function () {
             if (said && typeof said === 'object') {
                 const code = typeof said.c === 'string' ? said.c : '';
                 note = { code, told: said.t === true, unsent: said.u === true, stopped: said.d === true,
-                    unsaved: said.s === true };
+                    unsaved: said.s === true, keys: said.k === true };
             }
         }
     } catch (_) { /* not the app's own note */ }
@@ -2892,16 +2893,18 @@ function _renderResetForm(token, info) {
             const data = await res.json().catch(() => ({}));
             refused(typeof data.detail === 'string' && data.detail ? data.detail : _RESET_GENERIC_ERROR); return;
         }
-        _resetDone(info && info.username);
+        const answer = await res.json().catch(() => null);
+        _resetDone(info && info.username, answer && answer.passkeys_that_stay);
     });
     body.appendChild(form); pw.focus();
 }
 
 // The password is set. A temporary administrator's account (its name drawn by the host, in the form the look
 // answered with) is named, since nobody types such a name from memory and the sign-in that follows asks for a code
-// too; that screen stays until its button is pressed. Any other account sees the screen it always saw, which goes to
-// the sign-in by itself after a moment.
-function _resetDone(username) {
+// too; that screen stays until its button is pressed. So does the one that names passkeys the account keeps (`keys`,
+// as the vault answered), which sign it in without the new password: somebody else may have made one with the old
+// password. Any other account sees the screen it always saw, which goes to the sign-in by itself after a moment.
+function _resetDone(username, keys) {
     if (window.QuietSignIn) QuietSignIn.forget();      // the sign-in that follows is the new password's
     try { history.replaceState(null, '', location.pathname); } catch (_) {}
     document.documentElement.removeAttribute('data-reset');
@@ -2921,11 +2924,13 @@ function _resetDone(username) {
             body.appendChild(_el('p', 'text-secondary mb-lg',
                 'Your password has been changed. Sign in with your new password to continue.'));
         }
+        const stay = myPasskeysThatStay(keys);
+        if (stay) body.appendChild(_el('p', 'alert alert-warning mb-lg', stay));
         const go = _el('button', 'btn btn-primary btn-block', 'Go to sign in');
         go.addEventListener('click', _reloadToSignIn);
         body.appendChild(go);
     }
-    if (!named) setTimeout(_reloadToSignIn, 2500);
+    if (!named && !myPasskeysThatStay(keys)) setTimeout(_reloadToSignIn, 2500);
 }
 
 // A hash the page was loaded with on the sign-in screen, kept out of the address until the sign-in opens it.
@@ -5614,27 +5619,33 @@ const DOWNLOAD_STOPPED = 'Your download was stopped.';
 const MAYBE_NOT_SAVED = 'What you were saving under Your account may not be saved.';
 // "Sign out" in a tab that slept while the same person signed in again in another one ends its own session alone.
 const STILL_SIGNED_IN_ELSEWHERE = 'You are still signed in in another tab.';
-function _withWhatWasLost(reason, unsent, stopped, unsaved) {
-    return [reason, unsent && MESSAGE_NOT_SENT, stopped && DOWNLOAD_STOPPED, unsaved && MAYBE_NOT_SAVED]
+// And after a change of one's own password, which passkeys the account keeps (myPasskeysThatStay). The tab's name
+// holds no names: a page that has only that says this.
+const PASSKEYS_STAY = 'Your passkeys still sign you in without the password. Look at them under Your account.';
+let _staysAfterMine = '';
+function ownPasswordChanged(answer) { _staysAfterMine = myPasskeysThatStay(answer && answer.passkeys_that_stay); }
+function _withWhatWasLost(reason, unsent, stopped, unsaved, keys) {
+    return [reason, unsent && MESSAGE_NOT_SENT, stopped && DOWNLOAD_STOPPED, unsaved && MAYBE_NOT_SAVED, keys]
         .filter(Boolean).join(' ');
 }
 
 // The reason the tab's name carries, as the app's own sentence; null when it carries none.
 function _nameNoteReason() {
     if (!_nameNote) return null;
-    return _withWhatWasLost(_knownReason(_nameNote.code), _nameNote.unsent, _nameNote.stopped, _nameNote.unsaved)
-        || null;
+    return _withWhatWasLost(_knownReason(_nameNote.code), _nameNote.unsent, _nameNote.stopped, _nameNote.unsaved,
+        _nameNote.keys && PASSKEYS_STAY) || null;
 }
 let _endedReason = '';
 let _endedTold = false;
 let _endedUnsent = false;
 let _endedDownload = false;
 let _endedUnsaved = false;
+let _endedKeys = '';
 
 function _writeSignedOutKeys() {
     try {
         sessionStorage.setItem(SIGNED_OUT_REASON_KEY,
-            _withWhatWasLost(_endedReason, _endedUnsent, _endedDownload, _endedUnsaved));
+            _withWhatWasLost(_endedReason, _endedUnsent, _endedDownload, _endedUnsaved, _endedKeys));
         if (_endedTold) sessionStorage.setItem(SIGNED_OUT_TOLD_KEY, '1');
         else sessionStorage.removeItem(SIGNED_OUT_TOLD_KEY);
     } catch (_) {}
@@ -5643,6 +5654,7 @@ function _writeSignedOutKeys() {
     if (_endedUnsent) note.u = true;
     if (_endedDownload) note.d = true;
     if (_endedUnsaved) note.s = true;
+    if (_endedKeys) note.k = true;
     try { window.name = SIGNED_OUT_NAME + JSON.stringify(note); } catch (_) {}
 }
 
@@ -5658,6 +5670,7 @@ function _replacePageAfterSignOut(signOutOver, reason, told, asked, unsent, stop
     _endedUnsent = !!unsent;
     _endedDownload = !!stopped;
     _endedUnsaved = !!unsaved;
+    _endedKeys = _staysAfterMine;
     _writeSignedOutKeys();
     let asking = false;
     let again = null;
@@ -5701,7 +5714,11 @@ function _signInEnded(message) {
     _signingIn = false;
     if (window.SessionTabs) setTimeout(() => SessionTabs.look(), 0);   // another tab may have signed in meanwhile
     if (!_replaceAttempt) return;
-    if (message) { _endedReason = String(message); _endedUnsent = _endedDownload = _endedUnsaved = false; }
+    if (message) {
+        _endedReason = String(message);
+        _endedUnsent = _endedDownload = _endedUnsaved = false;
+        _endedKeys = '';
+    }
     if (!_replaceWhenSignInEnds) return;
     _replaceWhenSignInEnds = false;
     _replaceAttempt();
@@ -6059,7 +6076,8 @@ function logout(how, reason) {
     if (replaceAfter) {
         _replacePageAfterSignOut(signOutOver, said, mode === SIGN_OUT_TOLD, asked, unsent, stopped, unsaved);
     }
-    _showReasonNote(_withWhatWasLost(said, unsent, stopped, unsaved));
+    _showReasonNote(_withWhatWasLost(said, unsent, stopped, unsaved, _staysAfterMine));
+    _staysAfterMine = '';
 }
 
 // "Sign out" on the sign-in screen of a page that could not ask about its session (static/js/session-tabs.js): the
@@ -10015,7 +10033,8 @@ async function decideCredentialRequest(req, action, btn) {
             if (r && r.reset_link) _showResetLinkModal(r.reset_link, who, r.expires_in_minutes);
             else if (r && r.email_sent === false) showError('Approved, but the reset link could not be emailed. Check the email settings.');
             else if (r && r.passkeys_that_stay && r.passkeys_that_stay.length) {
-                showToast('Approved. The passkey is removed. ' + passkeysThatStay(who, r.passkeys_that_stay), 'warning', 30000);
+                showToast('Approved. ' + (req.kind === 'password' ? 'The new password is set. ' : 'The passkey is removed. ')
+                    + passkeysThatStay(who, r.passkeys_that_stay), 'warning', 30000);
             } else showSuccess('Approved. The change was made.');
         } else {
             showSuccess(action === 'withdraw' ? 'Request withdrawn. Nothing was changed.' : 'Request denied. Nothing was changed.');
@@ -10892,6 +10911,15 @@ function passkeysInWords(keys) {
     const last = named.pop();
     return keys.length + (keys.length === 1 ? ' passkey: ' : ' passkeys: ')
         + (named.length ? named.join(', ') + ' and ' : '') + last;
+}
+
+// The same, said to the person whose passkeys they are, where they have just set a new password.
+function myPasskeysThatStay(keys) {
+    if (!Array.isArray(keys) || !keys.length) return '';
+    const one = keys.length === 1;
+    return 'Your account keeps ' + passkeysInWords(keys) + '. ' + (one ? 'It still signs' : 'They still sign')
+        + ' you in without the password. If you do not know ' + (one ? 'it' : 'one of them')
+        + ', sign in and remove it under Your account.';
 }
 
 // What an administrator is told of the passkeys an account keeps, which sign it in without its password.
@@ -13134,11 +13162,18 @@ function appSocketTaken(ws, line) {
 // The server closed the socket for its session: the page asks it for the account now, and signs out with the reason
 // when that is refused too (static/js/session-watch.js, endedElsewhere), rather than at its next request, up to a
 // minute later. A session renewed meanwhile, in this tab or another, goes on, and so does the try to connect again,
-// which a sign-out stops.
-function appSocketSessionEnded() {
+// which a sign-out stops. A new password this page has just sent ends the session too, and its answer, which says
+// what the sign-in screen has to tell, may come a moment after this: it is waited for.
+const PASSWORD_ANSWER_WAIT_MS = 3000;
+async function appSocketSessionEnded() {
     const watch = window.SessionWatch;
-    if (!authToken || !watch || typeof watch.endedElsewhere !== 'function') return;
-    watch.endedElsewhere(authToken).catch(() => { /* asked again at the next refusal */ });
+    const token = authToken;
+    if (!token || !watch || typeof watch.endedElsewhere !== 'function') return;
+    if (window.AccountSaves && window.AccountSaves.has('password')) {
+        await Promise.race([window.AccountSaves.all(),
+            new Promise((resolve) => setTimeout(resolve, PASSWORD_ANSWER_WAIT_MS))]);
+    }
+    watch.endedElsewhere(token).catch(() => { /* asked again at the next refusal */ });
 }
 
 function handleSocketFrame(data) {
@@ -33428,6 +33463,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 if (r && r.held_changes) showHeldChange(r);
                 else showSuccess('Password changed successfully');
+                const stay = r && r.passkeys_that_stay;
+                if (stay) showToast(passkeysThatStay(r.username, stay), 'warning', 30000);
                 closeModal();
                 changePasswordForm.reset();
             } catch (error) {

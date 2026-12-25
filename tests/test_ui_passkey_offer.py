@@ -20,6 +20,8 @@ from test_ui_e2e import _gen_ssh_pubkey
 from test_ui_passkeys import (NO_OFFER, _a_stack_where_a_passkey_can_be_made,          # noqa: F401 -- fixtures
                               _add_first_passkey, _answer_prompt, _open_account, _sign_out, authenticator,
                               no_offer)
+from test_ui_password_rule_on_admin_forms import _login, _open_users
+from _users_ui import search_users
 
 pytestmark = pytest.mark.ui
 
@@ -380,6 +382,75 @@ def test_a_passkey_added_by_hand_is_asked_for_only_if_the_person_says_so(page: P
     other = _another_browser(browser)
     try:
         _sign_in(other.new_page(), user)
+    finally:
+        other.close()
+
+
+def _offered_passkey(page: Page, user, label: str):
+    """The passkey the card makes for ``user``, named under Your account; its person stays signed in."""
+    _sign_in(page, user)
+    _take(page)
+    _open_account(page)
+    row = page.locator("#us-passkeys-body .passkey-row")
+    expect(row).to_have_count(1, timeout=10000)
+    row.get_by_role("button", name="Rename").click()
+    _answer_prompt(page, label)
+    expect(row).to_contain_text(label, timeout=10000)
+
+
+def test_a_new_password_says_which_passkeys_go_on_signing_in(page: Page, browser, no_offer, authenticator, person, admin):
+    """Somebody else may have made a passkey with the old password, and a new one does not touch it. Whoever sets a new
+    password reads which passkeys go on signing in, by name and day, where they stand: the person on the sign-in screen
+    they come to, whoever uses a reset link at its end, and an administrator who sets one."""
+    user = person()
+    _offered_passkey(page, user, "Front desk Mac")
+    page.click("#us-password-change")
+    for field, text in (("#us-cur-pw", user["_password"]), ("#us-new-pw", "Another-Pass-9x!"),
+                        ("#us-new-pw2", "Another-Pass-9x!")):
+        page.fill(field, text)
+    page.click("#us-password-save")
+    note = page.locator("#login-error")
+    expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+    expect(note).to_contain_text("Your password was changed. Sign in again.", timeout=10000)
+    expect(note).to_contain_text(re.compile(r"Your account keeps 1 passkey: .Front desk Mac. \(added on .* 20\d\d\)\. It "
+                                            r"still signs you in without the password\. If you do not know it, sign in "
+                                            r"and remove it under Your account\."))
+    _shot(page, "after-a-new-password")
+    # A reset link: the end names it too, and waits for the person.
+    link = admin.post(f"/users/{user['id']}/reset-link").json()["reset_link"]
+    other = _another_browser(browser)
+    try:
+        theirs = other.new_page()
+        theirs.goto(link)
+        theirs.fill("#reset-card-body input[type=password]", "A-Third-Pass-9x!")
+        theirs.click("#reset-card-body button[type=submit]")
+        expect(theirs.locator("#reset-card-body")).to_contain_text("Front desk Mac", timeout=10000)
+        theirs.wait_for_timeout(3500)                                        # it does not leave by itself
+        expect(theirs.locator("#reset-card-body")).to_contain_text("It still signs you in without the password.")
+        _shot(theirs, "after-a-reset-link")
+    finally:
+        other.close()
+
+
+def test_an_administrator_who_sets_a_password_reads_it_too(page: Page, browser, no_offer, authenticator, person,
+                                                          admin_creds):
+    user = person()
+    _offered_passkey(page, user, "Front desk Mac")
+    other = _another_browser(browser)
+    try:
+        theirs = other.new_page()
+        _login(theirs, admin_creds)
+        _open_users(theirs)
+        search_users(theirs, user["_username"])
+        theirs.click(f'#users-list .exp-row[data-id="{user["id"]}"] .exp-toggle')
+        theirs.click(f'.change-password-btn[data-user-id="{user["id"]}"]')
+        for field in ("#change-password-new", "#change-password-confirm"):
+            theirs.fill(field, "Another-Pass-9x!")
+        theirs.click("#change-password-form button[type=submit]")
+        said = theirs.locator(".toast-warning", has_text="Front desk Mac")
+        expect(said).to_contain_text("s account keeps 1 passkey:", timeout=15000)
+        expect(said).to_contain_text("It signs in without the password.")
+        _shot(theirs, "an-administrator-sets-a-password")
     finally:
         other.close()
 

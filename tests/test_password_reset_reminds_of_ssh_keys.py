@@ -161,7 +161,7 @@ def test_the_reminder_goes_by_email_too(db, world, told):  # noqa: F811
     api._remind_of_ssh_keys(db, alice)
     _change(db, alice, new_password="Mine-Now-8x!")
     _set_by(db, ada, alice)
-    assert len(told.emails) == 2
+    assert len(told.emails) == 2                        # not before it is committed
     db.commit()
     assert [e[:3] for e in told.emails] == [("sign_in_method_changed", "alice@example.com", "alice")] * 3
     assert [e[3] for e in told.emails] == [n[3] for n in told] and '"Mac" (added on 3 December 2026)' in told.emails[2][3]
@@ -196,6 +196,8 @@ def test_whoever_sets_a_new_password_is_told_there_and_then_which_passkeys_go_on
                                              db=db, request=_request()))
     assert by_ada(password="Admin-Chosen-8x!").passkeys_that_stay == stay
     assert by_ada(sftp_enabled=not bool(alice.sftp_enabled)).passkeys_that_stay is None
+    # What an administrator who approves a colleague's change is answered with (_approve_credential_change).
+    assert _set_by(db, ada, alice) == {"passkeys_that_stay": stay} and _set_by(db, ada, bob) == {}
 
 
 def test_the_answer_to_a_new_password_stands_when_the_passkeys_cannot_be_read(db, world, monkeypatch):  # noqa: F811

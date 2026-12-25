@@ -409,6 +409,7 @@ def test_a_link_taken_by_someone_else_is_removed_and_recorded(linked, capsys):
 # as the scenario says, and the reset card. The live counterparts, in a browser against a running vault, are listed
 # as left for the live lane.
 
+import os  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -424,7 +425,8 @@ NEW_TAB = "Open the link in a new tab."
 def _reset_section() -> str:
     start = APP.index("const _RESET_GENERIC_ERROR")
     done = APP.index("\nfunction _resetDone(", start)
-    return APP[start:APP.index("\n}\n", done) + 3]
+    named = [APP.index("\nfunction " + name + "(") for name in ("passkeysInWords", "myPasskeysThatStay", "parseServerTime")]
+    return "".join([APP[start:APP.index("\n}\n", done) + 3], *(APP[at:APP.index("\n}\n", at) + 3] for at in named)])
 
 
 RESET_PAGE = r"""
@@ -517,7 +519,7 @@ def _page(where, answers):
         pytest.skip("node is not installed")
     script = RESET_PAGE + _reset_section() + RESET_SCENARIOS
     result = subprocess.run([node, "-e", script, json.dumps([where, answers])], capture_output=True, text=True,
-                            timeout=30, check=False)
+                            timeout=30, check=False, encoding="utf-8", env={**os.environ, "LC_ALL": "en_US.UTF-8", "TZ": "UTC"})
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout.strip().splitlines()[-1])
 
@@ -606,6 +608,27 @@ def test_the_done_screen_of_a_persons_account_is_as_before(name):
     assert got["card"] == ("Password updatedYour password has been changed. Sign in with your new password to "
                            "continue.Go to sign in")
     assert got["timersBeforeClick"] == [[True, 2500]]
+
+
+@pytest.mark.parametrize("name,before", [
+    ("ann", "Password updatedYour password has been changed. Sign in with your new password to continue."),
+    (DRAWN_NAME, f"Password setSign in as {DRAWN_NAME}, with this password, then a code.")],
+    ids=["a person", "a temporary administrator"])
+@pytest.mark.parametrize("keys,said", [
+    ([{"label": "Mac", "created_at": "2026-12-03T09:00:00Z"}],
+     "Your account keeps 1 passkey: \u201cMac\u201d (added on December 3, 2026). It still signs you in without the "
+     "password. If you do not know it, sign in and remove it under Your account."),
+    ([{"label": "Mac", "created_at": "2026-12-03T09:00:00Z"}, {"label": None, "created_at": None}],
+     "Your account keeps 2 passkeys: \u201cMac\u201d (added on December 3, 2026) and one without a name. They still "
+     "sign you in without the password. If you do not know one of them, sign in and remove it under Your account."),
+], ids=["one", "two"])
+def test_the_done_screen_names_the_passkeys_that_go_on_signing_in_and_stays(name, before, keys, said):
+    """A new password does not touch a passkey somebody made with the old one. The person who has just set it reads
+    which there are and where to remove one, and the screen waits for them: it leaves by its button alone."""
+    got = _page(f"/#reset={TOKEN}", {"/reset/check": {"status": 200, "json": {"username": name}},
+                                     "/reset/use": {"status": 200, "json": {"ok": True, "passkeys_that_stay": keys}}})
+    assert got["card"] == before + said + "Go to sign in"
+    assert got["timersBeforeClick"] == [] and got["reloads"] == 1
 
 
 # --------------------------------------------------------------------------- a link that arrives after the load

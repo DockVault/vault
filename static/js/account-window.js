@@ -410,8 +410,9 @@
             perhaps: 'Your password may have been changed. If you are signed out, try the new one first.',
             // It ended every sign-in of the account, this one too: the way out is the one of a session ended elsewhere,
             // whether or not the live connection tells the page.
-            done: (_, open) => {
+            done: (answer, open) => {
                 if (open) closePassword();
+                ownPasswordChanged(answer);         // what the sign-in screen says of the passkeys that stay
                 if (window.SessionWatch) SessionWatch.endedElsewhere(token).catch(() => {});
             },
             said: 'Password updated',
