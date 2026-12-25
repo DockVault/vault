@@ -62,7 +62,8 @@ const zkMaybeDecryptResponse = async (r, vault, keyVersion, id) => {
 const covered = [];
 const coverVault = () => { covered.push(state.currentVault.id); state.setVaultPassword(null); };
 const realTimeout = globalThis.setTimeout;
-globalThis.setTimeout = (fn) => realTimeout(fn, 0);             // the pause between two files
+// The pause between two files takes no time here. A remembered password is dropped minutes later: never in this run.
+globalThis.setTimeout = (fn, ms) => (ms >= 60000 ? null : realTimeout(fn, 0));
 
 const A = { id: '11111111-2222-3333-4444-aaaaaaaaaaaa', name: 'A', has_password: true },
       B = { id: '11111111-2222-3333-4444-bbbbbbbbbbbb', name: 'B', has_password: true };
