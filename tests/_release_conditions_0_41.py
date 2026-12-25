@@ -35,7 +35,8 @@ vault that keeps the default comes to as soon as somebody with an encryption key
 back across the edge asks for a backup by its own rule (a downgrade has no down-migrations), whatever this flag says.
 
 The tool shows on the way back only the conditions whose text begins "Going back" (plan_downgrade_path): the fifth. The
-first four are shown, on the way back, by the running vault in the words of its own rows; on the way up, with the others.
+first four are shown, on the way back, by the running vault in the words of its own rows; on the way up, with the
+others.
 
 The release keeps the matrix's schema_version (SCHEMA_VERSION). The documentation site reads the file from main each
 time it is asked for it and refuses a schema_version it does not know, so a new one reaches the site first and never
@@ -117,17 +118,18 @@ SUMMARY = {
         "starts 0.40.0 all the same, with that check failing. The check lists the record."),
     "going-back-to-0-40-0": (
         "Going back, while nobody has a post-quantum key, nobody chose who may add them to a group chat and "
-        "KEEP_NO_ADDRESSES was not turned on: run python dockvault.py update --tag v0.40.0. Everyone signs in to the web app once more; the cookie left in a "
-        "browser opens nothing in 0.40.0. 0.40.0 shows no groups of vaults, full names, phone numbers or profile "
-        "photos: they stay in the database, unread, and show again after the next upgrade. The sounds picked for "
-        "calls, whether groups of vaults show, and what was seen of What's new stay until that person saves any "
-        "display choice in 0.40.0. Where read marks are on, 0.40.0 shows each member's read mark to everyone in a "
-        "conversation, also that of someone who hides when they are online. Under DEPLOYMENT_PROFILE=personal a "
-        "person who chose nothing is asked before being added to a group; 0.40.0 adds them without asking and shows "
-        "no invitation that waits. What an administrator turned off of a person's SFTP access stays off, but in "
-        "0.40.0 the person can turn it on again. 0.40.0 deletes an accepted invitation made from the host 30 days "
-        "after it was accepted. A group deleted while 0.41.0 ran stays deleted. A line CRYPTO_REWRAP=on-unlock "
-        "written into .env stops 0.40.0, which takes only off: take it out, or set it to off, before going back."),
+        "KEEP_NO_ADDRESSES was not turned on: run python dockvault.py update --tag v0.40.0. Everyone signs in to the "
+        "web app once more; the cookie left in a browser opens nothing in 0.40.0. 0.40.0 shows no groups of vaults, "
+        "full names, phone numbers or profile photos: they stay in the database, unread, and show again after the "
+        "next upgrade. The sounds picked for calls, whether groups of vaults show, and what was seen of What's new "
+        "stay until that person saves any display choice in 0.40.0. Where read marks are on, 0.40.0 shows each "
+        "member's read mark to everyone in a conversation, also that of someone who hides when they are online. "
+        "Under DEPLOYMENT_PROFILE=personal a person who chose nothing is asked before being added to a group; 0.40.0 "
+        "adds them without asking and shows no invitation that waits. What an administrator turned off of a person's "
+        "SFTP access stays off, but in 0.40.0 the person can turn it on again. 0.40.0 deletes an accepted invitation "
+        "made from the host 30 days after it was accepted. A group deleted while 0.41.0 ran stays deleted. A line "
+        "CRYPTO_REWRAP=on-unlock written into .env stops 0.40.0, which takes only off: take it out, or set it to "
+        "off, before going back."),
     "session-in-a-cookie": (
         "From 0.41.0 the web app keeps its session in a cookie no script can read. Everyone signs in to the web app "
         "once more: a page open during the upgrade works on until it is reloaded, and then says that the vault was "
