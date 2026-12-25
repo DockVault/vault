@@ -432,7 +432,7 @@ out({ watch: Object.keys(watch).sort(), back, strange,
                    temporary_ran_out: R._reasonCode(watch.temporary_ran_out),
                    uncoded: R._reasonCode('This sign-in has reached its renewal limit. Sign in again.') } });
 """)
-    assert out["watch"] == ["ran_out", "temporary_ran_out"]
+    assert out["watch"] == ["not_reached", "ran_out", "temporary_ran_out"]
     assert out["back"] and all(out["back"].values()), out["back"]
     assert {"ended", "told", "inactive", "locked", "ran_out", "temporary_ran_out"} <= set(out["back"])
     assert out["collide"] == []

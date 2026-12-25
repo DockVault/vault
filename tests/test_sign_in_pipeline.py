@@ -363,6 +363,12 @@ def test_a_finished_token_carries_the_claims_it_always_did_plus_the_proofs(quiet
     assert abs(claims["auth_time"] - datetime.now(timezone.utc).timestamp()) < 60
     # Until when renewals may keep it going: a day by default (static/js/session-watch.js says so in time).
     assert claims["stay_until"] == claims["auth_time"] + 24 * 3600
+    # And the page is told what it goes by: its marker carries these, by name.
+    from app.core import session_cookie
+    shown = session_cookie.marker_for(claims).split(".")[1]
+    shown = json.loads(base64.urlsafe_b64decode(shown + "=" * (-len(shown) % 4)))
+    for name in ("sub", "username", "iat", "exp", "auth_time", "sign_in_id", "stay_until"):
+        assert shown[name] == claims[name], name
     # mfa_at only when two kinds were present; idp only for a single sign-on.
     _, claims = _complete(user, ["pwd", "totp"], quiet_records)
     assert claims["amr"] == ["pwd", "totp"] and abs(claims["mfa_at"] - datetime.now(timezone.utc).timestamp()) < 60

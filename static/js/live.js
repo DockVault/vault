@@ -162,7 +162,8 @@
     // Whether somebody works in the vault here: signed in, the page shows and has the keys, and a hand did something in
     // it as lately as above. The session warning renews for them without a question (static/js/session-watch.js), so
     // this asks for more than being at hand: neither a call nor a sound, neither a page just opened nor one the system
-    // gave the focus shows a hand. handLately: the hand alone, wherever the keys are now. ``most``: no longer ago than
+    // gave the focus shows a hand; nor does a key that something lies on, or a pointer that a table's tremble moves by a
+    // point or two (byHand, below). handLately: the hand alone, wherever the keys are now. ``most``: no longer ago than
     // that, in ms.
     let handAt = 0;
 
@@ -175,9 +176,11 @@
         return handLately(most) && document.visibilityState === 'visible' && document.hasFocus();
     }
 
+    // The session is renewed for it before it runs low (static/js/session-watch.js).
     function byHand() {
         handAt = Date.now();
         used();
+        if (window.SessionWatch && typeof window.SessionWatch.atHand === 'function') window.SessionWatch.atHand();
     }
 
     function used() {
@@ -216,14 +219,38 @@
 
     // Only what a person did (isTrusted): a click or a text put in by a script is none. The focus says nothing, as the
     // page moves it by itself, for one when a conversation is drawn anew.
+    //
+    // A key held down is a hand as it goes down and not while it stays: something may lie on it. What the page gets of
+    // it meanwhile (the key again and again, the letters it writes, the button it presses) counts as use, as before.
+    let heldKey = false;
     ['keydown', 'pointerdown', 'wheel', 'click', 'input'].forEach((type) => {
-        window.addEventListener(type, (event) => { if (event.isTrusted) byHand(); }, { capture: true, passive: true });
+        window.addEventListener(type, (event) => {
+            if (!event.isTrusted) return;
+            if (type === 'keydown') heldKey = !!event.repeat;
+            else if (type === 'pointerdown' || type === 'wheel') heldKey = false;
+            if (heldKey) used(); else byHand();
+        }, { capture: true, passive: true });
     });
+    window.addEventListener('keyup', () => { heldKey = false; }, { capture: true, passive: true });
+    window.addEventListener('blur', () => { heldKey = false; });
+
+    // A pointer that moved is use; a hand moved it when it went further than a tremble in a moment.
+    const TREMBLE_PX = 10;
+    const MOMENT_MS = 2000;
+    let movedFrom = null;       // { x, y, at }: where it was as the moment began
     window.addEventListener('pointermove', (event) => {
         if (!event.isTrusted) return;
-        const at = `${event.screenX},${event.screenY}`;
-        if (pointer !== null && pointer !== at) byHand();
+        const { screenX: x, screenY: y } = event;
+        const at = `${x},${y}`;
+        const moved = pointer !== null && pointer !== at;
         pointer = at;
+        if (!moved && movedFrom) return;
+        const now = Date.now();
+        if (!movedFrom || now - movedFrom.at > MOMENT_MS || now < movedFrom.at) movedFrom = { x, y, at: now };
+        if (Math.hypot(x - movedFrom.x, y - movedFrom.y) > TREMBLE_PX) {
+            movedFrom = { x, y, at: now };
+            byHand();
+        } else if (moved) used();
     }, { capture: true, passive: true });
     window.addEventListener('focus', () => { used(); turned(); });
     window.addEventListener('blur', turned);

@@ -3,8 +3,10 @@
 //
 // Whoever works in it: a hand did something in this tab within the last minutes, and the tab shows and has the keys
 // (static/js/live.js, working), or that is so in another tab of the same sign-in (askElsewhere). The session is then
-// renewed without a word, by one tab for all of them. A page that is only open, plays, rings or asks the server
-// something renews nothing: there the dialog below opens, and the session ends when nobody answers it. Nothing of
+// renewed without a word, by one tab for all of them: at the first hand once half of its time is over (early), so that
+// it ends between half of its time and the whole of it after the last use, never minutes after it, and at the warning
+// point where that did not succeed. A page that is only open, plays, rings or asks the server something renews
+// nothing: there the dialog below opens, and the session ends when nobody answers it. Nothing of
 // this changes how long one sign-in may be kept going: the server renews by the same rules, and some minutes before
 // that limit the page says when the sign-in ends (limitNear), so that what is being written can be saved. After a
 // question for more proof (a password, a second factor) that was not answered, the page asks too (proofAsked).
@@ -23,7 +25,8 @@
 // this device's clock, and the arrival that implies is stored. The server's clock and this device's may
 // differ, so the device never ends a session on its own: when the count reaches zero the page asks the
 // server, and signs out only when the server refuses the token. Where nobody works, a dialog with a count-down ring
-// opens above everything else sixty seconds before the end. It does not focus a button, so a key pressed by accident
+// opens above everything else sixty seconds before the end (half of the session's time, where that is shorter: a
+// warning as long as the session would never stop). It does not focus a button, so a key pressed by accident
 // (Enter, Space) chooses nothing. Closing it with
 // Escape, the x or a click beside it counts as "stay": a person who dismisses the warning is present. Closed by
 // anything else it opens again, and the count goes on: that says nothing about anybody being there.
@@ -56,7 +59,8 @@
     let endTimer = null;             // the session's end, kept apart from the warning's timer (armEnd)
     let hangUpTimer = null;          // after a refusal in a call: ends the call just before the session (quietRefused)
     let limitTimer = null;           // says that the sign-in nears its limit (limitNear)
-    let limitSaid = '';              // the sign-in it was said of
+    let limitSaid = '';              // the sign-in, and the limit, it was said of (limitKey)
+    let unanswered = null;           // { token, late }: a renewal of it got no answer (noAnswer)
     let counting = false;            // the dialog is meant to be open: only this module and the person close it
     let armedFor = null;             // the token whose own arming is in force (its tail); null once anything
                                      // else armed: a correction from the server applies only while it is
@@ -184,6 +188,10 @@
         }
         const claims = token ? claimsOf(token) : null;
         if (!claims || !claims.exp) { disarm(); return false; }
+        if (limitSaid && limitSaid !== limitKey(claims)) {   // another sign-in, or its limit was moved: not so any more
+            limitSaid = '';
+            hideNotice();
+        }
         temporary = !!claims.is_temporary;
         const lifetimeMs = (claims.exp - (claims.iat || claims.exp)) * 1000;
         const stored = storedArrival(token);
@@ -233,11 +241,23 @@
         return true;
     }
 
+    // How long the session of the token held lasts, in ms; 0 when it does not say.
+    function lasts() {
+        const claims = claimsOf(authToken) || {};
+        return Math.max(0, (claims.exp - claims.iat) * 1000) || 0;
+    }
+
+    // How long before the end the warning comes: never more than half of the session's time.
+    function warnsMs() {
+        const half = temporary ? 0 : lasts() / 2;
+        return half ? Math.min(WARN_SECONDS * 1000, half) : WARN_SECONDS * 1000;
+    }
+
     // A browser's timer takes at most 2^31-1 ms (24.8 days): a longer wait is taken in steps, re-armed from the
     // deadline each time (a session may last up to 30 days).
     const LONGEST_TIMER_MS = 2147483647;
     function schedule() {
-        const wait = Math.max(0, deadline - Date.now() - WARN_SECONDS * 1000);
+        const wait = Math.max(0, deadline - Date.now() - warnsMs());
         if (wait > LONGEST_TIMER_MS) { timer = setTimeout(schedule, LONGEST_TIMER_MS); return; }
         timer = setTimeout(warn, wait);
     }
@@ -265,7 +285,7 @@
     function scheduleLimit() {
         const claims = claimsOf(authToken);
         const more = temporary ? null : beyond(claims);
-        if (more === null || limitSaid === signInKey(claims)) return;
+        if (more === null || limitSaid === limitKey(claims)) return;
         // A sign-in that is short as a whole (a run of the administration on demand) is told in its last third.
         const whole = (claims.stay_until - (claims.auth_time || claims.iat || 0)) * 1000;
         const wait = deadline + more - Date.now() - Math.min(LIMIT_NOTICE_MS, whole / 3);
@@ -278,11 +298,13 @@
         const claims = claimsOf(authToken);
         const more = beyond(claims);
         if (!deadline || more === null || (refusal && refusal.token === authToken)) return;
-        limitSaid = signInKey(claims);
+        limitSaid = limitKey(claims);
         const at = clockTime(deadline + more);
         showNotice(`Your sign-in ends${at && ` at ${at}`} and cannot be kept going longer. Save what you are writing before `
             + 'then, and sign in again.', true);
     }
+
+    function limitKey(claims) { return `${signInKey(claims)}:${claims.stay_until}`; }
 
     function clockTime(ms) {
         try { return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); } catch (_) { return ''; }
@@ -297,7 +319,6 @@
     const ASK_AGAIN_MS = 5000;
     const WORKED_MS = 3 * 60 * 1000; // how long their word stands for somebody being there (attended)
     let elsewhereAt = 0;             // when another tab last said that somebody works in it
-    let proofOwed = null;            // the token of a session that asked for more proof and did not get it (proofAsked)
     let tabs = null;
 
     function openTabs() {            // with the first session armed
@@ -313,8 +334,6 @@
         if (!told || !authToken || temporary || told.signIn !== signInKey(claimsOf(authToken))) return;
         if (told.type === 'who-works') { if (deadline && working()) tell('works-here'); }
         else if (told.type === 'works-here') elsewhereAt = Date.now();
-        else if (told.type === 'proof-asked') proofOwed = authToken;
-        else if (told.type === 'proof-given') proofOwed = null;
     }
 
     function tell(type) {
@@ -326,12 +345,42 @@
         return claims ? String(claims.sign_in_id || `${claims.sub}:${signedInAt(claims)}`) : '';
     }
 
-    // A short session counts a hand for a third of its time at most, so that its limit stays one on not using the vault.
+    // A hand counts for a quarter of the session's time at most: not one of its first half at the warning point (early,
+    // below), so that a short session's time too is one on not using the vault.
     function working() {
-        if (!authToken || temporary || proofOwed === authToken) return false;
-        const claims = claimsOf(authToken) || {};
-        const third = ((claims.exp - claims.iat) * 1000) / 3;
-        try { return !!(window.Live && typeof Live.working === 'function' && Live.working(third)); } catch (_) { return false; }
+        if (!authToken || temporary || proofOwed()) return false;
+        try { return !!(window.Live && typeof Live.working === 'function' && Live.working(lasts() / 4)); } catch (_) { return false; }
+    }
+
+    // A hand in the vault (static/js/live.js) once half of the session's time is over renews it there and then, so that
+    // the time is one on not using the vault: at the warning point alone, a session used four minutes before it would
+    // run out over somebody who is reading. And a vault that does not answer for a minute is asked again in time.
+    // Nothing is said of what becomes of it: where it does not succeed, a later hand asks again, and the warning point
+    // stands. A rule of the sign-in that refuses it is that point's to deal with: until then it may be met again.
+    // Only for a token armed by itself (armedFor): what the server said of its end meanwhile stands on its own.
+    // Asked a moment after the hand, not to end the session under the request that its press has just sent.
+    const EARLY_WAIT_MS = 2000;
+    const EARLY_AGAIN_MS = 60 * 1000;
+    let earlyTimer = null;
+    let earlyAt = 0;                 // when a hand last asked for it
+    let earlyRefused = null;         // the token it was refused for
+    function isEarly() {
+        const since = Date.now() - earlyAt;
+        if (!deadline || busy || counting || temporary || !authToken || (since >= 0 && since < EARLY_AGAIN_MS)) return false;
+        const left = deadline - Date.now();
+        return armedFor === tailOf(authToken) && left <= lasts() / 2 && left > warnsMs() && !isLast(authToken)
+            && earlyRefused !== authToken && !(refusal && refusal.token === authToken) && working();
+    }
+
+    // Told of each hand by static/js/live.js.
+    function atHand() {
+        if (earlyTimer || !isEarly()) return;
+        earlyTimer = setTimeout(() => {
+            earlyTimer = null;
+            if (!isEarly()) return;
+            earlyAt = Date.now();
+            stay({ quiet: true, early: true });
+        }, EARLY_WAIT_MS);
     }
 
     // Nobody works in this tab: does somebody in another one of this sign-in? The session's end is armed meanwhile.
@@ -359,9 +408,21 @@
 
     // The page asked for more proof (a password, a second factor: static/js/app.js, requestStepUpReceipt), and got it or
     // not. Until it does, only a person's own press keeps this session going: whoever sits at somebody else's desk and
-    // cannot answer is not kept signed in for being busy there. A new token starts anew, as that press made it.
-    function proofAsked() { proofOwed = authToken || null; tell('proof-asked'); }
-    function proofGiven() { proofOwed = null; tell('proof-given'); }
+    // cannot answer is not kept signed in for being busy there. Kept beside the token, for every tab of the browser and
+    // the pages loaded since, and by the sign-in: a renewal nobody pressed for (a call's) pays nothing of it. It goes
+    // with the proof, or with a press on "Stay signed in" (stay).
+    const OWED_KEY = 'authProofOwed';
+    function proofOwed() {
+        const mine = signInKey(claimsOf(authToken));
+        try { return !!mine && storage.getItem(OWED_KEY) === mine; } catch (_) { return false; }
+    }
+    function proofAsked() {
+        const mine = signInKey(claimsOf(authToken));
+        try { if (mine) storage.setItem(OWED_KEY, mine); } catch (_) {}
+    }
+    function proofGiven() {
+        try { if (proofOwed()) storage.removeItem(OWED_KEY); } catch (_) {}
+    }
 
     // Whoever works in the vault is kept signed in (above), and so is whoever is in a call, up to the sign-in's limit:
     // at the warning point, a page somebody works in, or one in a call that is going (a two-person call answered and
@@ -383,7 +444,10 @@
         return going(window.Calls) || going(window.GroupCalls);
     }
 
+    let warnWaits = false;           // the warning point came while a renewal was on its way: once it is over (stay)
+
     function warn() {
+        if (busy) { warnWaits = true; return; }
         // A renewal of this token was refused by a rule of the sign-in, in this tab or another (refused), also before
         // this tab was opened or reloaded (kept in the storage the token is in): "Stay signed in" would be refused the
         // same way, so the session runs to its end with no dialog.
@@ -409,13 +473,13 @@
         if (endTimer) clearTimeout(endTimer);
         if (hangUpTimer) clearTimeout(hangUpTimer);
         if (limitTimer) clearTimeout(limitTimer);
-        timer = ticker = endTimer = hangUpTimer = limitTimer = null;
+        if (earlyTimer) clearTimeout(earlyTimer);
+        timer = ticker = endTimer = hangUpTimer = limitTimer = earlyTimer = null;
         deadline = null;
         armedFor = null;
         if (!(opts && opts.keepKind)) {
             temporary = false;
             refusal = null;
-            proofOwed = null;
             limitSaid = '';
             try { storage.removeItem(REFUSED_KEY); } catch (_) {}
             hideNotice();
@@ -533,8 +597,8 @@
         return !clears && typeof _refusedByARenewalRule === 'function' && _refusedByARenewalRule(sentence) === true;
     }
 
-    // A quiet renewal failed otherwise (the vault busy, a limit on requests, no answer): no token was
-    // produced, so it is asked again, up to QUIET_TRIES times QUIET_RETRY_MS apart while the count runs; after that
+    // A quiet renewal failed otherwise (the vault busy, a limit on requests, no answer): this page holds no new token,
+    // so it is asked again, up to QUIET_TRIES times QUIET_RETRY_MS apart while the count runs; after that
     // the dialog opens with the server's words, as for Stay. Each try is a new warning: with nobody there by then, it is
     // the dialog. A try that could be left unanswered until the session's end (one that hangs is given up after
     // CHECK_TIMEOUT_MS) is not made: the dialog opens instead, so that no renewal is on its way when the warning's own
@@ -617,7 +681,7 @@
         const fill = el('session-ring-fill');
         if (fill) {
             fill.style.strokeDasharray = String(RING);
-            fill.style.strokeDashoffset = String(RING * (1 - Math.min(1, s / WARN_SECONDS)));
+            fill.style.strokeDashoffset = String(RING * (1 - Math.min(1, s / (warnsMs() / 1000))));
         }
         const stayBtn = el('session-stay');
         if (stayBtn) stayBtn.hidden = temporary;
@@ -645,6 +709,7 @@
     // chose to keep), or it ended otherwise.
     const RAN_OUT = 'Your session ended because nobody chose to stay signed in. Sign in again.';
     const TEMPORARY_RAN_OUT = 'Your temporary access ended. Ask for a new credential if you need more time.';
+    const NOT_REACHED = 'Your session ended because the vault could not be reached to keep it going. Sign in again.';
     const ENDED = 'Your session has ended. Sign in again.';
     // As the server says it (_renewal_terms in app/api/api_server.py): the sign-in is as old as this vault allows.
     const LIMIT_REACHED = 'You have been signed in for as long as this vault allows at a stretch; sign in again.';
@@ -657,11 +722,16 @@
     // Why a 401 of `token` ended its session: that it ran out only when its end has passed or is two seconds away
     // (the count may end a second after the token does, since the server's clock is read in whole seconds) and the
     // server did not say that it ended the session itself; else that it has ended.
-    // A session whose quiet renewal was refused (quietRefused) ran out for that reason: the server's sentence.
+    // A session whose quiet renewal was refused (quietRefused) ran out for that reason: the server's sentence. One whose
+    // renewal got no answer ended for that: the vault had put another in its place, and the answer that carried it was
+    // lost on the way; or it ran out while the page could not reach the vault to keep it (noAnswer).
     // ``why``: what the answer says ended it (static/js/app.js, _whySessionEnded), which goes before all of these.
     function sentenceFor401(token, detail, why) {
         if (why) return why;
-        if (typeof detail === 'string' && ENDED_ON_THE_SERVER.test(detail)) return ENDED;
+        const ended = typeof detail === 'string' && ENDED_ON_THE_SERVER.test(detail);
+        if (unanswered && unanswered.token === token && !(refusal && refusal.token === token)
+            && (ended || unanswered.late)) return NOT_REACHED;
+        if (ended) return ENDED;
         if (!endsWithin(token, 2000)) return ENDED;
         if (refusal && refusal.token === token) return refusal.sentence;
         return temporary ? TEMPORARY_RAN_OUT : RAN_OUT;
@@ -822,8 +892,14 @@
         clearTimeout(giveUp);
     }
 
+    // A renewal of `token` got no answer the vault gave: it may have ended the session all the same, and put another in
+    // its place that no page was told of. `late`: it was the one asked for as the session ran low.
+    function noAnswer(token, late) {
+        unanswered = { token, late: late || !!(unanswered && unanswered.token === token && unanswered.late) };
+    }
+
     // The renewal itself, in its turn: `sent` for a new token. `waited`: another tab may have had its turn before.
-    async function renew(sent, { quiet, stop, waited }) {
+    async function renew(sent, { quiet, early, stop, waited }) {
         // Renewed by another tab while this one waited for its turn, or signed out.
         if (waited && (authToken !== sent || takeRenewedToken(sent))) return;
         // Asked directly rather than through apiRequest: a refusal here is this dialog's to explain. Through
@@ -851,10 +927,11 @@
             const refused = detail || 'This session could not be renewed. Sign in again.';
             // Asked by nobody, a 403 by a rule of the sign-in lets the session run to its end (quietRefused).
             if (res.status === 403 && quiet && authToken === sent && byARenewalRule(refused, res)) {
-                quietRefused(sent, refused);
+                if (early) earlyRefused = sent; else quietRefused(sent, refused);
                 return;
             }
-            signOutWithNote(res.status === 403 ? refused : (whyEnded(res) || ENDED), sent);
+            const lost = unanswered && unanswered.token === sent;
+            signOutWithNote(res.status === 403 ? refused : (whyEnded(res) || (lost ? NOT_REACHED : ENDED)), sent);
             return;
         }
         if (!res.ok) {
@@ -862,7 +939,10 @@
             // the warning stays for the person to try again: a renewal mints a new token, so it is never sent
             // again behind their back. Refused so, no token was made: a quiet one is asked again (quietFailed).
             const said = body && typeof body.detail === 'string' ? body.detail : '';
-            if (quiet) { quietFailed(said); return; }
+            // An error page of what stands before the vault (a proxy that waited in vain) says nothing of what the
+            // vault did.
+            if (res.status >= 500 && !said) noAnswer(sent, !early);
+            if (quiet) { if (!early) quietFailed(said); return; }
             if (typeof showError === 'function') {
                 showError(said || 'Could not extend the session right now. Try again, or sign in again when it ends.');
             }
@@ -895,10 +975,13 @@
     }
 
     // `opts.quiet`: renewed for whoever works here, or for a call going (warn): no word of it when it succeeds, and a
-    // refusal answered as quietRefused and quietFailed say.
+    // refusal answered as quietRefused and quietFailed say. `opts.early`: long before the end (early), where neither is
+    // called for.
     async function stay(opts) {
         if (busy || temporary) return;
         const quiet = !!(opts && opts.quiet === true);
+        const early = quiet && opts.early === true;
+        if (!quiet) proofGiven();
         busy = true;
         const btn = el('session-stay');
         if (btn) btn.disabled = true;
@@ -908,13 +991,14 @@
         renewing = { token: sent, renewed: null, done: new Promise((resolve) => { settled = resolve; }) };
         // Nobody is watching a count: the session's end is armed before the renewal goes, and a renewal with no answer
         // within CHECK_TIMEOUT_MS is given up, as a request that failed (quietFailed).
-        if (quiet) armEnd();
+        if (quiet && !early) armEnd();
         const stop = quiet && typeof AbortController === 'function' ? new AbortController() : null;
         const giveUp = stop ? setTimeout(() => stop.abort(), CHECK_TIMEOUT_MS) : null;
         try {
-            await inTurn(stop && stop.signal, (waited) => renew(sent, { quiet, stop, waited }));
+            await inTurn(stop && stop.signal, (waited) => renew(sent, { quiet, early, stop, waited }));
         } catch (e) {
-            if (quiet) { if (authToken === sent) quietFailed(''); return; }
+            noAnswer(sent, !early);
+            if (quiet) { if (authToken === sent && !early) quietFailed(''); return; }
             if (typeof showError === 'function') showError('Could not extend the session right now. Try again, or sign in again when it ends.');
             show();
         } finally {
@@ -923,6 +1007,9 @@
             if (btn) btn.disabled = false;
             renewing = null;
             settled();
+            const waits = warnWaits;
+            warnWaits = false;
+            if (waits && deadline && authToken === sent) warn();
         }
     }
 
@@ -1028,8 +1115,8 @@
     window.SessionWatch = { armFromToken, armTemporary, armAt, disarm, show, remaining, adopt, forgetArrival,
                             refusedSession, endedElsewhere, takeToldRenewal, toldRefused, refusalFor,
                             isTemporary: () => temporary, WARN_SECONDS,
-                            carriesOn, attended, proofAsked, proofGiven,
+                            atHand, carriesOn, attended, proofAsked, proofGiven,
                             // Whether the token `held` renews the sign-in of the token `sent` (renewsSignIn).
                             renews: (sent, held) => renewsSignIn(claimsOf(sent), claimsOf(held)),
-                            REASONS: { ran_out: RAN_OUT, temporary_ran_out: TEMPORARY_RAN_OUT } };
+                            REASONS: { ran_out: RAN_OUT, temporary_ran_out: TEMPORARY_RAN_OUT, not_reached: NOT_REACHED } };
 })();

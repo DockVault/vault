@@ -46,7 +46,8 @@ const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64').replace(/=+
 const claimsOf = (token) => JSON.parse(Buffer.from(token.split('.')[1], 'base64').toString());
 
 function server({ timeout = 30 * MIN, limit = 24 * 60 * MIN, takes = 50, says = true } = {}) {
-    const s = { live: new Set(), asked: [], renewals: 0, down: false, refuse: null, timeout, made: 0 };
+    // `loses`: the answer of a renewal never reaches the page, or as something else, once: the vault has renewed.
+    const s = { live: new Set(), asked: [], renewals: 0, down: false, refuse: null, loses: '', timeout, made: 0 };
     const at = () => Math.floor(clock / 1000);
     s.extends = () => s.asked.filter((a) => a.what === 'auth/session/extend');
     s.token = (signedIn, more) => {
@@ -80,6 +81,14 @@ function server({ timeout = 30 * MIN, limit = 24 * 60 * MIN, takes = 50, says = 
                     s.live.delete(token);
                     s.renewals += 1;
                     said = answer(200, { session: s.token(claims.auth_time) });
+                    const lost = s.loses;
+                    s.loses = '';
+                    if (lost === 'lost') { later(() => reject(new Error('the line broke')), takes); return; }
+                    if (lost) {
+                        said.status = lost === 'cut short' ? 200 : 502;
+                        said.ok = said.status === 200;
+                        said.json = async () => { throw new Error('not what a vault says'); };
+                    }
                 }
             } else said = answer(200, {});
             later(() => resolve(said), takes);
@@ -187,9 +196,10 @@ function browser(vault, { withLocks = true, withChannels = true } = {}) {
             Push: { seen: () => {}, on: () => false },
             showError: () => {}, showSuccess: () => {}, showToast: () => {},
             SIGN_OUT_TOLD: 'told',
-            // As the page's sign-out does it (static/js/app.js): the texts first, while the page stands.
+            // As the page's sign-out does it (static/js/app.js): the texts first, while the page stands, and only for
+            // the ends the page keeps them for.
             logout: (how, reason) => {
-                tab.kept = ctx.KeptText ? ctx.KeptText.take(how !== 'asked') : [];
+                tab.kept = ctx.KeptText ? ctx.KeptText.take(how !== 'asked' && ctx._endedByItself(reason)) : [];
                 tab.signedOut.push({ how: how || '', reason: reason || '', at: clock - START });
                 const ended = ctx.authToken;
                 if (how !== 'told') { vault.live.delete(ended); b.store.delete('authToken'); ctx._tellOtherTabsSignedOut(ended, ''); }

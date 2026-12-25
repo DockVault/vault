@@ -2366,7 +2366,7 @@
                                 <div data-setting="session_timeout" class="form-group">
                                     <label for="setting-session-timeout">Session Timeout (minutes)</label>
                                     <input type="number" id="setting-session-timeout" class="form-control" placeholder="Deployment default" min="5" max="43200">
-                                    <small class="text-secondary">About how long a page stays signed in with nobody using it: 5 to 43200 minutes (30 days), blank for the deployment's <code>JWT_ACCESS_TOKEN_EXPIRE_MINUTES</code>. While somebody works in the vault, the page keeps them signed in without asking, up to the limit below. When nobody has used it for three minutes as the time runs out (a third of the time, where it is shorter than nine minutes), it asks for a minute whether to stay, and then signs out.</small>
+                                    <small class="text-secondary">How long a page stays signed in with nobody using it, at most: 5 to 43200 minutes (30 days), blank for the deployment's <code>JWT_ACCESS_TOKEN_EXPIRE_MINUTES</code>. While somebody works in the vault, the page keeps them signed in without asking, up to the limit below. After the last use the sign-in ends between half of this time and the whole of it; the page asks for a minute before that whether to stay.</small>
                                 </div>
                                 <div data-setting="session_renewal_max_hours" class="form-group">
                                     <label for="setting-session-renewal-max">Stay signed in for at most (hours)</label>
@@ -4983,11 +4983,11 @@
     <script src="/static/js/key-window.js?v=20261228a" integrity="sha384-f7JuMjYLPoGReIcnUIlFOPe98f5/oPs4hknxuZUtfvkyYXxZ4wfU9AarqRsGtW92"></script>
     <script src="/static/js/key-set-up.js?v=20261228a" integrity="sha384-N49mj4F3vhx0LuzJs6g3jHRsj40uD8cgIXTK8m3gaecluMIbW/0XaWOlxBEXdwpw"></script>
     <script src="/static/js/key-reminder.js?v=20261228a" integrity="sha384-Mb0EhXncDmM0ctlyJCmoJxrs4T9BSQBigaSyx4hm2l4D7U32qAYFcQh1a3vUEEP4"></script>
-    <script src="/static/js/app.js?v=20261228a" integrity="sha384-IULVZoItEkyuqe1YeosimlmosD/5acl2nj1l5DlbgLYP6nAan4VrslWYy/Q8efbN"></script>
+    <script src="/static/js/app.js?v=20261228a" integrity="sha384-TYg9NEDIvsoANTIp+pxtaS4lsLh+QS38xCRgWYxu5MpFIXr14W9gKLgPkQoRnKpE"></script>
     <script src="/static/js/follow.js?v=20261228a" integrity="sha384-OvONAqEgNTBgavIuIlTTMjl96GxVgLO7wC6ycs7fO+RZx98DRhQn4DKKCh/O/uCO"></script>
     <script src="/static/js/dashboard-actions.js?v=20261228a" integrity="sha384-DUqhn9nhWsPN89Lx2qa/D4BYJ0XVyPNmVgVtOJCayocbXwwEVo6Bsa/VR92daPPn"></script>
-    <script src="/static/js/session-watch.js?v=20261228a" integrity="sha384-mX1H9Ym9j68p+pJ0kS0jvrzrv2rvs9Yfrh4XqF903HxtdQrlJ2W1W5JY832qRMaV"></script>
-    <script src="/static/js/kept-text.js?v=20261222a" integrity="sha384-j/rbbfnW5SlhdNBLJPoP3ZcOqGDFBk3p+ybpXSxa24JTOrxJpEJLQiGdrI1FYK9v"></script>
+    <script src="/static/js/session-watch.js?v=20261228a" integrity="sha384-L2hnPmYmDJQTOdukGLd4AUXumhOXTJ0UlxNVrh5yPdDEh5R5NUyga5XTayB1pjuP"></script>
+    <script src="/static/js/kept-text.js?v=20261222a" integrity="sha384-MbGfBqyJmKUJX/D5mi4jn/k4SsvxBAPcSmuHEC41qQqdiomZg4aQIQkw4o+PXtZ/"></script>
     <script src="/static/js/quiet-sign-in.js?v=20261222a" integrity="sha384-zPXDCnkX41nsP5mVpsXQdH6/v5lDq9i2vbBFaz3mjC1OmW3YxiRBFME5A4EN6VqA"></script>
     <script src="/static/js/session-tabs.js?v=20261228a" integrity="sha384-gCox/FaOEjzbZ0ni031mHKRhnRn5Db7u3qFWvDMyHhQ7g6H5UvCtL5NAUbGyBdua"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
@@ -5013,7 +5013,7 @@
     <script src="/static/js/settings-decoys.js?v=20261228a" integrity="sha384-bg1gVx4sxXqGO9FmXWiXbCWSW1rGdLeWtfsJghbWzG2RtDj0pWl56lapj6kcBnB8"></script>
     <script src="/static/js/main-vault.js?v=20261228a" integrity="sha384-xnb/JPxVvq7iMSMUuqN0AIVW+vDf5RQgd6LG8RiCtwbWgg5oTTp3+jh8jDk4+zZR"></script>
     <!-- The numbers of the side menu and the line for something new, for the pages below. -->
-    <script src="/static/js/live.js?v=20261228a" integrity="sha384-Yk7X7g8A+jUkta8T6tv1Cqu0LPfe/eWZbB/V1vOQeYQW0cpIYD1mcJKxERowfXow"></script>
+    <script src="/static/js/live.js?v=20261228a" integrity="sha384-00S1t05WkdRFHgk6cre0jiuNLXJ+50RJZk9LkPRAtOyZm75T40snZj38/bEUXuJs"></script>
     <script src="/static/js/vault-groups.js?v=20261228a" integrity="sha384-mJb1XsgCt7RJDVhBGzJ+83k0Jus6cfDE89XMpBzmDhB7pqvF52rERSPWi9EsmF6G"></script>
     <script src="/static/js/chat-picker.js?v=20261228a" integrity="sha384-EBnX61FnRJwgXrY+JPfdt4/U2TOltRiMQ7KeRgJYD04CpkjL9vwiXvJYnymVYgsf"></script>
     <script src="/static/js/chat-emoji.js?v=20261221a" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>

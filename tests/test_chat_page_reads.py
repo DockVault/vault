@@ -217,3 +217,27 @@ await vm.runInContext(cut('    async function showPeopleNow', '\\n    }\\n') + '
 out({ did, said });
 """ % json.dumps([removed, read]))
     assert (out["said"], out["did"]) == (said, drawn)
+
+
+def test_whoever_writes_as_the_session_ends_gets_each_text_back_with_where_it_belongs():
+    """For the page that ended (static/js/kept-text.js): a message half written, a change begun, one the vault has not
+    answered for. Not a change that changed nothing, nor one in a room that was closed."""
+    out = _node("""
+const edited = (text) => ({ message: { id: 'm6', text: 'as it was' }, text });
+const draft = (d) => ({ text: '', files: [], replyTo: null, edit: null, ...d });
+await list(conversation(C1, 6, 6, 0), Object.assign(conversation(C2, 3, 3, 0), { title: 'ben' }));
+const none = Chat.unsentTexts();
+S.drafts.set(C1, draft({ text: 'half a sen' }));
+S.drafts.set(C2, draft({ text: '  ', edit: edited('as it was, and more') }));
+S.threads.set(C2, { messages: [text(3), { _local: true, client_id: 'x', _state: 'failed', text: 'never arrived' }],
+    loaded: true });
+const all = Chat.unsentTexts();
+S.drafts.set(C2, draft({ edit: edited('as it was ') }));
+S.threads.get(C2).messages.pop();
+S.byId.get(C1).closed = true;
+out({ none, all, over: Chat.unsentTexts() });
+""")
+    assert out == {"none": [], "over": [],
+                   "all": [{"from": "Message: ada", "text": "half a sen"},
+                           {"from": "Message: ben", "text": "as it was, and more"},
+                           {"from": "Message: ben", "text": "never arrived"}]}

@@ -43,9 +43,10 @@
         return said.replace(/\s+/g, ' ').replace(/\s*\*$/, '').trim().slice(0, 120);
     }
 
+    // Not by its class, which says how it looks: "et-code" is the font of a mail's text.
     function isSecret(field) {
-        return [field.id, field.getAttribute('name'), field.getAttribute('autocomplete'), field.getAttribute('class'),
-            nameOf(field)].some((said) => SECRET.test(String(said || '')));
+        return [field.id, field.getAttribute('name'), field.getAttribute('autocomplete'), nameOf(field)]
+            .some((said) => SECRET.test(String(said || '')));
     }
 
     function shows(field) {

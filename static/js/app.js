@@ -5340,6 +5340,13 @@ function _refusedByARenewalRule(sentence) {
     return RENEWAL_RULE_REASONS.has(_reasonCode(sentence));
 }
 
+// Whether a sign-out for `reason` that nobody asked for came of time alone, a renewal nobody heard back from or a rule
+// of renewing: what is being written is then shown once more (static/js/kept-text.js). An end that is about the
+// account shows nothing.
+function _endedByItself(reason) {
+    return ['ran_out', 'temporary_ran_out', 'not_reached'].includes(_reasonCode(reason)) || _refusedByARenewalRule(reason);
+}
+
 // The app's own sentence for a code from outside (the tab's name, another tab's word); '' for any it does not know.
 function _knownReason(code) {
     const known = _knownReasons();
@@ -5547,8 +5554,7 @@ function logout(how, reason) {
         try { unsent = window.Chat.unsent(); } catch (_) {}
     }
     // Whoever was writing as the session ended by itself has it once more on the page that ended (static/js/kept-text.js).
-    const written = window.KeptText ? KeptText.take(replaceAfter && !asked
-        && (_reasonCode(reason) === 'ran_out' || _refusedByARenewalRule(reason))) : [];
+    const written = window.KeptText ? KeptText.take(replaceAfter && !asked && _endedByItself(reason)) : [];
     // And what Your account was still saving (static/js/account-saves.js), but for the new password itself, which is
     // what ended the session.
     const unsaved = !asked && !!window.AccountSaves
@@ -5762,6 +5768,7 @@ function logout(how, reason) {
         storage.removeItem('authToken');
         storage.removeItem('authTokenAt');
         storage.removeItem('authRenewalRefused');
+        storage.removeItem('authProofOwed');
         storage.removeItem('currentUser');
         storage.removeItem('userPermissions');
         storage.removeItem('isScopedTemp');
