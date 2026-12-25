@@ -147,12 +147,19 @@ def _index(engine):
 
 @pytest.fixture
 def jobs(full, monkeypatch):
-    """The pass's two jobs on this database, in a vault told to keep none; the cache and the audit chain stand aside."""
+    """The pass's two jobs on this database, in a vault told to keep none. The cache and the audit chain stand aside:
+    the removal through the chain is over as far as the jobs know, and ``.asked`` counts the new ones they ask for."""
+    from app.core import audit_integrity, audit_rewrite, audit_value_removal
     from app.core.config import settings
     sessions = sessionmaker(full)
     monkeypatch.setattr(settings, "keep_no_addresses", True)
     monkeypatch.setattr(gone, "_cache_cleared", lambda p: None)
     monkeypatch.setattr(gone, "_audit_log", lambda p: None)
+    monkeypatch.setattr(audit_value_removal, "asked_for_no_addresses", lambda view, asked: 1)
+    monkeypatch.setitem(audit_integrity.state().view.requests, 1, {})
+    monkeypatch.setattr(audit_rewrite, "removal_scope", lambda detail: (None, NOW))
+    asked = []
+    monkeypatch.setattr(gone, "_ask_for_a_removal", lambda p, st: (asked.append(1), gone.AUDIT_WAITS)[1])
     said = []
     monkeypatch.setattr(retention, "_say", said.append)
     with sessions() as db:
@@ -166,7 +173,7 @@ def jobs(full, monkeypatch):
     def record():
         with sessions() as db:
             return gone.recorded(db)
-    run.record, run.said = record, said
+    run.record, run.said, run.asked = record, said, asked
     return run
 
 
@@ -184,6 +191,25 @@ def test_nothing_the_server_sampled_names_an_address_once_the_two_jobs_are_over(
         kinds = dict(c.execute(text("SELECT table_name || '.' || column_name, data_type FROM information_schema.columns "
                                     "WHERE table_name IN ('sign_in_lockouts', 'sign_in_phantoms')")).all())
     assert kinds["sign_in_lockouts.source"] == "character varying" and kinds["sign_in_phantoms.key"].startswith("character")
+
+
+@pytest.mark.parametrize("left", [
+    "ip_address = '203.0.113.7'", "recorded = '{\"ip\": \"203.0.113.0/24\"}'",
+    "details = '{\"client_ip\": \"203.0.113.7\"}'",
+], ids=["in-full", "shortened", "in-the-details"])
+def test_one_row_of_the_log_that_holds_an_address_all_the_same_is_found(full, jobs, left):
+    """Each form of it, as PostgreSQL finds it. Mutation: "gone" said without the look: caught."""
+    jobs(gone.run_stored)
+    _removed_from_the_audit_log(full)
+    with full.begin() as c:
+        c.execute(text(f"UPDATE audit_logs SET {left.replace(':', chr(92) + ':')} "
+                       "WHERE id = (SELECT id FROM audit_logs LIMIT 1)"))
+    jobs(gone.run_recorded)
+    assert jobs.asked == [1] and not jobs.record().get("cleared_at") and jobs.record()["waits"] == [gone.AUDIT_WAITS]
+    with full.begin() as c:
+        c.execute(text("UPDATE audit_logs SET ip_address = NULL, recorded = NULL, details = NULL"))
+    jobs(gone.run_recorded)
+    assert jobs.asked == [1] and jobs.record()["cleared_at"]
 
 
 def test_the_index_over_the_shortened_addresses_is_built_again_only_where_its_sample_names_one(full, jobs):
