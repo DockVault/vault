@@ -113,7 +113,7 @@
             Object.assign(this, {
                 page, seal: null, tab: null, list: null, all: [], over: false, ones: new Map(), devices: new Map(),
                 early: new Map(), ahead: [], heardAt: 0, beatAt: 0,
-                wokeAt: -Infinity, timer: null, room: null, moving: null, ending: false,
+                wokeAt: -Infinity, timer: null, room: null, going: false, fell: false, moving: null, ending: false,
             });
         }
 
@@ -125,6 +125,22 @@
             this.tab = await this.seal.join(id || null);
             return this.tab ? { media: { v: window.CallCrypto.VERSION }, key: this.tab.publicKey } : null;
         }
+
+        /** This tab waits outside the call: it has a place, and is on nobody's list. Its way to the media server is made
+         *  meanwhile. */
+        waits(info) {
+            if (this.tab.call === null) this.tab.begins(String(info.id));
+            this.notes(info);
+            this.room = this.makesRoom();
+            this.room.enters();
+        }
+
+        /** Whether this tab that waits outside can go in: its way to the media server stands, or the vault said that
+         *  the call goes between the browsers now. */
+        get ready() { return this.fell || (!!this.room && this.room.ready); }
+
+        /** Whether the newest secret of a call through the media server is here. */
+        get holds() { return !!this.room && this.room.holds; }
 
         /** This tab is in: the call as the vault answered it, and its list. Those on it get an offer. */
         async begin(info, list) {
@@ -191,6 +207,7 @@
             const { name: mine } = this.tab;
             const { room } = this;
             this.ahead = [];
+            this.going = false;
             if (room) {
                 clearTimeout(this.moving);
                 // Nobody's offer is taken before the way through the media server has ended here: it is kept.
@@ -230,23 +247,32 @@
             change.people.forEach((entry) => {
                 if (entry.name !== mine && !this.ones.has(entry.name)) this.entry(entry);
             });
-            if (this.room) { await this.room.listed(change); return; }
-            const room = this.room = new MediaRoom.Room({
-                ...this.page.room(), seal: this.seal, call: this.tab.call, outgoing: () => this.page.outgoing(),
-                isOn: (track) => this.page.isOn(track),
-                read: () => this.list.readNow(), heard: (n) => this.list.heard(n), changed: () => this.page.changed(),
-                flows: () => this.arrived(room), stop: (why) => this.stop(why),
-            });
+            if (this.going) { await this.room.listed(change); return; }
+            // Whoever waited outside has a room already.
+            const room = this.room = this.room || this.makesRoom();
+            this.going = true;
             this.moving = setTimeout(() => this.arrived(room), MOVE_MS);
             await room.listed({ ...change, joined: change.people, left: [] });
             this.ahead.splice(0).forEach(({ what, data }) => this.about(what, data));
+        }
+
+        makesRoom() {
+            const room = new MediaRoom.Room({
+                ...this.page.room(), seal: this.seal, call: this.tab.call, outgoing: () => this.page.outgoing(),
+                isOn: (track) => this.page.isOn(track),
+                // Without a list yet, the only word it can have is that the call no longer goes that way.
+                read: () => { if (this.list) this.list.readNow(); else this.fell = true; },
+                heard: (n) => { if (this.list) this.list.heard(n); }, changed: () => this.page.changed(),
+                flows: () => this.arrived(room), stop: (why) => this.stop(why),
+            });
+            return room;
         }
 
         /** A message about the call's secret: 'pair', 'secret' or 'step'. One that comes before the list that says the
          *  call goes through a media server waits for it. */
         about(what, data) {
             if (this.over || !data) return;
-            if (this.room) this.room.secret[what](data);
+            if (this.going) this.room.secret[what](data);
             else if (this.ahead.length < HELD_AT_MOST) this.ahead.push({ what, data });
         }
 

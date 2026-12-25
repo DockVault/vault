@@ -56,7 +56,7 @@ def test_who_joins_is_connected_to_everybody_through_the_encrypted_side_only():
 await join('ben', 'tom');
 const ada = await page(vault, 'ada');
 await ada.joins('video');
-const done = await until(() => vault.complete);
+const done = await until(() => vault.complete && ada.tile('ben') && ada.tile('tom'));
 const sent = ada.asked.find(([path]) => path === 'join')[1];
 out([done, sent.media, sent.key === ada.mesh.tab.publicKey, ada.direct, ada.toasts,
      ada.made.map((pc) => [pc.config.encodedInsertableStreams, pc.config.certificates.length, pc.lines.length]),
@@ -73,7 +73,7 @@ const ada = await page(vault, 'ada');
 await ada.joins();
 const alone = [id('group-call-sign') !== null, ada.call.grid.dataset.count];
 const [ben] = await join('ben');
-const done = await until(() => vault.complete);
+const done = await until(() => vault.complete && ada.tile('ben'));      // once ben is heard, or after a moment
 const label = (who) => ada.tile(who).getAttribute('aria-label');
 const both = [ada.call.grid.dataset.count, label('ben'), ada.direct];
 const link = ada.to('ben').link;
@@ -97,9 +97,10 @@ await ada.joins();
 await vault.quiet();
 const note = ada.tile('ben').querySelector('.group-call-unreachable');
 out([ada.to('ben'), ada.call.grid.dataset.count, ada.tile('ben').dataset.wrong, note.hidden,
-     note.firstChild.textContent, ada.tile('ben').querySelector('.group-call-weak').hidden]);""")
+     note.firstChild.textContent, ada.tile('ben').querySelector('.group-call-weak').hidden, !!id('group-call-waiting')]);""")
+    # Nothing is waited for: the call is there at once, and says it.
     assert got == [None, "2", "no-keys", False,
-                   "ben's page sent no keys. Ask them to reload it, then try again.", True]
+                   "ben's page sent no keys. Ask them to reload it, then try again.", True, False]
 
 
 def test_what_is_told_while_the_join_is_on_its_way_is_not_lost():
@@ -107,7 +108,7 @@ def test_what_is_told_while_the_join_is_on_its_way_is_not_lost():
 const ada = await page(vault, 'ada');
 ada.before = async () => { ada.before = null; await vault.tab('ben'); await rest(60); };
 await ada.joins();
-out([await until(() => vault.complete), ada.call.grid.dataset.count]);""")
+out([await until(() => vault.complete && ada.tile('ben')), ada.call.grid.dataset.count]);""")
     assert got == [True, "2"]
 
 
@@ -376,7 +377,7 @@ def test_the_check_runs_on_the_tiles_of_the_page():
 const [ben] = await join('ben');
 const ada = await page(vault, 'ada');
 await ada.joins();
-await until(() => vault.complete);
+await until(() => vault.complete && ada.tile('ben'));
 await vault.quiet();
 const state = () => ada.call.stage.querySelector('.group-call-seal').dataset;
 const before = state().state;

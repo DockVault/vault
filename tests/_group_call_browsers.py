@@ -83,7 +83,8 @@ class Crew:
         card = self.pages[n].locator(".group-call-card")
         expect(card).to_be_visible(timeout=15000)
         card.get_by_role("button", name="Join with video" if video else "Join", exact=True).click()
-        expect(self.pages[n].locator(".group-call-stage")).to_be_visible(timeout=20000)
+        # The page waits for somebody it cannot reach, 20 seconds at most.
+        expect(self.pages[n].locator(".group-call-stage")).to_be_visible(timeout=30000)
 
     def leaves(self, n):
         self.pages[n].locator(".group-call-stage").get_by_role("button", name="Leave the call", exact=True).click()

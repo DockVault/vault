@@ -74,6 +74,17 @@
     const GIVE_UP_MS = 3 * CONNECT_MS;
     // Frames that arrive for the call this tab is joining, before the join's answer gives its id.
     const QUEUE_MAX = 200;
+    // The waiting view (call_waiting.js). A place outside the call is given up just before the vault ends it, whether
+    // this tab can go in is looked at so often, and one the vault did not hear is said again after this.
+    const OUTSIDE_MS = 58000;
+    const READY_LOOK_MS = 25;
+    const ENTER_AGAIN_MS = 1000;
+    // In the call, with its secret: the call is shown once sound of somebody has opened, or after this long; between
+    // the browsers once everybody is heard, or after so long.
+    const SOUND_MS = 3000;
+    const PEOPLE_MS = 20000;
+    // Somebody who is not heard yet has a tile after this long.
+    const UNHEARD_MS = 3000;
 
     // The number of the last connection this page made (each setup message carries its connection's).
     let connections = 0;
@@ -268,6 +279,7 @@
             if (!newest()) return;
             if (out && out.call) G.cards.set(conversationId, out.call);
             else G.cards.delete(conversationId);
+            if (out && out.call && G.call && G.call.outside) whoIsIn(G.call, out.call);
         } catch (e) {
             // Only by the vault's own word. Where it could not be reached (a Join lost on its way asks again here), the
             // call goes on for all this page knows, and its card with Join stays.
@@ -309,7 +321,9 @@
             ic.appendChild(icon(card && card.kind === 'video' ? 'video' : 'phone'));
             const words = el('div', 'group-call-card-words');
             const count = card ? card.people.length : (G.call ? G.call.people.size + 1 : 1);
-            const title = el('div', 'group-call-card-title', mine ? 'You are in this group call' : 'A group call is going on');
+            const coming = mine && !!G.call.wait;
+            const title = el('div', 'group-call-card-title', coming ? 'You are joining this group call'
+                : mine ? 'You are in this group call' : 'A group call is going on');
             title.appendChild(previewMark());
             words.appendChild(title);
             const names = card ? card.people.map((p) => (String(p.user_id) === me() ? 'You' : nameOf(cid, p.user_id))) : [];
@@ -318,7 +332,7 @@
             box.append(ic, words);
             const acts = el('div', 'group-call-card-actions');
             if (mine) {
-                acts.appendChild(smallButton('btn btn-sm btn-secondary', 'Open', 'maximize', () => expand()));
+                if (!coming) acts.appendChild(smallButton('btn btn-sm btn-secondary', 'Open', 'maximize', () => expand()));
                 acts.appendChild(smallButton('btn btn-sm btn-danger', 'Leave', 'phone-off', () => leave()));
             } else {
                 const full = card.people.length >= (card.max_people || 6);
@@ -652,7 +666,8 @@
                 };
             },
             changed() {
-                if (G.call !== call) return;
+                if (G.call !== call || call.outside) return;
+                looksIn(call);
                 // A call that goes through the media server from the start never has a direct connection come up, and
                 // one that never reaches that server has to say so.
                 if (call.mesh.way) watchLink(call);
@@ -660,7 +675,11 @@
                 render(call);
                 dock(call);
             },
-            listed: () => call.sign.listed(call.mesh.shown()),
+            listed() {
+                call.sign.listed(call.mesh.shown());
+                notYet(call, call.mesh.each);
+                call.wasListed = true;
+            },
             stop: (why) => stopFor(call, why),
         };
     }
@@ -696,6 +715,8 @@
     const asWas = (call) => (call.local ? { muted: call.muted, camOn: call.camOn } : call.as);
 
     function dropKeys(call) {
+        if (call.wait) call.wait.close();
+        call.wait = null;
         if (call.mesh) call.mesh.close();
         if (call.sign) call.sign.close();
     }
@@ -707,6 +728,132 @@
         leave();
         document.body.appendChild(window.GroupCallSign.ended(why,
             () => startCall(call.conversationId, call.kind, as)));
+    }
+
+    // ------------------------------------------------------------------ the way into an encrypted call
+
+    // What the person sees until they are in and hear the others (static/js/call_waiting.js).
+    function waits(call, picture) {
+        const title = (conversation(call.conversationId) || {}).title || 'Group call';
+        call.wait = new window.CallWaiting.View({
+            title, initials: initials('You'), mute: () => toggleMute(call), camera: () => toggleCam(call),
+            leave: () => leave(), again: () => joinAgain(call), goIn: () => goesIn(call),
+        });
+        call.wait.shows({ local: null, muted: call.muted, camOn: false, picture });
+        whoIsIn(call, G.cards.get(call.conversationId));
+    }
+
+    function whoIsIn(call, info) {
+        const others = ((info && info.people) || []).map((p) => String(p.user_id)).filter((id) => id !== me());
+        if (call.wait) call.wait.people(others.map((id) => nameOf(call.conversationId, id)));
+    }
+
+    // Outside the call: the vault has kept a place, which hears nothing and is on nobody's list. Once the way to the
+    // media server stands this tab says that it is ready, and is in. The vault's answer, as to a join; null when this
+    // attempt is over.
+    async function outside(call, info) {
+        call.outside = true;
+        call.wait.to('connects');
+        whoIsIn(call, info);
+        call.mesh.waits(info);
+        const until = performance.now() + OUTSIDE_MS;
+        const rest = (ms) => new Promise((go) => { setTimeout(go, ms); });
+        for (;;) {
+            await rest(READY_LOOK_MS);
+            if (G.call !== call) return null;
+            if (performance.now() >= until) { notIn(call, 'late', call.wait.trouble); return null; }
+            if (!call.mesh.ready) continue;
+            // What came before is in the answer's list.
+            call.queue.length = call.moves.length = 0;
+            call.entering = true;
+            try {
+                const out = await call.line.ask(`/chat/group-calls/${encodeURIComponent(call.id)}/enter`,
+                    { method: 'POST', body: JSON.stringify({ device: DEVICE }) });
+                if (G.call !== call) return null;
+                call.outside = false;
+                return out;
+            } catch (e) {
+                if (G.call !== call) return null;
+                const again = !e || !e.status || e.status >= 500 || e.status === 429;
+                if (!again) { notIn(call, 'refused', e.message); return null; }
+                await rest(ENTER_AGAIN_MS);
+            } finally { call.entering = false; }
+        }
+    }
+
+    // It came to nothing: nothing is open any more, and the page says why until that is read.
+    function notIn(call, why, text) {
+        if (G.call !== call) return;
+        const as = asWas(call);
+        finish(call);
+        document.body.appendChild(window.GroupCallSign.ended(why,
+            () => startCall(call.conversationId, call.kind, as), text));
+        refreshCard(call.conversationId);
+    }
+
+    // Something of theirs has opened here; or they are connected, and muted or without a microphone.
+    const opened = (one) => one.connected && !!one.peer && !!one.peer.shows.audio;
+    const heardOf = (one) => opened(one) || (one.connected && !!one.peer && !one.peer.state.mic);
+
+    // In the call and not shown it yet: whether it is time to.
+    function looksIn(call) {
+        const { wait, mesh } = call;
+        if (G.call !== call || !wait || call.outside || !mesh || !call.wasListed) return;
+        const { each } = mesh;
+        // Between browsers: with whom something is wrong there is nothing to wait for, and their tile says what.
+        const missing = each.filter((one) => !heardOf(one) && (mesh.way || !one.wrong));
+        if (missing.length && mesh.way && mesh.way !== 'moves') {
+            wait.to(mesh.holds ? 'sound' : 'secret');
+            if (!mesh.holds || (wait.lasts < SOUND_MS && !each.some(opened))) return;
+        } else if (missing.length) {
+            wait.to('people', missing.map((one) => one.shown));
+            if (wait.lasts < PEOPLE_MS) return;
+        }
+        goesIn(call);
+    }
+
+    // The call itself, in place of the waiting view.
+    function goesIn(call) {
+        if (G.call !== call || !call.wait || !call.root) return;
+        const focus = call.wait.root.contains(document.activeElement);
+        call.wait.close();
+        call.wait = null;
+        call.root.hidden = false;
+        if (focus) call.leaveBtn.focus();
+        renderBars(call.conversationId);
+        render(call);
+        dock(call);
+    }
+
+    // Who is on the list and not heard yet has no tile, for a while: { came, connecting }, the people who came after
+    // this person, and those who were there before.
+    function notYet(call, each) {
+        const now = performance.now();
+        const not = { came: [], connecting: [] };
+        call.due = Infinity;
+        each.forEach((one) => {
+            const seen = call.seen.get(one.name) || { at: now, before: !call.wasListed, shown: false };
+            call.seen.set(one.name, seen);
+            seen.shown = seen.shown || heardOf(one) || !!one.wrong || now - seen.at >= UNHEARD_MS;
+            if (seen.shown) return;
+            not[seen.before ? 'connecting' : 'came'].push(one);
+            call.due = Math.min(call.due, seen.at + UNHEARD_MS);
+        });
+        return not;
+    }
+
+    // "Ben is joining": who waits outside, and who is on the list (``people``) and not heard yet.
+    function sayComing(call, not, people) {
+        const { listed } = window.CallWaiting;
+        const names = not.came.map((one) => one.shown);
+        call.joining.forEach((id) => {
+            if (!people.has(id)) names.push(nameOf(call.conversationId, id));
+        });
+        const words = [];
+        if (names.length) words.push(`${listed(names)} ${names.length === 1 ? 'is' : 'are'} joining`);
+        if (not.connecting.length) words.push(`Connecting to ${listed(not.connecting.map((one) => one.shown))}`);
+        const text = words.join(' · ');
+        if (call.comingNode.textContent !== text) call.comingNode.textContent = text;
     }
 
     // ``known``: the id of the call joined, when known before the answer (a tab closed while the join is on its way
@@ -759,8 +906,13 @@
             voice: new MediaStream(),
             // The encrypted connections and what is said about them; null in a call without this page's encryption.
             mesh: null, sign: null,
+            // The waiting view while it stands; whether this tab waits outside, and its word that it is ready is on its
+            // way; who else waits outside; since when each on the list is there, and whether they have a tile.
+            wait: null, outside: false, entering: false, joining: new Set(), seen: new Map(), wasListed: false,
+            due: Infinity,
         };
         G.call = call;
+        if (mode === 'sealed') waits(call, wantVideo);
         renderBars(call.conversationId);           // Leave, at once: the browser may take a while to ask
         const keys = mode === 'sealed' ? await openSealed(call, known) : {};
         if (!keys || G.call !== call) {
@@ -769,6 +921,7 @@
             renderBars(call.conversationId);
             return;
         }
+        if (call.wait) call.wait.to('asks');
         try {
             call.local = await getMedia(wantVideo);
         } catch (e) {
@@ -785,6 +938,8 @@
         call.local.getVideoTracks().forEach((t) => { t.enabled = call.camOn; });
         call.local.getTracks().forEach((t) => watchDevice(call, t));
         renderBars(call.conversationId);
+        if (call.wait) call.wait.to('begins');
+        render(call);
         let out;
         // A leave of this conversation's call that the vault has not heard yet would take this join's place away again:
         // heard first, or given up (this tab's place is then the one it had).
@@ -796,7 +951,7 @@
         }
         try {
             call.asked = known || null;
-            out = await request(keys);
+            out = await request(call.wait ? { ...keys, waits: true } : keys);
         } catch (e) {
             dropKeys(call);
             if (G.call === call) G.call = null;
@@ -841,6 +996,16 @@
         if (out.relay_only) call.relayOnly = true;
         relayGiven(call, out);
         G.dismissed.delete(call.id);
+        call.wordEvery = (out.call.alive_seconds || 15) * 1000;
+        nextWord(call);
+        if (out.call.you_wait) {
+            out = await outside(call, out.call);
+            if (!out) return;
+            noteVault(call, out.call);
+            if (out.relay_only) call.relayOnly = true;
+            relayGiven(call, out);
+        }
+        call.calling = !!call.mesh && out.call.people.length === 1 && String(out.call.started_by) === me();
         buildStage(call);
         // A tab told as gone while the answer was on its way (and not told as back since): its leave may be newer than
         // the answer's list, which was read when the join was made.
@@ -862,8 +1027,6 @@
             const peer = addPeer(call, String(p.user_id), p.device, true);
             offer(call, peer);
         });
-        call.wordEvery = (out.call.alive_seconds || 15) * 1000;
-        nextWord(call);
         // Read often, written only when it changes: each person sees a new second within a tenth of one.
         call.timers.push(setInterval(() => tick(call), 100));
         if (window.CallQuality) call.timers.push(setInterval(() => quality(call), window.CallQuality.INTERVAL_MS));
@@ -1030,6 +1193,14 @@
         if (out.screen_share === false && call.sharing) stopScreen(call, 'Showing a screen was turned off on this vault.');
         else if (out.screen_share === false) render(call);
         const c = out.call;
+        // The answer to a word from outside the call: it may come after this tab went in.
+        if (call.outside || c.you_wait) {
+            if (c.state !== 'active') notIn(call, 'gone');
+            else if (c.you_wait || call.entering) whoIsIn(call, c);
+            else notIn(call, 'late', call.wait.trouble);
+            return out;
+        }
+        if (Array.isArray(c.joining)) call.joining = new Set(c.joining.map(String));
         const sharer = sharerOf(c);
         call.vaultSharer = { userId: sharer, at: asked };
         // Someone else shows a screen, by the vault's record, while this tab shows one: one at a time, so this one
@@ -1665,9 +1836,18 @@
         else call.mesh.about(ev.call_event, ev.about_keys);
     }
 
+    // Somebody waits outside the call this tab is in, or no more.
+    function onWaiting(ev) {
+        const call = G.call;
+        if (!call || ev.call_id !== call.id || !ev.actor_id) return;
+        call.joining[ev.waits ? 'add' : 'delete'](String(ev.actor_id));
+        render(call);
+    }
+
     function onJoined(ev) {
         if (String(ev.actor_id) === me()) closeNotice(ev.call_id);
         const call = G.call;
+        if (call && ev.call_id === call.id) call.joining.delete(String(ev.actor_id));
         if (call && ev.call_id === call.id && String(ev.actor_id) !== me() && ev.device) {
             // The newcomer offers; this side waits for that offer. A reload moved their place: the old connection goes.
             const old = call.people.get(String(ev.actor_id));
@@ -1695,7 +1875,7 @@
     function onEnded(ev) {
         closeNotice(ev.call_id);
         const call = G.call;
-        if (call && ev.call_id === call.id) finish(call);
+        if (call && ev.call_id === call.id) { if (call.outside) notIn(call, 'gone'); else finish(call); }
         G.cards.delete(String(ev.conversation_id));
         G.dismissed.delete(ev.call_id);
         refreshCard(String(ev.conversation_id));
@@ -1973,6 +2153,7 @@
     function buildStage(call) {
         const root = el('div', 'call-root group-call-root');
         root.id = 'group-call-root';
+        root.hidden = !!call.wait;             // until the others are heard (looksIn)
         const stage = el('div', 'call-stage group-call-stage');
         stage.setAttribute('role', 'dialog');
         stage.setAttribute('aria-label', 'Group call');
@@ -1980,7 +2161,11 @@
         const who = el('div', 'call-top-who');
         call.titleNode = el('div', 'call-top-name', 'Group call');
         call.statusNode = el('div', 'call-top-status', '0:00');
-        who.append(call.titleNode, call.statusNode);
+        // Who is on the way in: a quiet word, no tile yet.
+        call.comingNode = el('div', 'group-call-coming');
+        call.comingNode.setAttribute('role', 'status');
+        call.comingNode.setAttribute('aria-live', 'polite');
+        who.append(call.titleNode, call.statusNode, call.comingNode);
         const secure = el('span', 'call-top-secure');
         secure.appendChild(icon('lock'));
         secure.appendChild(el('span', null, 'Browser to browser'));
@@ -2025,7 +2210,8 @@
         call.stage = stage;
         call.selfTile = makeTile(call, me(), true);
         if (call.sign) call.sign.dressOwn(call.selfTile.tile);
-        hang.focus();
+        call.leaveBtn = hang;
+        if (!call.wait) hang.focus();
     }
 
     function shrinkStage() {
@@ -2140,11 +2326,20 @@
     }
 
     function render(call) {
+        if (call && call.wait && call.local) {
+            call.wait.shows({ local: call.local, muted: call.muted || !call.local.getAudioTracks().length,
+                camOn: call.camOn, picture: call.local.getVideoTracks().length > 0 });
+        }
         if (!call || !call.grid) return;
         // One tile per person in the call, besides one's own. A tile taken away is no longer watched for its size.
         // In an encrypted call that is everybody on its list, connected or not.
         const each = call.mesh ? new Map(call.mesh.each.map((one) => [one.person, one])) : null;
         const people = each ? window.GroupCallSign.shownAs(each) : call.people;
+        if (each) {
+            const not = notYet(call, call.mesh.each);
+            sayComing(call, not, people);
+            [...not.came, ...not.connecting].forEach((one) => people.delete(one.person));
+        }
         call.tiles.forEach((t, key) => {
             if (key === 'self' || people.has(key)) return;
             if (call.tileSizes) call.tileSizes.unobserve(t.tile);
@@ -2227,7 +2422,10 @@
 
     function tick(call) {
         if (G.call !== call || !call.statusNode) return;
-        const text = clock((Date.now() - startOf(call)) / 1000);
+        looksIn(call);
+        if (performance.now() >= call.due) render(call);
+        if (call.calling && call.mesh.all.length > 1) call.calling = false;
+        const text = call.calling ? 'Calling' : clock((Date.now() - startOf(call)) / 1000);
         if (call.statusNode.textContent !== text) call.statusNode.textContent = text;
     }
 
@@ -2369,7 +2567,9 @@
         // a leave told after the list was read is newer than it. A call's end is kept too: the answer for a call
         // that ended meanwhile closes at once. Nothing else is replayed over the answer (it would close a fresh
         // connection, or this tab itself); a change after the answer comes as an offer or through alive.
-        if (call && call.id === null && String(ev.conversation_id) === call.conversationId) {
+        const outsideOf = !!call && call.outside && ev.call_id === call.id && ev.call_event !== 'ended';
+        if (outsideOf && ['joined', 'left', 'waiting'].includes(ev.call_event)) refreshCard(call.conversationId);
+        if (call && (outsideOf || (call.id === null && String(ev.conversation_id) === call.conversationId))) {
             if (ev.call_event === 'ended' && ev.call_id) {
                 if (call.ended.size < QUEUE_MAX) call.ended.add(String(ev.call_id));
                 return;
@@ -2380,7 +2580,7 @@
                 return;
             }
             const kept = ev.call_event === 'signal' ? ev.to_device === DEVICE
-                : ['change', 'check'].includes(ev.call_event);
+                : KEY_EVENTS.has(ev.call_event);
             if (!kept) return;
             // Full: the oldest go (the newest are the ones still current), and the console says so once a call.
             if (call.queue.length >= QUEUE_MAX) {
@@ -2402,6 +2602,7 @@
     function dispatch(ev) {
         if (ev.call_event === 'signal') onSignal(ev);
         else if (ev.call_event === 'joined' || ev.call_event === 'started') onJoined(ev);
+        else if (ev.call_event === 'waiting') onWaiting(ev);
         else if (ev.call_event === 'left') onLeft(ev);
         else if (ev.call_event === 'ended') onEnded(ev);
         else if (KEY_EVENTS.has(ev.call_event)) onKeys(ev);
@@ -2414,7 +2615,8 @@
         if (!G.call) return;
         alive(G.call);
         // Who fell out of step while the socket was down was told on it only, and the number says nothing of it.
-        if (G.call.id && G.call.mesh) G.call.mesh.list.readNow();
+        // (Whoever waits outside has no list yet.)
+        if (G.call.id && G.call.mesh && G.call.mesh.list) G.call.mesh.list.readNow();
     }
 
     window.addEventListener('dockvault:catch-up', catchUp);

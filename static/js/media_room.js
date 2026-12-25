@@ -29,7 +29,11 @@
  *       flows: () => ...,               the first frame from the media server has opened
  *       stop: (why) => ...,             the call ends for this tab: 'list', 'worker' or 'alarm'
  *   });
- *   await room.listed(change)           each change of the list, as call_list.js gives it; the first one goes in
+ *   room.enters()                       goes in before there is a list: this tab waits outside the call, sends nothing that
+ *                                       opens and is sent nothing (app/core/media_server.py)
+ *   room.ready                          the way there stands in both directions
+ *   await room.listed(change)           each change of the list, as call_list.js gives it; the first one goes in, if this
+ *                                       tab is not there yet
  *   room.sends()                        what this page sends has changed
  *   room.said(message)                  what the worker said by itself
  *   room.opens(stream, source)          a stream's first frame opened
@@ -237,6 +241,14 @@ const MediaRoom = (() => {
         has(name) { return !!this.live && this.live.remoteParticipants.has(name); }
 
         get holds() { return this.secret.holds > 0; }
+
+        /** Whether the way to the media server stands in both directions. LiveKit connects what comes in before it says
+         *  that it is connected; what goes out has a connection of its own, made with the first track. */
+        get ready() {
+            if (this.state !== 'on' || !this.stands('audio')) return false;
+            const connected = ({ sender }) => !!sender.transport && sender.transport.state === 'connected';
+            return !(this.wants('audio') || this.wants('video')) || Array.from(this.outs).some(connected);
+        }
 
         /** How long nothing has arrived although somebody's sound is on (ms). */
         get silence() { return this.state === 'on' && this.bytes >= 0 ? performance.now() - this.arrivedAt : 0; }

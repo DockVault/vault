@@ -63,6 +63,30 @@ out([live.how, live.log.slice(0, 2), asks(live), before, name(room.of('ada')), n
     assert says == [["audio", None, None], ["audio", "room 1", "ada"], ["video", None, None]]
 
 
+def test_the_way_stands_once_what_goes_out_is_connected_too():
+    got = run("""
+const { room, page } = makes();
+const ready = [];
+room.enters();
+ready.push(room.ready);
+await quiet();
+ready.push([room.state, room.ready]);                                   // nothing goes out: nothing to wait for
+const sound = new MediaStreamTrack('audio');
+page.audio = sound;
+ready.push(room.ready);                                                 // a microphone that is not there yet
+room.sends();
+await quiet();
+const [out1] = room.outs;
+out1.sender.transport = { state: 'connecting' };
+ready.push([room.stands('audio'), room.ready]);
+out1.sender.transport = { state: 'connected' };
+ready.push(room.ready);
+room.state = 'lost';
+ready.push(room.ready);
+out(ready);""")
+    assert got == [False, ["on", True], False, [True, False], True, False]
+
+
 def test_who_leaves_is_heard_no_more_on_the_same_line():
     got = run("""
 const { room, told, lists } = makes();

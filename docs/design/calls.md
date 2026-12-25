@@ -871,6 +871,22 @@ The list says which way the call takes, and the page follows it. `static/js/medi
 media server, `static/js/call_secret.js` the call's one secret, `static/js/group_call_crypto.js` moves the call from
 one way to the other. LiveKit's client (`static/js/vendor/livekit`) is loaded when a call first needs it.
 
+**On the way in** (`static/js/call_waiting.js`). From the press a person sees their own picture with their microphone
+and camera to turn off, who is in the call, and one line that says how it goes; the call itself comes once they hear
+somebody. The page takes the microphone, gets its place outside (section 5e), connects both ways, and says that it is
+ready. It then waits for the call's newest secret, without which it never goes in, and for the first sound that opens:
+not when it is told that everybody is muted, and three seconds at most, since somebody may just be silent. After eight
+seconds without a connection the line says that it takes long, after twenty that the network does not let the call
+through, with "Try again"; the page goes on trying meanwhile, and gives up just before the vault does, at 58 seconds.
+Whatever ends the attempt turns the microphone and the camera off, and says why until that is read. An answer the vault
+gave while the page was outside never counts once it is in.
+
+Between the browsers the same view stands until everybody is heard. Somebody not reached after eight seconds is named,
+with "Go in without" them and "Keep waiting"; after twenty the page goes in anyway and their tile says how it is.
+
+For those inside, whoever comes is a line beside the call's time ("Ben is joining"), and has a tile once their sound
+opens or their page says that they are muted, or after three seconds.
+
 **One secret for the call** instead of one for each pair (section 5b). The keeper named in the list makes a new one for
 each list and sends it to each of the others, sealed for them alone. A page opens a stream with the keys of the person
 the media server names for it, so a wrong name opens nothing.

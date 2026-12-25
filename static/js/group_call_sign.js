@@ -43,6 +43,10 @@
         alarm: {
             text: 'The call ended: something could have left this device without encryption. Join again.', again: true,
         },
+        // Of somebody who waited outside and did not come in.
+        gone: { text: 'This call has ended.' },
+        refused: { title: 'You are not in the call', text: 'The vault did not let you into this call.' },
+        late: { title: 'You are not in the call', text: 'Joining took too long. Try again.', again: true },
     });
 
     // What is wrong between this page and one person, on their tile.
@@ -605,15 +609,15 @@
 
     /** The card of a call that ended on this device for a reason: it stays until it is read and closed. ``again``
      *  joins the call again. */
-    function ended(why, again) {
-        const { text, again: can } = ENDED[why] || ENDED.worker;
+    function ended(why, again, more) {
+        const { title, text, again: can } = ENDED[why] || ENDED.worker;
         const root = withId(el('div', 'call-root is-ended'), 'group-call-ended');
         const card = el('div', 'call-ended');
         card.dataset.why = why;
         card.setAttribute('role', 'alert');
         const words = el('div', 'call-ended-words');
-        words.append(el('div', 'call-ended-title', 'Group call ended'),
-            withId(el('div', 'call-ended-why', text), 'group-call-ended-why'));
+        words.append(el('div', 'call-ended-title', title || 'Group call ended'),
+            withId(el('div', 'call-ended-why', more || text), 'group-call-ended-why'));
         const acts = el('div', 'call-ended-actions');
         if (can) {
             acts.appendChild(withId(pushed('call-check-btn', 'Join again', () => { root.remove(); again(); }),

@@ -16,7 +16,9 @@ window.dispatchEvent = (e) => { (listeners[e.type] || []).slice().forEach((f) =>
 window.dockvaultSocketState = 'open';
 window.Sounds = { cue() {} };
 run('static/js/call_connection.js');
-run('static/js/media_room.js');
+// A copy: a test may pretend the way to the media server.
+globalThis.MediaRoom = { ...require('../../static/js/media_room.js') };
+run('static/js/call_waiting.js');
 
 class Track {
     constructor(kind, name) {
@@ -89,6 +91,9 @@ async function page(vault, who) {
         who, id: vault.idOf(who), device: null, kind: 'sealed', line: Promise.resolve(), stopped: null,
         config: { available: true, video: true, screen_share: true, ice_servers: [] }, slow: (ms) => { late = ms; },
         asked: [], toasts: [], opened: 0, made, direct, media: (body) => body.media, before: null,
+        // The vault gives this tab a place outside first. ``enters``: before the vault answers its
+        // word that it is ready.
+        waits: false, outside: false, enters: null,
         get call() { return window.GroupCalls._state.call; },
         get mesh() { return it.last.mesh; },
         get sign() { return it.last.sign; },
@@ -105,7 +110,15 @@ async function page(vault, who) {
                 ? ['Join with video', 'With video'] : ['Join', 'Start a group call']).includes(b.textContent));
             while (!button() || (vault.places.length && !button().textContent.startsWith('Join'))) await rest(2);
             button().click();
-            while (it.call ? !it.call.id || !it.call.stage : !it.toasts.length) await rest(2);
+            while (it.call ? !it.call.id || (!it.call.stage && !it.call.outside) : !it.toasts.length) await rest(2);
+        },
+        // The page's socket was down and is back: it says that it is there at once.
+        async catchesUp() {
+            const said = () => it.asked.filter(([what]) => what === 'alive').length;
+            const before = said();
+            listeners['dockvault:catch-up'].forEach((f) => f({}));
+            while (said() === before) await rest(2);
+            await rest(20);
         },
         // What stands on the tile of somebody.
         tile: (other) => {
@@ -116,7 +129,8 @@ async function page(vault, who) {
     window.currentUser = { id: it.id, username: who };
     window.Chat = { _state: {
         config: { settings: { calls: true, group_calls: true } },
-        byId: new Map([['talk', { id: 'talk', kind: 'group' }]]),
+        byId: new Map([['talk', { id: 'talk', kind: 'group',
+            get members() { return vault.order.map((name) => ({ id: vault.idOf(name), username: name })); } }]]),
     } };
     window.showToast = (text) => { it.toasts.push(text); };
     const { CallCrypto } = window;
@@ -132,6 +146,8 @@ async function page(vault, who) {
     Object.defineProperty(globalThis, 'navigator', { value: { mediaDevices: devices }, configurable: true });
     const info = (media) => ({
         ...vault.info(), kind: 'audio', state: 'active', media: media || null, alive_seconds: 15,
+        started_by: vault.places.length ? vault.places[0].id : null,
+        you_in: vault.places.some((p) => p.id === it.id), you_wait: it.outside, ...it.more,
     });
     window.apiRequest = async (path, options) => {
         const body = options && options.body ? JSON.parse(options.body) : null;
@@ -141,11 +157,19 @@ async function page(vault, who) {
         if (path.endsWith('/join') || (path.endsWith('/group-call') && body)) {
             it.last = it.call;
             it.device = body.device;
+            it.outside = it.waits && !!body.waits;
+            if (it.outside) return { call: info(it.media(body)), ice_servers: [], relay_only: false };
             if (body.media) vault.enters(it);
             const list = vault.change(it, { whole: vault.whole() }).whole;
             const answer = { call: info(it.media(body)), list, ice_servers: [], relay_only: false };
             if (it.before) await it.before();
             return answer;
+        }
+        if (path.endsWith('/enter')) {
+            if (it.enters) await it.enters();
+            it.outside = false;
+            vault.enters(it);
+            return { call: info({ v: 1 }), list: vault.whole(), ice_servers: [], relay_only: false };
         }
         if (path.endsWith('/group-call')) return { call: vault.places.length ? info(null) : null };
         if (path.endsWith('/signal')) {

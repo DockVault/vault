@@ -170,6 +170,45 @@
 /* A control this page does not offer (no camera, no way to show a screen): gone, not just inert. */
 .group-call-stage .call-btn[hidden] { display: none; }
 
+/* Who is on the way in, beside the call's time. */
+.group-call-coming { min-width: 0; color: var(--call-dim); font-size: var(--text-sm, .875rem); overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; }
+.group-call-coming:empty { display: none; }
+@media (max-width: 640px) {
+    .group-call-stage .call-top-who:has(> .group-call-coming:not(:empty)) { flex-wrap: wrap; row-gap: 0; }
+    .group-call-coming { flex-basis: 100%; }
+}
+
+/* ---- on the way into a call (static/js/call_waiting.js) ---- */
+.call-waiting {
+    position: fixed; inset: 0; height: 100dvh; z-index: 1300; box-sizing: border-box; padding: 1rem;
+    display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto; justify-items: center; gap: .75rem;
+    background: var(--call-bg); color: var(--call-text); text-align: center;
+}
+.call-waiting:focus { outline: none; }
+.call-waiting-title { font-weight: 600; overflow-wrap: anywhere; }
+.call-waiting-who {
+    margin-top: .2rem; color: var(--call-dim); font-size: var(--text-sm, .875rem); overflow-wrap: anywhere;
+}
+.call-waiting-self {
+    position: relative; align-self: center; width: min(36rem, 100%); height: min(20rem, 100%); overflow: hidden;
+    display: grid; place-items: center; border-radius: 14px; background: var(--call-panel);
+    border: 1px solid var(--call-line);
+}
+.call-waiting-self .call-avatar { width: 88px; height: 88px; font-size: 1.8rem; }
+.call-waiting-video {
+    position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1);
+}
+.call-waiting-video[hidden], .call-waiting-self .call-avatar[hidden], .call-waiting [hidden] { display: none; }
+/* Room for two lines, so that a longer word does not move the buttons. */
+.call-waiting-line { min-height: 2.8em; max-width: 34rem; line-height: 1.4; }
+.call-waiting-offers { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; min-height: 2.2rem; }
+.call-waiting-buttons { display: flex; justify-content: center; gap: .6rem; padding-bottom: .5rem; }
+@media (orientation: landscape) and (max-height: 500px) {
+    .call-waiting { padding: .5rem; gap: .35rem; }
+    .call-waiting-line { min-height: 1.4em; }
+}
+
 /* ---- an encrypted call: its sign above the tiles, and the check on them (static/js/group_call_sign.js) ---- */
 .group-call-stage.is-sealed { grid-template-rows: auto auto minmax(0, 1fr) auto; }
 .group-call-stage.is-sealed .group-call-seal { grid-row: 2; }

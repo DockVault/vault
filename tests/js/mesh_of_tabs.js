@@ -248,7 +248,7 @@ class Vault {
     constructor() {
         Object.assign(this, {
             id: '00000000-1111-2222-3333-444444444444', n: 0, places: [], windows: 0, busy: 0, log: [], down: false,
-            order: [], round: 0, runs: false, change: (to, ev) => ev,
+            order: [], round: 0, runs: false, change: (to, ev) => ev, path: 'mesh',
         });
     }
     // The ids are in the order in which they are first asked for, so a test says whose is the larger one.
@@ -259,9 +259,14 @@ class Vault {
     person(p) { return [p.id, p.who, p.mesh.tab.name]; }
     info() { return { id: this.id, n: this.n, people: this.places.map((p) => ({ user_id: p.id, device: p.device })) }; }
     keysOf(places) { return Object.fromEntries(places.map((p) => [p.mesh.tab.name, p.mesh.tab.publicKey])); }
+    // Through a media server the first makes the call's secrets.
+    keeps() {
+        const [keeper, next] = this.path === 'mesh' ? [] : this.places.map((p) => p.mesh.tab.name);
+        return { keeper: keeper || null, next: next || null };
+    }
     whole() {
         return {
-            n: this.n, path: 'mesh', people: this.places.map((p) => this.person(p)), keeper: null, next: null, out: [],
+            n: this.n, path: this.path, people: this.places.map((p) => this.person(p)), ...this.keeps(), out: [],
             keys: this.keysOf(this.places),
         };
     }
@@ -269,6 +274,14 @@ class Vault {
         this.log.push(['read', tab.who]);
         if (this.down || !this.places.includes(tab)) throw new Error('no answer');
         return this.change(tab, { whole: this.whole() }).whole;
+    }
+    // Somebody in the call whose page does nothing: on the list, with keys.
+    async somebody(who) {
+        const tab = Object.assign(new Tab(this, who, this.idOf(who)), { hears() {} });
+        tab.mesh = await window.GroupCallCrypto.Mesh.open(tab.page());
+        await tab.mesh.speaks(this.places.length ? this.id : null);
+        this.enters(tab);
+        return tab;
     }
     async tab(who, more) {
         const tab = Object.assign(new Tab(this, who, this.idOf(who)), more);
@@ -295,8 +308,8 @@ class Vault {
     tells({ joined, left }) {
         this.n += 1;
         const told = {
-            n: this.n, path: 'mesh', joined: joined.map((p) => this.person(p)), left: left.map((p) => p.mesh.tab.name),
-            keeper: null, next: null, keys: this.keysOf(joined),
+            n: this.n, path: this.path, joined: joined.map((p) => this.person(p)), left: left.map((p) => p.mesh.tab.name),
+            ...this.keeps(), keys: this.keysOf(joined),
         };
         this.places.filter((p) => !joined.includes(p)).forEach((p) => {
             joined.forEach((one) => { this.gives(p, { call_event: 'joined', actor_id: one.id, device: one.device }); });
