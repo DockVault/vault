@@ -933,7 +933,7 @@ def test_the_settings_are_kept_and_come_back(win, people):
     win.box.get_by_label("Time zone").select_option("America/New_York")
     win.box.get_by_label("My events end early").select_option("0")
     win.box.get_by_label("Remind me").select_option("-1")
-    win.box.get_by_label("Others see when I am busy").uncheck()
+    win.box.get_by_role("group", name="What others see").get_by_label("Others see when I am busy").uncheck()
     win.press("Save")
     expect(win.box).to_have_count(0)
     book = people.run("ada", "desk.book()")

@@ -165,6 +165,7 @@ OBJECT_ADDRESSES = {
         "new Blob([blob], { type: _previewBlobType('image', type, ext) })",
         "new Blob([blob], { type: _previewBlobType(tag, type, ext) })",
     ],
+    "calendar_bring.js": ["new Blob([text], { type: 'text/calendar;charset=utf-8' })"],  # events, written by the page
     "chat.js": [
         "new Blob([blob], { type: raster })",
         "new Blob([blob], { type: 'application/octet-stream' })",

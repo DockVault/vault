@@ -57,7 +57,7 @@
             H.reminder_minutes);
         // Without a zone the server cannot tell when a whole day begins for them, and it is not told one unasked.
         const dayNote = el('small', 'cal-below');
-        const useIt = button('btn btn-secondary btn-sm', () => {
+        const useIt = button('btn btn-secondary btn-sm cal-use', () => {
             zone.value = O.zone;
             zone.focus();
             changed();
@@ -92,9 +92,9 @@
                 group('Working hours', el('div', 'cal-f-row', from, el('em', null, 'to'), to)),
                 field('Time zone', zone, el('small', null,
                     'Whoever looks for a time with you sees your working hours and your time zone.')),
-                el('label', 'checkbox-label', shown, el('span', null, 'Others see when I am busy')),
-                el('small', 'cal-below', 'They see the times and never what they are for. Turned off, they see that '
-                    + 'your times are not shown.')),
+                group('What others see', el('label', 'checkbox-label', shown, el('span', null,
+                    'Others see when I am busy')), el('small', null, 'They see the times and never what they are for. '
+                    + 'Turned off, they see that your times are not shown.'))),
             el('div', null,
                 field('My events end early', early, el('small', null,
                     'So there is a break before the next one. You can turn it off for each event.')),

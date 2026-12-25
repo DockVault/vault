@@ -147,7 +147,7 @@
     background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--k) 17%, var(--surface-0)) 0 5px, var(--surface-0) 5px 10px);
 }
 .cal .is-ask:is(.cal-ev, .cal-band) { background: var(--surface-0); outline: 1px dashed var(--k); outline-offset: -1px; }
-.cal .is-no:is(.cal-ev, .cal-band) { border-left-style: dotted; background: var(--surface-0); color: var(--text-tertiary); }
+.cal .is-no:is(.cal-ev, .cal-band) { border-left-style: dotted; background: color-mix(in srgb, var(--k) 8%, var(--surface-0)); color: var(--text-secondary); }
 .cal .is-gone { opacity: .7; }
 .cal .is-gone:is(.cal-ev, .cal-band, .cal-line, .cal-agenda-row) :is(b, span) { text-decoration: line-through; }
 .cal .is-on:is(.cal-ev, .cal-band) { background: color-mix(in srgb, var(--k) 26%, var(--surface-0)); box-shadow: 0 0 0 1px var(--k); }
@@ -460,6 +460,7 @@
 .cal-day-ticks { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .25rem; }
 .cal-day-tick { display: grid; gap: .2rem; justify-items: center; padding: .4rem 0; border: 1px solid var(--surface-3); border-radius: var(--radius-md); font-size: var(--text-xs); cursor: pointer; }
 .cal-form .cal-below { display: block; margin: 0 0 .85rem; }
+.cal-form .cal-use { margin: -.35rem 0 .85rem; }
 .cal-f-row em { font-style: normal; color: var(--text-secondary); }
 .cal-inside :is(input:not([type="checkbox"], [type="radio"]), select, textarea) { width: 100%; min-height: 38px; padding: .4rem .6rem; border: 1px solid var(--surface-4); border-radius: var(--radius-md); background: var(--surface-0); color: var(--text-primary); font: inherit; }
 .cal-inside .cal-f-row :is(input:not([type="checkbox"]), select) { flex: 1 1 0; width: auto; min-width: 84px; }
