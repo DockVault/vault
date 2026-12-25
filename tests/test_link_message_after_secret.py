@@ -57,7 +57,10 @@ def test_every_answer_before_the_secret_is_a_refusal_without_the_message(route):
         assert "message" not in ast.unparse(r), f"{route}: {ast.unparse(r)}"
     details = [ast.unparse(k) for n in ast.walk(block) if isinstance(n, ast.keyword) and n.arg == "detail"
                and isinstance(n.value, ast.Dict) for k in n.value.keys]
-    assert sorted(set(details)) == ["'error'", "'secret_kind'"], details
+    # Of a note's link also whether it is encrypted: whoever opens one with an address that is not whole is told so
+    # before a PIN is asked for.
+    told = {"'error'", "'secret_kind'"} | ({"'encrypted'"} if route == "redeem_note_link" else set())
+    assert set(details) == told, details
 
 
 @pytest.mark.parametrize("route", ["redeem_public_link", "redeem_note_link"])

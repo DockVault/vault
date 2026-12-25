@@ -167,7 +167,8 @@ def test_the_table_of_what_the_server_keeps_is_what_this_build_writes_for_every_
     rows = TABLE_ROW.findall(policy)
     exchanged = {kind for store in crypto_stores.STORES if store.made_by == crypto_stores.CLIENT
                  for kind in store.kinds if any(_kem_algs(s) for s in REGISTRY.of_kind(kind))}
-    assert exchanged == {"wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken", "wrap-note"}
+    assert exchanged == {"wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken", "wrap-note",
+                         "wrap-notelink"}
     expected = {s.name for kind in sorted(exchanged | {"key"}) for s in REGISTRY.preferred(kind)}
     assert {name for name, _status in rows} == expected
     assert len(rows) == len(expected)
@@ -225,14 +226,17 @@ def test_what_the_text_says_of_calls_is_what_the_registry_and_the_page_do(policy
 def test_the_wraps_the_text_calls_classical_are_ecdh_p384_hkdf_sha256_and_aes_256_gcm(policy):
     assert ("Every such wrap this release writes is classical: ECDH on the P-384 curve, HKDF-SHA256 and "
             "AES-256-GCM, to a P-384 key pair.") in _flat(policy)
+    notes = {"dv-wrap-note-p384-gcm-v4", "dv-wrap-notelink-p384-gcm-v4"}
+    assert "The last two exist only where" in _flat(policy) and "HKDF-SHA384 in place of HKDF-SHA256" in _flat(policy)
+    assert {name for name, _status in TABLE_ROW.findall(policy)[-2:]} == notes
     for name, _status in TABLE_ROW.findall(policy):
         algs = {c.alg for c in REGISTRY.by_name(name).components}
         if name == "dv-key-p384":
             assert algs == {"ECDH P-384"}
         else:
-            # A note's wrap has a design of its own, which the text names for it: the hash is told there.
-            hashes = {"HKDF-SHA256", "HKDF-SHA384"} if name == "dv-wrap-note-p384-gcm-v4" else {"HKDF-SHA256"}
-            assert algs - hashes == {"ECDH P-384", "AES-256-GCM"} and algs & hashes, name
+            assert algs - {"HKDF-SHA256"} == {"ECDH P-384", "AES-256-GCM"} | (
+                {"HKDF-SHA384"} if name in notes else set()), name
+            assert name in notes or "HKDF-SHA256" in algs, name
 
 
 def test_the_envelopes_figures_are_the_codes(policy):

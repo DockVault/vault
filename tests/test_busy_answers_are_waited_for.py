@@ -143,6 +143,7 @@ const _refreshAccountKeypairFlag = async () => {};
 const paused = [];
 globalThis.setTimeout = ((real) => (fn, ms) => { paused.push(ms); return real(fn, 0); })(globalThis.setTimeout);
 const _noteShown = (n) => n;
+const _linkShown = (l) => l;
 const _noteCard = (n) => ({ text: n.title }), _noteLinkCard = _noteCard;
 let links = null, whole = true, tries = 0, shownError = null;
 const showError = (text) => { shownError = text; };

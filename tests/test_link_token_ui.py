@@ -105,7 +105,8 @@ def test_both_owner_cards_offer_show_again_only_when_a_recopy_exists():
     js = _js()
     # The button shows only for an ACTIVE link that has a re-copy (no dead button on revoked/expired).
     assert js.count("if (l.status === 'active' && l.has_token_copy) {") == 2   # note card + file card
-    assert "_showLinkAgain('note', l.id, '/l/')" in js
+    assert "addEventListener('click', () => _showNoteLinkAgain(l))" in js
+    assert "_showLinkAgain('note', l.id, '/l/', " in js
     assert "_showLinkAgain('public', l.id, '/p/')" in js
     # the broken plaintext "Copy link" (token is no longer listed) is gone from the note card
     assert "copyNoteLinkUrl(l))" not in js

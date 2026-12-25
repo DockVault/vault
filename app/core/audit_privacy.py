@@ -172,7 +172,7 @@ _IDENTIFIER_KEYS = (
     "granted_groups", "revoked_groups", "permission", "target_type", "view_only", "view_only_preview", "format",
     "fields",
     "updated_fields", "completed", "chunked", "forced", "minted", "rotated", "sealed", "same_for_all",
-    "password_protected", "require_otp", "require_password", "has_expiry", "email_sent", "is_temporary",
+    "encrypted", "password_protected", "require_otp", "require_password", "has_expiry", "email_sent", "is_temporary",
     "job", "table", "superseded", "cleared", "is_active",
     "at_promotion", "added_by_left_because", "link_made_by_other", "locked", "was_locked",
     # a zero-knowledge key change: the operation, and how it was proved ("key" or "absent"), never the proof;

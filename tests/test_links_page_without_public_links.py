@@ -29,7 +29,8 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
 _FUNCTIONS = ("_el", "refreshReceiverAvailability", "_askReceiverPolicy", "_showReceiverCreateControl", "openNoteShare",
-              "_pausedByPlanTip", "_noteLinkCard", "renderReceiverVaults", "renderMyReceivers", "_rcEl", "_mbFromBytes",
+              "_pausedByPlanTip", "_noteLinkCard", "_noteName", "renderReceiverVaults",
+              "renderMyReceivers", "_rcEl", "_mbFromBytes",
               "_mbShown", "_rcExpiryText")
 _CONSTANTS = ("_NOTE_LINK_STATUS_LABEL", "_RC_STATUS_LABEL")
 REASON = "Your account does not include public links. The links you made stay paused, and work again if it does."

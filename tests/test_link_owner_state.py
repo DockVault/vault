@@ -216,7 +216,7 @@ def note_redeem(monkeypatch):
         link = types.SimpleNamespace(
             id=uuid.uuid4(), token_hash=S._notelink_token_hash(token), owner_id=owner.id,
             revoked=False, expires_at=None, max_uses=None, use_count=0, secret_kind=secret_kind,
-            password_hash=None, title_snapshot="T", body_snapshot="the note")
+            password_hash=None, title_snapshot="T", body_snapshot="the note", encrypted=False)
         db = _FakeDB({S.NoteLink: link, S.User: owner})
         return run_coroutine(S.redeem_note_link(token, S.NoteLinkRedeem(), None, db))
 
