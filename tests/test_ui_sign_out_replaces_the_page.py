@@ -142,6 +142,8 @@ def world(admin, admin_creds):
     ca.get(f"/vaults/{fav['id']}").raise_for_status()
     ca.post(f"/vaults/{v['id']}/files", files=[("files", (m["file"], b"probe", "text/plain"))]).raise_for_status()
     ca.post("/notes", json={"title": m["note"], "body": m["note_body"]}).raise_for_status()
+    # "Not now", said before the Notes page can ask a person with a key whether to encrypt their notes.
+    ca.put("/notes/encryption-choice", json={"choice": "later"}).raise_for_status()
     tag = admin.post("/share-tags", json={"name": unique("replacetag"), "auto_enroll_new_users": True,
                                           "allowed_audiences": ["users"], "max_recipients_cap": 10}).json()
     ca.post("/shares", json={"vault_id": v["id"], "tag_id": tag["id"], "target_type": "vault",

@@ -66,7 +66,10 @@ def test_owner_with_a_keypair_can_show_a_note_link_again(page: Page, admin, link
     if reads:
         page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     user = admin.create_user(role="user")
-    _client_for(user).post("/notes", json={"title": unique("RC"), "body": "b"}).raise_for_status()
+    own = _client_for(user)
+    own.post("/notes", json={"title": unique("RC"), "body": "b"}).raise_for_status()
+    # "Not now", said before the Notes page can ask a person with a key whether to encrypt their notes.
+    own.put("/notes/encryption-choice", json={"choice": "later"}).raise_for_status()
     try:
         _login(page, user["_username"], user["_password"])
         set_up_a_key(page, _PASSPHRASE)                      # keypair set up AND unlocked
