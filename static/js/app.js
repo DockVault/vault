@@ -3683,8 +3683,44 @@ function _passkeyUsedHere() {
     try { return storage.getItem(PASSKEY_USED_HERE) === '1'; } catch (_) { return false; }
 }
 
-function _markPasskeyUsedHere() {
+// Whose passkey was used here: by account, the passkey that person made on this device, or '' where it is not known to be
+// this device's own. The offer after a sign-in goes by person (static/js/passkey-offer.js), and Your account marks the
+// passkey of this device.
+const PASSKEYS_HERE = 'passkeysHere';
+
+function _passkeysHere() {
+    try {
+        const kept = JSON.parse(storage.getItem(PASSKEYS_HERE));
+        return kept && typeof kept === 'object' && !Array.isArray(kept) ? kept : {};
+    } catch (_) { return {}; }
+}
+
+// The signed-in person's, or null where they used none here.
+function _myPasskeyHere(session = authToken) {
+    const me = (_tokenClaims(session) || {}).sub;
+    const id = me ? _passkeysHere()[me] : null;
+    return typeof id === 'string' ? id : null;
+}
+
+// `id`: a passkey; '' for one that may be another device's; null: they have none here any more.
+function _setMyPasskeyHere(id, session = authToken) {
+    const me = (_tokenClaims(session) || {}).sub;
+    if (!me) return;
+    const kept = _passkeysHere();
+    if (id === null) delete kept[me];
+    else kept[me] = id;
+    try { storage.setItem(PASSKEYS_HERE, JSON.stringify(kept)); } catch (_) {}
+}
+
+// `made`: the passkey just made on this device, where one was; `session`: of the sign-in that is about to open.
+function _markPasskeyUsedHere(made = '', session = authToken) {
     try { storage.setItem(PASSKEY_USED_HERE, '1'); } catch (_) {}
+    if (made || _myPasskeyHere(session) === null) _setMyPasskeyHere(made, session);
+}
+
+// The id of a passkey this device made and keeps, '' for one on a security key or a phone beside it.
+function _passkeyMadeHere(credential, key) {
+    return credential.authenticatorAttachment === 'platform' && key && typeof key.id === 'string' ? key.id : '';
 }
 
 function _loginNote(text) {
@@ -3794,7 +3830,7 @@ async function _passkeySignIn({ conditional = false } = {}) {
             refuse(_signInRefusal(resp, data, 'passkey', 'That passkey was not accepted.'));
             return;
         }
-        _markPasskeyUsedHere();
+        _markPasskeyUsedHere('', data.session);
         wentOn = true;
         await _passkeySignInAnswer(data);
     } catch (error) {
@@ -4230,7 +4266,7 @@ function renderVerifyCard(box, opts) {
                     _sfError(err, _signInRefusal(resp, d, 'passkey', 'That passkey was not accepted.'));
                     return;
                 }
-                _markPasskeyUsedHere();
+                _markPasskeyUsedHere('', d.session);
                 await _signInStepAnswer(d);
             } catch (e) {
                 if (!Passkeys.cancelled(e)) _sfError(err, Passkeys.failureText(e));
@@ -4295,7 +4331,7 @@ function renderPasskeyEnrollment(box, opts) {
                 });
                 const d = await resp.json().catch(() => ({}));
                 if (!resp.ok) { _sfError(err, said(d, 'The passkey was not added.')); return; }
-                _markPasskeyUsedHere();
+                _markPasskeyUsedHere(_passkeyMadeHere(credential, d.passkey), d.session);
                 await _signInStepAnswer(d);
             } catch (e) {
                 if (!Passkeys.cancelled(e)) _sfError(err, Passkeys.failureText(e));

@@ -9,6 +9,7 @@
  *
  * KeyReminder.update(answer)  what the server said: 'set', 'missing', 'not_offered', or nothing at all.
  * KeyReminder.asks()          whether the page still has to ask.
+ * KeyReminder.giveWay()       something else was asked in this sign-in: the line stays away until the next.
  * KeyReminder.reset()         the session ended.
  *
  * "Not now" hides the line for this sign-in, in every tab of it and after a reload; the marks stay. The next sign-in
@@ -85,11 +86,16 @@ window.KeyReminder = (function () {
         $('key-line').classList.toggle('over-conversation', chat || channel);
     }
 
-    function notNow() {
+    // Also called by the card that offers a passkey: whoever answers that is not asked again right after it.
+    function giveWay() {
         const mine = signIn();
         hiddenHere = true;
         try { if (mine) localStorage.setItem(HIDDEN_KEY, mine); } catch (_) { /* this page only */ }
         draw(true);
+    }
+
+    function notNow() {
+        giveWay();
         // The line is gone with the button that had the focus: the account button has the mark, and the menu.
         if ($('profile-btn')) $('profile-btn').focus({ preventScroll: true });
     }
@@ -131,5 +137,5 @@ window.KeyReminder = (function () {
             { attributes: true, attributeFilter: ['class', 'hidden'], childList: true, subtree: true }));
     }
 
-    return { update, asks: () => state !== 'set', reset };
+    return { update, asks: () => state !== 'set', giveWay, reset };
 })();

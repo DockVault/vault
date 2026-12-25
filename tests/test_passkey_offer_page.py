@@ -4,6 +4,7 @@ tests/js/mini_dom.js, against a stand-in for the server and for the browser's pa
 The browser's own part is in tests/test_ui_passkey_offer.py. Offline."""
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -41,19 +42,22 @@ const setUp = make('button', 'passkey-offer-set-up', card);
 const notNow = make('button', 'passkey-offer-not-now', card);
 const never = make('button', 'passkey-offer-never', card);
 document.hidden = false;
-let blocked = false, tour = false;
-// What is in the card's way is asked with a selector; the browser test has the real things.
-const found = document.querySelector.bind(document);
-document.querySelector = (selector) => (selector.startsWith('.modal.active') ? (blocked ? card : null) : found(selector));
+let tour = false;
 window.WelcomeTour = { isOpen: () => tour };
+const dialog = make('div', 'a-dialog'); dialog.className = 'modal';
+const open = (on) => dialog.classList.toggle('active', on);
+let aside = 0;
+window.KeyReminder = global.KeyReminder = { giveWay: () => { aside += 1; } };
+// The person presses, types or scrolls anywhere on the page.
+const hand = (kind) => (document.listeners[kind] || []).forEach((f) => f({ type: kind }));
 global.location = window.location = { origin: 'https://vault.example.test' };
 Object.defineProperty(global, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
 let authToken = 'one';
 const CLAIMS = { one: {}, two: {}, old: { auth_time: now / 1000 - 3600 }, temporary: { is_temporary: true }, bare: { sign_in_id: null } };
 const _tokenClaims = (t) => (t ? Object.assign({ auth_time: now / 1000 - 1, sign_in_id: t }, CLAIMS[t]) : null);
-let used = false, checks = true;
-const _passkeyUsedHere = () => used;
-const _markPasskeyUsedHere = () => { used = true; };
+let used = false, marked = null, checks = true;
+const _myPasskeyHere = () => (used ? '' : null);
+const _markPasskeyUsedHere = (id) => { used = true; marked = id || ''; };
 window.PublicKeyCredential = { isUserVerifyingPlatformAuthenticatorAvailable: async () => checks };
 let made = [{ id: 'made' }];
 const created = [];
@@ -72,14 +76,17 @@ const apiRequest = async (path, options) => {
     return a === undefined ? {} : a;
 };
 const showSuccess = (m) => toasts.push(m);
+const showToast = (m) => toasts.push(m);
+const showError = (m) => toasts.push('error: ' + m);
 const showPrompt = async (message, title, options) => { prompts.push([message, options]); return password; };
 const OFFER = { offer: true, ticket: 't-1', origin: 'https://vault.example.test' };
 const STARTED = { challenge_id: 'c-1', options: { publicKey: { rp: 1 } }, expires_in: 300 };
 answers['POST offer'] = OFFER;
 answers['POST register/options'] = STARTED;
+answers['POST register/verify'] = { id: 'key-1' };
 const out = (value) => console.log(JSON.stringify(value));
 const signedIn = async () => { PasskeyOffer.afterSignIn(); await settle(); };
-const shows = async () => { await signedIn(); await pass(2500); return !card.hidden; };
+const shows = async () => { await signedIn(); await pass(3000); return !card.hidden; };
 """
 
 
@@ -99,12 +106,16 @@ def test_the_card_comes_a_moment_after_the_sign_in_and_says_once_that_it_is_ther
     got = page(r"""
 await signedIn();
 const at_once = !card.hidden;
-await pass(2500);
+await pass(1999);
+const before = [!card.hidden, aside];
+await pass(1);
 const then = !card.hidden;
 await pass(60000);
-out({ at_once, then, asked, focus: document.activeElement === document.body });
+out({ at_once, before, then, aside, asked, focus: document.activeElement === document.body });
 """)
     assert got["at_once"] is False and got["then"] is True and got["focus"] is True
+    # The encryption key's line gives way as the card comes: whoever answers this is not asked that right after.
+    assert got["before"] == [False, 0] and got["aside"] == 1
     assert got["asked"] == [["POST", "offer", None], ["PUT", "offer", {"became": "shown", "ticket": "t-1"}]]
 
 
@@ -126,20 +137,73 @@ def test_no_card(case, asks):
 
 def test_it_waits_for_what_is_open_and_not_for_ever():
     got = page(r"""
-blocked = true;
+open(true);
 const seen = [await shows()];
-blocked = false; tour = true; await pass(1500);
+open(false); tour = true; await pass(1500);
 seen.push(!card.hidden);
 tour = false; document.hidden = true; await pass(1500);
 seen.push(!card.hidden);
 document.hidden = false; await pass(1500);
 seen.push(!card.hidden);
-PasskeyOffer.reset(); blocked = true; authToken = 'two';
-await shows(); await pass(30 * 60 * 1000); blocked = false; await pass(60000);
+PasskeyOffer.reset(); open(true); authToken = 'two';
+await shows(); await pass(30 * 60 * 1000); open(false); await pass(60000);
 seen.push(!card.hidden);
 out({ seen, left: timers.length });
 """)
     assert got["seen"] == [False, False, False, True, False] and got["left"] == 0
+
+
+@pytest.mark.parametrize("node, over", [
+    ("const n = make('div', 'n'); n.className = 'modal active';", "n.className = 'modal';"),
+    ("const n = make('div', 'n'); n.className = 'call-root is-stage';", "n.remove();"),
+    ("const n = make('div', 'call-incoming-stack'); make('div', 'a-call', n);", "n.replaceChildren();"),
+    ("const n = make('section', 'whats-new-card');", "n.setAttribute('hidden', '');"),
+    ("const n = make('div', 'n'); n.className = 'notice-banners'; make('div', 'a-notice', n);", "n.replaceChildren();"),
+    ("const n = make('div', 'n'); n.setAttribute('aria-modal', 'true'); n.getClientRects = () => [1];",
+     "n.getClientRects = () => [];")],
+    ids=["a dialog", "a call", "a call that rings", "what's new", "a notice", "an open file"])
+def test_what_it_waits_for(node, over):
+    got = page(node + "\nconst meanwhile = await shows();\n" + over + "\nawait pass(1500);\n"
+               "out({ meanwhile, then: !card.hidden });")
+    assert got == {"meanwhile": False, "then": True}
+
+
+@pytest.mark.parametrize("kind", ["pointerdown", "keydown", "wheel"])
+def test_it_does_not_come_under_a_hand_that_is_on_its_way(kind):
+    """It would move the page, and on a phone one of its buttons would stand where the next press was aimed."""
+    got = page(r"""
+hand(KIND);                                              // before the sign-in: says nothing about this page
+const seen = [await shows()];
+hand(KIND); seen.push(!card.hidden);                     // on the screen it stays, whatever is pressed beside it
+for (const [session, before] of [['two', 0], ['three', 1500]]) {
+    PasskeyOffer.reset(); authToken = session; asked.length = 0;
+    PasskeyOffer.afterSignIn();                          // the vault has not answered yet, or the card is waiting
+    if (before) { await settle(); await pass(before); }
+    hand(KIND); await settle(); await pass(120000);
+    seen.push(!card.hidden, asked.some((a) => a[0] === 'PUT'));
+}
+PasskeyOffer.reset(); authToken = 'four';
+seen.push(await shows());
+out(seen);
+""".replace("KIND", json.dumps(kind)))
+    # Not told as shown either: it does not count, and the next sign-in asks again.
+    assert got == [True, True, False, False, False, False, True]
+
+
+def test_a_press_in_its_first_moment_was_meant_for_what_stood_there():
+    got = page(r"""
+const seen = [];
+for (const [button, session] of [[setUp, 'two'], [notNow, 'three'], [never, 'four']]) {
+    PasskeyOffer.reset(); authToken = session; used = false; asked.length = 0;
+    await signedIn(); await pass(2000);
+    button.click(); await pass(699); button.click(); await settle();
+    const early = asked.length;
+    await pass(1); button.click(); await settle();
+    seen.push([early, asked.length > early]);
+}
+out(seen);
+""")
+    assert got == [[2, True]] * 3               # the offer, and that it is on the screen; then the press
 
 
 def test_set_it_up_takes_the_ticket_and_says_what_to_press_next_time():
@@ -148,23 +212,23 @@ await shows();
 setUp.focus(); setUp.click();
 const off = [setUp.disabled, notNow.disabled, never.disabled];
 await settle();
-out({ off, asked: asked.slice(2), created, toasts, used, gone: card.hidden, on: !setUp.disabled,
+out({ off, asked: asked.slice(2), created, toasts, marked, gone: card.hidden, on: !setUp.disabled,
       focus: document.activeElement.id, prompts });
 """)
     assert got["off"] == [True, True, True] and got["on"] is True
     assert got["asked"] == [
         ["POST", "register/options", {"offer_ticket": "t-1"}],
-        ["POST", "register/verify", {"challenge_id": "c-1", "credential": {"id": "made"}, "label": "This Windows computer"}]]
+        ["POST", "register/verify", {"challenge_id": "c-1", "credential": {"id": "made"}, "label": "Windows computer"}]]
     assert got["created"] == [{"publicKey": {"rp": 1}}] and got["prompts"] == []
-    assert got["toasts"] == ['Next time press "Sign in with a passkey" on the sign-in page.']
-    assert got["used"] is True and got["gone"] is True and got["focus"] == "profile-btn"
+    assert got["toasts"] == ['Next time press "Sign in with a passkey".']
+    assert got["marked"] == "key-1" and got["gone"] is True and got["focus"] == "profile-btn"
 
 
 def test_cancelled_in_the_browsers_window_it_is_begun_again_without_a_new_proof():
     got = page(r"""
 made = [named('NotAllowedError'), { id: 'second' }];
 await shows();
-setUp.click(); await settle();
+setUp.focus(); setUp.click(); await settle();
 const first = { said: said.textContent, shown: !card.hidden, on: !setUp.disabled, focus: document.activeElement.id };
 setUp.click(); await settle();
 out({ first, begun: asked.filter((a) => a[1] === 'register/options').length, gone: card.hidden,
@@ -186,11 +250,17 @@ PasskeyOffer.reset(); used = false; authToken = 'two'; password = null; asked.le
 answers['POST register/options'] = new Error('Your current password is required to add a first passkey.');
 await shows();
 setUp.click(); await settle();
-out({ right, left: { shown: !card.hidden, created, on: !setUp.disabled } });
+const left = { shown: !card.hidden, created, on: !setUp.disabled };
+// Typed wrong: said, and asked for again by the next press only.
+prompts.length = 0; password = 'wrong';
+answers['POST register/options'] = new Error('Your current password is required and must be correct.');
+setUp.click(); await settle();
+out({ right, left, wrong: { said: said.textContent, prompts: prompts.length, shown: !card.hidden } });
 """)
     assert got["right"]["asked"] == [{"offer_ticket": "t-1"}, {"offer_ticket": "t-1", "current_password": "pw"}]
     assert got["right"]["prompts"][0][1] == {"password": True} and got["right"]["gone"] is True
     assert got["left"] == {"shown": True, "created": [], "on": True}
+    assert got["wrong"] == {"said": "Your current password is required and must be correct.", "prompts": 1, "shown": True}
 
 
 def test_a_device_that_holds_one_already_and_a_refusal_are_said():
@@ -204,9 +274,16 @@ made = [{ id: 'made' }];
 answers['POST register/verify'] = new Error('The browser\'s answer was not accepted. Try again.');
 await shows();
 setUp.click(); await settle();
-out({ holds, refused: { said: said.textContent, shown: !card.hidden, used, on: !setUp.disabled } });
+const refused = { said: said.textContent, shown: !card.hidden, used, on: !setUp.disabled };
+// The vault takes an answer once: the next press begins anew. One whose answer was lost may have been taken.
+made = [{ id: 'again' }];
+answers['POST register/verify'] = Object.assign(new Error('no'), { unanswered: true });
+setUp.click(); await settle();
+out({ holds, refused, begun: asked.filter((a) => a[1] === 'register/options').length, lost: said.textContent });
 """)
-    assert got["holds"] == {"toasts": ["why: InvalidStateError"], "used": True, "gone": True}
+    assert got["holds"] == {"toasts": ['why: InvalidStateError Next time press "Sign in with a passkey".'], "used": True,
+                            "gone": True}
+    assert got["begun"] == 3 and "may have been made: look for it under Your account" in got["lost"]
     assert got["refused"] == {"said": "The browser's answer was not accepted. Try again.", "shown": True, "used": False,
                               "on": True}
 
@@ -219,8 +296,10 @@ const later = { sent: asked[asked.length - 1], gone: card.hidden, focus: documen
 authToken = 'two'; await shows();
 never.click(); await settle();
 await pass(60000);
-out({ later, never: { sent: asked[asked.length - 1], gone: card.hidden } });
+out({ later, never: { sent: asked[asked.length - 1], gone: card.hidden }, toasts });
 """)
+    # The one that is for good says so, and where the same can be had.
+    assert got["toasts"] == ["You will not be asked again. You can set one up any time under Your account, Passkeys."]
     assert got["later"] == {"sent": ["PUT", "offer", {"became": "later"}], "gone": True, "focus": "profile-btn"}
     assert got["never"] == {"sent": ["PUT", "offer", {"became": "never"}], "gone": True}
 
@@ -234,13 +313,57 @@ let give; made = [new Promise((go) => { give = go; })];
 authToken = 'two'; await shows();
 setUp.click(); await settle();
 PasskeyOffer.reset();
+const cleared = [setUp.disabled, notNow.disabled, never.disabled, said.textContent];
 authToken = 'three'; await signedIn();                  // the next person, before that window is closed
 give({ id: 'late' }); await settle();
 PasskeyOffer.reset();
-out({ early, card: !card.hidden, used, toasts, verified: asked.some((a) => a[1] === 'register/verify'),
+// The vault's answer to the one before, after the next one's sign-in was asked for and refused.
+let tell; answers['POST offer'] = [new Promise((go) => { tell = go; }), { offer: false }];
+used = false; authToken = 'four'; PasskeyOffer.afterSignIn(); await settle();
+PasskeyOffer.reset(); authToken = 'five'; PasskeyOffer.afterSignIn(); await settle();
+tell(OFFER); await settle(); await pass(60000);
+const late = !card.hidden;
+PasskeyOffer.reset();
+out({ cleared, early, card: late, used, toasts, verified: asked.some((a) => a[1] === 'register/verify'),
       on: !setUp.disabled, left: timers.length });
 """)
+    assert got.pop("cleared") == [False, False, False, ""]
     assert got == {"early": False, "card": False, "used": False, "toasts": [], "verified": False, "on": True, "left": 0}
+
+
+def test_the_encryption_keys_line_gives_way_for_the_rest_of_the_sign_in():
+    """static/js/key-reminder.js: once the card was shown, the line stays away, also after the page is loaded again,
+    and comes at the next sign-in. A browser that keeps nothing leaves it away on this page."""
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    script = r"""
+const dom = require('./tests/js/mini_dom.js');
+const { document } = dom.install();
+document.documentElement.style.setProperty = () => {};
+const line = document.createElement('div'); line.id = 'key-line'; line.hidden = true; document.body.appendChild(line);
+window.addEventListener = () => {};
+let kept = {}, broken = false;
+const storage = { getItem: (k) => { if (broken) throw new Error('none'); return k in kept ? kept[k] : null; },
+    setItem: (k, v) => { if (broken) throw new Error('none'); kept[k] = v; }, removeItem: (k) => { delete kept[k]; } };
+Object.defineProperty(global, 'localStorage', { value: storage, configurable: true });
+let authToken = 'one';
+const _tokenClaims = (t) => ({ sign_in_id: t });
+const load = () => { new Function('window', 'document', 'localStorage', '_tokenClaims', 'signedIn',
+    SOURCE.replace(/authToken/g, 'signedIn()'))(window, document, storage, _tokenClaims, () => authToken); };
+const seen = [], look = () => seen.push(!line.hidden);
+load(); window.KeyReminder.update('missing'); look();
+window.KeyReminder.giveWay(); look();
+window.KeyReminder.update('missing'); look();
+load(); window.KeyReminder.update('missing'); look();                       // loaded again
+window.KeyReminder.reset(); authToken = 'two'; window.KeyReminder.update('missing'); look();
+broken = true; window.KeyReminder.giveWay(); window.KeyReminder.update('missing'); look();
+console.log(JSON.stringify(seen));
+"""
+    source = (ROOT / "static" / "js" / "key-reminder.js").read_text(encoding="utf-8")
+    done = subprocess.run([node, "-"], input="const SOURCE = " + json.dumps(source) + ";\n" + script, capture_output=True,
+                          text=True, encoding="utf-8", timeout=60, cwd=str(ROOT))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == [True, False, False, False, True, False]
 
 
 def test_the_page_starts_and_ends_it_with_the_session():
@@ -251,3 +374,63 @@ def test_the_page_starts_and_ends_it_with_the_session():
     assert html.index('id="passkey-offer"') < html.index('id="key-line"')
     css = (ROOT / "static" / "css" / "passkey-offer.css").read_text(encoding="utf-8")
     assert ".passkey-offer:not([hidden]) ~ .key-line { display: none; }" in css
+    assert ".notice-banners:not(:empty) ~ .passkey-offer { display: none; }" in css
+    # What it says of whose device this is, and what a screen reader is told of a refusal.
+    card = html[html.index('id="passkey-offer"'):html.index('id="key-line"')]
+    assert "Only on your own computer or phone." in card
+    assert re.search(r'<p [^>]*id="passkey-offer-said" role="status">', card)
+    # The chat fills the window and is told how much of it the card takes.
+    line = (ROOT / "static" / "js" / "key-reminder.js").read_text(encoding="utf-8")
+    assert "['key-line', 'passkey-offer'].forEach((id) => { if ($(id)) sizes.observe($(id)); });" in line
+
+
+MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"
+
+
+@pytest.mark.parametrize("agent, fingers, name", [
+    ("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", 10, "Windows computer"), (MAC, 0, "Mac"), (MAC, 5, "iPad"),
+    ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", 5, "iPhone"),
+    ("Mozilla/5.0 (iPad; CPU OS 12_0 like Mac OS X)", 5, "iPad"),
+    ("Mozilla/5.0 (Linux; Android 15; Pixel 9)", 5, "Android device"),
+    ("Mozilla/5.0 (X11; CrOS x86_64 15000.0.0)", 0, "Chromebook"),
+    ("Mozilla/5.0 (X11; Linux x86_64)", 0, "Linux computer"), ("something else", 0, None)])
+def test_the_name_says_the_kind_of_device_as_it_reads_on_any_other(agent, fingers, name):
+    got = page(f"navigator.userAgent = {json.dumps(agent)}; navigator.maxTouchPoints = {fingers};" + r"""
+await shows(); setUp.click(); await settle();
+out(asked[asked.length - 1][2].label);
+""")
+    assert got == name
+
+
+def test_the_same_from_your_account_with_the_password():
+    """For whoever put the card away: the same kind of passkey, on this device, after the password typed again."""
+    got = page(r"""
+const can = [await PasskeyOffer.canSetUpHere()];
+used = true; can.push(await PasskeyOffer.canSetUpHere());
+used = false; checks = false; can.push(await PasskeyOffer.canSetUpHere());
+checks = true;
+await PasskeyOffer.setUpHere();                                      // left at the question
+const left = asked.length;
+password = 'pw'; await PasskeyOffer.setUpHere();
+const done = { asked: asked.slice(), toasts: toasts.slice(), marked, created: created.length };
+asked.length = 0; toasts.length = 0; made = [named('NotAllowedError')];
+await PasskeyOffer.setUpHere();
+answers['POST register/options'] = new Error('Your current password is required and must be correct.');
+await PasskeyOffer.setUpHere();
+const refused = toasts.slice();
+// Signed out while the browser's window was open: nothing of it is kept or said to the next person.
+let give; made = [new Promise((go) => { give = go; })];
+answers['POST register/options'] = STARTED; asked.length = 0; toasts.length = 0; used = false;
+const late = PasskeyOffer.setUpHere(); await settle();
+PasskeyOffer.reset(); give({ id: 'late' }); await late;
+out({ can, left, done, refused, late: [asked.map((a) => a[1]), toasts, used] });
+""")
+    assert got["can"] == [True, False, False] and got["left"] == 0
+    assert got["done"]["asked"] == [
+        ["POST", "register/options", {"current_password": "pw", "asked_after_password": False, "this_device": True}],
+        ["POST", "register/verify", {"challenge_id": "c-1", "credential": {"id": "made"}, "label": "Windows computer"}]]
+    assert got["done"]["toasts"] == ['Next time press "Sign in with a passkey".']
+    assert got["done"]["marked"] == "key-1" and got["done"]["created"] == 1
+    assert got["refused"] == ["error: No passkey was made.",
+                              "error: Your current password is required and must be correct."]
+    assert got["late"] == [["register/options"], [], False]

@@ -46,6 +46,9 @@ class Element extends Node {
     }
     get id() { return this.attrs.id || ''; } set id(v) { this.attrs.id = v; }
     get className() { return this.attrs.class || ''; } set className(v) { if (v) this.attrs.class = v; else delete this.attrs.class; }
+    // As in a browser, a control that is turned off gives up the focus, and takes none.
+    get disabled() { return !!this._disabled; }
+    set disabled(v) { this._disabled = !!v; if (v && this.ownerDocument.activeElement === this) this.blur(); }
     get title() { return this.attrs.title || ''; } set title(v) { this.attrs.title = v; }
     get type() { return this.attrs.type || ''; } set type(v) { this.attrs.type = v; }
     get value() { return this._value || ''; } set value(v) { this._value = String(v); }
@@ -95,7 +98,7 @@ class Element extends Node {
     removeEventListener(t, f) { this.listeners[t] = (this.listeners[t] || []).filter((x) => x !== f); }
     dispatch(t, ev) { const e = Object.assign({ type: t, target: this, preventDefault() {}, stopPropagation() {} }, ev || {}); (this.listeners[t] || []).forEach((f) => f(e)); return e; }
     click() { return this.dispatch('click'); }
-    focus() { this.ownerDocument.activeElement = this; }
+    focus() { if (!this._disabled) this.ownerDocument.activeElement = this; }
     scrollIntoView() {}
     blur() { const d = this.ownerDocument; if (d.activeElement === this) d.activeElement = d.body; }
     matches(sel) { return sel.split(',').some((part) => matchCompound(this, part.trim())); }
@@ -126,14 +129,14 @@ function same(a, b) {
     return a.childNodes.every((c, i) => same(c, b.childNodes[i]));
 }
 
-// One compound selector (tag, classes, id, attributes, :not, :disabled) against one element.
+// One compound selector (tag, classes, id, attributes, :not, :disabled, :empty) against one element.
 function matchCompound(el, compound) {
     if (!el || el.nodeType !== 1) return false;
     let rest = compound;
     const m = rest.match(/^[a-zA-Z][\w-]*|^\*/);
     if (m) { if (m[0] !== '*' && el.localName !== m[0].toLowerCase()) return false; rest = rest.slice(m[0].length); }
     let consumed = 0;
-    const parts = /\.([\w-]+)|#([\w-]+)|\[([\w-]+)(?:(\*)?="([^"]*)")?\]|:not\(([^)]*)\)|(:disabled)/g;
+    const parts = /\.([\w-]+)|#([\w-]+)|\[([\w-]+)(?:(\*)?="([^"]*)")?\]|:not\(([^)]*)\)|(:disabled)|(:empty)/g;
     for (const t of rest.matchAll(parts)) {
         if (t.index !== consumed) throw new Error('unsupported selector: ' + compound);
         consumed += t[0].length;
@@ -145,6 +148,7 @@ function matchCompound(el, compound) {
             if (t[5] !== undefined && !(t[4] ? held.includes(t[5]) : held === t[5])) return false;
         } else if (t[6] !== undefined) { if (el.matches(t[6])) return false; }
         else if (t[7] !== undefined) { if (!el.disabled) return false; }
+        else if (t[8] !== undefined && el.childNodes.length) return false;
     }
     if (consumed !== rest.length) throw new Error('unsupported selector: ' + compound);
     return true;

@@ -17,14 +17,15 @@ from conftest import ApiClient, BASE_URL, as_one_that_never_set_one_up
 from test_ui_accessibility import _findings, _said
 from test_ui_e2e import _gen_ssh_pubkey
 from test_ui_passkeys import (NO_OFFER, _a_stack_where_a_passkey_can_be_made,          # noqa: F401 -- fixtures
-                              _add_first_passkey, _answer_prompt, _close_account, _open_account, _sign_out,
-                              authenticator, no_offer)
+                              _add_first_passkey, _answer_prompt, _open_account, _sign_out, authenticator,
+                              no_offer)
 
 pytestmark = pytest.mark.ui
 
 CARD = "#passkey-offer"
 SHOTS = os.environ.get("PASSKEY_OFFER_SHOTS")
 LATER = 4000            # longer than the card takes to come
+SETTLED = 800           # it takes no press in its first moment
 
 
 def _set_offer(admin, value):
@@ -69,27 +70,23 @@ def person(admin):
         admin.delete_user(p["id"])
 
 
-def _sign_in(page: Page, user, *, line=True):
-    """Sign in with the password. The encryption key's line, which the card waits for, is put away (``line``: leave
-    it to the test)."""
+def _sign_in(page: Page, user):
+    """Sign in with the password, and press nothing after it: the card would wait for the next sign-in."""
     page.goto("/")
     expect(page.locator("#login-screen")).to_be_visible()
     page.fill("#username", user["_username"])
     page.fill("#password", user["_password"])
     page.click("#login-form button[type=submit]")
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-    if line:
-        _put_the_line_away(page)
 
 
-def _put_the_line_away(page: Page):
-    page.wait_for_timeout(700)
-    if page.locator("#key-line-not-now").is_visible():
-        page.click("#key-line-not-now")
+def _comes(page: Page):
+    expect(page.locator(CARD)).to_be_visible(timeout=10000)
+    page.wait_for_timeout(SETTLED)
 
 
 def _take(page: Page):
-    expect(page.locator(CARD)).to_be_visible(timeout=10000)
+    _comes(page)
     page.click("#passkey-offer-set-up")
     expect(page.locator(CARD)).to_be_hidden(timeout=10000)
 
@@ -117,9 +114,12 @@ def test_one_press_sets_it_up_and_the_password_alone_still_signs_in_elsewhere(
     card = page.get_by_role("region", name="Sign in with one touch next time")
     expect(card).to_be_visible(timeout=10000)
     expect(card).to_contain_text("Your password still works.")
-    page.click("#passkey-offer-set-up")
+    page.wait_for_timeout(SETTLED)
+    page.focus("#passkey-offer-set-up")
+    page.keyboard.press("Enter")
     expect(page.locator(CARD)).to_be_hidden(timeout=10000)
-    expect(page.locator("body")).to_contain_text('press "Sign in with a passkey" on the sign-in page')
+    expect(page.locator(".toast-container")).to_contain_text('Next time press "Sign in with a passkey".')
+    assert page.evaluate("document.activeElement.id") == "profile-btn"            # the button that was pressed is gone
     # Neither the password nor a name was asked for: the ticket went in their place.
     assert len(sent) == 1 and set(sent[0]) == {"offer_ticket"} and page.locator("#confirm-modal.active").count() == 0
     # Your account: it is there, it is not asked for, and it is no second factor.
@@ -214,11 +214,12 @@ def test_no_card_on_a_device_that_does_not_check_its_owner_itself(page: Page, no
 def test_dont_ask_again_holds_on_another_device(page: Page, browser, no_offer, authenticator, person):
     user = person()
     _sign_in(page, user)
-    expect(page.locator(CARD)).to_be_visible(timeout=10000)
+    _comes(page)
     with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/passkeys/offer")) as answered:
         page.click("#passkey-offer-never")
     assert answered.value.json() == {"kept": "never"}
     expect(page.locator(CARD)).to_be_hidden()
+    expect(page.locator(".toast-container")).to_contain_text("You can set one up any time under Your account, Passkeys.")
     other = _another_browser(browser)
     try:
         second = other.new_page()
@@ -236,44 +237,71 @@ def test_dont_ask_again_holds_on_another_device(page: Page, browser, no_offer, a
         other.close()
 
 
+def test_the_next_person_in_the_same_browser_is_offered_one_too(page: Page, no_offer, authenticator, person):
+    _sign_in(page, person())
+    _take(page)
+    _sign_out(page)
+    _sign_in(page, person())
+    expect(page.locator(CARD)).to_be_visible(timeout=10000)
+
+
 def test_not_now_puts_it_away_for_this_sign_in_and_the_next(page: Page, no_offer, authenticator, person):
     user = person()
     _sign_in(page, user)
-    expect(page.locator(CARD)).to_be_visible(timeout=10000)
+    _comes(page)
     page.focus("#passkey-offer-not-now")
     page.keyboard.press("Enter")
     expect(page.locator(CARD)).to_be_hidden()
     assert page.evaluate("document.activeElement.id") == "profile-btn"
+    # No other ask takes its place, also not after the page is loaded again.
+    expect(page.locator("#key-line")).to_be_hidden()
+    page.reload()
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    page.wait_for_timeout(LATER)
+    expect(page.locator("#key-line")).to_be_hidden()
+    expect(page.locator(CARD)).to_be_hidden()
     _sign_out(page)
     _sign_in(page, user)
     page.wait_for_timeout(LATER)
     expect(page.locator(CARD)).to_be_hidden()
 
 
-def test_it_waits_for_the_line_a_dialog_a_call_and_the_tour_and_a_reload_does_not_bring_it(
-        page: Page, no_offer, authenticator, person):
-    user = person()
-    _sign_in(page, user, line=False)
-    if page.locator("#key-line").is_visible():
-        page.wait_for_timeout(LATER)
-        expect(page.locator(CARD)).to_be_hidden()
-    # A call (its window, small or large, is one element of the page) that rings and goes on.
-    page.evaluate("""() => { const call = document.createElement('div'); call.id = 'a-call';
-        call.className = 'call-root is-mini'; document.body.append(call); }""")
-    _put_the_line_away(page)
+def test_whoever_is_at_work_already_is_asked_at_the_next_sign_in(page: Page, no_offer, authenticator, person):
+    """The card moves the page down, and on a phone its buttons would stand where a thumb was about to press."""
+    user, told = person(), []
+    page.on("request", lambda r: told.append(r.method) if r.url.endswith("/passkeys/offer") else None)
+    _sign_in(page, user)
+    page.mouse.click(5, 300)
     page.wait_for_timeout(LATER)
     expect(page.locator(CARD)).to_be_hidden()
-    _open_account(page)
-    page.evaluate("document.getElementById('a-call').remove()")
+    assert "PUT" not in told                                # it was not shown, and does not count as shown
+    _sign_out(page)
+    _sign_in(page, user)
+    expect(page.locator(CARD)).to_be_visible(timeout=10000)
+
+
+def test_it_waits_for_a_call_a_dialog_and_the_tour_and_a_reload_does_not_bring_it(
+        page: Page, no_offer, authenticator, person):
+    user = person()
+    # A call (its window, small or large, is one element of the page) that rings and goes on.
+    page.add_init_script("""addEventListener('DOMContentLoaded', () => { if (window.name === 'over') return;
+        const call = document.createElement('div'); call.id = 'a-call'; call.className = 'call-root is-mini';
+        document.body.append(call); });""")
+    _sign_in(page, user)
+    page.wait_for_timeout(LATER)
+    expect(page.locator(CARD)).to_be_hidden()
+    page.evaluate("""() => { window.name = 'over'; document.getElementById('confirm-modal').classList.add('active');
+        document.getElementById('a-call').remove(); }""")
     page.wait_for_timeout(2500)
     expect(page.locator(CARD)).to_be_hidden()
-    _close_account(page)
-    page.evaluate("WelcomeTour.open({ features: {}, first: false })")
+    page.evaluate("""() => { WelcomeTour.open({ features: {}, first: false });
+        document.getElementById('confirm-modal').classList.remove('active'); }""")
     page.wait_for_timeout(2500)
     if page.evaluate("WelcomeTour.isOpen()"):
         expect(page.locator(CARD)).to_be_hidden()
         page.evaluate("WelcomeTour.close()")
     expect(page.locator(CARD)).to_be_visible(timeout=5000)
+    expect(page.locator("#key-line")).to_be_hidden()                         # one ask at a time
     # Loaded again, the page asks for nothing it was given already.
     page.reload()
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
@@ -296,8 +324,6 @@ def test_the_switch_beside_the_key(page: Page, browser, no_offer, authenticator,
     _sign_out(page)
     older = person()
     _sign_in(page, older)
-    if page.locator(CARD).is_visible():
-        page.click("#passkey-offer-not-now")
     _add_first_passkey(page, older["_password"], "Laptop")
     box = page.locator("#us-passkeys-body .passkey-asked input")
     expect(box).to_be_checked()
