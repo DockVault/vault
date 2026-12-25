@@ -306,19 +306,23 @@ def _called_in(path, function):
     tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
     (it,) = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == function]
     calls = sorted((n for n in ast.walk(it) if isinstance(n, ast.Call)), key=lambda n: (n.lineno, n.col_offset))
-    return [ast.unparse(n.func) for n in calls]
+    names = [(ast.unparse(n.func), ast.unparse(n.args[0]) if n.args else "") for n in calls]
+    return [f"{name}({first})" if name == "asyncio.to_thread" else name for name, first in names]
 
 
 @pytest.mark.parametrize("path, function, in_this_order", [
     ("app/api/api_server.py", "lifespan", ["initialize_runtime", "init_db", "_drop_the_places_of_an_earlier_start",
-                                           "addresses.serve", "_record_whether_addresses_are_kept"]),
+                                           "addresses.serve", "_record_whether_addresses_are_kept",
+                                           "asyncio.to_thread(audit_integrity.read_at_start)",
+                                           "_say_how_far_the_addresses_have_gone"]),
     ("app/api/api_server.py", "_on_demand_administration_lifespan", ["initialize_runtime", "addresses.follow"]),
     ("app/sftp/sftp_server.py", "start_sftp_server", ["initialize_runtime", "addresses.follow"]),
 ], ids=["the web process", "the administration on demand", "the SFTP server"])
 def test_each_process_makes_or_follows_the_keys_as_it_starts(path, function, in_this_order):
     """Without these calls nothing else would fail: a quiet process would keep a key for longer than its day, and the
     Users page would show locks by place of an earlier start. The web process drops those before it gives a new key
-    out, or it would drop what an SFTP server counted under that one meanwhile."""
+    out, or it would drop what an SFTP server counted under that one meanwhile. It says how far the addresses stored
+    before have gone once it has read the audit log's chain, which knows of a restore."""
     called = [name for name in _called_in(path, function) if name in in_this_order]
     assert called == in_this_order
 

@@ -748,6 +748,20 @@ def keeps_no_addresses(text, surely=False, environ=None):
     return bool(said) and (all(said) if surely else any(said))
 
 
+# What accepts a restore: until then, and for some days after, the vault deletes and changes nothing recorded.
+ACCEPT_RESTORE = "python dockvault.py audit accept-restore"
+
+
+def days_after_a_restore(text):
+    """How long the vault then changes nothing recorded, in words, by ``text`` (the restored .env): the delay before a
+    shorter retention counts (RETENTION_REDUCTION_DELAY_DAYS). "At least": one set in Settings may be longer, and
+    accept-restore says the days it takes."""
+    named = {name.upper(): value for name, value in container_env_values(text).items()}
+    said = (named.get("RETENTION_REDUCTION_DELAY_DAYS") or "").strip()
+    days = int(said) if re.fullmatch(r"[0-9]{1,2}", said) and int(said) else 7
+    return "at least %d day%s" % (days, "" if days == 1 else "s")
+
+
 def env_keeping_no_addresses(text):
     """``text`` (a .env) with KEEP_NO_ADDRESSES=true as its last line and no other setting of that name, in any case, as
     docker compose finds them (env_settings); everything else as it was, with its own line ends. Pure."""
@@ -12290,11 +12304,14 @@ class DockVault:
                            else self._env_that_keeps_no_addresses(prefix))
         if no_addresses_by:
             print(pal.paint(
-                "\n  Set '%s' keeps no addresses (KEEP_NO_ADDRESSES=true in %s), and this backup's .env does not say so.\n"
-                "  The restored vault will keep none either: from about a minute after its start it takes out the "
-                "addresses\n  in the restored data, which cannot be undone. To turn the setting off with this restore, "
-                "cancel (or stop here),\n  take the line out of that file, then restore."
-                % (prefix, no_addresses_by), "yellow"))
+                "\n  Set '%s' keeps no addresses (KEEP_NO_ADDRESSES=true in %s), and this backup's .env does not say "
+                "so.\n  The restored vault will keep none either: it takes out the addresses in the restored data, "
+                "which cannot be\n  undone. Those beside sessions, counts and notices go within minutes of its start; "
+                "those in the activity log,\n  the security alerts and the failed sign-ins %s after the restore, "
+                "counted from when it is accepted\n  (%s). No page shows them meanwhile.\n"
+                "  To turn the setting off with this restore, cancel (or stop here), take the line out of that file, "
+                "then restore."
+                % (prefix, no_addresses_by, days_after_a_restore(bundle_text), ACCEPT_RESTORE), "yellow"))
         # Restore REPLACES the current data with the backup. Confirm loudly for an interactive
         # over-existing restore (mirrors the Reset typed-name gate); --non-interactive --force skips it.
         if existing and interactive:
@@ -12456,10 +12473,15 @@ class DockVault:
                 print(pal.paint("  %s: %s %s" % (label, problem, follows), "yellow"))
         self._say_what_the_restore_kept(kept_env, current_prefix, prefix)
         if no_addresses_by:
-            print(pal.paint("  Set '%s' keeps no addresses, and the backup's .env does not say so: KEEP_NO_ADDRESSES=true "
-                            "was added to the restored .env, and the addresses in the restored data are taken out again, "
-                            "the first of them within minutes of the start. If they are to stay, take the line out and "
-                            "restart at once." % prefix, "yellow"))
+            # Without a chain of the audit log in the backup or in the set, nothing holds the records back.
+            records = ("%s after the restore, counted from when it is accepted" % days_after_a_restore(bundle_text)
+                       if marked else "within a day")
+            print(pal.paint("  Set '%s' keeps no addresses, and the backup's .env does not say so: "
+                            "KEEP_NO_ADDRESSES=true was added to the restored .env, and the addresses in the restored "
+                            "data are taken out again: those beside sessions, counts and notices within minutes of the "
+                            "start, those in the activity log, the security alerts and the failed sign-ins %s. No page "
+                            "shows them meanwhile. If they are to stay, take the line out and restart before that."
+                            % (prefix, records), "yellow"))
             pinned = release_image_version(restored_env.get("DOCKVAULT_IMAGE"))
             # An image that is no published release is built from this folder, whose VERSION says which release it is.
             known = pinned or ("" if uses_release_image(restored_env) else read_version_file(self.root))
@@ -12477,7 +12499,7 @@ class DockVault:
             print(pal.paint("  The set this host was on, '%s', keeps no addresses; the restored set '%s' does (its .env has "
                             "no KEEP_NO_ADDRESSES=true). Add the line and restart if it is to keep none either."
                             % (current_prefix, prefix), "yellow"))
-        finish = "python dockvault.py audit accept-restore"
+        finish = ACCEPT_RESTORE
         rekey = "python dockvault.py audit rekey --old-key-file %s" % kept_here
         if carried is not None:
             # The restored chain may be under the old key: it moves to the current key, with the old key's proof,

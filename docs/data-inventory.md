@@ -1634,13 +1634,16 @@ part of one. What that changes:
   setup messages of a call carry the browsers' own addresses from one browser to the other through the vault and its
   cache, which stores them nowhere.
 - `system_settings` holds the row `address_keeping`: whether addresses are kept, since when, and how far the removal of
-  those stored before has come. No person's data.
+  those stored before has come: which removal the server asked for, and what holds it up. No person's data.
 - `audit_logs` holds a row for each change of the setting (`address_keeping_changed`), and
   `audit_value_removals` one for the removal of the addresses recorded before, asked for by the server itself.
 
 A vault that kept addresses before removes them once the setting is on: from the tables above, the cache, the notices,
 the saved searches and the log-access file with the first passes of the pruner, and from the audit log through its
-integrity chain, within a day of the start. Rows a legal hold or an open case keeps wait until they are let go. Old
+integrity chain, within a day of the start where nothing holds them. Rows a legal hold or an open case keeps wait until
+they are let go. After a restore of a backup, `audit_logs`, `security_alerts` and `security_records` keep theirs until
+it is accepted (`python dockvault.py audit accept-restore`) and for `RETENTION_REDUCTION_DELAY_DAYS` (seven as shipped)
+after that, in which the vault deletes and changes nothing recorded; no page, search or export shows them meanwhile. Old
 backups, downloaded exports, the database's write-ahead log and the output Docker keeps are out of its reach:
 [the hardening guide](guides/hardening.md#a-vault-that-keeps-no-addresses) says what to do about each.
 

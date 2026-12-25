@@ -451,12 +451,15 @@ class ChainState:
         finished (its mark), or the grace after a restore still running."""
         if self.restore_mark() is not None:
             return "a restore is not finished: " + self.restore_step()
-        if self.view.position:
-            from app.core import audit_chain_honour as honour
-            until = honour.grace_until(self.view, self.known_record(), self.clock())
-            if until is not None:
-                return f"the grace after a restore runs until {fmt.time_text(until)}"
-        return None
+        until = self.grace_until()
+        return f"the grace after a restore runs until {fmt.time_text(until)}" if until is not None else None
+
+    def grace_until(self) -> Optional[datetime]:
+        """The end of the grace after a restore, or None when none runs."""
+        if not self.view.position:
+            return None
+        from app.core import audit_chain_honour as honour
+        return honour.grace_until(self.view, self.known_record(), self.clock())
 
     def known_record(self) -> Optional[dict]:
         """The head record as this process knows it: its copy, with the seals it accepted after it and has not

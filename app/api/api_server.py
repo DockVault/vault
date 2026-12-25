@@ -37985,15 +37985,28 @@ def _record_whether_addresses_are_kept(bootstrap_status):
         with get_db_context() as db:
             new_database = should_seed_settings(bootstrap_status) or db.query(User.id).first() is None
             changed = address_removal.record(db, new_database=new_database)
-            said = address_removal.start_line(address_removal.status(db))
     except Exception as e:  # noqa: BLE001
         print(f"⚠ Whether this vault keeps addresses was not recorded ({type(e).__name__}); the next start tries again")
         return
-    if said:
-        print(f"[OK] {said}")
-    elif changed is not None:
+    if changed is not None and changed[1] == address_removal.KEPT:
         print("[OK] KEEP_NO_ADDRESSES is off from this start: this vault keeps addresses again, as its other settings "
               "say")
+
+
+def _say_how_far_the_addresses_have_gone():
+    """The start's line on a vault that keeps no addresses: whether those stored before are gone, or what they wait for.
+    Once the audit log's chain is read, which knows of a restore. Never stops the start."""
+    from app.core import address_removal
+    from app.core.database import get_db_context
+    try:
+        with get_db_context() as db:
+            said = address_removal.start_line(address_removal.status(db))
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ How far the addresses stored before have gone could not be read ({type(e).__name__}); "
+              "Settings says it")
+        return
+    if said:
+        print(f"[OK] {said}")
 
 
 def _drop_the_places_of_an_earlier_start():
@@ -38781,6 +38794,7 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(audit_integrity.read_at_start, _require_engine())
     except Exception as e:  # noqa: BLE001 -- never stops the start
         print(f"⚠ The audit log's integrity chain was not read at the start ({type(e).__name__})")
+    _say_how_far_the_addresses_have_gone()
     await _prepare_sign_in_stand_ins()
 
     # The start's work is done: from here a password hash on the event loop never waits for a turn, as requests are

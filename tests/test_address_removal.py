@@ -18,8 +18,9 @@ the disk of a real Redis in tests/test_address_removal_redis.py.
 """
 import base64
 import json
+import shutil
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from redis.exceptions import NoPermissionError, ResponseError
@@ -28,15 +29,19 @@ from _audit_chain_env import T0, failures
 from _erase_env import add_tables
 from _removal_env import RemovalEnv, until
 from app.core import address_removal as gone
+from app.core import audit_chain_format as fmt
 from app.core import audit_chain_policy as pol
+from app.core import audit_chain_restore as restore
+from app.core import audit_head_record as hr
+from app.core import audit_integrity as ai
 from app.core import audit_privacy as ap
 from app.core import audit_rewrite as rw
 from app.core import audit_value_removal as vr
 from app.core import retention
 from app.core.config import settings
-from app.core.models import (ActiveSession, ActivitySavedSearch, AuditLog, Notification, PendingLogin, RateLimitRecord,
-                             ReceiverUploadSession, SecurityAlert, SecurityRecord, SignInLockout, SignInPhantom,
-                             SsoSession, TripwireExpected)
+from app.core.models import (ActiveSession, ActivitySavedSearch, AuditLog, AuditSeal, Notification, PendingLogin,
+                             RateLimitRecord, ReceiverUploadSession, SecurityAlert, SecurityRecord, SignInLockout,
+                             SignInPhantom, SsoSession, TripwireExpected)
 from app.core.security import SecretPurpose, decrypt_secret_strict, encrypt_secret
 from app.services.sso_sign_in import NO_HINT
 
@@ -684,8 +689,8 @@ def _requests(env):
 
 
 @pytest.mark.parametrize("turns, seconds", [
-    ([(0, 0)], 10), ([(1, 0)], 10), ([(6, 0)], 10), ([(0, 0), (0, 0)], 10), ([(0, 2), (0, 0)], 10), ([(1, 1), (6, 0)], 10),
-    ([(0, 0)], 0), ([(0, 1), (0, 0)], 0),
+    ([(0, 0)], 10), ([(1, 0)], 10), ([(6, 0)], 10), ([(0, 0), (0, 0)], 10), ([(0, 2), (0, 0)], 10),
+    ([(1, 1), (6, 0)], 10), ([(0, 0)], 0), ([(0, 1), (0, 0)], 0),
 ], ids=["no-pass", "one-pass", "six-passes", "twice", "twice-with-passes-between", "twice-and-long",
         "in-the-same-second", "twice-in-the-same-second"])
 def test_a_removal_is_asked_for_again_each_time_the_switch_went_off_and_on(env, turns, seconds):
@@ -735,8 +740,8 @@ def test_only_a_removal_asked_for_since_the_switch_was_last_turned_on_counts(env
     {"ip_address": None, "recorded": {"details": {"client_ip": "203.0.113.0/24"}}},
 ], ids=["in-full", "shortened", "in-the-details", "shortened-in-the-details"])
 def test_the_log_is_looked_through_for_one_address_left_before_gone_is_said(env, values):
-    """Another process of the vault may run on with the old .env for a while, and write a row in an hour the removal does
-    not cover. A new one is asked for by itself. Mutation: "gone" said once the first removal is over: caught."""
+    """Another process of the vault may run on with the old .env for a while, and write a row in an hour the removal
+    does not cover. A new one is asked for by itself. Mutation: "gone" said once the first removal is over: caught."""
     _, seal = _asked(env)
     scope = rw.removal_scope(seal.detail)[1]
     late = env.put(scope + timedelta(minutes=5), **values)
@@ -775,3 +780,133 @@ def test_the_switch_leaves_the_chains_inputs_as_they_were_while_it_is_off(monkey
         environ = {} if value is None else {pol.NO_ADDRESSES_INPUT: value}
         assert pol.NO_ADDRESSES_INPUT not in pol.raw_inputs(environ)
     assert pol.raw_inputs({"keep_no_addresses": "True"})[pol.NO_ADDRESSES_INPUT] == "true"
+
+
+# --------------------------------------------------------------------------- after a restore, and a chain that stopped
+
+GRACE = timedelta(days=7)
+
+
+def _restored(env):
+    """A backup of before the switch, put back whole over the vault it was made of once the addresses were gone, as
+    ``dockvault.py restore`` leaves it: the database, the head record and the mark of a restore not finished."""
+    ids = _with_history(env, days=1)
+    add(env, SecurityRecord(id=uuid.uuid4(), at=T0, kind="login_failure", name="x", address=V4),
+        ActiveSession(id=uuid.uuid4(), user_id=uuid.uuid4(), session_token="t", ip_address=V4))
+    database, head = env.engine.url.database, env.st.head_store()
+    env.engine.dispose()
+    shutil.copyfile(database, database + ".backup")
+    backup = head.load()
+    switch(env, True)
+    start(env)
+    _said_gone_once_it_is(env)
+    replaced = hr.read_file(head.path)
+    env.engine.dispose()
+    shutil.copyfile(database + ".backup", database)
+    hr._write_file(head.path, backup)
+    hr.write_mark(head.path, {"at": fmt.time_text(env.clock()), "bundle": "b", "record": replaced,
+                              "restored_record": backup})
+    env.fresh_process()
+    start(env)
+    return [i for i in ids if env.get(i).ip_address is not None]
+
+
+def _accept(env):
+    host = ai.ChainState(settings=env.settings, clock=env.clock)
+    host.process_kind = "host"
+    seen = restore.accept_restore(env.engine, host, read=True)
+    restore.accept_restore(env.engine, host, expect=seen["state"])
+
+
+def test_a_restore_not_accepted_is_named_with_what_finishes_it(env):
+    """Mutations: the status without what holds the records, and "within a day" said all the same: caught."""
+    rows = _restored(env)
+    assert rows
+    for hours in (0, 24 * 10):                                            # it does not end by itself
+        env.passes(hours, step=2)
+        state = status(env)
+        assert state["cleared_at"] is None and state["soon"] is False and state["held"]["until"] is None
+        assert "run dockvault.py audit accept-restore" in state["held"]["why"]
+        assert "and for 7 days after" in state["held"]["why"]
+        line = gone.start_line(state)
+        assert state["held"]["why"] in line and "within a day" not in line
+        assert "the activity log, the security alerts and the failed sign-ins wait: " in line
+    # What is no record went in the first pass all the same; the records keep theirs.
+    assert not all_of(env, ActiveSession)[0].ip_address and state["waits"] == []
+    assert all_of(env, SecurityRecord)[0].address == V4 and all(env.get(i).ip_address for i in rows)
+
+
+def test_after_a_restore_the_day_is_named_and_the_addresses_go_once_it_has_passed(env):
+    """Seven days as shipped, from the restore's acceptance, in which nothing recorded is changed. Mutations: the end of
+    the days not said, and the job run in them: caught."""
+    rows = _restored(env)
+    _accept(env)
+    began = env.clock()
+    env.passes(2, step=1)
+    state = status(env)
+    assert state["held"]["why"] == gone.RESTORED and state["soon"] is False and state["waits"] == []
+    ends = datetime.fromisoformat(state["held"]["until"].rstrip("Z"))
+    assert timedelta() <= ends - (began + GRACE) <= timedelta(hours=1)
+    line = gone.start_line(state)
+    assert f"wait until {state['held']['until']} at the earliest: in the days after a restore" in line
+    assert "within a day" not in line
+    while env.clock() < ends - timedelta(hours=1):
+        env.passes(1, step=1)
+        assert status(env)["held"] and all(env.get(i).ip_address for i in rows)
+    assert all_of(env, SecurityRecord)[0].address == V4
+    env.passes(2, step=1)
+    assert status(env)["held"] is None
+    _said_gone_once_it_is(env, hours=6)
+    assert all_of(env, SecurityRecord)[0].address is None and failures(env.verify()) == []
+
+
+def test_a_process_that_has_not_read_the_chain_says_what_the_last_pass_found(env):
+    """A start before the chain is read, and the administration on demand. Without a pass before, and once the noted day
+    has passed, it cannot tell: it promises no day. Mutations: "within a day" while it cannot tell, and what a pass
+    found not kept: caught."""
+    env.monkeypatch.setattr(gone, "_utcnow", env.clock)
+    _restored(env)
+    _accept(env)
+    assert status(env)["held"] is None and status(env)["soon"] is False
+    assert "within a day" not in gone.start_line(status(env))
+    env.passes(2, step=1)
+    known = status(env)["held"]
+    assert known["until"]
+    env.fresh_process()
+    assert not ai.state().view_read and status(env)["held"] == known
+    env.clock.advance(days=8)
+    assert status(env)["held"] is None and status(env)["soon"] is False
+
+
+@pytest.mark.parametrize("met_at_a_start", [True, False], ids=["at-a-start", "while-it-runs"])
+def test_a_chain_that_does_not_check_out_is_named_with_where_to_look(env, met_at_a_start):
+    """Met at a start, nothing recorded changes; met by a process that had read the chain, the alerts and the failed
+    sign-ins still lose theirs, and the log waits. Mutation: the reason left out: caught."""
+    _with_history(env, days=1)
+    add(env, SecurityRecord(id=uuid.uuid4(), at=T0, kind="login_failure", name="x", address=V4))
+    switch(env, True)
+    start(env)
+    newest = env.seals()[-1].seq
+    with env.session() as db:
+        db.query(AuditSeal).filter(AuditSeal.seq == newest).update({AuditSeal.row_bytes: 2 ** 60})
+        db.commit()
+    if met_at_a_start:
+        env.fresh_process()
+    env.passes(2, step=1)
+    state, reason = status(env), gone.CHAIN_STOPPED.format(kind="head-record-mismatch")
+    assert state["cleared_at"] is None and state["soon"] is False
+    assert (state["held"], state["waits"]) == (({"why": reason, "until": None}, []) if met_at_a_start
+                                               else (None, [reason]))
+    assert (all_of(env, SecurityRecord)[0].address == V4) is met_at_a_start
+    assert "the integrity status on the Activity page says what to do" in gone.start_line(state)
+
+
+def test_where_nothing_holds_it_a_start_says_within_a_day(env):
+    _with_history(env, days=1)
+    switch(env, True)
+    start(env)
+    state = status(env)
+    assert state["held"] is None and state["soon"] is True and ", within a day; " in gone.start_line(state)
+    env.passes(1, step=1)
+    state = status(env)
+    assert state["soon"] is False and state["waits"] and "(waiting: " in gone.start_line(state)

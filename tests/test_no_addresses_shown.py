@@ -3,6 +3,7 @@ once and leaves its column out, the recording page says the switch is .env's and
 that none is kept, and no search or rule that would hold an address is stored. As shipped each answer is what it was.
 """
 import ast
+import json
 import pathlib
 import re
 import tempfile
@@ -326,3 +327,29 @@ def test_the_page_leaves_out_what_would_be_empty_and_says_so_once():
     assert re.search(r"#activity-section\.no-addresses \.activity-table \.act-c-ip \{ display: none; \}", css)
     records = (ROOT / "static" / "js" / "settings-records.js").read_text(encoding="utf-8")
     assert "KEEP_NO_ADDRESSES=true in .env asks for it, and no page turns it off." in records
+
+
+@pytest.mark.parametrize("state, says, never", [
+    ({"soon": True}, "are being taken out since 12/20/2026, 8:00:00 AM, within a day.", "wait"),
+    ({"soon": False, "waits": ["the audit log"]}, "8:00:00 AM. Still to do: the audit log.", "within a day"),
+    ({"soon": False, "held": {"why": address_removal.RESTORED, "until": "2026-12-28T09:30:00Z"}},
+     "Those in events, security alerts and failed sign-ins wait until 12/28/2026, 9:30:00 AM at the earliest: in the "
+     "days after a restore nothing recorded is deleted or changed. No page, search or export shows them meanwhile.",
+     "within a day"),
+    ({"soon": False, "held": {"why": "run dockvault.py audit accept-restore: not finished", "until": None}},
+     "failed sign-ins wait: run dockvault.py audit accept-restore: not finished. No page", "within a day"),
+    ({"soon": False}, "are being taken out since 12/20/2026, 8:00:00 AM.", "within a day"),
+], ids=["nothing-holds-it", "waits", "after-a-restore", "a-restore-not-finished", "cannot-tell"])
+def test_settings_name_the_day_and_the_reason(state, says, never):
+    """The page's own script, under Node. Mutations: "within a day" said all the same, and the reason left out:
+    caught."""
+    from test_settings_save_only_changes import _LEVELS, _node
+    answer = {"kept": False, "since": "2026-12-20T08:00:00Z", "fresh": False, "cleared_at": None, "held": None,
+              "waits": [], "beyond": None, **state}
+    got = _node(_LEVELS + f"""
+const card = document.createElement('div'); card.id = 'recording-no-addresses'; document.body.appendChild(card);
+server['/settings/recording'].addresses = {json.dumps(answer)};
+await RecordingLevels.load(); await settle();
+""", "card.children[0].children.map((p) => p.textContent)", scripts=["settings-records.js"])
+    said = " ".join(got).replace("\u202f", " ")
+    assert says in said and never not in said

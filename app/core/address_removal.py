@@ -14,7 +14,9 @@ What was stored goes with the pruner's passes (app/core/retention.py, every 15 m
   cache's own account shows one that was begun after that and ended well (``_cache_copies``); the words of a notice; a
   saved search's address; a detection marked expected by its address (the entry goes: it could match nothing again).
 - run_recorded (``recorded_addresses``): the security alerts and the failed sign-ins kept in full, and the audit log.
-  The hold switch stops it, and a row that a legal hold or a compliance case keeps stays as it is until it is let go.
+  The hold switch stops it, and so does what stops every deletion of records: a restore of a backup until it is
+  accepted and for some days after, and a chain of the audit log that does not check out (``_held_back``). A row that a
+  legal hold or a compliance case keeps stays as it is until it is let go.
   The audit log's addresses are taken out by a removal of recorded values (app/core/audit_value_removal.py) that this
   job asks for in the server's name: of addresses only, sealed in the audit log's chain like any other, and without
   the waiting time an administrator's has, because .env asks for it and not an account. It begins once the hour it was
@@ -49,6 +51,13 @@ KEPT, NONE_KEPT = "addresses kept", "no addresses kept"
 NOTICE_TYPES = ("temp_login", "second_factor_recovery_used")
 
 HELD = "the hold switch is on"
+# Why nothing recorded is changed, the hold switch apart (_held_back). The words of a restore not finished and of a
+# chain that stopped say what whoever runs the vault has to do.
+RESTORE_OPEN = ("{step}: a restore of a backup is not finished, and nothing recorded is deleted or changed until it "
+                "is, and for {days} days after")
+RESTORED = "in the days after a restore nothing recorded is deleted or changed"
+CHAIN_STOPPED = ("the audit log's integrity chain does not check out ({kind}); the integrity status on the Activity "
+                 "page says what to do")
 UNREACHED = "rows of the audit log that no removal reaches hold one: they have no time, or one that is still to come"
 AUDIT_WAITS = "the audit log's addresses are being taken out"
 STORED_WAITS = "sessions, counts and notices are being gone through"
@@ -120,21 +129,88 @@ def _note(db, **changes) -> None:
         settings_store.write(db, RECORD_KEY, new)
 
 
+def _held_back() -> Optional[dict]:
+    """What keeps the pruner from changing anything recorded, as retention.chain_holds takes it: {"restore": what
+    finishes one that is not, "days": how long it then goes on}, {"until": the end of the days after a restore},
+    {"stopped": why the audit log's chain, which this process could not read through, does not check out} or
+    {"hold": True}; {} when nothing does, None when this process has not read the chain and cannot tell."""
+    from app.core import audit_chain_honour as honour
+    from app.core import audit_integrity, retention, setting_changes, settings_registry
+    st = audit_integrity.state()
+    if st.restore_mark() is not None:
+        return {"restore": st.restore_step(), "days": int(settings_registry.resolve(setting_changes.DELAY_KEY))}
+    stopped = st.stopped.kind if st.stopped is not None else st.read_stopped
+    if stopped and not st.view_read:
+        return {"stopped": stopped}
+    try:
+        until, state = st.trusted(lambda view: (st.grace_until(), honour.honoured_state(
+            view, st.known_record(), st.clock()) if view.newest_policy() is not None else {}))
+    except Exception:  # noqa: BLE001 -- ViewUnread as well: what cannot be read is no answer, and the page says that
+        return None
+    if until is not None:
+        return {"until": _iso(until)}
+    return {"hold": True} if (state.get(retention.HOLD_KEY) or {}).get("value") else {}
+
+
+def _note_what_holds(p) -> None:
+    """Keep in the record what _held_back says, for a process that has not read the chain yet: the next start, before it
+    has, and the administration on demand. A restore not finished is not kept there: its mark is a file, which each
+    process reads for itself."""
+    held = _held_back()
+    if held is None or addresses.keeps_addresses():
+        return
+    held = {} if "restore" in held else held
+    with p.transaction() as db:
+        if ((recorded(db) or {}).get("held") or {}) != held:
+            _note(db, held=held)
+
+
+def _held_now(value: dict) -> Optional[dict]:
+    """_held_back, or what the record ``value`` says of it while this process cannot tell."""
+    held = _held_back()
+    if held is None:
+        held = value.get("held")
+        if held and held.get("until") and held["until"] <= _iso(_utcnow()):
+            held = None
+    return held
+
+
+def _why_held(held: Optional[dict]) -> Optional[dict]:
+    """{"why": the reason in words, "until": when it ends at the earliest, or None} of _held_back's answer; None when it
+    names none, or the hold switch, which has words of its own."""
+    held = held or {}
+    if held.get("restore"):
+        why = RESTORE_OPEN.format(step=held["restore"], days=held["days"])
+    elif held.get("stopped"):
+        why = CHAIN_STOPPED.format(kind=held["stopped"])
+    elif held.get("until"):
+        why = RESTORED
+    else:
+        return None
+    return {"why": why, "until": held.get("until")}
+
+
 def status(db) -> dict:
     """{"kept": bool} for the Settings page; and in a vault that keeps none: ``since``, ``fresh`` (it never kept any),
-    ``cleared_at`` (None until what was stored before is gone), ``waits`` (what it still waits for, in words) and
-    ``beyond`` (what is left to whoever runs the cache, in words, or None)."""
+    ``cleared_at`` (None until what was stored before is gone), ``held`` (why nothing recorded changes now and until
+    when, _why_held, or None), ``waits`` (what it still waits for besides, in words), ``soon`` (nothing holds it up: it
+    is done within a day) and ``beyond`` (what is left to whoever runs the cache, in words, or None)."""
     if addresses.keeps_addresses():
         return {"kept": True}
     value = recorded(db) or {}
-    waits = [str(w) for w in value.get("waits") or []]
+    held, waits, soon = None, [], False
     if not value.get("cleared_at"):
         from app.core import retention
-        if retention.hold_in_force():
+        back = _held_now(value)
+        held = _why_held(back)
+        waits = [str(w) for w in value.get("waits") or []]
+        if held:                                  # the job that says what it waits for does not run meanwhile
+            waits = [] if value.get("stored") else [(value.get("cache") or {}).get("waits") or STORED_WAITS]
+        if retention.hold_in_force() or (back or {}).get("hold"):
             waits = [HELD] + [w for w in waits if w != HELD]
+        soon = back is not None and not held and not waits
     return {"kept": False, "since": value.get("since"), "fresh": bool(value.get("fresh")),
-            "cleared_at": value.get("cleared_at"),
-            "waits": [] if value.get("cleared_at") else waits,
+            "cleared_at": value.get("cleared_at"), "held": held, "waits": waits, "soon": soon,
             "beyond": CACHE_UNSEEN + "." if (value.get("cache") or {}).get("unseen") else None}
 
 
@@ -147,9 +223,17 @@ def start_line(state: dict) -> Optional[str]:
     if state.get("cleared_at"):
         return (f"KEEP_NO_ADDRESSES is on: this vault keeps no addresses. Those it stored before are gone since "
                 f"{state['cleared_at']}.")
-    waits = "; ".join(state.get("waits") or [])
-    return ("KEEP_NO_ADDRESSES is on: this vault keeps no addresses. Those it stored before are being taken out"
-            + (f" (waiting: {waits})." if waits else ", within a day; a line here and the Settings page say when."))
+    held, waits = state.get("held"), "; ".join(state.get("waits") or [])
+    line = "KEEP_NO_ADDRESSES is on: this vault keeps no addresses. Those it stored before are being taken out"
+    if waits:
+        line += f" (waiting: {waits})"
+    elif state.get("soon"):
+        line += ", within a day"
+    if held:
+        until = f" until {held['until']} at the earliest" if held["until"] else ""
+        return (f"{line}. Those in the activity log, the security alerts and the failed sign-ins wait{until}: "
+                f"{held['why']}.")
+    return line + ("." if waits else "; a line here and the Settings page say when.")
 
 
 # --------------------------------------------------------------------------- the pieces
@@ -548,6 +632,8 @@ def run_stored(p):
     from app.core.retention import JobResult
     from app.core.sign_in_lockout import ACCOUNT_WIDE
     result = JobResult()
+    if not _done(p, "cleared_at"):
+        _note_what_holds(p)
     if _done(p, "stored"):
         return result
     result.cleared += _in_batches(p, m.ActiveSession, [m.ActiveSession.ip_address != ""], _empty("ip_address", ""))
@@ -657,7 +743,9 @@ def _audit_log(p) -> Optional[str]:
     from app.core import audit_value_removal as removal
     from app.core.models import AuditValueRemoval
     st = ai.state()
-    if st.stopped is not None or not st.view_read or not st.view.position or st.view.newest_policy() is None:
+    if st.stopped is not None:
+        return CHAIN_STOPPED.format(kind=st.stopped.kind)
+    if not st.view_read or not st.view.position or st.view.newest_policy() is None:
         return "the audit log's chain is not being sealed"
     with p.transaction() as db:
         seq = removal.asked_for_no_addresses(st.view, (recorded(db) or {}).get("asked"))

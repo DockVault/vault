@@ -841,6 +841,30 @@ def test_a_name_in_a_value_is_read_as_docker_compose_reads_it(text, value):
     assert dv.container_env_values(text, {"HOST": "a"})["K"] == value
 
 
+@pytest.mark.parametrize("chain", [True, False], ids=["with the log's chain", "without one"])
+@pytest.mark.parametrize("line, days", [
+    (b"", "at least 7 days"), (b"RETENTION_REDUCTION_DELAY_DAYS=30\n", "at least 30 days"),
+    (b"RETENTION_REDUCTION_DELAY_DAYS='1'\n", "at least 1 day")], ids=["as shipped", "30", "1"])
+def test_a_restore_says_that_the_records_keep_theirs_for_days(tmp_path, monkeypatch, capsys, chain, line, days):
+    """The vault deletes and changes nothing recorded for days after a restore is accepted, by the restored .env. Only
+    where the backup and the set have no chain of the audit log is there no such wait. Mutation: "within minutes" said
+    of all of them: caught."""
+    theirs = _env_bytes(HERE) + line
+    (tmp_path / ".env").write_bytes(_env_bytes(HERE) + b"KEEP_NO_ADDRESSES=true\n")
+    tool = _tool(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(dv, "read_volume_json", lambda *a, **k: {"seq": 4} if chain else None)
+    monkeypatch.setattr(dv, "write_volume_file", lambda *a, **k: True)
+    _restore(tool, _bundle(tmp_path, theirs))
+    before, after = _said(capsys).split("Restored set '%s'" % HERE)
+    wait = "%s after the restore, counted from when it is accepted" % days
+    assert wait + " (python dockvault.py audit accept-restore)" in before
+    assert "Those beside sessions, counts and notices go within minutes of its start" in before
+    assert "the security alerts and the failed sign-ins %s. " % (wait if chain else "within a day") in after
+    assert ("until you finish the restore: python dockvault.py audit accept-restore" in after) is chain
+    for said in (before, after):
+        assert "a minute" not in said and "No page shows them meanwhile." in said
+
+
 @pytest.mark.parametrize("left_by", ["a restore of another set", "a reset"])
 def test_the_setting_a_set_last_had_here_is_carried_over_too(tmp_path, monkeypatch, capsys, left_by):
     """The set HERE kept none; the host went to another set's backup, or was reset; then an older backup of HERE comes
@@ -863,8 +887,9 @@ def test_the_setting_a_set_last_had_here_is_carried_over_too(tmp_path, monkeypat
 
 
 def test_the_question_before_a_restore_says_how_to_turn_the_setting_off_with_it(tmp_path, monkeypatch, capsys):
-    """What the restored vault takes out does not come back, and it begins a minute after its start: who wanted the
-    setting off learns it while the answer is still open. With the line taken out first, nothing is carried over."""
+    """What the restored vault takes out does not come back, and the first of it goes minutes after its start: who
+    wanted the setting off learns it while the answer is still open. With the line taken out first, nothing is carried
+    over."""
     theirs, steps, asked = _env_bytes(HERE), [], []
     current = theirs + b"KEEP_NO_ADDRESSES=true\n"
     (tmp_path / ".env").write_bytes(current)

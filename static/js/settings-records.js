@@ -130,9 +130,16 @@
             said.appendChild(el('p', null, `The addresses it stored before are gone since ${when(state.cleared_at)}. ` +
                 'Older backups still hold them.'));
         } else {
+            const waits = state.waits && state.waits.length ? `. Still to do: ${state.waits.join('; ')}.` : null;
             said.appendChild(el('p', null, 'The addresses it stored before are being taken out' +
                 (state.since ? ` since ${when(state.since)}` : '') +
-                (state.waits && state.waits.length ? `. Still to do: ${state.waits.join('; ')}.` : ', within a day.')));
+                (waits || (state.soon ? ', within a day.' : '.'))));
+            // What a restore, or a chain that does not check out, holds back: why, and until when.
+            if (state.held) {
+                said.appendChild(el('p', null, 'Those in events, security alerts and failed sign-ins wait' +
+                    (state.held.until ? ` until ${when(state.held.until)} at the earliest` : '') +
+                    `: ${state.held.why}. No page, search or export shows them meanwhile.`));
+            }
         }
         // What the vault cannot see to, for whoever runs the cache's server.
         if (state.beyond) said.appendChild(el('p', null, state.beyond));

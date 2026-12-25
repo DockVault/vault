@@ -477,26 +477,36 @@ ended well. In a cache that serves other programs too, only keys that begin with
 (`app/core/cache_names.py`) are touched. The cache's list of slow commands is another matter: it is the whole server's,
 and it is emptied, once, where a command in it names an address.
 The database's statistics, which hold samples of the values of a column, are made again. The activity log's addresses
-are taken out through its integrity chain, which then still verifies: about two hours and a half as shipped, and always
-within a day of the start. The container's log and the same place in Settings say when it is done, or what it waits for.
-The lists of events, their export and the alerts leave an address out from the start on, also one a hold keeps: turn the
-setting off to see that one. The removal waits:
+are taken out through its integrity chain, which then still verifies: about two hours and a half as shipped, and within
+a day of the start where nothing of the list below holds it up. Before the vault says that they are gone, it looks for
+one left, and takes that one out too. The container's log and the same place in Settings say when it is done, or what it
+waits for. The lists of events, their export and the alerts leave an address out from the start on, also one a hold
+keeps: turn the setting off to see that one. The removal waits:
 
 - while the hold switch is on (`RETENTION_HOLD`, or the panel);
 - for each row that a legal hold or an open compliance case keeps, until it is let go;
-- while another removal of recorded values runs.
+- while another removal of recorded values runs;
+- **after a restore of a backup**, with the activity log, the security alerts and the failed sign-ins kept in full: the
+  vault then deletes and changes nothing recorded until the restore is accepted
+  (`python dockvault.py audit accept-restore`, which a restore at the keyboard runs itself) and for seven days of
+  running time after that, so that a wrong backup can still be put right. It is the longest delay before a shorter
+  retention counts (`RETENTION_REDUCTION_DELAY_DAYS`) that the vault knows of. Settings and the start's log name the
+  day. What is beside sessions, counts and notices goes in the first passes all the same;
+- while the activity log's integrity chain does not check out: the integrity status on the Activity page says what to
+  do.
 
 **What no switch reaches.** Look after these yourself:
 
 - **backups made before**, and the exports people downloaded, those of a compliance case included. Delete them once you
   no longer need them, or let them age out. Restored over the vault it was made of, such a backup does not have it keep
   addresses again: `dockvault.py restore` carries `KEEP_NO_ADDRESSES=true` over into the restored `.env`, says so, and
-  the restored addresses are taken out like those before. It does the same for an older backup of a set of volumes this
-  host has left, when that set's last `.env`, kept beside the current one, has the line. Restored on another host, or by
-  hand, the backup's own `.env` decides: add the line before the first start. **To turn the setting off with a restore**,
-  take the line out of `.env` before it (of the kept one, for a set the host has left: the tool names the file and,
-  without `--non-interactive`, waits for your answer). Afterwards is too late: the vault begins to take the addresses
-  out a minute after its start;
+  the restored addresses are taken out like those before, the recorded ones seven days after the restore is accepted
+  (see above). It does the same for an older backup of a set of volumes this host has left, when that set's last
+  `.env`, kept beside the current one, has the line. Restored on another host, or by hand, the backup's own `.env`
+  decides: add the line before the first start. **To turn the setting off with a restore**, take the line out of
+  `.env` before it (of the kept one, for a set the host has left: the tool names the file and, without
+  `--non-interactive`, waits for your answer). Afterwards some are gone already: the vault begins to take the
+  addresses out a minute after its start, with those beside sessions, counts and notices;
 - **the database's own files.** PostgreSQL overwrites a changed row later, not at once, and its write-ahead log
   (`pg_wal`) holds the old content until it is written over. On a quiet vault that can take days. To hurry it, once the
   page says that it is done and while nobody works, run `VACUUM FULL` on the whole database (no table named, so that
