@@ -567,6 +567,7 @@ def test_a_minute_takes_its_turn_and_remembers_only_a_look_that_went_well(told, 
     monkeypatch.setattr(rem, "sweep_once", sweep)
     rem._minute()
     first = rem._looked
+    assert first is not None
     with pytest.raises(RuntimeError):
         rem._minute()
     assert rem._looked == first and since == [None, first]
