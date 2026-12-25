@@ -809,10 +809,11 @@ def test_the_tags_the_page_test_holds_are_the_servers_for_its_key():
     assert held["C2_TAG"] == pn.tag_of_call(key, "c2")
 
 
-def test_a_device_whose_token_ends_before_the_next_read_gets_no_name(push):
+def test_a_device_whose_token_ends_before_the_next_read_gets_no_name(push, monkeypatch):
     """A fan-out reads its devices again about every second: a token that ends within that second may end before the
     send, so such a device gets the notice without names, at the plan and at every read again; one whose token ends
     later, with names."""
+    monkeypatch.setattr(pn, "_monotonic", lambda: 1000.0)        # the sends take no time, on a busy computer too
     w = push
     now = datetime.utcnow()
     soon, _, _ = _device(w, w.bob, until=now + timedelta(seconds=pn.RECHECK_SECONDS / 2))
