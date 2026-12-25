@@ -100,7 +100,7 @@ def test_a_first_sign_in_through_a_provider_makes_its_account_off_the_loop():
 
 
 def test_an_invitation_accepted_through_a_provider_makes_its_account_off_the_loop():
-    calls = [c for fn, c in _calls_on_the_loop(SERVER) if fn == "finish_sign_in"]
+    calls = [c for fn, c in _calls_on_the_loop(SERVER) if fn == "_redeem_a_sign_in_code"]
     assert "finish_invitation" not in [_name(c) for c in calls]
     assert any(_name(c) == "_hash_off_the_loop" and ast.unparse(c.args[0]) == "sso_router.finish_invitation"
                for c in calls)

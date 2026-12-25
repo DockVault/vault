@@ -40,7 +40,10 @@ LINK = "link"
 TEST = "test"
 STEP_UP = "step_up"
 APP = "app"
-PURPOSES = (SIGN_IN, LINK, TEST, STEP_UP, APP)
+# A sign-in the browser makes by itself (app/services/quiet_sign_in.py). A purpose of its own, so a release that does
+# not know it reads such a state as unknown, and never as a sign-in for whoever the provider names.
+QUIET = "quiet"
+PURPOSES = (SIGN_IN, LINK, TEST, STEP_UP, APP, QUIET)
 
 # Where the web app may be sent back to after a sign-in: its own views, never an address.
 RETURN_TO = ("#vaults", "#shared", "#notes", *account_targets.ALL, "#activity", "#temp-creds", "#users")
@@ -140,7 +143,7 @@ class LoginState:
             return None
         if record.return_to not in RETURN_TO:
             return None
-        if record.verifier_hash is None and record.code_challenge is None and record.purpose in (SIGN_IN, APP):
+        if record.verifier_hash is None and record.code_challenge is None and record.purpose in (SIGN_IN, APP, QUIET):
             return None
         return record
 
@@ -158,7 +161,7 @@ def begin(*, provider_id: str, purpose: str, source: str, client_ip: Optional[st
     :class:`TooManyAbandoned` above the cap for this source, :class:`Unavailable` without the store."""
     if purpose not in PURPOSES:
         raise ValueError(f"not a sign-in purpose: {purpose!r}")
-    if purpose in (SIGN_IN, APP) and not (verifier_hash or code_challenge):
+    if purpose in (SIGN_IN, APP, QUIET) and not (verifier_hash or code_challenge):
         raise ValueError("a sign-in needs the tab's verifier hash or an app's PKCE challenge")
     now = time.time() if now is None else now
     r = _redis(redis)

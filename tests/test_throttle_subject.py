@@ -505,6 +505,7 @@ def _routes():
          {"token": "t" * 40, "payload": A.ReceiverUploadOpen(filename="a", total_size=1, total_chunks=1)},
          ["receiver_open", "receiver_open_ip"]),
         (A.finish_sign_in, {"body": A.SignInFinishRequest(code="c" * 43, verifier="v" * 43)}, ["sign_in_finish"]),
+        (A.finish_quiet_sign_in, {"body": A.SignInFinishRequest(code="c" * 43, verifier="v" * 43)}, ["sso_quiet_finish"]),
         # Passkeys: the challenge anyone may ask for, the challenge for a session's or a pending sign-in's own keys,
         # and the second step met by a passkey (the budget of the second step whatever the factor).
         (A.passkey_sign_in_options, {"body": A.PasskeySignInOptionsRequest()}, ["passkey_challenge"]),
@@ -530,6 +531,7 @@ HELPERS = {"_serve_public_link_download": {"download_public_link"},
            "_accept_invite": {"accept_invite"},
            "_self_signup": {"self_signup"},
            "_passkey_limit_challenge": {"passkey_sign_in_options"},
+           "_redeem_a_sign_in_code": {"finish_sign_in", "finish_quiet_sign_in"},
            "_passkey_challenge_for": {"passkey_step_up_options", "passkey_second_factor_options"},
            # GET /users/search outside prefix charges the same budgets (search_users is kept per account below).
            "_charge_lookup": {"lookup_contact", "search_users"}}
@@ -622,7 +624,7 @@ OTHER_MODULES = {
     "profile_photos_router.py": {"_charge": 503},
     "push_router.py": {"_charge": 503},
     "rooms_router.py": {"_charge": 503, "_public_charge": 503},
-    "sso_router.py": {"_limit_start": 503, "_invitation_for_start": 503, "_claim_handover": 503,
+    "sso_router.py": {"_limit_start": 503, "_limit_quiet_start": 503, "_invitation_for_start": 503, "_claim_handover": 503,
                       "backchannel_logout": "its own answer", "_note_refused_logout": "writes nothing"},
 }
 
@@ -674,6 +676,7 @@ def test_every_budget_outside_the_main_module_that_fails_closed_answers_503_too(
         ("rooms_router.py", "_charge"): lambda: RM._charge(SimpleNamespace(id="u-1"), (1, 60, "x")),
         ("rooms_router.py", "_public_charge"): lambda: RM._public_charge(_request(PLAIN), "t" * 43),
         ("sso_router.py", "_limit_start"): lambda: S._limit_start(PLAIN),
+        ("sso_router.py", "_limit_quiet_start"): lambda: S._limit_quiet_start(PLAIN, "a-note"),
         ("sso_router.py", "_invitation_for_start"): lambda: S._invitation_for_start(None, "t" * 43, PLAIN),
         ("sso_router.py", "_claim_handover"):
             lambda: S._claim_handover(None, _request(PLAIN), SimpleNamespace(id="u-1"), body, purpose="link"),

@@ -268,6 +268,13 @@ def test_who_may_sign_in_is_set_on_its_own_page_and_a_rule_the_server_holds_is_s
     # The other pages each save their own.
     page.locator('.sso-tabs [data-sso-page="sessions"]').click()
     page.fill("#sso-freshness", "7")
+    # Off as shipped, with what it costs said beside it.
+    by_itself = page.locator("#sso-quiet")
+    expect(by_itself).not_to_be_checked()
+    expect(page.locator("#sso-page-sessions")).to_contain_text("It is not for computers people share")
+    expect(page.locator("#sso-page-sessions")).to_contain_text("only where the vault trusts the provider's second factor")
+    assert saved["policy"]["sso_quiet_sign_in"] is False
+    by_itself.check()
     page.click("#sso-save")
     _with_the_password(page, boss)
     expect(page.locator("#sso-page-sessions .sso-said")).to_have_text("", timeout=10000)      # drawn again: saved
@@ -275,6 +282,8 @@ def test_who_may_sign_in_is_set_on_its_own_page_and_a_rule_the_server_holds_is_s
     page.wait_for_load_state("networkidle", timeout=10000)
     saved = next(p for p in admin.get("/admin/sso/providers").json()["providers"] if p["name"] == provider_name)
     assert saved["policy"]["sso_freshness_days"] == 7 and saved["policy"]["sso_required_groups"] == ["Vault Users", "staff"]
+    assert saved["policy"]["sso_quiet_sign_in"] is True
+    expect(by_itself).to_be_checked()
     # The box cleared and saved: refused in words, and the days stay what they were (never 0, which is no limit).
     page.fill("#sso-freshness", "")
     page.click("#sso-save")

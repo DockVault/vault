@@ -257,6 +257,7 @@
     function signOutStill() {
         const marker = heldStill();
         over();
+        if (window.QuietSignIn) QuietSignIn.ended(true);         // a press on "Sign out" as any other
         if (marker) _signOutWhatIsHeld(marker);
     }
 

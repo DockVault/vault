@@ -134,7 +134,8 @@ def classify_api_rate_limit(method: str, path: str) -> str:
     """Return one general-API class with auth > upload(_chunk) > download > poll > call > default precedence.
 
     Auth covers every /auth route plus logout (the web app's sign-out at the auth budget in a bucket
-    of its own: SIGN_OUT_BUCKET, below), but for what the sign-in page reads as it loads (SIGN_IN_PAGE_PATH). A
+    of its own: SIGN_OUT_BUCKET, below), but for what the sign-in page reads as it loads (SIGN_IN_PAGE_PATH) and
+    the way back from an identity provider (is_provider_callback). A
     resumable upload's per-CHUNK PUTs go to their own
     high-limit `upload_chunk` bucket (one upload is dozens–thousands of requests, so they must NOT
     share the small operation-level `upload` bucket used for init/complete — that throttled large
@@ -148,6 +149,8 @@ def classify_api_rate_limit(method: str, path: str) -> str:
     path = (path or "/").rstrip("/") or "/"
     if method == "GET" and path == SIGN_IN_PAGE_PATH:
         return "default"
+    if is_provider_callback(method, path):
+        return "poll"
     if path == "/auth" or path.startswith("/auth/") or path == "/api/logout":
         return "auth"
 
@@ -217,6 +220,27 @@ def is_provider_logout_request(method: str, path: str) -> bool:
     parts = ((path or "/").rstrip("/") or "/").split("/")
     return ((method or "").upper() == "POST" and len(parts) == 5
             and parts[:3] == ["", "auth", "sso"] and bool(parts[3]) and parts[4] == "backchannel-logout")
+
+
+# A sign-in the browser makes by itself through an identity provider (app/services/quiet_sign_in.py): its start and its
+# finish. Not counted in the auth class's bucket either: a company opens its vault from one address in the morning, and
+# at ten a minute the fourth person would have used up everybody's sign-ins, with nothing pressed. Both routes count
+# themselves, in buckets of their own, and fail closed without the limiter.
+def is_quiet_sign_in_request(method: str, path: str) -> bool:
+    """Whether a request is the start or the finish of such a sign-in (method and path as the middleware reads them)."""
+    parts = ((path or "/").rstrip("/") or "/").split("/")
+    return ((method or "").upper() == "POST" and len(parts) == 5 and parts[:3] == ["", "auth", "sso"]
+            and bool(parts[3]) and (parts[4] == "quiet" or parts[3:] == ["quiet", "finish"]))
+
+
+def is_provider_callback(method: str, path: str) -> bool:
+    """Whether a request is a browser on its way back from an identity provider, GET /auth/sso/{provider}/callback. It
+    is a page a person is brought to, and takes nothing to try: a state nobody can guess, spent at its first use, whose
+    start was counted. Refused, it showed the refusal's JSON in place of the vault. So it is counted with what the page
+    asks as it opens (OPENING_PATHS), and not with the sign-ins of everybody behind the address."""
+    parts = ((path or "/").rstrip("/") or "/").split("/")
+    return ((method or "").upper() == "GET" and len(parts) == 5
+            and parts[:3] == ["", "auth", "sso"] and bool(parts[3]) and parts[4] == "callback")
 
 
 def is_sign_out_request(method: str, path: str) -> bool:
@@ -1049,6 +1073,9 @@ class RateLimitMiddleware(TrueEndMiddleware):
             return await call_next(request)
         # A provider's logout is counted by its own route, for each provider and source (see above).
         if is_provider_logout_request(request.method, path):
+            return await call_next(request)
+        # So is a sign-in the browser makes by itself.
+        if is_quiet_sign_in_request(request.method, path):
             return await call_next(request)
         
         # Resolve one deterministic class, then who is counted, then one rule. The provider is a bounded

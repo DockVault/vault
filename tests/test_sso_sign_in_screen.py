@@ -507,9 +507,15 @@ out({ posts: sent.filter((s) => s.method === 'POST').map((s) => s.url), toasts, 
 def test_the_boot_hands_what_came_back_to_the_session_check_and_then_to_the_resume():
     """With a stored session the load checks it first, then hands what came back to _ssoResume, whichever way the
     check went, with why it fell to the sign-in screen: a refused session leaves the sign-in screen up, where a
-    sign-in this tab started is finished."""
+    sign-in this tab started is finished. (Where nothing came back and the page was only just opened, a browser may ask
+    the provider by itself in place of the resume: static/js/quiet-sign-in.js.)"""
     js = APP_JS.read_text(encoding="utf-8")
-    assert "enterAuthedSession().then((fell) => _ssoResume(ssoBack, fell))" in js
+    then = js[js.index("enterAuthedSession().then((fell) => {"):]
+    then = [line.strip() for line in then[:then.index("}).catch(")].splitlines()]
+    assert then[-2:] == ["return _ssoResume(ssoBack, fell);", ""]
+    assert [line for line in then if line.startswith(("if", "return"))] == [
+        "if (fell === 'refused' && byItself && !authToken && QuietSignIn.may()) return QuietSignIn.go(returnTo);",
+        "return _ssoResume(ssoBack, fell);"]
 
 
 # --------------------------------------------------------------------------- a page opened at another address

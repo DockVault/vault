@@ -607,12 +607,19 @@
             + 'the person and their email address, and it stays in that browser\'s history. On a computer several '
             + 'people share, clear that browser\'s history as well. Give the provider the sign-out return address on the '
             + 'Connection page first.');
+        const quiet = tick('sso-quiet', 'Sign people in automatically when they open the vault', policy.sso_quiet_sign_in,
+            'A browser whose last sign-in came through this provider asks the provider without a press, and the person is '
+            + 'in if they are still signed in there. How often people sign in is then up to the provider. It is complete '
+            + 'only where the vault trusts the provider\'s second factor (on the Second factor page); otherwise it stops '
+            + 'at the code. It is not for computers people share: whoever opens the vault in a browser where the last '
+            + 'person did not press "Sign out" comes in as that person. Administrators and auditors always press.');
         const fresh = input('sso-freshness', policy.sso_freshness_days, 'number');
         fresh.min = 0; fresh.max = 365;
         const ends = tick('sso-refusal', 'When the provider refuses a known person, their access here ends', policy.sso_refusal_ends_access,
             'Their sessions end and their SSH keys, temporary credentials and devices pause, until the provider admits them again.');
         box.appendChild(back.group);
         box.appendChild(out.group);
+        box.appendChild(quiet.group);
         box.appendChild(field('Days a person may go without signing in through the provider', fresh,
             'After that their SSH keys, temporary credentials and devices pause until they sign in again. The days go '
             + 'on counting while the provider is turned off. 0: no limit.'));
@@ -631,6 +638,7 @@
             // turns the rule off.
             const days = fresh.value.trim() === '' ? null : Number(fresh.value);
             const part = changed({ sso_backchannel_logout: back.box.checked, sso_idp_logout: out.box.checked,
+                sso_quiet_sign_in: quiet.box.checked,
                 sso_freshness_days: days, sso_refusal_ends_access: ends.box.checked,
                 sso_lapse_ends_sign_in: lapse.box.checked }, policy);
             return Object.keys(part).length ? { policy: part } : {};

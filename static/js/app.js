@@ -3178,10 +3178,10 @@ function _noteSignInOrigin(policy, kinds) {
 // account from a notice or an email), when it is one of the app's own views the server keeps (sso_state.RETURN_TO,
 // compared as it is, with its '#'); '' otherwise, and the server's default applies. Read when the sign-in starts:
 // the page may keep its hash for the sign-in after the buttons were drawn.
-function _ssoReturnTo() {
+function _ssoReturnTo(hash = _hashForSignIn) {
     const allowed = ['#vaults', '#shared', '#notes', '#profile', '#profile/sign-in', '#profile/sftp', '#activity',
         '#temp-creds', '#users'];
-    return allowed.includes(_hashForSignIn) ? _hashForSignIn : '';
+    return allowed.includes(hash) ? hash : '';
 }
 
 // A sign-in through the organisation's sign-in, under way on the sign-in screen: <html data-sign-in-hold>, with which
@@ -3347,6 +3347,8 @@ async function _ssoOnSignInScreen(back) {
         return;
     }
     const label = typeof back.flow.label === 'string' ? back.flow.label : '';
+    // One the browser made by itself (static/js/quiet-sign-in.js): where it does not finish, the screen is as always.
+    const quiet = back.flow.quiet === true;
     _signInHold('back', label);
     _stopPasskeyOffer();
     _passkeyHoldsPage();
@@ -3355,18 +3357,21 @@ async function _ssoOnSignInScreen(back) {
     let askedToGo = false;
     const asked = () => { askedToGo = true; };
     window.addEventListener('beforeunload', asked);
-    try { sessionStorage.setItem(SSO_FINISHING_KEY, JSON.stringify({ at: Date.now(), label })); } catch (_) {}
+    if (!quiet) {
+        try { sessionStorage.setItem(SSO_FINISHING_KEY, JSON.stringify({ at: Date.now(), label })); } catch (_) {}
+    }
     try {
-        const resp = await _signInFetch(`${API_BASE}/auth/finish`, {
+        const resp = await _signInFetch(`${API_BASE}${quiet ? '/auth/sso/quiet/finish' : '/auth/finish'}`, {
             method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DV-Client': 'page' },
             body: JSON.stringify({ code: back.value, verifier: back.flow.verifier })
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
             const detail = data && data.detail;
-            said = typeof detail === 'string' ? detail : (detail && detail.message) || 'This sign-in could not be finished. Start again.';
+            if (quiet) QuietSignIn.forget();
+            else said = typeof detail === 'string' ? detail : (detail && detail.message) || 'This sign-in could not be finished. Start again.';
             _signInHoldEnd();
-            _showLoginError(said);
+            if (said) _showLoginError(said);
             return;
         }
         if (back.returnTo) _hashForSignIn = '#' + back.returnTo;
@@ -3379,9 +3384,10 @@ async function _ssoOnSignInScreen(back) {
         wentOn = false;
         if (askedToGo) await _untilThePageGoes();
         if (_pageGoing) return;
-        said = 'This sign-in could not be finished. Start again.';
+        if (quiet) QuietSignIn.forget();
+        else said = 'This sign-in could not be finished. Start again.';
         _signInHoldEnd();
-        _showLoginError(said);
+        if (said) _showLoginError(said);
     } finally {
         window.removeEventListener('beforeunload', asked);
         if (!_pageGoing) { try { sessionStorage.removeItem(SSO_FINISHING_KEY); } catch (_) {} }
@@ -3430,6 +3436,7 @@ async function _ssoResume(back, fell) {
         return;
     }
     if (back.kind === 'sso') {
+        if (back.flow && back.flow.quiet === true) return;          // nobody asked for it: another tab signed in first
         showToast(_ssoSignInBackToASignedInPage(back), 'warning', 20000);
         return;
     }
@@ -5500,6 +5507,8 @@ function _signOutAskedFor(how) {
 // shown on the sign-in screen of the page that replaces this one.
 function logout(how, reason) {
     const asked = _signOutAskedFor(how);
+    // First of all, whether or not the vault can be reached: no organisation's sign-in brings the person back by itself.
+    if (window.QuietSignIn) QuietSignIn.ended(asked, reason, _reasonCode(reason), _appShown);
     if (window.SessionTabs) SessionTabs.sessionEnded(authToken, asked);  // whose it was and where, before it is cleared
     _sessionsEnded += 1;      // answers to calls made until now are dropped (apiRequest)
     giveUpListQuestions(null);    // and nothing more of them is asked, nor made by the server
@@ -31990,7 +31999,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // reads the hash. It is acted on only when this load brought it: never from Back or Forward, never on the page
     // that replaces a signed-out one (its code is spent, and its tab's proof is gone either way).
     const ssoTaken = (window.Sso && typeof window.Sso.takeReturn === 'function') ? window.Sso.takeReturn() : null;
-    const ssoBack = (navType === 'back_forward' || signedOutNote !== null) ? null : ssoTaken;
+    const ssoQuietNo = !!window.QuietSignIn && QuietSignIn.refused(ssoTaken);     // to a try of the browser's own: no word
+    const ssoBack = (navType === 'back_forward' || signedOutNote !== null || ssoQuietNo) ? null : ssoTaken;
     if (location.hash && (navType === 'back_forward' || signedOutNote !== null)) {
         try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
     }
@@ -32076,16 +32086,27 @@ document.addEventListener('DOMContentLoaded', () => {
         if (hasSession || ssoBack || !/^[0-9a-f-]{36}$/.test(handOut)) handOut = null;
     }
 
+    // With no session running, the browser may ask the organisation's sign-in by itself (static/js/quiet-sign-in.js): on
+    // a page the person has just opened, and not one Back or Forward brought, one a provider sent back, or one that
+    // stands here because a session ended.
+    const byItself = !!window.QuietSignIn && navType !== 'back_forward' && signedOutNote === null && !ssoTaken && !handOut;
+
     // The sign-in screen says what a sign-in through a provider is doing, in place of its forms, from the first paint
-    // (auth-boot.js), when one goes on from here: a provider's answer to a sign-in this tab started, or a link handed
-    // out. Anything else, and the screen is as it always is.
-    if (!handOut && !_ssoSignInCameBack(ssoBack)) _signInHoldEnd();
+    // (auth-boot.js), when one goes on from here: a provider's answer to a sign-in this tab started, a link handed out,
+    // or that try. Anything else, and the screen is as it always is.
+    const triesNow = !hasSession && byItself && QuietSignIn.may();
+    if (!handOut && !triesNow && !_ssoSignInCameBack(ssoBack)) _signInHoldEnd();
 
     if (hasSession) {
         // The pre-paint splash (auth-boot.js) is up. VERIFY the cached token with the
         // server before revealing anything, so an expired token routes to login
         // instead of flashing the dashboard shell.
-        enterAuthedSession().then((fell) => _ssoResume(ssoBack, fell)).catch(() => {});
+        const returnTo = _ssoReturnTo(location.hash);
+        enterAuthedSession().then((fell) => {
+            // The session stored had run out by now: the page was only opened, and never showed the app.
+            if (fell === 'refused' && byItself && !authToken && QuietSignIn.may()) return QuietSignIn.go(returnTo);
+            return _ssoResume(ssoBack, fell);
+        }).catch(() => {});
     } else {
         // No session — release the boot splash (if any) and show login.
         document.documentElement.removeAttribute('data-auth');
@@ -32094,6 +32115,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (ssoCutOff && navType === 'reload' && !ssoBack && !handOut) _showReasonNote(_ssoReloadedNote(ssoCutOff));
         _ssoOnSignInScreen(ssoBack);
         if (handOut) _ssoStartHandOut(handOut);
+        if (triesNow) QuietSignIn.go(_ssoReturnTo());
     }
     
     // Logout button (old - can be removed after testing)

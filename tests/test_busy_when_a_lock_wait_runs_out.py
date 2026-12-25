@@ -222,7 +222,7 @@ def test_a_route_that_spent_a_one_time_code_answers_a_lock_wait_in_its_own_words
 
 
 def test_every_route_that_spends_a_one_time_code_gives_its_own_busy_answer():
-    """The five routes, and what each answers: the exchange of a sign-in code "start the sign-in again", the claim
+    """The six routes, and what each answers: the two exchanges of a sign-in code "start the sign-in again", the claim
     of a finished link, test or confirmation "start it again" in the shape those routes refuse in, and the
     browser's return from the provider the sign-in page with the reason. None gives a wait to count down."""
     import inspect
@@ -230,15 +230,16 @@ def test_every_route_that_spends_a_one_time_code_gives_its_own_busy_answer():
     from fastapi import HTTPException
     from app.api import sso_router
     from app.services import sign_in
-    for route in (S.finish_sign_in, sso_router.sign_in_callback, sso_router.finish_link, sso_router.finish_test,
-                  sso_router.finish_reauth):
+    for route in (S.finish_sign_in, S.finish_quiet_sign_in, sso_router.sign_in_callback, sso_router.finish_link,
+                  sso_router.finish_test, sso_router.finish_reauth):
         assert hasattr(route, "__wrapped__"), route.__name__
         parameters = inspect.signature(route).parameters
         assert "db" in parameters, route.__name__                    # rolled back by name before the answer
     source = inspect.getsource(sso_router)
     assert source.count("@_sign_in.after_a_spent_code_busy_is(_start_the_step_again)\nasync def finish_") == 3
     assert "@_sign_in.after_a_spent_code_busy_is(_back_to_the_sign_in_page_as_busy)\nasync def sign_in_callback(" in source
-    assert "@sign_in.after_a_spent_code_busy_is(sign_in.start_again)\nasync def finish_sign_in(" in inspect.getsource(S)
+    for name in ("finish_sign_in", "finish_quiet_sign_in"):
+        assert f"@sign_in.after_a_spent_code_busy_is(sign_in.start_again)\nasync def {name}(" in inspect.getsource(S)
     step = sso_router._start_the_step_again()
     assert isinstance(step, HTTPException) and step.status_code == 503 and step.headers is None
     assert step.detail == {"reason": "busy", "message": "The vault is busy with this right now. Start it again in a moment."}

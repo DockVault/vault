@@ -362,7 +362,8 @@ def start(row, *, purpose: str, source: str, client_ip: Optional[str], verifier_
     requested_acr = policy_of(row)["sso_requested_acr"] or None
     return oc.authorization_url(provider, discovery, redirect_uri=redirect_uri(row.id), state=state.state,
                                 nonce=state.nonce, code_verifier=state.code_verifier, reauthenticate=reauthenticate,
-                                acr_values=requested_acr, login_hint=login_hint, resolve=resolve)
+                                acr_values=requested_acr, login_hint=login_hint, quiet=purpose == sso_state.QUIET,
+                                resolve=resolve)
 
 
 # --------------------------------------------------------------------------- the callback

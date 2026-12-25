@@ -87,8 +87,9 @@ var DockVaultTab = typeof DockVaultTab !== 'undefined' ? DockVaultTab : (functio
 })();
 
 // A sign-in through the organisation's sign-in that goes on from this page: the provider's answer to a sign-in this
-// tab started (#sso=<code>, with the tab's flow that static/js/sso.js keeps), or a link an organisation hands out
-// (/?sso=<provider>) opened with no session stored. <html data-sign-in-hold> ('back' or 'out') makes the sign-in
+// tab started (#sso=<code>, with the tab's flow that static/js/sso.js keeps), a link an organisation hands out
+// (/?sso=<provider>) opened with no session stored, or a browser that is about to ask by itself with none stored
+// (static/js/quiet-sign-in.js, may, which decides it). <html data-sign-in-hold> ('back' or 'out') makes the sign-in
 // screen say so in place of its forms from the first paint (theme.css): the password form was on screen for a second
 // or two before, and read as a request for a password. app.js keeps it while the sign-in goes on and takes it away
 // when the sign-in ends on this page; it acts on what Back or Forward brings, and on the links' own screens, never.
@@ -113,6 +114,14 @@ var DockVaultTab = typeof DockVaultTab !== 'undefined' ? DockVaultTab : (functio
             var handOut = search.match(/[?&]sso=([^&#]*)/);
             var stored = localStorage.getItem('authToken') || sessionStorage.getItem('authToken');
             if (handOut && /^[0-9a-f-]{36}$/.test(handOut[1]) && !stored) hold = 'out';
+            var kept = function (key) { return localStorage.getItem(key) || sessionStorage.getItem(key); };
+            if (!handOut && !stored && kept('dv_quiet_note') && !/[?&]room_invitation=/.test(search)
+                    && !/^#(sso|reset)/.test(String(location.hash || ''))
+                    && !kept('dv_quiet_never') && !kept('dv_quiet_ended')
+                    && !/"open":true/.test(kept('dv_quiet_try') || '')
+                    && sessionStorage.getItem('dv_signed_out_reason') === null) {
+                hold = 'out';
+            }
         }
         if (hold) document.documentElement.setAttribute('data-sign-in-hold', hold);
     } catch (e) { /* storage blocked or a flow that is not ours: the sign-in screen as it is */ }

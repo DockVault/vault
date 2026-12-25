@@ -9,13 +9,19 @@ sends the browser back, and it ends in a redirect to the web app with a one-time
 Signed in: a person's identities, a start that links a new one (under the account.second_factor step-up, in a
 session that proved the password and, when the account has a factor, the second factor), and the unlink.
 
-Every start counts in the sign-in budget for its address, and the state store caps abandoned starts per address;
-the callback is public and an error answer there is unsigned, so a refusal never has a consequence for any account.
+A browser whose last sign-in came through a provider may ask it by itself, where an administrator allowed it:
+``GET /auth/sso/quiet`` and ``POST /auth/sso/{provider_id}/quiet`` (app/services/quiet_sign_in.py). It comes back with a
+code, redeemed at ``POST /auth/sso/quiet/finish``, or with ``/#sso-quiet=no`` and no reason.
+
+Every start counts in the sign-in budget for its address, and the state store caps abandoned starts per address (a
+quiet start has its own of both); the callback is public and an error answer there is unsigned, so a refusal never has
+a consequence for any account.
 """
 from __future__ import annotations
 
 import asyncio
 import contextvars
+import hashlib
 import logging
 import threading
 import types
@@ -41,6 +47,7 @@ from app.core.models import ExternalIdentity, SsoProvider, User
 from app.core import sso_only
 from app.core import sso_policy
 from app.services import oidc_client as oc
+from app.services import quiet_sign_in
 from app.services import sso_freshness
 from app.services import sso_groups
 from app.services import sign_in as _sign_in
@@ -176,6 +183,13 @@ class SsoStartRequest(BaseModel):
         return _api()._validate_new_username(v)
 
 
+class SsoQuietStartRequest(BaseModel):
+    verifier_hash: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+    # What the browser kept of its last sign-in through this provider (app/services/quiet_sign_in.py).
+    note: str = Field(min_length=1, max_length=1024, pattern=r"^[A-Za-z0-9_.-]+$")
+    return_to: Optional[str] = Field(default=None, max_length=40)
+
+
 class SsoLinkStartRequest(BaseModel):
     # The tab's verifier, hashed: the finish is accepted only from the tab that started the link.
     verifier_hash: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
@@ -273,6 +287,25 @@ def _limit_start(client_ip: str) -> None:
                             headers={"Retry-After": str(retry_after_seconds(reset, START_WINDOW))})
 
 
+def _limit_quiet_start(client_ip: str, note: str) -> None:
+    """The limits of the sign-ins browsers make by themselves: wide for an address, a company's whole morning comes
+    from one, and narrow for one browser's note. Apart from :func:`_limit_start`, so they use up no press."""
+    from app.core import sign_in_lockout
+    from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable, retry_after_seconds
+    window = quiet_sign_in.WINDOW_SECONDS
+    for who, limit, prefix in (
+            (sign_in_lockout.source_of(client_ip), quiet_sign_in.LIMIT_FOR_AN_ADDRESS, "sso_quiet_start"),
+            (hashlib.sha256(note.encode("ascii")).hexdigest(), quiet_sign_in.LIMIT_FOR_A_NOTE, "sso_quiet_note")):
+        try:
+            allowed, _, reset = _rl.check_rate_limit(identifier=who, limit=limit, window=window, prefix=prefix,
+                                                     fail_open=False)
+        except RateLimiterUnavailable:
+            raise HTTPException(status_code=503, detail="Sign-in is temporarily unavailable. Try again in a moment.")
+        if not allowed:
+            raise HTTPException(status_code=429, detail="Too many sign-in starts. Try again later.",
+                                headers={"Retry-After": str(retry_after_seconds(reset, window))})
+
+
 def _refused_start(exc) -> HTTPException:
     if isinstance(exc, sso.Refusal):
         code = exc.code
@@ -309,6 +342,14 @@ def _redirect(fragment: str, login=None) -> RedirectResponse:
     return RedirectResponse(url=sso.comes_back_to(login) + "/#" + fragment, status_code=302)
 
 
+def _back_with_a_reason(login, code: str) -> RedirectResponse:
+    """The sign-in page with the reason. A sign-in the browser made by itself comes back with none: nobody pressed
+    anything, so nobody is told that it did not work."""
+    if login is not None and login.purpose == sso_state.QUIET:
+        return _redirect("sso-quiet=no", login)
+    return _redirect("sso-error=" + code, login)
+
+
 def _refused_at_the_callback(db, login, row, code: str) -> RedirectResponse:
     """Where a refusal leaves the callback. A person's sign-in, link or confirmation goes back to the page with
     the reason. An administrator's test sign-in that did not pass goes back as a test's answer: what did not
@@ -317,7 +358,7 @@ def _refused_at_the_callback(db, login, row, code: str) -> RedirectResponse:
     for the one who can change the settings. With the reason alone the page showed a person's sentence
     ("contact your administrator") and the provider went on showing its last test."""
     if login is None or login.purpose != sso_state.TEST or row is None or not login.user_id:
-        return _redirect("sso-error=" + code, login)
+        return _back_with_a_reason(login, code)
     try:
         tester = db.query(User).filter(User.id == uuid.UUID(str(login.user_id))).first()
         record = {"purpose": sso_state.TEST, "provider_id": login.provider_id, "user_id": login.user_id,
@@ -497,6 +538,68 @@ async def start_sign_in(
     return {"authorization_url": url, "expires_in": sso_state.STATE_TTL_SECONDS}
 
 
+@router.post("/auth/sso/{provider_id}/quiet")
+async def start_quiet_sign_in(
+    provider_id: str,
+    body: SsoQuietStartRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Start a sign-in the browser makes by itself (app/services/quiet_sign_in.py): the provider is told to show
+    nothing, and only the person of the browser's note comes in. A route of its own, so ``/start`` is as it was, and a
+    release without it answers 404. A note that is good for nothing is one answer (409), whatever the cause, and no
+    audit row: nobody tried anything."""
+    client_ip = _api().get_client_ip(request)
+    _limit_quiet_start(client_ip, body.note)
+    row = _provider(db, provider_id)
+    note = quiet_sign_in.read(body.note, row.id) if row is not None else None
+    found = quiet_sign_in.person_of(db, row, note)
+    if found is None or sso.at_the_administration():
+        raise HTTPException(status_code=409, detail={"reason": quiet_sign_in.NOT_OFFERED,
+                                                     "message": quiet_sign_in.NOT_OFFERED_WORDS})
+    view, login_hint = _provider_view(row), found[0].email_at_link or None
+    _release_database(db)
+    browser_hash = sign_in_browser.bind(request, response)
+    try:
+        url = await _provider_call(sso.start, view, purpose=sso_state.QUIET, browser_hash=browser_hash,
+                                   # Abandoned ones count for the person alone: after a morning in which the
+                                   # provider could not be reached, neither a press nor a colleague waits.
+                                   source="quiet:" + note.identity_id, client_ip=client_ip,
+                                   verifier_hash=body.verifier_hash, return_to=body.return_to, login_hint=login_hint,
+                                   extras={"quiet": note.for_the_state()}, deadline=_provider_deadline())
+    except (sso.Refusal, oc.OidcError, sso_state.TooManyAbandoned, sso_state.Unavailable) as exc:
+        raise _refused_start(exc)
+    return {"authorization_url": url, "expires_in": sso_state.STATE_TTL_SECONDS}
+
+
+@router.get("/auth/sso/quiet")
+async def note_for_a_quiet_sign_in(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """What this browser keeps of the sign-in its session came through, to ask the provider by itself once the session
+    is over; ``{"provider": null}`` where that is not offered: a session no provider's sign-in made, a provider without
+    the switch, an administrator, an auditor, a temporary credential, the administration on demand."""
+    nothing = {"provider": None}
+    if getattr(current_user, "_is_temp_session", False) or sso.at_the_administration():
+        return nothing
+    came = _came_through(db, request)
+    if came is None:
+        return nothing
+    row = _provider(db, came[0])
+    if not quiet_sign_in.offered(db, row, current_user):
+        return nothing
+    identity = db.query(ExternalIdentity).filter(ExternalIdentity.provider_id == row.id,
+                                                 ExternalIdentity.user_id == current_user.id,
+                                                 ExternalIdentity.subject == came[1]).first()
+    if identity is None:
+        return nothing
+    return {"provider": str(row.id), "label": row.label or row.name,
+            "note": quiet_sign_in.write(identity, current_user)}
+
+
 @router.get("/auth/sso/reasons")
 async def sign_in_reasons():
     """PUBLIC: every reason the callback can send the sign-in page in its ``#sso-error=<reason>`` fragment, with
@@ -547,18 +650,23 @@ async def sign_in_callback(
     if row is None or str(row.id) != login.provider_id:
         _audit(db, "sso_sign_in_refused", ip=client_ip, status_="failure",
                details={"provider_id": login.provider_id, "reason": sso.PROVIDER_MIX_UP, "purpose": login.purpose})
-        return _redirect("sso-error=" + sso.PROVIDER_MIX_UP, login)
+        return _back_with_a_reason(login, sso.PROVIDER_MIX_UP)
     details = {"provider_id": login.provider_id, "purpose": login.purpose}
-    if login.purpose == sso_state.SIGN_IN and not sign_in_browser.same_browser(request, login.browser_hash):
+    quiet = login.purpose == sso_state.QUIET         # a browser's own try (app/services/quiet_sign_in.py)
+    if (login.purpose in (sso_state.SIGN_IN, sso_state.QUIET)
+            and not sign_in_browser.same_browser(request, login.browser_hash)):
         # Started in another browser (an address handed on, or a start made elsewhere), or without its cookie: the
         # provider is not asked who this is, and no code is made. The cookie is named by the vault's address: a vault
         # that has lost its address since the start says that, not that the browser is another.
         why = sso.NO_PUBLIC_ADDRESS if sso.address_refusal() else sso.OTHER_BROWSER
         _audit(db, "sso_sign_in_refused", ip=client_ip, status_="failure", details={**details, "reason": why})
-        return _redirect("sso-error=" + why, login)
+        return _back_with_a_reason(login, why)
     if error is not None or not code:
-        # Unsigned: anyone can send it. A reason, a row, and nothing else.
-        _audit(db, "sso_sign_in_refused", ip=client_ip, status_="failure", details={**details, "reason": oc.PROVIDER_ERROR})
+        # Unsigned: anyone can send it. A reason, a row, and nothing else. No row for a browser's own try: the
+        # provider does not know the person any more, or wants to ask them something, and nobody did anything.
+        if not quiet:
+            _audit(db, "sso_sign_in_refused", ip=client_ip, status_="failure",
+                   details={**details, "reason": oc.PROVIDER_ERROR})
         log.info("sso callback error for provider %s: %s", login.provider_id, _logged_error(error))
         return _refused_at_the_callback(db, login, row, oc.PROVIDER_ERROR)
     why = sso.usable_for(row, login.purpose)
@@ -600,6 +708,13 @@ async def sign_in_callback(
         db.rollback()
         _audit(db, "sso_sign_in_refused", ip=client_ip, status_="failure", details={**details, "reason": why})
         return _refused_at_the_callback(db, login, row, why)
+    if quiet and not quiet_sign_in.answers_for(db, row, login, answer):
+        # Before anything is judged or written: whoever else is signed in at the provider in this browser is nobody
+        # this try is about. Their account here, if they have one, is not touched, and no row names them.
+        db.rollback()
+        log.info("sso: a quiet sign-in through provider %s was not answered for the person it was made for",
+                 login.provider_id)
+        return _refused_at_the_callback(db, login, row, sso.NOT_THIS_ACCOUNT)
     # The provider's restriction (tenant, domain, group, the sign-up domain list) is judged before who the person
     # is, known identity included; a test reports it instead of refusing.
     if login.purpose != sso_state.TEST:
@@ -618,7 +733,7 @@ async def sign_in_callback(
             _audit(db, "sso_sign_in_refused", ip=client_ip, status_="failure", details={**details, "reason": exc.code})
             return _refused_at_the_callback(db, login, row, exc.code)
 
-    if login.purpose in (sso_state.SIGN_IN, sso_state.APP):
+    if login.purpose in (sso_state.SIGN_IN, sso_state.APP, sso_state.QUIET):
         invitation_id = login.extras.get("invitation_id") if isinstance(login.extras, dict) else None
         # The username the person chose for an invitation whose username the host drew (judged at the start).
         chosen = login.extras.get("username") if isinstance(login.extras, dict) else None
@@ -632,6 +747,9 @@ async def sign_in_callback(
 
         def kept_out(exc):
             db.rollback()          # nothing of a refused resolution may ride on the audit row's commit
+            if quiet:              # the account was changed in this moment: the ordinary page, and nobody is told
+                log.info("sso: a quiet sign-in through provider %s was kept out: %s", login.provider_id, exc.code)
+                return _refused_at_the_callback(db, login, row, exc.code)
             # A refusal that met an account of the vault (a linked identity whose account is turned off, an
             # address that is an account's) is that account's failed sign-in, and is recorded under it, as a
             # wrong password for it is: an administrator who looks for the person finds who tried to come in as
@@ -653,6 +771,9 @@ async def sign_in_callback(
                 # (app/core/hash_slots.py) that on the loop held every other request meanwhile.
                 from app.core import hash_slots
                 found = await hash_slots.off_the_loop(sso.resolve_account, db, row, answer)
+                if quiet and (found.created or found.linked_now
+                              or str(found.user.id) != quiet_sign_in.of_the_state(login).user_id):
+                    raise sso.Refusal(sso.NOT_THIS_ACCOUNT)     # rolled back: it makes nothing and links nothing
         except sso.Refusal as exc:
             return kept_out(exc)
         from app.core import sign_in_codes
@@ -700,7 +821,7 @@ async def sign_in_callback(
             handover_code = sign_in_codes.store(sign_in_codes.from_result(
                 result, verifier_hash=login.verifier_hash, code_challenge=login.code_challenge,
                 browser_hash=login.browser_hash,
-                purpose="app" if login.purpose == sso_state.APP else "sign_in"))
+                purpose="app" if login.purpose == sso_state.APP else "quiet" if quiet else "sign_in"))
         except sign_in_codes.Unavailable:
             return _refused_at_the_callback(db, login, row, oc.TEMPORARILY_UNAVAILABLE)
         db.commit()        # a tenant learnt at this sign-in; the identity's last sign-in is stamped by the finish
@@ -1761,6 +1882,8 @@ async def list_my_identities(
         out["unlink_refusal"] = {"reason": refusal[0], "message": refusal[1]} if refusal is not None else None
         # Whether this session came through it: its unlink signs the person out here too, which the page says first.
         out["this_session"] = came is not None and came == (str(identity.provider_id), identity.subject)
+        # Whether a browser may sign the person in through it by itself, which they can refuse for the one they are at.
+        out["signs_in_by_itself"] = quiet_sign_in.offered(db, row, current_user)
         # Whether its unlink lets the account hold a password again (it has none yet), by the rule the unlink
         # settles the account with (sso_only.settle): the page says so before the unlink.
         out["restores_password"] = (bool(getattr(current_user, "sso_only", False))

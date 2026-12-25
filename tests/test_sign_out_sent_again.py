@@ -437,12 +437,18 @@ def test_every_way_to_sign_in_on_the_page_waits_so():
     for line in api.splitlines():
         if line.startswith("@app.post("):
             route = line.split('"')[1]
-        elif route and ("session_answer(request" in line or "return _login_answer(request" in line):
+        elif line.startswith("async def _redeem_a_sign_in_code("):
+            route = None                    # of the two routes that call it, below
+        elif route and ("session_answer(request" in line or "return _login_answer(request" in line
+                        or "return await _redeem_a_sign_in_code(" in line):
             opens.append(route)
-    sent_so = ["/auth/login", "/auth/finish", "/auth/passkeys/sign-in/verify", "/auth/second-factor/verify",
+    sent_so = ["/auth/login", "/auth/passkeys/sign-in/verify", "/auth/second-factor/verify",
                "/auth/second-factor/passkey/verify", "/users/me/passkeys/register/verify"]
     others = ["/users/me/second-factor/recovery/acknowledge", "/auth/session/extend"]
-    assert set(opens) == {*sent_so, *others}, opens
+    one_time_codes = ["/auth/sso/quiet/finish", "/auth/finish"]         # of a sign-in with nothing pressed, and of any other
+    assert set(opens) == {*sent_so, *one_time_codes, *others}, opens
+    assert JS.count(" _signInFetch(`${API_BASE}${quiet ? '%s' : '%s'}`" % tuple(one_time_codes)) == 1
+    assert not any(f"{path}`" in JS for path in one_time_codes)
     for path in sent_so:
         assert JS.count(f" fetch(`${{API_BASE}}{path}`") == 0, path
         assert JS.count(f" _signInFetch(`${{API_BASE}}{path}`") == 1, path

@@ -68,6 +68,7 @@ LABELS = {
     "policy.sso_jit_password": "Password for accounts made at a first sign-in",
     "policy.sso_lapse_ends_sign_in": "Other ways in after the days run out",
     "policy.sso_take_full_name": "Take full name", "policy.sso_take_phone": "Take phone number",
+    "policy.sso_quiet_sign_in": "Automatic sign-in",
 }
 
 

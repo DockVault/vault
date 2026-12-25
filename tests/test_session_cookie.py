@@ -85,7 +85,10 @@ def test_the_marker_names_the_session_without_its_token():
     marker = sc.marker_for(verify_access_token(token))
     shown, sid = _claims_of_marker(marker)
     assert "st-secret" not in marker and "session_token" not in shown and "amr" not in shown
-    assert set(shown) == set(sc.MARKER_CLAIMS) | {"sid"}
+    # "idp" is in a session that came through an identity provider: the page keeps a note for its next sign-in then.
+    assert set(shown) | {"idp"} == set(sc.MARKER_CLAIMS) | {"sid"} and "idp" not in shown
+    came = _claims_of_marker(sc.marker_for({**verify_access_token(token), "idp": "p-1"}))[0]
+    assert set(came) == set(sc.MARKER_CLAIMS) | {"sid"} and came["idp"] == "p-1"
     assert shown["sub"] == "u-1" and shown["username"] == "ann" and shown["sign_in_id"] == "si-1"
     assert isinstance(shown["exp"], int) and isinstance(shown["iat"], int)
     assert sid == shown["sid"] == sc.session_id("st-secret")

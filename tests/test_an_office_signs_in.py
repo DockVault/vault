@@ -76,6 +76,16 @@ def test_who_is_over_the_limit_is_told_why_and_how_long(ask):
     assert said["detail"] == f"Many sign-ins are coming from your network at the moment. Try again in {seconds} seconds."
 
 
+def test_an_office_that_a_provider_signs_in_by_itself_leaves_the_sign_ins_people_press_for(ask):
+    """A browser that asks its provider by itself makes a start, comes back, and hands in its code: nothing of it is
+    counted with the sign-ins of the address (its two routes count themselves, app/services/quiet_sign_in.py)."""
+    for _ in range(150):
+        assert [ask("POST", "/auth/sso/p-1/quiet").status_code, ask("GET", "/auth/sso/p-1/callback").status_code,
+                ask("POST", "/auth/sso/quiet/finish").status_code] == [200, 200, 200]
+    assert set(ask.counted) == {("rate_limit:api:poll", "ip:203.0.113.7")}
+    assert [ask("POST", "/auth/sso/p-1/start").status_code for _ in range(11)] == [200] * 10 + [429]
+
+
 # ------------------------------------------------------------------------------------------------ opening the page
 
 ASKED = ("/branding", "/info", "/features", "/auth/policy")     # by the page as it opens, before the sign-in

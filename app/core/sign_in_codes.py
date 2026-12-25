@@ -31,7 +31,8 @@ from typing import List, Optional
 
 CODE_TTL_SECONDS = 60
 KEY_PREFIX = "signin:code:"
-PURPOSES = ("sign_in", "app")
+# "quiet": a sign-in the browser made by itself (app/services/quiet_sign_in.py), redeemed at a route of its own.
+PURPOSES = ("sign_in", "app", "quiet")
 # RFC 7636: a code verifier is 43 to 128 characters of the unreserved set.
 _PKCE_MIN, _PKCE_MAX = 43, 128
 _MAX_CODE_LENGTH = 128

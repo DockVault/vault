@@ -91,7 +91,7 @@ COOKIE_CLAIM = "cookie"
 # read a token's, and told from a token by its first part.
 MARKER_PREFIX = "session."
 # The claims the page reads. Never the session token: that one is the server's handle on the session.
-MARKER_CLAIMS = ("sub", "username", "is_temporary", "iat", "exp", "auth_time", "sign_in_id", "stay_until")
+MARKER_CLAIMS = ("sub", "username", "is_temporary", "iat", "exp", "auth_time", "sign_in_id", "stay_until", "idp")
 
 # How long the cookie outlives its token. The page signs a session out after it has run out too, and the sign-out
 # still ends the session's row then (POST /auth/sign-out reads an expired token for that and for nothing else).

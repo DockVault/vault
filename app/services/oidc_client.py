@@ -728,11 +728,12 @@ def code_challenge(code_verifier: str) -> str:
 
 def authorization_url(provider: ProviderConfig, discovery: Discovery, *, redirect_uri: str, state: str, nonce: str,
                       code_verifier: str, reauthenticate: bool = False, acr_values: Optional[str] = None,
-                      login_hint: Optional[str] = None, resolve=None) -> str:
+                      login_hint: Optional[str] = None, quiet: bool = False, resolve=None) -> str:
     """The address the browser is sent to: the authorization code flow with PKCE ``S256``, ``state`` and
-    ``nonce``; ``prompt=login`` and ``max_age=0`` for a re-authentication; ``acr_values`` and ``login_hint`` when
-    asked. ``redirect_uri`` is built by the caller from the vault's public address. The endpoint is checked again
-    here, at use: a cached document may be an hour old."""
+    ``nonce``; ``prompt=login`` and ``max_age=0`` for a re-authentication; ``prompt=none`` for a sign-in at which
+    the provider may show nothing (``quiet``); ``acr_values`` and ``login_hint`` when asked. ``redirect_uri`` is
+    built by the caller from the vault's public address. The endpoint is checked again here, at use: a cached
+    document may be an hour old."""
     check_endpoint(discovery.authorization_endpoint, private_network=provider.private_network, resolve=resolve)
     scopes = provider.scopes.split()
     if "openid" not in scopes:
@@ -742,6 +743,8 @@ def authorization_url(provider: ProviderConfig, discovery: Discovery, *, redirec
               ("code_challenge", code_challenge(code_verifier)), ("code_challenge_method", "S256")]
     if reauthenticate:
         params += [("prompt", "login"), ("max_age", "0")]
+    elif quiet:
+        params.append(("prompt", "none"))
     if acr_values:
         params.append(("acr_values", acr_values))
     if login_hint:

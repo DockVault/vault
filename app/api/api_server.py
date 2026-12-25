@@ -11151,12 +11151,33 @@ async def finish_sign_in(
     the vault's second factor) and answers as POST /auth/login does. Fail-closed rate limit by address; without
     the code store the exchange is unavailable, never guessed.
     """
+    return await _redeem_a_sign_in_code(body, request, db, limit=30, prefix="sign_in_finish")
+
+
+@app.post("/auth/sso/quiet/finish")
+@sign_in.after_a_spent_code_busy_is(sign_in.start_again)
+async def finish_quiet_sign_in(
+    body: SignInFinishRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Turn the one-time code of a sign-in the browser made by itself (app/services/quiet_sign_in.py) into the session,
+    or the step that still follows: POST /auth/finish with a limit of its own, since a company opens its vault from one
+    address in the morning, and none of that may use up the sign-ins people press for. It takes no other code, and
+    /auth/finish takes none of these."""
+    from app.services import quiet_sign_in
+    return await _redeem_a_sign_in_code(body, request, db, limit=quiet_sign_in.LIMIT_FOR_AN_ADDRESS,
+                                        prefix="sso_quiet_finish", quiet=True)
+
+
+async def _redeem_a_sign_in_code(body: SignInFinishRequest, request: Request, db: Session, *, limit: int, prefix: str,
+                                 quiet: bool = False):
     from app.core import sign_in_codes
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
     client_ip = get_client_ip(request)
     try:
-        allowed, _, reset = _rl.check_rate_limit(identifier=throttle_subject(client_ip), limit=30, window=300,
-                                                 prefix="sign_in_finish", fail_open=False)
+        allowed, _, reset = _rl.check_rate_limit(identifier=throttle_subject(client_ip), limit=limit, window=300,
+                                                 prefix=prefix, fail_open=False)
     except RateLimiterUnavailable:
         # Fail closed, and say so: without the cache neither the limiter nor the code store can answer.
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -11176,6 +11197,8 @@ async def finish_sign_in(
     except sign_in_codes.Unavailable:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail="Sign-in is temporarily unavailable; try again in a moment.")
+    if handover is not None and quiet != (handover.purpose == "quiet"):
+        handover = None                    # spent, as after a wrong proof
     if handover is not None and handover.invitation is not None:
         # An invitation accepted through an identity provider. The tab that started it has just proved itself:
         # the account is made now, and by nothing before (the provider's callback wrote nothing). In a thread: its

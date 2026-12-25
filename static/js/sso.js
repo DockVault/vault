@@ -9,6 +9,7 @@
  *   #sso-test=<code>    an administrator's test sign-in: claimed by POST /admin/sso/providers/{id}/test/finish
  *   #sso-stepup=<code>  a fresh sign-in that confirms the person: staged by POST /users/me/identities/reauth/finish
  *   #sso-error=<code>   a refusal, as a reason code; its sentence comes from GET /auth/sso/reasons
+ *   #sso-quiet=no       a "no" to a sign-in the browser made by itself (static/js/quiet-sign-in.js): said to nobody
  * Nothing in a fragment is a session, and a code is worth nothing without this tab's verifier: made here before the
  * page is left (32 random bytes), kept in sessionStorage for this tab only, sent to the server as its SHA-256 at the
  * start and as itself at the finish, and forgotten the moment the page comes back, whatever came back.
@@ -24,7 +25,7 @@
 
     const FLOW_KEY = 'dv_sso_flow';
     const FLOW_MAX_AGE_MS = 15 * 60 * 1000;      // a state lives ten minutes at the server; a flow older is not this one
-    const FRAGMENT = /^#(sso|sso-error|sso-linked|sso-test|sso-stepup)=([A-Za-z0-9._~-]{1,200})(?:&return_to=([A-Za-z0-9_/-]{1,40}))?$/;
+    const FRAGMENT = /^#(sso|sso-error|sso-quiet|sso-linked|sso-test|sso-stepup)=([A-Za-z0-9._~-]{1,200})(?:&return_to=([A-Za-z0-9_/-]{1,40}))?$/;
     const GENERIC = 'Single sign-on did not finish. Try again.';
     let reasonTexts = null;
 
@@ -92,13 +93,15 @@
         return (url && (url.protocol === 'https:' || (url.protocol === 'http:' && local))) ? url : null;
     }
 
-    function leaveFor(address) {
+    // `instead`: in place of this page, which Back then does not come to.
+    function leaveFor(address, instead) {
         const url = followable(address);
         if (!url) {
             forget();
             throw new Error('The provider\'s address is not one this page will open.');
         }
-        window.location.assign(url.href);
+        if (instead) window.location.replace(url.href);
+        else window.location.assign(url.href);
     }
 
     // After a sign-out here: the provider's own logout, when the session came through a provider that asks for it.
@@ -162,6 +165,36 @@
         leaveFor(data.authorization_url);
     }
 
+    // A sign-in with nothing pressed (static/js/quiet-sign-in.js). `kept` is what the browser holds of its last sign-in
+    // through a provider: {provider, label, note}. Answers {left, status}: whether the page is going, and what the vault
+    // answered (0 for nothing within QUIET_WAIT_MS: somebody waits for their sign-in page). `wanted()`: asked again
+    // before the page goes, for another tab may have signed in, or out, meanwhile.
+    const QUIET_WAIT_MS = 4000;
+    async function startQuiet(kept, returnTo, wanted) {
+        const stop = new AbortController();
+        const timer = setTimeout(() => stop.abort(), QUIET_WAIT_MS);
+        let status = 0;
+        let left = false;
+        try {
+            const body = { verifier_hash: await begin('sign_in', { provider: kept.provider, label: kept.label, quiet: true }),
+                note: kept.note };
+            if (returnTo) body.return_to = returnTo;
+            const res = await fetch(`${API_BASE}/auth/sso/${encodeURIComponent(kept.provider)}/quiet`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: JSON.stringify(body), signal: stop.signal,
+            });
+            status = res.status;
+            const data = res.ok ? await res.json() : null;
+            if (data && typeof data.authorization_url === 'string' && wanted()) {
+                leaveFor(data.authorization_url, true);
+                left = true;
+            }
+        } catch (_) { /* no answer, or none to go by */ }
+        clearTimeout(timer);
+        if (!left) forget();
+        return { left, status };
+    }
+
     // The provider buttons, from /auth/policy's methods.providers: [{id, label, kind, icon, order}], in the order
     // given, under a heading that says what they do (a button carries the provider's name alone) and names the
     // group for a screen reader (the box's aria-labelledby). `onError(message, button)` shows what a start that failed
@@ -169,6 +202,8 @@
     // provider's answer brings the page back to; `options.onLeave(provider)`, told at the click, says the page is
     // leaving for the provider. `options.firstShown`: how many buttons are in view at once, in the order given; the
     // others wait behind "More ways to sign in", which shows and hides them (all are in view when it is absent).
+    // Where a session through one of them ended in this tab, its button says that it goes on with it
+    // (static/js/quiet-sign-in.js, goesOn).
     function renderButtons(providers, onError, options) {
         const box = document.getElementById('sso-sign-in');
         if (!box) return;
@@ -184,8 +219,9 @@
         const first = Number.isInteger(asked) && asked > 0 ? asked : 0;
         const more = first && list.length > first ? _moreWays() : null;
         list.forEach((provider, i) => {
-            const button = _el('button', 'btn btn-secondary btn-block sso-sign-in-btn',
-                typeof provider.label === 'string' && provider.label ? provider.label : 'Single sign-on');
+            const name = typeof provider.label === 'string' && provider.label ? provider.label : 'Single sign-on';
+            const goesOn = !!window.QuietSignIn && QuietSignIn.goesOn(provider.id);
+            const button = _el('button', 'btn btn-secondary btn-block sso-sign-in-btn', goesOn ? `Continue with ${name}` : name);
             button.type = 'button';
             button.dataset.provider = provider.id;
             if (typeof provider.icon === 'string' && /^[a-z]{1,20}$/.test(provider.icon)) button.dataset.icon = provider.icon;
@@ -496,9 +532,31 @@
             });
             body.appendChild(link);
         });
+        if (window.QuietSignIn && identities.some((i) => i.signs_in_by_itself === true)) body.appendChild(byItself(identities));
         // A provider can be linked from here only where the server would start the link (link_refusal).
         const canLink = providers.some((p) => p && !p.linked && !p.link_refusal);
         if (email) body.appendChild(emailConfirmation(email, canLink));
+    }
+
+    // Where a provider may sign the person in by itself (static/js/quiet-sign-in.js), they can refuse it for the browser
+    // they are at. Kept in that browser alone, and until it is taken back here.
+    function byItself(identities) {
+        const names = identities.filter((i) => i.signs_in_by_itself === true).map((i) => i.provider || 'your organisation');
+        const box = _el('div', 'identity-by-itself mt-sm');
+        const line = _el('label', 'checkbox-label');
+        const tick = document.createElement('input');
+        tick.type = 'checkbox';
+        tick.id = 'us-not-by-itself';
+        tick.checked = QuietSignIn.never();
+        tick.setAttribute('aria-describedby', 'us-not-by-itself-hint');
+        tick.addEventListener('change', () => QuietSignIn.setNever(tick.checked));
+        line.append(tick, _el('span', '', 'Do not sign me in automatically on this computer'));
+        const hint = _el('p', 'text-secondary text-xs', 'Otherwise this browser signs you in through '
+            + names.join(' or ') + ' when you open the vault, without a press, for as long as you are signed in there. '
+            + 'Tick this where other people use the computer. "Sign out" also stops it, until you sign in again.');
+        hint.id = 'us-not-by-itself-hint';
+        box.append(line, hint);
+        return box;
     }
 
     // The address an account holds is its owner's own claim until the vault confirmed it, and the organisation's
@@ -581,7 +639,7 @@
     }
 
     window.Sso = {
-        available, takeReturn, reasonText, renderButtons, startSignIn, startLink, startTest, startConfirm, leaves,
+        available, takeReturn, reasonText, renderButtons, startSignIn, startQuiet, startLink, startTest, startConfirm, leaves,
         confirmers, resume,
         unlinkConfirmed, renderAccount, reset, leaveToSignOut,
     };
