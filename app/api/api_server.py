@@ -211,6 +211,14 @@ receiver_transfer_admission = TransferAdmission(
 receiver_drop_admission = TransferAdmission(limit=2, max_waiting=64, wait_seconds=60)
 
 
+def _link_place_key(address):
+    """What a transfer begun over a link holds its place under: the address it comes from, grouped as
+    source_of writes it (an IPv6 one its /64), so one address is one party and \"unknown\" stands for no
+    address. Among the places a link may use, the last few are kept for an address that holds none
+    (app/core/transfer_admission), so another visitor always finds one."""
+    return source_of(address)
+
+
 def _busy_response(exc: TransferBusy) -> HTTPException:
     """Turn a refusal into something a client can act on.
 
@@ -21773,7 +21781,7 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
         # them, beside the transfers streaming, held the whole pool: nobody was answered.
         db.rollback()
         try:
-            transfer_slot = await transfer_admission.acquire(link_id, link=True)
+            transfer_slot = await transfer_admission.acquire(_link_place_key(client_ip), link=True)
         except TransferBusy as busy:
             await _publiclink_settle_failure(request, db, link_id, vault_id, file_id, "busy", client_ip, via)
             raise _busy_response(busy)

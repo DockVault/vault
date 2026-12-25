@@ -272,7 +272,12 @@ class TransferAdmission:
         with self._counter_lock:
             # An account that has nothing here yet finds a place to wait, however many of another's wait already.
             first = party is not None and not link and not party.held and not party.waiting
-            if self._waiting >= self._max_waiting and not (first and self._max_waiting):
+            room = self._max_waiting
+            if link and party is not None and party.waiting:
+                # An address already waiting leaves the last quarter of the room (at least one) to addresses
+                # that do not wait yet, so one flooding the room cannot shut a new address out of a place.
+                room -= max(1, self._max_waiting // 4)
+            if self._waiting >= room and not (first and self._max_waiting):
                 waiting = self._waiting
                 self._refused += 1
                 self._forget(holder)
@@ -330,10 +335,22 @@ class TransferAdmission:
 
     def _may(self, party) -> bool:
         """Whether ``party`` may have a slot now. The last ``kept`` go to an account that holds none, or that has no
-        more than its even part with this one."""
+        more than its even part with this one. Among the places a link may use, the last ``_link_kept`` go only to a
+        party that holds none, so a place is always there for an address that has come for nothing yet."""
         if self._free > self._kept or party is None:
+            if party is not None and party.is_link:
+                # The kept place is counted from what is free, not from the links' own number: when
+                # accounts hold the rest, the last free places are still kept for an address that holds none.
+                return self._free > 0 and (self._free - self._kept > self._link_kept() or not party.held)
             return self._free > 0
         return self._free > 0 and not party.is_link and (not party.held or party.held + 1 <= self._even_part())
+
+    def _link_kept(self) -> int:
+        """Of the places a link may use (``limit`` less what is kept for accounts), the last few held for an address
+        that holds none: a quarter, at least one; none where there is only one such place."""
+        usable = self._limit - self._kept
+        return 0 if usable <= 1 else max(1, usable // 4)
+
 
     def _give(self, holder, party) -> None:
         self._free -= 1

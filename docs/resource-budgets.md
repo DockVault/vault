@@ -306,10 +306,15 @@ comes free goes to the one of those waiting that holds the fewest, not to the on
 Whoever is held back waits like any transfer, and gets a free slot at the end of the wait if nobody
 came for it. The `503` says "Too many of your transfers are running" to somebody whose own transfers
 are what is in the way. An account that has no transfer here also finds a place to wait when
-another's requests fill the queue. Public links have no account: each link counts by itself, and all
-of them together stay out of the last quarter. What a link receives has the slots of its own named
-below, and a freed one goes to the link that holds the fewest. Whoever comes while somebody alone uses
-every slot waits for the first one that comes free.
+another's requests fill the queue. Public links have no account: a transfer over one counts under the
+address it comes from (grouped as the vault records an address, an IPv6 one by its /64; an address that
+cannot be told apart stands in for all without one), and all of them together stay out of the last quarter
+the accounts keep. Of the places links may use, the last quarter again (at least one, none where there is
+only one such place) goes only to an address that holds none, so one address cannot take them all while
+others wait and another visitor always finds one unless as many addresses came first. A freed place goes to
+the waiting address that holds the fewest. The waiting room keeps its own last quarter (at least one) for an
+address that does not wait there yet, so one address cannot fill the room against everyone else. Whoever
+comes while somebody alone uses every place waits for the first one that comes free.
 
 **One account's copies hold at most a quarter of the slots.** A copy, a move to another vault and a
 folder copy can last long. So one account holds at most a quarter of the ceiling with them (at least one: 4 at the
