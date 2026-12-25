@@ -1961,7 +1961,7 @@ function navItemHidden(item) {
 // hidden, opens the dashboard; the page behind it is never loaded, so it asks the server nothing,
 // before the answer says it is this account's.
 const navDeciding = new Map();   // section -> { promise, resolve }, from sign-in until its item is decided
-let navWaiting = null;           // { target, said, timer }: the section on screen, empty, waiting for its answer
+let navWaiting = null;           // { section, target, said, timer }: the page on screen, empty, waiting for its answer
 const NAV_WAIT_SAYS_MS = 1500;   // the empty page says why it is empty, unless the answer comes sooner
 
 function navBeginDeciding(sections) {
@@ -2014,7 +2014,7 @@ function navOpenWhileDeciding(item, section) {
     const timer = setTimeout(() => {
         said.textContent = 'The vault is busy. This page opens as soon as it answers.';
     }, NAV_WAIT_SAYS_MS);
-    const mine = navWaiting = { target, said, timer };
+    const mine = navWaiting = { section, target, said, timer };
     navDeciding.get(section).promise.then(() => {
         if (navWaiting !== mine) return;   // the person went elsewhere by the sidebar, or signed out
         navStopWaiting();
