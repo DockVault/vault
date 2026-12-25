@@ -170,8 +170,10 @@ def test_the_matrix_is_not_read_for_a_script(monkeypatch, asked):
                                            (CREDENTIAL, "_page_temp_credential_step_up"),
                                            (LOG_TOKEN, "_page_log_token_step_up")])
 def test_each_is_a_fixed_step_up_that_asks_for_the_password_every_time(action, guard):
-    """No toggle of the matrix switches either off, and a route guards each (the boot contract's check)."""
-    assert acts.fixed_policy(action) == pol.POLICY_PASSWORD_WHERE_POSSIBLE
+    """No toggle of the matrix switches either off, and a route guards each (the boot contract's check). What a person
+    makes for themselves takes a passkey alone in place of the password (tests/test_a_touch_is_enough.py); the log
+    token is an administrator's step and takes none."""
+    assert acts.fixed_policy(action) == (pol.POLICY_PASSWORD_WHERE_POSSIBLE if action == LOG_TOKEN else pol.POLICY_PERSON)
     assert action not in acts.ACTION_KEYS
     assert action in fixed_step_up.GUARDED
     assert getattr(api, guard).action == action
@@ -191,16 +193,18 @@ def test_each_is_a_fixed_step_up_that_asks_for_the_password_every_time(action, g
 def test_the_policy_asks_for_the_password_part_where_the_account_can_meet_it(enrolled, passkey, possible, wants):
     """The password part for every account that can meet it, the factor part for every account that has a factor,
     and a refusal for one that can give neither: never a requirement that asks for nothing."""
-    for action in (DEVICE, CREDENTIAL):
+    for action in (DEVICE, CREDENTIAL, LOG_TOKEN):
         assert pol.resolve_fixed_requirement(acts.fixed_policy(action), active_method=enrolled, has_passkey=passkey,
                                              password_possible=possible) == wants
 
 
 def test_the_policy_is_one_of_the_fixed_ones_and_says_what_it_asks_for():
-    assert pol.POLICY_PASSWORD_WHERE_POSSIBLE in pol.FIXED_POLICIES
+    assert {pol.POLICY_PASSWORD_WHERE_POSSIBLE, pol.POLICY_PERSON} <= set(pol.FIXED_POLICIES)
     said = {row["key"]: row["requires"] for row in fixed_step_up.describe()}
-    assert said[DEVICE] == said[CREDENTIAL] == fixed_step_up.REQUIRES[pol.POLICY_PASSWORD_WHERE_POSSIBLE]
-    assert said[DEVICE].startswith("Always: your password, or a sign-in at your organisation")
+    assert said[LOG_TOKEN] == fixed_step_up.REQUIRES[pol.POLICY_PASSWORD_WHERE_POSSIBLE]
+    assert said[LOG_TOKEN].startswith("Always: your password, or a sign-in at your organisation")
+    assert said[DEVICE] == said[CREDENTIAL] == fixed_step_up.REQUIRES[pol.POLICY_PERSON]
+    assert said[DEVICE].startswith("Always: a passkey that can sign you in alone; or your password, or a sign-in at")
     assert fixed_step_up.contract_problems() == []
 
 
@@ -483,9 +487,11 @@ def _asked(db, user, action):  # noqa: F811
     pytest.fail(f"{action} went through unasked")
 
 
-def _holds_a_passkey(monkeypatch):
+def _holds_a_passkey(monkeypatch, *, alone=True):
+    """``alone``: the key could sign the account in by itself (tests/test_a_touch_is_enough.py says when)."""
     from app.core import active_factors as af
     monkeypatch.setattr(af, "active_factors", lambda db_, user_id: af.ActiveFactors(code_method=None, passkeys=1))
+    monkeypatch.setattr(api, "_a_passkey_confirms_alone", lambda db_, user: alone)
 
 
 @every_action
@@ -533,11 +539,19 @@ def test_an_account_with_a_password_that_signed_in_at_its_provider_gives_the_pas
 
 @every_action
 def test_an_account_with_a_password_and_a_passkey_gives_the_password_and_the_passkey(accounts, monkeypatch, action):
+    """Or the passkey alone, where it is one that could sign the account in alone."""
     ann = accounts.make("ann")
-    _holds_a_passkey(monkeypatch)
+    _holds_a_passkey(monkeypatch, alone=False)
     requirement, methods = _asked(accounts.db, ann, action)
     assert requirement == {"password": True, "otp": True, "must_enroll": False}
     assert methods == ["passkey", "password"]
+    _holds_a_passkey(monkeypatch)
+    requirement, methods = _asked(accounts.db, ann, action)
+    if action == LOG_TOKEN:                            # an administrator's step: never the passkey alone
+        assert "passkey_alone" not in requirement and methods == ["passkey", "password"]
+        return
+    assert requirement == {"password": True, "otp": True, "must_enroll": False, "passkey_alone": True}
+    assert methods == ["passkey", "passkey_alone", "password"]
 
 
 @every_action
@@ -553,7 +567,7 @@ def test_an_account_that_signs_in_only_at_its_provider_gives_a_fresh_sign_in_the
 def test_such_an_account_with_a_passkey_gives_the_sign_in_and_the_passkey(accounts, monkeypatch, action):
     accounts.provider["confirms"] = True
     sam = accounts.make("sam", password=False, sso_only=True)
-    _holds_a_passkey(monkeypatch)
+    _holds_a_passkey(monkeypatch, alone=False)
     requirement, methods = _asked(accounts.db, sam, action)
     assert requirement == {"password": True, "otp": True, "must_enroll": False}
     assert methods == ["passkey", "idp_reauth", "password"]

@@ -27,8 +27,9 @@ OTHER_STEPS = (("Extend a share or a link by more than a week", "Your second fac
                ("Change where the administration can be reached from",
                 "Always: your password, and your second factor when you have one"),
                ("Add an SSH key to your account",
-                "Always: your password, or a sign-in at your organisation for an account without one, and your second "
-                "factor when you have one. An account with none of these is refused"))
+                "Always: a passkey that can sign you in alone; or your password, or a sign-in at your organisation "
+                "for an account without one, and your second factor when you have one. An account with none of these "
+                "is refused"))
 
 
 def _open_security(page: Page, admin_creds, width=1440, height=900):

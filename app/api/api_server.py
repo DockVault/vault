@@ -6029,10 +6029,17 @@ def _sf_requirement_for(db, user, action):
         return fixed_step_up.requirement(db, user, action)
     from app.core.active_factors import active_factors
     require_otp, require_password = _sf_action_toggles(db, action)
-    has_active = active_factors(db, user.id).can_be_shown
+    held = active_factors(db, user.id)
+    has_active = held.can_be_shown
     req = pol.resolve_action_requirement(require_otp=require_otp, require_password=require_password,
                                          has_active_enrollment=has_active,
                                          is_admin_action=acts.is_admin_action(action))
+    if action == "account.second_factor" and req["otp"] and not held.owed_after_password:
+        # The account holds nothing but passkeys it took from the offer: its password is still the whole account, so
+        # the password alone removes such a key, or the key alone. Else whoever lost the phone could never remove
+        # its key, nor set an authenticator up in its place.
+        from app.core import fixed_step_up
+        req = fixed_step_up.as_a_person(db, user, action, held)
     return req, has_active
 
 
@@ -6048,7 +6055,8 @@ def _sf_step_up_methods(db, user, req, has_active, action=None) -> list:
     # A passkey may meet the factor part when the account holds one (the passkey settings item adds the
     # administrator's switch to this context); a fresh sign-in at a linked provider may meet the password part.
     context = step_up_methods.Context(passkey_step_up=factors.passkeys > 0,
-                                      idp_reauth=sso_sign_in.reauth_allowed(db, user, action))
+                                      idp_reauth=sso_sign_in.reauth_allowed(db, user, action),
+                                      passkey_alone=bool(req.get("passkey_alone")))
     return step_up_methods.offered(req, factors, context)
 
 
@@ -11395,7 +11403,12 @@ async def second_factor_step_up(
     # the receipt could then find none free, and the step-up be answered busy with its code gone.
     def _prove_and_issue():
         factor_marker = ""
-        if req["otp"]:
+        # A passkey that could sign the account in alone, where the policy takes one alone: it stands for the
+        # password too. Asked for by its own name, so a passkey sent with a password goes on as before.
+        alone = bool(req.get("passkey_alone")) and (body.method or "").lower() == "passkey_alone"
+        if alone:
+            factor_marker = _passkey_step_up_factor(db, current_user, request, body, alone=True)
+        elif req["otp"]:
             # Allowlist the method against the genuine factor methods this action offers (enrolled method +
             # recovery, + email when allowed, + a passkey when the account holds one) — never the account
             # password, which is the first factor. The separate `require_password` re-auth below is what
@@ -11418,7 +11431,7 @@ async def second_factor_step_up(
             else:
                 factor_marker = method
         session_hash = _current_session_hash(request)
-        if req["password"]:
+        if req["password"] and not alone:
             by_provider = ((body.password_method or "").lower() == "idp_reauth"
                            or ((body.method or "").lower() == "idp_reauth" and not req["otp"]))
             if by_provider:
@@ -15529,9 +15542,10 @@ def _passkey_first_proof_kind(db, user) -> tuple:
 def _passkey_first_proof(db, user, request, current_password) -> None:
     """The proof a registration needs: an account that owes a factor after its password presents the
     account.second_factor step-up (a code, a recovery code, or a passkey); one that owes none proves its password
-    in the body, as the TOTP enrollment does. An account with no factor and no password it could type (it signs in only through its provider) proves
-    a fresh sign-in at that provider: the re-authentication this session staged for managing its own factors,
-    spent here once. The password in the body counts for nothing there: nobody knows it."""
+    in the body, as the TOTP enrollment does. An account with no factor and no password it could type (it signs in
+    only through its provider) proves a fresh sign-in at that provider: the re-authentication this session staged
+    for managing its own factors, spent here once. The password in the body counts for nothing there: nobody
+    knows it."""
     from app.core.security import verify_password
     kind, providers = _passkey_first_proof_kind(db, user)
     if kind == "step_up":
@@ -16153,6 +16167,28 @@ def _passkey_signs_in_alone(db, user, row) -> bool:
     return _passkey_passwordless_allowed(db, user) and getattr(row, "discoverable", None) is not False
 
 
+def _passkey_confirms_alone(db, user, row) -> bool:
+    """Whether the passkey ``row`` confirms, without the password, what ``user`` does for their own account (the
+    person policy): it could sign the account in alone, so the touch proves what a new session would, and it is not
+    provisional (one added soon after an administrator changed the account's sign-in details). An account that is let
+    in through its provider only, or whose password nobody knows, has no such key: there a passkey comes after the
+    provider's sign-in (sign_in.refuse_without_the_provider)."""
+    from app.core import password_origin
+    from app.services import sso_freshness
+    until = getattr(row, "provisional_until", None)
+    return (_passkey_signs_in_alone(db, user, row) and not (until and until > datetime.utcnow())
+            and not getattr(user, "sso_only", False) and not password_origin.nobody_knows(user)
+            and sso_freshness.held_to_a_provider(db, user) is None)
+
+
+def _a_passkey_confirms_alone(db, user) -> bool:
+    """Whether the account holds a passkey it can use now that :func:`_passkey_confirms_alone` says yes to."""
+    from app.core import webauthn_settings
+    now, here = datetime.utcnow(), webauthn_settings.address_now()
+    return any(webauthn_settings.why_a_key_is_no_factor(db, key, now=now, here=here) is None
+               and _passkey_confirms_alone(db, user, key) for key in _passkeys_of(db, user.id))
+
+
 def _passkey_b64url_decode(text) -> Optional[bytes]:
     """The bytes behind a base64url text the browser (or the challenge store) sent, or None when it is not one."""
     import base64
@@ -16460,16 +16496,18 @@ def _passkey_challenge_for(db, user, *, purpose: str, request) -> dict:
     return {"challenge_id": challenge.id, "options": options, "expires_in": webauthn_challenges.TTL_SECONDS}
 
 
-def _passkey_step_up_factor(db, user, request, body) -> str:
+def _passkey_step_up_factor(db, user, request, body, *, alone: bool = False) -> str:
     """The factor part of a step-up met by a passkey: the assertion verified, and for a compliance action the
-    key held to the compliance rules. Returns the receipt's method marker; raises 403 with the audit row."""
+    key held to the compliance rules. ``alone``: the passkey stands for the password too, so it must be one that
+    could sign the account in alone (:func:`_passkey_confirms_alone`) and have verified the person. Returns the
+    receipt's method marker; raises 403 with the audit row."""
     from app.core import auditor_rights
     from app.core import second_factor_actions as acts
     from app.core import second_factor_policy as pol
     from app.services import webauthn_service as ws
     compliance = acts.fixed_policy(body.action) == pol.POLICY_COMPLIANCE
     policy = _passkey_policy(db)
-    if compliance:
+    if compliance or alone:
         policy = ws.PasskeyPolicy(require_uv=True, allowed_algs=policy.allowed_algs, attestation=policy.attestation,
                                   allowed_aaguids=policy.allowed_aaguids, trust_anchors=policy.trust_anchors)
 
@@ -16492,6 +16530,8 @@ def _passkey_step_up_factor(db, user, request, body) -> str:
             refused_key = _passkey_of_a_refused_answer(db, user, body.credential)
             _passkey_may_have_been_copied(db, user, request, "A step-up", row=refused_key)
         raise _refuse(refused.code, "That passkey was not accepted.")
+    if alone and not _passkey_confirms_alone(db, user, row):
+        raise _refuse("not_alone", "That passkey does not confirm this alone. Use your password.")
     if compliance:
         now = datetime.utcnow()
         if row.provisional_until and row.provisional_until > now:

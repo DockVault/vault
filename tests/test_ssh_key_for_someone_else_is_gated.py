@@ -98,14 +98,14 @@ def test_nobody_types_a_password_for_a_key_of_their_own_that_is_refused(monkeypa
 
 def test_the_step_up_of_your_own_key_is_fixed_and_guarded():
     """No toggle of the matrix switches it off: it is a fixed step-up, asking every time for the password (or what
-    an account with none can give) and any second factor the account has enrolled, and a route guards it (the boot
-    contract's check)."""
+    an account with none can give) and any second factor the account has enrolled, or for a passkey that could sign the
+    person in alone, and a route guards it (the boot contract's check)."""
     from app.core import fixed_step_up
     from app.core import second_factor_actions as acts
     from app.core import second_factor_policy as pol
 
     assert acts.OWN_SSH_KEY_ADD == "account.ssh_key.add"
-    assert acts.fixed_policy(acts.OWN_SSH_KEY_ADD) == pol.POLICY_PASSWORD_WHERE_POSSIBLE
+    assert acts.fixed_policy(acts.OWN_SSH_KEY_ADD) == pol.POLICY_PERSON
     assert acts.OWN_SSH_KEY_ADD not in acts.ACTION_KEYS
     assert acts.OWN_SSH_KEY_ADD in fixed_step_up.GUARDED
     assert api._own_ssh_key_step_up.action == acts.OWN_SSH_KEY_ADD

@@ -58,9 +58,11 @@ PLACES = {
     ("app/services/sso_sign_in.py", "linked_on_the_providers_word"): OWED,
     ("app/sftp/sftp_server.py", "_mfa_sftp_requires_temp_cred"): OWED,
     # a step that asks for proof
-    (API, "_sf_requirement_for"): SHOWN,
+    (API, "_sf_requirement_for"): BOTH,                 # shown; managing one's own factors asks what is owed first
     (API, "_sf_step_up_methods"): SHOWN,
-    ("app/core/fixed_step_up.py", "requirement"): BOTH,         # owed; the compliance steps take whoever can show one
+    ("app/core/fixed_step_up.py", "requirement"): SHOWN,
+    ("app/core/fixed_step_up.py", "_requirement"): BOTH,        # owed; the compliance steps take whoever can show one
+    (API, "_a_passkey_confirms_alone"): THE_KEY,
     ("app/core/rooms.py", "set_second_factor"): SHOWN,
     # what the owner changes about their own factors
     (API, "_factor_before_another_from_a_session"): OWED,

@@ -7,6 +7,10 @@ separately and mints one receipt when both are met; this table says which method
 requirement, in a fixed order, given what the account holds (app/core/active_factors.py) and what the
 policy allows (``Context``). The receipt code never changes: a method that is not in this table cannot be
 offered, and a method meets only the part the table says.
+
+One method meets both parts: ``passkey_alone``, a passkey that could sign the person in alone, and only where the
+requirement says so (the person policy). It has a name of its own beside ``passkey``, so a page that does not know it
+goes on asking for the password.
 """
 from __future__ import annotations
 
@@ -20,6 +24,7 @@ TOTP = "totp"
 EMAIL = "email"
 RECOVERY = "recovery"
 PASSKEY = "passkey"
+PASSKEY_ALONE = "passkey_alone"
 IDP_REAUTH = "idp_reauth"
 
 FACTOR_PART = "factor"
@@ -31,6 +36,7 @@ class Context:
     """What the policy allows beyond the account's own factors."""
     passkey_step_up: bool = False     # a user-verified passkey may meet the factor part (the passkey policy)
     idp_reauth: bool = False          # a fresh sign-in at a linked provider may meet the password part
+    passkey_alone: bool = False       # a passkey that could sign the account in alone meets both (the person policy)
 
 
 @dataclass(frozen=True)
@@ -45,6 +51,7 @@ TABLE = (
     Method(EMAIL, frozenset({FACTOR_PART}), lambda f, c: f.code_method == EMAIL),
     Method(RECOVERY, frozenset({FACTOR_PART}), lambda f, c: f.code),
     Method(PASSKEY, frozenset({FACTOR_PART}), lambda f, c: f.passkeys > 0 and c.passkey_step_up),
+    Method(PASSKEY_ALONE, frozenset({FACTOR_PART, PASSWORD_PART}), lambda f, c: f.passkeys > 0 and c.passkey_alone),
     Method(IDP_REAUTH, frozenset({PASSWORD_PART}), lambda f, c: c.idp_reauth),
     Method(PASSWORD, frozenset({PASSWORD_PART}), lambda f, c: True),
 )

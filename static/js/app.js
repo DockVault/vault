@@ -4673,6 +4673,59 @@ async function _stepUpByProvider(payload) {
     }
 }
 
+// Ask for the receipt with a passkey, `payload` beside its answer: {receipt}; {message, status} (`status` when the
+// server refused the answer itself); or {} when the person closed the browser's own window.
+async function _stepUpByPasskey(payload) {
+    const headers = { 'Content-Type': 'application/json', ...authHeaders(authToken) };
+    const said = async (resp, otherwise) => {
+        const e = await resp.json().catch(() => ({}));
+        return (e && typeof e.detail === 'string') ? e.detail : otherwise;
+    };
+    try {
+        const start = await fetch(`${API_BASE}/auth/passkeys/step-up/options`, { method: 'POST', headers });
+        if (!start.ok) return { message: await said(start, 'Your passkey cannot be used right now.') };
+        const { challenge_id, options } = await start.json();
+        const credential = await Passkeys.get(options);
+        const resp = await fetch(`${API_BASE}/auth/second-factor/step-up`, {
+            method: 'POST', headers, body: JSON.stringify({ ...payload, challenge_id, credential })
+        });
+        if (!resp.ok) return { message: await said(resp, 'That was not accepted. Try again.'), status: resp.status };
+        const d = await resp.json();
+        _markPasskeyUsedHere();
+        return { receipt: d.receipt || null };
+    } catch (e) {
+        return Passkeys.cancelled(e) ? {} : { message: Passkeys.failureText(e) };
+    }
+}
+
+// A passkey that could sign the person in alone is enough by itself where the server lists 'passkey_alone': the
+// button for it, above whatever else the dialog asks for (`or` says what that is). Refused, the dialog asks for the
+// rest as if it had not been listed.
+function _stepUpWithAPasskeyAlone(action, methods, or) {
+    const box = _el('div', 'mb-md');
+    const button = _el('button', 'btn btn-primary', 'Use a passkey');
+    button.type = 'button';
+    button.id = 'stepup-passkey-alone';
+    const err = _el('div', 'alert alert-error mt-sm'); err.style.display = 'none'; err.setAttribute('role', 'alert');
+    button.addEventListener('click', async () => {
+        const drawn = _stepUpDrawn;
+        err.style.display = 'none';
+        button.disabled = true;
+        const tried = await _stepUpByPasskey({ action, method: 'passkey_alone' });
+        button.disabled = false;
+        if (drawn !== _stepUpDrawn) return;                     // the dialog was drawn again meanwhile
+        if ('receipt' in tried) {
+            _stepUpSettle(tried.receipt);   // settle BEFORE closing so closeModal's settle(null) is a no-op
+            closeModal();
+        } else if (tried.status === 403) {
+            _buildStepUpBody(action, methods.filter((m) => m !== 'passkey_alone'), tried.message);
+        } else if (tried.message) _sfError(err, tried.message);
+    });
+    box.append(button, err);
+    if (or) box.appendChild(_el('p', 'text-secondary text-sm mt-md', or));
+    return box;
+}
+
 // Resolve with an X-Second-Factor receipt for `action`, or null if the user cancels. `methods` comes
 // from the gated 403 (e.g. ['totp','recovery'] and/or ['password'], or ['idp_reauth', 'password']).
 async function requestStepUpReceipt(action, methods) {
@@ -4790,15 +4843,26 @@ function _buildStepUpBody(action, methods, said) {
 
     const otpMethod = methods.find(m => m === 'totp' || m === 'email') || null;
     const hasRecovery = methods.includes('recovery');
-    const hasPassword = methods.includes('password') && !confirmed;
-    const hasPasskey = methods.includes('passkey') && !!window.Passkeys && Passkeys.supported();
+    // Where a passkey alone will do and is the one factor the account has, the dialog is that one button; the password
+    // beside it is asked for only if the passkey was not enough.
+    const alone = methods.includes('passkey_alone') && !!window.Passkeys && Passkeys.supported();
+    const nothingElse = alone && !otpMethod && !hasRecovery && methods.includes('passkey');
+    const hasPassword = methods.includes('password') && !confirmed && !nothingElse;
+    const hasPasskey = methods.includes('passkey') && !!window.Passkeys && Passkeys.supported() && !alone;
     let otpMode = otpMethod ? 'otp' : (hasRecovery ? 'recovery' : null);   // 'otp' | 'recovery'
     // With nothing to type, the dialog's first button would start a passkey ceremony: the dialogs' controller then
     // focuses the dialog itself, so Enter or Space chooses nothing by accident.
     const stepUpModal = document.getElementById('stepup-modal');
-    if (stepUpModal) stepUpModal.toggleAttribute('data-no-autofocus', hasPasskey && !otpMethod && !hasRecovery && !hasPassword);
+    if (stepUpModal) {
+        stepUpModal.toggleAttribute('data-no-autofocus',
+            alone || (hasPasskey && !otpMethod && !hasRecovery && !hasPassword));
+    }
 
     body.appendChild(_el('p', 'text-secondary text-sm mb-md', 'This action needs an extra confirmation.'));
+    if (alone) {
+        body.appendChild(_stepUpWithAPasskeyAlone(action, methods, nothingElse ? ''
+            : (otpMethod || hasRecovery) ? 'Or with a code and your password:' : 'Or with your password:'));
+    }
     if (confirmed) {
         // With no factor to give, the dialog is open only because the server did not judge the confirmation (it
         // still holds it): Confirm sends it again.
@@ -4832,7 +4896,7 @@ function _buildStepUpBody(action, methods, said) {
 
     let passkeyButton = null;
     const passkeyOnly = !otpMethod && !hasRecovery && methods.includes('passkey');
-    if (passkeyOnly && !hasPasskey) {
+    if (passkeyOnly && !hasPasskey && !alone) {
         body.appendChild(_el('p', 'text-secondary text-sm', 'This needs your passkey, and this browser cannot use one '
             + 'here. Try from a browser that can.'));
     }
@@ -4847,37 +4911,17 @@ function _buildStepUpBody(action, methods, said) {
             if (pwInput && !password) { _sfError(err, 'Enter your account password.'); return; }
             err.style.display = 'none';
             passkey.disabled = true;
-            try {
-                const auth = { 'Content-Type': 'application/json', ...authHeaders(authToken) };
-                const start = await fetch(`${API_BASE}/auth/passkeys/step-up/options`, { method: 'POST', headers: auth });
-                if (!start.ok) {
-                    const e = await start.json().catch(() => ({}));
-                    _sfError(err, (e && typeof e.detail === 'string') ? e.detail : 'Your passkey cannot be used right now.');
-                    return;
-                }
-                const { challenge_id, options } = await start.json();
-                const credential = await Passkeys.get(options);
-                const payload = { action, method: 'passkey', challenge_id, credential };
-                if (pwInput) payload.password = password;
-                if (confirmed) payload.password_method = 'idp_reauth';
-                const resp = await fetch(`${API_BASE}/auth/second-factor/step-up`, {
-                    method: 'POST', headers: auth, body: JSON.stringify(payload)
-                });
-                if (!resp.ok) {
-                    const e = await resp.json().catch(() => ({}));
-                    refused((e && typeof e.detail === 'string') ? e.detail : 'That was not accepted. Try again.');
-                    return;
-                }
-                const d = await resp.json();
-                _markPasskeyUsedHere();
+            const payload = { action, method: 'passkey' };
+            if (pwInput) payload.password = password;
+            if (confirmed) payload.password_method = 'idp_reauth';
+            const tried = await _stepUpByPasskey(payload);
+            passkey.disabled = false;
+            if ('receipt' in tried) {
                 if (confirmed) _providerConfirmation = null;       // spent by the server
-                _stepUpSettle(d.receipt || null);   // settle BEFORE closing so closeModal's settle(null) is a no-op
+                _stepUpSettle(tried.receipt);   // settle BEFORE closing so closeModal's settle(null) is a no-op
                 closeModal();
-            } catch (e) {
-                if (!Passkeys.cancelled(e)) _sfError(err, Passkeys.failureText(e));
-            } finally {
-                passkey.disabled = false;
-            }
+            } else if (tried.status) refused(tried.message);
+            else if (tried.message) _sfError(err, tried.message);
         });
     }
 
@@ -4973,7 +5017,7 @@ function _buildStepUpBody(action, methods, said) {
         else submit();
     });
     applyCodeMode();
-    if (!codeInput && pwInput) pwInput.focus();
+    if (!codeInput && pwInput && !alone) pwInput.focus();
 }
 
 // ----------------------------------------------------------------------------------------------------------------

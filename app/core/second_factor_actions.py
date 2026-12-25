@@ -132,23 +132,25 @@ FIXED_STEP_UP_ACTIONS: dict = {
     "admin.room.hand_over": ("Hand a secure room over", "compliance"),
     # Adding an SSH key to your own account (app/api/api_server.py, add_ssh_key): a key signs in to SFTP as the
     # account for as long as it is kept, through a change of password and a sign-out of every session, so the
-    # session that adds one gives the password again, plus any second factor the account has enrolled. An account
-    # with no password it could type gives what it can, as for the two below.
-    OWN_SSH_KEY_ADD: ("Add an SSH key to your account", "password_where_possible"),
+    # session that adds one gives the password again, plus any second factor the account has enrolled, or a passkey
+    # alone that could sign the account in alone. An account with no password it could type gives what it can, as
+    # for the two below.
+    OWN_SSH_KEY_ADD: ("Add an SSH key to your account", "person"),
     # Registering a device (POST /devices), restoring a suspended one (POST /devices/{device_id}/restore, which
     # hands out a new secret) and creating a temporary credential (POST /auth/temp-credentials) from the web app's
     # page, whose session is in the browser's cookie (app/core/session_cookie.py). A device's secret and a temporary
     # credential sign in on their own, from anywhere, after the page has signed out. The cookie keeps a script on
     # the page from taking the session away; this keeps it from making something to take away in its place: the
-    # session that makes one gives the password again, plus any second factor the account has enrolled. A client
-    # that signed in itself and sends its token in a header is not asked: it holds what signs in already. An account
+    # session that makes one gives the password again, plus any second factor the account has enrolled, or a passkey
+    # alone that could sign the account in alone. A client that signed in itself and sends its token in a header is not asked: it holds what signs in already. An account
     # with no password it could type gives a fresh sign-in at its provider in its place; one whose provider cannot
     # confirm it afresh gives its second factor alone, and one that has none is refused and told who can help
-    # (second_factor_policy.POLICY_PASSWORD_WHERE_POSSIBLE).
-    PAGE_DEVICE_REGISTER: ("Register or restore a device from the web app", "password_where_possible"),
-    PAGE_TEMP_CREDENTIAL: ("Create a temporary credential in the web app", "password_where_possible"),
+    # (second_factor_policy.POLICY_PERSON).
+    PAGE_DEVICE_REGISTER: ("Register or restore a device from the web app", "person"),
+    PAGE_TEMP_CREDENTIAL: ("Create a temporary credential in the web app", "person"),
     # A log-pull token (POST /settings/logs) from the page, for the same reason: it reads the server's log from
-    # anywhere until somebody disables it.
+    # anywhere until somebody disables it. An administrator's step, so the password every time and never a passkey
+    # alone.
     PAGE_LOG_TOKEN: ("Create a log access token in the web app", "password_where_possible"),
 }
 

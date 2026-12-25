@@ -13,6 +13,8 @@ second_factor_actions.FIXED_STEP_UP_ACTIONS instead has a policy fixed in code
                       as password_always, but an account that has no password it could type and no provider
                       that can confirm it afresh is asked for its second factor alone; one that has no second
                       factor either is refused, and told who can help (NOTHING_TO_CONFIRM_WITH).
+    person            what a person does for their own account: as password_where_possible, or a passkey alone, one
+                      that could sign the account in alone.
 
 A route guards such an action by calling the function guard() returns, inside its body, before it changes
 anything: guard() is not a decorator, so it serves a plain-``def`` route as well as an ``async`` one. The
@@ -34,8 +36,8 @@ from app.core import second_factor_policy as pol
 GUARDED: set = set()
 
 
-# What an account hears that has nothing to confirm a password_where_possible action with: no password it could type,
-# no provider that can confirm it afresh, no second factor. What these actions make goes on signing in after the
+# What an account hears that has nothing to confirm a password_where_possible or a person action with: no password it
+# could type, no provider that can confirm it afresh, no second factor. What these actions make goes on signing in after the
 # session, so a session alone is not enough. It is not told to add a passkey or an authenticator itself: from a
 # session both ask for a proof this account lacks, and must (whoever took a session over would add a factor of their
 # own, and pass with it). At a sign-in that asks for a second factor its provider's sign-in is the proof, and an
@@ -67,9 +69,10 @@ def _record_nothing_to_confirm_with(db, user, action) -> None:
 
 def must_enroll_refusal(db, user, action) -> HTTPException:
     """The 403 for an account that cannot meet ``action``'s step-up until it holds a second factor. For an account
-    that has nothing to confirm a password_where_possible action with, it says who can help and is recorded."""
+    that has nothing to confirm a password_where_possible or a person action with, it says who can help and is
+    recorded."""
     detail = {"second_factor_required": True, "action": action, "reason": "enroll_required", "methods": []}
-    if acts.fixed_policy(action) == pol.POLICY_PASSWORD_WHERE_POSSIBLE:
+    if acts.fixed_policy(action) in (pol.POLICY_PASSWORD_WHERE_POSSIBLE, pol.POLICY_PERSON):
         detail["message"] = NOTHING_TO_CONFIRM_WITH
         _record_nothing_to_confirm_with(db, user, action)
     return HTTPException(status_code=403, detail=detail)
@@ -83,16 +86,31 @@ def requirement(db, user, action):
     if policy is None:
         raise LookupError(f"{action} is not a fixed step-up")
     factors = active_factors(db, user.id)
-    possible = True
-    if policy == pol.POLICY_PASSWORD_WHERE_POSSIBLE:
+    return _requirement(db, user, action, policy, factors), factors.can_be_shown
+
+
+def as_a_person(db, user, action, factors) -> dict:
+    """What the person policy asks of ``user`` for ``action``, which need not be a fixed one: managing their own
+    second factor asks this of an account that owes no factor after its password and can show a passkey it took
+    from the offer (api_server._sf_requirement_for)."""
+    return _requirement(db, user, action, pol.POLICY_PERSON, factors)
+
+
+def _requirement(db, user, action, policy, factors) -> dict:
+    possible, alone = True, False
+    if policy in (pol.POLICY_PASSWORD_WHERE_POSSIBLE, pol.POLICY_PERSON):
         from app.services import sso_sign_in
         possible = sso_sign_in.password_part_possible(db, user, action)
+    if policy == pol.POLICY_PERSON and possible and factors.passkeys > 0:
+        from app.api.api_server import _a_passkey_confirms_alone
+        alone = _a_passkey_confirms_alone(db, user)
     # The compliance steps take a passkey from whoever can show one, with the password, every time. The others ask of
     # an account what it owes after its password: a passkey the person took from the offer leaves them as they were.
-    has_passkey = factors.passkeys > 0 if policy == pol.POLICY_COMPLIANCE else factors.passkey_owed
-    return (pol.resolve_fixed_requirement(policy, active_method=factors.code_method, has_passkey=has_passkey,
-                                          password_possible=possible),
-            factors.can_be_shown)
+    # Where there is no password to ask for, whatever can be shown is all there is.
+    shown = policy == pol.POLICY_COMPLIANCE or not possible
+    return pol.resolve_fixed_requirement(policy, active_method=factors.code_method,
+                                         has_passkey=factors.passkeys > 0 if shown else factors.passkey_owed,
+                                         password_possible=possible, passkey_alone=alone)
 
 
 def enforce(db, user, request, action) -> None:
@@ -147,6 +165,9 @@ REQUIRES = {
     pol.POLICY_PASSWORD_WHERE_POSSIBLE: ("Always: your password, or a sign-in at your organisation for an account "
                                          "without one, and your second factor when you have one. An account with none "
                                          "of these is refused"),
+    pol.POLICY_PERSON: ("Always: a passkey that can sign you in alone; or your password, or a sign-in at your "
+                        "organisation for an account without one, and your second factor when you have one. An account "
+                        "with none of these is refused"),
 }
 
 

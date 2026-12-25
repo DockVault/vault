@@ -127,27 +127,38 @@ def resolve_action_requirement(*, require_otp, require_password, has_active_enro
 #                        when it has none: for what an ordinary person makes that goes on signing in after the
 #                        session. A step that asked nothing would guard nothing, and one that asked for a password
 #                        nobody at the account can type would not say what to do about it.
+#   person            -- for what a person does for their own account: a passkey alone, one that could sign the account
+#                        in alone (it verifies the person and is not provisional), or else what
+#                        password_where_possible asks. The same touch would open a new session, so it proves no less
+#                        than the password does. Never for an administrator's step nor a compliance one, and an
+#                        administrator's passkey signs nobody in alone, so theirs is asked for with the password.
 POLICY_COMPLIANCE = "compliance"
 POLICY_PASSWORD_ALWAYS = "password_always"
 POLICY_FACTOR_WHEN_ENROLLED = "factor_when_enrolled"
 POLICY_PASSWORD_WHERE_POSSIBLE = "password_where_possible"
+POLICY_PERSON = "person"
 FIXED_POLICIES = (POLICY_COMPLIANCE, POLICY_PASSWORD_ALWAYS, POLICY_FACTOR_WHEN_ENROLLED,
-                  POLICY_PASSWORD_WHERE_POSSIBLE)
+                  POLICY_PASSWORD_WHERE_POSSIBLE, POLICY_PERSON)
 
 
 def resolve_fixed_requirement(policy: str, *, active_method: Optional[str], has_passkey: bool = False,
-                              password_possible: bool = True) -> dict:
+                              password_possible: bool = True, passkey_alone: bool = False) -> dict:
     """What a fixed step-up policy demands of an account whose active enrollment uses ``active_method``
     ('totp', 'email', or None when it has none) and that holds a passkey or not. Returns {password, otp,
     must_enroll} like resolve_action_requirement; the caller lists and checks the methods of the factors it
     has, so an account the compliance policy accepts offers TOTP and its recovery codes, or a passkey (the
     step-up route holds a passkey to the compliance rules: user-verified, not provisional, approved for the
-    auditor's grant). ``password_possible`` is read by the password_where_possible policy alone: whether the
-    account can meet the password part at all (app/services/sso_sign_in.py, password_part_possible)."""
-    if policy == POLICY_PASSWORD_WHERE_POSSIBLE:
+    auditor's grant). ``password_possible`` is read by the password_where_possible and person policies: whether the
+    account can meet the password part at all (app/services/sso_sign_in.py, password_part_possible).
+    ``passkey_alone`` is read by the person policy: the account holds a passkey that could sign it in alone. The
+    answer then says so (``passkey_alone``) beside the password it asks for: such a passkey meets both parts."""
+    if policy in (POLICY_PASSWORD_WHERE_POSSIBLE, POLICY_PERSON):
         factor = active_method is not None or has_passkey
         # Neither part: refused, never let through unasked (app/core/fixed_step_up.py, NOTHING_TO_CONFIRM_WITH).
-        return {"password": bool(password_possible), "otp": factor, "must_enroll": not (password_possible or factor)}
+        out = {"password": bool(password_possible), "otp": factor, "must_enroll": not (password_possible or factor)}
+        if policy == POLICY_PERSON and password_possible and passkey_alone:
+            out["passkey_alone"] = True
+        return out
     if policy == POLICY_COMPLIANCE:
         strong = active_method == "totp" or has_passkey
         return {"password": True, "otp": strong, "must_enroll": not strong}
