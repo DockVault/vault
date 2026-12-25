@@ -48,10 +48,22 @@ def sftp_runs(monkeypatch):
 
 @pytest.fixture
 def told(monkeypatch):
-    notices = []
+    """The notices in the app, and with them (``.emails``) what was sent to whose address."""
+    class Told(list):
+        emails: list
+    notices = Told()
+    notices.emails = []
     monkeypatch.setattr(api, "_notify_users", lambda ids, ntype, title, body=None, target=None, **_k:
                         notices.append((list(ids), ntype, title, body, target)) or list(ids))
+    monkeypatch.setattr(api, "_fire_action_email", lambda db, key, *, email, username=None, action_context=None:
+                        notices.emails.append((key, email, username, action_context["change"])))
     return notices
+
+
+@pytest.fixture(autouse=True)
+def nothing_is_mailed(monkeypatch):
+    """No test here starts the thread that sends an email."""
+    monkeypatch.setattr(api, "_fire_action_email", lambda *a, **k: None)
 
 
 def _user(db, name):
@@ -137,6 +149,62 @@ def test_an_account_with_passkeys_is_told_they_sign_in_without_the_password(db, 
     assert body.startswith('Your password was changed. Your account has 2 passkeys: "Mac" (added on 3 December 2026) '
                            'and "Windows computer" (added on 9 December 2026). They still sign you in ')
     assert "Your account has 1 SSH key." in body and "Your account also has 1 registered device." in body
+
+
+def test_the_reminder_goes_by_email_too(db, world, told):  # noqa: F811
+    """Somebody who signs in with the passkey they made dismisses the notice in the app before its owner reads it. The
+    same words go to the owner's address: after a reset, after a change of their own, and once a password somebody
+    else set is committed. An account with no address gets none."""
+    from datetime import datetime
+    ada, alice = _user(db, "ada"), _with_the_old_password(db, "alice")
+    _passkey(db, alice, asked_after_password=False, label="Mac", created_at=datetime(2026, 12, 3, 9))
+    api._remind_of_ssh_keys(db, alice)
+    _change(db, alice, new_password="Mine-Now-8x!")
+    _set_by(db, ada, alice)
+    assert len(told.emails) == 2
+    db.commit()
+    assert [e[:3] for e in told.emails] == [("sign_in_method_changed", "alice@example.com", "alice")] * 3
+    assert [e[3] for e in told.emails] == [n[3] for n in told] and '"Mac" (added on 3 December 2026)' in told.emails[2][3]
+    alice.email = None
+    db.commit()
+    api._remind_of_ssh_keys(db, alice)
+    assert len(told) == 4 and len(told.emails) == 3
+
+
+def test_whoever_sets_a_new_password_is_told_there_and_then_which_passkeys_go_on_signing_in(db, world, told, monkeypatch):  # noqa: F811
+    """In the answer itself, by name and day: to the person who changed their password, to whoever used a reset link
+    (and to nobody whose link is no good), and to an administrator who set one."""
+    from datetime import datetime
+    ada, alice, bob = _user(db, "ada"), _with_the_old_password(db, "alice"), _user(db, "bob")
+    ada.role = RoleEnum.ADMIN
+    db.commit()
+    monkeypatch.setattr(api, "_sessions_turn", lambda db, user_id: None)
+    _passkey(db, alice, asked_after_password=False, label="Mac", created_at=datetime(2026, 12, 3, 9))
+    _passkey(db, alice, discoverable=False, label="comes after the password")
+    stay = [{"label": "Mac", "created_at": "2026-12-03T09:00:00Z"}]
+    assert _change(db, alice, sftp_enabled=not bool(alice.sftp_enabled)).passkeys_that_stay is None
+    assert _change(db, alice, new_password="Mine-Now-8x!").passkeys_that_stay == stay
+    token = _link(db, alice, created_by=None, made_by_other=False)
+    assert _use(db, token) == {"ok": True, "passkeys_that_stay": stay}
+    with pytest.raises(HTTPException) as used:
+        _use(db, token)
+    assert used.value.status_code == 404 and "Mac" not in str(used.value.detail)
+    assert _use(db, _link(db, bob, created_by=None, made_by_other=False)) == {"ok": True}
+
+    def by_ada(**fields):
+        return run_coroutine(api.update_user(user_id=alice.id, user_update=api.UserUpdate(**fields), current_user=ada,
+                                             db=db, request=_request()))
+    assert by_ada(password="Admin-Chosen-8x!").passkeys_that_stay == stay
+    assert by_ada(sftp_enabled=not bool(alice.sftp_enabled)).passkeys_that_stay is None
+
+
+def test_the_answer_to_a_new_password_stands_when_the_passkeys_cannot_be_read(db, world, monkeypatch):  # noqa: F811
+    alice = _with_the_old_password(db, "alice")
+
+    def broken(*_a, **_k):
+        raise RuntimeError("the passkeys cannot be read")
+    monkeypatch.setattr(api, "_passkeys_that_sign_in_alone", broken)
+    assert _change(db, alice, new_password="Mine-Now-8x!").passkeys_that_stay is None
 
 
 def test_whose_passkey_comes_after_the_password_is_told_of_none(db, told):

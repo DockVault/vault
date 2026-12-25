@@ -216,6 +216,27 @@ def test_the_code_after_the_password_finishes_the_sign_in(verify):
     assert pending2.attempts == 1 and v.made["sessions"] == ["alice"]
 
 
+def test_a_sign_in_with_a_recovery_code_is_told_in_the_app_and_by_email_with_what_to_do(verify, monkeypatch):
+    """Whoever signs in with somebody else's recovery code can dismiss the notice in the app at once. The owner reads
+    the same words in an email, and what to do if it was not them. The code of the app is an ordinary sign-in."""
+    v = verify
+    told, mailed = [], []
+    monkeypatch.setattr(v.S, "_notify_users", lambda ids, ntype, title=None, body=None, target=None, **kw:
+                        told.append((ids, ntype, title, body)) or list(ids))
+    monkeypatch.setattr(v.S, "_fire_action_email", lambda db, key, *, email, username=None, action_context=None:
+                        mailed.append((key, email, (action_context or {}).get("change"))))
+    for method in ("totp", "recovery"):
+        pending, token = _pending_token(v.S, v.user, ["pwd"])
+        v.db.tables[v.PendingLogin].append(pending)
+        status, body = _post(v.S, "/auth/second-factor/verify", {"method": method, "code": "123456"}, token)
+        assert status == 200 and body["recovery_code_used"] is (method == "recovery"), body
+    ((ids, ntype, title, said),) = told
+    assert (ids, ntype, title) == ([str(v.user.id)], "second_factor_recovery_used", "A recovery code was used to sign in")
+    assert said == ("A recovery code was used to sign in from 127.0.0.1. If you did not do this, make new recovery codes "
+                    "under Your account and change your password.")
+    assert [m for m in mailed if m[0] == "sign_in_method_changed"] == [("sign_in_method_changed", v.user.email, said)]
+
+
 def test_the_code_after_a_provider_finishes_a_users_sign_in_and_names_no_password(verify):
     v = verify
     pending, token = _pending_token(v.S, v.user, [], idp="p1")

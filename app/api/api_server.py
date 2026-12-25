@@ -1868,6 +1868,9 @@ class UserResponse(BaseModel):
     # A promotion took back a password someone else had set: {emailed, reset_link, expires_in_minutes}
     # (_hand_over_promotion_reset). Only in the answer to the change that made the account an administrator.
     promotion_password_reset: Optional[Dict[str, Any]] = None
+    # The passkeys that go on signing the account in without the password ({label, created_at} each), oldest first.
+    # Only in the answer to a change that set a new password, and only where there are any.
+    passkeys_that_stay: Optional[List[Dict[str, Any]]] = None
 
     @model_validator(mode="after")
     def _held_off_only_while_off(self):
@@ -5397,11 +5400,12 @@ def _fire_action_email_bulk(db: Session, key: str, recipients, action_context=No
 
     A SYSTEM action (the notice that an administrator changed someone's account) always goes out: it
     has no switch, and an admin who resets its template to "Built-in default" leaves it unbound, which
-    send_action_email answers with the built-in body. Only an optional action is gated here."""
+    send_action_email answers with the built-in body. Only an optional action is gated here. For a SYSTEM
+    action ``db`` may be None: nothing is asked of it, and work that waited for a commit has no session."""
     try:
         from app.core.email_actions import ALWAYS_ON, OPTIONAL, SPEC_BY_KEY
         from app.core.models import EmailAction
-        a = db.get(EmailAction, key)
+        a = db.get(EmailAction, key) if db is not None else None
         category = a.category if a is not None else SPEC_BY_KEY.get(key, {}).get("category", OPTIONAL)
         # An optional action only sends when explicitly enabled AND bound to a template; a system or locked one
         # always does.
@@ -10015,20 +10019,35 @@ def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str]
     what = " and ".join([", ".join(kinds[:-1]), kinds[-1]] if kinds[:-1] else kinds)
     return {"user_id": str(user.id), "title": f"Your account keeps its {what}", "body": " ".join(said),
             "target": (account_targets.SIGN_IN if passkeys else account_targets.SFTP if kept
-                       else account_targets.PROFILE)}
+                       else account_targets.PROFILE),
+            "email": user.email, "username": user.username}
 
 
 def _send_ssh_key_reminder(notice: dict) -> None:
+    """In the app and by email: somebody else who can sign in to the account can dismiss what stands in the app, and
+    the owner would never have read it."""
     _notify_users([notice["user_id"]], "account_changed", title=notice["title"], body=notice["body"],
                   target=notice["target"])
+    _email_about_the_sign_in(None, notice["email"], notice["username"], notice["body"])
+
+
+def _email_about_the_sign_in(db, email, username, said: str) -> None:
+    """Email the owner of an account what a notice about how it signs in says (``said``), where the account has an
+    address and the vault sends email. ``db`` may be None (:func:`_fire_action_email_bulk`). Never raises."""
+    try:
+        if (email or "").strip():
+            _fire_action_email(db, "sign_in_method_changed", email=email, username=username,
+                               action_context={"change": said, "when": _change_time_text()})
+    except Exception as e:      # noqa: BLE001
+        print(f"⚠ sign-in email skipped: {type(e).__name__}")
 
 
 def _remind_of_ssh_keys(db, user, *, changed: bool = False) -> None:
     """After a password reset by link, or the person's own change of their password (``changed``): tell the
-    account, in the app, of the passkeys, SSH keys and registered devices it keeps. A new password ends the account's
-    sessions and leaves these, and each signs in without the password; someone who set a new one because another
-    person may have had the account should look at them. Nothing is said to an account with none. Best-effort, after
-    the commit: it never undoes the reset or the change."""
+    account, in the app and by email, of the passkeys, SSH keys and registered devices it keeps. A new password
+    ends the account's sessions and leaves these, and each signs in without the password; someone who set a new one
+    because another person may have had the account should look at them. Nothing is said to an account with none.
+    Best-effort, after the commit: it never undoes the reset or the change."""
     try:
         notice = _ssh_key_reminder(db, user, changed=changed)
         if notice:
@@ -10061,11 +10080,25 @@ def _send_ssh_key_reminders(notices) -> None:
 _after_commit_work.handler(_SSH_KEY_REMINDERS, _send_ssh_key_reminders)
 
 
+def _passkeys_that_stay(db, user) -> dict:
+    """For the answer to whoever has just set a new password for ``user``: the passkeys that sign the account in
+    without it (:func:`_passkeys_that_sign_in_alone`), named, or nothing at all where there are none. The page says so
+    there and then: the notice in the app can be dismissed by anybody else who can sign in. Best-effort: the password
+    is set."""
+    try:
+        keys = _passkeys_that_sign_in_alone(db, user)
+        return {"passkeys_that_stay": keys} if keys else {}
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ the passkeys an account keeps could not be read: {type(e).__name__}")
+        return {}
+
+
 @app.post("/reset/{token}")
 async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db: Session = Depends(get_db)):
     """Public: set a new password using a valid reset token. Single-use (atomic claim); revokes the
     user's sessions so a stolen session can't outlive the reset. Rate-limited fail-closed per IP AND
-    per token-prefix."""
+    per token-prefix. The answer names the passkeys that go on signing the account in without the password
+    (``passkeys_that_stay``), to nobody but whoever has just set the password with a link that was valid."""
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
     from app.core.password_reset import token_prefix
     from app.core.security import hash_password
@@ -10162,7 +10195,7 @@ async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db:
     except Exception:  # noqa: BLE001
         pass
     _remind_of_ssh_keys(db, user)
-    return {"ok": True}
+    return {"ok": True, **_passkeys_that_stay(db, user)}
 
 
 @app.post("/auth/signup")
@@ -11197,10 +11230,13 @@ async def second_factor_login_verify(
             if recovery_used:
                 AuditLogger(db).log_action(action="second_factor_recovery_used", status="success", user=user,
                                            ip_address=client_ip, details={})
+                from app.api import sso_router as sso_routes
+                said = (f"A recovery code was used to sign in{f' from {client_ip}' if client_ip else ''}. "
+                        + sso_routes.owners_advice(user, undo="make new recovery codes under Your account"))
                 _notify_users([str(user.id)], "second_factor_recovery_used",
-                              title="A recovery code was used to sign in",
-                              body="A recovery code was used to sign in" + (f" from {client_ip}" if client_ip else ""),
-                              target=account_targets.SIGN_IN)
+                              title="A recovery code was used to sign in", body=said, target=account_targets.SIGN_IN)
+                # By email too: whoever signed in with it can dismiss the one in the app.
+                _email_about_the_sign_in(db, user.email, user.username, said)
         except Exception:  # noqa: BLE001
             pass
         return session_answer(request, {"recovery_code_used": recovery_used,
@@ -14181,6 +14217,7 @@ async def update_own_account(
         if "password" in changes:
             # As after a reset by link: the new password left the account's passkeys and SSH keys where they were.
             _remind_of_ssh_keys(db, user, changed=True)
+            answer.passkeys_that_stay = _passkeys_that_stay(db, user).get("passkeys_that_stay")
         return answer
 
     # With no current password nothing is checked, hashed or spent (a password or an address is changed only with it).
@@ -15724,13 +15761,8 @@ def _passkey_notice(db, user, title: str, change: str, *, removed: bool = False,
         _notify_users([str(user.id)], "account_changed", title=title, body=said, target=target)
     except Exception as e:      # noqa: BLE001
         print(f"⚠ passkey notice skipped: {type(e).__name__}")
-    try:
-        if (user.email or "").strip():
-            # The email says what the notice says: the change, and what to do about it.
-            _fire_action_email(db, "sign_in_method_changed", email=user.email, username=user.username,
-                               action_context={"change": said, "when": _change_time_text()})
-    except Exception as e:      # noqa: BLE001
-        print(f"⚠ passkey email skipped: {type(e).__name__}")
+    # The email says what the notice says: the change, and what to do about it.
+    _email_about_the_sign_in(db, user.email, user.username, said)
 
 
 def _passkey_last_factor_refusal(db, user, row) -> Optional[str]:
@@ -16485,11 +16517,13 @@ def _passkey_may_have_been_copied(db, user, request, what: str, row=None) -> Non
         said = (f"{what} with one of your passkeys was refused because its counter went backwards: someone may hold "
                 f"a copy of it. Under Your account, remove the passkey you used and add a new one{password}.")
     day = datetime.utcnow().date().isoformat()
+    said += " If you did not just try this, tell an administrator."
     try:
-        _notify_users([str(user.id)], "security", title="A passkey may have been copied",
-                      body=f"{said} If you did not just try this, tell an administrator.",
-                      target=account_targets.SIGN_IN,
-                      dedup_prefix=f"passkey_cloned:{row.id if row is not None else user.id}:{day}")
+        # By email too, once a day as in the app: whoever holds the copy may be signed in, and dismiss that one.
+        if _notify_users([str(user.id)], "security", title="A passkey may have been copied", body=said,
+                         target=account_targets.SIGN_IN,
+                         dedup_prefix=f"passkey_cloned:{row.id if row is not None else user.id}:{day}"):
+            _email_about_the_sign_in(db, user.email, user.username, said)
     except Exception as e:      # noqa: BLE001
         print(f"⚠ passkey notice skipped: {type(e).__name__}")
 
@@ -17876,12 +17910,17 @@ async def update_user(
             _announce_held_change(db, outcome.change, user)
         answer = _with_details(db, current_user, UserResponse.model_validate(user), user.id)
         answer.promotion_password_reset = handed_over
+        if any(kind == "password" for kind, _outcome in made):
+            answer = answer.model_copy(update=_passkeys_that_stay(db, user))
         body = answer.model_dump(mode="json")
         body["held_changes"] = [_held_body(o, user, current_user.id) for o in held]
         body["message"] = " ".join(h["message"] for h in body["held_changes"])
         return JSONResponse(status_code=202, content=body)
     answer = _with_details(db, current_user, UserResponse.model_validate(user), user.id)
     answer.promotion_password_reset = handed_over
+    if any(kind == "password" for kind, _outcome in made):
+        # A new password is no answer to a passkey somebody made with the old one: whoever set it is told.
+        answer = answer.model_copy(update=_passkeys_that_stay(db, user))
     return answer
 
 

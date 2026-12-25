@@ -806,6 +806,9 @@ def test_a_copied_passkey_is_told_once_a_day_by_its_name_with_advice_that_fits(m
                 made.append(uid)
         return made
     monkeypatch.setattr(S, "_notify_users", notify)
+    mailed = []
+    monkeypatch.setattr(S, "_fire_action_email", lambda db, key, *, email, username=None, action_context=None:
+                        mailed.append((key, email, action_context["change"])))
     request = types.SimpleNamespace(headers={}, client=types.SimpleNamespace(host="192.0.2.7"))
     key = types.SimpleNamespace(id=uuid.uuid4(), user_id=alice.id, label="yubikey")
     days = {datetime.utcnow().date().isoformat()}
@@ -820,6 +823,8 @@ def test_a_copied_passkey_is_told_once_a_day_by_its_name_with_advice_that_fits(m
     assert body == ('A sign-in with your passkey "yubikey" was refused because its counter went backwards: someone '
                     'may hold a copy of it. Remove "yubikey" under Your account and add a new one, and change your '
                     'password. If you did not just try this, tell an administrator.')
+    # By email too, as often: whoever holds the copy may be signed in, and dismiss the one in the app.
+    assert mailed == [("sign_in_method_changed", alice.email, body)] and alice.email
     # An account that signs in only through its provider has no password anybody types: nothing is said of one.
     written.clear()
     unnamed = types.SimpleNamespace(id=uuid.uuid4(), user_id=sam.id, label=None)
