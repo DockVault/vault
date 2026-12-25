@@ -101,6 +101,13 @@ def test_the_numbers_are_bounded_and_a_store_that_fails_stops_nothing(seen):
     assert seen["badStore"] == [[_id(5002), 1]]
 
 
+def test_a_yes_is_for_the_notes_there_were_with_their_words(seen):
+    """Not for the same letters shared out another way between title and text, not for another note, not for one known
+    as encrypted until the person says that this is right. Signed out, the yes stays without a hash."""
+    assert seen["yes"] == [False, 0, True, False, 1, 1, 0, "readable", 1, ""]
+    assert seen["yesAfter"] == ['{"old":[],"later":""}', False]
+
+
 def test_signing_out_leaves_numbers_and_nothing_else(seen):
     assert seen["signedOut"] == {"can": False, "account": None, "numbers": 1}
     assert seen["somebodyElse"] == {"mine": 0, "theirs": [[_id(1), 1]]}

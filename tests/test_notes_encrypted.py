@@ -384,6 +384,19 @@ def test_what_waits_beside_goes_with_a_change_of_the_text_and_stays_with_none(w,
     assert row(w, one)["body"] == "two" and row(w, one)["key"] is None and row(w, one)["whose"] is None
 
 
+def test_a_version_of_an_older_text_never_becomes_the_note(w, ann):
+    """However it came to stand beside a later one, and though its bytes are named rightly: the later words would be
+    gone. Mutation: the check of what stands beside left out of the confirmation: caught."""
+    one, sealed = readable(w, ann), sn.sealed()
+    beside(w, ann, one, sealed=sealed)
+    with w.factory() as db:
+        note = db.get(m.Note, uuid.UUID(one))
+        note.revision, note.body = 2, "later words"
+        db.commit()
+    assert reason(confirm(w, ann, one, sealed, revision=2)) == "beside_changed"
+    assert row(w, one)["body"] == "later words" and row(w, one)["at"] is None
+
+
 def test_an_encrypted_note_takes_nothing_beside_it(w, ann):
     one = encrypted(w, ann)
     before = row(w, one)

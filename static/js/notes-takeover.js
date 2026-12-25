@@ -6,6 +6,10 @@
  * Broken off anywhere, a note is readable as before or its encrypted version was opened here and found to hold the
  * same words. A note changed meanwhile, on this page or another device, is left to the next round.
  *
+ * Only what was there when the person said yes in this browser is taken, with the very words it had then
+ * (EncryptedNotes.agreed): encrypted, a note counts as written by them. The rest waits for another yes, which
+ * static/js/notes-encrypted-page.js asks for, with their number.
+ *
  * Loaded with the notes page's modules, before app.js, whose key it uses at call time.
  */
 'use strict';
@@ -38,7 +42,6 @@ const NotesTakeOver = (() => {
     /** One note: true when it is encrypted, false when it was changed meanwhile and may come again. */
     async function one(ctx, note, counts) {
         const { id, revision } = note;
-        const path = `/notes/${id}`;
         const words = { title: note.title || '', body: note.body || '' };
         const savedAt = timeOf(note.updated_at);
         let moved = false;
@@ -53,10 +56,10 @@ const NotesTakeOver = (() => {
         try {
             await ctx.item({
                 write: async () => {
-                    said(await ctx.call('PUT', `${path}/beside`, { revision, sealed: made.sealed }));
+                    said(await ctx.call('PUT', `/notes/${note.id}/beside`, { revision, sealed: made.sealed }));
                 },
                 readBack: async () => {
-                    const answer = await ctx.call('GET', `${path}/beside`);
+                    const answer = await ctx.call('GET', `/notes/${note.id}/beside`);
                     said(answer);
                     const there = answer.data;
                     if (there.revision !== revision) {
@@ -68,7 +71,7 @@ const NotesTakeOver = (() => {
                     return read.title === words.title && read.body === words.body && read.savedAt === savedAt;
                 },
                 giveUpOld: async () => {
-                    said(await ctx.call('POST', `${path}/beside/confirm`, { revision, sha256: read.hash }));
+                    said(await ctx.call('POST', `/notes/${note.id}/beside/confirm`, { revision, sha256: read.hash }));
                 },
                 itemsDone: counts.done + 1, itemsTotal: counts.total,
             });
@@ -86,14 +89,18 @@ const NotesTakeOver = (() => {
         let broken = null;          // the first note that did not come back as it was: the others go on
         const failed = new Set();
         let left = 0;               // of the last round: changed meanwhile
+        let others = [];            // and those nobody said yes to
         try {
             for (let round = 0; round < ROUNDS; round++) {
                 const answer = await ctx.call('GET', '/notes');
                 if (answer.status !== 200 || !answer.data || !Array.isArray(answer.data.notes)) {
                     ctx.fail(`notes.refused-${answer.status}`);
                 }
-                const todo = answer.data.notes.filter((n) => n && !n.encrypted && !failed.has(n.id));
+                const readable = answer.data.notes.filter((n) => n && !n.encrypted);
+                const todo = (await EncryptedNotes.agreed(readable)).filter((n) => !failed.has(n.id));
+                others = readable.filter((n) => !todo.includes(n));
                 left = 0;
+                EncryptedNotes.stillOld(new Set(readable.map((n) => n.id)));
                 if (!todo.length) break;
                 const total = before + done + todo.length + failed.size;
                 for (const note of todo) {
@@ -110,11 +117,13 @@ const NotesTakeOver = (() => {
         } catch (error) {
             if (!(error instanceof Ended)) throw error;
             left = 0;
+            others = [];
         } finally {
             if (done) NotesPage.tookOver();
         }
         if (broken) throw broken;
         if (left) ctx.fail('notes.changing');       // the next unlock goes on
+        if (others.length) await ctx.leave();
     }
 
     return Object.freeze({ run });

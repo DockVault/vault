@@ -7,13 +7,16 @@
 // tests/test_notes_takeover.py. An answer with `then` tells what happens here right after it arrived: "lock" (the
 // key), "sign-out", or "corrupt" (this browser's library opens other words than it was given, from now on).
 //
-//   notes_takeover.js <file>   {pem, account, again}: one unlock on one page; with `again` the key is unlocked once
-//                              more after the run. The last line is {ok, tasks, shown, tookOver, console}.
+//   notes_takeover.js <file>   {pem, account, again, yes, known}: one unlock on one page; with `again` the key is
+//                              unlocked once more after the run. The person said yes in this browser when the notes
+//                              were those of `yes`, or, where it is null, as the server lists them first; false: never
+//                              here. `known`: ids this browser has seen encrypted. The last line is
+//                              {ok, tasks, shown, tookOver, console, left}: `left`, what of the yes is still open.
 
 const fs = require('fs');
 const { webcrypto } = require('crypto');
 
-const { pem, account, again } = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const { pem, account, again, yes, known } = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const written = [];
 for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
     console[level] = (...args) => { written.push(`${level}: ${args.join(' ')}`); };
@@ -26,6 +29,8 @@ global.localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), setI
 const Library = require('../../static/js/ecc_crypto.js');
 const lib = new Library();
 const zk = global.zkState = { privateKey: null };
+global.currentUser = { id: account };
+if (known) kept.set('dv-note-revisions:' + account, JSON.stringify(known.map((id) => [id, 7, 'f'.repeat(32)])));
 let tookOver = 0;
 global.eccLib = () => lib;
 global.NotesPage = { tookOver: () => { tookOver += 1; } };
@@ -66,11 +71,13 @@ async function unlock() {
 (async () => {
     let answer;
     try {
+        if (yes !== false) await N.sayYes(yes || (await request('GET', '/notes')).data.notes);
         const tasks = [await unlock()];
         if (again) tasks.push(await unlock());
         const answered = await request('GET', '/notes');
         const shown = answered.data.notes.map(N.view).map((n) => [n.title, n.body, n.sealedState, n.savedAt || null]);
-        answer = { ok: true, tasks, shown, tookOver, console: written };
+        const left = (JSON.parse(kept.get('dv-note-yes:' + account) || 'null') || { old: [] }).old.map(([id]) => id);
+        answer = { ok: true, tasks, shown, tookOver, console: written, left };
     } catch (error) {
         answer = { ok: false, error: String((error && error.stack) || error), console: written };
     }

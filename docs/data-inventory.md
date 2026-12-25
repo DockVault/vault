@@ -739,6 +739,11 @@ Whoever uses the browser next can read from it that this account has encrypted n
 often each was changed; never a title, a text or a time. Deleting a note removes its line; clearing the site's data in
 the browser removes them all. The opened titles and texts are in the page's memory only and go when the encryption key
 is locked, at sign-out and when the page is closed.
+`dv-note-yes:<account id>`, also in local storage, says that this person chose in this browser to encrypt their notes.
+While notes from before are still to be encrypted, it holds each one's id and the SHA-256 of its title and text, so that
+nothing else is encrypted as written by them. A hash goes once its note is encrypted or deleted, and all of them at
+sign-out, since a short text could be guessed from it; the choice itself stays after signing out. The hash of a question
+that was put off stays with it, made over all the notes it was about.
 
 A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is said on the
 sign-in screen (**new in 0.41.0**) and sent again while the page stays open: when the browser is back online, after

@@ -142,6 +142,7 @@ const _refreshAccountKeypairFlag = async () => {};
 // The page's pauses before a list is asked for again: noted, and over at once.
 const paused = [];
 globalThis.setTimeout = ((real) => (fn, ms) => { paused.push(ms); return real(fn, 0); })(globalThis.setTimeout);
+const _noteShown = (n) => n;
 const _noteCard = (n) => ({ text: n.title }), _noteLinkCard = _noteCard;
 let links = null, whole = true, tries = 0, shownError = null;
 const showError = (text) => { shownError = text; };
@@ -172,7 +173,8 @@ def test_the_lists_of_notes_wait_too_and_links_that_could_not_be_read_are_never_
                                                        + _function("renderNotes")))
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
-    assert out["asked"] == [["/notes", True], ["/notes/received", True], ["/note-links", True]]
+    assert out["asked"] == [["/notes", True], ["/notes/received", True], ["/note-links", True],
+                            ["/zk-enabled", False]]
     assert out["mine"] == ["/notes"], "the notes are there without the links"
     assert "could not be loaded" in out["missing"][0] and "No public links" in out["none"][0]
     assert out["one"] == ["one"]

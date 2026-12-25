@@ -37,6 +37,8 @@
  * - stops quietly, with nothing reported, when the lease is lost or held by another app (409 lease_lost or
  *   lease_held), and when the vault's keys moved on (409 generation_old: its team generation or its key epoch, which
  *   every step on a vault carries back as listed): the next sign-in takes it again;
+ * - reports "waiting" when the handler leaves what is left to the person's answer (ctx.leave): no failure, and the next
+ *   run on this page goes on with the same turn;
  * - reports "done" when the handler returns; the server decides whether it is, and a "done" it does not bear out
  *   counts as a failure there, like any other.
  *
@@ -69,7 +71,9 @@ const ClientTasks = (() => {
     const JWK_PRIVATE = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'];
 
     // The notes from before the person chose to encrypt them (static/js/notes-takeover.js).
-    const encryptNotes = (ctx) => NotesTakeOver.run(ctx);
+    async function encryptNotes(ctx) {
+        await NotesTakeOver.run(ctx);
+    }
 
     const HANDLERS = [
 // @@ begin client task handlers
@@ -429,6 +433,12 @@ const ClientTasks = (() => {
                 cursor: task.cursor == null ? null : task.cursor,
                 call, item, progress,
                 fail(code) { throw codeError(code); },
+                async leave() {
+                    await live();
+                    await report({ state: 'waiting' });
+                    kept[task.id] = leaseId;
+                    stop('left');
+                },
             });
 
             try {

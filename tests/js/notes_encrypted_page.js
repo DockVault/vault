@@ -74,7 +74,8 @@ const lib = new Library();
 const N = global.EncryptedNotes = require('../../static/js/notes-encrypted.js');
 const P = require('../../static/js/notes-encrypted-page.js');
 
-for (const id of ['notes-section', 'notes-list', 'notes-state', 'notes-lock-btn', 'note-view-modal']) {
+for (const id of ['notes-section', 'notes-list', 'notes-state', 'notes-readable-again', 'note-editor-who',
+    'notes-lock-btn', 'note-view-modal']) {
     const el = document.createElement(id === 'notes-lock-btn' ? 'button' : 'div');
     el.id = id;
     if (id.endsWith('-modal')) el.classList.add('modal');
@@ -95,9 +96,10 @@ Object.assign(global, {
     showError: text => t.said.push(['error', text]), showSuccess: text => t.said.push(['success', text]),
     showWarning: text => t.said.push(['warning', text]), clientTasksAt: at => t.said.push(['tasks', at]),
     openEncryptionKeyModal: () => t.said.push(['key page']),
-    showConfirm: async (text, title) => { t.asked.push(title); return t.answers[title] === true; },
-    Dialogs: { build: ({ title, actions }) => {
+    showConfirm: async (text, title) => { t.asked.push(title); t.words = text; return t.answers[title] === true; },
+    Dialogs: { build: ({ title, actions, body }) => {
         t.asked.push(title);
+        t.words = body.map(e => (e.children.length ? e.children : [e]).map(c => c.textContent).join('|')).join(' ');
         const one = actions.find(a => a.label === t.answers[title]);
         return { result: Promise.resolve(one ? one.value : null) };
     } },
@@ -178,6 +180,19 @@ async function elsewhere(title, body, id = randomUUID(), revision = 1) {
         text: Buffer.from(one.sealedText).toString('base64') } });
     return id;
 }
+
+// What this browser keeps of the yes: the notes it was for that are not encrypted yet.
+const agreed = () => {
+    const kept = JSON.parse(localStorage.getItem('dv-note-yes:' + ME) || 'null');
+    return kept && kept.old.map(([id]) => id);
+};
+const button = (box, label) => box.querySelectorAll('button').find(b => b.textContent === label);
+const keyPage = async () => {
+    const box = document.createElement('div');
+    document.body.appendChild(box);
+    await P.drawChoice(box);
+    return box;
+};
 
 // What is kept of a note, opened as another device would.
 async function opened(id) {
@@ -335,6 +350,7 @@ const SCENARIOS = {
         const after = async (name, sealed, change) => {
             server = new Server();
             server.policy.choice = sealed ? 'on' : 'later';
+            if (!sealed) N.sayNo();
             if (sealed) await elsewhere('one', '', ME); else note('one', '');
             await loadNotes();
             const edited = editorOf(state.notes[0]);
@@ -474,6 +490,23 @@ const SCENARIOS = {
         return { cards: cards(), state: by('notes-state').hidden, said: t.said };
     },
 
+    async who_locked_it_is_not_asked_at_once() {
+        await elsewhere('one', 'x');
+        await zkEnsureUnlocked('x');
+        const before = t.passphrases.length;
+        lock();
+        await loadNotes();
+        await loadNotes();
+        return { asked: t.passphrases.length - before, button: by('notes-lock-btn').textContent };
+    },
+
+    async why_a_note_does_not_open_is_not_guessed() {
+        const words = (named) => {
+            return P.wordsFor({ sealedState: 'failed', failed: 'WRAP_FAILED', ...named });
+        };
+        return [words({ otherKey: true, keyNamed: true }), words({ keyNamed: true }), words({})];
+    },
+
     async a_browser_that_cannot_is_told_once() {
         await elsewhere('one', 'x');
         const right = lib.openNote;
@@ -550,7 +583,183 @@ const SCENARIOS = {
         note('plain', '');
         t.answers['Encrypt your notes?'] = 'Encrypt my notes';
         await loadNotes();
-        return { choice: server.policy.choice, passphrases: t.passphrases, said: t.said, asked: t.asked };
+        return { choice: server.policy.choice, passphrases: t.passphrases, said: t.said, asked: t.asked,
+            words: t.words, agreed: agreed() };
+    },
+
+    // The yes covered one note. Another turns up as readable, with a word on the server's side of it.
+    async a_note_found_later_waits_for_a_yes_of_its_own() {
+        server.policy.choice = null;
+        note('mine', '');
+        t.answers['Encrypt your notes?'] = 'Encrypt my notes';
+        await loadNotes();
+        let signedOut = null;
+        const tasks = () => t.said.filter(([kind]) => kind === 'tasks').length;
+        const first = tasks();
+        // Another tab of the same browser later on, the first note not encrypted yet.
+        const tab = async () => {
+            const yes = localStorage.getItem('dv-note-yes:' + ME);
+            lock();
+            P.signedOut();
+            signedOut = agreed();
+            localStorage.setItem('dv-note-yes:' + ME, yes);     // another tab is no sign-out
+            P.policyIs(server.settings());
+            await loadNotes();
+            await zkEnsureUnlocked('x');
+            await rest();
+        };
+        await tab();
+        const left = { asked: t.asked.length, tasks: tasks() };
+        const late = randomUUID();
+        note('found', 'words', late);
+        await tab();
+        const closed = { asked: t.asked.slice(1), words: t.words, agreed: agreed().length };
+        t.answers['Encrypt 1 more note?'] = 'Not now';
+        await tab();
+        await tab();
+        const later = { asked: t.asked.length, agreed: agreed().length };
+        // Its words are other ones now, so what was put off is another question.
+        note('found', 'other words', late, 2);
+        t.answers['Encrypt 1 more note?'] = 'Encrypt it';
+        const before = tasks();
+        await tab();
+        return { first, left, closed, later, yes: { asked: t.asked.length, agreed: agreed().length,
+            tasks: tasks() - before }, signedOut };
+    },
+
+    async the_key_page_encrypts_the_rest_by_name() {
+        for (let i = 1; i <= 7; i++) note('note ' + i, '', randomUUID());
+        await elsewhere('sealed', '');
+        await loadNotes();
+        const box = await keyPage();
+        const before = box.children[0].children[0].textContent;
+        t.answers['Encrypt 7 more notes?'] = 'Encrypt 7 notes';
+        button(box, 'Encrypt the other 7 notes').click();
+        await rest();
+        await rest();
+        box.remove();
+        return { before, words: t.words, agreed: agreed().length, tasks: t.said };
+    },
+
+    // A yes on the key page, for the notes there are at that moment; and another device that said it.
+    async the_key_page_asks_the_same_question() {
+        server.policy.choice = 'later';
+        note('one', '');
+        await loadNotes();
+        const none = agreed();
+        const box = await keyPage();
+        t.answers['Encrypt your notes?'] = 'Encrypt my notes';
+        button(box, 'Encrypt my notes').click();
+        await rest();
+        await rest();
+        box.remove();
+        return { none, asked: t.asked, agreed: agreed(), choice: server.policy.choice };
+    },
+
+    async an_encrypted_note_that_comes_back_readable_is_told() {
+        const id = await elsewhere('one', 'x', undefined, 4);
+        await loadNotes();
+        note('the account is', 'XX99', id, 5);
+        await loadNotes();
+        const box = by('notes-readable-again');
+        const shown = { card: cards()[0], box: box.textContent, hidden: box.hidden, asked: t.asked.slice(),
+            older: N.view(state.notes[0]).older, edit: P.wordsBeforeEdit(N.view(state.notes[0])) };
+        lock();                                 // also where the key is not open, and after a sign-out
+        P.signedOut();
+        await loadNotes();
+        const again = N.view(state.notes[0]).older;
+        const page = await keyPage();
+        button(page, 'Encrypt the other note').click();
+        await rest();
+        page.remove();
+        const tasks = t.said.filter(([kind]) => kind === 'tasks').length;
+        button(box, 'I made them readable').click();
+        return { shown, again, tasks, said: t.said, after: cards(), hidden: box.hidden };
+    },
+
+    // The server's data was put back from before the choice. And the list the question needs did not come at first.
+    async asked_again_the_answer_counts_again() {
+        await loadNotes();
+        await zkEnsureUnlocked('x');
+        await rest();
+        const first = N.saidYes();
+        server.policy.choice = null;
+        let gets = 0;
+        t.before = (method, route) => {
+            if (method === 'GET' && route === '/notes' && ++gets === 2) throw new Error('busy');
+        };
+        t.answers['Encrypt your notes?'] = 'Not now';
+        await loadNotes();
+        await rest();
+        const failed = t.asked.slice();
+        t.before = null;
+        await loadNotes();
+        await rest();
+        return { first, failed, asked: t.asked, choice: server.policy.choice, yes: N.saidYes() };
+    },
+
+    async made_readable_here_is_no_surprise() {
+        await elsewhere('one', 'x');
+        await loadNotes();
+        const box = await keyPage();
+        t.answers['Stop encrypting your notes?'] = true;
+        button(box, 'Stop encrypting my notes').click();
+        await rest();
+        await rest();
+        box.remove();
+        await loadNotes();
+        await P.send(editorOf(null), { title: 'plain', body: '' });
+        return { cards: cards(), hidden: by('notes-readable-again').hidden, asked: t.asked, yes: agreed() };
+    },
+
+    // The person's yes, and then the server says that they thought better of it, or offers it no more.
+    async a_note_goes_out_readable_only_with_their_word() {
+        const out = {};
+        for (const [name, change] of [['later', { choice: 'later' }], ['off', { offered: false }]]) {
+            server = new Server();
+            localStorage.clear();
+            t.asked = [];
+            await loadNotes();
+            await zkEnsureUnlocked('x');
+            await rest();
+            state.noteEdited = editorOf(null);
+            P.sayWhoReads();
+            const before = by('note-editor-who').textContent;
+            Object.assign(server.policy, change);
+            await loadNotes();
+            const error = await refused(() => P.send(editorOf(null), { title: 'secret', body: '' }));
+            const sent = server.sent.length;
+            t.answers['Save this note unencrypted?'] = true;
+            const now = by('note-editor-who').textContent;         // nobody opened it again
+            state.noteEdited = null;
+            await P.send(editorOf(null), { title: 'plain', body: '' });
+            const words = t.words;
+            await P.send(editorOf(null), { title: 'plain', body: '' });
+            t.answers = {};
+            out[name] = { before, now, error, sent, asked: t.asked, words, notes: server.notes.size };
+        }
+        return out;
+    },
+
+    // The answer to a save names another number, or another note, than the one it was encrypted for.
+    async an_answer_about_something_else_is_none() {
+        const id = await elsewhere('one', '', undefined, 2);
+        const first = { ...server.notes.get(id) };
+        await loadNotes();
+        const edited = editorOf(state.notes[0]);
+        const right = server.shown;
+        server.shown = n => ({ ...right.call(server, n), revision: 1 });
+        const number = await refused(() => P.send(edited, { title: 'two', body: '' }));
+        server.shown = n => ({ ...right.call(server, n), id: ME });
+        edited.lost = null;
+        edited.revision = 3;
+        edited.hash = '';
+        const other = await refused(() => P.send(edited, { title: 'three', body: '' }));
+        delete server.shown;
+        const answer = await P.send(edited, { title: 'three', body: '' });      // looked up, and there
+        server.notes.set(id, { ...first, revision: 2 });
+        await loadNotes();
+        return { number, other, revision: answer.revision, older: N.view(state.notes[0]).older };
     },
 
     async the_question_waits_for_an_open_dialog_and_for_notes() {

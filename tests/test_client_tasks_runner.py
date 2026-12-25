@@ -27,6 +27,8 @@ HARNESS = Path(__file__).parent / "js" / "client_tasks.js"
 SCRIPT = ROOT / "static" / "js" / "client_tasks.js"
 APP = ROOT / "static" / "js" / "app.js"
 INDEX = ROOT / "static" / "index.html"
+# The scripts whose run() a handler hands over to: read whole, against that handler's routes.
+MODULES = {"NotesTakeOver": ROOT / "static" / "js" / "notes-takeover.js"}
 
 # A unit as GET /client-tasks/mine lists it, and the routes of the test handler.
 TASK = {"id": "u1", "key": "test.items", "version": 1, "scope": "user", "mode": "background", "needs": [],
@@ -450,10 +452,11 @@ def _reached(functions, run):
     return bodies
 
 
-def handler_route_problems(text):
+def handler_route_problems(text, modules=None):
     """What a listed handler of ``text`` does that its declared routes do not allow, read from its function: any
     other way to the network, and a ctx.call whose method or path is not a literal matching a declared route."""
     routes = ct.parse_browser_routes(text)
+    modules = {name: path.read_text(encoding="utf-8") for name, path in MODULES.items()} | (modules or {})
     listed = text.split(ct.BEGIN_MARKER, 1)[1].split(ct.END_MARKER, 1)[0]
     entries = re.findall(r"key: '([^']+)', version: ([0-9]+), routes: \[[^\]]*\], run: ([A-Za-z0-9_$]+)", listed)
     runs = {(key, int(version)): run for key, version, run in entries}
@@ -464,6 +467,7 @@ def handler_route_problems(text):
             problems.append(f"{ident}: its function {run} is not declared in the script")
             continue
         bodies = _reached(functions, run)
+        bodies += [source for name, source in modules.items() if any(f"{name}.run(" in body for body in bodies)]
         if any(NETWORK.search(body) for body in bodies):
             problems.append(f"{ident}: reaches the network other than through ctx.call")
         patterns = []
@@ -530,6 +534,10 @@ def test_the_static_route_check_reads_each_handlers_calls_against_its_routes():
         name = "putIt(ctx)" if "putIt" in helper else "sendIt()"
         function = helper + "    async function moveItems(ctx) {\n        await " + name + ";\n    }"
         assert handler_route_problems(_with_handler(entry, function)), case
+    handed_over = "    async function moveItems(ctx) {\n        await Elsewhere.run(ctx);\n    }"
+    assert handler_route_problems(_with_handler(entry, handed_over), {"Elsewhere": good}) == []
+    for case, line in bad.items():
+        assert handler_route_problems(_with_handler(entry, handed_over), {"Elsewhere": line}), case
     assert handler_route_problems(_with_handler(entry, "")) == [
         "('test.items', 1): its function moveItems is not declared in the script"]
 
@@ -572,9 +580,10 @@ def test_an_entry_without_its_routes_in_the_one_form_is_refused():
         with pytest.raises(ct.ClientTaskContractError):
             ct.parse_browser_routes(text.replace(ct.BEGIN_MARKER + "\n", ct.BEGIN_MARKER + "\n" + line + "\n", 1))
             pytest.fail(line)
+    shipped = ct.parse_browser_routes(text)
     line = "    { key: 'a.b', version: 2, routes: ['GET /a/{id}', 'PUT /b'], run: f },"
     assert ct.parse_browser_routes(text.replace(ct.BEGIN_MARKER + "\n", ct.BEGIN_MARKER + "\n" + line + "\n", 1)) \
-        == {("a.b", 2): frozenset({"GET /a/{id}", "PUT /b"})}
+        == shipped | {("a.b", 2): frozenset({"GET /a/{id}", "PUT /b"})}
 
 
 def test_the_runner_refuses_a_handler_without_its_routes(tmp_path):

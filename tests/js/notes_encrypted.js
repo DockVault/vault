@@ -171,7 +171,21 @@ const said = async (run) => {
     out.badStore = seen().map(r => r.slice(0, 2));
 
     // Signed out: no key, no text; the numbers stay. Another person on this computer has a list of their own.
+    const plain = { id: idOf(70), encrypted: false, revision: 1, title: 'a', body: 'b' };
+    out.yes = [N.saidYes(), (await N.agreed([plain])).length];
+    global.full = true;                             // a browser that keeps nothing: for this page alone
+    await N.sayYes([plain]);
+    out.yes.push(N.saidYes(), store.has('dv-note-yes:' + ME), (await N.agreed([plain])).length);
+    global.full = false;
+    await N.sayYes([plain]);
+    out.yes.push((await N.agreed([plain, { ...plain, title: 'ab', body: '' }, { ...plain, id: idOf(71) }])).length);
+    store.set('dv-note-revisions:' + ME, JSON.stringify([...seen(), [plain.id, 1, 'f'.repeat(32)]]));
+    N.deleted(idOf(72), ME);                        // read again
+    out.yes.push((await N.agreed([plain])).length, N.view(plain).older);
+    N.accept(plain);
+    out.yes.push((await N.agreed([plain])).length, N.view(plain).older);
     N.signedOut();
+    out.yesAfter = [store.get('dv-note-yes:' + ME), N.saidYes()];
     out.signedOut = { can: N.canSeal(), account: N.account(), numbers: seen().length };
     const [some] = seen()[0];
     N.deleted(some, ME);                            // the key was never opened since the sign-in

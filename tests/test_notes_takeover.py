@@ -66,15 +66,17 @@ def ann(w, clock, monkeypatch):                                                 
     return who
 
 
-def page(w, who, tmp_path, *, before=None, after=None, again=False):                          # noqa: F811
+def page(w, who, tmp_path, *, before=None, after=None, again=False, yes=None, known=None):    # noqa: F811
     """One unlock in one page. ``before(method, path)`` runs ahead of a request and may answer in the server's place;
     ``after(method, path)`` runs once the server did it and may say what becomes of the page: "closed" ends it with
-    the answer on its way, "lost" loses the answer, and the rest is the harness's. Returns (what it says at the end or
-    None where it was closed, the requests)."""
+    the answer on its way, "lost" loses the answer, and the rest is the harness's. ``yes``: the notes there were when
+    the person said yes in this browser, by default those there are now; False: they never did here. Returns
+    (what it says at the end or None where it was closed, the requests)."""
     node = shutil.which("node")
     assert node, "Node is required: the task cannot be skipped into passing"
     given = tmp_path / "page.json"
-    given.write_text(json.dumps({"pem": PEM, "account": str(who), "again": again}), encoding="utf-8")
+    given.write_text(json.dumps({"pem": PEM, "account": str(who), "again": again, "yes": yes, "known": known}),
+                     encoding="utf-8")
     requests = []
     with (tmp_path / "page.err").open("w", encoding="utf-8") as errors, subprocess.Popen(
             [node, str(HARNESS), str(given)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, text=True,
@@ -191,8 +193,8 @@ def test_locked_midway_it_waits_counts_no_failure_and_goes_on_at_once(w, ann, tm
     assert all_there(w, ann) == 4 and unit(w)[2:] == (0, None)
 
 
-def test_a_note_changed_meanwhile_keeps_the_change_and_comes_again(w, ann, tmp_path):          # noqa: F811
-    """On another device, after each of the steps."""
+def test_a_note_changed_meanwhile_keeps_the_change_and_waits_for_another_yes(w, ann, tmp_path):  # noqa: F811
+    """On another device, after each of the steps. What it says now was not there at the yes."""
     changed = []
 
     def change(method, path):
@@ -203,19 +205,26 @@ def test_a_note_changed_meanwhile_keeps_the_change_and_comes_again(w, ann, tmp_p
             assert ask(w, ann, "PATCH", f"/notes/{note}", title="changed", body=method, revision=1)[0] == 200
             w.notes[note] = ("changed", method)
     said, _ = page(w, ann, tmp_path, before=change)
-    assert len(changed) == 3 and all_there(w, ann) == 4
-    assert said["tasks"][0][0][0] == "done"
+    assert len(changed) == 3 and all_there(w, ann) == 1
+    assert said["tasks"][0][0][0] == "left" and unit(w) == ("waiting", 1, 0, None)
+    with w.factory() as db:                 # another page's turn: this one takes it when it runs out
+        db.query(m.ClientTaskProgress).update({"lease_until": datetime(2020, 1, 1)})
+        db.commit()
+    said, _ = page(w, ann, tmp_path)
+    assert all_there(w, ann) == 4 and said["tasks"][0][0][0] == "done"
     assert sorted(row(w, note)["revision"] for note in w.notes) == [1, 2, 2, 2]
 
 
-def test_a_note_that_changes_all_the_time_is_left_readable_for_the_next_unlock(w, ann, tmp_path):  # noqa: F811
-    one = next(iter(w.notes))
+def test_a_note_saved_all_the_time_is_left_readable_for_the_next_unlock(w, ann, tmp_path):    # noqa: F811
+    """Back to the very same words, so it stays one the person said yes to."""
+    one = next(note for note, (title, _) in w.notes.items() if title == "long")
     count = [1]
 
     def change(method, path):
         if path == f"/notes/{one}/beside" and method == "PUT":
-            assert ask(w, ann, "PATCH", f"/notes/{one}", body=str(count[0]), revision=count[0])[0] == 200
-            w.notes[one] = (w.notes[one][0].strip(), str(count[0]))
+            for title in ("other", "long"):
+                now = row(w, one)["revision"]
+                assert ask(w, ann, "PATCH", f"/notes/{one}", title=title, revision=now)[0] == 200
             count[0] += 1
     page(w, ann, tmp_path, before=change)
     assert count[0] == 4 and all_there(w, ann) == 3 and unit(w) == ("failed", 3, 1, "notes.changing")
@@ -288,9 +297,18 @@ def test_a_browser_that_opens_other_words_than_it_wrote_encrypts_nothing(w, ann,
     assert all_there(w, ann) == 0 and unit(w)[0] == "failed"
 
 
+def listed(w, who):                                                                           # noqa: F811
+    return ask(w, who, "GET", "/notes")[1]["notes"]
+
+
 @pytest.mark.parametrize("change", ["off", "later"])
 def test_turned_off_or_thought_better_of_midway_it_ends_and_leaves_the_rest(w, ann, tmp_path, change):  # noqa: F811
-    done = []
+    """Also where a note nobody said yes to is there: with nothing more to encrypt, no answer is waited for."""
+    done, then = [], listed(w, ann)
+    with w.factory() as db:
+        db.add(m.Note(id=(late := uuid.uuid4()), owner_id=ann, title="late", body=""))
+        db.commit()
+    w.notes[str(late)] = ("late", "")
 
     def stop(method, path):
         if method == "PUT" and "/beside" in path:
@@ -300,14 +318,64 @@ def test_turned_off_or_thought_better_of_midway_it_ends_and_leaves_the_rest(w, a
                     w.offered = False
                 else:
                     assert ask(w, ann, "PUT", "/notes/encryption-choice", choice="later")[0] == 200
-    page(w, ann, tmp_path, before=stop)
-    assert all_there(w, ann) == 2 and unit(w)[0] == "done"
+    said, _ = page(w, ann, tmp_path, before=stop, yes=then)
+    assert all_there(w, ann) == 2 and unit(w)[0] == said["tasks"][0][0][0] == "done"
     # On again, and the choice said again: the rest follows.
     w.offered = True
     assert ask(w, ann, "PUT", "/notes/encryption-choice", choice="on")[0] == 200
     assert unit(w) == ("pending", 0, 0, None)
     page(w, ann, tmp_path)
-    assert all_there(w, ann) == 4 and unit(w)[0] == "done"
+    assert all_there(w, ann) == 5 and unit(w)[0] == "done"
+
+
+def test_without_a_yes_in_this_browser_nothing_is_encrypted(w, ann, tmp_path):                # noqa: F811
+    """The server says that the person chose it, and lists the task: their page waits for them, and it is no failure."""
+    said, requests = page(w, ann, tmp_path, yes=False)
+    assert all_there(w, ann) == 0 and unit(w) == ("waiting", 0, 0, None)
+    assert said["tasks"] == [[["left", None, 0, None]]] and not [path for _, path, _ in requests if "/beside" in path]
+
+
+def test_only_what_was_there_at_the_yes_is_encrypted(w, ann, tmp_path):                       # noqa: F811
+    """A note put there later, and other words in one that was there, wait. Mutations: every readable note taken, the
+    words not compared, the title or the text left out of what is compared: each caught."""
+    then = listed(w, ann)
+    first, second, third, fourth = list(w.notes)
+    with w.factory() as db:
+        db.add(m.Note(id=(late := uuid.uuid4()), owner_id=ann, title="the account is", body="XX99"))
+        db.get(m.Note, uuid.UUID(first)).title = "other"
+        db.get(m.Note, uuid.UUID(second)).body = "other"
+        db.commit()
+    w.notes.update({str(late): ("the account is", "XX99"), first: ("other", w.notes[first][1]),
+                    second: (w.notes[second][0], "other")})
+    said, _ = page(w, ann, tmp_path, yes=then)
+    assert {note for note in w.notes if row(w, note)["at"]} == {third, fourth} and all_there(w, ann) == 2
+    assert said["tasks"][0][0][0] == "left" and unit(w) == ("waiting", 2, 0, None) and said["tookOver"] == 1
+
+
+def test_a_note_this_browser_knows_as_encrypted_is_never_encrypted_again(w, ann, tmp_path):   # noqa: F811
+    """The server lists it as readable, with words of its own: also with a yes that would cover it."""
+    first, *others = list(w.notes)
+    said, _ = page(w, ann, tmp_path, known=[first])
+    assert row(w, first)["at"] is None and all_there(w, ann) == 3 and said["tasks"][0][0][0] == "left"
+    assert {row(w, note)["at"] is None for note in others} == {False}
+
+
+def test_what_was_encrypted_is_not_kept_in_the_yes(w, ann, tmp_path):                         # noqa: F811
+    """Nor what another device encrypted or deleted: at the end no hash of a readable note's words stays behind."""
+    then = listed(w, ann)
+    gone = then[0]["id"]
+    assert ask(w, ann, "DELETE", f"/notes/{gone}")[0] == 200
+    del w.notes[gone]
+    said, _ = page(w, ann, tmp_path, yes=then)
+    assert all_there(w, ann) == 3 and said["left"] == []
+
+
+def test_a_version_that_only_waits_beside_its_note_is_not_done(w, ann):                       # noqa: F811
+    has_key(w, ann, sn.PUBLIC_KEY)
+    for note in w.notes:
+        assert ask(w, ann, "PUT", f"/notes/{note}/beside", revision=1, sealed=sn.sealed())[0] == 200
+    with w.factory() as db:
+        assert note_takeover.is_done(db, user_id=ann) is False
 
 
 def test_a_key_replaced_meanwhile_is_told_and_nothing_goes_to_the_old_one(w, ann, tmp_path):  # noqa: F811

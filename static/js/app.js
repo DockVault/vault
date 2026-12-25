@@ -30977,6 +30977,14 @@ function _noteCard(n, received) {
     // a mouse convenience. A heading wrapping a button keeps both semantics and focusability without
     // making the whole card a (nested-interactive) button.
     const titleH = _el('h3', 'text-lg font-bold note-title');
+    if (n.encrypted) {
+        const mark = _el('span', 'note-encrypted-mark');
+        mark.title = 'Encrypted';
+        mark.setAttribute('role', 'img');
+        mark.setAttribute('aria-label', 'Encrypted');
+        mark.appendChild(_svgIcon('lock', 'icon-sm'));
+        titleH.appendChild(mark);
+    }
     const titleBtn = _el('button', 'note-open-title', _noteName(n));
     titleBtn.type = 'button';
     titleBtn.addEventListener('click', () => openNoteView(n.id, source));
@@ -31421,8 +31429,7 @@ async function editNote(note) {
     const encrypts = typeof NotesPage !== 'undefined' && ((note && note.encrypted) || NotesPage.sealsNew());
     if (encrypts && !await NotesPage.mayWrite()) return;
     if (note && note.older) {
-        const sure = await showConfirm(`${NotesPage.wordsForOlder(note)} If you change and save it, this version `
-            + 'replaces the later one.', 'Edit this version?', null, 'Edit it');
+        const sure = await showConfirm(NotesPage.wordsBeforeEdit(note), 'Edit this version?', null, 'Edit it');
         if (!sure) return;
         NotesPage.accept(note);
     }
@@ -31443,6 +31450,7 @@ function openNoteEditor(note) {
     if (t) t.value = note ? (note.title || '') : '';
     if (b) b.value = note ? (note.body || '') : '';
     if (h) h.textContent = note ? 'Edit note' : 'New note';
+    if (typeof NotesPage !== 'undefined') NotesPage.sayWhoReads();
     openModal('note-editor-modal');
     if (t) t.focus();
 }

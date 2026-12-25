@@ -91,6 +91,7 @@ const ClientTaskViews = (() => {
         case 'elsewhere': return 'It runs in another tab or app.';
         case 'generation-old': return 'The vault\'s keys changed while it ran: it continues at your next sign-in.';
         case 'stopped': return 'Stopped: it continues at your next sign-in.';
+        case 'left': return 'The rest waits for your answer.';
         case 'done': return 'Done.';
         case 'skipped': return 'Skipped.';
         case 'cancelled': return 'Cancelled.';

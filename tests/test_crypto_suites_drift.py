@@ -808,4 +808,4 @@ def test_the_list_of_purposes_is_the_registrys():
     assert numbers == list(range(1, len(numbers) + 1)) and len(numbers) == len(rows)
     # The numbers held for later follow them, and no suite has one.
     held = [int(number, 16) for number in re.findall(r"^\| `0x([0-9a-f]{2})` \| [A-Z]", text, re.M)]
-    assert held == list(range(len(numbers) + 1, 0x11))
+    assert held == list(range(len(numbers) + 1, 0x12))

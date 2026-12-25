@@ -343,11 +343,12 @@ nothing writes it, no suite has it and there are no vectors for it, so a reader 
 |---|---|---|---|
 | `0x0a` | An event of a calendar. | the event; a person invited to it, or its organiser; the event's revision | `DVC1` |
 | `0x0b` | An answer to an invitation. | the event; the organiser, and in a second wrap the person who answered; the count of that person's answers | `DVA1` |
-| `0x0c` | A person's own address book. | the person; the person; the book's revision | `DVB1` |
+| `0x0c` | A person's own calendar: the names of their kinds of event, and which event has which. | the person; the person; the revision | `DVB1` |
 | `0x0d` | A copy of a key for the vault itself. | | |
 | `0x0e` | A copy of a key for a key the organisation holds outside the vault. | | |
 | `0x0f` | A copy of a note sent to another person. | | `DVN1` |
 | `0x10` | A share of a key that is released in a compliance case. | | |
+| `0x11` | Who is in an event, and for which key each of them was wrapped, for its organiser alone. | the event; its organiser; the list's own number | `DVR1` |
 
 What holds for all of them when they are built:
 

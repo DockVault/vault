@@ -7,8 +7,12 @@
  *
  * What a browser remembers of an account when nobody is signed in: the last revision of each encrypted note it has
  * opened or saved, and the first bytes of a hash of its encrypted text. A server that later sends an older version of a
- * note, or another one under the same number, is told by it. It says nothing of what is in a note, and only a note that
- * opened is written down: a number alone could be any.
+ * note, or another one under the same number, or the note without any encryption, is told by it. It says nothing of
+ * what is in a note, and only a note that opened is written down: a number alone could be any.
+ *
+ * It also remembers that the person said yes to encrypting their notes, and which readable ones there were then: the
+ * hash of each one's words, until it is encrypted. Only those are ever encrypted in the background. What a server puts
+ * there later, or changes, would otherwise come out as written by the person.
  *
  * No text is ever encrypted for a public key the server named: the library works it out from the private key. holdKey()
  * is called with that same key, for its hash alone. The private key, which writing needs too, this file never keeps: it
@@ -21,6 +25,7 @@
 const EncryptedNotes = (() => {
     const SEEN_KEY = 'dv-note-revisions:';
     const SEEN_MOST = 2000;
+    const YES_KEY = 'dv-note-yes:';
     const MARK_DIGITS = 32;         // what is remembered of a hash: 16 bytes
     const AT_ONCE = 8;
     const TITLE_MOST = 255;
@@ -32,6 +37,14 @@ const EncryptedNotes = (() => {
     // note id -> {revision, wrap, hash, title, body, savedAt} or {revision, wrap, failed: code}. `wrap`, the note's
     // wrapped key, is another one at each save; `hash` is of the encrypted text.
     const opened = new Map();
+
+    // Whose notes these are, also before the first unlock.
+    let person = '';
+    const me = () => {
+        const id = account || (typeof currentUser !== 'undefined' && currentUser && currentUser.id);
+        if (id) person = String(id);
+        return person;
+    };
 
     // ---- the revisions this browser has seen ------------------------------------------------------------------
 
@@ -47,8 +60,9 @@ const EncryptedNotes = (() => {
     }
 
     // Read again before each write: another tab writes here too.
-    function changeSeen(change, who = account) {
+    function changeSeen(change, who = me()) {
         if (!who) return;
+        seenCache = null;
         const seen = readSeen(who);
         change(seen);
         try {
@@ -67,8 +81,82 @@ const EncryptedNotes = (() => {
                 seen.delete(id);            // the last used stay longest
                 seen.set(id, anyway || !last || revision > last.revision ? { revision, mark } : last);
             }));
-            seenCache = null;
         }
+    }
+
+    // A note that the server sends readable, and that this browser opened encrypted or saved so.
+    const wasEncrypted = (note) => !note.encrypted && seenNow().has(note.id);
+
+    // ---- the person's yes --------------------------------------------------------------------------------------
+
+    let yesHere = null;             // {who, yes}, where the browser keeps nothing: it holds for this page
+
+    // {old: id -> the hash of the words, later: what was put off}, or null where they did not say yes here.
+    function readYes() {
+        const who = me();
+        if (yesHere && yesHere.who === who) return yesHere.yes;
+        try {
+            const kept = JSON.parse(localStorage.getItem(YES_KEY + who));
+            return kept && Array.isArray(kept.old) ? { old: new Map(kept.old), later: kept.later || '' } : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function writeYes(yes) {
+        const who = me();
+        if (!who) return;
+        yesHere = null;
+        try {
+            if (yes) localStorage.setItem(YES_KEY + who, JSON.stringify({ old: [...yes.old], later: yes.later }));
+            else localStorage.removeItem(YES_KEY + who);
+        } catch (_) {
+            yesHere = { who, yes };
+        }
+    }
+
+    const hashOfWords = (text) => digest('SHA-256', new TextEncoder().encode(text));
+    const wordsOf = (note) => hashOfWords(JSON.stringify([note.title || '', note.body || '']));
+
+    // Their notes are to be encrypted, `notes` among them: readable ones as they were shown or counted to the person.
+    async function sayYes(notes) {
+        const rows = await Promise.all(notes.map(async (note) => [note.id, await wordsOf(note)]));
+        const { old } = readYes() || { old: new Map() };
+        rows.forEach(([id, words]) => old.set(id, words));
+        writeYes({ old, later: '' });
+    }
+
+    const sayNo = () => writeYes(null);
+    const saidYes = () => !!readYes();
+
+    // Those of `notes` that may be encrypted without another question: they were there at the person's yes, with these
+    // very words, and were never encrypted since.
+    async function agreed(notes) {
+        const yes = readYes();
+        if (!yes) return [];
+        const may = await Promise.all(notes.map(async (note) => !wasEncrypted(note) && yes.old.has(note.id)
+            && yes.old.get(note.id) === await wordsOf(note)));
+        return notes.filter((_, at) => may[at]);
+    }
+
+    // Of what was there at the yes, only these notes are still to be encrypted.
+    function stillOld(ids) {
+        const yes = readYes();
+        if (!yes) return;
+        const left = [...yes.old].filter(([id]) => ids.has(id));
+        if (left.length !== yes.old.size) writeYes({ ...yes, old: new Map(left) });
+    }
+
+    // The person was asked about these very notes and put it off.
+    const allOf = async (notes) => hashOfWords((await Promise.all(notes.map(
+        async (note) => note.id + (await wordsOf(note))))).sort().join());
+    async function putOff(notes) {
+        const later = await allOf(notes);
+        writeYes({ ...(readYes() || { old: new Map() }), later });
+    }
+    async function wasPutOff(notes) {
+        const yes = readYes();
+        return !!yes && yes.later === await allOf(notes);
     }
 
     // ---- keys ---------------------------------------------------------------------------------------------------
@@ -88,9 +176,13 @@ const EncryptedNotes = (() => {
         opened.clear();
     }
 
+    // The yes stays, without the hashes of what is readable: a short text could be guessed from its hash by whoever
+    // uses the browser next. What was still to be encrypted is asked for again.
     function signedOut() {
         forget();
-        keyHash = '';
+        stillOld(new Set());
+        yesHere = null;
+        keyHash = person = '';
         account = null;
     }
 
@@ -105,14 +197,20 @@ const EncryptedNotes = (() => {
 
     // The note as it is to be drawn. `sealedState`: '' (readable, or open), 'closed', or 'failed' with `failed`, the
     // library's code, and `otherKey` where the server says the note was encrypted for another key than the person's.
+    // `keyNamed` where it says for which key at all.
     // `older`: 'older' where this browser has seen a later revision than the one the server sent, 'other' where it has
-    // seen another text under the same number, '' where all is well.
+    // seen another text under the same number, 'readable' where it has seen the note encrypted and the server sent it
+    // without, '' where all is well.
     function view(note) {
-        if (!note || !note.encrypted) return { ...note, sealedState: '', older: '' };
+        if (!note) return { sealedState: '', older: '' };
+        if (!note.encrypted) return { ...note, sealedState: '', older: wasEncrypted(note) ? 'readable' : '' };
         const one = heldFor(note);
         const nothing = { ...note, title: '', body: '', older: '' };
         if (!one) return { ...nothing, sealedState: 'closed' };
-        if (one.failed) return { ...nothing, sealedState: 'failed', failed: one.failed, otherKey: isForAnother(note) };
+        if (one.failed) {
+            return { ...nothing, sealedState: 'failed', failed: one.failed, otherKey: isForAnother(note),
+                keyNamed: !!note.sealed && !!note.sealed.key_sha384 };
+        }
         const last = seenNow().get(note.id);
         const older = !last || last.revision < note.revision ? '' : last.revision > note.revision ? 'older'
             : one.hash.startsWith(last.mark) ? '' : 'other';
@@ -124,7 +222,7 @@ const EncryptedNotes = (() => {
     let seenCache = null;
     function seenNow() {
         if (!seenCache) {
-            seenCache = readSeen(account);
+            seenCache = readSeen(me());
             Promise.resolve().then(() => { seenCache = null; });
         }
         return seenCache;
@@ -133,8 +231,12 @@ const EncryptedNotes = (() => {
     const isForAnother = (note) => !!(note.sealed && note.sealed.key_sha384 && keyHash
         && note.sealed.key_sha384 !== keyHash);
 
-    // The person took the version the server sent, knowing that it is an older or another one.
+    // The person took what the server sent, knowing that it is an older or another version, or not encrypted any more.
     function accept(note) {
+        if (!note.encrypted) {
+            changeSeen((seen) => seen.delete(note.id));
+            return;
+        }
         const one = heldFor(note);
         if (one && !one.failed) sawAll([[note.id, note.revision, one.hash]], true);
     }
@@ -268,9 +370,9 @@ const EncryptedNotes = (() => {
             hash: await digest('SHA-256', made.sealedText), turn: mine };
     }
 
-    // What was just saved, so that it need not be opened: `made` by seal(), and the answer's revision. It is the last
-    // one seen, whatever number was there: after a restored backup the numbers go on from a lower one. Locked since,
-    // the words are not kept. `made.savedAt`, where it is not now.
+    // What was just saved, so that it need not be opened: `made` by seal(), and the revision it was made for, never the
+    // one an answer names. It is the last one seen, whatever number was there: after a restored backup the numbers go
+    // on from a lower one. Locked since, the words are not kept. `made.savedAt`, where it is not now.
     function saved(id, revision, made, { title, body }) {
         const { hash, sealed } = made;
         if (made.turn === turn) {
@@ -285,7 +387,7 @@ const EncryptedNotes = (() => {
     // The hash of a note's encrypted text as the server sent it.
     const hashOf = async (note) => digest('SHA-256', bytesOf(note.sealed.text));
 
-    // Said with the account, as a note can be deleted while the key is locked.
+    // Deleted, or made readable by the person: said with the account, as the key can be locked.
     function deleted(id, accountId) {
         opened.delete(id);
         changeSeen((seen) => seen.delete(id), String(accountId));
@@ -293,7 +395,8 @@ const EncryptedNotes = (() => {
 
     return Object.freeze({
         holdKey, forget, signedOut, view, isClosed, open, openParts, cleaned, canSeal, seal, saved, deleted, accept,
-        hashOf, bytesOf, account: () => account,
+        hashOf, bytesOf, account: () => account, wasEncrypted, sayYes, sayNo, saidYes, agreed, stillOld, putOff,
+        wasPutOff,
     });
 })();
 

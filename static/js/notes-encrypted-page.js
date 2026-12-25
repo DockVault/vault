@@ -9,6 +9,10 @@
  * Going to Notes asks for the passphrase once in a tab, and only where an encrypted note is listed. A person who
  * closes that dialog sees which notes are encrypted and a button to unlock. Nothing here asks in the background.
  *
+ * The answers that decide who can read a note are the person's, given in this browser, and not the server's word for
+ * them: which readable notes are encrypted afterwards, and whether a new note goes out readable once they chose to
+ * encrypt.
+ *
  * Uses app.js's functions at call time; loaded before it.
  */
 'use strict';
@@ -20,7 +24,7 @@ const NotesPage = (() => {
     const NOTHING = Object.freeze({ offered: false, choice: null, max_chars: 0, readable: 0, encrypted: 0 });
 
     let policy = NOTHING;
-    let askedForKey = false;        // this tab has asked for the passphrase by itself
+    let askedForKey = false;        // this tab has asked for the passphrase by itself, or was locked since
     let askedToEncrypt = false;     // and whether to encrypt
     let askedForOld = false;        // and that the notes that are readable still be encrypted
     let opening = false;
@@ -30,6 +34,7 @@ const NotesPage = (() => {
     const byId = (id) => document.getElementById(id);
     const unlocked = () => typeof zkKeyUnlocked === 'function' && zkKeyUnlocked();
     const rows = () => [].concat(state.notes || [], state.notesReceived || []);
+    const count = (many, one, more) => (many === 1 ? one : more);
     const onPage = () => { const s = byId('notes-section'); return !!s && s.classList.contains('active'); };
     const cancelled = (error) => /cancel/i.test((error && error.message) || '');
 
@@ -43,6 +48,7 @@ const NotesPage = (() => {
 
     function policyIs(answer) {
         policy = answer && typeof answer === 'object' ? { ...NOTHING, ...answer } : NOTHING;
+        sayWhoReads();
     }
 
     async function readPolicy() {
@@ -76,11 +82,13 @@ const NotesPage = (() => {
         trouble = false;
         if (Array.isArray(state.notes)) drawn();        // the cards fill in one by one: the keyboard stays where it is
         askWhetherToEncrypt().catch(() => { /* asked again at the next visit */ });
-        encryptOld().catch(() => { /* asked again after the next sign-in */ });
+        encryptOld().catch(() => { /* asked again at the next visit */ });
     }
 
     // What was opened goes first, whatever becomes of the drawing: a lock and a sign-out go on in any case.
+    // Who locked it is not asked for the passphrase at once again: there is a button.
     function keyLocked() {
+        askedForKey = true;
         EncryptedNotes.forget();
         try {
             const view = byId('note-view-modal');
@@ -96,8 +104,12 @@ const NotesPage = (() => {
         EncryptedNotes.signedOut();
         policy = NOTHING;
         askedForKey = askedToEncrypt = askedForOld = again = trouble = false;
-        const said = byId('notes-state');
-        if (said) said.textContent = '';
+        ['notes-state', 'notes-readable-again'].forEach((id) => {
+            const said = byId(id);
+            if (!said) return;
+            said.replaceChildren();
+            said.dataset.many = '';
+        });
     }
 
     // The button beside "New note": Lock or Unlock, for a person who has an encrypted note.
@@ -134,7 +146,29 @@ const NotesPage = (() => {
         else if (!opening) sayState();
     }
 
+    // Notes this browser knows as encrypted, and that came without: who did not do it themselves should know.
+    function sayReadableAgain() {
+        const box = byId('notes-readable-again');
+        if (!box) return;
+        const many = rows().filter(EncryptedNotes.wasEncrypted).length;
+        box.hidden = !many;
+        if (box.dataset.many === String(many)) return;
+        box.dataset.many = String(many);
+        if (!many) { box.replaceChildren(); return; }
+        const right = _el('button', 'btn btn-secondary btn-sm', 'I made them readable');
+        right.type = 'button';
+        right.addEventListener('click', () => {
+            rows().filter(EncryptedNotes.wasEncrypted).forEach(EncryptedNotes.accept);
+            renderNotes();
+        });
+        box.replaceChildren(paragraph(count(many, '1 note was encrypted before, and the server sent it unencrypted.',
+            `${many} notes were encrypted before, and the server sent them unencrypted.`)
+            + ' If you made them readable on another device, that is right. If not, do not trust what is in them.'),
+        right);
+    }
+
     function sayState() {
+        sayReadableAgain();
         const said = byId('notes-state');
         if (!said) return;
         const closed = rows().filter(EncryptedNotes.isClosed).length;
@@ -221,17 +255,27 @@ const NotesPage = (() => {
             return 'This note was saved by a newer version of DockVault than this page. Reload the page or update the '
                 + 'DockVault desktop app.';
         }
-        // Damage shows at the note's key first, so the key is only named where the server says it was another one.
-        return shown.otherKey ? 'This note was encrypted with an earlier encryption key of yours.'
-            : 'This note is damaged or was changed on the server, so it does not open.';
+        // Damage shows at the note's key first. Which key it was made for only the server says.
+        if (shown.otherKey) {
+            return 'This note does not open. The server says that it was encrypted with an earlier encryption key of '
+                + 'yours.';
+        }
+        return shown.keyNamed ? 'This note is damaged or was changed on the server, so it does not open.'
+            : 'This note does not open. It was encrypted with another key, or it is damaged.';
     }
 
     function wordsForOlder(shown) {
         if (!shown.older) return '';
+        if (shown.older === 'readable') return 'The server sent this note unencrypted. It was encrypted before.';
         const when = shown.savedAt ? ` This one was saved on ${new Date(shown.savedAt).toLocaleString()}.` : '';
         return `${shown.older === 'older' ? 'The server sent an older version of this note.'
             : 'The server sent another version of this note than the one you last opened here.'}${when}`;
     }
+
+    // Asked before the person edits a version that is not the one this browser knows.
+    const wordsBeforeEdit = (shown) => `${wordsForOlder(shown)} ${shown.older === 'readable'
+        ? 'If you change and save it, you go on from what the server sent.'
+        : 'If you change and save it, this version replaces the later one.'}`;
 
     // The person was told that this version is an older or another one, and goes on with it.
     const accept = (note) => EncryptedNotes.accept(note);
@@ -254,6 +298,32 @@ const NotesPage = (() => {
         return sealed ? EncryptedNotes.cleaned(typed.title, typed.body, policy.max_chars) : typed;
     }
 
+    // Under an editor's text: who will be able to read it. Nothing where nobody was ever offered anything else.
+    function whoReads(sealed) {
+        if (sealed || sealsNew()) return 'Encrypted in your browser. The server cannot read this note.';
+        return policy.offered || policy.encrypted > 0 || EncryptedNotes.saidYes()
+            ? 'Not encrypted. The server can read this note.' : '';
+    }
+
+    // Said again when the choice changes: a save goes by what holds then, not by what held when the editor opened.
+    function sayWhoReads() {
+        const line = byId('note-editor-who');
+        if (!line) return;
+        line.textContent = state.noteEdited ? whoReads(state.noteEdited.sealed) : '';
+        line.hidden = !line.textContent;
+    }
+
+    // The person chose in this browser to encrypt their notes, and the server says something else: before the first
+    // note goes out readable, it is their word that counts.
+    async function readableAfterAll() {
+        const sure = await showConfirm(`You chose to encrypt your notes. ${policy.offered
+            ? 'The server says that this was turned off for you, which is right if you did so on another device.'
+            : 'This server does not offer it at the moment.'} Saved now, the server can read this note.`,
+        'Save this note unencrypted?', null, 'Save it unencrypted');
+        if (!sure) throw new Error('Nothing was saved. What you typed is still in the editor.');
+        EncryptedNotes.sayNo();
+    }
+
     // Whether an answer that did not come, or an error of the server's own, leaves open what became of the request.
     const unsaid = (error) => !(error && error.status >= 400 && error.status < 500);
 
@@ -271,6 +341,7 @@ const NotesPage = (() => {
     async function sendOnce(edited, typed) {
         const isNew = !edited.id;
         const sealed = !!edited.sealed || sealsNew();
+        if (!sealed && EncryptedNotes.saidYes()) await readableAfterAll();
         // An encrypted note's id is chosen here, once for the editor: it is part of what is encrypted.
         if (sealed && isNew && !edited.newId) edited.newId = crypto.randomUUID();
         const id = edited.id || edited.newId;
@@ -290,12 +361,16 @@ const NotesPage = (() => {
         try {
             answer = await apiRequest(isNew ? '/notes' : `/notes/${id}`,
                 { method: isNew ? 'POST' : 'PATCH', body: JSON.stringify(body) });
+            // An answer about another note or number than this was encrypted for says nothing of this save.
+            if (made && !(answer && answer.id === id && answer.revision === next)) {
+                throw new Error('The server gave no clear answer. Save again: what it has is looked up first.');
+            }
         } catch (error) {
             if (id && unsaid(error)) edited.lost = { id, revision: next, made, text: text || asStored(typed), typed };
             throw error;
         }
         if (made) {
-            EncryptedNotes.saved(answer.id, answer.revision, made, text);
+            EncryptedNotes.saved(id, next, made, text);
             edited.hash = made.hash;
         }
         return answer;
@@ -367,11 +442,32 @@ const NotesPage = (() => {
         if (!onPage() && !(policy.readable > 0)) return;
         if (somethingOpen()) return;
         askedToEncrypt = true;
-        const text = (words) => _el('p', null, words);
+        let old = null;
+        try {
+            old = await readableNow();
+        } finally {
+            askedToEncrypt = !!old && policy.offered && policy.choice === null && !somethingOpen();
+        }
+        if (askedToEncrypt) await ask(old);
+    }
+
+    // The person's own notes that are readable, as the server lists them now. What this browser knows as encrypted is
+    // not among them: it is shown and said (wordsForOlder), and never encrypted again by itself.
+    async function readableNow() {
+        return (await wholeList('/notes', 'notes')).filter((n) => !n.encrypted && !EncryptedNotes.wasEncrypted(n));
+    }
+
+    const paragraph = (words) => _el('p', null, words);
+
+    // `old`: the readable notes there are. The yes is for these and for what is written from now on.
+    async function ask(old) {
+        const many = old.length;
         const answer = await Dialogs.build({
             id: 'notes-encrypt-modal', title: 'Encrypt your notes?',
-            body: [text('Your browser encrypts them before they are saved. The server then cannot read them.'),
-                text('If you lose your passphrase and your recovery key, your notes are lost.')],
+            body: [paragraph('Your browser encrypts them before they are saved. The server then cannot read them.'),
+                ...(many ? [paragraph(`${count(many, 'The note you have is', `The ${many} notes you have are`)} `
+                    + 'encrypted too. Backups made before still hold what is in them.')] : []),
+                paragraph('If you lose your passphrase and your recovery key, your notes are lost.')],
             actions: [{ label: 'Not now', value: 'later' }, { label: 'Save a recovery key first', value: 'recovery' },
                 { label: 'Encrypt my notes', value: 'on', primary: true }],
         }).result;
@@ -379,23 +475,25 @@ const NotesPage = (() => {
             askedToEncrypt = false;         // asked again at the next visit to Notes
             openEncryptionKeyModal();
         } else if (answer) {
-            await turn(answer);
+            await turn(answer, old);
         }
     }
 
-    async function turn(choice) {
+    async function turn(choice, old) {
         try {
             await choose(choice);
         } catch (error) {
             told(error, 'Your answer could not be saved.');
-            return false;
+            return;
         }
-        if (choice === 'on') {
-            showSuccess('Your notes will be encrypted');
-            askedForOld = true;             // the answer itself started it
-            if (await mayWrite(FOR_ALL)) clientTasksAt('unlock');      // those there are, in the background
+        if (choice !== 'on') {
+            EncryptedNotes.sayNo();
+            return;
         }
-        return true;
+        await EncryptedNotes.sayYes(old);
+        showSuccess('Your notes will be encrypted');
+        askedForOld = true;             // the answer itself started it
+        if (await mayWrite(FOR_ALL)) clientTasksAt('unlock');      // those there are, in the background
     }
 
     // The person came to Notes and the lists are there.
@@ -405,16 +503,74 @@ const NotesPage = (() => {
             askedForKey = true;
             await unlock();
         }
-        await askWhetherToEncrypt();
+        try {
+            await askWhetherToEncrypt();
+            await encryptOld();
+        } catch (_) { /* the list a question needs did not come: asked at the next visit */ }
     }
 
-    // Notes that are readable although the person wants them encrypted: written by an older page, or left when the
-    // encryption was turned off here for a while. The choice said again starts the task for them, once in a tab.
+    // Notes that are readable although the person wants them encrypted, looked for once in a tab while the key is open.
     async function encryptOld() {
-        if (askedForOld || !sealsNew() || !(policy.readable > 0)) return;
+        if (!sealsNew() || !unlocked()) return;
+        if (!EncryptedNotes.saidYes()) await EncryptedNotes.sayYes([]);     // said on another device
+        if (askedForOld || !(policy.readable > 0)) return;
         askedForOld = true;
+        let asked = false;
+        try {
+            asked = await encryptRest();
+        } finally {
+            askedForOld = asked;
+        }
+    }
+
+    // The choice said again starts the task for the readable notes there are.
+    async function startAgain() {
         await choose('on');
         clientTasksAt('unlock');
+    }
+
+    // Those that were there at the person's yes, left when they locked or closed the page, go on at once. Any other,
+    // written by an older page or on another device, or put there by the server, waits for a yes that names how many
+    // there are. False where that could not be asked now. `anyway`: the person pressed for it.
+    async function encryptRest(anyway = false) {
+        const old = await readableNow();
+        const agreed = await EncryptedNotes.agreed(old);
+        const others = old.filter((n) => !agreed.includes(n));
+        if (agreed.length) await startAgain();
+        if (!others.length) {
+            if (anyway && !agreed.length) {
+                showWarning('What is left was encrypted before. Look at it on the Notes page.');
+            }
+            return true;
+        }
+        if (!anyway) {
+            if (await EncryptedNotes.wasPutOff(others)) return true;
+            if (somethingOpen()) return false;
+        }
+        const answer = await askForOthers(others);
+        if (answer === 'later') await EncryptedNotes.putOff(others);
+        if (answer !== 'on') return true;
+        await EncryptedNotes.sayYes(others);
+        await startAgain();
+        return true;
+    }
+
+    function askForOthers(notes) {
+        const many = notes.length;
+        const names = notes.slice(0, 5).map((n) => n.title || 'Untitled note');
+        if (many > names.length) names.push(`and ${many - names.length} more`);
+        const list = _el('ul', 'notes-encrypt-names');
+        list.append(...names.map((name) => _el('li', null, name)));
+        return Dialogs.build({
+            id: 'notes-encrypt-more-modal',
+            title: count(many, 'Encrypt 1 more note?', `Encrypt ${many} more notes?`),
+            body: [paragraph(count(many, 'This note is not encrypted, so the server can read it:',
+                'These notes are not encrypted, so the server can read them:')), list,
+            paragraph('If you do not know one of them, look at it first. Once encrypted, a note counts as written by '
+                + 'you.')],
+            actions: [{ label: 'Not now', value: 'later' },
+                { label: count(many, 'Encrypt it', `Encrypt ${many} notes`), value: 'on', primary: true }],
+        }).result;
     }
 
     // Notes were encrypted in the background: the lists show it.
@@ -430,9 +586,11 @@ const NotesPage = (() => {
         const on = policy.choice === 'on';
         const some = policy.encrypted > 0;
         if (!policy.offered && !on && !some) return;
-        const count = policy.encrypted === 1 ? '1 note is encrypted.' : `${policy.encrypted} notes are encrypted.`;
-        const words = on ? `Your notes are encrypted in your browser. ${count}`
-            : some ? `New notes are not encrypted. ${count}` : 'Your notes are not encrypted.';
+        const left = policy.readable;
+        const sealed = count(policy.encrypted, '1 note is encrypted.', `${policy.encrypted} notes are encrypted.`);
+        const words = !on ? (some ? `New notes are not encrypted. ${sealed}` : 'Your notes are not encrypted.')
+            : left > 0 ? `New notes are encrypted in your browser. ${sealed} ${count(left, '1 note is not.',
+                `${left} notes are not.`)}` : `Your notes are encrypted in your browser. ${sealed}`;
         const row = _el('div', 'key-notes mt-md');
         row.appendChild(_el('p', 'text-sm', words));
         const press = (label, run) => {
@@ -444,7 +602,15 @@ const NotesPage = (() => {
             });
             row.append(button, ' ');
         };
-        if (!on && policy.offered) press('Encrypt my notes', () => turn('on'));
+        const tried = (run) => async () => {
+            try { await run(); } catch (error) { told(error, 'The server could not be reached. Try again.'); }
+        };
+        if (!on && policy.offered) press('Encrypt my notes', tried(async () => ask(await readableNow())));
+        if (sealsNew() && left > 0) {
+            press(count(left, 'Encrypt the other note', `Encrypt the other ${left} notes`), tried(async () => {
+                if (await mayWrite(FOR_ALL)) await encryptRest(true);
+            }));
+        }
         if (on || some) press(on ? 'Stop encrypting my notes' : 'Make them readable again', makeReadable);
         box.replaceChildren(row);
     }
@@ -462,6 +628,7 @@ const NotesPage = (() => {
         try {
             const mine = await key(FOR_NOTES);
             if (policy.choice === 'on') await choose('later');
+            EncryptedNotes.sayNo();
             const notes = (await wholeList('/notes', 'notes')).filter((n) => n.encrypted);
             let left = 0;
             for (const note of notes) {
@@ -487,6 +654,7 @@ const NotesPage = (() => {
         try {
             await apiRequest(`/notes/${note.id}`, { method: 'PATCH', silent: true, body: JSON.stringify(
                 { title: shown.title, body: shown.body, revision: note.revision, readable: true }) });
+            EncryptedNotes.deleted(note.id, currentUser.id);        // readable is what they wanted it to be
             return true;
         } catch (error) {
             if (error && error.status === 404) return true;         // deleted meanwhile: nothing is left of it
@@ -497,7 +665,7 @@ const NotesPage = (() => {
 
     return Object.freeze({
         policyIs, sealsNew, keyIs, keyOpened, keyLocked, signedOut, drawn, came, readable, wordsFor, wordsForOlder,
-        mayWrite, kept, send, drawChoice, accept, tookOver,
+        wordsBeforeEdit, sayWhoReads, mayWrite, kept, send, drawChoice, accept, tookOver,
     });
 })();
 

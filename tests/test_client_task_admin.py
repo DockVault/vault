@@ -733,7 +733,7 @@ def test_the_page_read_after_an_action_runs_under_the_statement_limit_again(worl
     assert len(limited) == 2
 
 
-def test_the_page_is_hidden_on_the_activity_page_until_the_app_has_a_handler():
+def test_the_page_is_hidden_on_the_activity_page_where_the_app_has_no_handler():
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     assert ('<button type="button" class="btn btn-secondary btn-sm act-client-tasks-btn"\n'
             '                                    id="act-client-tasks" hidden>Client tasks</button>') in html
@@ -769,4 +769,4 @@ admin.open().then(() => { console.log(JSON.stringify(out)); });
                           capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=str(ROOT))
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout.strip().splitlines()[-1])
-    assert out == {"shipped": 0, "none": True, "shippedHidden": True, "withHandler": False, "noneAgain": True}
+    assert out == {"shipped": 1, "none": True, "shippedHidden": False, "withHandler": False, "noneAgain": True}

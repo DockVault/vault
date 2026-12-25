@@ -151,9 +151,22 @@ def test_an_older_version_is_told(did):
 
 def test_a_note_that_does_not_open_says_why(did):
     assert did["a_note_that_does_not_open"] == {"cards": [
-        "failed: |This note is damaged or was changed on the server, so it does not open.", "open: two|y",
+        "failed: |This note does not open. It was encrypted with another key, or it is damaged.", "open: two|y",
         "failed: |This note was saved by a newer version of DockVault than this page. Reload the page or update the "
         "DockVault desktop app."], "state": True, "said": []}
+
+
+def test_who_locked_it_is_not_asked_at_once(did):
+    """Mutation: the passphrase asked for at the next drawing: caught."""
+    assert did["who_locked_it_is_not_asked_at_once"] == {"asked": 0, "button": "lock Unlock"}
+
+
+def test_why_a_note_does_not_open_is_not_guessed(did):
+    """Only the server says which key a note was made for."""
+    assert did["why_a_note_does_not_open_is_not_guessed"] == [
+        "This note does not open. The server says that it was encrypted with an earlier encryption key of yours.",
+        "This note is damaged or was changed on the server, so it does not open.",
+        "This note does not open. It was encrypted with another key, or it is damaged."]
 
 
 def test_a_browser_that_cannot_is_told_once(did):
@@ -185,7 +198,81 @@ def test_a_recovery_key_comes_first_where_wanted(did):
 def test_yes_starts_with_the_notes_there_are(did):
     assert did["yes_starts_with_the_notes_there_are"] == {
         "choice": "on", "passphrases": [FOR_ALL], "asked": [QUESTION],
-        "said": [["success", "Your notes will be encrypted"], ["tasks", "unlock"]]}
+        "said": [["success", "Your notes will be encrypted"], ["tasks", "unlock"]],
+        "words": "Your browser encrypts them before they are saved. The server then cannot read them. The note you "
+                 "have is encrypted too. Backups made before still hold what is in them. If you lose your passphrase "
+                 "and your recovery key, your notes are lost.",
+        "agreed": ["11111111-0000-4000-8000-000000000000"]}
+
+
+def test_a_note_found_later_waits_for_a_yes_of_its_own(did):
+    """What was there at the yes goes on without a word. Mutations: all of them started, what was put off asked again
+    in each visit, put off for ever though its words changed: each caught."""
+    got = did["a_note_found_later_waits_for_a_yes_of_its_own"]
+    assert got["first"] == 1 and got["left"] == {"asked": 1, "tasks": 2}
+    assert got["closed"]["asked"] == ["Encrypt 1 more note?"] and got["closed"]["agreed"] == 1
+    assert got["closed"]["words"] == (
+        "This note is not encrypted, so the server can read it: found If you do not know one of them, look at it "
+        "first. Once encrypted, a note counts as written by you.")
+    assert got["later"] == {"asked": 3, "agreed": 1}
+    assert got["yes"] == {"asked": 4, "agreed": 2, "tasks": 2}
+    assert got["signedOut"] == [], "a yes, and no hash of a readable note"
+
+
+def test_the_key_page_encrypts_the_rest_by_name(did):
+    got = did["the_key_page_encrypts_the_rest_by_name"]
+    assert got["before"] == "New notes are encrypted in your browser. 1 note is encrypted. 7 notes are not."
+    assert "note 1|note 2|note 3|note 4|note 5|and 2 more" in got["words"]
+    assert got["agreed"] == 7 and got["tasks"] == [["tasks", "unlock"]]
+
+
+def test_the_key_page_asks_the_same_question(did):
+    assert did["the_key_page_asks_the_same_question"] == {
+        "none": None, "asked": [QUESTION], "agreed": ["11111111-0000-4000-8000-000000000000"], "choice": "on"}
+
+
+def test_an_encrypted_note_that_comes_back_readable_is_told_and_left(did):
+    """Mutations: shown without a word, told only while the key is open, encrypted again from the key page."""
+    got = did["an_encrypted_note_that_comes_back_readable_is_told"]
+    told = "The server sent this note unencrypted. It was encrypted before."
+    assert got["shown"] == {
+        "card": f"open: the account is|XX99{told}", "hidden": False, "asked": [], "older": "readable",
+        "box": "1 note was encrypted before, and the server sent it unencrypted. If you made them readable on another "
+               "device, that is right. If not, do not trust what is in them.I made them readable",
+        "edit": f"{told} If you change and save it, you go on from what the server sent."}
+    assert got["again"] == "readable" and got["tasks"] == 0
+    assert got["said"] == [["warning", "What is left was encrypted before. Look at it on the Notes page."]]
+    assert got["after"] == ["open: the account is|XX99"] and got["hidden"] is True
+
+
+def test_asked_again_the_answer_counts_again(did):
+    """Mutations: "Not now" leaving an earlier yes, a question that could not be asked taken for asked: each caught."""
+    assert did["asked_again_the_answer_counts_again"] == {
+        "first": True, "failed": [], "asked": [QUESTION], "choice": "later", "yes": False}
+
+
+def test_what_was_made_readable_here_is_no_surprise(did):
+    assert did["made_readable_here_is_no_surprise"] == {
+        "cards": ["open: one|x"], "hidden": True, "asked": ["Stop encrypting your notes?"], "yes": None}
+
+
+def test_a_note_goes_out_readable_only_with_the_persons_word(did):
+    """Whatever the server says of their choice. Asked once. Mutation: the server's word taken: caught."""
+    for name, why in (("later", "The server says that this was turned off for you, which is right if you did so on "
+                                "another device."), ("off", "This server does not offer it at the moment.")):
+        assert did["a_note_goes_out_readable_only_with_their_word"][name] == {
+            "before": "Encrypted in your browser. The server cannot read this note.",
+            "now": "Not encrypted. The server can read this note.",
+            "error": "Nothing was saved. What you typed is still in the editor.", "sent": 0,
+            "asked": ["Save this note unencrypted?"] * 2, "notes": 2,
+            "words": f"You chose to encrypt your notes. {why} Saved now, the server can read this note."}
+
+
+def test_an_answer_about_something_else_is_none(did):
+    """The number an answer names does not lower what this browser remembers."""
+    unclear = "The server gave no clear answer. Save again: what it has is looked up first."
+    assert did["an_answer_about_something_else_is_none"] == {
+        "number": unclear, "other": unclear, "revision": 4, "older": "older"}
 
 
 def test_the_question_waits_for_an_open_dialog_and_for_notes(did):

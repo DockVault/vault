@@ -14,7 +14,7 @@
     <!-- First of all files, to notice when one of the others does not come. See static/js/page-files.js. -->
     <script src="/static/js/page-files.js?h=b779089882efec5d" integrity="sha384-t3kImILv7F3iMqIOY1mQQ4AJPvpU0aaw9kDew/Jl0TRFtIXyAsDkNNrZPd9SezUm"></script>
     <link rel="stylesheet" href="/static/css/theme.css?h=71c6bac095275544" integrity="sha384-cca6wJUnVUS5JXMbuAVwl6jToqX6rZT8/BY7Fes4sOCEtvViC6PKtiEyiiHBD8PS">
-    <link rel="stylesheet" href="/static/css/components.css?h=c9fa8d4b9d6f7e69" integrity="sha384-yfqNS51vfmmwTtgGRWMDeJOpD/UEuitQqNRRrZPwnHkNg5TcmgN41gVP6Divjt0s">
+    <link rel="stylesheet" href="/static/css/components.css?h=b3f290dbacdb0965" integrity="sha384-s/KQ26zbCWUPajlQ3AtF8p+Zt8quUrEzD2NWu9rEfToBm2x1FTwR0S4g86emDalH">
     <link rel="stylesheet" href="/static/css/utilities.css?h=b8e0a97a773538fd" integrity="sha384-uOCpenc1OP3xjPc7Fg4Do7iLqnBshrqa+OPMZLrECwmu0djIM2G5kfYNaRIAmNoZ">
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2?h=98dda55c2ab18cc4" crossorigin>
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2?h=2b0e8b21d593f6cd" crossorigin>
@@ -1317,6 +1317,7 @@
                         <button class="tab-btn" data-notes-tab="shared" type="button">Shared <span id="notes-shared-count" class="badge badge-secondary" hidden>0</span></button>
                     </div>
                     <p id="notes-state" class="text-secondary text-sm mb-md" role="status" hidden></p>
+                    <div id="notes-readable-again" class="alert alert-warning mb-md" role="status" hidden></div>
                     <div id="notes-tab-mine">
                         <div id="notes-list" class="grid" style="grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--space-md); align-items: start;"></div>
                     </div>
@@ -1535,6 +1536,7 @@
                                 <label for="note-editor-body-input">Text</label>
                                 <textarea id="note-editor-body-input" form="not-kept" autocomplete="off" class="form-textarea" rows="8" placeholder="Write your note…"></textarea>
                             </div>
+                            <p id="note-editor-who" class="text-secondary text-sm" hidden></p>
                         </div>
                         <div class="modal-footer">
                             <button class="btn btn-ghost" type="button" data-note-close>Cancel</button>
@@ -5014,9 +5016,9 @@
     <script src="/static/js/ecc_crypto.js?h=740957b027141447" integrity="sha384-dAlXsCcUFEfe6z0E5xs+a5vSqXZny18PEQAIWJZ+hsYNjeMMHt1gWdnH7aZO0pEd"></script>
     <template id="pq-library"><script src="/static/js/vendor/noble/noble-pq.js?h=44d19ebead997d82" integrity="sha384-RNGevq2ZfYLggnzFlGi5r7XG0WpH+2Lpd1b2SYhySG9z5zt9Mb2V4PMLBW92z9W5"></script></template>
     <template id="media-library"><script src="/static/js/vendor/livekit/livekit-client.js?h=b89e4afa9035a65f" integrity="sha384-uJ5K+pA1pl84EytNWQLvwyxnOacolzrB49omXZhP04TzyQYqVrzhXekB5rq0lyfN"></script></template>
-    <script src="/static/js/notes-encrypted.js?h=6466af63985d2244" integrity="sha384-ZGavY5hdIkQamxlF/694J9G97rI0nf+0dA4qgDGmebVD4UziO2ENeyCfXzDtsbFD"></script>
-    <script src="/static/js/notes-encrypted-page.js?h=268eb17788d43041" integrity="sha384-Jo6xd4jUMEFU97QWMwaO+5R/HYl7Q5Gr2O/8121HLVTVVnfAXQhHE+d3MuxfgM3U"></script>
-    <script src="/static/js/notes-takeover.js?h=d70a21471fbd2c1a" integrity="sha384-1wohRx+9LBrko/1fmL9YaN5mkd3ejVTAHO1iW1TtpBXh0TPqCSSijhEEcnb+VHZX"></script>
+    <script src="/static/js/notes-encrypted.js?h=b625bda6567001b5" integrity="sha384-tiW9plZwAbUDVrVIR3NHnco2QTcbnJMV74mqwqRt48Lj5tcKFtQOKl3/RNndatA0"></script>
+    <script src="/static/js/notes-encrypted-page.js?h=1a96e40b338860cc" integrity="sha384-GpbkCzOIYMy2mXMydtg8jktV5wZskfq+j9ONj9HSjv0sqBrz3BSDb0yKS6zbMVqd"></script>
+    <script src="/static/js/notes-takeover.js?h=d577df973995dc3b" integrity="sha384-1XfflzmV3DslwYBbJF7QFirixtOmIxfqtxk0eTXCQcnu9dXr9sN6a0aLUXgliRql"></script>
     <script src="/static/js/zk-background.js?h=21cb738f9fdd68f4" integrity="sha384-Ictzj5/daPREz7/l0/QQuqjzqt8axlB9UWhdPOcvFUnMBtWVXv/q1dIZ5orjGO4D"></script>
     <script src="/static/js/zk-hybrid-keys.js?h=9ee833d81d6f51d2" integrity="sha384-nugz2B1vUdLFm/En4bNyQ9RW61CBul4qKAVfZj0sxLxYPGYokmID5qxSzFhgfRdV"></script>
     <script src="/static/js/zk-hybrid-page.js?h=1f08906f44693467" integrity="sha384-HwiQb0RpNGcxrTy54GChp8oIpr7gx5cUaRgcOH/xNSqL2r44Otf9wClSoSmsxzm9"></script>
@@ -5032,8 +5034,8 @@
     <script src="/static/js/tables.js?h=dacc1f6b060f6fa9" integrity="sha384-2swfawYPb6nzue5KBnhYxUWKtpYxZ1WOjbyCyYMF/UFzXF8RC3YUxjidlwzuEJJM"></script>
     <script src="/static/js/passkeys.js?h=547ad88915ec7303" integrity="sha384-VHrYiRXscwPyUrbiiNcfOi5vAbC05lyxyLwugyTFFLuhOaiS1Ip2Hiva9stSXggd"></script>
     <script src="/static/js/sso.js?h=a772f4f28ea3304d" integrity="sha384-p3L08o6jME1zk+1S/D6dVmzmzgula92+eDOi5//nZDiPnXBp7VbLH2veBulLDsfX"></script>
-    <script src="/static/js/client_tasks.js?h=9acae0414a7e388d" integrity="sha384-msrgQUp+OI0uMcrrHe7CzBpJvSF5SeeXmfca8tssTNN5zS7AYlNZH66I8dKyFy4r"></script>
-    <script src="/static/js/client_task_views.js?h=ef096e7f054a58d0" integrity="sha384-7wlufwVKWNAdmKAslkq55OHZG/vgUpxSHp6YuQbt/qfu/496H3aL2u2zDkXj7Km2"></script>
+    <script src="/static/js/client_tasks.js?h=b8391a32d68813e4" integrity="sha384-uDkaMtaIE+TYBQwjUapLDEO6Bp6hUMCQT6SeNrWDfYk5T8QR/Ne95GRgGplUcW/I"></script>
+    <script src="/static/js/client_task_views.js?h=df7a8caec3cf1d07" integrity="sha384-33qMrsPPHQeinmvZKbHUhBjJ8LyLlZ48mZGQH0NhKobYAOGJqRHyw6u/kTYWuQa0"></script>
     <script src="/static/js/client_task_admin.js?h=b78455fc4e87c691" integrity="sha384-t4RV/E6HxpHUSxcvn4DsjXrk+WYfE5TXgtaoC0gUOU7RT5j+biz/jRmI6Qe0vZKx"></script>
     <script src="/static/js/key-window.js?h=e7f3fe478f73689d" integrity="sha384-5/P+R49zaJ0ylqtAdbFDRErXCmxR2q3rb8QGvSdOBzBWg+i32pY0k8NkgEKfghxv"></script>
     <script src="/static/js/key-set-up.js?h=dacb52e243fad248" integrity="sha384-2stS4kP60kil+9BuLnEEOSwMZRB+BzUFHG+5zlAeqZ8+fIHoQyjXg0vAzW8WvXvH"></script>
@@ -5043,7 +5045,7 @@
     <script src="/static/js/vault-receipts.js?h=e3d8bedf53152431" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
     <script src="/static/js/long-folder.js?h=aa0f1f6ff86e4819" integrity="sha384-qg8fb/huSBkjzmJgSQBtEZagH42J9sbtJaGnHq5tudDF/msuwt5Sibqdy55IY+LT"></script>
     <script src="/static/js/side-menu.js?h=204c48499fe279e4" integrity="sha384-IExISZ/ieeRPAOJDOFSxnbj1kFoKyBHmL5a4xVjbyUsfXHwctr6Gs2XRf/2zLSLp"></script>
-    <script src="/static/js/app.js?h=528cebf944914bd4" integrity="sha384-Uozr+USRS9QsVUIxcZ+5JFQEQbgu24aBMvKV3uyt7DY5US/J0fHBH0uAqmB1l6/Z"></script>
+    <script src="/static/js/app.js?h=560606d413c22682" integrity="sha384-VgYG1BPCJoI6yUtFVBJf/B43K5nn/Osq/uBi25sti8IGZ0aMabv3B97nr0flSzn/"></script>
     <script src="/static/js/between-vaults.js?h=646989e55487c019" integrity="sha384-ZGmJ5VSHwBkOWm3kEsqYqqzOEtdMp77oNPrs30LD7jX9ONvVm7//aT3lRoJHvwZw"></script>
     <script src="/static/js/follow.js?h=fa40d31a599d1a40" integrity="sha384-+kDTGlmdGkDTeVJDfe2z+n2PDXw3f8tSJP53zNQyHsjVV/2Muh8OGSI2Y9vQNzoi"></script>
     <script src="/static/js/dashboard-actions.js?h=9073ab568b2dc2d8" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
