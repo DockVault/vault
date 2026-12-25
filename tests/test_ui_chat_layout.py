@@ -187,7 +187,8 @@ def test_no_line_of_a_message_shows_above_the_day_at_the_top(browser, pair, scal
 
 
 def test_a_message_reached_with_the_arrow_keys_is_below_the_day_at_the_top(page: Page, pair, errors):  # noqa: F811
-    """Mutation: without the rows' scroll-margin-top the message stops under the strip: caught."""
+    """Mutations: without the rows' scroll-margin-top the message stops under the strip: caught. The focus alone, which
+    in Firefox does not move the list to a message partly in view: caught there."""
     ada, bob = pair
     bob_c = _client(bob)
     cid = _direct(bob_c, ada)

@@ -1961,7 +1961,13 @@
             if (!row || e.target !== row) return;
             const rows = this.rows();
             const at = rows.indexOf(row);
-            const go = (i) => { const to = rows[Math.max(0, Math.min(rows.length - 1, i))]; if (to) to.focus(); };
+            const go = (i) => {
+                const to = rows[Math.max(0, Math.min(rows.length - 1, i))];
+                if (!to) return;
+                to.focus();
+                // Firefox leaves the list where it is when part of the message is in view already.
+                to.scrollIntoView({ block: 'nearest' });
+            };
             if (e.key === 'ArrowDown') { e.preventDefault(); go(at + 1); }
             else if (e.key === 'ArrowUp') { e.preventDefault(); go(at - 1); }
             else if (e.key === 'Home') { e.preventDefault(); go(0); }
