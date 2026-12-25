@@ -196,6 +196,16 @@ console.log(JSON.stringify(Object.entries(kept).filter(([, it]) => it.deref()).m
     assert out == []
 
 
+def test_a_page_in_place_of_the_vaults_answer_is_not_no_key():
+    """(mutation: whatever does not say that there is a key says that there is none -> red.)"""
+    out = _node("""
+page.apiRequest = async () => undefined;
+keys.open(); await settle();
+console.log(JSON.stringify([drawn.length, told]));
+""")
+    assert out == [0, ["DockVault could not look up your encryption key. The vault did not answer."]]
+
+
 SECOND_TRY = """
 let looks = 0, tries = 0;
 const old = later();

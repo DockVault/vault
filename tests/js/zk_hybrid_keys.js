@@ -58,9 +58,11 @@ class Server {
         if (this.onLoss && route.includes('/loss?')) this.onLoss(options.signal);
         const fault = this.fault(this.log.length, method, route);
         if (fault === 'before') throw new TypeError('Failed to fetch');
-        if (fault && fault !== 'after') throw fault;
+        if (fault === 'page') return undefined;     // something in between answers with a page of its own, in time
+        if (fault && !['after', 'page after'].includes(fault)) throw fault;
         const answer = await this.answer(method, route, options.body, (options.headers || {})['X-ZK-Key-Proof']);
         if (fault === 'after') throw this.lost || new TypeError('Failed to fetch');
+        if (fault === 'page after') return undefined;       // or in place of what the server had to say
         return JSON.parse(JSON.stringify(answer));
     }
 
@@ -86,7 +88,8 @@ class Server {
                 kit_acknowledged_at: r.kit || null })) };
         }
         if (at === 'GET /ecc/keys/envelope-wait') {
-            return { state: this.isNew ? 'converted' : this.state, first_fetch_at: null, wait_ends_at: this.ends || null,
+            return { state: this.isNew ? 'converted' : this.state, first_fetch_at: null,
+                wait_ends_at: this.ends || null,
                 web_only_offered: this.offered && !this.chosen && this.state === 'waiting',
                 web_only_chosen_at: this.chosen, clients: [], envelope_kdf_cost: this.cost };
         }

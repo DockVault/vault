@@ -398,6 +398,30 @@ def test_an_answer_that_is_lost_makes_no_second_key(page: Page, opened):
     assert client.get("/ecc/keys/public").json()["public_key"] == sent[0]
 
 
+def test_a_page_from_in_between_is_not_the_vaults_answer(page: Page, opened):
+    """A proxy's sign-in page came in place of the vault's answer, with a status that says all is well: the window said
+    that the key was ready, and nothing was stored. The vault's own answer names the key. (mutations: take any answer
+    of that status, or name the key in another way than the vault -> red.)"""
+    client = opened()
+    sent = []
+
+    def between(route):
+        sent.append(route.request.post_data_json["public_key"])
+        if len(sent) == 1:
+            route.fulfill(status=200, content_type="text/html", body="<h1>Sign in</h1>")
+        else:
+            route.continue_()
+    page.route("**/ecc/keys/register", between)
+    enter(page, new=PASSPHRASE, again=PASSPHRASE)
+    at(page, "passphrase")
+    expect(page.locator(SAYS)).to_have_text(
+        "The vault did not answer. Nothing is lost: press the button again.", timeout=20000)
+    page.click(MAIN)
+    at(page, "post-quantum", "choice")
+    stored = client.get("/ecc/keys/public").json()
+    assert page.evaluate("pem => zkServerKeyName(pem)", stored["public_key"]) == stored["fingerprint"]
+
+
 def test_the_key_another_tab_made_is_the_key(page: Page, opened):
     opened()
     other = page.context.new_page()

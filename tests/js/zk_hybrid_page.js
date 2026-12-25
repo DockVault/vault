@@ -11,7 +11,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { randomUUID } = require('crypto');
+const { randomUUID, createHash, createPublicKey } = require('crypto');
 const { Server, refusal, realLibrary, realChecks, USER } = require('./zk_hybrid_keys.js');
 
 const js = path.resolve(__dirname, '../../static/js');
@@ -65,8 +65,16 @@ const SHIPPED = ['ZK_MISMATCH_SENTENCE', 'ZK_AUTH_SENTENCE', 'SET_UP_TWO_FACTOR'
     'zkFetchPrivateEnvelope', '_zkUnlockOnce', 'zkRegisterNewKeypair', 'zkChangePassphrase', 'zkExportRecoveryKey',
     'zkRestoreFromRecoveryKey', 'zkPutPrivateEnvelope', 'zkWrapPrivateKey', 'zkIsPossessionChallengeRefusal',
     'errorKind', 'safeMessageForCode', 'isCodedCryptoError', 'formatBytes', 'zkBeside', 'refreshEncryptionKeyStatus',
-    'openEncryptionKeyModal', 'openKeySetUp', 'zkAskNewPassphrase',
+    'openEncryptionKeyModal', 'openKeySetUp', 'zkAskNewPassphrase', 'zkServerKeyName',
 ].map(shipped).join('');
+
+/** What the server calls an account key: as register_public_key() in app/api/ecc_router.py makes it. */
+function nameOf(pem) {
+    const { x, y } = createPublicKey(pem).export({ format: 'jwk' });
+    const odd = Buffer.from(y, 'base64url').at(-1) & 1;
+    return createHash('sha256').update(Buffer.concat([Buffer.of(2 + odd), Buffer.from(x, 'base64url')])).digest('hex')
+        .slice(0, 16);
+}
 
 /** The server with the routes an account begins with, its list of vaults and the keys of those. */
 class Account extends Server {
@@ -87,7 +95,7 @@ class Account extends Server {
             this.spend(given.pop.challenge_id, 'register');
             this.pem = given.public_key;
             this.text = given.encrypted_private_key;
-            return { ok: true };
+            return { message: 'stored', user_id: USER, fingerprint: nameOf(this.pem), key_id: `key_${USER}` };
         }
         if (at === 'GET /vaults' && this.vaults) return this.vaults;
         const [, vault, epoch] = /^GET \/ecc\/vaults\/([^/]+)\/keys\?key_version=(\d+)$/.exec(at) || [];
@@ -211,8 +219,10 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
                 body = { detail: e.detail || e.message, reason: e.reason, envelope_sha256: e.envelopeSha256 };
                 wait = e.retryAfterMs ? String(e.retryAfterMs / 1000) : null;
             }
-            return { ok: status < 400, status, text: async () => JSON.stringify(body), headers: {
-                get: name => ({ 'content-type': 'application/json', 'Retry-After': wait }[name] || null) } };
+            const page = body === undefined;
+            return { ok: status < 400, status, text: async () => (page ? '<h1>Sign in</h1>' : JSON.stringify(body)),
+                headers: { get: name => ({ 'content-type': page ? 'text/html' : 'application/json',
+                    'Retry-After': wait }[name] || null) } };
         },
         showPrompt: (message, title, { problem }) => dialog('ask', message, title, problem),
         showConfirm: (message, title, typed, button) => dialog('confirm', message + (typed ? ` [${typed}]` : '')
@@ -477,7 +487,16 @@ const scenarios = {
                 this.once = true;
                 return 'before';
             } }, { ...SAVE_KIT, 'file saved': [MAIN, MAIN] }),
+            from('a page in place of the note of the file', { fault(n, m, r) {
+                if (!r.endsWith('/statements') || this.once) return null;
+                this.once = true;
+                return 'page';
+            } }, { ...SAVE_KIT, 'file saved': [MAIN, MAIN] }),
             // The account key itself: an answer that never came, before and after the server stored it.
+            from('a page in place of the account key', { older: true, fault: lost('page') },
+                { passphrase: [typed('old'), typed('old')] }, { opens: true }),
+            from('the account key stored, and a page for an answer', { older: true, fault: lost('page after') }, {},
+                { opens: true }),
             from('the answer about the account key is lost', { older: true, fault: lost('after') }, {},
                 { opens: true }),
             from('the account key does not arrive', { older: true, fault: lost('before') },

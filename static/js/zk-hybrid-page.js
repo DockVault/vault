@@ -33,7 +33,11 @@ function zkHybrid(beside = false) {
             lib: eccLib(),
             request: (path, options) => step(async () => {
                 try {
-                    return await apiRequest(path, { ...options, silent: true });
+                    const answer = await apiRequest(path, { ...options, silent: true });
+                    // The vault answers these in JSON; anything else comes back as it was sent. A page that something
+                    // in between sent, such as a proxy's sign-in, says nothing of what was done: it is no answer.
+                    if (answer && typeof answer.text === 'function') throw new TypeError('not the answer of the vault');
+                    return answer;
                 } catch (e) {
                     if (e && e.invalid) e.status = 422;   // a request the server could not read
                     // A refusal that carries no status, such as a second factor not given. A lost connection is a

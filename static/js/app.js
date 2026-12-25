@@ -19017,7 +19017,7 @@ async function zkRegisterNewKeypair(pass, tries = []) {
             const mac = await step(() => lib.computeRegistrationPoP(
                 challenge.server_ephemeral_public_key, challenge.nonce, mine.publicPem, mine.privateKey));
             try {
-                await step(() => apiRequest('/ecc/keys/register', {
+                const stored = await step(() => apiRequest('/ecc/keys/register', {
                     method: 'POST', silent: true,
                     body: JSON.stringify({
                         public_key: mine.publicPem,
@@ -19025,7 +19025,9 @@ async function zkRegisterNewKeypair(pass, tries = []) {
                         pop: { challenge_id: challenge.challenge_id, mac },
                     }),
                 }));
-                break;
+                // A page that something between here and the vault sent in its place names no key.
+                if (stored && stored.fingerprint === await step(() => zkServerKeyName(mine.publicPem))) break;
+                throw new TypeError('not the answer of the vault');
             } catch (e) {
                 if (attempt === 0 && zkIsPossessionChallengeRefusal(e)) continue;
                 throw e;
@@ -19291,6 +19293,15 @@ async function zkKeyFingerprint(pem) {
         const hex = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
         return hex.slice(0, 32).replace(/(.{4})/g, '$1 ').trim().toUpperCase();
     } catch (_) { return ''; }
+}
+
+// The name the server gives an account key: the first 16 digits of the SHA-256 of its point in the short form, the
+// first coordinate behind a byte that says whether the second is odd. A P-384 key's PEM ends with its point in full.
+async function zkServerKeyName(pem) {
+    const der = Uint8Array.from(atob(pem.replace(/-----[^-]+-----|\s/g, '')), c => c.charCodeAt(0));
+    const point = der.slice(-97);
+    const digest = await crypto.subtle.digest('SHA-256', Uint8Array.of(2 + (point[96] & 1), ...point.slice(1, 49)));
+    return Array.from(new Uint8Array(digest).slice(0, 8), b => b.toString(16).padStart(2, '0')).join('');
 }
 
 let _encryptionKeyDraws = 0;   // the window may be opened, or its work end, while an earlier look is on its way

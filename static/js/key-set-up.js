@@ -182,7 +182,7 @@
     // ---- what went wrong, in words ---------------------------------------------------------------------------------
 
     const cancelled = e => /cancelled/i.test((e && e.message) || '');
-    /** No answer at all, or one that does not say what was done. A server that is busy says so itself. */
+    /** No answer at all, or one that is not the vault's own. A server that is busy says so itself. */
     const unanswered = e => !!e && !e.isCryptoError && !e.problem && !e.reason
         && (e.name === 'TypeError' || (e.status >= 500 && e.status !== 503));
     /** The passphrase does not open the key. In the flows of the post-quantum key that is the cause of what failed. */
@@ -589,7 +589,8 @@
         if (passphrase === null) setTimeout(() => { if (run === r && !r.at) opening(r); }, SLOW_MS);
         try {
             const stored = await r.step(() => apiRequest('/ecc/keys/public', { silent: true }));
-            if (stored && stored.has_keypair) {
+            if (!stored || typeof stored.has_keypair !== 'boolean') throw new TypeError('not the vault\'s answer');
+            if (stored.has_keypair) {
                 window.KeyReminder?.update('set');
                 // Whether a file was ever saved is known only of one that holds the post-quantum key.
                 r.parts = { key: 'done', file: 'unknown' };

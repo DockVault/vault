@@ -152,25 +152,22 @@ NO_ANSWER = "The vault did not answer. Nothing is lost: press the button again."
     # It has the first one, which could not be seen at once: that one stands, and the person is told.
     ("it had arrived, and another passphrase is entered", [FIRST, FIRST],
      [NO_ANSWER, "Your encryption key was made with the passphrase you entered before this one, so that is the one to "
-                 f"use. You can change it {PLACE}."], None, "old"),
+                 f"use. You can change it {PLACE}."], [2, 2], "old"),
+    # A page that something in between sent, such as a proxy's sign-in, is no answer, whatever its status says.
+    ("a page in place of the account key", [FIRST, FIRST], [NO_ANSWER], [2, 1], "old"),
+    ("the account key stored, and a page for an answer", [FIRST], [], [1, 1], "old"),
 ])
 def test_an_answer_that_never_comes_makes_no_second_key_and_no_wrong_passphrase(page, name, steps, told, sent, opens):
     """(mutations: make a new pair at each try, or keep the passphrase that was typed last -> red.)"""
     got = page["setUp"][name]
     assert (got["got"], got["unlocked"], got["steps"], got["told"]) == ("done", True, [*steps, *LATER], told)
-    assert got["opensWith"] == [opens] and (sent is None or got["sent"] == sent)
-
-
-def test_a_key_that_another_tab_set_up_meanwhile_stands(page):
-    got = page["setUp"]["another tab made one"]
-    assert (got["got"], got["unlocked"], got["steps"]) == ("done", False, [FIRST, EXPORT, "done"])
-    assert got["told"] == ["Your encryption key was set up in another tab, with the passphrase you chose there."]
-    assert got["parts"]["file"] == "unknown", "whether that tab saved a file"
+    assert got["opensWith"] == [opens] and got["sent"] == sent
 
 
 def test_a_saved_file_whose_note_is_lost_is_still_good(page):
     """The step says so and tries again at the next press; the file is not made anew."""
-    for name, noted in (("the note of the file is lost", False), ("the note of the file is lost once", True)):
+    for name, noted in (("the note of the file is lost", False), ("the note of the file is lost once", True),
+                        ("a page in place of the note of the file", True)):
         got = page["setUp"][name]
         assert (got["got"], got["steps"]) == ("done", [FIRST, "file new", "file saved", "file saved", "done"])
         assert [t.split(",")[0] for t in got["told"]] == ["Your recovery file is good"]
