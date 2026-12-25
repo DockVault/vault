@@ -9261,7 +9261,6 @@ function hideShownToCopy() {
 }
 
 async function showTempCredPassword(username) {
-    const asked = _sessionsEnded;
     let password;
     try {
         password = (await apiRequest(`/temp-creds/${username}/password`)).password;
@@ -9269,7 +9268,6 @@ async function showTempCredPassword(username) {
         showError('Failed to retrieve password: ' + error.message);
         return;
     }
-    if (asked !== _sessionsEnded) return;           // signed out while it was on its way
     showToCopy('password', 'Password for ' + username, password);
 }
 

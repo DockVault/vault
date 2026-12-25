@@ -6,6 +6,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from test_ui_chat import _login
+from test_ui_dialogs_behave import _backdrop_point
 
 pytestmark = pytest.mark.ui
 
@@ -27,6 +28,11 @@ def shown(page: Page, admin):
     made = client.post("/auth/temp-credentials", json={"validity_minutes": 60})
     made.raise_for_status()
     name = made.json()["temp_username"]
+    # The vault keeps no such password and says so for each login; here it says it has one.
+    def has_one(route):
+        got = route.fetch()
+        route.fulfill(response=got, json=[{**one, "has_password": True} for one in got.json()])
+    page.route("**/temp-creds/list*", has_one)
     page.route("**/temp-creds/*/password", lambda route: route.fulfill(json={"password": PASSWORD}))
     _login(page, user["_username"], user["_password"])
     page.evaluate(CLIPBOARD)
@@ -35,7 +41,7 @@ def shown(page: Page, admin):
     def show():
         page.locator(f'.show-password-btn[data-username="{name}"]').click()
         expect(page.locator(FIELD)).to_have_value(PASSWORD, timeout=10000)
-    page.locator(f'.show-password-btn[data-username="{name}"]').wait_for(timeout=15000)
+    page.locator(f'.cred-row[data-id="{name}"] .exp-toggle').click(timeout=15000)       # its row, folded at first
     show()
     # The field itself is kept hold of: emptied, not only taken off the page.
     page.evaluate("(at) => { window.__field = document.querySelector(at); }", FIELD)
@@ -79,7 +85,7 @@ def test_it_is_emptied_whichever_way_it_closes(page: Page, shown, how):
     elif how == "Escape":
         page.keyboard.press("Escape")
     else:
-        page.mouse.click(3, 3)
+        page.mouse.click(*_backdrop_point(page, WINDOW))
     _gone(page)
     shown()                                                    # and it can be asked for again
 
@@ -106,14 +112,14 @@ def test_an_answer_that_comes_after_a_sign_out_shows_nothing(page: Page, shown):
     page.keyboard.press("Escape")
     held = []
     page.route("**/temp-creds/*/password", lambda route: held.append(route))
-    page.evaluate("() => { window.__later = showTempCredPassword('somebody'); }")
+    page.evaluate("() => { showTempCredPassword('somebody'); }")
     for _ in range(50):
         if held:
             break
         page.wait_for_timeout(100)
     page.evaluate("() => { _sessionsEnded += 1; }")
     held[0].fulfill(json={"password": PASSWORD})
-    page.evaluate("() => window.__later")
+    page.wait_for_timeout(1000)                 # what was asked before a sign-out is never answered to the page
     expect(page.locator(WINDOW)).to_have_count(0)
 
 
