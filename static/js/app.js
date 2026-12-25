@@ -18564,7 +18564,18 @@ function _ciRenderActions() {
     }
 }
 
+// Where a paste goes: the vault, the folder and its path that are open now. Null, which has been said, where none is
+// or the folder is still being opened.
+function _pasteInto() {
+    const vault = state.currentVault;
+    if (!vault) { showError('Open a vault to paste into.'); return null; }
+    if (folderIsBeingOpened()) return null;
+    return { vault, folderId: state.currentFolderId || null, path: _ciCurrentPath() };
+}
+
 function _ciShowMixedModal() {
+    const into = _pasteInto();          // what the dialog names is where they go, whatever is open when it is answered
+    if (!into) return;
     // Close the panel first: it sits above the modal (a taller z-index), so a long staged list
     // would otherwise cover the modal's confirm button. The selection lives on the entries, so the
     // confirm still pastes/moves the right subset.
@@ -18577,7 +18588,7 @@ function _ciShowMixedModal() {
     body.replaceChildren();
     const dest = document.createElement('p');
     dest.className = 'text-sm text-secondary';
-    dest.textContent = `Into ${(state.currentVault && state.currentVault.name) || 'this vault'} · ${_ciCurrentPath()}`;
+    dest.textContent = `Into ${vaultDisplayName(into.vault)} · ${into.path}`;
     body.appendChild(dest);
     const section = (title, items) => {
         if (!items.length) return;
@@ -18589,7 +18600,10 @@ function _ciShowMixedModal() {
     section(`These will be copied (${copies.length})`, copies);
     section(`These will be moved (${moves.length})`, moves);
     const confirm = document.getElementById('ci-mixed-confirm');
-    if (confirm) confirm.onclick = () => { closeModal(); pasteMoveCopy('both'); };
+    if (confirm) confirm.onclick = () => {
+        closeModal();
+        if (mayChangeVault(into.vault, 'paste into it')) pasteMoveCopy('both', into);
+    };
     openModal('ci-mixed-modal');
 }
 
@@ -18598,10 +18612,10 @@ function _vaultPasswordFor(vaultId) {
     return state.vaultPasswordOf(vaultId) || state.getRememberedVaultPassword(vaultId) || null;
 }
 
-// Paste/move the selected staged items into the CURRENT vault+folder. verb: 'copy' (only the
-// selected copy items), 'move' (only the selected move items), 'both' (all selected), or 'all'
-// (every staged item, ignoring selection). Each entry either stays staged (keepAfter) or leaves
-// after it succeeds -- so a KEPT copy can be pasted into many folders, and a single item can be
+// Paste/move the selected staged items into the vault and folder that are open, or the ones a dialog was opened for
+// (``into``, as _pasteInto gives them). verb: 'copy' (only the selected copy items), 'move' (only the selected move
+// items), 'both' (all selected), or 'all' (every staged item, ignoring selection). Each entry either stays staged
+// (keepAfter) or leaves after it succeeds -- so a KEPT copy can be pasted into many folders, and a single item can be
 // removed from the list without clearing the rest.
 // ---- Extend an expiry ---------------------------------------------------------------------------------------
 // A share's, a public link's, a note link's or an upload link's: its maker (or an administrator) picks a later
@@ -18813,7 +18827,7 @@ async function _pasteOne(name, base, body, headers) {
     }
 }
 
-async function pasteMoveCopy(verb) {
+async function pasteMoveCopy(verb, into) {
     verb = verb || 'both';
     const clip = _moveCopyClip();
     let targets;
@@ -18825,12 +18839,12 @@ async function pasteMoveCopy(verb) {
                 : sel.slice();
     }
     if (!targets.length) return;
-    const destVaultId = state.currentVaultId;
-    if (!destVaultId) { showError('Open a vault to paste into.'); return; }
-    if (folderIsBeingOpened()) return;
-    const destFolderId = state.currentFolderId || null;
-    const destPath = _ciCurrentPath();
-    const destName = (state.currentVault && state.currentVault.name) || '';
+    into = into || _pasteInto();
+    if (!into) return;
+    const destVaultId = into.vault.id;
+    const destFolderId = into.folderId;
+    const destPath = into.path;
+    const destName = into.vault.name || '';
 
     let ok = 0;
     const failures = [];

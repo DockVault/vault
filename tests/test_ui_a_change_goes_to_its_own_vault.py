@@ -272,6 +272,44 @@ def test_what_is_asked_about_a_vaults_things_is_done_there_or_nowhere(page, admi
     assert watched == [(method, first["id"] + path.format(id=first["folder"]))]
 
 
+@pytest.mark.parametrize("meanwhile", ["nothing", "another folder is opened", "another vault is opened"])
+def test_copies_and_moves_are_pasted_where_the_dialog_says(page, admin, admin_creds, two, watched, meanwhile):
+    """Mutation: the vault and the folder read when the answer is given: caught."""
+    first, second = two
+    for name in ("copy.txt", "move.txt"):
+        admin.post(f"/vaults/{first['id']}/files", files=[("files", (name, b"x", "text/plain"))],
+                   headers={"X-Vault-Password": ONE}).raise_for_status()
+    _login(page, admin_creds["username"], admin_creds["password"])
+    _open(page, first)
+    page.evaluate("""() => state.currentFiles.filter(f => f.type !== 'folder').forEach(
+        f => stageForMoveCopy(f.id, f.name, 'file', f.name === 'copy.txt' ? 'copy' : 'move', { quiet: true }))""")
+    page.click(f'.file-name[data-folder-id="{first["folder"]}"]')
+    expect(page.locator("#vault-breadcrumb")).to_contain_text("Plans")
+    page.wait_for_function("() => listedHere()")
+    page.click("#copied-items-btn")
+    page.check("#ci-select-all")
+    page.click('#ci-action-buttons button:has-text("Paste/Move")')
+    expect(page.locator("#ci-mixed-body")).to_contain_text(f"Into {first['name']} · Root / Plans")
+    if meanwhile == "another folder is opened":
+        page.evaluate("() => { document.querySelector('#vault-breadcrumb [data-folder-id=\"\"]').click(); }")
+        page.wait_for_function("() => !state.currentFolderId && listedHere()")
+    elif meanwhile == "another vault is opened":
+        _open(page, second)
+    page.click("#ci-mixed-confirm")
+    expect(page.locator("#ci-mixed-modal")).not_to_be_visible()
+    if meanwhile == "another vault is opened":
+        expect(page.get_by_text(NOT_SENT).first).to_be_visible()
+        page.wait_for_timeout(300)
+        assert watched == []
+        expect(page.locator("#copied-items-count")).to_have_text("2")       # they are kept for the next paste
+        _still_its_own(page, second)
+        return
+    expect(page.get_by_text("Pasted 2 items").first).to_be_visible(timeout=10000)
+    now = admin.get(f"/vaults/{first['id']}/files", params={"folder_id": first["folder"]},
+                    headers={"X-Vault-Password": ONE}).json()
+    assert sorted(i["name"] for i in now["items"]) == ["copy.txt", "move.txt"]
+
+
 def test_while_a_vault_asks_for_its_password_the_one_held_is_not_sent_to_it(page, admin_creds, two, watched):
     first, second = two
     _login(page, admin_creds["username"], admin_creds["password"])
