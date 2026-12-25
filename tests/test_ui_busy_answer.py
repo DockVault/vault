@@ -331,7 +331,9 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     keys wait too, all in one place (afterTheWait), and so does what the page asks as it opens, before a sign-in, on a
     429 (askAgainWhenTold; brand.js, ask), ten times at most. The page of a link (public-link.js, redeemWhenFree) asks
     again too, five times at most and after no wait over 30 seconds: a busy answer there has spent no use of the link,
-    and whoever opened it has no account and no other page to go to. No other 503 leads to a wait, and nothing after one
+    and whoever opened it has no account and no other page to go to. The chat (chat.js) asks again how a conversation
+    or the list stands, and says again what was read, after a wait that doubles each time, five times at most: a busy
+    vault would else leave the page behind what was said. No other 503 leads to a wait, and nothing else after one
     sends a request again, nor goes round a loop that does, unless the person asks for it. (What a function does with
     an error that one inside it has judged is not read here: for the set-up of an account's key, which looks at what is
     stored after any failure, test_zk_hybrid_page_js.py counts what is sent.)"""
@@ -373,6 +375,13 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     assert "throw shown.size && (unknown(e) || waits(e)) ? Object.assign(e, { begun: true }) : e;" in keys
     assert "if (!waits(e) || attempt >= TRIES - 1 || e.retryAfterMs > LONGEST_WAIT_MS) return false;" in keys
     assert "const TRIES = 3;" in keys
+    chat = strip_comments((ROOT / "static" / "js" / "chat.js").read_text(encoding="utf-8"))
+    waits = [_enclosing(chat, m.start())[0] for m in re.finditer(r"(?<!function )\blater\(", chat)]
+    assert sorted(waits) == ["askNow", "changed", "loadConversations", "sayRead"], waits
+    assert "const AGAIN_TIMES = 5;" in chat
+    assert "if (left && q.failed <= AGAIN_TIMES) {" in chat
+    assert "if (S.listFailed > AGAIN_TIMES || S.roomsOnly) return;" in chat
+    assert "if (failed >= AGAIN_TIMES || (e && e.status && e.status < 500 && e.status !== 429)) return;" in chat
     # The request code itself compares no status with 503: a busy answer, once nothing waits for it any more, leaves by
     # the branch every other refusal takes. What it sends through _fetchWhenFree is a read into a vault with a password.
     requests = strip_comments(_function("_apiRequestNow"))
