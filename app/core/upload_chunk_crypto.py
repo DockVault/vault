@@ -93,20 +93,14 @@ def sealed_plaintext_size(path: Path) -> int:
     """Plaintext byte count of a staged chunk WITHOUT decrypting it.
 
     A sealed chunk carries the count in its header; a legacy plaintext chunk (no MAGIC) has
-    plaintext == on-disk size. Best effort: an unreadable file counts as 0 (safe-low for the
-    transient-disk bound, mirroring the old ``stat`` path which also swallowed OSError).
+    plaintext == on-disk size. An unreadable file raises OSError: how large it is, is not known, and the
+    count of an upload's pieces is kept.
     """
-    try:
-        with open(path, 'rb') as f:
-            head = f.read(_HEADER_LEN)
-    except OSError:
-        return 0
+    with open(path, 'rb') as f:
+        head = f.read(_HEADER_LEN)
     if len(head) == _HEADER_LEN and head[:len(_MAGIC)] == _MAGIC:
         return struct.unpack('>Q', head[len(_MAGIC):_HEADER_LEN])[0]
-    try:
-        return path.stat().st_size
-    except OSError:
-        return 0
+    return path.stat().st_size
 
 
 async def seal_stream_to_file(stream, dest_path: Path, limit: int, session_id, chunk_index: int):

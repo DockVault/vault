@@ -4072,6 +4072,20 @@ class VaultService:
             self._copy_folder_recursive(sub, user, dest_vault_id, new_id, counter)
         return new_id
 
+    def short_of_room(self, vault_id: uuid.UUID, size: int):
+        """The room of the volume a vault's files are on, when one of ``size`` bytes would leave it less than the free
+        space it keeps (app/core/free_space.py, short_of); None when there is room."""
+        from app.core import free_space
+        vault = self._get_vault_path(vault_id)
+        return free_space.short_of(size, next((path for path in (vault / "files", vault) if path.exists()),
+                                              self.storage_path))
+
+    def refuse_without_room(self, vault_id: uuid.UUID, size: int) -> None:
+        """Refuse a file of ``size`` bytes before the first of them is written (StorageLimitExceeded, 'disk')."""
+        short = self.short_of_room(vault_id, size)
+        if short is not None:
+            raise _disk_refusal(short)
+
     def _get_vault_path(self, vault_id: uuid.UUID) -> Path:
         """Get physical path for vault directory."""
         return self.storage_path / str(vault_id)

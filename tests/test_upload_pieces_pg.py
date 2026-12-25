@@ -10,6 +10,7 @@ that is stored has its record, its owner is told and its name is free. The piece
 answer waits for it.
 """
 import asyncio
+import errno
 import inspect
 import threading
 from types import SimpleNamespace
@@ -99,6 +100,110 @@ def test_a_server_that_starts_again_counts_what_is_on_the_disk(upload, monkeypat
     monkeypatch.setattr(api.upload_pieces, "readings", api.upload_pieces.Readings())
     assert run_coroutine(_send(upload, 2, b"c" * 900))["bytes_received"] == 2800
     assert run_coroutine(_send(upload, 1, b"d" * 1000))["bytes_received"] == 2900 and _entered(upload) == (3, 2900)
+
+
+@pytest.mark.parametrize("way", ["signed in", "a link"])
+def test_an_upload_ended_since_it_was_read_takes_no_piece(upload, monkeypatch, way):
+    """The row was read in this transaction before it is locked: the lock reads it again. Mutation: without
+    populate_existing the row is as it was read, still active: caught."""
+    w, sid = upload, upload.sid
+    if way == "a link":
+        link = links._link(w)
+        w.vault, sid = link.vault, links._open(w, link, 1000)
+
+    def ended(db):
+        assert db.get(m.ChunkedUploadSession, sid).status == "active"
+        with w.engine.begin() as c:
+            c.execute(text("UPDATE chunked_upload_sessions SET status = 'cancelled' WHERE id = :i"), {"i": sid})
+    before = sorted(p.name for p in _staging(w, sid).iterdir())
+    if way == "a link":
+        resolve, times = api._receiver_resolve_session, []
+
+        def resolved(db, *args):
+            found = resolve(db, *args)
+            times.append(1)
+            if len(times) == 2:                 # after the body
+                ended(db)
+            return found
+        monkeypatch.setattr(api, "_receiver_resolve_session", resolved)
+        piece = _send_on_a_link(w, link, sid)
+    else:
+        async def let_in(db, *args):
+            ended(db)
+        monkeypatch.setattr(api, "_reauthorize_after_body", let_in)
+        piece = _send(w, 0, b"b" * 900)
+    with pytest.raises(api.HTTPException) as refused:
+        run_coroutine(piece)
+    assert refused.value.status_code == (404 if way == "a link" else 409)
+    assert sorted(p.name for p in _staging(w, sid).iterdir()) == before
+
+
+async def _send_on_a_link(w, link, sid):
+    async def body():
+        yield b"b" * 900
+    db = _session(w)
+    try:
+        return await api.receiver_upload_chunk(link.token, sid, 0, SimpleNamespace(headers={}, stream=body), db=db)
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("way", ["signed in", "a link"])
+def test_nobody_waits_for_the_row_while_a_row_that_says_too_much_is_checked(upload, monkeypatch, way):
+    """Mutation: the row not let go before the pieces are gone through: caught."""
+    w, sid, real, free = upload, upload.sid, api._stored_beside, []
+    link = links._link(w) if way == "a link" else None
+    if link:
+        w.vault, sid = link.vault, links._open(w, link, 1000)
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE chunked_upload_sessions SET total_size = 1000, bytes_received = 5000 WHERE id = :i"),
+                  {"i": sid})
+    api.upload_pieces.readings.agreed(sid)
+
+    def looked(*args):
+        with w.engine.begin() as c:
+            free.append(c.execute(text("SELECT 1 FROM chunked_upload_sessions WHERE id = :i FOR UPDATE SKIP LOCKED"),
+                                  {"i": sid}).all())
+        return real(*args)
+    monkeypatch.setattr(api, "_stored_beside", looked)
+    said = run_coroutine(_send_on_a_link(w, link, sid) if link else _send(w, 0, b"b" * 900))
+    assert (said["received"], said["bytes_received"]) == (1, 900) and free == [[(1,)]]
+
+
+@pytest.mark.parametrize("step", ["seal_stream_to_file", "sync_directory"])
+@pytest.mark.parametrize("way", ["signed in", "a link"])
+def test_a_piece_that_meets_a_full_disk_is_said_as_that(upload, monkeypatch, way, step):
+    """It was an error of the vault's own (500). The upload stays, and the same piece is taken once there is room."""
+    w, sid = upload, upload.sid
+    link = links._link(w) if way == "a link" else None
+    if link:
+        w.vault, sid = link.vault, links._open(w, link, 1000)
+
+    async def send():
+        if link:
+            return await _send_on_a_link(w, link, sid)
+        monkeypatch.setattr(inspect, "unwrap", lambda route: just_ours)
+        return await _send(w, 0, b"b" * 900)
+    raw = inspect.unwrap(api.upload_chunk)
+    just_ours = inspect.unwrap(api.upload_chunk, stop=lambda route: route.__wrapped__ is raw)
+
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    async def full_too(*args, **kwargs):
+        full()
+    with monkeypatch.context() as disk:
+        if step == "sync_directory":
+            disk.setattr(api.durable_write, step, full)
+        else:
+            disk.setattr(api, step, full_too)
+        with pytest.raises(api.HTTPException) as refused:
+            run_coroutine(send())
+    assert (refused.value.status_code, refused.value.detail) == (
+        507, api._LINK_HAS_NO_ROOM if link else api.free_space.FULL_TEXT)
+    assert not list(_staging(w, sid).glob(".chunk_*"))
+    said = run_coroutine(send())
+    assert (said["received"], said["bytes_received"]) == (1, 900)
 
 
 async def _ended_by_a_cancel(w, db):

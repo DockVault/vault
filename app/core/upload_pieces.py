@@ -21,10 +21,13 @@ an upload slower with each one it had. The first piece this process stores of an
 each one after it takes the row's count, less the piece it replaces. A piece is on the disk a moment before the row
 counts it. Whatever ends in between (an error, a client that left, a server that stopped) leaves the two apart, so the
 upload is taken as not counted from before that moment until the row is written, and its next piece goes through them
-all again. What a client is told of its pieces, and whether a file is whole, still comes from the disk.
+all again. So does the next one after a count that met a piece it could not read, and no piece is refused as too much
+by the row alone: they are gone through first. What a client is told of its pieces, and whether a file is whole, still
+comes from the disk.
 
-The turn holds within one process, and only one process takes uploads. If a second web process ever does, that first
-count needs the upload's row.
+The turn holds within one process, and only one process takes uploads. If a second web process ever does, the turn has
+to become the row's: the row is let go between the count and the entry, and the entry of a piece the other process took
+meanwhile would be written over.
 
 The folder of an upload that has ended is the last thing to go, after the record is written and whoever is told of the
 upload is told, and no answer waits for it (``leave``).

@@ -317,14 +317,15 @@ def test_the_pieces_are_gone_through_once_and_not_for_every_piece(sending, gone_
 
 
 def test_the_size_that_was_declared_holds_by_the_rows_count_too(sending, gone_through):
-    """64 bytes were declared. The one refused is not stored and not counted."""
+    """64 bytes were declared. The one refused is not stored and not counted, and refused only once they were all gone
+    through."""
     for i in range(2):
         run_coroutine(sending.send(i, b"a" * 30))
     with pytest.raises(S.HTTPException) as refused:
         run_coroutine(sending.send(2, b"b" * 5))
     assert refused.value.status_code == 413 and not (sending.folder / "chunk_000002").exists()
     said = run_coroutine(sending.send(2, b"b" * 4))
-    assert (said["received"], said["bytes_received"], len(gone_through)) == (3, 64, 1)
+    assert (said["received"], said["bytes_received"], len(gone_through)) == (3, 64, 2)
 
 
 def test_a_piece_stored_and_not_counted_is_counted_with_the_next(sending, gone_through, monkeypatch):
@@ -343,6 +344,63 @@ def test_a_piece_stored_and_not_counted_is_counted_with_the_next(sending, gone_t
         run_coroutine(sending.send(1, b"b" * 20))
     said = run_coroutine(sending.send(2, b"c" * 20))
     assert (said["received"], said["bytes_received"], len(gone_through)) == (3, 60, 2)
+
+
+def test_a_piece_that_cannot_be_read_as_it_is_replaced_has_them_all_gone_through(sending, gone_through, monkeypatch):
+    """Too many open files, or a disk that does not answer once. It counted as no bytes, so the row stayed too high,
+    and the last piece was refused until the server started again. Mutation: an error counts as 0 bytes: caught."""
+    for i in range(2):
+        run_coroutine(sending.send(i, b"a" * 20))
+    real, broke = S.sealed_plaintext_size, []
+
+    def fails_once(path):
+        if path.name == "chunk_000001" and not broke:
+            broke.append(1)
+            raise OSError(24, "Too many open files")
+        return real(path)
+    monkeypatch.setattr(S, "sealed_plaintext_size", fails_once)
+    said = run_coroutine(sending.send(1, b"b" * 20))
+    assert (said["received"], said["bytes_received"], len(gone_through), broke) == (2, 40, 2, [1])
+    assert run_coroutine(sending.send(2, b"c" * 24))["bytes_received"] == 64 and len(gone_through) == 2
+
+
+def test_a_count_that_met_a_piece_it_could_not_read_is_not_kept(sending, gone_through, monkeypatch):
+    """Mutation: the row counts as right after it: caught."""
+    run_coroutine(sending.send(0, b"a" * 20))
+    monkeypatch.setattr(upload_pieces, "readings", upload_pieces.Readings())
+    real, broke = S.sealed_plaintext_size, []
+
+    def fails_once(path):
+        if not broke:
+            broke.append(1)
+            raise OSError(5, "the disk did not answer")
+        return real(path)
+    monkeypatch.setattr(S, "sealed_plaintext_size", fails_once)
+    said = run_coroutine(sending.send(1, b"b" * 20))
+    assert (said["received"], said["bytes_received"]) == (2, 20)
+    said = run_coroutine(sending.send(2, b"c" * 20))
+    assert (said["received"], said["bytes_received"], len(gone_through)) == (3, 60, 3)
+
+
+def test_no_piece_is_refused_by_the_rows_count_alone(sending, gone_through):
+    """A piece the row counts is gone from the disk: the row says too much. Mutation: refused by the row: caught."""
+    for i in range(3):
+        run_coroutine(sending.send(i, b"a" * 20))
+    (sending.folder / "chunk_000001").unlink()
+    said = run_coroutine(sending.send(1, b"b" * 24))
+    assert (said["received"], said["bytes_received"], len(gone_through)) == (3, 64, 2)
+    assert run_coroutine(sending.send(0, b"c" * 20))["bytes_received"] == 64 and len(gone_through) == 2
+
+
+@pytest.mark.parametrize("length, most, coming", [("64", 64, 64), ("7", 64, 7), (None, 64, 64), ("x", 64, 64),
+                                                  ("-5", 64, 0)])
+def test_what_one_request_may_bring(length, most, coming):
+    assert S._piece_bounds(64, length) == (most, coming)
+    assert S._piece_bounds(10 ** 12, None) == (S._MAX_UPLOAD_CHUNK_BYTES,) * 2
+    for total, more in ((64, "65"), (10 ** 12, str(S._MAX_UPLOAD_CHUNK_BYTES + 1))):
+        with pytest.raises(S.HTTPException) as refused:
+            S._piece_bounds(total, more)
+        assert refused.value.status_code == 413
 
 
 def test_what_is_remembered_of_uploads_does_not_grow_for_ever(monkeypatch):

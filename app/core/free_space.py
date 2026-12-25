@@ -132,7 +132,8 @@ _DATABASE_FULL = "53100"
 
 def is_full(error) -> bool:
     """Whether ``error`` is a full disk's: the storage volume's, or the database's own. It can come although the floor
-    was kept: with the floor off, on a volume that reports no size, under a quota, or with no names left."""
+    was kept: with the floor off, on a volume that reports no size, under a quota, or with no names left. A database
+    that had no room for its log stops altogether, and no error says why: that is an error as any other."""
     if isinstance(error, OSError):
         return error.errno in _FULL
     return getattr(getattr(error, "orig", None), "pgcode", None) == _DATABASE_FULL

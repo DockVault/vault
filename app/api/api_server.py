@@ -26,6 +26,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Union
 import asyncio
 import contextlib
+import errno
+import functools
 import itertools
 import hashlib
 import hmac
@@ -23159,6 +23161,22 @@ _LINK_HAS_NO_ROOM = ("This vault cannot take a file of this size at the moment. 
                      "Please tell the person who sent you this link.")
 
 
+def _says_when_full(text: str):
+    """For a route that stores a piece: a disk that is really full (free_space.is_full) is answered 507 with ``text``,
+    as the free space the volume keeps is. The upload stays, and the piece can be sent again."""
+    def around(route):
+        @functools.wraps(route)
+        async def stored(*args, **kwargs):
+            try:
+                return await route(*args, **kwargs)
+            except Exception as error:
+                if not free_space.is_full(error):
+                    raise
+                raise _disk_full_refusal(text) from error
+        return stored
+    return around
+
+
 def _tell_owner_of_no_room(receiver_id, owner_id, label) -> None:
     """The owner of an upload link learns that it could not take a file, and why: one notice a day per link."""
     _notify_users(
@@ -23447,6 +23465,7 @@ _CHUNK_BODY = {"requestBody": {"required": True, "content": {
     "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}}
 
 
+@_says_when_full(_LINK_HAS_NO_ROOM)
 async def _receiver_store_piece(token: str, session_id, chunk_index: int, stream, declared_len: Optional[str],
                                 db) -> dict:
     """Store one piece of an anonymous upload, read from ``stream``. No principal: the session is resolved via its
@@ -23467,26 +23486,14 @@ async def _receiver_store_piece(token: str, session_id, chunk_index: int, stream
     _sid = session.id
     _total = session.total_chunks
     _total_size = session.total_size
-    _bytes_before = session.bytes_received or 0
     _had = session.chunks_received or 0
     _vault_id, _receiver_id = str(vault.id), _receiver.id
     sdir = _upload_session_dir(vault_service, str(_sid))
     durable_write.make_directories(sdir)
     chunk_path = sdir / f"chunk_{chunk_index:06d}"
-    already = chunk_path.exists()
-    existing_size = sealed_plaintext_size(chunk_path) if already else 0
-    base_bytes = max(0, _bytes_before - existing_size)
-    remaining = min(_total_size - base_bytes, _MAX_UPLOAD_CHUNK_BYTES)
-
-    if declared_len is not None:
-        try:
-            clen = int(declared_len)
-        except (TypeError, ValueError):
-            clen = None
-        if clen is not None and clen > remaining:
-            raise HTTPException(status_code=413, detail="Chunk data exceeds the declared upload size")
+    most, coming = _piece_bounds(_total_size, declared_len)
     # A chunk is staged on the storage volume: refused while it would leave less than the free space the volume keeps.
-    if free_space.short_of(remaining) is not None:
+    if free_space.short_of(coming) is not None:
         raise _disk_full_refusal(_LINK_HAS_NO_ROOM)
 
     tmp_path = sdir / f".chunk_{chunk_index:06d}.{uuid.uuid4().hex}.part"
@@ -23494,7 +23501,7 @@ async def _receiver_store_piece(token: str, session_id, chunk_index: int, stream
     _release_db_before_streaming(db)
     try:
         _written, chunk_digest = await seal_stream_to_file(
-            stream, tmp_path, remaining, _sid, chunk_index)
+            stream, tmp_path, most, _sid, chunk_index)
     except ChunkTooLarge:
         raise HTTPException(status_code=413, detail="Chunk data exceeds the declared upload size")
     except EmptyBody:
@@ -23521,16 +23528,6 @@ async def _receiver_store_piece(token: str, session_id, chunk_index: int, stream
         #
         # The upload's turn, and the count before a connection or the row's lock is taken: see upload_chunk.
         async with upload_pieces.readings.turn(_sid):
-            _counted = upload_pieces.readings.counted(_sid)
-            if _counted:
-                _replaced = await off_loop.run_to_end(_stored_size, chunk_path)
-            else:
-                _others, _others_bytes = await upload_pieces.readings.run(
-                    _receiver_id, _had, _stored_beside, sdir, chunk_path, link=True)
-            revalidated = _receiver_resolve_session(db, token, session_id)
-            if revalidated is None or str(revalidated[1].id) != str(_sid) or str(revalidated[2].id) != _vault_id:
-                raise HTTPException(status_code=404, detail="This upload is not available.")
-
             # Publish under the per-session row lock (same reasoning as the authenticated chunk write): the
             # rename + digest must be atomic against a concurrent re-send. The locked row is read again for its
             # state and its count: it was resolved above without a lock, and the lock is what makes "still
@@ -23542,11 +23539,18 @@ async def _receiver_store_piece(token: str, session_id, chunk_index: int, stream
                     raise HTTPException(status_code=404, detail="This upload is not available.")
                 return locked
 
-            locked = still_open()
-            if _counted:
-                _others, _others_bytes = _counted_beside(locked, _replaced)
-            if _others_bytes + _written > _total_size:
-                raise HTTPException(status_code=413, detail="Chunk data exceeds the declared upload size")
+            for _by_the_row in (True, False):
+                _beside = await _look_beside(_sid, sdir, chunk_path, _receiver_id, _had,
+                                             by_the_row=_by_the_row, link=True)
+                revalidated = _receiver_resolve_session(db, token, session_id)
+                if revalidated is None or str(revalidated[1].id) != str(_sid) or str(revalidated[2].id) != _vault_id:
+                    raise HTTPException(status_code=404, detail="This upload is not available.")
+                _others, _others_bytes = _beside.of(still_open())
+                if _others_bytes + _written <= _total_size:
+                    break
+                if _beside.found:
+                    raise HTTPException(status_code=413, detail="Chunk data exceeds the declared upload size")
+                db.rollback()           # too much by the row alone: the pieces are gone through, with the row let go
             hash_path = _chunk_hash_path(sdir, chunk_index)
             try:
                 hash_path.unlink()
@@ -23572,7 +23576,8 @@ async def _receiver_store_piece(token: str, session_id, chunk_index: int, stream
             locked.chunks_received = received
             locked.last_chunk_at = datetime.utcnow()
             db.commit()
-            upload_pieces.readings.agreed(_sid)
+            if _beside.sure:
+                upload_pieces.readings.agreed(_sid)
         return {'received': received, 'total': _total, 'bytes_received': _bytes,
                 'percent': round(received * 100 / _total, 1) if _total else 0,
                 'complete': received >= _total}
@@ -23618,8 +23623,10 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
     vault_service = VaultService(db, permission_service)
     audit_logger = AuditLogger(db)
 
-    # Hold the session open across the (potentially long) assembly so the sweep can't reclaim it.
-    session.expires_at = datetime.utcnow() + timedelta(hours=_chunk_session_ttl_hours())
+    # Hold the session open across the (potentially long) assembly so the sweep can't reclaim it. Not where there is
+    # no room for the file: a finish asked again and again keeps no upload for ever.
+    if vault_service.short_of_room(vault.id, declared) is None:
+        session.expires_at = datetime.utcnow() + timedelta(hours=_chunk_session_ttl_hours())
     db.commit()
 
     # GATE 1 — admit the assembling half on the anon-inbound budget, under the address it comes from, so one
@@ -23675,6 +23682,7 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
                 file_info, stream_ctx = vault_service.upload_file_streaming(
                     vault_id=vault.id, file_name=fname, user=owner, folder_id=None,
                     mime_type=session.mime_type, file_id=None)
+                vault_service.refuse_without_room(vault.id, session.total_size)
                 with stream_ctx as ctx:
                     for i in range(session.total_chunks):
                         for buf in open_staged_chunk(sdir / f"chunk_{i:06d}", session.id, i):
@@ -23777,6 +23785,13 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
                 pass
             _tell_receiver_owner(db, request, receiver, owner, vault, stored)
 
+        async def _refuse_if_ended():
+            """Another finish of this upload stored it meanwhile and removed its parts, or it was cancelled: the
+            refusal says that, and nobody is told that the file could not be taken."""
+            left = await off_loop.run_to_end_on_session(db, _upload_row, db, session_id)
+            if left is None or left.status != 'active':
+                raise HTTPException(status_code=409, detail="This upload has already ended.") from None
+
         def _say_it_found_no_room():
             """Why, to the owner of the link (a notice) and the administrators (the audit log), not to the sender."""
             with contextlib.suppress(Exception):
@@ -23801,6 +23816,7 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
                 # The server has no room just now, which says nothing against what was sent. The upload stays, with
                 # its parts and the space it holds on the link, for the finish asked again; the sweep ends it when
                 # nobody asks.
+                await _refuse_if_ended()
                 await off_loop.run_to_end_on_session(db, _say_it_found_no_room)
                 raise
             await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver_id, session_id,
@@ -23824,14 +23840,12 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
         except Exception as e:
             await _remove_orphan_blob()
             if free_space.is_full(e):               # the database's disk: as the storage volume's, above
+                await _refuse_if_ended()
                 await off_loop.run_to_end_on_session(db, _say_it_found_no_room)
                 raise _disk_full_refusal(_LINK_HAS_NO_ROOM) from e
             await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver_id, session_id,
                                                  declared)
-            left = await off_loop.run_to_end_on_session(db, _upload_row, db, session_id)
-            if left is None or left.status != 'active':
-                # Another finish of this upload stored it meanwhile and removed its parts, or it was cancelled.
-                raise HTTPException(status_code=409, detail="This upload has already ended.") from None
+            await _refuse_if_ended()
             await off_loop.run_to_end_on_session(db, fail_chunk_session, db, session, sdir, e)
             # The parts are gone and the upload has ended: a finish asked again could only be refused.
             raise DoneInPart("Failed to finalize the upload.") from e
@@ -30933,21 +30947,48 @@ def _received_chunk_indices(session_dir) -> set:
     return indices
 
 
+def _piece_bounds(total_size: int, declared_len: Optional[str]) -> tuple:
+    """(the most one request may send, how much this one says it brings) of an upload that declared ``total_size``
+    bytes, checked before anything of it is read: 413 for a piece that says it is larger.
+
+    The cap for each request is what keeps many at once from each staging a whole large file on the storage volume,
+    where nothing counts it yet. It bounds plaintext, and it is a cap for a piece, not a rate limit. The pieces are
+    held to the declared size together in the upload's turn, and that size to the limits as the upload starts."""
+    most = min(total_size, _MAX_UPLOAD_CHUNK_BYTES)
+    try:
+        coming = int(declared_len) if declared_len is not None else most
+    except ValueError:
+        coming = most
+    if coming > most:
+        raise HTTPException(status_code=413, detail="Chunk data exceeds the declared upload size")
+    return most, max(0, coming)
+
+
 def _stored_beside(session_dir, chunk_path):
-    """The pieces stored in an upload's folder beside ``chunk_path``: (how many, their PLAINTEXT bytes). Sealed pieces
-    report their size from the header; legacy plaintext pieces report their on-disk size, so the sum stays comparable
-    to the plaintext ``total_size``. In a thread: it opens every piece (app/core/upload_pieces.py)."""
-    count = size = 0
+    """The pieces stored in an upload's folder beside ``chunk_path``: (how many, their PLAINTEXT bytes, whether each of
+    them could be read; one that could not adds no bytes). Sealed pieces report their size from the header; legacy
+    plaintext pieces report their on-disk size, so the sum stays comparable to the plaintext ``total_size``. In a
+    thread: it opens every piece (app/core/upload_pieces.py)."""
+    count, size, sure = 0, 0, True
     for piece in upload_pieces.unhurried(session_dir.glob("chunk_*")):
         if piece.name != chunk_path.name:
             count += 1
-            size += sealed_plaintext_size(piece)
-    return count, size
+            try:
+                size += sealed_plaintext_size(piece)
+            except OSError:
+                sure = False
+    return count, size, sure
 
 
 def _stored_size(piece):
-    """The PLAINTEXT bytes of one stored piece, None when it is not there. In a thread: it opens it."""
-    return sealed_plaintext_size(piece) if piece.exists() else None
+    """The PLAINTEXT bytes of one stored piece, None when it is not there. In a thread: it opens it. A piece that is
+    there and cannot be read raises OSError: its size is not known."""
+    try:
+        return sealed_plaintext_size(piece)
+    except OSError as error:            # (FileNotFoundError is a vault's own class here)
+        if error.errno != errno.ENOENT:
+            raise
+        return None
 
 
 def _counted_beside(upload, replaced):
@@ -30955,6 +30996,28 @@ def _counted_beside(upload, replaced):
     new one takes the place of (None: it takes nobody's). For an upload counted already (app/core/upload_pieces.py)."""
     count, size = upload.chunks_received or 0, upload.bytes_received or 0
     return (count, size) if replaced is None else (count - 1, size - replaced)
+
+
+class _Beside(NamedTuple):
+    """What is stored of an upload beside the piece that arrived (_look_beside)."""
+    found: Optional[tuple]      # (how many, their bytes) as they are on the disk; None: as the upload's row has it
+    replaced: Optional[int]     # by the row: the bytes of the piece the new one takes the place of
+    sure: bool                  # every piece could be read: the row counts them right once it has this one
+
+    def of(self, upload):
+        return self.found or _counted_beside(upload, self.replaced)
+
+
+async def _look_beside(upload_id, session_dir, chunk_path, whose, had, *, by_the_row=True, link=False) -> _Beside:
+    """In the upload's turn, off the event loop, with no lock and no connection held. By the row where it is known to
+    count the pieces right; they are all gone through where it is not, where the piece that is replaced cannot be read,
+    and with ``by_the_row`` False."""
+    if by_the_row and upload_pieces.readings.counted(upload_id):
+        with contextlib.suppress(OSError):
+            return _Beside(None, await off_loop.run_to_end(_stored_size, chunk_path), True)
+    count, size, sure = await upload_pieces.readings.run(
+        whose, had, _stored_beside, session_dir, chunk_path, link=link)
+    return _Beside((count, size), None, sure)
 
 
 def _stored_and_hashes(session_dir):
@@ -31558,6 +31621,7 @@ async def init_chunked_upload(
 @app.put("/vaults/{vault_id}/uploads/{session_id}/chunks/{chunk_index}", openapi_extra=_CHUNK_BODY)
 @require_endpoint_permission("FILE_UPLOAD")
 @require_vault_cap("file.upload")
+@_says_when_full(free_space.FULL_TEXT)
 async def upload_chunk(
     vault_id: uuid.UUID,
     session_id: uuid.UUID,
@@ -31601,7 +31665,6 @@ async def upload_chunk(
     _sid = session.id
     _total = session.total_chunks
     _total_size = session.total_size
-    _bytes_before = session.bytes_received or 0
     _had = session.chunks_received or 0
     _user_id = current_user.id
     _blob_id = session.blob_id
@@ -31610,43 +31673,12 @@ async def upload_chunk(
     sdir = _upload_session_dir(vault_service, str(_sid))
     durable_write.make_directories(sdir)
     chunk_path = sdir / f"chunk_{chunk_index:06d}"
-    already = chunk_path.exists()
-    # PLAINTEXT size of this index if it is being re-sent, so the running total stays accurate and
-    # an overwrite is not double-counted. A sealed chunk carries its plaintext length in its header
-    # (a legacy plaintext chunk is its own on-disk size); using that -- not the on-disk ciphertext
-    # size -- keeps the byte accounting in the same plaintext units as `total_size`, so the
-    # encryption framing overhead is never charged against the declared file size.
-    existing_size = sealed_plaintext_size(chunk_path) if already else 0
-    # Bytes already buffered for this session EXCLUDING the index being written. Clamp at
-    # 0: a crash between writing a chunk and committing the counter can leave bytes_received
-    # undercounted, and base_bytes must never go negative (that would loosen the bound).
-    base_bytes = max(0, _bytes_before - existing_size)
-    # Bound each request to ONE chunk, not the whole remaining file. base_bytes is read before the
-    # per-session row lock, so a stale (low) read would otherwise let K concurrent requests each
-    # stage up to total_size into the _uploads/ buffer -- uncounted transient disk, a cross-tenant
-    # DoS. min() caps the stream to the smaller of "bytes left in the file" and one chunk; a body
-    # larger than that is refused (413 below). This is a size cap per piece, not a rate limit.
-    remaining = min(_total_size - base_bytes, _MAX_UPLOAD_CHUNK_BYTES)  # bytes this index may add
-
-    # Transient-disk-pressure guard. Raw chunks buffer on the persistent storage volume
-    # until /complete streams them through the encryption pipeline. Bound the buffered
-    # bytes for THIS session to the size declared (and quota-checked against max-file-size /
-    # the vault size limit / the deployment storage quota) at init, so a client can't
-    # balloon the _uploads/ buffer past what was approved by sending oversized chunks.
-    # (This bounds a single session; aggregate transient disk across many concurrent
-    # sessions is governed only by each session's own total_size — a known limitation.)
-    # Fast path: reject an honestly-declared oversized body before reading anything.
-    declared_len = request.headers.get("content-length")
-    if declared_len is not None:
-        try:
-            clen = int(declared_len)
-        except (TypeError, ValueError):
-            clen = None
-        if clen is not None and clen > remaining:
-            raise HTTPException(status_code=413, detail="Chunk data exceeds the declared upload size")
+    # Whether it fits beside what is stored already is asked in the upload's turn below, once it is here and of
+    # what is stored then: a count read now may be old, or wrong, and would refuse a piece the file needs.
+    most, coming = _piece_bounds(_total_size, request.headers.get("content-length"))
     # A chunk is staged on the storage volume: refused while it would leave less than the free space the volume keeps
     # (MIN_FREE_SPACE_GB), before anything of it is read.
-    _enforce_free_space(remaining)
+    _enforce_free_space(coming)
 
     # Staged under a name unique to this REQUEST, not to the chunk index. The body is streamed
     # into this file across the whole transfer rather than written to it in one call at the end,
@@ -31661,15 +31693,13 @@ async def upload_chunk(
     # so nothing larger than one piece is held, whatever chunk size the client declared. See
     # `receive_bounded` for what holding it used to cost.
     #
-    # The bound is still `remaining`, what is left of the declared file, checked per piece so an
-    # absent or understated Content-Length cannot get past it. As a per-request bound it is
-    # generous, but it is the only size the session actually promises, and it now bounds transient
-    # disk rather than memory.
+    # The bound is `most`, checked per piece so an absent or understated Content-Length cannot get
+    # past it. As a per-request bound it is generous, and it bounds transient disk rather than memory.
     try:
         # The counters are not touched here: they are made in the upload's turn below, which is
         # what stays right under a concurrent re-send. The chunk is
         # sealed as it streams (each 64 KiB record AES-GCM-encrypted under a per-session key, bound
-        # to this session+index) so no raw chunk is ever readable on the staging volume; `remaining`
+        # to this session+index) so no raw chunk is ever readable on the staging volume; `most`
         # still bounds PLAINTEXT bytes and `chunk_digest` is still over the plaintext, so the
         # ChunkTooLarge/EmptyBody contract and the resume digest are unchanged.
         # Chunk 0 of a zero-knowledge upload carries the file's cleartext header; keep its first
@@ -31685,10 +31715,10 @@ async def upload_chunk(
             _um.claim(vault_id, _folder_id, _filename, _user_id, _web_upload_lock_token(_sid))
         _written, chunk_digest = await seal_stream_to_file(
             _peek if _peek is not None else request.stream(),
-            tmp_path, remaining, _sid, chunk_index)
+            tmp_path, most, _sid, chunk_index)
     except ChunkTooLarge:
         # The body reached disk before it could be measured, which is the trade for not holding it
-        # in memory. It is bounded by `remaining` -- disk this session was already approved to
+        # in memory. It is bounded by `most` -- disk this session was already approved to
         # buffer -- and `receive_bounded` has removed it.
         raise HTTPException(status_code=413, detail="Chunk data exceeds the declared upload size")
     except EmptyBody:
@@ -31741,15 +31771,6 @@ async def upload_chunk(
         # already published stays in its staging dir until _sweep_orphaned_upload_chunks reclaims the
         # abandoned session, so the bytes are accounted for.
         async with upload_pieces.readings.turn(_sid):
-            _counted = upload_pieces.readings.counted(_sid)
-            if _counted:
-                _replaced = await off_loop.run_to_end(_stored_size, chunk_path)
-            else:
-                _others, _others_bytes = await upload_pieces.readings.run(
-                    _user_id, _had, _stored_beside, sdir, chunk_path)
-            await _reauthorize_after_body(db, request, vault_id, _folder_id, _vault_password_hash,
-                                          "FILE_UPLOAD", "file.upload")
-
             def still_open():
                 """The upload's row, locked, or a refusal: whoever ends the upload locks it too."""
                 locked = db.query(ChunkedUploadSession).filter(
@@ -31760,12 +31781,16 @@ async def upload_chunk(
                     raise HTTPException(status_code=409, detail=f"Upload session is {locked.status}")
                 return locked
 
-            locked = still_open()
-            if _counted:
-                _others, _others_bytes = _counted_beside(locked, _replaced)
-            # Asked again in the upload's turn, of what is stored now.
-            if _others_bytes + _written > _total_size:
-                raise HTTPException(status_code=413, detail="Chunk data exceeds the declared upload size")
+            for _by_the_row in (True, False):
+                _beside = await _look_beside(_sid, sdir, chunk_path, _user_id, _had, by_the_row=_by_the_row)
+                await _reauthorize_after_body(db, request, vault_id, _folder_id, _vault_password_hash,
+                                              "FILE_UPLOAD", "file.upload")
+                _others, _others_bytes = _beside.of(still_open())
+                if _others_bytes + _written <= _total_size:
+                    break
+                if _beside.found:
+                    raise HTTPException(status_code=413, detail="Chunk data exceeds the declared upload size")
+                db.rollback()           # too much by the row alone: the pieces are gone through, with the row let go
             hash_path = _chunk_hash_path(sdir, chunk_index)
             # A previous attempt's digest goes first. The lock keeps another request out, but a crash still
             # lands somewhere, and this order leaves a resuming client with no digest, so it re-sends. The
@@ -31807,7 +31832,8 @@ async def upload_chunk(
             locked.chunks_received = received
             locked.last_chunk_at = datetime.utcnow()
             db.commit()
-            upload_pieces.readings.agreed(_sid)
+            if _beside.sure:
+                upload_pieces.readings.agreed(_sid)
 
         return {
             'received': received,
@@ -31921,8 +31947,10 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         raise HTTPException(status_code=410, detail="Upload session expired")
     # Hold the session open for the (potentially long) assembly: push the TTL out so a
     # finalize that straddles the original expiry can't be classified 'expired' and swept
-    # out from under the chunk reads.
-    session.expires_at = datetime.utcnow() + timedelta(hours=_chunk_session_ttl_hours())
+    # out from under the chunk reads. Not where there is no room for the file (refused below, before a
+    # byte of it is written): a finish asked again and again keeps no upload for ever.
+    if vault_service.short_of_room(vault_id, session.total_size) is None:
+        session.expires_at = datetime.utcnow() + timedelta(hours=_chunk_session_ttl_hours())
     db.commit()
 
     may_replace, new_name = await _what_the_finish_says(request)
@@ -32085,6 +32113,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
                 mime_type=session.mime_type,
                 file_id=client_file_id,
             )
+            vault_service.refuse_without_room(vault_id, session.total_size)
             with stream_ctx as ctx:
                 for i in range(session.total_chunks):
                     # Each staged chunk was sealed on arrival; unseal it in order (memory-bounded,
