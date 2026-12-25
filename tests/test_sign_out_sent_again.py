@@ -2,13 +2,13 @@
 _sendSignOut, _signOutAgain, _retryAfterMs and the page's "online" listener), run under Node: the shipped functions
 lifted out verbatim, a fetch whose answers each test chooses, and timers on a clock the test moves.
 
-Held here: a call that did not reach the server is sent again as soon as the browser is back online; one refused
-by the sign-out's rate limit (429) or a server error is sent again after the wait the server asks for (Retry-After,
-in seconds or as a date, between one second and five minutes), or else after a wait that doubles from 15 seconds
-to five minutes; an answer the server gave (the session ended, or a token it will not take) ends it; nothing is sent
-again once the token has run out; and the browser coming back online while a call is on its way sends no second
-one. tests/test_ui_sign_out_ends_session.py holds the same in a real browser, on a running stack (back online, and
-after Retry-After).
+Held here: a call that did not reach the server is sent again as soon as the browser is back online; one refused by the
+sign-out's rate limit (429) or a server error is sent again after the wait the server asks for (Retry-After, in seconds
+or as a date, between one second and five minutes), or else after 15 seconds, each further wait at least twice the last
+and none longer than five minutes; the page stays for it, and says so; an answer the server gave (the session ended, or
+a token it will not take) ends it; nothing is sent again once the token has run out; and the browser coming back online
+while a call is on its way sends no second one. tests/test_ui_sign_out_ends_session.py holds the same in a real browser,
+on a running stack (back online, and after Retry-After).
 """
 import json
 import shutil
@@ -42,7 +42,7 @@ def _block(head: str) -> str:
 
 SHIPPED = "".join(_line(f"const {name} =") for name in (
     "SIGN_OUT_WAIT_MS", "SIGN_OUT_PREFERENCES_MS", "SIGN_OUT_RETRY_FIRST_MS", "SIGN_OUT_RETRY_MOST_MS", "_preferenceSaves",
-    "_signOutsOwed", "_signOutsOver", "SIGN_OUT_REPLACE_CAP_MS", "SIGN_IN_WAIT_MS", "_signOutCalls",
+    "_signOutsOwed", "_signOutsOver", "SIGN_OUT_UNHEARD_MS", "SIGN_IN_WAIT_MS", "_signOutCalls",
 )) + "".join(_fn(name) for name in (
     "_endServerSession", "_sendSignOut", "_signOutAgain", "_retryAfterMs", "_tokenClaims", "_signOutOver", "_sayStillOwed",
     "authHeaders", "_callSignOut",
@@ -131,7 +131,7 @@ told.push(said());
 await advance(600000);
 console.log(JSON.stringify({ first, after, told, end: report(), auth: sent.map((s) => s.auth), kept: sent.every((s) => s.keepalive) }));
 """)
-    # The timers: the retry, and the latest the page waits for the sign-out before it is replaced (the cap).
+    # The timers: the retry, and the one that says so of a call still without an answer.
     assert out["first"] == {"sent": [0], "owed": 1, "timers": 2}
     assert out["after"] == {"sent": [0, 4000], "owed": 0, "timers": 1}
     assert out["end"]["sent"] == [0, 4000]
@@ -205,10 +205,25 @@ console.log(JSON.stringify(report()));
     assert out["sent"] == [0]
 
 
-def test_the_sign_out_is_over_once_the_server_has_answered_it_for_good_or_at_the_cap():
-    """The page is replaced when the sign-out is over (static/js/app.js logout): not while it is still owed, but at the
-    latest SIGN_OUT_REPLACE_CAP_MS (15 s) after it was sent; the call is still sent again after that while the page
-    lives."""
+def test_a_busy_vault_is_asked_again_after_ever_longer_waits():
+    """One that says "in 2 seconds" every time. Mutation: the server's wait taken as it is each time: caught."""
+    out = _run(TOKEN + """
+answers = Array(9).fill({ status: 503, retryAfter: '2' }).concat([{ status: 503, retryAfter: '7' }]);
+_endServerSession(token);
+await settle();
+await advance(2000000);
+console.log(JSON.stringify(report()));
+""")
+    gaps = [b - a for a, b in zip(out["sent"], out["sent"][1:])]
+    assert gaps == [2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000, 300000, 300000], gaps
+    assert out["owed"] == 0
+
+
+def test_the_sign_out_is_over_once_the_server_has_answered_it_for_good_and_not_before():
+    """The page is replaced when the sign-out is over (static/js/app.js logout), however long the vault is busy: a new
+    page could not send it again, and would say nothing of it. A call without any answer is said after 15 seconds, and
+    is over when the token has run out. Mutations: over 15 seconds after it was sent, as it was: caught; a call without
+    an answer not said: caught."""
     out = _run(TOKEN + """
 answers = [{ status: 503, retryAfter: '5' }, { status: 200 }];
 let overAt = null;
@@ -217,28 +232,35 @@ await settle();
 const first = overAt;
 await advance(600000);
 const retried = overAt;
-// Answered after the cap: over at the cap, and sent again all the same.
+// Answered later than that.
 let lateAt = null;
 const START2 = now;
 answers = [{ status: 503, retryAfter: '20' }, { status: 200 }];
 const late = tokenFor({ sub: 'w', session_token: 'u', exp: Math.floor((now + 3600000) / 1000) });
 _endServerSession(late).then(() => { lateAt = now - START2; });
+await settle();
+await advance(18000);
+const saidLate = said();
 await advance(600000);
 const lateSent = report().sent.length;
-// A call that is never answered: over at the cap too.
+// A call without an answer.
 answers = ['pending'];
 let neverAt = null;
 const START3 = now;
 const other = tokenFor({ sub: 'v', session_token: 't', exp: Math.floor((now + 3600000) / 1000) });
 _endServerSession(other).then(() => { neverAt = now - START3; });
-await advance(600000);
-console.log(JSON.stringify({ first, retried, late: lateAt, lateSent, never: neverAt }));
+await settle();
+await advance(14000);
+const saidNever = [said()];
+await advance(586000);
+saidNever.push(said());
+console.log(JSON.stringify({ first, retried, late: lateAt, lateSent, saidLate, never: neverAt, saidNever }));
 """)
     assert out["first"] is None
     assert out["retried"] == 5000
-    assert out["late"] == 15000
-    assert out["lateSent"] == 4          # 2 for the first token, 2 for the late one: the retry outlives the cap
-    assert out["never"] == 15000
+    assert (out["late"], out["saidLate"]) == (20000, True)
+    assert out["lateSent"] == 4          # 2 for the first token, 2 for the late one
+    assert (out["never"], out["saidNever"]) == (None, [False, True])
 
 
 def test_a_sign_out_waiting_for_a_preference_save_is_owed_before_it_is_sent():

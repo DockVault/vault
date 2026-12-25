@@ -4801,13 +4801,13 @@ function _buildStepUpBody(action, methods, said) {
 // the other side would wait for it to go silent. Once sent, the request is kept alive, so it completes even when
 // the page goes away.
 //
-// A call that does not reach the server, or that the server cannot answer yet (offline, refused by the sign-out's
-// rate limit, a server error such as a proxy's 502 or 503), is sent again while the page lives: as soon as the
-// browser is back online, after the wait the server asks for (Retry-After), or else after a wait that doubles from
-// SIGN_OUT_RETRY_FIRST_MS to SIGN_OUT_RETRY_MOST_MS; until the server answers it, or the token runs out (it lets
-// nothing in from then on). The token is kept for that in memory only (_signOutsOwed), never in the browser's
-// storage, so a page closed or reloaded before the call is answered, or while it still waits for a preference
-// save, sends nothing more: that session ends when its token expires.
+// A call that does not reach the server, or that the server cannot answer yet (offline, refused by the sign-out's rate
+// limit, a server error such as a proxy's 502 or 503), is sent again while the page lives: as soon as the browser is
+// back online, after the wait the server asks for (Retry-After), or else after SIGN_OUT_RETRY_FIRST_MS; each further
+// wait is at least twice the last, up to SIGN_OUT_RETRY_MOST_MS; until the server answers it, or the token runs out (it
+// lets nothing in from then on). The token is kept for that in memory only (_signOutsOwed), never in the browser's
+// storage, so a page closed or reloaded before the call is answered, or while it still waits for a preference save,
+// sends nothing more: that session ends when its token expires.
 const SIGN_OUT_THIS_TAB = 'this-tab';
 const SIGN_OUT_TOLD = 'told';
 // The person signed out themselves (the Sign out buttons, the button of the session warning). Such a sign-out ends
@@ -4823,11 +4823,11 @@ const SIGN_OUT_RETRY_MOST_MS = 300000;
 const _preferenceSaves = new Set();
 const _signOutsOwed = new Map();     // token -> { timer, wait, sending }
 
-// Resolves when the sign-out of `token` is over: answered for good, given up once the token has run out, or at the
-// latest SIGN_OUT_REPLACE_CAP_MS after it was first sent. Until then the page is kept (holding the sign-in screen
-// alone) so that the call is sent again as above; the page is replaced after. A call still unanswered at the cap ends
-// with the page: that session ends when its token expires, as when a tab is closed.
-const SIGN_OUT_REPLACE_CAP_MS = 15000;
+// Resolves when the sign-out of `token` is over: answered for good, or given up once the token has run out. Until then
+// the page is kept, however long that takes (it holds the sign-in screen alone), so that the call is sent again as
+// above: a new page could not send it. The sign-in screen says so as soon as a call has failed, or when one has had no
+// answer for SIGN_OUT_UNHEARD_MS (_sayStillOwed). The page is replaced after, or by a sign-in on it.
+const SIGN_OUT_UNHEARD_MS = 15000;
 const _signOutsOver = new Map();     // token -> resolve
 
 // `providerLogout`: the address of the provider's own logout, when the server's answer named one (the session came
@@ -4848,8 +4848,7 @@ function _signOutOver(token, providerLogout) {
 // `why`: the code of the reason, for the other tabs of the session, when the person did not ask.
 function _endServerSession(token, alsoAfter, asked, why) {
     if (!token) return Promise.resolve();
-    let resolveOver;
-    const over = new Promise((resolve) => { resolveOver = resolve; _signOutsOver.set(token, resolve); });
+    const over = new Promise((resolve) => { _signOutsOver.set(token, resolve); });
     _tellOtherTabsSignedOut(token, why);
     // Owed from now on, not only once sent: a call still waiting for a preference save is then sent too when the
     // page goes early (a sign-in on this page, _replaceAfterSignIn).
@@ -4858,7 +4857,10 @@ function _endServerSession(token, alsoAfter, asked, why) {
     const send = () => {
         if (sent) return;
         sent = true;
-        setTimeout(() => resolveOver(), SIGN_OUT_REPLACE_CAP_MS);
+        setTimeout(() => {
+            const owed = _signOutsOwed.get(token);
+            if (owed) { owed.unheard = true; _sayStillOwed(); }
+        }, SIGN_OUT_UNHEARD_MS);
         if (_signOutsOwed.has(token)) _sendSignOut(token);   // not when already sent and answered meanwhile
     };
     const saving = Array.from(_preferenceSaves)
@@ -4960,8 +4962,8 @@ function _signOutAgain(token, afterMs) {
         _signOutOver(token);
         return;
     }
-    owed.wait = afterMs != null ? afterMs
-        : Math.min(owed.wait ? owed.wait * 2 : SIGN_OUT_RETRY_FIRST_MS, SIGN_OUT_RETRY_MOST_MS);
+    const next = owed.wait ? owed.wait * 2 : (afterMs == null ? SIGN_OUT_RETRY_FIRST_MS : 0);
+    owed.wait = afterMs === 0 ? 0 : Math.min(Math.max(afterMs || 0, next), SIGN_OUT_RETRY_MOST_MS);
     owed.timer = setTimeout(() => _sendSignOut(token), owed.wait);
     owed.unheard = afterMs !== 0;            // one stopped by a sign-in goes again at once
     _sayStillOwed();
@@ -5127,10 +5129,10 @@ function _sessionOf(token) {
 //   holds, unless another tab has signed the same person in meanwhile (static/js/session-tabs.js); another account's
 //   session, or a temporary credential's, is left alone. The key that says so
 //   (SIGNED_OUT_REASON_KEY, one-shot, this tab's sessionStorage) also holds the reason to show there, if any.
-// - The page is replaced once the session's sign-out is over (_endServerSession: answered for good, given up when the
-//   token runs out, or at the latest SIGN_OUT_REPLACE_CAP_MS after it was sent); until then it is sent again as
-//   before. Not in the middle of a sign-in on this page (_signingIn, the second step included): the replacement then
-//   waits until the sign-in ends, and a sign-in that succeeds replaces the page itself.
+// - The page is replaced once the session's sign-out is over (_endServerSession: answered for good, or given up when
+//   the token runs out); until then it is sent again, and the sign-in screen says so. Not in the middle of a sign-in on
+//   this page (_signingIn, the second step included): the replacement then waits until the sign-in ends, and a sign-in
+//   that succeeds replaces the page itself.
 // - Before replacing, the page asks whether the server answers (/health); while it does not (offline, a proxy's 502),
 //   the page asks again every few seconds and is replaced once it does: replaced before, it would be the browser's
 //   or the proxy's error page.
@@ -5350,7 +5352,7 @@ function _replacePageAfterSignOut(signOutOver, reason, told, asked, unsent, stop
         asking = false;
         if (_signingIn) { _replaceWhenSignInEnds = true; return; }
         if (answers) {
-            // A sign-out still owed (put off by the server at the cap) is sent once more, kept alive, as the page goes.
+            // Another sign-out still owed is sent once more, kept alive, as the page goes.
             _signOutsOwed.forEach((owed, token) => { if (!owed.sending) _sendSignOut(token); });
             _writeSignedOutKeys();
             // The person signed out, and the session came through a provider that is also signed out of: the page

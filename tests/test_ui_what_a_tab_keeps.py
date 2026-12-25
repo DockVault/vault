@@ -130,6 +130,22 @@ def test_every_other_page_of_the_vault_sees_to_it_too(page: Page, locked, wrong,
     _only_the_place(again.evaluate(STORE), locked)
 
 
+def test_a_page_whose_first_file_does_not_come_takes_no_password_of_the_one_before(page: Page, locked, wrong):    # noqa: F811,E501
+    """static/js/auth-boot.js stands in for it, and the pages that ask it for a field go on. Mutation: nothing emptied
+    then: caught."""
+    _open(page, locked)
+    held = page.evaluate(STORE)
+    assert "dv_remembered" in held
+    first = re.compile(r"/static/js/tab-store\.js")
+    page.context.route(first, lambda route: route.abort())
+    page.reload()
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    assert PASSWORD not in page.evaluate("() => JSON.stringify([{ ...sessionStorage }, state.rememberedVaults])")
+    kept = page.evaluate("""() => { const field = document.createElement('textarea'); document.body.append(field);
+        DockVaultTab.notKept(field); return field.form && field.form.id; }""")
+    assert kept == "not-kept"
+
+
 def test_a_sign_out_the_vault_did_not_hear_of_leaves_nothing_that_opens_the_session(page: Page, locked, wrong):   # noqa: F811,E501
     """The cookie stays then, and opens the session only together with the session's id. The page says so and goes on
     trying. Mutation: the id kept in the note for the page that comes next: caught."""
@@ -201,8 +217,10 @@ def test_a_busy_answer_about_the_choices_forgets_no_password(page: Page, locked,
     client.login(locked[1][0]["_username"], locked[1][0]["_password"])
     said = client.put("/users/me/preferences", json={"never_remember_vault_password": choice})
     assert said.status_code == 200, said.text
-    asked = _refuse(page, "/users/me/preferences", tell="6")
-    page.reload()
+    # The welcome tour asks the same address: not refused while the old page is open, and twice, once for each.
+    page.goto("about:blank")
+    asked = _refuse(page, "/users/me/preferences", times=2, tell="6")
+    page.goto("/")
     page.wait_for_function("() => state.undecidedVaults !== null", timeout=15000)
     assert PASSWORD in page.evaluate("() => sessionStorage.getItem('dv_remembered') || ''")
     if choice == "off":                       # under "never" the answer may come first, and the question is right then

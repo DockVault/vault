@@ -551,13 +551,13 @@ answer and send it in an Authorization header. Signing out removes the cookie as
 
 **What a tab keeps for a reload.** Its session storage holds, so that a reload asks for nothing:
 
-- `dv_remembered`: the password of each ordinary vault the person unlocked in this tab, in the clear, with the time it
-  was typed. It goes when the time the vault sets for it is over ("Remember unlock for (minutes)", 15 as shipped) once
-  the person has left that vault; the vault that is open keeps its own. The page looks at least once a minute, and as
-  soon as it is looked at again after the computer slept; where the computer's clock was set back, all of them go.
-  Nothing is kept where the person or an administrator turned this off, and while the page does not know that yet (no
-  answer, or an error), a password stays in its memory only. The passphrase and the keys of zero-knowledge vaults are
-  never kept there.
+- `dv_remembered`: the password of each ordinary vault the person unlocked in this tab, in the clear, with the time from
+  which it counts: when the vault was last opened in this tab (a reload with it open counts as well). It goes when the
+  time the vault sets for it is over ("Remember unlock for (minutes)", 15 as shipped); of the vault that is open, the
+  page keeps it in its memory. The page looks at least once a minute, and as soon as it is looked at again after the
+  computer slept; where the computer's clock is set back while the page is open, all of them go. Nothing is kept where
+  the person or an administrator turned this off, and while the page does not know that yet (no answer, or an error), a
+  password stays in its memory only. The passphrase and the keys of zero-knowledge vaults are never kept there.
 - `dv_nav`: the vault or the page that was open, as ids, and for an ordinary vault the names of the folders on the way
   to the open one. In a zero-knowledge vault it holds no names.
 - `dockvault.chat.active`, `dockvault.chat.float` and `dv_room`: which chat, chat window and room were open, as ids.
@@ -570,8 +570,12 @@ answer and send it in an Authorization header. Signing out removes the cookie as
 - **New in 0.41.0:** `dv_ended_as`, after the end of a session: the account's id, the id of the sign-in with the second
   its last session began, and where the tab was: the vault, the folders and the page, as ids without any name. So the
   tab can open there when the same person signs in again, in any tab. A tab the browser had put away meanwhile keeps
-  its place in the same way. It is read once and removed, and a sign-in of anybody else removes it unread. The
-  session's own id is not in it: together with the cookie it would open the session.
+  its place in the same way. It is read once and removed (that of a tab the browser had put away
+  stays while the sign-in screen is shown), and a sign-in of anybody else removes it unread. The session's own id is
+  not in it: together with the cookie it would open the session.
+- `dv_sso_flow`: a sign-in under way at the organisation's provider, with the secret half of the pair that lets only
+  this tab finish it. It is used up when the person comes back; no page takes one older than 15 minutes, and one nobody
+  came back for goes at a sign-out or when the tab is closed.
 
 Browsers write session storage to their own files on the disk. Signing out removes it for the page at once; in the
 browser's files a copy may stay until the browser has been closed and started again.
@@ -655,16 +659,15 @@ storage and never sent to the server, and go at sign-out and when the page is cl
 
 A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is said on the
 sign-in screen (**new in 0.41.0**) and sent again while the page stays open: when the browser is back online, after the
-wait the server asks for, or after a wait that grows from 15 seconds to 5 minutes, until the server answers it or the
-session ends. The page keeps the session's marker for that in memory only, and the browser its cookie, which nothing but
-the server's answer takes away before its time. **The limit
-that remains:** when the page is closed or reloaded before the server has answered (or within the 3
-seconds the sign-out waits for a preference being saved), nothing sends it again, and that session stays
-valid on the server until its token expires (the session timeout an administrator sets; a person who kept
-choosing "Stay signed in" holds one that ends at the renewal limit at the latest). Its cookie stays in the browser,
-where the page no longer has the marker that must go with it. Signing in
-again and signing out on another page does not end it either; an administrator can end it with the
-account's other sessions (Terminate Sessions, on the Users page).
+wait the server asks for, or after 15 seconds, each further wait at least twice the last and none longer than 5 minutes,
+until the server answers it or the session ends. The page keeps the session's marker for that in memory only, and the
+browser its cookie, which nothing but the server's answer takes away before its time. **The limit that remains:** when
+the page is closed or reloaded before the server has answered (or within the 3 seconds the sign-out waits for a
+preference being saved), nothing sends it again, and that session stays valid on the server until its token expires (the
+session timeout an administrator sets; a person who kept choosing "Stay signed in" holds one that ends at the renewal
+limit at the latest). Its cookie stays in the browser, where the page no longer has the marker that must go with it.
+Signing in again and signing out on another page does not end it either; an administrator can end it with the account's
+other sessions (Terminate Sessions, on the Users page).
 
 ## Erasing a person
 

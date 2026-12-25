@@ -459,15 +459,15 @@ def _release(held: list):
             pass                                   # its page has gone
 
 
-def test_while_the_page_waits_for_its_sign_out_it_holds_nothing_and_goes_at_the_latest_after_15_seconds(
-        page: Page, ana):
+def test_while_the_page_waits_for_its_sign_out_it_holds_nothing_and_says_so_after_15_seconds(page: Page, ana):
+    """However long the vault has no answer: a new page could not send the sign-out again."""
     page.goto("/")
     _sign_in(page, ana)
     _go(page, "notes")
     _go(page, "dashboard")
     assert {ana["m"]["vault"], ana["m"]["note"]} <= _seen(page, ana["m"].values()), "the control: not in the page"
     sent = _sign_out_posts(page)
-    held = _hold(page, "**/auth/sign-out")         # never answered
+    held = _hold(page, "**/auth/sign-out")         # no answer
     page.evaluate("() => { window.__oldPage = true; }")
     started = time.time()
     _sign_out_by_hand(page)
@@ -477,12 +477,17 @@ def test_while_the_page_waits_for_its_sign_out_it_holds_nothing_and_goes_at_the_
         assert page.evaluate("() => window.__oldPage === true"), "the page went before its sign-out was over"
         assert _seen(page, ana["m"].values()) == set(), "the page waiting for its replacement holds the person"
         expect(page.locator("#dashboard-screen")).to_have_count(0)
-    page.wait_for_function("() => !window.__oldPage", timeout=30000)
-    took = time.time() - started
-    assert 13 <= took <= 25, f"replaced {took:.1f} s after the sign-out, not at the cap"
-    expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+    expect(page.locator("#login-owed")).to_be_hidden()
+    expect(page.locator("#login-owed")).to_be_visible(timeout=25000)
+    assert time.time() - started >= 13
+    page.wait_for_timeout(4000)
+    assert page.evaluate("() => window.__oldPage === true"), "the page went though the vault had not heard of it"
+    assert _seen(page, ana["m"].values()) == set()
     page.unroute("**/auth/sign-out")
     _release(held)
+    page.wait_for_function("() => !window.__oldPage", timeout=15000)
+    expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+    expect(page.locator("#login-owed")).to_be_hidden()
     assert len(sent) == 1, f"sign-out requests: {sent}"
 
 

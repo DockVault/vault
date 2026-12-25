@@ -137,6 +137,27 @@ def test_the_session_itself_stays_where_the_browser_gives_only_the_tabs_store():
     assert _load({}, {**own, **KEPT, "dv_kept_by": "s-ben ben"}) == {**own, "dv_kept_by": "s-anna anna"}
 
 
+def test_without_that_file_the_next_one_empties_the_store_and_stands_in_for_it(tmp_path):
+    """A proxy's error or a blocked request for the one file: whose the password is nobody can say then. Where it came,
+    what the tab kept of this sign-in stays. Mutations: a key left out, no stand-in, one that stands in always:
+    caught."""
+    next_one = STATIC / "js" / "auth-boot.js"
+    both = tmp_path / "both.js"
+    both.write_text(TAB_STORE.read_text(encoding="utf-8") + next_one.read_text(encoding="utf-8"), encoding="utf-8")
+    ask = _LOAD.replace("documentElement: {", "documentElement: { setAttribute() {},").replace(
+        "console.log(JSON.stringify(", "tab.asked = typeof box.DockVaultTab.notKept; console.log(JSON.stringify(")
+    held = {**KEPT, "dv_kept_by": "s-anna anna"}
+    gone = {"dv_remembered", "dv_nav", "dv_upload_choices", "dv_kept_by"}
+    for file, marker, goes in ((next_one, BEN, gone), (next_one, None, gone), (both, ANNA, set())):
+        done = subprocess.run([shutil.which("node"), "-e", ask, str(file), json.dumps(
+            {"local": {"authToken": marker} if marker else {}, "tab": dict(held), "app": True, "now": 1_000_000})],
+            capture_output=True, text=True, encoding="utf-8", timeout=60)
+        assert done.returncode == 0, done.stderr
+        left = json.loads(done.stdout)
+        assert left.pop("asked") == "function"
+        assert left == {key: value for key, value in held.items() if key not in goes}
+
+
 def test_the_store_is_looked_at_first_on_every_page():
     pages = sorted(p.name for p in STATIC.glob("*.html"))
     assert pages == sorted((*LINK_PAGES, "index.html")), "a page more: it has the tab's store too"

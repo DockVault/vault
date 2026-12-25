@@ -32,8 +32,18 @@
  * still loading. app.js sends a held sign-in once, when it is ready, with what the
  * fields hold then. Until then the button itself says the page is loading.
  *
- * What the tab kept is seen to before this: static/js/tab-store.js.
+ * What the tab kept is seen to before this: static/js/tab-store.js. Where that file did not come (a proxy's error, a
+ * blocked request), nobody can tell whose it is: the passwords, the place and the choices of uploads go here, and the
+ * rest of the page finds a stand-in.
  */
+var DockVaultTab = typeof DockVaultTab !== 'undefined' ? DockVaultTab : (function () {
+    'use strict';
+    ['dv_remembered', 'dv_nav', 'dv_upload_choices', 'dv_kept_by'].forEach(function (key) {
+        try { sessionStorage.removeItem(key); } catch (e) { /* storage blocked: nothing is kept */ }
+    });
+    return { keepFor: function () {} };
+})();
+
 (function () {
     'use strict';
     document.addEventListener('submit', function (e) {
@@ -131,5 +141,5 @@
             });
         });
     }
-    if (typeof DockVaultTab !== 'undefined') DockVaultTab.notKept = notKept;      // static/js/tab-store.js
+    DockVaultTab.notKept = notKept;      // static/js/tab-store.js, or its stand-in above
 })();
