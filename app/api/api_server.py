@@ -9236,7 +9236,11 @@ def _passkeys_at_a_promotion(db, user) -> str:
         said = f" Your account has {_passkeys_in_words(keys)}. "
         if _passkey_in_the_way(db, user) == PASSKEY_ASKED:
             # An administrator's passkeys are all asked for: one that was only offered is, from the next sign-in on.
-            return said + _passkeys_say(db, user, [{**key, "alone": False} for key in keys], PASSKEY_ASKED)
+            say = said + _passkeys_say(db, user, [{**key, "alone": False} for key in keys], PASSKEY_ASKED)
+            asked = _passkeys_a_rule_asks_for_now(db, user)
+            if asked:
+                _told_that_a_rule_asks_for(db, asked)           # here: the next sign-in does not say it again
+            return say
     except Exception as e:  # noqa: BLE001
         print(f"⚠ the passkeys were left out of a role notice: {type(e).__name__}")
         return ""
@@ -10202,13 +10206,17 @@ def _whom_to_tell(db, user) -> str:
     return AN_ADMINISTRATOR if others else WHO_RUNS_THE_SERVER
 
 
-def _if_you_did_not_add_it(db, user) -> str:
-    """For the owner of an account whose sign-in asks for a passkey somebody else may have added: whom to tell, who can
-    do it without that passkey, and what they do. The lock is first: it throws a stranger out at once."""
+def _about_a_passkey_now_asked_for(db, user, *, several: bool = False) -> str:
+    """For the notice that a sign-in with the password asks for a passkey from now on. Said to two people who cannot be
+    told apart: the owner, who needs a second way in while this one is open, and an owner whose account somebody else
+    added it to, who may have no way in any more: whom to tell, who can do it without that passkey, and what they do.
+    The lock is first: it throws a stranger out at once."""
     whom = _whom_to_tell(db, user)
     first = "lock your account at once, and then " if whom == AN_ADMINISTRATOR else ""
-    return (f"If you did not add it, tell {whom} at once, even if you can no longer sign in. They can {first}set a new "
-            "password for you and remove the passkey.")
+    return (f"If {'they are' if several else 'the passkey is'} yours, add an authenticator app, or a passkey on a "
+            "security key or another device, under Your account while you are still signed in. If you did not add "
+            f"{'one of them' if several else 'it'}, tell {whom} at once, even if you can no longer sign in. They can "
+            f"{first}set a new password for you and remove the passkey.")
 
 
 def _passkeys_after_a_password(db, user) -> tuple:
@@ -17029,14 +17037,84 @@ def _ask_for_the_passkey_a_demand_was_met_with(db, user, row, request) -> None:
     _passkey_audit(db, user, request, "passkey_asked_changed",
                    {"passkey_id": str(key_id), "asked": True, "reason": "second_factor_required"})
     named = f"The passkey \"{label}\"" if label else "A passkey without a name"
-    # Said to two people who cannot be told apart: the owner, who needs a second way in while this one is open, and an
-    # owner whose account somebody else signed in to, who may have no way in any more.
     _passkey_notice(db, user, "A passkey is asked for after your password",
                     f"A second factor is required for your account. {named}, added on {added}, was used to sign in, so "
                     "it is that second factor now. Your password alone no longer signs you in.",
-                    what_to_do="If the passkey is yours, add an authenticator app, or a passkey on a security key or "
-                               "another device, under Your account while you are still signed in. "
-                               + _if_you_did_not_add_it(db, user))
+                    what_to_do=_about_a_passkey_now_asked_for(db, user))
+
+
+def _passkeys_a_rule_asks_for_now(db, user) -> list:
+    """The passkeys of ``user`` that were only offered, that a rule for the account asks for after the password all the
+    same (its role must hold one, or it became an administrator's or an auditor's), and of which its owner was not told
+    so yet. None where the account has another factor to show: nothing stops at the passkey there."""
+    from app.core import webauthn_settings
+    offered = [key for key in _passkeys_of(db, user.id)
+               if getattr(key, "asked_after_password", None) is False and getattr(key, "asked_told_at", None) is None
+               and webauthn_settings.why_a_key_is_no_factor(db, key) is None]
+    if not offered or _passkey_in_the_way(db, user) != PASSKEY_ASKED:
+        return []
+    return webauthn_settings.asked_after_the_password(db, offered)
+
+
+def _told_that_a_rule_asks_for(db, keys) -> bool:
+    """Writes that the owner of ``keys`` is told of them now, and commits: False where that was written meanwhile, so
+    of two sign-ins at one moment one tells."""
+    from app.core.models import WebAuthnCredential
+    written = db.query(WebAuthnCredential).filter(
+        WebAuthnCredential.id.in_([key.id for key in keys]), WebAuthnCredential.asked_told_at.is_(None)).update(
+        {WebAuthnCredential.asked_told_at: datetime.utcnow()}, synchronize_session=False)
+    db.commit()
+    return bool(written)
+
+
+def _tell_of_a_passkey_a_rule_asks_for(db, user) -> bool:
+    """Tell the owner, once, that a passkey which was only offered is asked for after the password now: in the app and
+    by email. Whoever stole a password may have added it, and its rightful owner has no way in from here on. Told when
+    the rule is saved (:func:`_tell_those_a_rule_asks_a_passkey_of`), and at the latest where a sign-in stops at it.
+    Whether they were told now. Never raises: what called it stands."""
+    try:
+        keys = _passkeys_a_rule_asks_for_now(db, user)
+        if not keys:
+            return False
+        asked, several = {key.id for key in keys}, len(keys) > 1
+        named = _passkeys_in_words(_passkeys_by_name(db, user, lambda key: key.id in asked))
+        if not _told_that_a_rule_asks_for(db, keys):
+            return False
+    except Exception as e:      # noqa: BLE001 -- the next sign-in that stops there tells it
+        db.rollback()
+        print(f"⚠ the owner of a passkey a rule asks for was not told: {type(e).__name__}")
+        return False
+    _passkey_notice(db, user, "A passkey is asked for after your password",
+                    f"The rules for your account ask for a passkey after your password from now on. Your account has "
+                    f"{named}. Your password alone no longer signs you in.",
+                    what_to_do=_about_a_passkey_now_asked_for(db, user, several=several))
+    return True
+
+
+# Between two people told at one save: each email goes out in a thread of its own, and this keeps a few under way.
+REST_BETWEEN_TWO_TOLD = 0.2
+
+
+def _tell_those_a_rule_asks_a_passkey_of() -> None:
+    """After a save of who must hold a passkey: everybody whose passkey was only offered and is asked for now is told,
+    beside the request and one after another. Whoever is missed (the server stops meanwhile) is told at their next
+    sign-in with the password."""
+    def _run():
+        try:
+            import time as _t
+            from app.core.database import get_db_context
+            from app.core.models import WebAuthnCredential
+            with get_db_context() as s:
+                owners = {row.user_id for row in s.query(WebAuthnCredential).filter(
+                    WebAuthnCredential.retired_at.is_(None), WebAuthnCredential.asked_after_password.is_(False),
+                    WebAuthnCredential.asked_told_at.is_(None)).all()}
+                for owner in owners:
+                    user = s.query(User).filter(User.id == owner).first()
+                    if user is not None and _tell_of_a_passkey_a_rule_asks_for(s, user):
+                        _t.sleep(REST_BETWEEN_TWO_TOLD)
+        except Exception as e:      # noqa: BLE001
+            print(f"⚠ owners of passkeys a rule asks for were not all told: {type(e).__name__}")
+    threading.Thread(target=_run, name="passkeys-asked-for", daemon=True).start()
 
 
 @app.post("/auth/passkeys/sign-in/verify")
@@ -37967,6 +38045,8 @@ def _run_lightweight_migrations():
             # Whether a sign-in with the password asks for this passkey too (see WebAuthnCredential in models.py).
             # Nullable, and empty means yes: a key made before the column goes on being asked for.
             "ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS asked_after_password BOOLEAN",
+            # When its owner was told that a rule asks for it (see WebAuthnCredential in models.py). Nullable.
+            "ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS asked_told_at TIMESTAMP",
             # Whether a passkey was registered under direct attestation (see WebAuthnCredential in models.py).
             "ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS attested BOOLEAN NOT NULL DEFAULT FALSE",
             # The address a passkey was made at (see WebAuthnCredential in models.py). For a database whose table

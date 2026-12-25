@@ -1103,7 +1103,12 @@ def finish(db, result: SignInResult):
     if stage == ENROLL:
         return begin_pending(db, result, STAGE_SECOND_FACTOR, enrollment_required=True,
                              enrollment_methods=enrollment_methods, passkey_required=passkey_required)
-    return begin_pending(db, result, stage)
+    step = begin_pending(db, result, stage)
+    if stage == STAGE_SECOND_FACTOR:
+        # A passkey that was only offered, and that a rule asks for by now: its owner is told once, here at the latest.
+        # They may not have it: whoever stole the password may have added it.
+        api._tell_of_a_passkey_a_rule_asks_for(db, user)
+    return step
 
 
 def administration_owes_a_set_up(db, user, passkey) -> bool:

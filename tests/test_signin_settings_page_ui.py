@@ -141,9 +141,10 @@ def test_the_roles_that_must_have_a_passkey_say_whom_they_ask_at_once():
     got = _loaded(_answer(password_alone_beside_a_passkey={"external": 1, "user": 3}), then)
     assert got == ("4 accounts hold a passkey and sign in with the password alone (external: 1, user: 3). Once their "
                    "role must have a passkey, it is asked for after the password at once, also on a device that does "
-                   "not have it.")
+                   "not have it. Their owners are told then.")
     got = _loaded(_answer(password_alone_beside_a_passkey={"user": 1}), then)
     assert got.startswith("1 account holds a passkey and signs in with the password alone (user: 1). Once its role ")
+    assert got.endswith("Its owner is told then.")
     from app.core import settings_registry
     assert "asked for after the password at once" in settings_registry.spec_for("webauthn_required_roles").help
 

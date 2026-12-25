@@ -112,6 +112,8 @@ def test_the_guard_sees_the_columns_it_is_about():
                    ("audit_logs", "case_id"), ("users", "password_set_by_other_at"),
                    ("users", "password_set_by_other_ended_at")):
         assert column in new and column in _added_at_start(), column
+    for column in ("asked_after_password", "asked_told_at"):        # a table of 0.36.0, with columns from after it
+        assert ("webauthn_credentials", column) in _added_at_start(), column
     assert set(older.TABLES) <= set(m.Base.metadata.tables), "a table 0.33.5 had is no longer declared"
     assert ("vaults", "a_column_nobody_adds") not in _added_at_start()
 

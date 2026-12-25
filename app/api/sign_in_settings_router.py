@@ -119,6 +119,9 @@ def put_sign_in_setting(setting: str, body: SignInValue, request: Request,
             _tell_the_accounts_with_only_a_passkey(db)
         if removed_algs:
             _tell_the_owners_of_keys_of_a_removed_algorithm(db, removed_algs)
+        if key in (ws_settings.MODE, ws_settings.REQUIRED_ROLES) and ws_settings.required_roles():
+            from app.api import api_server as api
+            api._tell_those_a_rule_asks_a_passkey_of()
     setting_changes.announce_outcome(outcome, current_user.username)
     return {"status": outcome.status, "setting": registry.describe([key])[0]}
 

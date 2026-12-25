@@ -109,6 +109,10 @@ PLACES = {
     # a demand for a factor that the password alone would still lead to setting up: the offered key becomes it
     (API, "_demand_left_open_beside"): OWED,
     (API, "_ask_for_the_passkey_a_demand_was_met_with"): THE_KEY,
+    # a rule that asks for an offered key: its owner is told once
+    (API, "_passkeys_a_rule_asks_for_now"): OWED,
+    (API, "_told_that_a_rule_asks_for"): THE_KEY,
+    (API, "_tell_those_a_rule_asks_a_passkey_of._run"): THE_KEY,
     (API, "login._finish"): THE_KEY,                          # the one the held sign-in began with
     # what an administrator, or the server's operator, does to somebody's factors
     (API, "_make_credential_change"): BOTH,             # a removal asks what was owed

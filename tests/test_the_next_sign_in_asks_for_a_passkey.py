@@ -162,7 +162,7 @@ def test_the_only_administrator_is_sent_to_who_can_help(db, told, monkeypatch, o
     assert _says(db, ada) == f"The next sign-in asks for it. If it is not yours, tell {whom} at once."
     assert f"tell {whom} at once, before you change the password." in api._before_a_new_password(db, ada)
     lock = "lock your account at once, and then " if whom == "an administrator" else ""
-    assert api._if_you_did_not_add_it(db, ada) == (
+    assert api._about_a_passkey_now_asked_for(db, ada).endswith(
         f"If you did not add it, tell {whom} at once, even if you can no longer sign in. They can {lock}set a new "
         "password for you and remove the passkey.")
 

@@ -5198,6 +5198,10 @@ class WebAuthnCredential(Base):
     # after a sign-in: it may be used, and the password goes on working without it
     # (app/core/webauthn_settings.py, asked_after_the_password).
     asked_after_password = Column(Boolean, nullable=True)
+    # When the owner of such a key was told that a rule asks for it all the same (its role's, or the one for
+    # administrators and auditors), so that it is told once (api_server._tell_of_a_passkey_a_rule_asks_for). NULL: not
+    # told. Nullable and added by the boot DDL.
+    asked_told_at = Column(DateTime, nullable=True)
 
     user = relationship('User', backref=backref('webauthn_credentials', cascade='all, delete-orphan',
                                                 passive_deletes=True))

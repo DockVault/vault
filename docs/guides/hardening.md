@@ -258,7 +258,8 @@ sign-on needs an `https` address, and an IP address serves it where the provider
   the mode alone requires nobody. Each account then has **Days to set a required passkey up** (14 by default),
   counted from its first sign-in under the requirement. The requirement waits while no passkey can be made at the
   vault's address. A passkey somebody took from the offer after a sign-in (**Offer passkeys**, below) is asked for at
-  once, without those days, and the setting says how many people that is. When a person's browser cannot make a
+  once, without those days. The setting says how many people that is, and each of them is told once, in the app and by
+  email: a passkey that is not theirs may be a stranger's. When a person's browser cannot make a
   passkey, the server's operator lets that one account in without it: `python dockvault.py accounts --action
   clear-passkey-requirement`, with the account's username typed twice (see the
   [README](../../README.md#account-changes-from-the-host)).

@@ -1769,6 +1769,8 @@ off in an updated one until an administrator turns it on):
 - `webauthn_credentials.asked_after_password`: whether a sign-in with the password asks for the key as well. A passkey
   made from the offer is not asked for, nor is one its owner added under Your account and said so of; its owner turns
   that on or off there. The activity log records each change (`passkey_asked_changed`: the key's id, and on or off).
+- `webauthn_credentials.asked_told_at`: when the key's owner was told, in the app and by email, that a rule for their
+  account asks for such a key all the same. Written once, so that it is told once; it goes with the key's row.
 - `active_sessions.passkey_id`: the passkey a session was signed in with, by its id on this vault, or `none`; empty in a
   session from before, or one a release before 0.42.0 made. A passkey its owner or an administrator removes ends the
   sessions made with it, and those that do not say, but never the one its owner removes it in; why is kept for a day

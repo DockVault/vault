@@ -323,7 +323,7 @@
             say('webauthn_required_roles', `${one ? '1 account holds' : `${people} accounts hold`} a passkey and `
                 + `${one ? 'signs' : 'sign'} in with the password alone (${roles.map(([r, n]) => `${r}: ${n}`).join(', ')}). `
                 + `Once ${one ? 'its' : 'their'} role must have a passkey, it is asked for after the password at once, `
-                + 'also on a device that does not have it.');
+                + `also on a device that does not have it. ${one ? 'Its owner is' : 'Their owners are'} told then.`);
         }
     }
 
