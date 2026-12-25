@@ -10,6 +10,7 @@ again for each person who read it. Now:
     comes meanwhile, and once more for what came while the question was on its way;
   * the number, the line about it and the sound come with the event and do not wait; the answer corrects the number and
     tells nothing twice.
+  * an event that was lost is made good by the list, read again at what is heard next once it is ten minutes old.
 """
 import contextlib
 import uuid
@@ -561,6 +562,128 @@ await Chat._acts.loadThread(C1);
 out([waiting, S.asking.size, questions().length]);
 """)
     assert out == [1, 0, 1]
+
+
+# --------------------------------------------------------------------------- a list from long ago
+
+# Ten minutes and a second go by. ``lists``: how often the list is asked for from here on; ``long``: the waits for it.
+OLD = """
+const long = [];
+ctx.setTimeout = (fn, ms) => { if (ms > 10000) long.push(ms); return setTimeout(fn, Math.min(ms || 0, 5)); };
+const lists = () => says('asked').filter(([path]) => path === '/chat/conversations').length;
+const grown = (ms) => { S.listAt -= ms || 601000; };
+await list(group(C1, 2, 6, 6, 0, { kind: 'direct' }), group(C2, 2, 6, 6, 0, { kind: 'direct' }));
+log.length = 0;
+"""
+
+
+def test_a_list_from_long_ago_is_read_again_once_at_what_is_heard_in_any_chat():
+    """What the page was not told of is in it: the number of a chat that stays quiet, a group one was taken out of.
+    A list read since is left alone, however much is heard. Mutations: never read again, read at each message, or the
+    ten minutes not looked at (refreshOldList): caught, each."""
+    out = _run(OLD + """
+ctx.Math = Object.assign(Object.create(Math), { random: () => 0.999, max: Math.max, min: Math.min });
+wrote(C1, 7);
+grown(598000);
+wrote(C1, 8);
+await rest();
+const fresh = lists();
+grown(3000);
+shown.lists.push([group(C1, 2, 11, 6, 5, { kind: 'direct' }), group(C2, 2, 9, 6, 3, { kind: 'direct' })]);
+wrote(C1, 9); wrote(C1, 10);
+on('dockvault:chat', { chat_event: 'read', conversation_id: C1, actor_id: 'p1', seq: 10 });
+wrote(C1, 11);
+await rest();
+const once = lists();
+wrote(C1, 12);
+await rest();
+out({ fresh, once, after: lists(), quiet: number(C2), long });
+""")
+    assert out["fresh"] == 0 and out["once"] == 1 and out["after"] == 1 and out["quiet"] == 3
+    assert len(out["long"]) == 1 and 59000 <= out["long"][0] <= 60000
+
+
+def test_the_people_of_a_chat_do_not_read_their_old_lists_together():
+    """By chance within a minute. Mutation: all after the same wait (refreshOldList): caught."""
+    out = _run(OLD + """
+let luck = 0.5;
+ctx.Math = Object.assign(Object.create(Math), { random: () => luck, max: Math.max, min: Math.min });
+grown();
+wrote(C1, 7);
+await rest();
+luck = 0.25;
+grown();
+wrote(C1, 8);
+await rest();
+out(long);
+""")
+    assert out == [30000, 15000]
+
+
+def test_a_page_in_which_nothing_is_heard_does_not_read_its_old_list():
+    """No clock of its own: nothing waits either. Mutation: the next one set as the list comes: caught."""
+    out = _run(OLD + """
+grown();
+await rest();
+out([lists(), S.listTimer === null, long.length]);
+""")
+    assert out == [0, True, 0]
+
+
+@pytest.mark.parametrize("old, times", [(True, 1), (False, 0)])
+def test_the_person_who_comes_back_to_an_old_list_gets_it_read_now(old, times):
+    """Not after the wait of what was heard meanwhile, and once with it. Mutations: not at the coming back (cameBack),
+    after the long wait, or a second time (refreshOldList): caught, each."""
+    out = _run(OLD + """
+ctx.setTimeout = (fn, ms) => { if (ms > 10000) { long.push(ms); return setTimeout(fn, 60000); }
+    return setTimeout(fn, Math.min(ms || 0, 5)); };
+if (%s) grown();
+ctx.Math = Object.assign(Object.create(Math), { random: () => 0.999, max: Math.max, min: Math.min });
+wrote(C1, 7);
+await rest();
+const before = lists();
+on('dockvault:front');
+on('focus');
+await rest();
+on('dockvault:front');
+await rest();
+out([before, lists(), S.listTimer === null]);
+""" % str(old).lower())
+    assert out == [0, times, True]
+
+
+def test_an_old_list_the_vault_was_too_busy_for_is_asked_for_later_each_time_and_not_for_ever():
+    """As any list. What is heard meanwhile adds no question. Mutation: the time taken from the last answer in place of
+    the last question (loadConversations): caught."""
+    out = _run(OLD + """
+ctx.errorKind = () => 'busy';
+let n = 0;
+const real = ctx.apiRequest;
+ctx.apiRequest = async (path, o) => { if (path !== '/chat/conversations') return real(path, o);
+    n += 1; throw Object.assign(new Error('busy'), { status: 503 }); };
+answers[C1] = Object.assign(new Error('busy'), { status: 503 });
+grown();
+wrote(C1, 7);
+await new Promise((r) => setTimeout(r, 200));
+const many = n;
+wrote(C1, 8); wrote(C1, 9);
+await new Promise((r) => setTimeout(r, 200));
+out([many, n]);
+""")
+    assert out == [6, 6]
+
+
+def test_somebody_with_only_rooms_has_no_list_to_read_again():
+    """The vault refuses it to them. Mutation: asked for all the same (refreshOldList): caught."""
+    out = _run(OLD + """
+S.roomsOnly = true;
+grown();
+on('dockvault:chat', { chat_event: 'message', conversation_id: C1, actor_id: 'p1', seq: 7, room_id: 'r' });
+on('dockvault:front');
+await rest();
+out(lists());
+""")
+    assert out == 0
 
 
 # --------------------------------------------------------------------------- the vault's answer

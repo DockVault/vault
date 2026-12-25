@@ -37,6 +37,11 @@
     // After the last of them the next change asks, or the connection as it comes back.
     const AGAIN_MS = 2000;
     const AGAIN_TIMES = 5;
+    // A page is told of a change once, and that can be lost while the connection stays up. So whatever is heard makes a
+    // list that was read longer ago than this be read again, within this time by chance: a chat's people hear it
+    // together. A page that hears nothing asks nothing.
+    const LIST_OLD_MS = 10 * 60 * 1000;
+    const LIST_SPREAD_MS = 60 * 1000;
 
     const S = {
         ready: false,
@@ -59,7 +64,8 @@
         typing: new Map(),       // conversation id -> Map(user id -> timer)
         activeId: null,          // the conversation open on the page
         views: new Set(),
-        listTimer: null,
+        listTimer: null,         // the next question for the list, null when none waits
+        listAt: 0,               // when the list was last asked for
         listFailed: 0,           // how often in a row the list was not answered (loadConversations)
         listAsked: 0,        // how often the list was asked for, and the ask whose answer it shows
         listShown: 0,
@@ -727,6 +733,9 @@
     async function loadConversations() {
         const asked = ++S.listAsked;
         const question = ++S.asks;
+        clearTimeout(S.listTimer);                       // one that waited is answered by this one
+        S.listTimer = null;
+        S.listAt = Date.now();
         if (!S.answered && S.listState !== 'lost') S.listState = 'asked';      // a lost one says so until it is there
         try {
             // A long list is made in its turn. The first is waited for; later ones are asked for again below.
@@ -758,6 +767,14 @@
         if (S.roomsOnly) return;
         clearTimeout(S.listTimer);
         S.listTimer = setTimeout(loadConversations, LIST_REFRESH_MS);
+    }
+
+    // Something was heard, or the person is back (``now``): a list from long ago may lack what this page was not told.
+    // Asked for already, or waiting to be, it is not asked for a second time.
+    function refreshOldList(now) {
+        if (!S.answered || S.roomsOnly || Date.now() - S.listAt < LIST_OLD_MS) return;
+        if (now) refreshListSoon();
+        else if (!S.listTimer) S.listTimer = setTimeout(loadConversations, Math.random() * LIST_SPREAD_MS);
     }
 
     async function loadThread(id, opts) {
@@ -1037,6 +1054,7 @@
         if (!S.ready || !ev) return;
         const id = String(ev.conversation_id || '');
         if (!id) return;
+        refreshOldList(false);
         const mine = S.me && String(ev.actor_id) === String(S.me);
         const kind = ev.chat_event;
         // A channel of a secure room: what this page holds of it follows, if it is open here; the Chats list has none
@@ -4679,6 +4697,7 @@
         const head = document.getElementById('chat-main-head');
         if (head) head.replaceChildren();
         clearTimeout(S.listTimer);
+        S.listTimer = null;
         try { sessionStorage.removeItem(FLOAT_KEY); sessionStorage.removeItem('dockvault.chat.active'); } catch (_) {}
         const f = floatEl();
         if (f) { if (S.floatView) S.floatView.destroy(); f.remove(); }
@@ -4732,6 +4751,7 @@
             if (readIn(id)) markRead(id);
         });
         askLeft();
+        refreshOldList(true);
     }
     document.addEventListener('visibilitychange', cameBack);
     window.addEventListener('focus', cameBack);

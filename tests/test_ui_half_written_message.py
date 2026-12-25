@@ -436,11 +436,14 @@ def test_a_file_picked_in_a_chat_opened_again_goes_with_its_message(page: Page, 
     assert errors == []
 
 
-@pytest.mark.parametrize("heard", ["told", "read later"])
+@pytest.mark.parametrize("heard", ["told", "caught up", "said elsewhere"])
 def test_what_was_written_in_a_group_goes_when_one_is_taken_out_of_it(page: Page, people, errors, heard):  # noqa: F811
-    """It has nowhere to go any more, and is not for this person to keep. The page hears of it at once, or missed that
-    and finds the group gone from the list when something is said in another chat. Mutations: what was written stays in
-    the page's memory (setConversations), and the group stays known as a chat with one person does: each caught."""
+    """It has nowhere to go any more, and is not for this person to keep. The page hears of it at once. If it missed
+    that, it finds the group gone from the list: when its connection is back, or when something is said in another chat
+    and the list was read more than ten minutes ago. A list read since is not asked for: that is what makes a message
+    cheap. Mutations: what was written stays in the page's memory (setConversations), the group stays known as a chat
+    with one person does, an old list is left as it is, and a list just read is asked for all the same
+    (refreshOldList): each caught."""
     ada, _ada_u = people("ada")
     ada, cy, _bob, _first, second = _two_chats(page, people, ada)
     me = page.evaluate("() => currentUser.id")
@@ -450,15 +453,27 @@ def test_what_was_written_in_a_group_goes_when_one_is_taken_out_of_it(page: Page
     page.locator(CHATS_BOX).fill("half a sentence")
     _chat(page, second, "do we take it?")
     assert page.evaluate("(id) => Chat._state.drafts.has(id)", team)
-    if heard == "read later":
+    if heard != "told":
         page.evaluate("() => { window.heard = window.handleSocketFrame; window.handleSocketFrame = () => {}; }")
         page.wait_for_timeout(1500)                 # the list is read once more after the other chat was
     _ok(ada.delete(f"/chat/conversations/{team}/members/{me}"))
-    if heard == "read later":
+    if heard != "told":
         page.wait_for_timeout(1000)
         assert page.evaluate("(id) => Chat._state.drafts.has(id)", team), "the page was told all the same"
-        page.evaluate("() => { window.handleSocketFrame = window.heard; }")
+        lists = []
+        page.on("request", lambda r: lists.append(r.url) if r.url.endswith("/chat/conversations") else None)
+        # Whatever waits by chance waits next to nothing, so that a list asked for is seen.
+        page.evaluate("() => { window.handleSocketFrame = window.heard; Math.random = () => 0.01; }")
+        # The list is from a moment ago: what is said elsewhere asks for that chat alone.
         _write(cy, second, "and more")
+        expect(page.locator(".chat-main")).to_contain_text("and more", timeout=8000)
+        page.wait_for_timeout(1500)
+        assert lists == [] and page.evaluate("(id) => Chat._state.drafts.has(id)", team)
+    if heard == "caught up":
+        page.evaluate("() => window.dispatchEvent(new Event('dockvault:catch-up'))")
+    if heard == "said elsewhere":
+        page.evaluate("() => { Chat._state.listAt -= 11 * 60 * 1000; }")
+        _write(cy, second, "and still more")
     expect(page.locator(".chat-item", has_text="Alpha team")).to_have_count(0, timeout=8000)
     _wait_for(page, lambda: not page.evaluate("(id) => Chat._state.drafts.has(id)", team))
     assert page.evaluate("() => Chat.unsent()") is False
