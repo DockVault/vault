@@ -174,6 +174,17 @@ def test_the_copy_of_one_link_saved_late_says_nothing_in_the_form_of_the_next(wh
     assert got["second"] == "You can show this link again later from the Shared tab."
 
 
+def test_the_copy_of_an_upload_link_that_was_left_says_nothing_under_the_next():
+    """The next link stands there, with what is said of its own copy. Mutation: every copy told there: caught."""
+    got = _page("upload", LEFT + r"""
+    const note = () => $('rc-result').querySelector('.link-recopy-note').textContent;
+    hold = () => false; await KIND.open('two'); await make(); await rest(); out.own = note();
+    saved = false; await go(); out.then = note(); out.link = shown().link;
+    """)
+    assert got["own"] == got["then"] == "You can show this link again later from the Shared tab."
+    assert got["link"].endswith("/of-two")
+
+
 def test_a_replaced_upload_address_is_not_shown_in_the_form_of_another_link():
     got = _page("upload", r"""
     hold = (method, path) => path.endsWith('/replace-link');
