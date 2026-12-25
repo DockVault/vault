@@ -50,6 +50,7 @@ class Cache:
         self.texts, self.hashes = set(texts), dict(hashes or {})
         self.config = {"save": "3600 1 300 100", "appendonly": "no"}
         self.asked, self.refuses = [], {}
+        self.slow = ["SCAN 0 COUNT 500", f"DEL rate_limit:login_ip:{V4}"]
 
     def _ask(self, name):
         self.asked.append(name)
@@ -66,8 +67,13 @@ class Cache:
     def bgrewriteaof(self):
         self._ask("rewrite")
 
+    def slowlog_get(self, num=None):
+        self._ask("slow")
+        return [{"id": n, "command": text.encode()} for n, text in enumerate(self.slow[:num])]
+
     def slowlog_reset(self):
-        self._ask("slowlog")
+        self._ask("slow gone")
+        self.slow = []
 
     def scan_iter(self, count=None, _type=None, match=None):
         names = list(self.hashes) if _type == "HASH" else [*self.texts, *self.hashes]
@@ -202,8 +208,8 @@ def _stored(env, cache):
         ActivitySavedSearch(id=uuid.uuid4(), user_id=user, name="s", filters={"ip": V4, "q": "x"}),
         TripwireExpected(id=uuid.uuid4(), detector="d", match={"client_ip": V4, "user": "a"}),
         TripwireExpected(id=uuid.uuid4(), detector="d", match={"user": "a"}))
-    cache.texts |= {f"rate:{V4}:login", "chat:room:1", f"rate:{PLACE}"}
-    cache.hashes["link:1:wrong"] = {V4: 1, PLACE: 1}
+    cache.texts |= {f"rate_limit:login_ip:{V4}", "chat:online:1", f"signup_ip:{PLACE}"}
+    cache.hashes["publiclink:wrong:1"] = {V4: 1, PLACE: 1}
 
 
 def _pass(env, job):
@@ -224,7 +230,8 @@ def test_what_is_no_record_goes_with_the_first_pass(env, cache):
     assert said == {"temp_login": "Your temporary credential was used.", "message": f"Ada wrote: from {V4}"}
     assert [r.filters for r in all_of(env, ActivitySavedSearch)] == [{"q": "x"}]
     assert [r.match for r in all_of(env, TripwireExpected)] == [{"user": "a"}]
-    assert cache.texts == {"chat:room:1", f"rate:{PLACE}"} and cache.hashes == {"link:1:wrong": {PLACE: 1}}
+    assert cache.texts == {"chat:online:1", f"signup_ip:{PLACE}"}
+    assert cache.hashes == {"publiclink:wrong:1": {PLACE: 1}} and cache.slow == []
     with env.session() as db:
         assert gone.recorded(db)["stored"] is True
     add(env, ActiveSession(id=uuid.uuid4(), user_id=uuid.uuid4(), session_token="u", ip_address=V4))
@@ -264,12 +271,12 @@ def test_a_providers_token_that_names_an_address_goes_and_any_other_stays(env, c
 def test_the_caches_copy_on_the_disk_is_written_again_where_it_keeps_one(env, cache, config, asked):
     """Else it holds the keys that were deleted until enough of them changed for the cache to save by itself. A cache
     that keeps nothing on the disk is not made to."""
-    cache.texts.add(f"rate:{V4}:login")
+    cache.texts.add(f"rate_limit:login_ip:{V4}")
     cache.config = config
     switch(env, True)
     start(env)
     _pass(env, gone.run_stored)
-    assert cache.asked == ["config", "config", *asked, "slowlog"] and cache.texts == set()
+    assert cache.asked == ["config", "config", *asked, "slow", "slow gone"] and cache.texts == set()
     with env.session() as db:
         assert gone.recorded(db)["stored"] is True
 
@@ -289,14 +296,28 @@ def test_a_copy_being_written_as_the_keys_went_is_not_taken_for_a_new_one(env, c
 
 
 def test_a_cache_run_elsewhere_that_answers_none_of_this_holds_nothing_up(env, cache):
-    cache.refuses = {k: "unknown command, or not permitted" for k in ("config", "save", "rewrite", "slowlog")}
-    cache.texts.add(f"rate:{V4}:login")
+    cache.refuses = {k: "unknown command, or not permitted" for k in ("config", "save", "rewrite", "slow")}
+    cache.texts.add(f"rate_limit:login_ip:{V4}")
     switch(env, True)
     start(env)
     _pass(env, gone.run_stored)
     assert cache.texts == set() and env.said == []
     with env.session() as db:
         assert gone.recorded(db)["stored"] is True
+
+
+def test_what_other_programs_keep_in_the_same_cache_stays(env, cache):
+    """A key is the vault's by the beginning of its name (app/core/cache_names.py), and the list of slow commands is the
+    whole server's: it is emptied only where a command in it names an address."""
+    theirs = {"shop:cart:10.1.2.3", "allowlist:198.51.100.7", f"geo:cache:{V6}", f"my_rate_limit:{V4}"}
+    cache.texts |= theirs | {f"rate_limit:login_ip:{V4}", f"login_phantom:{V6}|ab", f"notelink:fail:{V4}"}
+    cache.hashes |= {"shop:hosts": {V4: 1}, "receiver:wrong:1": {V6: 1}}
+    cache.slow = ["GET shop:cart:7", "SCAN 0 COUNT 500"]
+    switch(env, True)
+    start(env)
+    _pass(env, gone.run_stored)
+    assert cache.texts == theirs and cache.hashes == {"shop:hosts": {V4: 1}, "receiver:wrong:1": {}}
+    assert cache.slow and "slow gone" not in cache.asked
 
 
 def test_a_cache_that_cannot_be_read_is_asked_again(env, cache, monkeypatch):

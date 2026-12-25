@@ -472,7 +472,9 @@ start's log and Settings say "this vault keeps no addresses" where it does.
 notices, saved searches, security alerts and the log-access file are cleaned in the first passes of the timer that
 deletes old records (`LOG_PRUNE_INTERVAL_MINUTES`); the cache writes its copy on the disk again, and an identity
 provider's token kept for signing out there too goes where it names an address (the provider may then ask the person
-whether to sign out). The database's statistics, which hold samples of the values of a column, are made again. The
+whether to sign out). In a cache that serves other programs too, only the vault's own keys are touched. The cache's list
+of slow commands is another matter: it is the whole server's, and it is emptied, once, where a command in it names an
+address. The database's statistics, which hold samples of the values of a column, are made again. The
 activity log's addresses are taken out through its integrity
 chain, which then still verifies: about two hours and a half as shipped, and always within a day of the start. The
 container's log and the same place in Settings say when it is done, or what it waits for. The lists of events, their

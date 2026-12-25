@@ -308,7 +308,8 @@ In memory only with the shipped compose files. Every key below expires on its ow
 `sso:logged-out-since`, a single time with no expiry that holds nothing about a person. Where a key or a value below is
 said to hold an address, it holds none in a vault with `KEEP_NO_ADDRESSES=true` (**new in 0.42.0**): a count has a
 stand-in there, and what only noted the address is empty (see
-[A vault that keeps no addresses](#a-vault-that-keeps-no-addresses)).
+[A vault that keeps no addresses](#a-vault-that-keeps-no-addresses)). How the names of all these keys begin is in one
+list, `app/core/cache_names.py`.
 
 | Key | Holds | Lifetime |
 |---|---|---|

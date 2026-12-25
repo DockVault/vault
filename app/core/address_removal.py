@@ -37,6 +37,7 @@ from typing import List, Optional
 
 from app.core import addresses
 from app.core.address_text import holds_address, value_without_addresses, without_addresses
+from app.core.cache_names import ours
 
 RECORD_KEY = "address_keeping"
 CHANGED_ACTION = "address_keeping_changed"
@@ -247,13 +248,15 @@ def _provider_tokens(p) -> int:
 
 def _cache(redis) -> int:
     """Delete the cache's counts kept under an address: a key named after one, and a field of a link's wrong answers.
-    What else the cache holds of an address (a sign-in under way) is gone within minutes on its own."""
+    The vault's own keys only: a cache may serve other programs too. What else it holds of an address (a sign-in under
+    way) is gone within minutes on its own."""
     gone = 0
     for raw in redis.scan_iter(count=500):
-        if holds_address(_text(raw)):
+        name = _text(raw)
+        if ours(name) and holds_address(name):
             gone += int(redis.delete(raw) or 0)
     for raw in redis.scan_iter(count=500, _type="HASH"):
-        fields = [f for f in redis.hkeys(raw) if holds_address(_text(f))]
+        fields = [f for f in redis.hkeys(raw) if holds_address(_text(f))] if ours(_text(raw)) else []
         if fields:
             gone += int(redis.hdel(raw, *fields) or 0)
     return gone
@@ -261,8 +264,9 @@ def _cache(redis) -> int:
 
 def _cache_copies(redis) -> None:
     """What else the cache holds of the keys _cache deleted: its copy on the disk, written again now where it keeps one
-    (it would be only once enough has changed), and the commands it noted as slow. A cache run elsewhere may refuse to
-    be asked: its keeper sees to its copies. Raises while an older copy is still being written: the next pass asks
+    (it would be only once enough has changed), and the commands it noted as slow, where one of them names an address
+    (the list is the whole server's: its other programs lose theirs with it). A cache run elsewhere may refuse to be
+    asked: its keeper sees to its copies. Raises while an older copy is still being written: the next pass asks
     again."""
     from redis.exceptions import ResponseError
     asked = {}
@@ -281,9 +285,13 @@ def _cache_copies(redis) -> None:
             if "in progress" in str(exc).lower():
                 raise
     try:
-        redis.slowlog_reset()
+        if any(holds_address(_text(entry.get("command"))) for entry in redis.slowlog_get(_SLOW_COMMANDS)):
+            redis.slowlog_reset()
     except ResponseError:
         pass
+
+
+_SLOW_COMMANDS = 100_000                           # all of them: a server keeps 128 unless it is told otherwise
 
 
 def _text(value) -> str:
