@@ -54,6 +54,7 @@
             tries: [],              // the key pairs of the first step, see zkRegisterNewKeypair()
             parts: { key: 'later', file: 'later' },
             offer: null,            // of a post-quantum key: 'choice', 'make', 'finish', or null for none now
+            holdsIt: false,         // the file given here holds the post-quantum key in use
             from: null,
             at: null,
             only: false,            // opened for one step alone, from Your account
@@ -234,9 +235,8 @@
         r.offer = null;
         delete parts['post-quantum'];
         if (active) {
-            parts['post-quantum'] = 'done';
-            if (active.kit_acknowledged_at) parts.file = 'done';
-            return;
+            there(r, active.kit_acknowledged_at);
+            return true;
         }
         if (!wait) return;
         r.from = wait.wait_ends_at ? zkHybridDay(wait.wait_ends_at) : null;
@@ -245,6 +245,15 @@
         // Before the first step nothing is stored, and the server cannot yet say that it is this browser's choice.
         else if (keyed ? mayChoose : wait.web_only_offered === true) r.offer = 'choice';
         if (keyed && r.offer) parts['post-quantum'] = r.offer === 'finish' ? 'begun' : 'later';
+        return true;
+    }
+
+    /** There is a post-quantum key: a recovery file from before does not hold it. */
+    function there(r, savedAt) {
+        const { parts } = r;
+        parts['post-quantum'] = 'done';
+        if (savedAt) parts.file = 'done';
+        else if (!r.holdsIt && (parts.file === 'done' || parts.file === 'given')) parts.file = 'old';
     }
 
     /** A look that is still on its way was asked before this, and must not undo it. */
@@ -270,9 +279,7 @@
             });
             if (state !== 'active') return false;
             known(r);
-            r.parts['post-quantum'] = 'done';
-            if (kitSavedAt) r.parts.file = 'done';
-            else if (r.parts.file === 'done' || r.parts.file === 'given') r.parts.file = 'old';
+            there(r, kitSavedAt);
             return true;
         } finally {
             zkHybridMakingEnds();
@@ -504,6 +511,7 @@
         const name = `dockvault-recovery-key-${fingerprint || 'key'}.json`;
         handOver(name, text);
         r.parts.file = 'given';
+        r.holdsIt = !!saved;
         if (behind(r)) {
             showInfo(`Your browser was given your recovery file, ${name}. Keep it apart from its passphrase.`);
         }

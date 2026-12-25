@@ -432,6 +432,8 @@ const scenarios = {
             }
             return 'before';
         };
+        const WAITING = { state: 'waiting', offered: true, ends: '2027-01-24T00:00:00Z' };
+        const PART = { press: 'part', part: 'post-quantum' };
         await Promise.all([
             from('made at once', {}, SAVE_KIT),
             from('typed differently', { older: true }, { passphrase: [typed('new', 'newer'), typed('old')] }),
@@ -492,6 +494,12 @@ const scenarios = {
                 this.once = true;
                 return 'page';
             } }, { ...SAVE_KIT, 'file saved': [MAIN, MAIN] }),
+            from('added on another device after the file', { ...WAITING }, { ...SAVE_KIT, [EARLY]: NOT_NOW, done: [
+                async (p, server) => {
+                    server.state = 'ready';
+                    await flowsOf(server).setUp('old');
+                    return PART;
+                }, MAIN] }),
             // The account key itself: an answer that never came, before and after the server stored it.
             from('a page in place of the account key', { older: true, fault: lost('page') },
                 { passphrase: [typed('old'), typed('old')] }, { opens: true }),

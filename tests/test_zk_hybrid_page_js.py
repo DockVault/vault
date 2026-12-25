@@ -164,6 +164,14 @@ def test_an_answer_that_never_comes_makes_no_second_key_and_no_wrong_passphrase(
     assert got["opensWith"] == [opens] and got["sent"] == sent
 
 
+def test_a_file_from_before_a_key_the_window_did_not_see_come_is_an_old_one(page):
+    """The list said "Everything is ready" for a file without the post-quantum key. (mutation: only a key made here
+    makes it old -> red.)"""
+    got = page["setUp"]["added on another device after the file"]
+    assert (got["got"], len(got["files"]), got["rows"]) == ("done", 1, ["1 active"])
+    assert (got["parts"]["post-quantum"], got["parts"]["file"]) == ("done", "old")
+
+
 def test_a_saved_file_whose_note_is_lost_is_still_good(page):
     """The step says so and tries again at the next press; the file is not made anew."""
     for name, noted in (("the note of the file is lost", False), ("the note of the file is lost once", True),
