@@ -33,15 +33,16 @@ from test_host_accounts import _insert, _person, _rows, _vault, world  # noqa: E
 from test_long_lists_whole import places, text_ids  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
-from app.api import user_management_api  # noqa: E402
-from app.core import contacts, database, endpoint_permissions, made_aside, paging, session_cookie  # noqa: E402
+from app.api import chat_router, user_management_api  # noqa: E402
+from app.core import chat, contacts, database, endpoint_permissions  # noqa: E402
+from app.core import made_aside, paging, session_cookie  # noqa: E402
 from app.core import long_lists as ll, models as m, rate_limiter  # noqa: E402
 from app.core.session_hash_utils import hash_session_token  # noqa: E402
 from app.services import auth_service  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
-AT_ONCE, ASIDE = 10 ** 9, -1             # ll.AT_ONCE_ROWS
+AT_ONCE, ASIDE = 10 ** 9, -1             # ll.AT_ONCE_ROWS and chat_router.AT_ONCE_PEOPLE
 NOW = datetime(2026, 1, 2, 3, 4, 5)
 
 
@@ -79,7 +80,7 @@ def befriend(w, one, other):
 @pytest.fixture
 def desk(world, monkeypatch):
     """ada and nora have three of everything; ada owns a vault that max manages and sam reads, and a share of it both
-    claimed. root is the administrator."""
+    claimed; ada, max and sam are in a group chat. root is the administrator."""
     w = world
     w.ada, w.max, w.sam, w.nora = (_person(w, name, email=f"{name}@example.com") for name in
                                    ("ada", "max", "sam", "nora"))
@@ -101,6 +102,12 @@ def desk(world, monkeypatch):
     for n, who in enumerate((w.max, w.sam, w.nora)):
         _insert(w, "share_claims", share_id=w.S if n < 2 else other, user_id=who, download_count=n, preview_count=0,
                 revoked=False, claimed_at=NOW + timedelta(minutes=n))
+    monkeypatch.setattr(endpoint_permissions, "endpoint_permission_denial", lambda *a, **k: None)
+    with w.factory() as db:
+        w.C = chat.create_group(db, db.get(m.User, w.ada), "Plans é", [w.max, w.sam]).id
+        chat.post(db, db.get(m.User, w.max), w.C, "Hello «all»")
+        w.D = chat.open_direct(db, db.get(m.User, w.ada), w.max)[0].id
+        w.N = chat.create_group(db, db.get(m.User, w.nora), "Other", [w.max]).id
     w.caps, w.denied, w.ended = ["vault.see_files", "vault.see_permissions"], set(), False
 
     def let_in(db, user, group, kwargs=None):
@@ -141,9 +148,11 @@ def page_of(w, monkeypatch, who):
 
 
 def ask(w, monkeypatch, who, path, *, aside, query=b"", headers=(), receive=None, page=None):
-    """(status, headers, body) of a request of ``who`` through the whole app; with ``aside`` no list is a short one. With
-    ``page`` (page_of) it is the page's, and the app looks for itself who that is."""
-    monkeypatch.setattr(ll, "AT_ONCE_ROWS", ASIDE if aside else AT_ONCE)
+    """(status, headers, body) of a request of ``who`` through the whole app; with ``aside`` no list is a short one, and
+    None is as shipped. With ``page`` (page_of) it is the page's, and the app looks for itself who that is."""
+    if aside is not None:
+        monkeypatch.setattr(ll, "AT_ONCE_ROWS", ASIDE if aside else AT_ONCE)
+        monkeypatch.setattr(chat_router, "AT_ONCE_PEOPLE", ASIDE if aside else AT_ONCE)
     monkeypatch.setattr(made_aside, "HANDFUL", 2)
 
     def session():
@@ -161,7 +170,7 @@ def ask(w, monkeypatch, who, path, *, aside, query=b"", headers=(), receive=None
     if page is None:
         monkeypatch.setattr(api, "_user_for_token", again)
     doors = (api.get_current_user, user_management_api.get_current_user) if page is None else ()
-    path = path.format(V=w.V, S=w.S, ada=w.ada)
+    path = path.format(V=w.V, S=w.S, C=w.C, ada=w.ada)
     sent, asked = [], []
 
     async def comes():
@@ -206,6 +215,8 @@ LISTS = {                       # the path, its list, what names a row's thing i
     "links": ("/public-links", "links", "id"),
     "receivers": ("/receivers", "receivers", "id"),
     "credentials": ("/temp-creds/list", None, "id"),
+    "chats": ("/chat/conversations", "conversations", "id"),
+    "chat": ("/chat/conversations/{C}", "conversation", "id"),
     "people": ("/vaults/{V}/permissions", None, "user_id"),
     "keys": ("/users/{ada}/ssh-keys", None, "id"),
     "claims": ("/shares/{S}/claims", None, "user_id"),
@@ -230,7 +241,9 @@ def shown_to(w, name, who):
         if who == "root" and name == "credentials":
             return w.ids["ada"][kinds[name]] + w.ids["nora"][kinds[name]]
         return w.ids.get(who, {}).get(kinds[name], [])
-    ids = {"people": dict.fromkeys(("ada", "max", "root", "credential"), [w.max, w.sam]),
+    ids = {"chats": {"ada": [w.C, w.D], "max": [w.C, w.D, w.N], "sam": [w.C], "nora": [w.N], "root": []},
+           "chat": {"ada": [w.C], "max": [w.C], "sam": [w.C], "nora": 404, "root": 404},
+           "people": dict.fromkeys(("ada", "max", "root", "credential"), [w.max, w.sam]),
            "keys": dict.fromkeys(("ada", "root"), w.ids["ada"]["user_ssh_keys"]),
            "claims": dict.fromkeys(("ada", "root"), [w.max, w.sam]),
            "contacts": {"ada": [w.max, w.sam], "max": [w.ada, w.nora], "sam": [w.ada], "nora": [w.max], "root": []},
@@ -312,6 +325,34 @@ def test_the_people_of_a_zero_knowledge_vault_say_who_has_a_key(desk, monkeypatc
     assert {row["username"]: row["has_encryption_key"] for row in json.loads(short[2])} == {"max": False, "sam": True}
 
 
+@pytest.mark.parametrize("name, who, most", (("people", "ada", 100), ("chat", "sam", 1000), ("chats", "sam", 1000)),
+                         ids=("people", "chat", "chats"))
+def test_a_list_is_made_in_a_thread_by_how_long_it_is_itself(desk, monkeypatch, made, name, who, most):
+    """As shipped. Mutations: many more people let be -> the others wait while all of them are written; those of every
+    vault or chat counted -> short lists wait for a turn."""
+    table, of, here = (("vault_members", "vault_id", desk.V) if name == "people" else
+                       ("chat_members", "conversation_id", desk.C))
+    seat, person = _rows(desk, table, user_id=desk.sam, **{of: here})[0], _rows(desk, "users", id=desk.sam)[0]
+    elsewhere = next(row[of] for row in _rows(desk, table) if row[of] not in (here, desk.D))
+
+    def join(many, there):
+        ids = [uuid.uuid4() for _ in range(many)]
+        with desk.engine.begin() as c:
+            c.execute(desk.md.tables["users"].insert(), [
+                {**person, "id": one, "username": f"p{one.hex}", "email": f"{one.hex}@example.com"} for one in ids])
+            c.execute(desk.md.tables[table].insert(), [{**seat, of: there, "user_id": one} for one in ids])
+
+    def people():
+        rows = json.loads(ask(desk, monkeypatch, who, LISTS[name][0], aside=None)[2])
+        return len(rows if name == "people" else (rows["conversation"] if name == "chat" else
+                                                  rows["conversations"][0])["members"])
+    join(most, elsewhere)
+    join(most - people(), here)
+    assert people() == most and made == []
+    join(1, here)
+    assert people() == most + 1 and made == ["stored-bytes"]
+
+
 # --------------------------------------------------------------------------- others meanwhile
 
 @pytest.mark.parametrize("name", LISTS)
@@ -350,6 +391,10 @@ def _demoted(w):
     change(w, "users", lambda c: c.id == w.root, role=m.RoleEnum.USER)
 
 
+def _out_of_the_group(w, who):
+    change(w, "chat_members", lambda c: sa.and_(c.user_id == who, c.conversation_id == w.C))
+
+
 MEANWHILE = {
     "the session ended": (LISTS, "ada", lambda w: setattr(w, "ended", True), 401),
     "the right to see credentials taken away": (["credentials"], "ada", lambda w: w.denied.add("TEMP_CREDS_VIEW"), 403),
@@ -357,6 +402,8 @@ MEANWHILE = {
     "no administrator who sees another's keys": (["keys", "claims", "people"], "root", _demoted, 403),
     "a link taken away": (["links"], "ada", lambda w: change(w, "public_links", lambda c: c.owner_id == w.ada), 200),
     "an upload link paused": (["receivers"], "ada", lambda w: change(w, "receivers", paused=True), 200),
+    "somebody left the group": (["chats", "chat"], "ada", lambda w: _out_of_the_group(w, w.sam), 200),
+    "no longer in the group": (["chat"], "max", lambda w: _out_of_the_group(w, w.max), 404),
     "no longer one of its managers": (["people"], "max", lambda w: change(
         w, "vault_members", lambda c: c.user_id == w.max, manage_permission=False), 403),
     "the vault gone": (["people"], "ada", lambda w: change(w, "vaults", lambda c: c.id == w.V), 404),
@@ -364,7 +411,7 @@ MEANWHILE = {
     "the credential may not see them any more": (["people"], "credential", lambda w: setattr(
         w, "caps", ["vault.see_files"]), 403),
     "the share gone": (["claims"], "ada", lambda w: change(w, "shares", lambda c: c.id == w.S), 404),
-    "an account from outside": (["contacts"], "ada", lambda w: change(
+    "an account from outside": (["contacts", "chats", "chat"], "ada", lambda w: change(
         w, "users", lambda c: c.id == w.ada, role=m.RoleEnum.EXTERNAL), None),
 }
 
@@ -404,6 +451,7 @@ TAKES = {                       # what the text of ada's list is taken for: its 
     "receivers": 3 * ROW + len("Send them here") + 3 * len("é 0".encode()),
     "credentials": 3 * ROW + 3 * len("for ada 0"),
     "people": (2 * ROW, KEPT), "keys": 3 * ROW, "claims": 2 * ROW, "contacts": 2 * ROW,
+    "chats": (5 * ROW, KEPT), "chat": (3 * ROW, KEPT),                    # the people named in them
 }
 
 
@@ -450,17 +498,18 @@ def test_a_page_asks_for_the_memory_of_its_rows(desk, monkeypatch, asked_for, na
     assert asked_for[1] == (str(desk.ada), "room", 2 * ROW)
 
 
-@pytest.mark.parametrize("name, part", (("links", "_my_public_links"), ("receivers", "_my_receivers"),
-                                        ("credentials", "_temp_credential_items"), ("claims", "_claims_shown"),
-                                        ("people", "_vault_people")))
-def test_what_is_shown_is_asked_for_the_person_of_the_threads_own_session(desk, monkeypatch, made, name, part):
+@pytest.mark.parametrize("name, where, part", (
+    ("links", api, "_my_public_links"), ("receivers", api, "_my_receivers"), ("claims", api, "_claims_shown"),
+    ("credentials", api, "_temp_credential_items"), ("people", api, "_vault_people"),
+    ("chats", chat, "conversation_dict"), ("chat", chat, "conversation_dict")))
+def test_what_is_shown_is_asked_for_the_person_of_the_threads_own_session(desk, monkeypatch, made, name, where, part):
     """Mutation: the person the request came with -> read outside the one moment, or no longer to be read at all."""
-    asked, real = [], getattr(api, part)
+    asked, real = [], getattr(where, part)
 
-    def noted(session, user, *rest):
+    def noted(session, user, *rest, **named):
         asked.append(sa.orm.object_session(user) is session)
-        return real(session, user, *rest)
-    monkeypatch.setattr(api, part, noted)
+        return real(session, user, *rest, **named)
+    monkeypatch.setattr(where, part, noted)
     assert ask(desk, monkeypatch, "ada", LISTS[name][0], aside=True)[0] == 200
     assert made and asked and all(asked)
 

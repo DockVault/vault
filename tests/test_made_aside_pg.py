@@ -20,6 +20,7 @@ import _lists_world as lw  # noqa: E402
 from test_lists_constant_pg import deployment as _deployment, pg  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
+from app.api import chat_router  # noqa: E402
 from app.core import contacts, database, long_lists, made_aside, models as m  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
@@ -40,6 +41,8 @@ def desk(deployment):
         def one(table, **values):
             return d._ins(c, table, **values)
         d.V = d._vault(c, d.one, "Everybody's")
+        d.C = one("chat_conversations", kind="group", created_by=d.one, created_at=NOW, last_seq=0)
+        one("chat_members", conversation_id=d.C, user_id=d.one, place="owner", joined_at=NOW)
         tag = one("note_link_tags", name="Confidential", is_active=True)
         for n, who in enumerate(others):
             at = NOW + timedelta(seconds=n // 2)      # two of each at the same moment
@@ -50,6 +53,7 @@ def desk(deployment):
             one("temporary_credentials", user_id=d.one, temp_username=f"mine_{n}", credential_hash="x", created_at=at,
                 expires_at=at, deactivate_at=at, is_active=True)
             one("vault_members", vault_id=d.V, user_id=who, read_permission=True, added_by=others[n // 2], added_at=at)
+            one("chat_members", conversation_id=d.C, user_id=who, place="member", joined_at=at)
             if n:                                   # the first is a contact already
                 first, second = contacts.ordered(d.one, who)
                 one("contacts", user_a_id=first, user_b_id=second, created_at=at)
@@ -60,6 +64,7 @@ def desk(deployment):
 LISTS = {
     "links": ("one", "/public-links"), "receivers": ("one", "/receivers"),
     "credentials": ("one", "/temp-creds/list"), "everybody's credentials": ("admin", "/temp-creds/list"),
+    "chats": ("one", "/chat/conversations"), "chat": ("one", "/chat/conversations/{C}"),
     "people": ("one", "/vaults/{V}/permissions"), "keys": ("one", "/users/{one}/ssh-keys"),
     "claims": ("admin", "/shares/{share}/claims"), "contacts": ("one", "/contacts"),
 }
@@ -69,6 +74,7 @@ def _ask(d, monkeypatch, name, query=b"", *, aside):
     who, path = LISTS[name]
     most = 100 if aside else 10 ** 9
     monkeypatch.setattr(long_lists, "AT_ONCE_ROWS", most)
+    monkeypatch.setattr(chat_router, "AT_ONCE_PEOPLE", most)
     # In the thread the session is asked after by its token, and these people have none.
     monkeypatch.setattr(api, "_user_for_token", lambda _token, db, let_in_before: db.get(m.User, getattr(d, who)))
     monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=d.request_engine))

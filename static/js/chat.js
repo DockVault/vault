@@ -729,7 +729,8 @@
         const question = ++S.asks;
         if (!S.answered && S.listState !== 'lost') S.listState = 'asked';      // a lost one says so until it is there
         try {
-            const out = await api('/chat/conversations');
+            // A long list is made in its turn. The first is waited for; later ones are asked for again below.
+            const out = await api('/chat/conversations', S.answered ? {} : { whenFree: true });
             if (asked < S.listShown) return;             // a later answer came first
             S.listShown = asked;
             S.listFailed = 0;
@@ -4308,6 +4309,16 @@
         try { localStorage.setItem('dockvault.chat.detail', open ? 'open' : 'closed'); } catch (_) {}
     }
 
+    // After its people were changed here. A read that fails says nothing of the change, which is made: the list tells it.
+    async function showPeopleNow(id) {
+        const asked = ++S.asks;
+        try {
+            const out = await api(`/chat/conversations/${encodeURIComponent(id)}`, { whenFree: true });
+            putConversation(out.conversation, asked);
+        } catch (_) { refreshListSoon(); }
+        renderDetail();
+    }
+
     function renderDetail() {
         if (!detail || Follow.hold(detail, renderDetail)) return;
         detail.replaceChildren();
@@ -4362,10 +4373,8 @@
                     if (!ok) return;
                     try {
                         await api(`/chat/conversations/${encodeURIComponent(c.id)}/members/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
-                        const out = await api(`/chat/conversations/${encodeURIComponent(c.id)}`);
-                        putConversation(out.conversation);
-                        renderDetail();
-                    } catch (e) { showToast(e.message || 'They were not removed', 'error'); }
+                    } catch (e) { showToast(e.message || 'They were not removed', 'error'); return; }
+                    await showPeopleNow(c.id);
                 });
                 li.appendChild(rm);
             }
@@ -4387,10 +4396,7 @@
                     await api(`/chat/conversations/${encodeURIComponent(c.id)}/members/${encodeURIComponent(p.id)}`,
                         { method: 'DELETE' });
                 } catch (e) { showToast(e.message || 'The invitation was not withdrawn', 'error'); }
-                try {
-                    putConversation((await api(`/chat/conversations/${encodeURIComponent(c.id)}`)).conversation);
-                } catch (_) { /* the list says what there is */ refreshListSoon(); }
-                renderDetail();
+                await showPeopleNow(c.id);
             });
             li.appendChild(back);
             ul.appendChild(li);

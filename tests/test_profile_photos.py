@@ -682,7 +682,7 @@ def test_the_lists_that_give_out_a_photo_are_these_and_each_names_its_people():
     assert _using("holders") == {("app/api/api_server.py", "list_users")}, "who has one, without a version"
     assert _using("add_to", "versions_for", "own", "picture") == {
         ("app/core/chat.py", "search_people"), ("app/core/chat.py", "conversation_dict"),
-        ("app/core/chat.py", "list_for"), ("app/core/rooms.py", "members"), ("app/core/rooms.py", "people_to_add"),
+        ("app/core/chat.py", "one_by_one"), ("app/core/rooms.py", "members"), ("app/core/rooms.py", "people_to_add"),
         ("app/core/rooms.py", "hand_over_people"), ("app/core/person_card.py", "_answer"),
         ("app/api/api_server.py", "search_users"),
         ("app/api/api_server.py", "_search_exact_username"), ("app/api/api_server.py", "list_users"),

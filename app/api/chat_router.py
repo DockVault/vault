@@ -29,11 +29,13 @@ from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import chat
 from app.core import chat_settings as cs
+from app.core import made_aside
 from app.core import push_notices
 from app.core import rooms as rooms_core
 from app.core import search as search_core
 from app.core.database import get_db
 from app.core.models import User
+from app.core.response_hash_utils import ITEMS, JsonList
 
 router = api_router(tags=["Chat"])
 
@@ -294,14 +296,38 @@ def _names_answered(usernames):
         contacts.held_no_sooner(started)
 
 
+# A route here runs in a thread, so with so few people in its answer only the writing of it holds the others up, a few
+# milliseconds, and it is made as it stands. With more it is made aside (app/core/made_aside.py).
+AT_ONCE_PEOPLE = 1000
+
+
+def _made_aside(request, db, user, people, make):
+    """The answer of ``make(session, who)`` where ``people(session, who)``, the query of the people in it, gives more
+    than AT_ONCE_PEOPLE; None where it is short."""
+    from app.api.api_server import _let_in_again
+    if made_aside.at_most(people(db, user), AT_ONCE_PEOPLE):
+        return None
+    who, let_in = user.id, _let_in_again(request)
+    db.close()
+    return made_aside.InOneGo(who, let_in, lambda session, user: made_aside.text_of(people(session, user)), make,
+                              kept=True)
+
+
 @router.get("/chat/conversations")
-def list_conversations(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def list_conversations(current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+                       request: Request = None):
     """The caller's conversations, newest first, each with its members, last message and unread count; and the groups
     they are invited to (``invitations``: the group's name and who asked, nothing more of it)."""
     from app.core import group_invites
     _ready(current_user)
-    return {"conversations": chat.list_for(db, current_user),
-            "invitations": group_invites.waiting_for(db, current_user)}
+
+    def make(session, user):
+        _ready(user)
+        shape = {"conversations": [ITEMS], "invitations": group_invites.waiting_for(session, user)}
+        return JsonList(shape), ([one] for one in chat.one_by_one(session, user))
+    return _made_aside(request, db, current_user, chat.people_listed, make) or {
+        "conversations": chat.list_for(db, current_user),
+        "invitations": group_invites.waiting_for(db, current_user)}
 
 
 @router.post("/chat/conversations")
@@ -342,14 +368,21 @@ def start_conversation(body: NewConversation, request: Request, current_user: Us
 
 @router.get("/chat/conversations/{conversation_id}")
 def get_conversation(conversation_id: uuid.UUID, current_user: User = Depends(get_current_user),
-                     db: Session = Depends(get_db)):
+                     db: Session = Depends(get_db), request: Request = None):
     """One conversation, as the list has it (chat.as_listed): what a page asks for when it is told of a change."""
-    _ready_in(current_user)
-    try:
-        conv, member = chat.membership(db, conversation_id, current_user.id)
-    except chat.ChatError as exc:
-        _raise(exc)
-    return {"conversation": chat.as_listed(db, current_user, conv, member)}
+    def seat_of(session, user):
+        _ready_in(user)
+        try:
+            return chat.membership(session, conversation_id, user.id)
+        except chat.ChatError as exc:
+            _raise(exc)
+
+    def make(session, user):
+        one = chat.as_listed(session, user, *seat_of(session, user))
+        return JsonList({"conversation": ITEMS}), ([one],)
+    seat = seat_of(db, current_user)
+    return _made_aside(request, db, current_user, lambda session, _user: chat.people_of(session, conversation_id),
+                       make) or {"conversation": chat.as_listed(db, current_user, *seat)}
 
 
 @router.patch("/chat/conversations/{conversation_id}")

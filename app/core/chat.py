@@ -911,11 +911,9 @@ def conversation_dict(db, me, conv, member, *, members=None, last=None, unread=N
     (group_invites.people_invited), and ``photos``, those versions, where the caller read them for many conversations
     at once; None: read here. Only a group's owner is given whom they invited to it (``invited``)."""
     from app.core import chat_presence, group_invites
-    from app.core.models import ChatMember, User
+    from app.core.models import ChatMember
     if members is None:
-        members = (db.query(ChatMember, User.username, User.is_active)
-                   .join(User, User.id == ChatMember.user_id)
-                   .filter(ChatMember.conversation_id == conv.id).all())
+        members = _people_in(db, ChatMember.conversation_id == conv.id)
     receipts = bool(cs.value(cs.RECEIPTS))
     if receipts and shown is None:
         shown = chat_presence.activity_shown(db, me, [m.user_id for m, _u, _a in members],
@@ -959,6 +957,16 @@ def conversation_dict(db, me, conv, member, *, members=None, last=None, unread=N
             "channel": conv.channel, "internal_only": bool(conv.internal_only)}
 
 
+def _people_in(db, which) -> list:
+    """(a membership, the person's name, whether they are active) of each membership that is ``which``. Rows of columns,
+    which take a fraction of what the objects would."""
+    from sqlalchemy import select
+    from app.core.models import ChatMember, User
+    return [(row, row.username, row.is_active) for row in db.execute(
+        select(ChatMember.__table__, User.username, User.is_active)
+        .join(User, User.id == ChatMember.user_id).where(which))]
+
+
 def as_listed(db, me, conv, member) -> dict:
     """One conversation as ``me``'s list has it, its last message and unread count included, and ``listed`` true; so a
     page that is told of a change asks for that one and not for the list. One that is in no list of ``me``'s now
@@ -977,18 +985,21 @@ def list_for(db, me, *, room_id=None, only=None) -> list:
     conversation ``me`` cleared leaves the list until something new is said in it. The Chats page's chats, or with
     ``room_id`` that room's channels ``me`` is in (the caller has checked that ``me`` is in the room). With ``only``,
     a conversation's id, that one alone, when it is in the list."""
+    return list(one_by_one(db, me, room_id=room_id, only=only))
+
+
+def one_by_one(db, me, *, room_id=None, only=None):
+    """The conversations of ``list_for``, each made when it is asked for."""
     from sqlalchemy import func, select
     from app.core import chat_presence, group_invites
-    from app.core.models import ChatMember, ChatMessage, User
+    from app.core.models import ChatMember, ChatMessage
     rows = _listed(db, me, room_id=room_id, only=only)
     if not rows:
-        return []
+        return
     ids = [c.id for c, _ in rows]
     members: dict = {}
-    for m, username, active in (db.query(ChatMember, User.username, User.is_active)
-                                .join(User, User.id == ChatMember.user_id)
-                                .filter(ChatMember.conversation_id.in_(ids)).all()):
-        members.setdefault(m.conversation_id, []).append((m, username, active))
+    for person in _people_in(db, ChatMember.conversation_id.in_(ids)):
+        members.setdefault(person[0].conversation_id, []).append(person)
     unread = _unread_counts(db, me, ids)
     # The newest message each person may see in each chat: the greatest seq per chat (seq rises across every chat).
     newest = (db.query(_in_each(db, me, func.max(ChatMessage.seq), _cleared_or_joined()).scalar_subquery().label("seq"))
@@ -1006,16 +1017,31 @@ def list_for(db, me, *, room_id=None, only=None) -> list:
         db, me, [c.id for c, _ in rows if c.kind == GROUP])
     photos = {} if profile_photos.temporary(me) else profile_photos.versions_for(
         db, {m.user_id for listed in members.values() for m, _name, _active in listed})
-    out = []
     for conv, member in rows:
         msg = last.get(conv.id)
         preview = None
         if msg is not None:
             preview = _preview(msg, names, counts.get(msg.id, 0))
-        out.append(conversation_dict(db, me, conv, member, members=members.get(conv.id, []), last=preview,
-                                     unread=unread.get(conv.id, NOTHING_NEW), shown=shown, invited=invited,
-                                     photos=photos))
-    return out
+        yield conversation_dict(db, me, conv, member, members=members.get(conv.id, []), last=preview,
+                                unread=unread.get(conv.id, NOTHING_NEW), shown=shown, invited=invited,
+                                photos=photos)
+
+
+def people_listed(db, me):
+    """The query of the memberships whose people ``list_for`` names in ``me``'s chats."""
+    from sqlalchemy.orm import aliased
+    from app.core.models import ChatConversation, ChatMember
+    everyone = aliased(ChatMember)
+    return (db.query(everyone.user_id).select_from(ChatMember)
+            .join(ChatConversation, ChatConversation.id == ChatMember.conversation_id)
+            .join(everyone, everyone.conversation_id == ChatMember.conversation_id)
+            .filter(ChatConversation.room_id.is_(None), *_in_a_list(me)))
+
+
+def people_of(db, conversation_id):
+    """The query of the memberships of the conversation."""
+    from app.core.models import ChatMember
+    return db.query(ChatMember.user_id).filter(ChatMember.conversation_id == conversation_id)
 
 
 def _greater(a, b):

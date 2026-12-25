@@ -6,7 +6,8 @@ under Node with stand-ins for the page, the vault's answers and the other parts 
   * the line of a call that nobody answered says that nobody is there before it is drawn, or a conversation left open
     on an empty desk would read it, and take "Missed call" off the phone (static/js/calls.js unanswered);
   * a conversation left open is read again the moment somebody uses the page;
-  * a message half written is known to the sign-out (static/js/app.js logout), which says that it was not sent.
+  * a message half written is known to the sign-out (static/js/app.js logout), which says that it was not sent;
+  * the first list is waited for where the vault is busy, and a group that cannot be read says nothing of a change made.
 """
 import json
 import shutil
@@ -180,3 +181,39 @@ out(r);
                                                 "written_elsewhere", "file_chosen_elsewhere",
                                                 "not_with_the_vault"}, out
     assert all(isinstance(v, bool) for v in out.values()), "whether, and nothing of what"
+
+
+def test_the_first_list_of_conversations_is_waited_for_where_the_vault_is_busy():
+    """One with very many people is made in its turn. Later ones are asked for again by the page itself
+    (tests/test_chat_new_until_read.py). Mutation: the first not told to wait -> "could not be loaded", and Try again,
+    for a list that was only late."""
+    out = _node("""
+const waits = [], real = ctx.apiRequest;
+ctx.apiRequest = (path, o) => { if (path === '/chat/conversations') waits.push(!!(o && o.whenFree));
+    return real(path, o); };
+await list(conversation(C1, 6, 6, 0));
+await list(conversation(C1, 6, 6, 0));
+out(waits);
+""")
+    assert out == [True, False]
+
+
+@pytest.mark.parametrize("removed, read, said, drawn", (
+    (True, True, [], ["put", "drawn"]), (True, False, [], ["list", "drawn"]), (False, True, ["refused"], [])))
+def test_somebody_removed_from_a_group_is_said_to_be_only_by_the_removal(removed, read, said, drawn):
+    """Mutation: the removal and the read after it told as one -> a busy vault that did remove them is taken to have
+    refused it."""
+    out = _node("""
+const js = fs.readFileSync('static/js/chat.js', 'utf8');
+const cut = (from, to) => js.slice(js.indexOf(from), js.indexOf(to, js.indexOf(from)) + to.length);
+const did = [], said = [], [removed, read] = %s;
+Object.assign(ctx, { did, said, S: { asks: 0 }, c: { id: 'c' }, p: { id: 'p', username: 'max' },
+    titleOf: () => 'Plans', showConfirm: async () => true, showToast: (text) => said.push(text), putConversation: () => did.push('put'),
+    renderDetail: () => did.push('drawn'), refreshListSoon: () => did.push('list'),
+    api: async (_path, o) => { if (!(o.method === 'DELETE' ? removed : read)) throw new Error('refused');
+        return { conversation: {} }; } });
+const button = "rm.addEventListener('click', ", pressed = cut(button, "\\n                });").slice(button.length, -2);
+await vm.runInContext(cut('    async function showPeopleNow', '\\n    }\\n') + '(' + pressed + ')', ctx)();
+out({ did, said });
+""" % json.dumps([removed, read]))
+    assert (out["said"], out["did"]) == (said, drawn)
