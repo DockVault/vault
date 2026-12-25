@@ -1132,6 +1132,7 @@
         if (S.floatView && S.floatView.id === id && !S.float.minimized) return S.floatView;
         const page = document.getElementById('chats-section');
         if (!page || !page.classList.contains('active') || S.activeId !== id) return null;
+        if (S.wanted && S.wanted !== id) return null;             // passed by on the way to another one (want)
         return [...S.views].find((v) => v.id === id && v !== S.floatView && v !== S.channelView) || true;
     }
 
@@ -3962,6 +3963,7 @@
 
     function openConversation(id) {
         opened += 1;
+        S.wanted = null;                                          // whatever was, this is the one now
         S.activeId = id ? String(id) : null;
         try { sessionStorage.setItem('dockvault.chat.active', S.activeId || ''); } catch (_) {}
         renderList();
@@ -4776,7 +4778,7 @@
 
     window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel,
         visibleIn, readIn, unsent, lost, _state: S,
-        _acts: { send, editMessage, deleteMessage, emptied, loadThread, askSoon, markRead } };
+        _acts: { send, editMessage, deleteMessage, emptied, loadThread, askSoon, markRead, openConversation } };
 
     // ------------------------------------------------------------------ for the search box (static/js/search.js)
 

@@ -414,16 +414,40 @@ await list(group(C1, 2, 7, 6, 1, { kind: 'direct' }));
 S.threads.set(C1, { messages: [line(6), line(7)], loaded: true, told: new Map(), emptied: new Set() });
 const first = number(C1);
 S.activeId = C1;                                        // shown, and nothing drawn yet
+waits.length = 0;
 answers[C1] = group(C1, 2, 7, 6, 1, { kind: 'direct', muted: true });
 Chat._acts.askSoon(C1, 0);
 await Promise.resolve();
 while (!S.byId.get(C1).muted) await Promise.resolve();
 const shown_ = number(C1);
 if (%s) S.activeId = null;
+const looks = waits.filter((ms) => ms === 400).length;  // the vault is asked, or it is read, then: not at once
 await rest();
-out([first, shown_, number(C1), paths('/read').map(([, body]) => body.seq), S.unseen.size]);
+out([first, shown_, number(C1), paths('/read').map(([, body]) => body.seq), S.unseen.size, looks]);
 """ % str(not stays).lower())
-    assert out == ([1, 0, 0, [7], 0] if stays else [1, 0, 1, [], 0])
+    assert out == ([1, 0, 0, [7], 0, 1] if stays else [1, 0, 1, [], 0, 1])
+
+
+@pytest.mark.parametrize("then", ["the other comes", "this one is pressed"])
+def test_a_chat_is_not_in_front_while_another_one_is_on_its_way(then):
+    """The page scrolls the last one to its end while the list is asked for: nobody has seen it. One pressed meanwhile
+    is the one. Mutations: the one on its way not looked at (viewOf), or kept when one is pressed (openConversation):
+    caught, each."""
+    out = _page("""
+ctx.Rooms = undefined;
+await list(group(C1, 2, 7, 6, 1, { kind: 'direct' }), group(C2, 2, 6, 6, 0, { kind: 'direct' }));
+const view = window_(C1);
+S.threads.get(C1).messages.push(line(6), line(7));
+Chat.want(C2);
+answers[C1] = group(C1, 2, 7, 6, 1, { kind: 'direct', muted: true });
+Chat._acts.askSoon(C1, 0);
+await rest();
+const passing = [Chat.visibleIn(C1), number(C1), paths('/read').length];
+Chat._acts.openConversation(%s);
+view.id = S.activeId;
+out([passing, Chat.visibleIn(S.activeId), S.wanted]);
+""" % ("C2" if then == "the other comes" else "C1"))
+    assert out == [[False, 1, 0], True, None]
 
 
 def test_a_number_hidden_while_the_chat_is_open_costs_no_question_once_it_is_read():

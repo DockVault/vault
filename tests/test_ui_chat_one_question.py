@@ -223,3 +223,35 @@ def test_a_message_that_comes_as_another_chat_is_opened_is_counted(page: Page, t
         if here != there:
             wrong.append((i * 15, here, there))
     assert wrong == [] and _ours(errors) == []
+
+
+def test_a_chat_that_shows_until_another_one_is_there_is_not_read(page: Page, ten, errors):  # noqa: F811
+    """A notice is pressed on the dashboard: the Chats page shows the last chat until the list has come."""
+    ada, _others, clients, direct, _team = ten
+    me = _client(ada)
+    last, wanted = direct[4], direct[5]
+    for i in range(12):
+        clients[4].post(f"/chat/conversations/{last}/messages", json={"text": f"line {i} " + "words\n" * 14})
+    _login(page, ada["_username"], ada["_password"])
+    _open_chats(page)
+    _item(page, last).click()
+    expect(page.locator("#chats-section .chat-bubble", has_text="line 11")).to_be_visible(timeout=10000)
+    expect(_item(page, last).locator(".chat-item-count")).to_have_count(0)
+    page.wait_for_timeout(1000)
+    page.evaluate("() => navigateToSection('dashboard')")
+    clients[4].post(f"/chat/conversations/{last}/messages", json={"text": "seen by nobody"})
+    page.wait_for_function("(id) => Chat._state.byId.get(id).unread === 1", arg=last)
+    page.wait_for_timeout(500)
+
+    held = []
+    page.route(LIST, lambda r: held.append(r))
+    page.evaluate("(id) => { Chat.want(id); navigateToSection('chats'); }", wanted)
+    page.wait_for_timeout(1500)
+    page.unroute(LIST)
+    for r in held:
+        r.continue_()
+    expect(page.locator("#chats-section .chat-bubble", has_text="first of 5")).to_be_visible(timeout=10000)
+    page.wait_for_timeout(1500)
+    there = next(c["unread"] for c in me.get("/chat/conversations").json()["conversations"] if c["id"] == last)
+    expect(_item(page, last).locator(".chat-item-count")).to_have_text("1")
+    assert held and there == 1 and _ours(errors) == []
