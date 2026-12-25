@@ -20,7 +20,7 @@
     const LOOK_AGAIN = 60000;                       // while the page is in front
     const KEEP = 1000;                              // how many opened events are kept beside those shown
 
-    const C = { generation: 0, config: null, loading: null };       // the rest is there once the page was opened
+    const C = { generation: 0, locks: 0, config: null, loading: null };    // the rest: once the page was opened
 
     const api = (method, path, body) => apiRequest(path, {
         method, silent: true, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -125,7 +125,7 @@
 
     function reset() {
         C.generation += 1;
-        if (C.window) C.window.close(null);
+        if (C.window) C.window.end();
         if (C.memory) C.memory.end();
         if (C.views) C.views.stop();
         clearInterval(C.timer);
@@ -253,12 +253,12 @@
     // One window at a time; the event it is about is marked, and the focus goes back to it.
     async function show(make, id = null) {
         if (C.window || C.making) return;
-        const { generation, views } = C;
+        const { generation, views, locks } = C;
         C.making = true;
         let made;
         try { made = await make(); } finally { C.making = false; }
         if (!made) return;
-        if (generation !== C.generation) { made.close(null); return; }
+        if (generation !== C.generation || locks !== C.locks) { made.end(); return; }
         C.window = made;
         if (id) views.select(id);
         await made.result;
@@ -390,10 +390,11 @@
         const open = Boolean(zkState.privateKey);
         if (!C.views || open === C.open) return;
         C.open = open;
+        if (!open) C.locks += 1;
         for (const [id, { sheet }] of C.sheets) {
             if (open ? sheet.why === 'locked' || sheet.why === 'no_key' : sheet.by === 'key') C.sheets.delete(id);
         }
-        if (!open && C.window && !window.Dialogs.hasEdits(C.window.modal)) C.window.close(null);
+        if (!open && C.window && !window.Dialogs.hasEdits(C.window.modal)) C.window.end();
         C.shown = C.shown.filter((id) => C.sheets.has(id));
         if (!open) C.kinds = null;
         draw();

@@ -263,6 +263,48 @@ def test_while_the_key_is_locked_nothing_of_an_event_is_on_the_page(people):  # 
     expect(page.beside).to_be_empty()
 
 
+@pytest.mark.parametrize("ends", ["window.lock()", "Calendar.reset()"])
+def test_a_window_some_steps_deep_is_gone_as_a_whole(people, ends):  # noqa: F811
+    """A locked key and a sign-out do not go back one step to where the words of the event stand."""
+    people.save("ada", people.new("ada", text="The marked word"))
+    page = Page(people, "ada").open()
+    page.event("Lunch").click()
+    page.titled("Lunch")
+    page.window.get_by_role("button", name="Delete").click()
+    page.titled("Delete this event?")
+    people.page.evaluate(f"() => {ends}")
+    expect(page.window).to_have_count(0)
+    assert "The marked word" not in people.page.content()
+
+
+def test_an_event_that_is_opened_while_the_key_is_locked_is_not_shown(people):  # noqa: F811
+    people.save("ada", people.new("ada", text="The marked word"))
+    page = Page(people, "ada").open()
+    people.page.evaluate("""() => {
+        const { api } = window.parts.ada;
+        window.parts.ada.api = async (...what) => {
+            const got = await api(...what);
+            if (!window.go) await new Promise((done) => { window.go = done; });
+            return got;
+        };
+    }""")
+    page.event("Lunch").click()
+    people.page.wait_for_function("() => window.go")
+    # What it was opened with stays in the hand of whoever is at it: the words may still come.
+    people.page.evaluate("() => { window.lock(); window.zkState.privateKey = window.has.ada; window.go(); }")
+    people.page.wait_for_function("() => !document.querySelector('.cal-window')")
+    people.page.wait_for_timeout(100)
+    expect(page.window).to_have_count(0)
+
+
+def test_signing_out_does_not_ask_about_what_is_half_written(people):  # noqa: F811
+    page = Page(people, "ada").open()
+    page.root.get_by_role("button", name="New event").click()
+    page.window.get_by_label("Title").fill("Half written")
+    people.page.evaluate("() => Calendar.reset()")
+    expect(page.window).to_have_count(0)
+
+
 def test_a_key_that_stays_as_it_is_asks_for_nothing(people):  # noqa: F811
     """The app says it at every press of a key or the mouse."""
     page = Page(people, "ada").open()

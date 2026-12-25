@@ -184,6 +184,8 @@
                 });
             }
             const leaveAll = () => leave(steps.some((one) => one.edited), close);
+            // For the page, when the person signs out or their key is locked: at once, with all its steps.
+            made.end = close;
             // Escape goes back a step; from the first one it leaves.
             made.close = () => {
                 const at = steps.length - 1;
