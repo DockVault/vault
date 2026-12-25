@@ -410,12 +410,27 @@ Where the browser keeps nothing, the yes holds for the open page. The hash of a 
 gone, and all of them at sign-out, since a short text can be guessed from its hash.
 
 What this does not do: a note that the server put among the readable ones **before** the yes is taken over with them.
-Until then every word in them was the server's to change, and no page can tell afterwards. The person may: that is why the question names them.
+Until then every word in them was the server's to change, and no page can tell afterwards. The person may: that is why
+the question names them.
 
 A person who chose encryption in this browser is asked before a note goes out readable, also where the server says that
 they changed their mind or that it no longer offers it.
 
-### 8.4 In memory
+### 8.4 Links
+
+- A link to an encrypted note is always made encrypted. One to a readable note is, where the person chose to have their
+  notes encrypted. Links made before stay as they are, and the owner's list says that the server can read them.
+- The copy is of the note as it is when the link is made: the page reads the note again and opens it first. An older or
+  another version of it (8.2) is shared only after the person was told.
+- The page that opens a link says so when the address is not whole or the browser cannot decrypt, before it asks for a
+  PIN and before a view is spent.
+- **An address with a key shows nothing but an encrypted copy.** Where the server says that the link is not encrypted,
+  or sends readable words, the page refuses: whoever got such an address was sent an encrypted note, and would take the
+  server's words for the sender's. A message that comes beside an encrypted copy is not shown either, since the
+  owner's is in it.
+- The owner's list shows titles once the encryption key is open, and nothing of a copy that does not open.
+
+### 8.5 In memory
 
 The library overwrites `K`, `Z`, `S`, the pre-shared key, what goes into a derivation, and the block, when a call
 ends, well or not. The words themselves, and copies the browser makes of its own, no page can overwrite.

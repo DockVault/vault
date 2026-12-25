@@ -2817,6 +2817,13 @@ class NoteLink(Base):
     # boot DDL widens the same column on an already-deployed DB.
     title_snapshot = Column(Text, nullable=False, default='')
     body_snapshot = Column(Text, nullable=False, default='')
+    # A copy encrypted in the owner's browser (docs/design/vault-note-encryption-v1.md): title, text and message under a
+    # key that stands in the link's address and never comes here, and that key wrapped to the owner. Both or neither.
+    # With them the two snapshots hold words that stand in, and ``message`` is NULL. Read only where asked for.
+    sealed_key = deferred(Column(Text, nullable=True), group='sealed')
+    sealed_text = deferred(Column(LargeBinary, nullable=True), group='sealed')
+    # Said beside them, so that a list tells an encrypted link without reading them.
+    encrypted = Column(Boolean, nullable=False, default=False, server_default=text('false'))
 
     # Frozen effective policy (resolved from the tag floor + owner tightening at creation).
     secret_kind = Column(String(16), nullable=False, default='none')   # none | pin | password
@@ -2833,6 +2840,8 @@ class NoteLink(Base):
 
     __table_args__ = (
         Index('idx_note_link_owner', 'owner_id'),
+        CheckConstraint('encrypted = (sealed_key IS NOT NULL) AND encrypted = (sealed_text IS NOT NULL)',
+                        name='ck_note_link_sealed'),
     )
 
 

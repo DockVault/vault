@@ -20383,6 +20383,7 @@ def _notelink_public_dict(link, tag=None, body=True) -> dict:
         # so the owner list never re-shows it. "Show link again" comes from the owner-encrypted copy.
         "title": link.title_snapshot or "",
         **({"body": link.body_snapshot or ""} if body else {}),
+        "encrypted": bool(link.encrypted),
         "tag_id": str(link.tag_id) if link.tag_id else None,
         "tag_name": getattr(tag, "name", None),
         "tag_border_color": getattr(tag, "border_color", None),
@@ -20865,6 +20866,20 @@ def _brand_name(db: Session) -> str:
         return ""
 
 
+class _NoteBody(BaseModel):
+    """What a page sends of a note. A field this release does not know is refused: a later page that sends something
+    more along with an encrypted note must not believe that it was kept."""
+    model_config = ConfigDict(extra="forbid")
+
+
+class NoteSealed(_NoteBody):
+    """A note as its owner's browser encrypted it (app/core/note_encryption.py): the key and the text in base64, and
+    which key of the owner the first was made for, as the SHA-384 of its public key, the uncompressed point."""
+    key: str
+    text: str
+    key_sha384: str = Field(pattern=r"^[0-9a-f]{96}$")
+
+
 class NoteLinkCreate(BaseModel):
     note_id: uuid.UUID
     tag_id: uuid.UUID
@@ -20875,6 +20890,10 @@ class NoteLinkCreate(BaseModel):
     ttl_hours: Optional[int] = None
     max_uses: Optional[int] = None
     message: Optional[str] = None
+    # The copy as the owner's browser encrypted it, instead of one the server makes. Bound to the link's id, so the
+    # browser chooses that too.
+    id: Optional[uuid.UUID] = None
+    sealed: Optional[NoteSealed] = None
 
 
 class NoteLinkRedeem(BaseModel):
@@ -20903,7 +20922,14 @@ async def create_note_link(
 ):
     """Create a PUBLIC snapshot link for one of MY notes, under a note-link tag I'm allowed to use.
     The tag is a security FLOOR; my overrides may only TIGHTEN it (note_link_policy.resolve_link_policy).
-    The title/body are FROZEN here. Feature-gated, allowlisted, per-user capped, audited."""
+    The title/body are FROZEN here. Feature-gated, allowlisted, per-user capped, audited.
+
+    ``id`` and ``sealed``: a copy encrypted in the browser, title, text and message together, whose key stands in the
+    address after the ``#`` and is not sent. An encrypted note is shared only so; a readable one may be, by whoever may
+    encrypt their notes. Refused with a ``reason``: ``note_encrypted`` (409) without them, ``link_id_needed``,
+    ``link_message_readable``, ``note_not_sealed`` and ``note_too_long`` (400), ``link_id_taken`` (409), and what
+    POST /notes says of an encrypted note."""
+    from app.core import note_encryption
     from app.core.security import hash_password
     from app.core.models import Note
 
@@ -20916,10 +20942,23 @@ async def create_note_link(
     note = db.query(Note).filter(Note.id == payload.note_id, Note.owner_id == current_user.id).first()
     if not note:
         raise HTTPException(status_code=404, detail="Note not found")
-    if note.sealed_at is not None:
-        raise _note_refused("note_encrypted",
-                            "An encrypted note cannot be shared by a link. Make it readable again first.")
+    is_encrypted = note.sealed_at is not None
     title, text = note.title or "", note.body or ""     # as they were read with that, not the words that stand in later
+    copy = None
+    if payload.sealed is not None:
+        if payload.id is None:
+            raise _note_refused("link_id_needed", "An encrypted link needs its id.", status.HTTP_400_BAD_REQUEST)
+        if payload.message:
+            raise _note_refused("link_message_readable", "The message of an encrypted link is encrypted with it.",
+                                status.HTTP_400_BAD_REQUEST)
+        if not is_encrypted:
+            _refuse_encrypting_a_note(db, current_user)
+        _refuse_another_key(db, current_user, payload.sealed.key_sha384)
+        copy = _checked_sealed(db, payload.sealed, _NOTE_BODY_MAX_CEILING, more=_LINK_MESSAGE_MAX,
+                               header=note_encryption.LINK_WRAP_HEADER)
+        title, text = note_encryption.PLACEHOLDER_TITLE, note_encryption.PLACEHOLDER_LINK_BODY
+    elif is_encrypted:
+        raise _note_refused("note_encrypted", "This note is encrypted. Reload the page to share it by a link.")
 
     tag = db.query(NoteLinkTag).filter(NoteLinkTag.id == payload.tag_id).first()
     if not tag or not tag.is_active:
@@ -20944,7 +20983,7 @@ async def create_note_link(
 
     # Merge the tag floor with my overrides (tighten-only). resolve_link_policy raises on any loosen.
     overrides = payload.model_dump(exclude_unset=True)
-    for k in ("note_id", "tag_id"):
+    for k in ("note_id", "tag_id", "id", "sealed"):
         overrides.pop(k, None)
     try:
         pol = note_link_policy.resolve_link_policy(tag, overrides)
@@ -20971,6 +21010,9 @@ async def create_note_link(
         title_snapshot=title, body_snapshot=text,
         secret_kind=pol["secret_kind"], password_hash=password_hash,
         expires_at=expires_at, max_uses=pol["max_uses"], message=_link_message(payload.message))
+    if copy is not None:
+        link.id, link.encrypted = payload.id, True
+        link.sealed_key, link.sealed_text = copy[0], copy[1]
     account_limits.take_public_links_turn(db, current_user.id)
     _refuse_more_public_links(db, current_user.id, "links")
     db.add(link)
@@ -20978,6 +21020,8 @@ async def create_note_link(
         db.commit()
     except IntegrityError:
         db.rollback()
+        if copy is not None and db.query(NoteLink.id).filter(NoteLink.id == payload.id).first() is not None:
+            raise _note_refused("link_id_taken", "There is a link with this id already. Nothing was shared.")
         raise HTTPException(status_code=409, detail="Link token collision; please try again.")
     db.refresh(link)
     try:
@@ -20987,7 +21031,7 @@ async def create_note_link(
             # The note as it was asked for: it may have been deleted by now, and the link stands without it.
             details={"note_id": str(payload.note_id), "tag": tag_name, "secret_kind": link.secret_kind,
                      "token_len": link.token_len, "has_expiry": bool(expires_at),
-                     "max_uses": link.max_uses},
+                     "max_uses": link.max_uses, "encrypted": link.encrypted},
             ip_address=get_client_ip(request))
     except Exception:
         pass
@@ -21007,6 +21051,7 @@ async def list_note_links(
     db: Session = Depends(get_db),
 ):
     """List MY public note links (newest first) with each tag's tile colour/icon."""
+    from sqlalchemy import Integer, func
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
     query = (db.query(NoteLink).filter(NoteLink.owner_id == current_user.id)
@@ -21014,13 +21059,17 @@ async def list_note_links(
     # Paused while the account does not include public links: they answer no one until it does again.
     paused = not _publishes_links(db, current_user)
 
-    def as_rows(session, links):
-        tag_ids = {l.tag_id for l in links if l.tag_id}
+    def as_rows(session, rows):
+        tag_ids = {l.tag_id for l, _key, _text in rows if l.tag_id}
         tags = ({t.id: t for t in session.query(NoteLinkTag).filter(NoteLinkTag.id.in_(tag_ids)).all()}
                 if tag_ids else {})
-        return [_shown_paused_by_plan(_notelink_public_dict(l, tags.get(l.tag_id)), paused) for l in links]
+        return [{**_shown_paused_by_plan(_notelink_public_dict(l, tags.get(l.tag_id)), paused),
+                 **({"sealed": {"key": key, "text": base64.b64encode(text).decode("ascii")}} if l.encrypted else {})}
+                for l, key, text in rows]
+    # Of an encrypted one also the owner's key and the text, which their browser opens to show the title.
     return _answer_long(db, "links", query, NoteLink, (NoteLink.title_snapshot, NoteLink.body_snapshot), None,
-                        as_rows, current_user.id, request)
+                        as_rows, current_user.id, request, also=(NoteLink.sealed_key, NoteLink.sealed_text),
+                        weighs=func.octet_length(NoteLink.sealed_text, type_=Integer) * 4 // 3)
 
 
 @app.get("/note-link-policy")
@@ -21277,7 +21326,8 @@ async def redeem_note_link(
     max-uses and revocation are enforced atomically; every outcome is audited. Returns the frozen
     snapshot on success. With peek=true nothing is spent and no secret is checked: a link with no secret
     answers {available, secret_kind} (its page then waits for a "Show note" click), one with a secret
-    answers with the prompt, as a first request without the secret does."""
+    answers with the prompt, as a first request without the secret does. Both say whether the copy is
+    ``encrypted``, so that a page told only part of the address says so before a view is spent."""
     import time as _t
     from app.core.security import verify_password
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
@@ -21313,7 +21363,7 @@ async def redeem_note_link(
     _presented_hash = _notelink_token_hash(token)
     link = _notelink_usable(db, _presented_hash, _audit)
     # Read once: an audit row commits, and what is asked of the link after it is read again with all its text.
-    link_id, secret_kind = link.id, link.secret_kind
+    link_id, secret_kind, is_encrypted = link.id, link.secret_kind, bool(link.encrypted)
 
     if secret_kind != "none":
         # A locked link refuses everything, including the correct secret.
@@ -21324,7 +21374,8 @@ async def redeem_note_link(
         if not raw.strip():
             # The page needs to know which prompt to show; no consume, no failure recorded.
             raise HTTPException(status_code=401,
-                                detail={"error": "secret_required", "secret_kind": secret_kind})
+                                detail={"error": "secret_required", "secret_kind": secret_kind,
+                                        "encrypted": is_encrypted})
         # A PIN carries no meaningful whitespace (and is stored stripped); a password is verbatim, so
         # the two ends agree. Bound the length before argon2 on this anonymous surface — an over-long
         # secret is simply treated as wrong (never hashed).
@@ -21343,14 +21394,15 @@ async def redeem_note_link(
 
     if peek:
         # A link with no secret, peeked at: the page shows its "Show note" button, nothing is spent.
-        needs = {"available": True, "secret_kind": secret_kind, "message": getattr(link, "message", None) or None,
-                 "brand": _brand_name(db)}
+        needs = {"available": True, "secret_kind": secret_kind, "encrypted": is_encrypted,
+                 "message": getattr(link, "message", None) or None, "brand": _brand_name(db)}
         _audit("success", reason="peek", link_id=link_id)
         return needs
 
     # (2) A long text is made and sent under a place in memory (app/core/opened_note.py), its view spent last of all.
-    stored = db.query(long_lists.bytes_of(NoteLink.title_snapshot, NoteLink.body_snapshot)).filter(
-        NoteLink.id == link_id).scalar() or 0
+    # An encrypted one goes out as base64, which is a third longer.
+    stored = db.query(long_lists.bytes_of(NoteLink.title_snapshot, NoteLink.body_snapshot)
+                      + long_lists.bytes_of(NoteLink.sealed_text) * 3 / 2).filter(NoteLink.id == link_id).scalar() or 0
     if stored > opened_note.AT_ONCE_BYTES:
         visitor = long_lists.Visitor(f"{link_id} {throttle_subject(client_ip)}")
         db.close()
@@ -21394,10 +21446,15 @@ def _notelink_usable(db, token_hash: str, _audit):
 
 
 def _notelink_shown(db, link) -> tuple:
-    """(the texts of a note link, what stands beside them), as whoever opens it gets them."""
-    return ({"title": link.title_snapshot or "", "body": link.body_snapshot or ""},
-            {"secret_kind": link.secret_kind, "message": getattr(link, "message", None) or None,
-             "brand": _brand_name(db)})
+    """(the texts of a note link, what stands beside them), as whoever opens it gets them. An encrypted one opens with
+    the key in the address, which the page has and the server is never told."""
+    texts = {"title": link.title_snapshot or "", "body": link.body_snapshot or ""}
+    beside = {"encrypted": bool(link.encrypted), "secret_kind": link.secret_kind,
+              "message": getattr(link, "message", None) or None, "brand": _brand_name(db)}
+    if link.encrypted:
+        texts["sealed_text"] = base64.b64encode(link.sealed_text).decode("ascii")
+        beside["link_id"] = str(link.id)
+    return texts, beside
 
 
 def _notelink_spend(db, link_id, _audit) -> None:
@@ -26361,20 +26418,6 @@ _NOTE_TITLE_MAX = 255
 _NOTE_BODY_MAX = 100_000
 
 
-class _NoteBody(BaseModel):
-    """What a page sends of a note. A field this release does not know is refused: a later page that sends something
-    more along with an encrypted note must not believe that it was kept."""
-    model_config = ConfigDict(extra="forbid")
-
-
-class NoteSealed(_NoteBody):
-    """A note as its owner's browser encrypted it (app/core/note_encryption.py): the key and the text in base64, and
-    which key of the owner the first was made for, as the SHA-384 of its public key, the uncompressed point."""
-    key: str
-    text: str
-    key_sha384: str = Field(pattern=r"^[0-9a-f]{96}$")
-
-
 class NoteIn(_NoteBody):
     title: str = ""
     body: str = ""
@@ -26515,13 +26558,15 @@ def _refuse_another_key(db, user, key_sha384: str, **more) -> None:
                                                 "Reload the page.", **more)
 
 
-def _checked_sealed(db, sealed: NoteSealed, most: Optional[int] = None):
+def _checked_sealed(db, sealed: NoteSealed, most: Optional[int] = None, more: int = 0, header: Optional[bytes] = None):
     """What the browser encrypted, as it is kept, or the refusal of what no browser wrote. ``most``: how many characters
-    the text may have, when not what the setting says."""
+    the text may have, when not what the setting says; ``more``: how many something beside it may; ``header``: of the
+    key, when not a note's."""
     from app.core import note_encryption
     most = _note_max_chars(db) if most is None else most
     try:
-        return (*note_encryption.checked(sealed.key, sealed.text, most + _NOTE_TITLE_MAX), sealed.key_sha384)
+        return (*note_encryption.checked(sealed.key, sealed.text, most + _NOTE_TITLE_MAX + more,
+                                         header or note_encryption.WRAP_HEADER), sealed.key_sha384)
     except note_encryption.TooLong:
         raise _note_refused("note_too_long", f"Note is too long (max {most} characters)", status.HTTP_400_BAD_REQUEST)
     except note_encryption.ShapeError:
@@ -38699,6 +38744,20 @@ NOTE_SEALED_DDL = (
 END $$;""",
 )
 
+# A note link whose copy was encrypted in the browser (NoteLink.sealed_key). The links there are stay as they are.
+NOTE_LINK_SEALED_DDL = (
+    "ALTER TABLE note_public_links ADD COLUMN IF NOT EXISTS sealed_key TEXT",
+    "ALTER TABLE note_public_links ADD COLUMN IF NOT EXISTS sealed_text BYTEA",
+    "ALTER TABLE note_public_links ADD COLUMN IF NOT EXISTS encrypted BOOLEAN NOT NULL DEFAULT false",
+    """DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_note_link_sealed'
+                 AND conrelid = 'note_public_links'::regclass) THEN
+    ALTER TABLE note_public_links ADD CONSTRAINT ck_note_link_sealed
+      CHECK (encrypted = (sealed_key IS NOT NULL) AND encrypted = (sealed_text IS NOT NULL));
+  END IF;
+END $$;""",
+)
+
 # Post-quantum key wraps (docs/design/vault-zk-hybrid-wrap-v3.md, sections 3 and 16.2). The new tables come from
 # create_all; these reach the tables an earlier release made. A vault's two epochs, when its version-2 forms were
 # removed and its cached state, nullable; when a member's version-2 wrap was retired, and an index of the vaults
@@ -39787,6 +39846,7 @@ END $$;""",
             "ALTER TABLE compliance_exports ADD COLUMN IF NOT EXISTS chat_ids JSON",
             *PQ_KEY_WRAPS_DDL,
             *NOTE_SEALED_DDL,
+            *NOTE_LINK_SEALED_DDL,
         ]
         with get_db_context() as db:
             recorder = _SchemaStepRecorder(db)

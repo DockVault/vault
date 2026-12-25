@@ -610,7 +610,7 @@ def test_the_placeholder_is_never_sent_to_anybody(w, ann):
     assert reason(got) == "note_encrypted" and "cannot be sent" in got[1]["detail"]
     w.blob = {"public_note_links_enabled": True}
     got = ask(w, ann, "POST", "/note-links", note_id=one, tag_id=str(uuid.uuid4()))
-    assert reason(got) == "note_encrypted" and "cannot be shared by a link" in got[1]["detail"]
+    assert reason(got) == "note_encrypted" and "Reload the page" in got[1]["detail"]
     with w.factory() as db:
         assert db.query(m.Note).filter_by(owner_id=ben).count() == 0 and db.query(m.NoteLink).count() == 0
 

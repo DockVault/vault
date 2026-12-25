@@ -395,8 +395,8 @@ const EncryptedNotes = (() => {
 
     return Object.freeze({
         holdKey, forget, signedOut, view, isClosed, open, openParts, cleaned, canSeal, seal, saved, deleted, accept,
-        hashOf, bytesOf, account: () => account, wasEncrypted, sayYes, sayNo, saidYes, agreed, stillOld, putOff,
-        wasPutOff,
+        hashOf, bytesOf, base64Of, wholeCharacters, keyName: () => keyHash, account: () => account, wasEncrypted,
+        sayYes, sayNo, saidYes, agreed, stillOld, putOff, wasPutOff,
     });
 })();
 

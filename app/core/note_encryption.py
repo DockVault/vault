@@ -17,6 +17,8 @@ from app.core.upload_attempt_header import V2_CONTENT_PREFIX
 # The key of a note, wrapped for its owner (section 4): the header with the P-384 suite, and the whole wrap. The suite
 # to a hybrid key is not taken: no page writes it.
 WRAP_HEADER = b"DVZ2" + bytes([0x04, 0x08, 0x02, 0x61])
+# The same of a link's key, wrapped for whoever made the link.
+LINK_WRAP_HEADER = b"DVZ2" + bytes([0x04, 0x09, 0x02, 0x71])
 WRAP_BYTES = 165
 
 # The block that is encrypted (section 3): what it holds beside its fields, and the sizes it has.
@@ -39,6 +41,8 @@ BYTES_PER_CHARACTER = 4
 # one tells an encrypted note by notes.sealed_at, never by the words.
 PLACEHOLDER_TITLE = "Encrypted note"
 PLACEHOLDER_BODY = "This note was encrypted in the browser with a newer version of DockVault."
+# The second one, for an encrypted link: also what a page shows that does not know what to do with one.
+PLACEHOLDER_LINK_BODY = "This note is encrypted. Reload the page and open the whole link again."
 
 
 class Sealed(NamedTuple):
@@ -98,11 +102,12 @@ def _decoded(value, what: str) -> bytes:
     return raw
 
 
-def checked(key, text, characters: int) -> Sealed:
+def checked(key, text, characters: int, header: bytes = WRAP_HEADER) -> Sealed:
     """``key`` and ``text`` as a page sent them, both base64, as they are kept; ShapeError when they are not what a page
-    writes, TooLong when a note of ``characters`` characters could not be that long."""
+    writes, TooLong when a note of ``characters`` characters could not be that long. ``header``: of the wrapped key,
+    LINK_WRAP_HEADER for a link's."""
     wrap = _decoded(key, "key")
-    if len(wrap) != WRAP_BYTES or not wrap.startswith(WRAP_HEADER):
+    if len(wrap) != WRAP_BYTES or not wrap.startswith(header):
         raise ShapeError("the key is not a note's key wrapped for its owner")
     raw = _decoded(text, "text")
     if not raw.startswith(TEXT_HEADER) or block_of(len(raw)) is None:

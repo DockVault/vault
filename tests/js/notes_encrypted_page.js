@@ -72,10 +72,12 @@ console.error = console.warn = () => {};
 const Library = require('../../static/js/ecc_crypto.js');
 const lib = new Library();
 const N = global.EncryptedNotes = require('../../static/js/notes-encrypted.js');
+global.EncryptedLinks = require('../../static/js/note-links-encrypted.js');
 const P = require('../../static/js/notes-encrypted-page.js');
 
 for (const id of ['notes-section', 'notes-list', 'notes-state', 'notes-readable-again', 'note-editor-who',
-    'notes-lock-btn', 'note-view-modal']) {
+    'notes-lock-btn', 'note-view-modal', 'note-link-snapshot-modal', 'note-link-snapshot-title',
+    'note-link-snapshot-body', 'note-public-link-modal', 'note-public-link-value']) {
     const el = document.createElement(id === 'notes-lock-btn' ? 'button' : 'div');
     el.id = id;
     if (id.endsWith('-modal')) el.classList.add('modal');
@@ -710,6 +712,15 @@ const SCENARIOS = {
         await zkEnsureUnlocked('x');
         await rest();
         await rest();
+        t.said = [];
+        const other = await keyPage();
+        by('notes-section').classList.remove('active');
+        button(other, 'Encrypt the other 7 notes').click();
+        await rest();
+        await rest();
+        by('notes-section').classList.add('active');
+        other.remove();
+        elsewhere.others = t.said.slice();
         return { words, first, again, elsewhere, more: t.asked.slice(-1), yes: agreed(), last: server.sent.length };
     },
 
@@ -863,6 +874,62 @@ const SCENARIOS = {
         const said = by('notes-state').textContent;
         return { unlocked: !!zk.privateKey, cards: cards(), said, error,
             may: await P.mayWrite(), sent: server.sent.length };
+    },
+
+    async a_link_is_a_copy_of_what_the_note_is_now() {
+        const id = await elsewhere('secret one', 'secret text');
+        note('plain', 'words');
+        await loadNotes();
+        await zkEnsureUnlocked('x');
+        const seals = state.notes.map(P.sealsLink);
+        await elsewhere('secret two', 'secret later', id, 2);           // saved on another device since
+        const read = async (one) => {
+            const got = await lib.openNoteLink(Buffer.from(one.sealed.text, 'base64'), one.key, { linkId: one.id });
+            return [got.title, got.text, got.message];
+        };
+        const made = await read(await P.sealLink(id, 'for you'));
+        const plain = await read(await P.sealLink(ME, ''));
+        // An older version is shared only after the person was told; one that does not open, or is gone, not at all.
+        await zkEnsureUnlocked('x');
+        await elsewhere('secret one', 'secret text', id, 1);
+        const older = [await P.sealLink(id, ''), t.asked.slice()];
+        t.answers['Share this version?'] = true;
+        older.push(await read(await P.sealLink(id, '')));
+        server.notes.get(id).revision = 9;
+        const broken = await refused(() => P.sealLink(id, ''));
+        server.notes.delete(id);
+        const gone = await refused(() => P.sealLink(id, ''));
+        const words = [P.whoReadsLink(true), P.whoReadsLink(false)];
+        server.policy.choice = 'later';
+        await loadNotes();
+        return { seals, made, plain, older, broken, gone, words, off: [P.sealsLink(state.notes[0]),
+            P.sealsLink({ encrypted: true })], sent: server.sent.length };
+    },
+
+    async a_lock_takes_the_links_away_too() {
+        await loadNotes();
+        await zkEnsureUnlocked('x');
+        const made = await EncryptedLinks.make({ title: 'secret', body: 'secret' }, '', zk.privateKey);
+        const link = { id: made.id, encrypted: true, sealed: { key: made.sealed.key, text: made.sealed.text } };
+        state.noteLinks = [link];
+        lock();
+        t.refuse = true;
+        const cancelled = [await P.readableLink(link), t.said.slice()];
+        t.refuse = false;
+        const read = await P.readableLink(link);
+        by('note-link-snapshot-title').textContent = by('note-link-snapshot-body').textContent = read.title;
+        by('note-public-link-value').value = state._lastPublicLinkUrl = 'https://vault/l/x#' + made.key;
+        by('note-link-snapshot-modal').classList.add('active');
+        by('note-public-link-modal').classList.add('active');
+        const shown = () => [EncryptedLinks.view(link).title, by('note-link-snapshot-title').textContent,
+            by('note-link-snapshot-body').textContent, by('note-public-link-value').value, state._lastPublicLinkUrl,
+            document.querySelectorAll('.modal.active').length];
+        const before = shown();
+        lock();
+        t.said = [];
+        const wrong = { ...link, sealed: { ...link.sealed, key: link.sealed.key.slice(0, -4) + 'AAAA' } };
+        return { cancelled, before, after: shown(), wrong: [await P.readableLink(wrong), t.said], button: [
+            by('notes-lock-btn').hidden, by('notes-lock-btn').textContent] };
     },
 
     async a_text_too_long_is_told_here() {

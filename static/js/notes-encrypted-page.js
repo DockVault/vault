@@ -20,6 +20,7 @@
 const NotesPage = (() => {
     const FOR_NOTES = 'Enter your encryption passphrase to open your encrypted notes.';
     const FOR_ALL = 'Enter your encryption passphrase to encrypt your notes.';
+    const FOR_LINK = 'Enter your encryption passphrase to share this note encrypted.';
     const FOR_SAVING = 'Enter your encryption passphrase to save this note encrypted.';
     const NOTHING = Object.freeze({ offered: false, choice: null, max_chars: 0, readable: 0, encrypted: 0 });
 
@@ -34,6 +35,7 @@ const NotesPage = (() => {
     const byId = (id) => document.getElementById(id);
     const unlocked = () => typeof zkKeyUnlocked === 'function' && zkKeyUnlocked();
     const rows = () => [].concat(state.notes || [], state.notesReceived || []);
+    const links = () => state.noteLinks || [];
     const count = (many, one, more) => (many === 1 ? one : more);
     const onPage = () => { const s = byId('notes-section'); return !!s && s.classList.contains('active'); };
     const cancelled = (error) => /cancel/i.test((error && error.message) || '');
@@ -90,7 +92,13 @@ const NotesPage = (() => {
     function keyLocked() {
         askedForKey = true;
         EncryptedNotes.forget();
+        EncryptedLinks.forget();
         try {
+            ['note-link-snapshot-modal', 'note-public-link-modal'].forEach((id) => {
+                const dialog = byId(id);
+                if (dialog && links().some((l) => l.encrypted)) dialog.classList.remove('active');
+            });
+            forgetLinkShown();
             const view = byId('note-view-modal');
             if (view && rows().some((n) => n.encrypted)) {
                 renderNoteView();                   // also where it is closed: its text is still in the page
@@ -100,8 +108,20 @@ const NotesPage = (() => {
         } catch (_) { /* drawn again when the page is opened */ }
     }
 
+    // The text of a copy and the address of a link, where the page last showed them.
+    function forgetLinkShown() {
+        if (!links().some((l) => l.encrypted)) return;
+        state._lastPublicLinkUrl = '';
+        const address = byId('note-public-link-value');
+        if (address) address.value = '';
+        ['note-link-snapshot-title', 'note-link-snapshot-body'].forEach((id) => {
+            if (byId(id)) byId(id).textContent = '';
+        });
+    }
+
     function signedOut() {
         EncryptedNotes.signedOut();
+        EncryptedLinks.forget();
         policy = NOTHING;
         askedForKey = askedToEncrypt = askedForOld = again = trouble = false;
         ['notes-state', 'notes-readable-again'].forEach((id) => {
@@ -116,7 +136,7 @@ const NotesPage = (() => {
     function drawLock() {
         const button = byId('notes-lock-btn');
         if (!button) return;
-        button.hidden = !rows().some((n) => n.encrypted);
+        button.hidden = ![].concat(rows(), links()).some((n) => n.encrypted);
         const open = unlocked();
         button.replaceChildren(_svgIcon(open ? 'unlock' : 'lock', 'icon-sm'), open ? ' Lock' : ' Unlock');
         button.title = open ? 'Lock your encrypted notes and vaults' : 'Open your encrypted notes';
@@ -142,7 +162,7 @@ const NotesPage = (() => {
     function drawn() {
         drawLock();
         const may = unlocked() && EncryptedNotes.canSeal() && !trouble;
-        if (may && rows().some(EncryptedNotes.isClosed)) openAll();
+        if (may && (rows().some(EncryptedNotes.isClosed) || links().some(EncryptedLinks.isClosed))) openAll();
         else if (!opening) sayState();
     }
 
@@ -202,6 +222,7 @@ const NotesPage = (() => {
             do {
                 again = false;
                 await EncryptedNotes.open(inOrder(rows().filter(EncryptedNotes.isClosed)), zkState.privateKey, fillIn);
+                await EncryptedLinks.open(links(), zkState.privateKey, () => renderNotes());
             } while (again && unlocked());
         } catch (error) {
             trouble = true;
@@ -246,6 +267,56 @@ const NotesPage = (() => {
         }
         const shown = EncryptedNotes.view(note);
         return shown.sealedState === 'closed' ? null : shown;       // locked again meanwhile
+    }
+
+    // ---- links ------------------------------------------------------------------------------------------------
+
+    // One's own link as it is to be shown, with the passphrase asked for where it is needed. Null where it stays
+    // closed.
+    async function readableLink(link) {
+        if (EncryptedLinks.isClosed(link)) {
+            try {
+                await EncryptedLinks.open([link], await key(FOR_NOTES));
+            } catch (error) {
+                told(error, 'The link could not be opened.');
+                return null;
+            }
+        }
+        const shown = EncryptedLinks.view(link);
+        if (shown.sealedState === 'failed') {
+            showError(wordsForLink(shown));
+            return null;
+        }
+        return shown.sealedState ? null : shown;
+    }
+
+    const wordsForLink = (shown) => (shown.sealedState !== 'failed' ? ''
+        : /_UNSUPPORTED$/.test(shown.failed) ? 'This link was made by a newer version of DockVault than this page. '
+            + 'Reload the page or update the DockVault desktop app.'
+            : 'This link does not open here. It was made with another encryption key, or changed on the server.');
+
+    // Whether a link to `note` is made encrypted: where the note is, and where the person wants their notes to be.
+    const sealsLink = (note) => !!(note && note.encrypted) || sealsNew();
+
+    // Under the form for a link, and on the card of one: who can read the copy. '' where nobody was ever offered
+    // anything else.
+    const whoReadsLink = (encrypted) => (encrypted
+        ? 'Encrypted in your browser. Whoever has the whole link can read it. The server cannot.'
+        : whoReads(false) ? 'Not encrypted. The server can read this copy.' : '');
+
+    // What goes into the request that shares note `id` encrypted, and `key`, for the address. Null where the person was
+    // told why not, or thought better of it. The note is read again: the copy is of what it is now.
+    async function sealLink(id, message) {
+        const mine = await key(FOR_LINK);
+        const note = await _noteFromServer(id);
+        if (!note) throw new Error('This note was deleted.');
+        const shown = await readable(note);
+        if (!shown) return null;
+        if (shown.sealedState) throw new Error(wordsFor(shown));
+        if (shown.older && !await showConfirm(wordsForOlder(shown), 'Share this version?', null, 'Share it')) {
+            return null;
+        }
+        return EncryptedLinks.make(shown, message, mine);
     }
 
     // What stands where the text of a note would, that has none to show.
@@ -686,7 +757,8 @@ const NotesPage = (() => {
 
     return Object.freeze({
         policyIs, sealsNew, keyIs, keyOpened, keyLocked, signedOut, drawn, came, readable, wordsFor, wordsForOlder,
-        wordsBeforeEdit, sayWhoReads, mayWrite, kept, send, drawChoice, accept, tookOver,
+        wordsBeforeEdit, readableLink, wordsForLink, sealsLink, whoReadsLink, sealLink, sayWhoReads, mayWrite, kept,
+        send, drawChoice, accept, tookOver,
     });
 })();
 

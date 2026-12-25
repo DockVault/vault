@@ -131,7 +131,7 @@ def from_the_lists(d, who, administrator=False, shared_too=True) -> dict:
         "temporary_credentials_active": sum(1 for cred in get(d, who, "/temp-creds/list") if cred["is_active"]),
         "expiring_shares": soon(get(d, who, "/shares"), "vault_name", "target_name"),
         "expiring_public_links": soon(get(d, who, "/public-links")["links"], "vault_id", "tag_name"),
-        "expiring_note_links": soon(get(d, who, "/note-links")["links"], "title"),
+        "expiring_note_links": soon(get(d, who, "/note-links")["links"], "title", "encrypted"),
         "expiring_upload_links": soon(receivers, "label"),
         "files_waiting": [{**_row(r, "id", "label", "vault_id"), "files": r["files_in_vault"]}
                           for r in receivers if r["files_in_vault"]][:ROWS],

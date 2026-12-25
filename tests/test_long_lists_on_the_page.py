@@ -252,6 +252,7 @@ def test_the_lists_of_shares_wait_for_a_busy_server():
 def test_the_dashboard_waits_for_its_answer_and_draws_each_part_of_it():
     out = _scenario("dashboard_waits")
     assert 'Note link "Plan" expires within a day' in out["attention"]
+    assert "Link to an encrypted note expires within a day" in out["attention"]
     assert "Share of Dogwood expires within a day" in out["attention"], "the server's clock decides what ends soon"
     assert "Cedar" in out["waiting"] and "Atlas" in out["favourites"] and "Birch" in out["recent"]
 

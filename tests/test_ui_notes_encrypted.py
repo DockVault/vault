@@ -73,7 +73,7 @@ class Device:
         expect(self.page.locator("#dashboard-screen")).to_be_visible(timeout=20000)
 
     def _note(self, request):
-        if "/notes" in request.url and request.method != "GET":
+        if "/note" in request.url and request.method != "GET":
             self.sent.append((request.method, request.url, request.post_data or ""))
 
     def key(self):
@@ -102,10 +102,14 @@ class Device:
         self.page.fill(PROMPT, PASSPHRASE)
         self.page.click("#confirm-modal-confirm-btn")
 
-    def new(self):
-        """The editor for another note, once no message that this browser's pointer holds open lies over the button."""
+    def no_messages(self):
+        """No message lies over a button: one stays for as long as this browser's pointer rests on it."""
         self.page.mouse.move(2, 400)
         expect(self.page.locator("#toast-container .toast")).to_have_count(0, timeout=20000)
+
+    def new(self):
+        """The editor for another note."""
+        self.no_messages()
         self.page.click("#note-new-btn")
         expect(self.page.locator(EDITOR)).to_be_visible(timeout=10000)
 
@@ -299,6 +303,7 @@ def test_a_lock_midway_stops_it_and_an_unlock_goes_on(ann, device):
     expect(one.page.locator("#notes-lock-btn")).to_contain_text("Unlock", timeout=10000)
     # What is encrypted is no longer on the page, what is not still is.
     assert one.page.locator("#notes-list .card", has_text=WORDS).count() == 12 - len(some)
+    one.no_messages()
     one.page.click("#notes-lock-btn")
     one.passphrase()
     until(lambda: all(n["encrypted"] for n in kept(client).values()) or one.page.wait_for_timeout(200), "the rest")
@@ -424,3 +429,74 @@ def test_turning_back_makes_them_readable_again(ann, device):
     page.click("#confirm-modal-confirm-btn")
     until(lambda: not any(n["encrypted"] for n in kept(client).values()) or page.wait_for_timeout(200), "readable")
     assert {(n["title"], n["body"]) for n in kept(client).values()} == {(t, f"{WORDS} {t}") for t in titles}
+
+
+@pytest.fixture
+def links_on(admin):
+    before = admin.get("/settings").json()
+    admin.put("/settings", json={"public_note_links_enabled": True}).raise_for_status()
+    yield
+    admin.put("/settings", json={"public_note_links_enabled": before["public_note_links_enabled"]})
+
+
+def test_a_link_to_an_encrypted_note_opens_only_with_its_whole_address(ann, device, engine, links_on):
+    """Made, shown again on another device, and opened by somebody with no account."""
+    client = ann[0]
+    one = device()
+    one.key()
+    chosen(one)
+    title, message = unique("shared"), f"{WORDS} for you"
+    one.new()
+    one.saved(title=title, body=f"{WORDS}, <b>two</b>")
+    page = one.page
+    one.no_messages()
+    one.card(title).get_by_role("button", name="Share", exact=True).click()
+    page.click("#note-share-public")
+    expect(page.locator("#note-public-who")).to_have_text(
+        "Encrypted in your browser. Whoever has the whole link can read it. The server cannot.")
+    page.select_option("#note-public-tag", label="Open")
+    page.fill("#note-public-message", message)
+    page.click("#note-public-create")
+    expect(page.locator("#note-public-whole")).to_be_visible(timeout=20000)
+    address = page.input_value("#note-public-link-value")
+    start, key = address.split("#")
+    assert re.fullmatch(r"[A-Za-z0-9_-]{64}", key)
+    page.click("#note-public-done")
+
+    listed = json.dumps(client.get("/note-links").json())
+    assert WORDS not in listed and title not in listed and key not in listed
+    page.click('[data-notes-tab="shared"]')
+    expect(page.locator("#notes-shared-list .note-link-title")).to_have_text(title, timeout=20000)
+
+    visitor = engine.new_context(base_url=BASE_URL)
+    asked = []
+    visitor.on("request", lambda r: asked.append(r.url + (r.post_data or "")))
+    try:
+        cut = visitor.new_page()
+        cut.goto(start)
+        expect(cut.locator("#notice")).to_contain_text("The address of this link is not complete", timeout=10000)
+        opened = visitor.new_page()
+        failed = []
+        opened.on("pageerror", lambda e: failed.append(str(e)))
+        opened.goto(address)
+        opened.click("#reveal-btn", timeout=10000)
+        expect(opened.locator("#note-title")).to_have_text(title, timeout=10000)
+        expect(opened.locator("#note-body")).to_have_text(f"{WORDS}, <b>two</b>")
+        expect(opened.locator("#owner-message")).to_have_text(message)
+        assert opened.url == start and failed == []
+        assert not [sent for sent in asked if key in sent]
+    finally:
+        visitor.close()
+    (link,) = client.get("/note-links").json()["links"]
+    assert link["use_count"] == 1                                   # the address that was cut spent nothing
+    nothing_readable(client, one)
+
+    other = device()
+    other.notes()
+    other.passphrase()
+    other.page.click('[data-notes-tab="shared"]')
+    expect(other.page.locator("#notes-shared-list .note-link-title")).to_have_text(title, timeout=20000)
+    other.page.evaluate("() => { navigator.clipboard.writeText = async (text) => { window.copied = text; }; }")
+    other.page.locator("#notes-shared-list").get_by_role("button", name="Show link again").click()
+    until(lambda: other.page.evaluate("() => window.copied") or other.page.wait_for_timeout(50), "the address", 20)
+    assert other.page.evaluate("() => window.copied") == address

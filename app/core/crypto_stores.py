@@ -111,6 +111,12 @@ STORES: Tuple[Store, ...] = (
               "The server checks the header and never opens it.",
     ),
     Store(
+        "note_public_links", "sealed_key", ("wrap-notelink",), HEADER, CLIENT,
+        purpose=0x09,
+        about="The key of a note link whose copy the owner's browser encrypted, wrapped to the owner's own key: what "
+              "shows them the link's address and text again. The server checks the header and never opens it.",
+    ),
+    Store(
         "public_links", "token_enc", ("wrap-linktoken",), HEADER, CLIENT,
         purpose=0x06,
         about="A file or folder link's address token wrapped to the link's owner, as for a note link.",
@@ -222,6 +228,8 @@ NOT_STORES: Tuple[NotAStore, ...] = (
               "Which of its owner's keys the note's key is wrapped for: the SHA-384 of the public key."),
     NotAStore("note_public_links", "title_snapshot", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("note_public_links", "body_snapshot", "field-seal", "Text sealed under a key the server derives."),
+    NotAStore("note_public_links", "sealed_text", "content-zk",
+              "The copy of a note its owner's browser encrypted for a link, under the key in the link's address."),
     NotAStore("email_profiles", "smtp_password", "sealed-secret",
               "The mail relay's password, sealed under the deployment key."),
     NotAStore("ecc_registration_challenges", "server_private_key", "sealed-secret",

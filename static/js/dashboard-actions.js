@@ -216,7 +216,7 @@
             `Public link expires ${ends(l.expires_at)}`,
             l.tag_name || '', () => openAppTarget('#vault/' + l.vault_id + '/public-links/' + l.id), 'public_link'))],
         ['expiring_note_links', 'your note links', (links) => links.map(l => row('file-text',
-            `Note link "${l.title || 'note'}" expires ${ends(l.expires_at)}`,
+            `${l.encrypted ? 'Link to an encrypted note' : `Note link "${l.title || 'note'}"`} expires ${ends(l.expires_at)}`,
             '', () => openAppTarget('#notes/shared/' + l.id), 'note_link'))],
         ['files_waiting', 'the files in your upload links', (links) => links.map(r => row('upload',
             `${r.files} file${r.files === 1 ? '' : 's'} waiting in ${r.label || 'an upload link'}`,

@@ -541,7 +541,8 @@ const S = {
             vaults: { count: 9, bytes: 5, favourites: [{ id: 'a', name: 'Atlas' }],
                 recent: [{ id: 'b', name: 'Birch' }] },
             shared_with_me: [share('s', 'Cedar', { status: 'available' })],
-            expiring_note_links: [{ id: 'l', title: 'Plan', expires_at: soon }],
+            expiring_note_links: [{ id: 'l', title: 'Plan', expires_at: soon },
+                { id: 'e', title: '', encrypted: true, expires_at: soon }],
             expiring_shares: [{ id: 'x', vault_name: 'Dogwood', target_name: null, expires_at: long_ago }] });
         loadDashboardStats(); await pass(60000);
         return Object.fromEntries(['attention', 'waiting', 'favourites', 'recent'].map((n) => [n, words('lane-' + n)]));

@@ -5,7 +5,14 @@
  * and only its click redeems for real, spending one view and showing the note: a scanner or a link
  * preview that loads the page and runs its script uses nothing. A protected link answers the peek with
  * 401 {error:"secret_required", secret_kind}; the page prompts for the PIN/password and submits it,
- * which spends the view and shows the note, as it always has. Title/body are rendered with textContent
+ * which spends the view and shows the note, as it always has.
+ *
+ * A copy the owner's browser encrypted opens here with the key after the # of the address
+ * (docs/design/vault-note-encryption-v1.md, section 6). The key is taken out of the address bar as soon as it is
+ * read, and is in no request. An address that is not whole is told before a view is spent. Whoever made the address
+ * shared an encrypted copy, so with it nothing else is shown, whatever the server says of the link.
+ *
+ * Title/body are rendered with textContent
  * only (never innerHTML), so a note's contents can never inject markup or script. No inline handlers
  * (strict CSP: script-src 'self'); everything is wired with addEventListener. */
 (function () {
@@ -16,6 +23,66 @@
   // token is the last path segment of /l/{token}
   var parts = window.location.pathname.split("/").filter(Boolean);
   var token = parts.length ? decodeURIComponent(parts[parts.length - 1]) : "";
+
+  var library = null;        // of static/js/ecc_crypto.js, where the browser can use it
+  var key = "";              // what followed the # of the address
+  var turn = 0;              // of an address opened in this tab: an answer to an earlier one is dropped
+
+  function takeKey() {
+    key = window.location.hash.slice(1);
+    if (window.location.hash) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    try {
+      library = library || new ECCCryptoLibrary();
+      library._subtle();
+    } catch (_) { library = null; }
+  }
+
+  // Whether the address is one of an encrypted copy, whole.
+  function hasKey() { return /^[A-Za-z0-9_-]{64}$/.test(key); }
+
+  // What the server says of the copy, against what the address says. True where the page may go on.
+  function mayOpen(encrypted) {
+    if (hasKey() && !encrypted) {
+      notice("This link was made for an encrypted note, and the server sent something else. It is not shown. Tell "
+        + "the person who sent you the link.");
+      return false;
+    }
+    if (encrypted && !hasKey()) {
+      notice("The address of this link is not complete, so the note cannot be opened. Open the whole link again, with "
+        + "everything after the # sign.");
+      return false;
+    }
+    if (encrypted && !library) {
+      notice("This browser cannot open an encrypted note here. Use a current browser, and an address that begins with "
+        + "https.");
+      return false;
+    }
+    return true;
+  }
+
+  function bytesOf(base64) {
+    var text = window.atob(base64);
+    var out = new Uint8Array(text.length);
+    for (var i = 0; i < text.length; i++) { out[i] = text.charCodeAt(i); }
+    return out;
+  }
+
+  // The note out of an encrypted copy, or the words that say why there is none.
+  function openCopy(data) {
+    return Promise.resolve().then(function () {
+      return library.openNoteLink(bytesOf(data.sealed_text), key, { linkId: data.link_id });
+    }).then(function (note) {
+      renderContent({ title: note.title, body: note.text, message: note.message, brand: data.brand });
+    }, function (error) {
+      notice(/_UNSUPPORTED$/.test((error && error.code) || "")
+        ? "This note was shared by a newer version of DockVault than this page. Reload the page and open the whole "
+          + "link again."
+        : "This note does not open. The link is not the one you were sent, or the note was changed on the server. Ask "
+          + "for a new link.");
+    });
+  }
 
   function show(id) { $(id).classList.remove("hidden"); }
   function hide(id) { $(id).classList.add("hidden"); }
@@ -130,10 +197,15 @@
   }
 
   function handle(resp) {
+    var mine = turn;
     if (resp.status === 200) {
       return resp.json().then(function (data) {
+        if (mine !== turn || !mayOpen(!!(data && data.encrypted))) { return; }
+        // The message of an encrypted copy is in it; one that comes beside it is not the owner's.
+        if (data.encrypted) { data.message = null; }
         // A peek's answer (no note in it) offers the button; a redeem's answer is the note.
         if (data && data.available === true && !("body" in data)) { offerReveal(data); return; }
+        if (data.encrypted) { return openCopy(data); }
         renderContent(data);
       });
     }
@@ -141,6 +213,7 @@
       return resp.json().then(function (payload) {
         var d = parseDetail(payload);
         var kind = d.secret_kind || "password";
+        if (mine !== turn || (d.error === "secret_required" && !mayOpen(!!d.encrypted))) { return; }
         if (d.error === "wrong_secret") {
           promptSecret(kind, kind === "pin" ? "That PIN is incorrect. Please try again." : "That password is incorrect. Please try again.");
         } else {
@@ -180,6 +253,16 @@
     if (!token) { notice("This link is not available."); return; }
     $("secret-form").addEventListener("submit", submitSecret);
     $("reveal-btn").addEventListener("click", reveal);
+    window.addEventListener("hashchange", function () {      // the whole link, pasted into the same tab
+      if (window.location.hash) { look(); }
+    });
+    look();
+  }
+
+  function look() {
+    turn += 1;
+    takeKey();
+    hide("secret-form"); hide("reveal"); hide("content"); hide("notice"); show("loading");
     // A peek first: a link with no secret offers "Show note", a protected one returns 401 with its
     // secret_kind and we prompt. Neither spends a view or records a failed attempt.
     redeemWhenFree(null, true, stillComing)

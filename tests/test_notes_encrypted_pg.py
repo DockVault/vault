@@ -298,7 +298,54 @@ def test_a_database_from_before_gets_the_same_table_with_no_note_written_anew(se
 
 def test_the_statements_of_a_start_hold_these(sessions, engine):                              # noqa: F811
     import inspect
-    assert re.search(r"\*NOTE_SEALED_DDL,", inspect.getsource(api._run_lightweight_migrations))
+    assert re.search(r"\*NOTE_SEALED_DDL,\s+\*NOTE_LINK_SEALED_DDL,",
+                     inspect.getsource(api._run_lightweight_migrations))
+
+
+LINK_COLUMNS = "sealed_key", "sealed_text", "encrypted"
+
+
+def _link_shape(on):
+    columns = on.execute(text(
+        "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE "
+        "table_schema = current_schema() AND table_name = 'note_public_links' AND column_name IN "
+        "('sealed_key', 'sealed_text', 'encrypted') ORDER BY 1")).all()
+    check = on.execute(text("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = "
+                            "'note_public_links'::regclass AND conname = 'ck_note_link_sealed'")).scalar()
+    return [tuple(c) for c in columns], check
+
+
+def test_the_links_of_a_database_from_before_stay_what_they_are(sessions, engine, ann):        # noqa: F811
+    """The same columns and check as a new table has, and an old link counts as one that is not encrypted, also one the
+    release before writes after a rollback. Mutation: a statement left out, or another than the model has."""
+    def older(on, one):
+        on.execute(text("INSERT INTO note_public_links (id, owner_id, title_snapshot, body_snapshot, token_hash, "
+                        "token_len, secret_kind, use_count, view_count, revoked, created_at) VALUES (:id, :owner, "
+                        "'plan', 'one', :hash, 20, 'none', 0, 0, false, now())"),
+                   {"id": one, "owner": ann, "hash": uuid.uuid4().hex * 2})
+    before, after = uuid.uuid4(), uuid.uuid4()
+    with engine.begin() as on:
+        fresh = _link_shape(on)
+        assert [c[0] for c in fresh[0]] == sorted(LINK_COLUMNS) and fresh[1]
+        for column in LINK_COLUMNS:
+            on.execute(text(f"ALTER TABLE note_public_links DROP COLUMN {column}"))
+        assert _link_shape(on) == ([], None)
+        older(on, before)
+    for _ in range(2):                                                                        # at every start
+        for statement in api.NOTE_LINK_SEALED_DDL:
+            with engine.begin() as on:
+                on.exec_driver_sql(statement)
+        with engine.begin() as on:
+            assert _link_shape(on) == fresh
+    with engine.begin() as on:
+        older(on, after)
+    with sessions() as db:
+        assert [(db.get(m.NoteLink, one).encrypted, db.get(m.NoteLink, one).sealed_text) for one in (before, after)
+                ] == [(False, None)] * 2
+    for values in ("encrypted = true", "sealed_key = 'k'", "sealed_text = 'k'", "sealed_key = 'k', sealed_text = 'k'",
+                   "encrypted = true, sealed_key = 'k'", "encrypted = true, sealed_text = 'k'"):
+        with pytest.raises(IntegrityError), engine.begin() as on:
+            on.execute(text(f"UPDATE note_public_links SET {values} WHERE id = '{before}'"))
 
 
 @pytest.mark.parametrize("values", ["sealed_key = 'k'", "sealed_text = 'k'", "sealed_revision = 1",

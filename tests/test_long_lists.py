@@ -410,8 +410,9 @@ def test_a_long_text_goes_out_in_pieces():
 @pytest.mark.parametrize("route", ["list_notes", "list_received_notes", "list_note_links"])
 def test_the_three_lists_go_this_way(route):
     source = inspect.getsource(getattr(api, route))
-    assert re.search(r"return _answer_long\(db, .*current_user\.id, request(,\s+\*\*_notes_with_sealed\(\))?\)\n",
-                     source, re.S), "with its session"
+    more = r"(,\s+\*\*_notes_with_sealed\(\)|, also=[^\n]+\n\s+weighs=[^\n]+)?"
+    assert re.search(r"return _answer_long\(db, .*current_user\.id, request" + more + r"\)\n", source, re.S), \
+        "with its session"
     assert "query.all()" not in source and "paging.take" not in source
 
 

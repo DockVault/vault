@@ -30850,6 +30850,11 @@ async function loadNotes() {
     }
 }
 
+// One's own link as it is shown (static/js/note-links-encrypted.js).
+function _linkShown(l) {
+    return typeof EncryptedLinks === 'undefined' ? l : EncryptedLinks.view(l);
+}
+
 // A note as it is shown: an encrypted one with the title and text this tab opened, or with none
 // (static/js/notes-encrypted.js).
 function _noteShown(n) {
@@ -30899,13 +30904,12 @@ function renderNotes() {
     // Search by title: the typed text, matched without regard to case, on every tab; a list the search
     // empties says so instead of looking like a list with nothing in it.
     const needle = (state.notesQuery || '').trim().toLowerCase();
-    const byTitle = (title) => !needle || String(title || 'Untitled note').toLowerCase().includes(needle);
     const byName = (shown) => !needle || _noteName(shown).toLowerCase().includes(needle);
     const nothingMatches = () => _el('p', 'text-secondary p-md notes-search-empty', `No note title holds \u201c${state.notesQuery.trim()}\u201d.`);
     // Shared (by me)
     const shared = document.getElementById('notes-shared-list');
     if (shared) {
-        const shownLinks = links.filter(l => byTitle(l.title));
+        const shownLinks = links.map(_linkShown).filter(byName);
         // The links shown are those the server gave last; where the last read of them failed, the list says so.
         const before = state.noteLinksMissing
             ? [_el('p', 'text-secondary p-md notes-links-before',
@@ -31106,26 +31110,38 @@ function _noteLinkCard(l) {
     const lead = _el('div', 'nl-tag-idlead');
     if (l.tag_icon) lead.appendChild(_svgIcon(l.tag_icon, 'icon-sm'));
     lead.appendChild(_el('span', 'text-secondary text-sm', l.tag_name || 'Link'));
+    if (l.encrypted) {
+        const mark = _el('span', 'note-encrypted-mark');
+        mark.title = 'Encrypted in your browser';
+        mark.appendChild(_svgIcon('lock', 'icon-sm'));
+        lead.appendChild(mark);
+    }
     head.appendChild(lead);
     head.appendChild(_pausedByPlanTip(_el('span', 'badge ' + (l.status === 'active' ? 'badge-success' : 'badge-secondary'),
         _NOTE_LINK_STATUS_LABEL[l.status] || l.status), l));
     body.appendChild(head);
-    body.appendChild(_el('h3', 'text-base font-bold mt-sm note-link-title', l.title || 'Untitled note'));
+    body.appendChild(_el('h3', 'text-base font-bold mt-sm note-link-title', _noteName(l)));
     const secret = l.secret_kind === 'password' ? 'Password' : (l.secret_kind === 'pin' ? 'PIN' : 'No code');
     const exp = l.expires_at ? _fmtLinkExpiry(l.expires_at) : 'No expiry';
     const views = (l.max_uses != null) ? (l.view_count + ' / ' + l.max_uses + ' views') : (l.view_count + ' views');
     body.appendChild(_el('div', 'text-secondary text-sm mt-sm', secret + ' · ' + exp + ' · ' + views));
+    const whose = typeof NotesPage === 'undefined' ? '' : l.encrypted ? NotesPage.wordsForLink(l)
+        : NotesPage.whoReadsLink(false);
+    if (whose) body.appendChild(_el('p', 'text-secondary text-sm mt-sm note-link-who', whose));
     const actions = _el('div', 'flex gap-sm mt-md flex-wrap note-actions');
     // View the frozen snapshot this link serves (always available, even once revoked/expired).
     const view = _el('button', 'btn btn-secondary btn-sm', 'View');
     view.type = 'button';
-    view.addEventListener('click', () => openNoteLinkSnapshot(l));
+    view.addEventListener('click', async () => {
+        const shown = l.sealedState ? await NotesPage.readableLink(l) : l;
+        if (shown) openNoteLinkSnapshot(shown);
+    });
     actions.appendChild(view);
     if (l.status === 'active') {
         if (l.status === 'active' && l.has_token_copy) {
             const again = _el('button', 'btn btn-ghost btn-sm', 'Show link again');
             again.type = 'button';
-            again.addEventListener('click', () => _showLinkAgain('note', l.id, '/l/'));
+            again.addEventListener('click', () => _showNoteLinkAgain(l));
             actions.appendChild(again);
         } else if (l.status === 'active' && !l.has_token_copy && _accountHasKeypair === false) {
             actions.appendChild(_el('span', 'text-tertiary text-xs link-recopy-hint',
@@ -31154,6 +31170,12 @@ function _noteLinkCard(l) {
     body.appendChild(actions);
     card.appendChild(body);
     return card;
+}
+
+// The address of an encrypted link has its key at the end, which only the owner's own copy gives.
+async function _showNoteLinkAgain(l) {
+    if (l.encrypted && !await NotesPage.readableLink(l)) return;
+    await _showLinkAgain('note', l.id, '/l/', () => (l.encrypted ? '#' + EncryptedLinks.keyOf(l) : ''));
 }
 
 function openNoteLinkSnapshot(l) {
@@ -31266,7 +31288,7 @@ async function _keepLinkReCopy(resultElId, kind, link, saved) {
 // The clipboard holds the link that was asked for last: an older answer that comes after it is dropped, with its message.
 let _linkAskedAgain = null;
 
-async function _showLinkAgain(kind, id, urlPrefix) {
+async function _showLinkAgain(kind, id, urlPrefix, ending = () => '') {
     const base = kind === 'note' ? '/note-links/' : kind === 'receiver' ? '/receivers/' : '/public-links/';
     const asked = _linkAskedAgain = {};
     const newest = () => _linkAskedAgain === asked;
@@ -31298,7 +31320,9 @@ async function _showLinkAgain(kind, id, urlPrefix) {
         return;
     }
     if (!newest()) return;
-    const url = window.location.origin + urlPrefix + token;
+    const end = ending();
+    if (end === '#') { showError('Your encryption key was locked. Unlock it and try again.'); return; }
+    const url = window.location.origin + urlPrefix + token + end;
     _copyLinkOrShowIt(url, newest);
 }
 
@@ -31751,6 +31775,13 @@ async function openNotePublicLink(id) {
         _npEl('note-public-create').disabled = false;
         tags.forEach(t => { const o = _el('option', '', t.name); o.value = t.id; sel.appendChild(o); });
     }
+    const who = _npEl('note-public-who');
+    if (who) {
+        const note = (state.notes || []).find(n => n.id === id);
+        state.shareNoteSealed = typeof NotesPage !== 'undefined' && NotesPage.sealsLink(note);
+        who.textContent = typeof NotesPage === 'undefined' ? '' : NotesPage.whoReadsLink(state.shareNoteSealed);
+        who.hidden = !who.textContent;
+    }
     openModal('note-public-link-modal');
     onNotePublicTagChange();
 }
@@ -31881,13 +31912,25 @@ async function submitNotePublicLink() {
     const which = `The link for the note "${(note && note.title) || 'Untitled'}"`;
     btn.disabled = true;
     try {
-        const link = await apiRequest('/note-links', { method: 'POST', body: JSON.stringify(_notePublicPayload()) });
+        const asked = _notePublicPayload();
+        let made = null;
+        // As the form said, also where the server has another word for the note by now.
+        if (typeof NotesPage !== 'undefined' && (state.shareNoteSealed || NotesPage.sealsLink(note))) {
+            made = await NotesPage.sealLink(asked.note_id, asked.message);
+            if (!here()) return;                // nothing was sent
+            if (!made) { btn.disabled = false; return; }
+            delete asked.message;               // it is in the encrypted copy
+            Object.assign(asked, { id: made.id, sealed: made.sealed });
+        }
+        const link = await apiRequest('/note-links', { method: 'POST', body: JSON.stringify(asked) });
+        if (made && link.id !== made.id) throw new Error('The server gave no clear answer. Look under Shared first.');
         if (!here()) {
             _sayLinkMadeLate(which, LINK_SEEN_AGAIN.note, (await _saveLinkReCopy('note', link)).saved);
             loadNotes();
             return;
         }
-        const url = window.location.origin + (link.url_path || ('/l/' + link.token));
+        const url = window.location.origin + (link.url_path || ('/l/' + link.token)) + (made ? '#' + made.key : '');
+        _npEl('note-public-whole').hidden = !made;
         state._lastPublicLinkUrl = url;
         _npEl('note-public-form').hidden = true;
         _npEl('note-public-result').hidden = false;

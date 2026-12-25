@@ -205,15 +205,10 @@ def test_every_kind_named_is_a_registry_kind():
         assert n.about, (n.table, n.column)
 
 
-# Kinds the browser's library has and no column holds yet. The change that adds a column takes its kind off.
-NOT_KEPT_YET = {"wrap-notelink"}
-
-
 def test_every_wrap_kind_has_a_store_and_every_store_holds_a_wrap():
     usable = {k for k in _KEY_KINDS if any(s.usable for s in REGISTRY.of_kind(k))}
     assert {"wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken", "envelope"} <= usable
-    assert not [k for k in NOT_KEPT_YET if crypto_stores.stores_of_kind(k)]
-    without = sorted(k for k in usable - NOT_KEPT_YET if not crypto_stores.stores_of_kind(k))
+    without = sorted(k for k in usable if not crypto_stores.stores_of_kind(k))
     assert not without, f"registry kinds that protect a key with no store in app/core/crypto_stores.py: {without}"
     for s in STORES:
         assert set(s.kinds) <= _KEY_KINDS, f"{s.table}.{s.column} holds {s.kinds}, which protect no key"

@@ -114,6 +114,11 @@ the peek with its prompt, as it always did. Owners revoke/delete; admins list
 (`/admin/note-links`, never the body), revoke one, or `revoke-all`. Owner tiles render in the Notes
 section's *Shared* tab (`_noteLinkCard`), coloured by the tag.
 
+A copy the owner's browser encrypted (`vault-note-encryption-v1.md`, sections 6 and 8.4) goes the same way, with the
+same limits, PIN, lockout and audit. `POST /note-links` then takes `id` and `sealed` and keeps no readable word of it;
+the peek and the prompt say `encrypted`; the redeem answers `link_id` and `sealed_text`, which the page opens with the
+key after the `#` of the address.
+
 Everything above is reusable as-is. What does not exist is any way to attach a **file** to that path.
 
 ### 1.3 The vault primitive

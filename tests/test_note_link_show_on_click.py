@@ -87,7 +87,8 @@ def redeem(monkeypatch):
         link = types.SimpleNamespace(
             id=uuid.uuid4(), token_hash=S._notelink_token_hash(token), owner_id=owner.id, revoked=False,
             expires_at=None, max_uses=1, use_count=0, secret_kind=secret_kind,
-            password_hash=None if secret_kind == "none" else "a-hash", title_snapshot="T", body_snapshot="the note")
+            password_hash=None if secret_kind == "none" else "a-hash", title_snapshot="T", body_snapshot="the note",
+            encrypted=False)
         account = owner if owner_state is None else (
             None if owner_state == "gone" else types.SimpleNamespace(id=owner.id, **OWNER_STATES[owner_state]))
         db = _DB({S.NoteLink: link, S.User: account})
@@ -118,7 +119,7 @@ def test_the_click_spends_one_view_and_shows_the_note(redeem):
 def test_a_peek_at_a_protected_link_prompts_and_never_checks_a_secret(redeem, kind, payload):
     out = redeem(secret_kind=kind, **payload)
     assert out.refused.status_code == 401
-    assert out.refused.detail == {"error": "secret_required", "secret_kind": kind}
+    assert out.refused.detail == {"error": "secret_required", "secret_kind": kind, "encrypted": False}
     assert out.db.updates == 0 and out.checked == []
 
 

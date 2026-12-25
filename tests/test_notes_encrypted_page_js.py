@@ -253,7 +253,8 @@ def test_a_person_can_look_at_the_notes_before_they_say_yes(did):
     assert "The 7 notes you have are encrypted too: note 1|note 2|note 3|note 4|note 5|and 2 more Something" \
         in got["words"]
     assert got["first"] == {"said": [], "choice": None, "yes": None, "asked": 1} and got["again"] == 2
-    assert got["elsewhere"] == {"said": [["closed"], ["to", "notes"]], "asked": 3}
+    there = [["closed"], ["to", "notes"]]
+    assert got["elsewhere"] == {"said": there, "asked": 3, "others": there}
     assert got["more"] == ["Encrypt 7 more notes?"] and got["yes"] == [] and got["last"] == 0
 
 
@@ -315,3 +316,25 @@ def test_a_browser_that_cannot_work_out_the_key_still_unlocks(did):
 
 def test_a_text_too_long_is_told_before_it_is_sent(did):
     assert did["a_text_too_long_is_told_here"] == {"error": "Note is too long (max 5 characters)", "sent": 0}
+
+
+def test_a_link_is_made_of_what_the_note_is_now(did):
+    """The note is read again, and an encrypted link holds the message too. Mutations: the row of the list shared; an
+    older version shared without a word; a note that does not open shared as an empty one."""
+    got = did["a_link_is_a_copy_of_what_the_note_is_now"]
+    assert got["seals"] == [True, True] and got["off"] == [False, True] and got["sent"] == 0
+    assert got["made"] == ["secret two", "secret later", "for you"] and got["plain"] == ["plain", "words", ""]
+    assert got["older"] == [None, ["Encrypt 1 more note?", "Share this version?"], ["secret one", "secret text", ""]]
+    assert "This note does not open." in got["broken"] and got["gone"] == "This note was deleted."
+    assert got["words"] == ["Encrypted in your browser. Whoever has the whole link can read it. The server cannot.",
+                            "Not encrypted. The server can read this copy."]
+
+
+def test_a_lock_takes_the_links_away_too(did):
+    """Mutations: the copy, the address or an open dialog left on the page behind a lock."""
+    got = did["a_lock_takes_the_links_away_too"]
+    assert got["cancelled"] == [None, []]                           # they closed the prompt themselves
+    assert got["before"][:3] == ["secret"] * 3 and "#" in got["before"][3] and got["before"][5] == 2
+    assert got["after"] == ["", "", "", "", "", 0]
+    assert got["wrong"][0] is None and "This link does not open here." in got["wrong"][1][-1][1]
+    assert got["button"][0] is False
