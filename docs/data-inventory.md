@@ -1757,8 +1757,8 @@ off in an updated one until an administrator turns it on):
 - `webauthn_credentials.asked_after_password`: whether a sign-in with the password asks for the key as well. A passkey
   made from the offer is not asked for, and its owner turns that on or off under Your account. The activity log records
   each change (`passkey_asked_changed`: the key's id, and on or off).
-- `user_preferences`: what the person answered to the offer (`passkey_offer`): that they want no more offers, or how
-  often they said "Not now" and on which day last.
+- `user_preferences`: what became of the offer (`passkey_offer`): that the person wants no more offers, or how often it
+  was shown and not taken and on which day last. Once a passkey was made from it the second is removed.
 - The cache: `passkey_offer:asked:` and `passkey_offer:ticket:`, for half an hour at most (see [Cache](#cache-redis)).
 - Whether a device can check its owner by a fingerprint, a face or a PIN is asked by the page of its browser. The answer
   stays in the page and is not sent. The fingerprint, the face and the PIN never leave the device.

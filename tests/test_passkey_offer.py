@@ -307,6 +307,7 @@ def test_behind_the_welcome_tour_the_ticket_waits_and_from_the_card_on_it_ends_s
     assert o.begin(ticket)[0] == 200                                          # inside the thirty minutes
     # Shown early, it lives ten minutes from there, and saying so again adds none.
     o.cache.now = 0
+    o.kept.clear()                                                            # another person's account, say
     ticket = o.ask(sign_in="two")["ticket"]
     o.say("shown", ticket=ticket)
     o.cache.now = 9 * 60
@@ -314,6 +315,7 @@ def test_behind_the_welcome_tour_the_ticket_waits_and_from_the_card_on_it_ends_s
     o.cache.now = 10 * 60 + 1
     assert o.begin(ticket)[0] == 400
     o.cache.now = 0
+    o.kept.clear()
     ticket = o.ask(sign_in="three")["ticket"]
     o.cache.now = 30 * 60 + 1
     assert o.begin(ticket)[0] == 400
@@ -354,7 +356,8 @@ def test_without_the_cache_nothing_is_offered_and_a_ticket_is_refused_closed(mon
             return fail
     o.h.redis = Down()
     assert o.ask(sign_in="two") == {"offer": False}
-    assert o.say("shown", ticket=ticket)[0] == 200
+    status, said = o.say("shown", ticket=ticket)         # the ticket cannot be shortened, and it was on the screen
+    assert status == 200 and said["kept"].startswith("later-1-")
     assert o.begin(ticket)[0] == 503
 
 
@@ -444,6 +447,57 @@ def test_not_now_comes_again_after_thirty_days_and_three_times_are_all(monkeypat
         day[0] += timedelta(days=1)
     day[0] += timedelta(days=4000)
     assert offered() is False
+
+
+def test_a_card_nobody_answers_is_not_there_at_every_sign_in(monkeypatch):
+    """On the screen it counts as "Not now". Mutation: "shown" kept as nothing: it comes at each of them."""
+    from app.api import passkey_offer_router as routes
+    o = Offered(monkeypatch)
+    day = [date(2026, 3, 1)]
+    monkeypatch.setattr(routes, "_today", lambda: day[0])
+    came = []
+    for sign_in in range(200):
+        answer = o.ask(sign_in=f"day {sign_in}")
+        if answer["offer"]:
+            came.append(sign_in)
+            assert o.say("shown", ticket=answer["ticket"]) == (200, {"kept": f"later-{len(came)}-{day[0].isoformat()}"})
+        day[0] += timedelta(days=1)
+        if answer["offer"] and len(came) == 2:          # pressed the next morning, on the card left open: still that one
+            assert o.say("later")[1]["kept"].startswith("later-2-")
+    assert came == [0, 30, 60]
+
+
+def test_once_it_was_taken_the_other_devices_are_offered_one_too(monkeypatch):
+    """The card was on the screen before it was taken, and that must not keep the phone from being asked. Mutation: what
+    was put off is not taken away."""
+    from app.api import passkey_offer_router as routes
+    o = Offered(monkeypatch)
+    o.kept.append(types.SimpleNamespace(user_id=o.person.id, preferences={"theme": "dark"}))
+
+    def take(sign_in):
+        ticket = o.ask(sign_in=sign_in)["ticket"]
+        kept = o.say("shown", ticket=ticket)[1]["kept"]
+        assert o.finish(o.begin(ticket)[1])[0] == 201
+        return kept
+    assert take("the laptop").startswith("later-1-") and o.kept[0].preferences == {"theme": "dark"}
+    assert o.ask(sign_in="the phone")["offer"] is True
+    # Begun with the card, then "Don't ask again" in another tab: that stays.
+    started = o.begin(o.ask(sign_in="again")["ticket"])[1]
+    o.say("never")
+    assert o.finish(started)[0] == 201 and o.kept[0].preferences == {"theme": "dark", "passkey_offer": "never"}
+    # The passkey is stored whatever becomes of the preference.
+    p = Offered(monkeypatch)
+    started = p.begin(p.ask()["ticket"])[1]
+    monkeypatch.setattr(routes, "limit_statements", lambda db: (_ for _ in ()).throw(RuntimeError("no database")))
+    assert p.finish(started)[0] == 201 and len(p.h.rows()) == 1
+
+
+def test_a_passkey_that_is_asked_for_leaves_the_answer_as_it_is(monkeypatch):
+    o = Offered(monkeypatch)
+    o.say("later")
+    before = dict(o.kept[0].preferences)
+    status, started = _call_h(o.S, "POST", OPTIONS, {"current_password": "pw"}, o.token())
+    assert status == 200 and o.finish(started)[0] == 201 and o.kept[0].preferences == before
 
 
 def test_do_not_ask_again_is_for_good_on_every_device(monkeypatch):

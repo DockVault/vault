@@ -1498,8 +1498,9 @@ when they have one.
   at the host name it was made at. `python dockvault.py status` says whether passkeys can be made at the address,
   and why not.
 - **The offer after a sign-in.** Somebody who signed in with a password, on a device that can check a fingerprint, a
-  face or a PIN, is offered a passkey on a quiet card, and one press makes it. A passkey made there signs its owner in
-  and is not asked for after the password, so a lost phone locks nobody out. It is therefore no second factor: where
+  face or a PIN, is offered a passkey on a quiet card, and one press makes it. Whoever pays the card no heed sees it
+  three times at most, a month apart. A passkey made there signs its owner in and is not asked for after the password,
+  so a lost phone locks nobody out. It is therefore no second factor: where
   the vault asks for one, a sign-in with the password alone still leads to setting one up, until the person signs in
   with such a passkey: it is then the second factor, asked for after the password from there on. **Your account** has a
   switch beside each passkey, **Also ask for a passkey after my password**. Turning it on needs the password, and

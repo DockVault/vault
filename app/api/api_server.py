@@ -15955,6 +15955,9 @@ async def passkey_register_verify(
         if isinstance(outcome, sign_in.PendingStep):
             return JSONResponse(status_code=201, content={"passkey": shown, **outcome.body})
         return session_answer(request, {"passkey": shown}, outcome.access_token, status_code=201)
+    if asked is False:
+        from app.api import passkey_offer_router
+        passkey_offer_router.taken(db, user.id)
     return shown
 
 

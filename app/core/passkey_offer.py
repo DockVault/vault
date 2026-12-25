@@ -20,9 +20,10 @@ that lasts. Such a person adds a passkey under Your account, where the factor is
 
 Kept in Redis alone, behind the shared outage guard: without it nothing is offered, and nobody is told.
 
-**When again.** "Not now" is asked again after AGAIN_AFTER_DAYS days, TIMES times in all; "Don't ask again" is for good.
-Both are kept with the account's preferences (``passkey_offer``: ``later-<times>-<day>`` or ``never``), so they hold on
-every device of the person's.
+**When again.** A card that was on the screen counts as "Not now", pressed or not, so whoever pays it no heed is left in
+peace too: it comes again after AGAIN_AFTER_DAYS days, TIMES times in all. "Don't ask again" is for good. Both are kept
+with the account's preferences (``passkey_offer``: ``later-<times>-<day>`` or ``never``), so they hold on every device of
+the person's. A passkey made from it takes "later" away: their other devices are offered one too.
 """
 from __future__ import annotations
 
@@ -53,12 +54,12 @@ _TICKET_SHAPE = re.compile(r"[0-9a-f]{64}")
 # --------------------------------------------------------------------------- when again
 
 def after_not_now(kept: Optional[str], today: date) -> str:
-    """What is kept when "Not now" was pressed ``today`` over what was ``kept``. The same day again is the same card
-    in another tab, and "Don't ask again" stays."""
+    """What is kept when the card was on the screen ``today``, or "Not now" was pressed, over what was ``kept``. Before
+    it may come again it is the same card, however long it stood there, and "Don't ask again" stays."""
     if kept == NEVER:
         return NEVER
     times, day = _times_and_day(kept)
-    if day == today:
+    if day is not None and (today - day).days < AGAIN_AFTER_DAYS:
         return kept
     return f"{LATER}-{min(times + 1, TIMES)}-{today.isoformat()}"
 
