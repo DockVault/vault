@@ -10,12 +10,15 @@ the browser reads the file (the download route), opens or encrypts it, and store
   copy stands and only when the server itself finds the two equally long (lengths).
 
 The second one gives nobody a right they lack: removing the original asks for the same rights as deleting it. Its checks
-are there so that a page with a fault, or a copy that ended half way, never costs anyone the only whole file.
+are there so that a copy that ended half way, or was made of another file, does not cost anyone the only whole one. They
+compare lengths, not contents: a page that stores other bytes of the same length is not noticed here.
 
 What a person who downloads a file and uploads it by hand can do is not stopped here; the settings' own text says so.
 """
 from __future__ import annotations
 
+import os
+from datetime import datetime, timedelta
 from typing import NamedTuple, Optional
 
 from app.core.upload_attempt_header import V2_CONTENT_HEADER_BYTES, V2_CONTENT_PREFIX
@@ -36,6 +39,8 @@ SIZES_DIFFER = ("The copy is not as long as the original, so nothing was removed
                 "copy and try again.")
 CHANGED = "The original is not the file that was copied any more, so nothing was removed. Both are still there."
 NO_COPY = "The copy is not in the vault it went to any more, so nothing was removed. The file is still where it was."
+BOTH_GONE = ("Neither the original nor the copy is there any more. Somebody may have moved or deleted them since the "
+             "file was copied.")
 
 
 class Lengths(NamedTuple):
@@ -67,13 +72,16 @@ def plain_length(stored: int, head: bytes) -> Optional[int]:
 
 
 def lengths(file, vault, storage_root) -> Optional[Lengths]:
-    """Both lengths of a stored file; None where it cannot be told (damaged, or its bytes are missing)."""
+    """Both lengths of a stored file; None where it cannot be told (damaged, or its bytes are missing). The bytes of a
+    zero-knowledge file are as long on the disk as its row says; an ordinary one's are encrypted there and longer."""
     stored = int(file.size_bytes or 0)
-    if not zero_knowledge(vault):
-        return Lengths(stored, stored)
     try:
         with open(storage_root / file.storage_path, "rb") as blob:
+            if not zero_knowledge(vault):
+                return Lengths(stored, stored)
             head = blob.read(V2_CONTENT_HEADER_BYTES)
+            if os.fstat(blob.fileno()).st_size != stored:
+                return None
     except OSError:
         return None
     plain = plain_length(stored, head)
@@ -104,3 +112,20 @@ def carry_refusal(db, user, source, dest, *, action: str, must_use_zero_knowledg
         if not zero_knowledge_leaving_settings.may_leave():
             return NOT_ALLOWED
     return None
+
+
+# How long after a file was asked for (carry_file) its copy can still be said to be there: longer than a sign-in lasts.
+SAID_WITHIN = timedelta(days=7)
+
+
+def already_said(db, account, file_id, new_file_id) -> tuple:
+    """(whether the activity has it that this account began to take the file out of a zero-knowledge vault, whether it
+    has this very copy of it), both of the last days."""
+    from app.core.models import AuditLog
+    rows = (db.query(AuditLog.action, AuditLog.details)
+            .filter(AuditLog.user_id == account, AuditLog.resource_id == str(file_id),
+                    AuditLog.action.in_(("file_leaving_zero_knowledge", "file_copied_to_ordinary",
+                                         "file_moved_to_ordinary", "file_copy", "file_move")),
+                    AuditLog.timestamp > datetime.utcnow() - SAID_WITHIN).all())
+    return (any(action == "file_leaving_zero_knowledge" for action, _ in rows),
+            any(isinstance(details, dict) and details.get("new_file_id") == str(new_file_id) for _, details in rows))

@@ -43,6 +43,12 @@ def test_a_file_that_is_not_whole_or_not_this_one_is_refused_before_anything_is_
         assert refused[name] == "CONTENT_AUTH_FAILED", (name, refused)
 
 
+def test_a_header_that_says_another_kind_of_file_is_refused(read):
+    """No key and no seal covers these bytes as they arrived. Mutation: the header not compared: all three open."""
+    for name in ("called_another_version", "called_another_purpose", "something_in_the_unused_bytes"):
+        assert read["refused"][name] == "CONTENT_INVALID", (name, read["refused"])
+
+
 def test_a_record_opens_only_whole_and_in_its_own_place(read):
     refused = read["refused"]
     assert refused["a_record_in_anothers_place"] == refused["a_record_changed"] == "CONTENT_AUTH_FAILED", refused

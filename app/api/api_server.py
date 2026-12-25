@@ -35461,15 +35461,15 @@ def _may_carry(db, vault_service, user, vault_id, file_id, body, source_password
     alone (after it the copy is stored, wherever it was put meanwhile). Returns (source, dest, file), file None where
     it is gone."""
     from app.core.endpoint_permissions import check_endpoint_permission
-    from app.core.temp_scope import require_cap
+    from app.core.temp_scope import require_cap_recorded
     source = vault_service.get_vault(vault_id, user, source_password, require_password=True)
     if body.action == "move":
         check_endpoint_permission(db, user, "FILE_DELETE", {"vault_id": vault_id, "db": db})
-        require_cap(user, vault_id, "file.delete")
+        require_cap_recorded(db, user, vault_id, "file.delete")
         vault_service.permission_service.require_vault_permission(user, vault_id, VaultPermissionEnum.DELETE)
     require_item_scope(db, user, vault_id, file_id)
     dest = vault_service.get_vault(body.dest_vault_id, user, dest_password, require_password=True)
-    require_cap(user, body.dest_vault_id, "file.upload")
+    require_cap_recorded(db, user, body.dest_vault_id, "file.upload")
     if folder is not None:
         require_folder_scope(db, user, body.dest_vault_id, folder.dest_folder_id)
         vault_service._dest_folder_or_raise(body.dest_vault_id, folder.dest_folder_id)
@@ -35561,10 +35561,17 @@ async def file_was_carried(
                                         x_dest_vault_password)
         copy = db.query(File).filter(File.id == body.new_file_id, File.vault_id == dest.id,
                                      file_expiry.live_clause()).first()
-        # Stored by the same account, or it is not this browser's copy: said as one that is not there.
+        # Stored by the same account and where this credential reaches, or it is not this browser's copy: said as one
+        # that is not there.
+        if copy is not None:
+            try:
+                require_item_scope(db, user, dest.id, copy.id)
+            except (HTTPException, PermissionDeniedError):
+                copy = None
         if copy is None or str(copy.uploaded_by) != str(user.id) or copy.id == file_id:
+            if file is None:
+                raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.BOTH_GONE, {"reason": "both_gone"})
             raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.NO_COPY, {"reason": "copy_gone"})
-        require_item_scope(db, user, dest.id, copy.id)
         if file is not None:
             here = carried_files.lengths(file, source, vault_service.storage_path)
             there = carried_files.lengths(copy, dest, vault_service.storage_path)
@@ -35577,23 +35584,35 @@ async def file_was_carried(
     stands, leaves = await _admitted_off_the_loop(db, _admitted, current_user)
     account = current_user.id
 
-    def _record():
+    def _record(moved):
         audit_logger.log_action(
-            action=(("file_moved_to_ordinary" if leaves else "file_move") if move
+            action=(("file_moved_to_ordinary" if leaves else "file_move") if moved
                     else ("file_copied_to_ordinary" if leaves else "file_copy")),
             status="success", user=current_user, resource_type="file", resource_id=str(file_id),
             details={"vault_id": str(vault_id), "source_vault_id": str(vault_id),
                      "dest_vault_id": str(body.dest_vault_id), "new_file_id": str(body.new_file_id), "via": "browser"},
             ip_address=client_ip)
 
-    if not move:
-        _record()
-        return {"message": "File copied", "id": str(body.new_file_id)}
-    if not stands:
+    def _record_the_copy():
+        """Once for each copy, and where its original is gone, only for a file this account began to take out."""
+        began, said = carried_files.already_said(db, account, file_id, body.new_file_id)
+        if not said and (stands or began):
+            _record(False)
+
+    def _gone_already():
+        # The copy stands all the same: out of a zero-knowledge vault, its people are to see that it does.
+        if leaves:
+            _record_the_copy()
         return {"message": "The original was gone already", "id": str(body.new_file_id), "already_gone": True}
 
+    if not move:
+        _record_the_copy()
+        return {"message": "File copied", "id": str(body.new_file_id)}
+    if not stands:
+        return _gone_already()
+
     def _gone_now():
-        _record()
+        _record(True)
         try:                                    # as a deletion is counted: monitoring never fails the move
             from app.services.security_monitor import get_security_monitor
             get_security_monitor(db).record_file_deletion(str(account), str(vault_id), file_count=1)
@@ -35606,7 +35625,10 @@ async def file_was_carried(
             gone_now=_gone_now))
     except FileNotFoundError:                   # between the look above and the deletion
         db.rollback()
-        return {"message": "The original was gone already", "id": str(body.new_file_id), "already_gone": True}
+        if db.query(File.id).filter(File.id == file_id).first() is not None:
+            # It stands, moved out of what a limited credential reaches.
+            raise HTTPException(status_code=404, detail="File not found in this vault") from None
+        return _gone_already()
     except DestinationGoneError:
         db.rollback()
         raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.NO_COPY, {"reason": "copy_gone"}) from None

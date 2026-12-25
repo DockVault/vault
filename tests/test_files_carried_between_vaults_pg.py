@@ -19,7 +19,7 @@ from test_a_hold_keeps_the_files_its_messages_point_at_pg import (  # noqa: F401
     _approve, _held_commit, _kept, _live, _Run, _store, _waits, held, server, world)
 from test_chat_references import channel  # noqa: F401
 from test_host_accounts import _person
-from test_rooms_core import _me, _own_vault, deal, place  # noqa: F401
+from test_rooms_core import _me, _own_vault, _vault_of, deal, place  # noqa: F401
 from app.api import api_server as api
 from app.core import carried_files, endpoint_permissions, zero_knowledge_leaving_settings as leaving
 from app.core import models as m
@@ -86,31 +86,39 @@ def w(world):  # noqa: F811
     return world
 
 
-def _ask(w, route, vault, fid, body, who=None, session=None):
-    """What the route answers, or (status, reason or sentence) of its refusal."""
+def _ask(w, route, vault, fid, body, who=None, session=None, limited=None, passwords=(None, None)):
+    """What the route answers, or (status, reason or sentence) of its refusal. ``limited``: asked with a temporary
+    credential of these capabilities, and of these files and folders, on each vault: {vault: (caps, scope or None)}."""
     def run(db):
+        user = _me(db, who or w.otto)
+        if limited is not None:
+            user._is_temp_session, user._temp_vault_mode, user._temp_scope = True, "selected", {"caps": []}
+            user._temp_vault_caps = {str(v): caps for v, (caps, _scope) in limited.items()}
+            user._temp_vault_scope = {str(v): scope for v, (_caps, scope) in limited.items()}
         try:
             return run_coroutine(_bare(route)(vault_id=vault, file_id=fid, body=body, request=_request(),
-                                              current_user=_me(db, who or w.otto), db=db, x_vault_password=None,
-                                              x_dest_vault_password=None))
+                                              current_user=user, db=db, x_vault_password=passwords[0],
+                                              x_dest_vault_password=passwords[1]))
         except HTTPException as refused:
             more = getattr(refused, "more", {})
             return refused.status_code, more.get("reason") or refused.detail
         except PermissionDeniedError as refused:
             return 403, str(refused)
+        except (vs.PasswordRequiredError, vs.InvalidPasswordError) as refused:
+            return type(refused).__name__, refused.vault_id
     if session is not None:
         return run(session)
     with w.factory() as db:
         return run(db)
 
 
-def _carry(w, vault, fid, dest, action="copy", who=None):
-    return _ask(w, api.carry_file, vault, fid, api.CarriedFile(dest_vault_id=dest, action=action), who)
+def _carry(w, vault, fid, dest, action="copy", who=None, **asked):
+    return _ask(w, api.carry_file, vault, fid, api.CarriedFile(dest_vault_id=dest, action=action), who, **asked)
 
 
-def _carried(w, vault, fid, dest, new, size, action="move", who=None, session=None):
+def _carried(w, vault, fid, dest, new, size, action="move", who=None, session=None, **asked):
     return _ask(w, api.file_was_carried, vault, fid,
-                api.CarriedOver(dest_vault_id=dest, new_file_id=new, size=size, action=action), who, session)
+                api.CarriedOver(dest_vault_id=dest, new_file_id=new, size=size, action=action), who, session, **asked)
 
 
 def _actions(w, *names):
@@ -211,6 +219,71 @@ def test_files_leave_a_zero_knowledge_vault_only_where_the_deployment_allows_it(
     assert isinstance(out(other, kept), dict)
 
 
+FULL = ["vault.see_files", "file.download", "file.upload", "file.delete"]
+
+
+@pytest.mark.parametrize("step", ["before", "after"])
+@pytest.mark.parametrize("name, from_it, into_it, move, copy", [
+    ("everything", (FULL, None), (FULL, None), True, True),
+    ("may not delete", ([c for c in FULL if c != "file.delete"], None), (FULL, None), False, True),
+    ("may not upload there", (FULL, None), ([c for c in FULL if c != "file.upload"], None), False, False),
+    ("another file only", (FULL, {"files": [str(uuid.uuid4())], "folders": []}), (FULL, None), False, False),
+    ("another folder there", (FULL, None), (FULL, {"files": [], "folders": [str(uuid.uuid4())]}), False, False),
+])
+def test_a_limited_credential_carries_only_what_it_may(w, step, name, from_it, into_it, move, copy):
+    """Mutations: any one of these not asked, at either step: caught."""
+    stored, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    limited = {w.plain: from_it, w.sealed: into_it}
+    for action, may in (("copy", copy), ("move", move)):        # the copy first: a move takes the file away
+        said = (_carry(w, w.plain, w.file, w.sealed, action, limited=limited) if step == "before"
+                else _carried(w, w.plain, w.file, w.sealed, stored, 64, action, limited=limited))
+        if may:
+            assert isinstance(said, dict), (name, action, said)
+        elif step == "after" and name == "another folder there":
+            assert said == (409, "copy_gone"), "a copy out of reach is told apart from one that is not there"
+        else:
+            assert said[0] == 403, (name, action, said)
+    assert _live(w, w.file) == (0 if step == "after" and move else 1)
+
+
+@pytest.mark.parametrize("step", ["before", "after"])
+def test_each_vault_asks_for_its_own_password(w, step):
+    from app.core.security import hash_password
+    stored, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    with w.engine.begin() as c:
+        for vault, word in ((w.plain, "first word"), (w.sealed, "second word")):
+            c.execute(text("UPDATE vaults SET password_hash = :h WHERE id = :v"),
+                      {"h": hash_password(word), "v": vault})
+
+    def said(*passwords):
+        return (_carry(w, w.plain, w.file, w.sealed, passwords=passwords) if step == "before"
+                else _carried(w, w.plain, w.file, w.sealed, stored, 64, "copy", passwords=passwords))
+    assert said(None, "second word") == ("PasswordRequiredError", w.plain)
+    assert said("first word", None) == ("PasswordRequiredError", w.sealed)
+    assert said("second word", "second word") == ("InvalidPasswordError", w.plain)
+    assert said("first word", "first word") == ("InvalidPasswordError", w.sealed)
+    assert isinstance(said("first word", "second word"), dict)
+
+
+@pytest.mark.parametrize("step", ["before", "after"])
+def test_a_file_of_a_room_stays_in_its_room(deal, asked_of_the_role, monkeypatch, step):  # noqa: F811
+    from app.core import rooms
+    w = deal
+    from_room, own = _vault_of(w, w.rid, w.ada), _sealed_vault(w, w.ada)
+    fid, _blob = _put(w, from_room, w.ada, b"x" * 64)
+    stored, _blob = _put(w, own, w.ada, _sealed_bytes(64))
+
+    def said(who):
+        return (_carry(w, from_room, fid, own, who=who) if step == "before"
+                else _carried(w, from_room, fid, own, stored, 64, "copy", who=who))
+    assert said(w.ada) == (403, rooms.STAYS_IN_ROOM)
+    # Whoever may look at a vault's files and not take them carries none away either.
+    monkeypatch.setattr(rooms, "download_refused", lambda db, user, vault: str(vault) == str(w.plain_of_ada))
+    w.plain_of_ada = _own_vault(w, w.ada, "Ordinary")
+    from_room, (fid, _blob) = w.plain_of_ada, _put(w, w.plain_of_ada, w.ada, b"x" * 64)
+    assert said(w.ada) == (403, rooms.PREVIEW_ONLY)
+
+
 # --------------------------------------------------------------------------- after the copy
 
 def test_a_move_removes_the_original_and_says_where_it_went(w):
@@ -257,6 +330,66 @@ def test_only_this_persons_own_copy_in_that_vault_counts(w):
     elsewhere, _blob = _put(w, _sealed_vault(w, w.otto, "Another"), w.otto, _sealed_bytes(64))
     for not_it in (hers, elsewhere, uuid.uuid4(), w.file):
         assert _carried(w, w.plain, w.file, w.sealed, not_it, 64) == (409, "copy_gone")
+    assert _live(w, w.file) == 1
+
+
+@pytest.mark.parametrize("damage", ["original cut", "copy cut", "original missing", "copy missing"])
+@pytest.mark.parametrize("out", [True, False])
+def test_an_original_stays_where_the_bytes_of_either_are_not_what_its_row_says(w, damage, out):
+    """Mutations: only the rows' lengths looked at; an ordinary file's bytes not looked for: caught."""
+    vault, fid, blob, dest = (w.sealed, w.secret, w.secret_blob, w.plain) if out else (
+        w.plain, w.file, w.blob, w.sealed)
+    size = 10000 if out else 64
+    copy, copy_blob = _put(w, dest, w.otto, b"x" * size if out else _sealed_bytes(size))
+    which, what = damage.split()
+    hurt, sealed = (blob, out) if which == "original" else (copy_blob, not out)
+    if what == "missing":
+        hurt.unlink()
+    elif not sealed:
+        return                  # an ordinary file's bytes are longer on the disk than its row says: nothing to compare
+    else:
+        hurt.write_bytes(hurt.read_bytes()[:-1])
+    assert _carried(w, vault, fid, dest, copy, size) == (
+        409, "original_changed" if which == "original" else "sizes_differ")
+    assert _live(w, fid) == 1
+
+
+def test_a_copy_left_in_an_ordinary_vault_is_in_the_activity_once_whoever_took_the_original(w):
+    """Two people move one file out, each to a vault of their own: the second finds the original gone, and their copy
+    stands. Mutations: that copy not recorded; recorded at every try; recorded for a file nobody began to take."""
+    first, _blob = _put(w, w.plain, w.otto, b"x" * 10000)
+    second, _blob = _put(w, w.plain, w.otto, b"x" * 10000)
+    assert isinstance(_carry(w, w.sealed, w.secret, w.plain, "move"), dict)
+    assert _carried(w, w.sealed, w.secret, w.plain, first, 10000)["message"] == "File moved"
+    for _try in range(2):
+        assert _carried(w, w.sealed, w.secret, w.plain, first, 10000)["already_gone"] is True
+        assert _carried(w, w.sealed, w.secret, w.plain, second, 10000)["already_gone"] is True
+    done = [(a, d["new_file_id"]) for a, _s, d in _actions(w, "file_moved_to_ordinary", "file_copied_to_ordinary")]
+    assert done == [("file_moved_to_ordinary", str(first)), ("file_copied_to_ordinary", str(second))]
+    # A file id that this account never asked for writes nothing.
+    never = uuid.uuid4()
+    assert _carried(w, w.sealed, never, w.plain, second, 10000)["already_gone"] is True
+    assert isinstance(_carried(w, w.sealed, never, w.plain, second, 10000, "copy"), dict)
+    assert len(_actions(w, *ROWS)) == 3
+
+
+def test_when_both_are_gone_nobody_is_told_that_the_file_is_where_it_was(w):
+    """The first try removed the original and its answer was lost; the copy was moved on before the second."""
+    copy, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    assert _carried(w, w.plain, w.file, w.sealed, copy, 64)["message"] == "File moved"
+    with w.engine.begin() as c:
+        c.execute(text("DELETE FROM files WHERE id = :f"), {"f": copy})
+    assert _carried(w, w.plain, w.file, w.sealed, copy, 64) == (409, "both_gone")
+
+
+def test_an_original_put_out_of_a_credentials_reach_meanwhile_is_not_called_gone(w, monkeypatch):
+    """The deletion says of such a file that it is not there. Mutation: that taken for gone."""
+    copy, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+
+    def not_there(*args, **kwargs):
+        raise vs.FileNotFoundError("File not found")
+    monkeypatch.setattr(api, "_deleted_off_the_loop", not_there)
+    assert _carried(w, w.plain, w.file, w.sealed, copy, 64)[0] == 404
     assert _live(w, w.file) == 1
 
 
