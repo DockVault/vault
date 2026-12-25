@@ -607,7 +607,7 @@ def test_an_account_that_can_give_nothing_is_refused_and_told_who_can_help(accou
         assert refusal.detail == {"second_factor_required": True, "action": action, "reason": "enroll_required",
                                   "methods": [], "message": fixed_step_up.NOTHING_TO_CONFIRM_WITH}
     said = fixed_step_up.NOTHING_TO_CONFIRM_WITH
-    assert "Ask an administrator to require a second factor (Settings, Security, Two-factor authentication)" in said
+    assert "Ask an administrator to require a second factor of this vault's own (Settings, Security, Two-factor " in said
 
 
 @every_action

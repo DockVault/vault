@@ -11,7 +11,7 @@ and vault_member_index_keys be empty, which only a vault opened by version-3 wra
 below). 0.40.0 reads none of it. What 0.40.0 cannot read, or would ignore, is kept as two rows of data_requirements
 (app/core/rollback_markers.py): older-releases-refuse-pq-wraps, once a person holds a post-quantum key, and
 people-group-choices, while a person has chosen who may put them into a group chat. 0.40.0 refuses to start on either,
-and so does every release from 0.33.1 on: each has refused since then to start on a row that asks for a newer version
+and so does every older one back to 0.33.1: each has refused since then to start on a row that asks for a newer version
 than its own, whatever the row's key (app/core/data_requirements.py, unmet). dockvault.py update asks the running vault
 for them and refuses to go back unless --force-downgrade is given. The first two conditions say so (blocks_rollback).
 The two rows of version-3 wraps ask for 0.41.1, since no build of 0.41.0 writes such a wrap (WRAP_V3_WRITER), and the
@@ -72,8 +72,8 @@ SUMMARY = {
         "key beside their encryption key when they set up an encryption key or unlock the one they have, once 30 "
         "days have passed since 0.41.0 first saw them open their key and no app that cannot hold the new key opened "
         "it in the last 30 days, or sooner when they say they use DockVault only in the browser. Once one person "
-        "has one, the table data_requirements records it: 0.40.0 refuses to start, as does every release from "
-        "0.33.1 on, and python dockvault.py update refuses to go back unless --force-downgrade is given. Nothing "
+        "has one, the table data_requirements records it: 0.40.0 refuses to start, as does every older release "
+        "back to 0.33.1, and python dockvault.py update refuses to go back unless --force-downgrade is given. Nothing "
         "undoes it in place: the way back is the backup taken before the update, in the folder the vault runs from, "
         "restored with --force (a vault built from source checks out v0.40.0 first). To keep every key as it is, "
         "put CRYPTO_REWRAP=off into .env before the update (0.40.0 knows the setting, but its setup drops the line "

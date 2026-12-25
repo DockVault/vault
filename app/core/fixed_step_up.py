@@ -43,8 +43,8 @@ GUARDED: set = set()
 # forward.
 NOTHING_TO_CONFIRM_WITH = (
     "Your account has nothing to confirm this with: it has no password and no second factor, and your organisation's "
-    "sign-in cannot confirm you here. Ask an administrator to require a second factor (Settings, Security, Two-factor "
-    "authentication). You then set one up at your next sign-in, and this works.")
+    "sign-in cannot confirm you here. Ask an administrator to require a second factor of this vault's own (Settings, "
+    "Security, Two-factor authentication). You then set one up at your next sign-in, and this works.")
 # One Activity row for such a refusal, per account and action in this many seconds: a page or a script that tries
 # again and again writes no more.
 REFUSAL_ROW_SECONDS = 3600

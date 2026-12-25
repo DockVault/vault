@@ -159,14 +159,14 @@ def test_the_rows_listed_are_those_0_41_0_introduced_and_they_stop_a_rollback():
 
 
 def test_every_release_from_0_33_1_refuses_a_row_that_asks_for_a_newer_one():
-    """The texts say 0.40.0 refuses to start, "as does every release from 0.33.1 on": each published release from
+    """The texts say 0.40.0 refuses to start, "as does every older release back to 0.33.1": each published one from
     0.33.1 to 0.40.0 checks the table at the start of both processes and counts as unmet any row asking for a version
     above its own, whatever its key; 0.33.0 has no check. Mutation: the text's 0.33.1 moved, or the tool's own first
     checking release: caught."""
     import dockvault
     assert dockvault.FIRST_NEWER_DATA_CHECK == "0.33.1"
     for cid in rc.BLOCKS_ROLLBACK:
-        assert "0.40.0 refuses to start, as does every release from 0.33.1 on" in rc.SUMMARY[cid] or (
+        assert "0.40.0 refuses to start, as does every older release back to 0.33.1" in rc.SUMMARY[cid] or (
             "0.40.0 would ignore the choice, so it refuses to start" in rc.SUMMARY[cid])
     for version in _published_between(dockvault.FIRST_NEWER_DATA_CHECK, rc.SOURCE_FLOOR):
         requirements = _at(version, "app/core/data_requirements.py")
