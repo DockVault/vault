@@ -334,17 +334,21 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     _fetchWhenFree, for an upload's requests and the reads of a vault with a password alone. The steps of an account's
     keys wait too, all in one place (afterTheWait), and so does what the page asks as it opens, on a 429 or a busy
     answer, and what it asks once after a sign-in, on a busy answer alone, but for the person's own choices, which are
-    asked for again whatever kept them away (askAgainWhenTold, the fifth, and askAgainForSession; brand.js, ask, for
-    the vault's name and colours), ten times at most. The page of a link (public-link.js, redeemWhenFree) and that of
-    a note's link (note-link.js) ask again too, three times at most, each later than the last, and not where they are
-    told to wait over 30 seconds: a busy answer there has spent no use of the link, and whoever opened it has no
-    account and no other page to go to. The page of an upload link sends a part of a file again (upload-link.js,
-    putChunk), four times at most and after no wait over 15 seconds, as _fetchWhenFree does for the signed-in: a part
-    answered busy was not stored. The chat (chat.js) asks again how a conversation or the list stands, and says again
-    what was read, after a wait that doubles each time, five times at most: a busy vault would else leave the page
-    behind what was said. No other 503 leads to a wait, and nothing else after one sends a request again, nor goes
-    round a loop that does, unless the person asks for it. (What a function does with an error that one inside it has
-    judged is not read here: for the set-up of an account's key, which looks at what is stored after any failure,
+    asked for again whatever kept them away (askAgainWhenTold, the fifth, and askAgainForSession; brand.js, ask, for the
+    vault's name and colours), ten times at most. The page of a link (public-link.js, redeemWhenFree) and that of a
+    note's link (note-link.js) ask again too, three times at most, each later than the last, and not where they are told
+    to wait over 30 seconds: a busy answer there has spent no use of the link, and whoever opened it has no account and
+    no other page to go to. The page of an upload link sends a part of a file again (upload-link.js, putChunk), four
+    times at most and after no wait over 15 seconds, as _fetchWhenFree does for the signed-in: a part answered busy was
+    not stored. The chat (chat.js) asks again how a conversation or the list stands, and says again what was read, after
+    a wait that doubles each time, five times at most: a busy vault would else leave the page behind what was said. A
+    file copied from another vault (between-vaults.js) is read a part at a time, and each part is asked for again
+    (RemoteFile._ask): six times at most when the answer is busy, and seven when none came. When its copy is stored, the
+    page says so to the vault it came from (settle), three times more at most: the server answers a second telling as it
+    did the first, and the original of a move stands until it has heard one. No other 503 leads to a wait, and nothing
+    else after one sends a request again, nor goes round a loop that does, unless the person asks for it. (What a
+    function does with an error that one inside it has judged is not read here: for the set-up of an account's key,
+    which looks at what is stored after any failure,
     test_zk_hybrid_page_js.py counts what is sent.)"""
     seen, resends = [], set()
     for path in sorted((ROOT / "static" / "js").glob("*.js")):
@@ -356,7 +360,7 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
             if "setTimeout(" in body or "setInterval(" in body or "_signOutAgain(" in body:
                 resends.add((path.name, name))
             if m.group(1) == "503" and name not in ("_fetchWhenFree", "redeemWhenFree", "putChunk") \
-                    and (path.name, name) != ("brand.js", "ask"):
+                    and (path.name, name) not in (("brand.js", "ask"), ("between-vaults.js", "settle")):
                 assert "setTimeout(" not in body and "setInterval(" not in body, (path.name, name)
                 after = body[body.index(m.group(0)):]
                 sends = [s.start() for s in
@@ -371,7 +375,7 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     # Who asks through it: the two previews, the reads of apiRequest, and the uploads' one way out (_send).
     users = [path.name for path in sorted((ROOT / "static" / "js").glob("*.js"))
              for _ in re.finditer(r"(?<!function )\b_fetchWhenFree\(", strip_comments(path.read_text(encoding="utf-8")))]
-    assert users == ["app.js"] * 4, users
+    assert users == ["app.js"] * 4 + ["between-vaults.js"], users
     assert [s for s in seen if s[1] == "_pasteOne"] == [("app.js", "_pasteOne", "429")]
     assert any(s[2] == "503" for s in seen)          # the scan reads what it is meant to
     for name in ("public-link.js", "note-link.js"):
@@ -380,6 +384,10 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
         assert link.count("setTimeout(resolve, ") == 1, name
         assert ("if (!(wait > 0) || wait > BUSY_WAIT_MOST_SECONDS || asked >= BUSY_RETRIES) { return resp; }"
                 in link), name
+    between = strip_comments((ROOT / "static" / "js" / "between-vaults.js").read_text(encoding="utf-8"))
+    assert "const BUSY_MOST = 6;" in between and "if (e.wait && busy < BUSY_MOST) {" in between
+    assert between.count("busyFor(") == 2, "one place asks how long to wait"
+    assert "if ((!status || status === 503) && tries < 3) {" in between and between.count("await pause(") == 3
     keys = strip_comments((ROOT / "static" / "js" / "zk-hybrid-keys.js").read_text(encoding="utf-8"))
     # And the one that says a 503 is no answer: the server cannot tell whether what was sent is stored.
     assert [s for s in seen if s[0] == "zk-hybrid-keys.js"] == [

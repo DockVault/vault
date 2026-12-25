@@ -5938,6 +5938,7 @@ function logout(how, reason) {
     }
     // A person's card, and every one kept on the page (static/js/person-card.js).
     if (window.PersonCard && typeof window.PersonCard.reset === 'function') { try { window.PersonCard.reset(); } catch (_) {} }
+    if (window.BetweenVaults) window.BetweenVaults.reset();     // what the last person's files may do
     // The search box: what was typed and the results go too (static/js/search.js).
     if (window.TopSearch && typeof window.TopSearch.reset === 'function') { try { window.TopSearch.reset(); } catch (_) {} }
     if (window.MainVault && typeof window.MainVault.reset === 'function') { try { window.MainVault.reset(); } catch (_) {} }
@@ -19204,7 +19205,7 @@ function updateFilesBulkBar() {
         if (toolbar) Array.from(toolbar.children).forEach((el) => { if (el !== bar) el.inert = count > 0; });
     }
     // Each action shows when the selection holds something it may act on, gated as the row's own menu
-    // gates it (and as require_vault_cap does server-side). Copy stays out of a zero-knowledge vault.
+    // gates it (_mayStage, and as require_vault_cap does server-side).
     const selected = _selectedItems();
     const files = selected.filter(i => i.type !== 'folder');
     const folders = selected.filter(i => i.type === 'folder');
@@ -19233,10 +19234,11 @@ function _selectedItems() {
 }
 
 // Whether Copy or Cut may stage this item from here: one rule for the row's own menu (openContextMenu) and the
-// selection bar. Copy stays out of a zero-knowledge vault.
+// selection bar. A folder is not copied out of a zero-knowledge vault: the browser carries single files
+// (between-vaults.js).
 function _mayStage(item, action) {
     const canWrite = state.canWriteCurrentVault !== false;
-    if (action === 'copy' && isZkVault(state.currentVault)) return false;
+    if (action === 'copy' && item.type === 'folder' && isZkVault(state.currentVault)) return false;
     if (item.type === 'folder') return canWrite && vaultCapAllowed('folder.create');
     return action === 'copy' ? vaultCapAllowed('file.download') : (canWrite && vaultCapAllowed('file.delete'));
 }
@@ -19279,10 +19281,12 @@ function stageForMoveCopy(id, name, type, action, opts) {
     const meta = {
         id, name, type, action, sealed: isZkVault(state.currentVault),
         sourceVaultId: state.currentVaultId,
-        sourceVaultName: (state.currentVault && state.currentVault.name) || '',
+        sourceVaultName: vaultDisplayName(state.currentVault) || '',
+        sourceVault: _ciVault(state.currentVault),
         sourcePath: _ciCurrentPath(),
         size: src.size || 0,
         modified: src.modified || null,
+        mime: src.mime_type || '',
     };
     // Re-staging the same item refreshes its action + metadata; keepAfter resets to the action's
     // default (copy keeps so you can paste into many folders; move leaves once relocated).
@@ -19292,6 +19296,11 @@ function stageForMoveCopy(id, name, type, action, opts) {
     updateCopiedItemsButton();
     if (_ciPanelOpen()) renderCopiedItems();
     if (!(opts && opts.quiet)) showToast(`${action === 'move' ? 'Cut' : 'Copied'}: ${name}. Open "Copied Items" to paste.`, 'info');
+}
+
+// What a staged item keeps of a vault: enough to read a file from it once another vault is open (between-vaults.js).
+function _ciVault(vault) {
+    return vault ? { id: vault.id, name: vault.name, type: vault.type, has_password: vault.has_password } : null;
 }
 
 function clearMoveCopy() {
@@ -19314,8 +19323,19 @@ function updateMoveCopyBar() { updateCopiedItemsButton(); if (_ciPanelOpen()) re
 
 // ---- Copied Items panel ----------------------------------------------------------------------
 function _ciPanelOpen() { const p = document.getElementById('copied-items-panel'); return !!(p && !p.hidden); }
-function openCopiedItems() { const p = document.getElementById('copied-items-panel'); if (p) { p.hidden = false; renderCopiedItems(); } }
+function openCopiedItems() {
+    const p = document.getElementById('copied-items-panel');
+    if (!p) return;
+    p.hidden = false;
+    renderCopiedItems();
+    // Whether files may leave a zero-knowledge vault here is asked when it matters, and shown once it is known.
+    if (_moveCopyClip().some(e => isZkVault(e.sourceVault))) {
+        BetweenVaults.learn().then(() => { if (_ciPanelOpen()) renderCopiedItems(); });
+    }
+}
 function closeCopiedItems() { const p = document.getElementById('copied-items-panel'); if (p) p.hidden = true; }
+// Why a staged item cannot go into the vault that is open, as far as the page knows; null where it can.
+function _ciRefusal(e) { return state.currentVault ? BetweenVaults.refusal(e, state.currentVault) : null; }
 function toggleCopiedItems() { if (_ciPanelOpen()) closeCopiedItems(); else openCopiedItems(); }
 
 function _ciFiltered() {
@@ -19381,6 +19401,12 @@ function _ciItemNode(e) {
     const meta = document.createElement('div'); meta.className = 'ci-item-meta';
     meta.textContent = (e.type === 'folder' ? 'Folder' : formatBytes(e.size || 0)) + (e.modified ? ' · ' + formatModified(e.modified) : '');
     main.append(nm, loc, meta);
+    const no = _ciRefusal(e);
+    if (no) {
+        const why = document.createElement('div'); why.className = 'ci-item-meta ci-item-refused';
+        why.textContent = 'Not into this vault: ' + no;
+        main.appendChild(why);
+    }
     row.append(check, badge, main);
     return row;
 }
@@ -19412,8 +19438,8 @@ function _ciRenderActions() {
     actions.hidden = sel.length === 0;
     row.replaceChildren();
     if (sel.length === 0) { if (settings) settings.hidden = true; return; }
-    const nCopy = sel.filter(e => e.action === 'copy').length;
-    const nMove = sel.filter(e => e.action === 'move').length;
+    const nCopy = sel.filter(e => e.action === 'copy' && !_ciRefusal(e)).length;
+    const nMove = sel.filter(e => e.action === 'move' && !_ciRefusal(e)).length;
     const mk = (label, cls, on, disabled) => {
         const b = document.createElement('button'); b.type = 'button'; b.className = 'btn btn-sm ' + cls;
         b.textContent = label;
@@ -19421,7 +19447,7 @@ function _ciRenderActions() {
         return b;
     };
     if (nCopy > 0 && nMove > 0) {
-        row.appendChild(mk(`Paste/Move (${sel.length})`, 'btn-primary', _ciShowMixedModal));
+        row.appendChild(mk(`Paste/Move (${nCopy + nMove})`, 'btn-primary', _ciShowMixedModal));
     } else {
         row.appendChild(mk(`Paste (${nCopy})`, 'btn-primary', () => pasteMoveCopy('copy'), nCopy === 0));
         row.appendChild(mk(`Move (${nMove})`, 'btn-secondary', () => pasteMoveCopy('move'), nMove === 0));
@@ -19457,8 +19483,8 @@ function _ciShowMixedModal() {
     // confirm still pastes/moves the right subset.
     closeCopiedItems();
     const sel = _ciSelected();
-    const copies = sel.filter(e => e.action === 'copy');
-    const moves = sel.filter(e => e.action === 'move');
+    const copies = sel.filter(e => e.action === 'copy' && !_ciRefusal(e));
+    const moves = sel.filter(e => e.action === 'move' && !_ciRefusal(e));
     const body = document.getElementById('ci-mixed-body');
     if (!body) return;
     body.replaceChildren();
@@ -19720,7 +19746,12 @@ async function pasteMoveCopy(verb, into) {
     const destVaultId = into.vault.id;
     const destFolderId = into.folderId;
     const destPath = into.path;
-    const destName = into.vault.name || '';
+    const destName = vaultDisplayName(into.vault) || '';
+
+    // Where a zero-knowledge vault is on either side, the browser brings the files itself (between-vaults.js): those
+    // come after the others, in the uploads list, and leave this list one by one as they are done.
+    const carried = targets.filter(e => BetweenVaults.needed(e, into.vault));
+    targets = targets.filter(e => !carried.includes(e));
 
     let ok = 0;
     const failures = [];
@@ -19732,6 +19763,16 @@ async function pasteMoveCopy(verb, into) {
         const key = keys.get(vaultId);
         return key ? key.headers(other) : {};
     };
+    // A KEPT move relocated the file, so re-point the entry at its new home for the next paste -- a CROSS-VAULT move
+    // mints a NEW id, so adopt it. (A kept copy left the original where it was, so it keeps its id and location.)
+    const follow = (entry, id) => {
+        if (entry.action !== 'move') return;
+        if (id) entry.id = id;
+        entry.sourceVaultId = destVaultId;
+        entry.sourceVaultName = destName || entry.sourceVaultName;
+        entry.sourceVault = _ciVault(into.vault);
+        entry.sourcePath = destPath;
+    };
     for (const entry of targets) {
         const isFolder = entry.type === 'folder';
         const base = `/vaults/${entry.sourceVaultId}/${isFolder ? 'folders' : 'files'}/${entry.id}/${entry.action}`;
@@ -19742,19 +19783,8 @@ async function pasteMoveCopy(verb, into) {
             const headers = { ...await headersOf(entry.sourceVaultId), ...await headersOf(destVaultId, true) };
             const resp = await _pasteOne(entry.name, base, body, headers);
             ok++;
-            if (entry.keepAfter) {
-                // A KEPT move relocated the file, so re-point the entry at its new home for the next
-                // paste -- a CROSS-VAULT move mints a NEW id, so adopt the id the endpoint returns.
-                // (A kept copy left the original where it was, so it keeps its id and location.)
-                if (entry.action === 'move') {
-                    if (resp && resp.id) entry.id = resp.id;
-                    entry.sourceVaultId = destVaultId;
-                    entry.sourceVaultName = destName || entry.sourceVaultName;
-                    entry.sourcePath = destPath;
-                }
-            } else {
-                remove.add(entry.id);
-            }
+            if (entry.keepAfter) follow(entry, resp && resp.id);
+            else remove.add(entry.id);
         } catch (e) {
             failures.push(`${entry.name}: ${(e && e.message) || 'failed'}`);
         }
@@ -19763,6 +19793,16 @@ async function pasteMoveCopy(verb, into) {
     updateCopiedItemsButton();
     if (_ciPanelOpen()) renderCopiedItems();
     if (ok) showSuccess(`Pasted ${ok} item${ok > 1 ? 's' : ''}`);
+    if (carried.length) {
+        closeCopiedItems();                 // it lies over the questions asked next
+        const { failures: missed } = await BetweenVaults.paste(carried, into, (entry, stored) => {
+            if (entry.keepAfter) follow(entry, stored && stored.id);
+            else state.moveCopyClip = _moveCopyClip().filter(e => e !== entry);
+            updateCopiedItemsButton();
+            if (_ciPanelOpen()) renderCopiedItems();
+        });
+        failures.push(...missed);
+    }
     if (failures.length) showError(`Could not paste ${failures.length}: ${failures.slice(0, 3).join('; ')}`);
     await loadVaultFiles();
 }
@@ -25434,6 +25474,7 @@ const uploadManager = {
     // next user on a shared tab can't see the prior user's upload tray. render() with an empty Map
     // takes the "nothing in flight" branch; then remove the body-level tray element outright.
     reset() {
+        for (const it of this.items.values()) this._fileAtHand(it)?.stop?.();   // a file read from another vault
         // The account is gone; the runs are not. Every request a run makes carries the LIVE token,
         // so a run that outlives the sign-out would go on -- and commit the last account's file
         // UNDER THE NEXT ACCOUNT'S TOKEN, audited as them. Two things stop
@@ -25591,6 +25632,8 @@ const uploadManager = {
                 // Until the session opens, the size shown is the plaintext's; the declared totals
                 // are the session's (the exact ciphertext length), set when the transfer starts.
                 fileName: name || file.name, totalSize: file.size,
+                // A file that comes from another vault (between-vaults.js): the words for what is done with it.
+                doing: file.doing || null, finishing: file.finishing || null,
                 totalChunks, chunkSize: CHUNK_SIZE,
                 sessionId: null, received: new Set(),
                 status: 'queued', error: null, paused: false, cancelled: false,
@@ -25973,6 +26016,8 @@ const uploadManager = {
         // The store was cleared at sign-out; a run still going must not write the last account's
         // record back into it.
         if (this._stale(it)) return { ok: false, signedOut: true };
+        // A file from another vault cannot be picked again after a reload: there is nothing to keep for it.
+        if (this._fileAtHand(it)?.remote) return { ok: true };
         if (it.zkPipelined && it.zkStream.totalChunks > ZK_RESUME_MAX_FRAMES) {
             return { ok: false, tooLarge: true };
         }
@@ -26114,7 +26159,7 @@ const uploadManager = {
         // asking about a session the server has already finalised, and reporting an error for a
         // file that is safely there.
         it._pending = false;
-        if (it.cancelled || it._running || it.status === 'done') return;
+        if (it.cancelled || it._running || it.status === 'done' || it.stored) return;
         // Paused while it was still waiting for a slot: the slot has come, and the row stays
         // paused. (`paused` is cleared by whoever ASKS for a start -- see _start -- never here, or a
         // Pause on a queued row would be a button that does nothing.)
@@ -26229,6 +26274,9 @@ const uploadManager = {
                     // One whose file cannot be read any more never ends in Firefox and Safari: asked first.
                     if (await this._cannotRead(it)) throw new Error(FILE_NOT_READ);
                     buf = blob;
+                    // One from another vault is read here: it is no slice the browser could stream by itself.
+                    if (it.file.remote) buf = await blob.whole();
+                    if (it.cancelled || it.paused) { i--; continue; }
                 }
                 const r = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}/chunks/${i}`, {
                     method: 'PUT',
@@ -26360,12 +26408,19 @@ const uploadManager = {
                 // isn't falsely resumable — the user must re-pick the file (re-encrypted
                 // under the current key).
                 if (c.status === 409 && e.detail && e.detail.code === 'stale_zk_epoch') {
+                    const again = this._fileAtHand(it)?.remote && (it.sealedAgain = (it.sealedAgain || 0) + 1) <= 2;
                     try {
                         await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}`,
                             { method: 'DELETE', headers: this._vaultHeaders(it.vaultId) });
                     } catch (_) { /* best effort */ }
                     if (it.isZk && it.sessionId) await zkUploadStore.delete(it.sessionId);  // ciphertext unsalvageable
                     it.sessionId = null;
+                    if (again) {          // it can still be read where it is: once more, under the key of now
+                        await this._sealUnderNewKey(it);
+                        if (it.cancelled || this._stale(it)) return;
+                        it._running = false;
+                        return await this._run(id);
+                    }
                     it.cancelled = true;  // stop any resume path from re-running this item
                     it.status = 'error';
                     it.error = 'The vault key changed during upload — please upload this file again.';
@@ -26379,6 +26434,7 @@ const uploadManager = {
                 throw this._refusal(e, typeof d === 'string' ? d : (d && d.message) || 'Finalising failed');
             }
             if (it.isZk && it.sessionId) await zkUploadStore.delete(it.sessionId);  // committed — drop the saved record
+            const from = this._fileAtHand(it);
             it.zkStream = null; it.zkPlain = null;   // the writer session ends with its transfer
             // The account signed out while this commit was on its way. The file is committed, and
             // that is all: the tray now belongs to whoever signs in next, so nothing is written
@@ -26386,6 +26442,14 @@ const uploadManager = {
             // account's file on the next person's screen.
             if (epoch !== (this._epoch || 0)) return;
             this._noteLanded(it, epoch);
+            if (from && from.remote) {
+                // Stored; for a move, the original goes now, or the row says that it is still there.
+                const stored = await c.json().catch(() => null);
+                it.whenStored = () => from.whenStored(stored || (it.clientFileId ? { id: it.clientFileId } : null));
+                filesAfterUpload(it.vaultId);
+                await this._finishCopy(it);
+                return;
+            }
             it.status = 'done';
             this.render();
             if (it.watch) {
@@ -26408,6 +26472,14 @@ const uploadManager = {
             if (this._signedOut(err, it)) return;
             if (it.cancelled) return;
             if (err.reason === 'name_taken') { taken = err; return; }
+            // The vault it is copied from could not be read: its own sentence, not one about this device.
+            const from = this._fileAtHand(it);
+            if (from && from.remote && from.problem) {
+                it.status = 'error';
+                it.error = from.problem;
+                this.render();
+                return;
+            }
             const coded = isCodedCryptoError(err);
             const unread = !unanswered && (coded || err.name !== 'Error') && await this._cannotRead(it);
             if (this._signedOut(err, it) || it.cancelled) return;      // meanwhile
@@ -26441,6 +26513,42 @@ const uploadManager = {
             if (taken) this._nameIsTaken(it, taken);
             if (again) this.resume(id);
         }
+    },
+
+    // What is left of a file from another vault once its copy is stored (between-vaults.js, whenStored): for a move,
+    // the original is removed. Where that fails the row stays and says so, with the button to try it again.
+    async _finishCopy(it) {
+        const epoch = it._epoch;
+        it.sessionId = null;                               // nothing is left on the server for this row
+        it.stored = true;                                  // though it is not done
+        it.status = 'removing';
+        this.render();
+        let left = null;
+        try { left = await it.whenStored(); } catch (e) { left = { left: (e && e.message) || 'Failed', again: true }; }
+        if (epoch !== (this._epoch || 0) || this.items.get(it.id) !== it) return;
+        it.status = left ? 'left-behind' : 'done';
+        it.left = left;
+        this.render();
+        if (!left) setTimeout(() => { this.items.delete(it.id); this.render(); }, 4000);
+    },
+
+    // The vault it goes to got a new key while a file from another vault was on its way: named and sealed again under
+    // the key of now, and sent from the start.
+    async _sealUnderNewKey(it) {
+        const lib = eccLib();
+        const file = it.zkPlain.file;
+        const keyVersion = await zkGetCurrentDekVersion(it.vaultId);
+        const dek = await zkGetWriteDek(it.vaultId, keyVersion, 'uploaded');
+        const id = zkNewObjId();
+        Object.assign(it, {
+            clientFileId: id, zkKeyVersion: keyVersion, zkPlain: { file, objectId: id, dekEpoch: keyVersion },
+            encName: await lib.encryptName(it.fileName, dek, it.vaultId, 'name', keyVersion, id),
+            encMime: file.type ? await lib.encryptName(file.type, dek, it.vaultId, 'mime', keyVersion, id) : null,
+            nameBi: await lib.nameBlindIndex(it.fileName, dek, it.vaultId, keyVersion),
+            nameBiCandidates: await zkUploadNameCandidates(lib, it.fileName, it.vaultId, keyVersion, dek),
+            received: new Set(), lastPut: null, zkStream: null, frameMacs: null, blobId: null, renamed: false,
+            finishUnanswered: false,
+        });
     },
 
     // What the finish is told it may replace.
@@ -26682,7 +26790,7 @@ const uploadManager = {
     // and not one that has not ended by now.
     async _cannotRead(it) {
         const file = this._fileAtHand(it);
-        if (!file) return false;
+        if (!file || file.remote) return false;            // one from another vault says itself why (RemoteFile)
         let next = 0;
         while (it.received.has(next)) next++;
         const part = !it.isZk ? it.chunkSize : it.zkStream ? it.zkStream.chunkSize * ZK_FRAMES_PER_UPLOAD_CHUNK : 0;
@@ -26702,6 +26810,7 @@ const uploadManager = {
         }
         it.goingElsewhere = true;
         try {
+            if (file.remote) file.name = it.fileName;
             const named = file.name === it.fileName ? file
                 : new File([file], it.fileName, { type: file.type, lastModified: file.lastModified });
             if (await uploadFiles([named])) { this.items.delete(id); this.render(); }
@@ -26844,7 +26953,7 @@ const uploadManager = {
     // gone: cancelled, with no server session left. Paused, failed, waiting for its file,
     // finalising, even with a cancel of its own still in flight -- every one of those can finish.
     _holdsName(o) {
-        return o.status !== 'done' && o.status !== 'waiting' && !(o.cancelled && !o.sessionId);
+        return o.status !== 'done' && o.status !== 'waiting' && !o.stored && !(o.cancelled && !o.sessionId);
     },
     _sameNameRows(probe) {
         // Never a second row for the SAME session: a refresh that runs while a row's session is
@@ -27297,6 +27406,7 @@ const uploadManager = {
         const onBehalfOf = (forReplacement && typeof forReplacement === 'object') ? forReplacement : undefined;
         it.cancelled = true;
         it.paused = true;
+        this._fileAtHand(it)?.stop?.();
         if (it.watch) { const w = it.watch; it.watch = null; try { w.failed('The upload was cancelled.'); } catch (_) { /* ignored */ } }
         if (it.sessionId) {
             // Drawn NOW, before the request goes out. The controls follow the row's state, but only
@@ -27315,6 +27425,7 @@ const uploadManager = {
                 // The server still holds the session, so the row stays -- with its saved record,
                 // which is still what could continue it -- and says so, where it can be retried.
                 it.cancelled = false;
+                this._fileAtHand(it)?.again?.();
                 // Decided on what the row is NOW, not on what it was when the cancel began: the
                 // request has no bound on it, and a row waiting for its file keeps its re-pick
                 // control the whole time. Re-picked meanwhile, it is 'uploading' with nothing
@@ -27412,7 +27523,8 @@ const uploadManager = {
         if (it.status === 'asks' && !it.cancelled) s.push('choose');
         if (it.sendAgain && it.status === 'error') s.push('again');
         if (this._canRepick(it)) s.push('resume-text');
-        if (it.status !== 'done') s.push('cancel');
+        if (it.status === 'left-behind' && it.left.again) s.push('remove');
+        if (it.status !== 'done' && it.status !== 'removing') s.push('cancel');
         return s.join(',');
     },
     _buildControls(el, it) {
@@ -27429,6 +27541,7 @@ const uploadManager = {
                 else if (action === 'resume') this.resume(it.id);
                 else if (action === 'here') this.uploadHere(it.id);
                 else if (action === 'choose') this.choose(it.id);
+                else if (action === 'remove') this._finishCopy(it);
                 else if (action === 'cancel') this.cancel(it.id);
             });
             el.appendChild(b);
@@ -27448,7 +27561,9 @@ const uploadManager = {
         // zero-knowledge item sealed up front, with no local ciphertext, offers only Cancel (+ the
         // note below).
         if (this._canRepick(it)) add('resume', null, null, 'Resume…');
-        if (st !== 'done') add('cancel', 'x', st === 'skipped' || it.placeGone ? 'Remove from the list' : 'Cancel');
+        if (st === 'left-behind' && it.left.again) add('remove', null, 'Remove the original', 'Remove the original');
+        const over = st === 'skipped' || st === 'left-behind' || it.placeGone;
+        if (st !== 'done' && st !== 'removing') add('cancel', 'x', over ? 'Remove from the list' : 'Cancel');
     },
     _renderSub(sub, it) {
         const pct = this._percent(it);
@@ -27469,6 +27584,11 @@ const uploadManager = {
             return;
         }
         if (it.status === 'waiting') { sub.replaceChildren(document.createTextNode(it.why)); return; }
+        if (it.status === 'left-behind') {
+            sub.className = 'up-sub up-warn';
+            sub.replaceChildren(document.createTextNode(it.left.left));
+            return;
+        }
         if (it.status === 'asks') {
             const words = this._standingWords(it);
             sub.className = 'up-sub up-warn';
@@ -27488,7 +27608,9 @@ const uploadManager = {
                         : 'Paused — click Resume and re-select the file'));
             return;
         }
-        const parts = [document.createTextNode(`${this._statusLabel(it.status)} · ${pct}% · ${size}`)];
+        const label = (it.status === 'uploading' && it.doing) || (it.status === 'removing' && it.finishing)
+            || this._statusLabel(it.status);
+        const parts = [document.createTextNode(`${label} · ${pct}% · ${size}`)];
         // A resumed upload that found some chunks no longer match says so.
         if (it.changedLocally) {
             parts.push(document.createTextNode(' · '));
@@ -27540,7 +27662,7 @@ const uploadManager = {
     },
     _clearFinished() {
         for (const [id, it] of this.items) {
-            const finished = ['done', 'needs-file', 'error', 'skipped'].includes(it.status);
+            const finished = ['done', 'needs-file', 'error', 'skipped', 'left-behind'].includes(it.status);
             // Keep a row whose server session is still open, even when it looks finished.
             const stillOnServer = it.status !== 'done' && it.sessionId;
             if (finished && !stillOnServer) this.items.delete(id);
@@ -27570,7 +27692,8 @@ const uploadManager = {
             tray._label = label; tray._body = body;
         }
         // A failed or skipped item is finished, not active.
-        const active = items.filter(i => !['done', 'needs-file', 'error', 'skipped', 'asks'].includes(i.status)).length;
+        const still = ['done', 'needs-file', 'error', 'skipped', 'asks', 'left-behind'];
+        const active = items.filter(i => !still.includes(i.status)).length;
         tray._label.textContent = active ? `Uploads · ${active} active` : 'Uploads';
         const body = tray._body;
         const esc = (window.CSS && CSS.escape) ? (s) => CSS.escape(s) : (s) => s;
@@ -27584,6 +27707,22 @@ const uploadManager = {
         body.querySelectorAll('.up-row').forEach(row => { if (!seen.has(row.getAttribute('data-up-row'))) row.remove(); });
     },
 };
+
+// The page is going, and with it every file that was being read from another vault (between-vaults.js): what the server
+// has of their copies is let go, or the uploads list would ask for files that nobody can pick. The originals stand.
+window.addEventListener('pagehide', () => {
+    for (const it of uploadManager.items.values()) {
+        const from = uploadManager._fileAtHand(it);
+        if (!it.sessionId || it.status === 'completing' || !(from && from.remote)) continue;
+        try {
+            fetch(`${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}`,
+                { method: 'DELETE', headers: uploadManager._vaultHeaders(it.vaultId), keepalive: true })
+                .catch(() => {});
+        } catch (_) { /* the server removes it within a day */ }
+        // Should the page come back after all, Resume starts from the beginning.
+        Object.assign(it, { sessionId: null, received: new Set(), zkStream: null, frameMacs: null });
+    }
+});
 
 // Append " - 1", " - 2", … before the extension until the name is unused.
 function uniqueUploadName(name, existing) {

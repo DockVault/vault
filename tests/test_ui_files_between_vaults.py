@@ -1,0 +1,338 @@
+"""UI: files copied and moved where a zero-knowledge vault is on either side, in a real browser against a running vault
+(static/js/between-vaults.js, with the uploader of static/js/app.js).
+
+The browser reads the file from the one vault, and stores it in the other. What is checked is what a person has
+afterwards: the same bytes in the vault the file went to, read back as that vault's people read them, and the original
+where it was, or gone only once the copy stands. And what they are told before a file goes where administrators can open
+it.
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import os
+import re
+import uuid
+
+import pytest
+from playwright.sync_api import Page, expect
+
+from conftest import BASE_URL, unique
+from test_ui_e2e import _create_zk_vault_via_ui, _login
+from test_ui_zk_key_proof import PASSPHRASE, _psql, zk  # noqa: F401 (zk is a fixture)
+from test_ui_zk_rekey_notice import _open_vault
+
+pytestmark = pytest.mark.ui
+
+MIB = 1024 * 1024
+FILES = "#vault-view-section .file-name[data-file-id]"
+
+# The SHA-256 of a file of the open vault, read as a download reads it: opened, where the vault is zero-knowledge.
+READ_BACK = """async (id) => {
+    const r = await fetch(`${API_BASE}/vaults/${state.currentVault.id}/files/${id}/download`,
+        { headers: authHeaders(authToken) });
+    const out = await zkMaybeDecryptBlob(await r.blob(), state.currentVault, zkFileKeyVersion(id), id);
+    const sum = await crypto.subtle.digest('SHA-256', await out.arrayBuffer());
+    return Array.from(new Uint8Array(sum)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}"""
+
+
+@contextlib.contextmanager
+def changed(admin, key, value):
+    """The managed setting ``key`` at ``value`` for a while, as an administrator changes it."""
+    def put(to):
+        step = admin.post("/auth/second-factor/step-up",
+                          json={"action": "admin.people.write", "method": "password", "code": admin._credentials[1]})
+        assert step.status_code == 200, step.text
+        said = admin.put(f"/settings/managed/{key}", json={"value": to},
+                         headers={"X-Second-Factor": step.json()["receipt"]})
+        assert said.status_code == 200, said.text
+    put(value)
+    try:
+        yield
+    finally:
+        put(None)
+
+
+def _sum(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+def _until(page, check, what, tries=80):
+    """Waits in the page's own time: what a test does to the page's requests runs only while the page is waited on."""
+    for _ in range(tries):
+        if check():
+            return
+        page.wait_for_timeout(250)
+    pytest.fail(f"timed out waiting for {what}")
+
+
+class _World:
+    """One person with an ordinary vault and a zero-knowledge one, signed in, their key open."""
+
+    def __init__(self, page, person, client):
+        self.page, self.person, self.client = page, person, client
+        self.vaults = []
+
+    def until(self, check, what, tries=80):
+        _until(self.page, check, what, tries)
+
+    def ordinary(self):
+        vault = self.client.create_vault(name=unique("ordinary"))
+        self.vaults.append(vault["id"])
+        return vault["id"], vault["name"]
+
+    def sealed(self):
+        vid = _create_zk_vault_via_ui(self.page, self.client, PASSPHRASE)
+        self.vaults.append(vid)
+        return vid
+
+    def rows(self, vid):
+        """Its files, those still arriving left out."""
+        return [row for row in self.client.get(f"/vaults/{vid}/files").json()["items"] if not row.get("in_progress")]
+
+    def put(self, vid, name, content):
+        """A file picked from the computer into the open vault ``vid``; its id."""
+        before = {row["id"] for row in self.rows(vid)}
+        if content:
+            self.page.set_input_files("#file-upload-input", files=[
+                {"name": name, "mimeType": "application/octet-stream", "buffer": content}])
+        else:                                               # the page's uploader takes none; other ways in do
+            self.client.post(f"/vaults/{vid}/files", files=[("files", (name, content))]).raise_for_status()
+        self.until(lambda: len(self.rows(vid)) > len(before), f"{name} in the vault", tries=240)
+        (new,) = {row["id"] for row in self.rows(vid)} - before
+        expect(self.page.locator(f'{FILES}[data-file-id="{new}"]')).to_be_visible(timeout=20000)
+        return new
+
+    def staged(self, src, fid, action, dst):
+        """``fid`` of ``src`` staged, ``dst`` opened and its paste pressed."""
+        page = self.page
+        _open_vault(page, src)
+        page.locator(f'tr:has(.file-name[data-file-id="{fid}"]) button[data-action="more"]').first.click()
+        page.locator(f'#file-context-menu button[data-action="{action}-file"]').click()
+        _open_vault(page, dst)
+        self.press(action)
+
+    def press(self, action):
+        page = self.page
+        page.locator("#copied-items-btn").click()
+        expect(page.locator("#copied-items-panel")).to_be_visible()
+        page.locator("#ci-select-all").check()
+        page.locator("#ci-action-buttons button", has_text="Paste" if action == "copy" else "Move").click()
+
+    def arrived(self, dst, before=()):
+        """The id of the one file that is new in ``dst``, once it is there."""
+        self.until(lambda: {row["id"] for row in self.rows(dst)} - set(before), "the copy", tries=480)
+        (new,) = {row["id"] for row in self.rows(dst)} - set(before)
+        return new
+
+    def read(self, vid, fid):
+        _open_vault(self.page, vid)
+        expect(self.page.locator(f'{FILES}[data-file-id="{fid}"]')).to_be_visible(timeout=20000)
+        return self.page.evaluate(READ_BACK, fid)
+
+    def said(self, fid):
+        """What the activity has about the file ``fid``, first to last."""
+        out = _psql("SELECT string_agg(action || ':' || status, ',' ORDER BY timestamp, id) FROM audit_logs "
+                    f"WHERE resource_id = '{uuid.UUID(fid)}' AND action LIKE 'file\\_%' "
+                    "AND action NOT LIKE 'file\\_download%' AND action <> 'file_upload'")
+        return [part for part in out.split(",") if part]
+
+
+@pytest.fixture
+def w(browser, zk):  # noqa: F811
+    person, client = zk()
+    ctx = browser.new_context(base_url=BASE_URL)
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda exc: None if "ResizeObserver loop" in str(exc) else errors.append(str(exc)))
+    world = _World(page, person, client)
+    try:
+        _login(page, person["_username"], person["_password"])
+        yield world
+        assert not errors, errors
+    finally:
+        ctx.close()
+        for vid in world.vaults:
+            client.delete_vault(vid)
+
+
+# The row of the uploads list a carried file has.
+def _row(page: Page, name: str):
+    return page.locator(".up-row", has=page.locator(".up-name", has_text=name))
+
+
+SIZES = [0, 5, MIB, 3 * MIB + 17]
+
+
+@pytest.mark.parametrize("action", ["copy", "move"])
+def test_into_a_zero_knowledge_vault(w, action):
+    """Every size at once: nothing, a few bytes, exactly one sealed piece, several. Mutations: the plain bytes sent as
+    they are; a move that leaves the original, or a copy that takes it: caught."""
+    src, _name = w.ordinary()
+    dst = w.sealed()
+    _open_vault(w.page, src)
+    for size in SIZES:
+        body, name = os.urandom(size), unique("in") + ".bin"
+        fid = w.put(src, name, body)
+        before = [row["id"] for row in w.rows(dst)]
+        w.staged(src, fid, action, dst)
+        new = w.arrived(dst, before)
+        gone = action == "move"
+        w.until(lambda: (fid not in {row["id"] for row in w.rows(src)}) == gone, "the original", tries=60)
+        assert w.read(dst, new) == _sum(body), size
+        stored = w.client.get(f"/vaults/{dst}/files/{new}/download").content
+        assert stored[:4] == b"DVZ2" and (size < 16 or body[:64] not in stored)
+        expect(w.page.locator(f'{FILES}[data-file-id="{new}"]')).to_have_text(re.compile(re.escape(name)))
+        w.until(lambda: w.said(fid) == [f"file_{action}:success"], "the activity", tries=20)
+        w.page.evaluate("() => { state.moveCopyClip = []; updateCopiedItemsButton(); }")
+        _open_vault(w.page, src)
+
+
+@pytest.mark.parametrize("action", ["copy", "move"])
+def test_out_to_an_ordinary_vault_says_who_can_open_it_first(w, action):
+    """Cancelled: nothing goes. Pressed: the same bytes, readable in the ordinary vault, and the activity of the vault
+    it came from says so twice. Mutations: the question left out; Cancel taken for yes: caught."""
+    src = w.sealed()
+    dst, dst_name = w.ordinary()
+    _open_vault(w.page, src)
+    body, name = os.urandom(2 * MIB + 5), unique("out") + ".bin"
+    fid = w.put(src, name, body)
+    w.staged(src, fid, action, dst)
+    modal = w.page.locator("#confirm-modal")
+    expect(modal).to_be_visible(timeout=10000)
+    verb = {"copy": "Copy", "move": "Move"}[action]
+    expect(modal).to_contain_text("Administrators will be able to see this file")
+    expect(modal).to_contain_text(f'"{dst_name}" is an ordinary vault. Administrators can open the files in it. '
+                                  "Where the file is now, only the people in its vault can open it. Moving it back "
+                                  "later does not undo this.")
+    text = modal.inner_text().lower()
+    assert not [word for word in ("server", "encrypt", "key", "zero-knowledge", "plaintext") if word in text], text
+    modal.get_by_role("button", name="Cancel").click()
+    expect(modal).to_be_hidden()
+    w.page.wait_for_timeout(1500)
+    assert w.rows(dst) == [] and w.said(fid) == []
+
+    w.press(action)
+    modal.get_by_role("button", name=f"{verb} it anyway").click()
+    new = w.arrived(dst)
+    w.until(lambda: len(w.said(fid)) == 2, "the activity", tries=40)
+    done = {"copy": "file_copied_to_ordinary", "move": "file_moved_to_ordinary"}[action]
+    assert w.said(fid) == ["file_leaving_zero_knowledge:authorized", f"{done}:success"]
+    assert [row["id"] for row in w.rows(src)] == ([fid] if action == "copy" else [])
+    (row,) = w.rows(dst)
+    assert (row["id"], row["name"], row["size"]) == (new, name, len(body))
+    assert _sum(w.client.get(f"/vaults/{dst}/files/{new}/download").content) == _sum(body)
+
+
+def test_between_two_zero_knowledge_vaults_and_a_copy_inside_one(w):
+    """Sealed anew for the other vault, so its people open it. Mutation: the stored bytes sent on as they are."""
+    one, two = w.sealed(), w.sealed()
+    _open_vault(w.page, one)
+    body, name = os.urandom(MIB + 1), unique("across") + ".bin"
+    fid = w.put(one, name, body)
+    w.staged(one, fid, "move", two)
+    new = w.arrived(two)
+    w.until(lambda: w.rows(one) == [], "the original gone", tries=60)
+    assert w.read(two, new) == _sum(body)
+    expect(w.page.locator("#confirm-modal")).to_be_hidden()
+
+    # A copy beside it, under its own name: asked, as for a file from the computer.
+    w.staged(two, new, "copy", two)
+    asks = w.page.locator("#upload-conflict-modal")
+    expect(asks).to_be_visible(timeout=20000)
+    asks.locator('input[value="autorename"]').check()
+    asks.locator("#uc-confirm").click()
+    second = w.arrived(two, [new])
+    assert w.read(two, second) == w.read(two, new) == _sum(body)
+    assert w.said(new) == ["file_copy:success"]
+
+
+def test_where_an_administrator_refuses_it_the_panel_says_so_and_nothing_goes(w, admin):
+    """The page as it stands when the switch goes off, and a page that had not heard yet: the server refuses it.
+    Mutations: the refusal hidden on the page only; the page asking who can see the file and then failing: caught."""
+    src = w.sealed()
+    dst, _dst_name = w.ordinary()
+    _open_vault(w.page, src)
+    name = unique("stays") + ".txt"
+    fid = w.put(src, name, b"stays here")
+    with changed(admin, "zero_knowledge_files_may_leave", False):
+        w.page.evaluate("() => BetweenVaults.reset()")
+        _open_vault(w.page, src)
+        w.page.locator(f'tr:has(.file-name[data-file-id="{fid}"]) button[data-action="more"]').first.click()
+        w.page.locator('#file-context-menu button[data-action="move-file"]').click()
+        _open_vault(w.page, dst)
+        w.page.locator("#copied-items-btn").click()
+        expect(w.page.locator(".ci-item-refused")).to_have_text(
+            "Not into this vault: files of a zero-knowledge vault may not go to an ordinary vault here.")
+        w.page.locator("#ci-select-all").check()
+        expect(w.page.locator("#ci-action-buttons button", has_text="Move")).to_be_disabled()
+        said = w.client.post(f"/vaults/{src}/files/{fid}/carry", json={"dest_vault_id": dst, "action": "move"})
+        assert said.status_code == 403 and "An administrator decided this" in said.json()["detail"]
+    assert w.rows(dst) == [] and [row["id"] for row in w.rows(src)] == [fid] and w.said(fid) == []
+
+
+def test_a_tab_closed_in_the_middle_of_a_move_leaves_the_file_where_it_was(w):
+    """Closed (reloaded) with the copy half sent. Mutation: the original removed as the copy begins: caught."""
+    src, _name = w.ordinary()
+    dst = w.sealed()
+    _open_vault(w.page, src)
+    body = os.urandom(16 * MIB)
+    fid = w.put(src, unique("half") + ".bin", body)
+    put = []
+
+    def slow(route):
+        put.append(1)
+        if len(put) > 2:
+            return                                          # never answered
+        route.continue_()
+    w.page.route(re.compile(r"/uploads/[^/]+/chunks/"), slow)
+    w.staged(src, fid, "move", dst)
+    w.until(lambda: len(put) > 2, "the copy under way", tries=120)
+    w.page.goto("about:blank")
+    assert [row["id"] for row in w.rows(src)] == [fid]
+    assert w.rows(dst) == []
+    assert _sum(w.client.get(f"/vaults/{src}/files/{fid}/download").content) == _sum(body)
+    assert w.said(fid) == []
+
+
+def test_a_connection_lost_while_reading_is_waited_for_and_the_copy_is_whole(w):
+    """Mutations: no second try: the row says it failed; what came before the break taken twice: other bytes."""
+    src, _name = w.ordinary()
+    dst = w.sealed()
+    _open_vault(w.page, src)
+    body = os.urandom(20 * MIB + 3)
+    fid = w.put(src, unique("line") + ".bin", body)
+    asked = []
+
+    def breaks(route):
+        asked.append(route.request.headers.get("range"))
+        if len(asked) in (2, 3):
+            route.abort("connectionreset")
+        else:
+            route.continue_()
+    w.page.route(re.compile(rf"/files/{fid}/download"), breaks)
+    w.staged(src, fid, "copy", dst)
+    new = w.arrived(dst)
+    assert asked[1] == asked[2] == asked[3] and len(asked) == 5, asked
+    w.page.unroute(re.compile(rf"/files/{fid}/download"))
+    assert w.read(dst, new) == _sum(body)
+
+
+def test_an_original_that_could_not_be_removed_is_said_and_removed_at_the_second_press(w):
+    """Mutation: a failed removal shown as Done: the person believes the file is no longer in the ordinary vault."""
+    src, src_name = w.ordinary()
+    dst = w.sealed()
+    _open_vault(w.page, src)
+    name = unique("left") + ".txt"
+    fid = w.put(src, name, b"left behind")
+    fails = re.compile(rf"/files/{fid}/carried")
+    w.page.route(fails, lambda route: route.fulfill(status=500, json={"detail": "Something went wrong."}))
+    w.staged(src, fid, "move", dst)
+    row = _row(w.page, name)
+    expect(row).to_contain_text(f'Copied, but not removed from "{src_name}".', timeout=20000)
+    assert [r["id"] for r in w.rows(src)] == [fid] and len(w.rows(dst)) == 1
+    w.page.unroute(fails)
+    row.get_by_role("button", name="Remove the original").click()
+    w.until(lambda: w.rows(src) == [], "the original gone", tries=60)
+    assert len(w.rows(dst)) == 1 and w.said(fid) == ["file_move:success"]

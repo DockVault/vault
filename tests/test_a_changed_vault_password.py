@@ -449,8 +449,9 @@ def test_a_message_refused_for_a_vaults_password_asks_for_it_before_it_is_sent_a
 def test_every_request_into_a_vault_goes_where_a_refused_password_is_noticed():
     """A plain fetch to a vault's own address would keep a refused password unnoticed. Each one there is, is named."""
     known = {
-        "app.js": {"/download`": 3, "/vaults/${vaultId}`": 1},     # _downloadRefusal; mayReplaceFilesIn
-                                                                   # (marked as an access check) sends none
+        "app.js": {"/download`": 3, "/vaults/${vaultId}`": 1,      # _downloadRefusal; mayReplaceFilesIn (marked
+                                                                   # as an access check) sends none
+                   "/uploads/${it.sessionId}`": 1},                # let go as the page is left: nobody reads the answer
         "chat.js": {"/preview`": 1},                               # a small picture of a file, never with a password
     }
     for name, expected in known.items():
@@ -467,6 +468,9 @@ def test_every_request_into_a_vault_goes_where_a_refused_password_is_noticed():
     assert "noteVaultRefusal(" in strip_comments(_function("_downloadRefusal"))
     assert "if (next.status === 401) await noteVaultRefusal(" in strip_comments(APP)
     assert "if (resp.status === 401) await noteVaultRefusal(" in strip_comments(_function("_fetchWhenFree"))
+    # A file copied from another vault is read there through it, and in no other way.
+    between = strip_comments((ROOT / "static" / "js" / "between-vaults.js").read_text(encoding="utf-8"))
+    assert between.count("_fetchWhenFree(") == 1 and not re.search(r"(?<![\w.])fetch\(", between)
 
 
 def test_the_server_names_the_vault_that_refused_and_only_a_vault():

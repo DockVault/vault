@@ -3,7 +3,7 @@ time the server asks for.
 
   * Selecting a folder is possible (its checkbox exists); Select all takes files and folders.
   * Copy and Cut on the selection bar stage every selected item into the staging list in one go, with one notice,
-    and clear the selection; Copy is not offered in a zero-knowledge vault, Cut still is.
+    and clear the selection; in a zero-knowledge vault Copy is offered for a file and not for a folder, Cut for both.
   * A paste answered 429 with Retry-After waits that long and tries again, once per item, and then succeeds.
 """
 import json
@@ -84,19 +84,25 @@ def test_folders_select_and_copy_cut_stage_the_whole_selection(page: Page, admin
     assert moves == 1
 
 
-def test_copy_is_not_offered_in_a_zero_knowledge_vault_but_cut_is(page: Page, admin_creds, world):
+def test_in_a_zero_knowledge_vault_a_file_may_be_copied_and_a_folder_only_cut(page: Page, admin_creds, world):
     """Driven on the bar's own logic with the open vault marked zero-knowledge: the same code path the page runs
-    when a zero-knowledge vault is open (the files of such a vault are never copied server-side)."""
+    when a zero-knowledge vault is open. The browser copies such a vault's files itself, one by one, and no folder;
+    of a file and a folder selected together, Copy takes the file and says that something was left out."""
     _login(page, admin_creds["username"], admin_creds["password"])
     _open_vault(page, world["vault"]["id"])
     expect(page.locator("#vault-files-table-body tr")).to_have_count(3, timeout=15000)
     page.locator(f'.file-check[data-id="{world["file"]}"]').check()
     expect(page.locator("#files-bulk-copy")).to_be_visible()
     page.evaluate("() => { state.currentVault.type = 'zero_knowledge'; updateFilesBulkBar(); }")
+    expect(page.locator("#files-bulk-copy")).to_be_visible()
+    page.locator(f'.file-check[data-id="{world["file"]}"]').uncheck()
+    page.locator(f'.file-check[data-id="{world["folder"]}"]').check()
     expect(page.locator("#files-bulk-copy")).to_be_hidden()
     expect(page.locator("#files-bulk-cut")).to_be_visible()
-    page.evaluate("() => { state.currentVault.type = 'standard'; updateFilesBulkBar(); }")
-    expect(page.locator("#files-bulk-copy")).to_be_visible()
+    page.locator(f'.file-check[data-id="{world["file"]}"]').check()
+    page.locator("#files-bulk-copy").click()
+    expect(page.locator("#toast-container")).to_contain_text("1 not allowed from here, left out.")
+    assert page.evaluate("() => state.moveCopyClip.map(e => e.id)") == [world["file"]]
 
 
 def test_a_paste_waits_the_time_the_server_asks_and_tries_again(page: Page, admin_creds, world):
@@ -130,8 +136,9 @@ def test_a_paste_waits_the_time_the_server_asks_and_tries_again(page: Page, admi
 
 
 def test_the_row_menu_follows_the_same_copy_rule_as_the_bar(page: Page, admin_creds, world):
-    """In a zero-knowledge vault the row's own menu offers no Copy either (Move stays), as the selection bar
-    does; one rule decides both. Driven on the open vault marked zero-knowledge, as the bar's test is."""
+    """In a zero-knowledge vault the row's own menu offers Copy for a file and not for a folder (Move for both), as
+    the selection bar does; one rule decides both. Driven on the open vault marked zero-knowledge, as the bar's test
+    is."""
     _login(page, admin_creds["username"], admin_creds["password"])
     _open_vault(page, world["vault"]["id"])
     expect(page.locator("#vault-files-table-body tr")).to_have_count(3, timeout=15000)
@@ -150,6 +157,6 @@ def test_the_row_menu_follows_the_same_copy_rule_as_the_bar(page: Page, admin_cr
     page.evaluate("() => { state.currentVault.type = 'zero_knowledge'; }")
     for item in (world["file"], world["folder"]):
         labels = menu_labels(item)
-        assert "Copy" not in labels and "Add to copy list" not in labels, labels
+        assert ("Copy" in labels) == (item == world["file"]) and "Add to copy list" not in labels, labels
         assert "Move" in labels or "Add to move list" in labels, labels
     page.evaluate("() => { state.currentVault.type = 'standard'; }")

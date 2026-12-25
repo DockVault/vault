@@ -48,7 +48,7 @@ def test_every_encryption_under_a_vaults_key_takes_its_key_from_the_checked_path
             continue
         offenders.append(line.strip())
     assert not offenders, "encrypted with a key that was not checked:\n  " + "\n  ".join(offenders)
-    assert APP.count("await zkGetWriteDek(") == 8
+    assert APP.count("await zkGetWriteDek(") == 9
 
 
 def test_the_detector_sees_an_unchecked_write():

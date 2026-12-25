@@ -1,0 +1,503 @@
+/*
+ * Copying and moving files where a zero-knowledge vault is on either side: out of one, into one, from one to another,
+ * and a copy inside one. The server cannot do it, since it cannot read what such a vault holds, so the browser does: it
+ * reads the file from the one vault, a stretch at a time, and sends it to the other through the uploader, which asks
+ * about a taken name, shows how far it is, and pauses, as it does for a file from the computer (static/js/app.js,
+ * uploadManager).
+ *
+ *   BetweenVaults.needed(entry, vault)   -> whether this staged file has to go through the browser to reach ``vault``.
+ *   BetweenVaults.refusal(entry, vault)  -> why it cannot go there, as far as the page knows, or null.
+ *   BetweenVaults.learn()                -> asks the server what it allows, once a minute at most.
+ *   BetweenVaults.paste(entries, into, settled) -> brings them; answers {begun, failures}. ``settled(entry, file)`` is
+ *                                           called for each once it is stored and, for a move, gone where it was.
+ *   BetweenVaults.RemoteFile             -> a file of another vault, read as the uploader reads one from the computer.
+ *
+ * What holds whatever happens in between: the original stays until the server has the whole copy and says that both are
+ * equally long. A closed tab, a lost connection or a phone put to sleep leaves the original, or both, never neither.
+ *
+ * The rules (who may take a file, where it may go, whether files may leave a zero-knowledge vault for an ordinary one)
+ * are the server's: POST /vaults/{id}/files/{id}/carry before, and .../carried after.
+ */
+(function () {
+    'use strict';
+
+    const MIB = 1024 * 1024;
+    // How much of a file one request asks for. Asked for in stretches and never as one long answer: a browser that
+    // cannot hold a stream back would take the whole file into memory, and a paused copy would keep a place at the
+    // server that somebody else's download waits for. Each request is a line in the vault's activity, so a large file
+    // is asked for in larger stretches.
+    const STRETCHES = [[512 * MIB, 8 * MIB], [8 * 1024 * MIB, 32 * MIB], [Infinity, 64 * MIB]];
+    // The waits before a read is tried again after the connection was lost (a phone that slept, a tunnel): about two
+    // minutes in all, and at once when the browser says that it is back online.
+    const WAITS_MS = [1000, 2000, 4000, 8000, 15000, 30000, 60000];
+    const STALLED_MS = 60 * 1000;         // nothing arrived for this long: the answer is taken for lost
+    const BUSY_MOST = 6;                  // how often "too many requests" is waited for
+    const LEARNED_MS = 60 * 1000;
+
+    const isZk = (vault) => !!vault && vault.type === 'zero_knowledge';
+    const quoted = (name) => `"${name}"`;
+
+    // An error whose sentence is for the person, and that trying again does not help. ``isTransportError``, here and
+    // below: the reading of the bytes failed, which says nothing about them, and ecc_crypto.js passes it on as it is.
+    function final(sentence) {
+        return Object.assign(new Error(sentence), { final: true, isTransportError: true });
+    }
+
+    function stopped() {
+        return Object.assign(new Error('The copy was stopped.'), { name: 'AbortError', isTransportError: true });
+    }
+
+    // How long an answer that says "too many" or "busy" asks to wait, in ms; 0 for any other.
+    function busyFor(resp) {
+        const busy = resp.status === 429 || resp.status === 503;
+        return busy ? _retryAfterMs(resp.headers.get('Retry-After')) || 5000 : 0;
+    }
+
+    function pause(ms, signal) {
+        return new Promise((resolve, reject) => {
+            let timer = null;
+            const over = (then) => {
+                clearTimeout(timer);
+                window.removeEventListener('online', back);
+                if (signal) signal.removeEventListener('abort', gone);
+                then();
+            };
+            const back = () => over(resolve);
+            const gone = () => over(() => reject(stopped()));
+            if (signal && signal.aborted) { reject(stopped()); return; }
+            timer = setTimeout(back, ms);
+            window.addEventListener('online', back);
+            if (signal) signal.addEventListener('abort', gone);
+        });
+    }
+
+    /**
+     * A file in a vault, with what the uploader asks of one picked from the computer: name, type, size, and slice()
+     * with arrayBuffer(), or whole() for its bytes as one body to send. Nothing is read before the first slice is, and
+     * nothing is kept but the stretch being read.
+     *
+     * ``of`` is what downloadHeaders() and zkResolveKey() take: {vault, password, keyVersion}; ``stored`` is how long
+     * it is as the server keeps it, ``size`` as a person knows it, both as the server said.
+     */
+    class RemoteFile {
+        constructor({ of, id, name, type, size, stored }) {
+            this.remote = true;
+            this.of = of;
+            this.id = id;
+            this.name = name;
+            this.type = type || '';
+            this.size = size;
+            this.stored = stored;
+            this.lastModified = Date.now();
+            this.problem = null;          // the sentence of the last read that failed, for the uploader's row
+            this._stretch = STRETCHES.find(([most]) => stored <= most)[1];
+            this._turn = Promise.resolve();
+            this._stop = new AbortController();
+            this._forget();
+        }
+
+        slice(from, to) {
+            const a = Math.min(Math.max(0, from || 0), this.size);
+            const b = Math.min(Math.max(a, to === undefined ? this.size : to), this.size);
+            const arrayBuffer = () => this._inTurn(() => this._read(a, b));
+            return { size: b - a, type: this.type, arrayBuffer, whole: async () => new Blob([await arrayBuffer()]) };
+        }
+
+        arrayBuffer() { return this.slice(0, this.size).arrayBuffer(); }
+
+        // The copy was cancelled, or is over: a read on its way ends and what is held goes.
+        stop() {
+            this._stop.abort();
+            this._forget();
+        }
+
+        // It goes on after all: the server did not confirm the cancel, and Resume is offered.
+        again() { if (this._stop.signal.aborted) this._stop = new AbortController(); }
+
+        _forget() {
+            this._held = null;            // {start, bytes}: the stretch read last, as stored
+            this._piece = null;           // {i, bytes}: the piece opened last
+            this._opened = null;          // how to open its pieces (ecc_crypto.js openContentV2), {plain} or {whole}
+            this._etag = null;
+        }
+
+        // One read after the other: they share the stretch that is held.
+        _inTurn(read) {
+            const mine = this._turn.then(async () => {
+                try {
+                    const bytes = await read();
+                    this.problem = null;
+                    return bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
+                } catch (e) {
+                    if (e && e.name === 'AbortError') throw e;
+                    this.problem = this._sentence(e);
+                    throw Object.assign(new Error(this.problem), { isTransportError: true });
+                }
+            });
+            this._turn = mine.catch(() => {});
+            return mine;
+        }
+
+        _sentence(e) {
+            if (e && e.final) return e.message;
+            if (e && e.userMessage) return e.userMessage;
+            if (isCodedCryptoError(e)) {
+                return e.code === 'CONTENT_AUTH_FAILED' || e.code === 'CONTENT_INVALID'
+                    ? `${quoted(this.name)} is damaged where it is now, so it was not copied.`
+                    : safeMessageForCode(e.code, 'unlock');
+            }
+            if (e && e.lost) {
+                return `The connection was lost while ${quoted(this.name)} was being read. It is still where it was. `
+                    + 'Press Resume to go on.';
+            }
+            return (e && e.message) || `${quoted(this.name)} could not be read. It is still where it was.`;
+        }
+
+        async _read(a, b) {
+            const zk = isZk(this.of.vault);
+            if (!zk && this.size === 0) return new Uint8Array(0);
+            if (!this._opened) this._opened = zk ? await this._open() : { plain: true };
+            if (this._opened.plain) {
+                const bytes = await this._bytes(a, b);
+                return bytes.slice();
+            }
+            if (this._opened.whole) return this._opened.whole.slice(a, b);
+            const how = this._opened;
+            const out = new Uint8Array(b - a);
+            for (let at = a; at < b;) {
+                const i = Math.floor(at / how.chunkSize);
+                const piece = await this._openPiece(how, i);
+                const from = at - i * how.chunkSize;
+                const part = piece.subarray(from, Math.min(piece.length, from + (b - at)));
+                out.set(part, at - a);
+                at += part.length;
+            }
+            return out;
+        }
+
+        async _openPiece(how, i) {
+            if (this._piece && this._piece.i === i) return this._piece.bytes;
+            const { start, end } = how.range(i);
+            const bytes = await how.open(i, await this._bytes(start, end));
+            this._piece = { i, bytes };
+            return bytes;
+        }
+
+        async _open() {
+            const lib = eccLib();
+            const { dek, context } = await zkResolveKey(this.of.vault, this.of.keyVersion, this.id);
+            const head = await this._bytes(0, Math.min(28, this.stored));
+            if (typeof lib.refuseNewerContent === 'function') lib.refuseNewerContent(head);
+            if (lib._inspectV2Header(head) === 'UNSUPPORTED') {
+                const how = await lib.openContentV2(this.stored, dek, context, (start, end) => this._bytes(start, end));
+                if (how.totalPlaintext !== this.size) throw this._changed();
+                return how;
+            }
+            // The older kind, which opens only as a whole.
+            if (this.stored > MAX_BUFFERED_DOWNLOAD_BYTES) throw this._tooLarge();
+            const all = await this._bytes(0, this.stored);
+            const whole = new Uint8Array(await lib.decryptFile(all.slice().buffer, dek, context));
+            this._held = null;
+            if (whole.length !== this.size) throw this._changed();
+            return { whole };
+        }
+
+        _changed() {
+            return final(`${quoted(this.name)} was changed while it was being copied, so it was left where it is. `
+                + 'Copy it again.');
+        }
+
+        _tooLarge() {
+            return final(`${quoted(this.name)} is too large to copy from here. Download it, then upload it to the `
+                + 'other vault.');
+        }
+
+        // The bytes [start, end) as the server keeps them, from the stretch that is held or a new one.
+        async _bytes(start, end) {
+            const held = this._held;
+            if (held && start >= held.start && end <= held.start + held.bytes.length) {
+                return held.bytes.subarray(start - held.start, end - held.start);
+            }
+            let to = Math.min(this.stored, Math.max(end, start + this._stretch));
+            const how = this._opened;
+            if (how && how.range && to < this.stored) {
+                // To the end of a piece, so that none is asked for twice.
+                const first = how.range(0);
+                const each = first.end - first.start;
+                to = Math.max(end, first.start + Math.floor((to - first.start) / each) * each);
+            }
+            // The last piece of a large file is read before its first (openContentV2): it alone, beside what is held.
+            const aside = !!held && !how && start > 0 && end === this.stored;
+            if (!aside) this._held = null;                       // two stretches at once are never held
+            const got = await this._ask(start, aside ? end : to);
+            if (!aside) this._held = got;
+            return got.bytes.subarray(start - got.start, end - got.start);
+        }
+
+        // Answers {start, bytes}: from ``start``, or the whole file from its beginning where the server sends no part.
+        async _ask(start, end) {
+            const signal = this._stop.signal;
+            let busy = 0;
+            for (let tries = 0; ;) {
+                if (signal.aborted) throw stopped();
+                try {
+                    return await this._askOnce(start, end);
+                } catch (e) {
+                    if (signal.aborted) throw stopped();
+                    if (e.final) throw e;
+                    if (e.wait && busy < BUSY_MOST) {
+                        busy += 1;
+                        await pause(e.wait, signal);
+                        continue;
+                    }
+                    if (tries >= WAITS_MS.length) {
+                        throw Object.assign(new Error('The connection was lost.'),
+                            { lost: true, isTransportError: true });
+                    }
+                    await pause(WAITS_MS[tries], signal);
+                    tries += 1;
+                }
+            }
+        }
+
+        async _askOnce(start, end) {
+            const signal = this._stop.signal;
+            const mine = new AbortController();
+            const stop = () => mine.abort();
+            signal.addEventListener('abort', stop);
+            try {
+                const url = `${API_BASE}/vaults/${this.of.vault.id}/files/${this.id}/download`;
+                const resp = await _fetchWhenFree(url, {
+                    cache: 'no-store', signal: mine.signal,
+                    headers: { ...downloadHeaders(this.of), Range: `bytes=${start}-${end - 1}`,
+                               ...(this._etag ? { 'If-Range': this._etag } : {}) },
+                });
+                if (resp.status !== 206 && resp.status !== 200) throw await this._refused(resp);
+                if (resp.status === 206) {
+                    const said = (resp.headers.get('Content-Range') || '').match(/^bytes (\d+)-(\d+)\/(\d+)$/);
+                    if (!said || Number(said[1]) !== start || Number(said[2]) !== end - 1
+                            || Number(said[3]) !== this.stored) { stop(); throw this._changed(); }
+                    this._etag = resp.headers.get('ETag') || this._etag;
+                    return { start, bytes: await this._body(resp, end - start, stop) };
+                }
+                // The whole file, asked for or not. After a part of it, that is the answer to If-Range: another file
+                // stands there by now. At first, it is one the server only ever sends whole.
+                if (this._etag) { stop(); throw this._changed(); }
+                if (this.stored > MAX_BUFFERED_DOWNLOAD_BYTES) { stop(); throw this._tooLarge(); }
+                return { start: 0, bytes: await this._body(resp, this.stored, stop) };
+            } finally {
+                signal.removeEventListener('abort', stop);
+            }
+        }
+
+        async _body(resp, length, stop) {
+            const reader = resp.body.getReader();
+            const bytes = new Uint8Array(length);
+            let at = 0;
+            for (;;) {
+                let clock;
+                const late = new Promise((_, reject) => {
+                    clock = setTimeout(() => { reject(new Error('stalled')); stop(); }, STALLED_MS);
+                });
+                const { done, value } = await Promise.race([reader.read(), late]).finally(() => clearTimeout(clock));
+                if (done) break;
+                if (at + value.length > length) { stop(); throw this._changed(); }
+                bytes.set(value, at);
+                at += value.length;
+            }
+            if (at !== length) throw new Error('short');       // the line went: asked again
+            return bytes;
+        }
+
+        async _refused(resp) {
+            const said = await resp.json().catch(() => null);
+            const detail = said && typeof said.detail === 'string' ? said.detail : '';
+            const wait = busyFor(resp);
+            if (wait) return Object.assign(new Error(detail || 'busy'), { wait });
+            if (resp.status >= 500) return new Error(detail || 'no answer');
+            if (resp.status === 404) {
+                return final(`${quoted(this.name)} is not in its vault any more, so it was not copied.`);
+            }
+            if (resp.status === 416) return this._changed();
+            return final(detail ? `${quoted(this.name)} could not be read: ${detail}`
+                : `${quoted(this.name)} could not be read. It is still where it was.`);
+        }
+    }
+
+    // ---- What the server allows, and the words for it ----------------------------------------------------------
+
+    const UNKNOWN = { at: 0, mayLeave: true, service: false };
+    let rule = UNKNOWN;
+
+    async function learn() {
+        if (Date.now() - rule.at < LEARNED_MS) return rule;
+        try {
+            const f = await apiRequest('/zk-enabled', { silent: true });
+            rule = { at: Date.now(), mayLeave: !(f && f.files_may_leave_zero_knowledge === false),
+                     service: !!(f && f.run_as_a_service) };
+        } catch (_) { /* the server decides when it is asked for the file */ }
+        return rule;
+    }
+
+    const leaves = (entry, vault) => isZk(entry.sourceVault) && !isZk(vault);
+
+    function needed(entry, vault) {
+        const from = entry.sourceVault;
+        if (!isZk(from) && !isZk(vault)) return false;
+        // Another folder of the same vault: the server moves it there without reading it.
+        return !(entry.action === 'move' && from && vault && String(from.id) === String(vault.id));
+    }
+
+    function refusal(entry, vault) {
+        if (!needed(entry, vault)) return null;
+        if (entry.type === 'folder') {
+            return 'folders cannot go into or out of a zero-knowledge vault yet. Copy or move the files in it.';
+        }
+        if (leaves(entry, vault) && !rule.mayLeave) {
+            return 'files of a zero-knowledge vault may not go to an ordinary vault here.';
+        }
+        return null;
+    }
+
+    const lookers = () => (rule.service ? 'The people who run this service' : 'Administrators');
+
+    // The question before files leave a zero-knowledge vault: who will be able to look at them.
+    function warning(entries, vault) {
+        const one = entries.length === 1;
+        const them = one ? 'it' : 'them';
+        const moves = entries.some((e) => e.action === 'move');
+        const copies = entries.some((e) => e.action === 'copy');
+        const verb = moves && copies ? 'Copy and move' : moves ? 'Move' : 'Copy';
+        const vaults = new Set(entries.map((e) => String(e.sourceVaultId))).size;
+        return {
+            title: `${lookers()} will be able to see ${one ? 'this file' : `these ${entries.length} files`}`,
+            message: `${quoted(vaultDisplayName(vault))} is an ordinary vault. ${lookers()} can open the files in it. `
+                + `Where the ${one ? 'file is' : 'files are'} now, only the people in ${vaults === 1 ? 'its vault'
+                    : 'their vaults'} can open ${them}. Moving ${them} back later does not undo this.`,
+            button: `${verb} ${them} anyway`,
+        };
+    }
+
+    // Ordinary to zero-knowledge: what a move does not change, once for the files of one paste.
+    let told = 0;
+    function tellOnce() {
+        const lately = Date.now() - told < 10 * 1000;
+        told = Date.now();
+        if (lately) return;
+        showInfo(`${lookers()} could open what you moved until now. Copies made before today, such as backups, are not `
+            + 'changed by the move.');
+    }
+
+    // ---- Bringing them -----------------------------------------------------------------------------------------
+
+    function passwords(entry, into) {
+        const from = _vaultPasswordFor(entry.sourceVaultId);
+        const to = _vaultPasswordFor(into.vault.id);
+        return { ...(from ? { 'X-Vault-Password': from } : {}), ...(to ? { 'X-Dest-Vault-Password': to } : {}) };
+    }
+
+    const stillOpen = (into) => isOpenVault(into.vault) && (state.currentFolderId || null) === (into.folderId || null);
+
+    async function paste(entries, into, settled) {
+        const failures = [];
+        let going = [];
+        await learn();
+        for (const entry of entries) {
+            const no = refusal(entry, into.vault);
+            if (no) failures.push(`${entry.name}: ${no}`);
+            else going.push(entry);
+        }
+        const seen = going.filter((e) => leaves(e, into.vault));
+        if (seen.length) {
+            const words = warning(seen, into.vault);
+            if (!await showConfirm(words.message, words.title, null, words.button)) {
+                going = going.filter((e) => !seen.includes(e));
+            }
+        }
+        const files = [];
+        for (const entry of going) {
+            if (!stillOpen(into)) break;
+            try {
+                files.push(await begin(entry, into, settled));
+            } catch (e) {
+                failures.push(`${entry.name}: ${(e && e.message) || 'failed'}`);
+            }
+        }
+        if (going.length && !stillOpen(into)) {
+            failures.push('the folder they were going to is no longer open, so nothing was copied. Open it and paste '
+                + 'again.');
+            return { begun: 0, failures };
+        }
+        return { begun: files.length ? await uploadFiles(files) : 0, failures };
+    }
+
+    async function begin(entry, into, settled) {
+        const move = entry.action === 'move';
+        const answer = await _pasteOne(entry.name, `/vaults/${entry.sourceVaultId}/files/${entry.id}/carry`,
+            { dest_vault_id: into.vault.id, dest_folder_id: into.folderId || null, action: entry.action },
+            passwords(entry, into));
+        if (!answer.size && !isZk(into.vault)) {        // an upload of nothing is refused there, in program words
+            throw final('the file is empty, and an ordinary vault takes no empty files.');
+        }
+        const file = new RemoteFile({
+            of: { vault: entry.sourceVault, password: _vaultPasswordFor(entry.sourceVaultId), item: null,
+                  keyVersion: answer.key_version },
+            id: entry.id, name: entry.name, type: answer.mime_type || entry.mime || '',
+            size: answer.size, stored: answer.stored_size,
+        });
+        const from = { ...entry };         // the staged one may be pasted again, or changed, before this is through
+        file.doing = move ? 'Moving' : 'Copying';
+        file.finishing = move ? 'Removing the original…' : 'Finalising…';
+        file.asked = 0;
+        // Called by the uploader once the copy is stored. Answers null when all is done, or what is left to say
+        // ({left, again}): ``again`` when removing the original may be tried once more.
+        file.whenStored = async (committed) => {
+            file.stop();
+            const left = await settle(from, into, file, committed);
+            if (!left) {
+                settled(entry, committed);
+                if (move && leaves({ sourceVault: into.vault }, from.sourceVault)) tellOnce();
+            }
+            return left;
+        };
+        return file;
+    }
+
+    async function settle(entry, into, file, committed) {
+        const move = entry.action === 'move';
+        const where = quoted(entry.sourceVaultName || 'its vault');
+        const newId = committed && committed.id;
+        const kept = (why, again) => (move ? { left: `Copied, but not removed from ${where}. ${why}`, again } : null);
+        if (!newId) return kept('See that the copy is there, then remove the file yourself.', false);
+        for (let tries = 0; ; tries++) {
+            try {
+                file.asked += 1;
+                const done = await _pasteOne(entry.name, `/vaults/${entry.sourceVaultId}/files/${entry.id}/carried`,
+                    { dest_vault_id: into.vault.id, new_file_id: newId, size: file.size, action: entry.action },
+                    passwords(entry, into));
+                // The last of an ended upload link's files: the server deleted its vault, and the link with it.
+                if (done && done.source_vault_deleted) showInfo(LINK_VAULT_DELETED);
+                if (move && done && done.already_gone && file.asked === 1) {
+                    showInfo(`${quoted(entry.name)} was gone from ${where} by the time it was copied. Somebody else `
+                        + 'may have moved or deleted it.');
+                }
+                return null;
+            } catch (e) {
+                const status = e && e.status;
+                if ((!status || status === 503) && tries < 3) {
+                    await pause(WAITS_MS[tries + 1]);
+                    continue;
+                }
+                if (status === 409 && e.reason === 'sizes_differ') return { left: e.message, again: false };
+                return kept((status && e.message) || 'The connection was lost.', status !== 409);
+            }
+        }
+    }
+
+    function reset() {
+        rule = UNKNOWN;
+        told = 0;
+    }
+
+    window.BetweenVaults = { needed, refusal, learn, paste, warning, RemoteFile, reset };
+})();

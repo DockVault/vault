@@ -1834,7 +1834,7 @@ def test_the_source_half_on_code_only():
     resume = _code(js, "resume(id) {")
     assert resume.count("if (it._running || it.cancelled) return;") == 1 and resume.count("if (it._pending) {") == 1
     assert resume.index("if (it._pending) {") < resume.index("this._adoptRivals(it);")
-    ENTRY = "if (it.cancelled || it._running || it.status === 'done') return;"
+    ENTRY = "if (it.cancelled || it._running || it.status === 'done' || it.stored) return;"
     assert run.count(ENTRY) == 1 and run.index("it._pending = false;") < run.index(ENTRY) < run.index("it.status = 'uploading';")
     assert run.count("if (it.cancelled) { await this._abandonSession(it); return; }") == 2
     # The run re-enters ITSELF when the commit reports missing chunks; the mark is given up first,

@@ -182,7 +182,7 @@ def test_a_finished_upload_does_not_wait_for_the_list_while_it_holds_a_place():
     manager = APP[APP.index("const uploadManager = {"):]
     manager = strip_comments(manager[:manager.index("\n};")])
     # Each place where an upload ends asks through the one function that neither waits nor gives a list up.
-    assert manager.count("filesAfterUpload(it.vaultId)") == 3
+    assert manager.count("filesAfterUpload(it.vaultId)") == 4
     assert "loadVaultFiles(" not in manager
 
 
