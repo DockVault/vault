@@ -17333,6 +17333,7 @@ async function openVault(vaultId, options) {
         // Hide the controls the caller can't use (capabilities set above, before the files were drawn).
         applyVaultViewPermissions(isOwner, canWrite, canManage);
         state.unlockedVaultId = vault.id;
+        uploadManager.vaultUnlocked(vault.id);
         startVaultAccessWatch(vaultId);
         // Zero-knowledge: tell a key holder if the vault owes a key rotation. Not awaited, so the
         // extra request never holds up the open; it clears any notice from the previous vault.
@@ -18947,14 +18948,17 @@ function setupFilesViewControls() {
 }
 
 async function bulkDownloadFiles() {
-    const ids = Array.from(state.selectedFileIds || []);
-    if (!ids.length) return;
-    const byId = new Map((state.currentFiles || []).map(i => [i.id, i]));
-    for (const id of ids) {
-        const item = byId.get(id);
-        if (item && item.type !== 'folder') { await downloadFile(id, item.name); await new Promise(r => setTimeout(r, 300)); }
-        if (state.vaultCovered) return;   // its password changed: the page asks for the new one
-    }
+    // All of them as they are now: the vault may be left before the last one's turn, and the rest still comes.
+    const files = Array.from(state.selectedFileIds || []).map(fileAsked)
+        .filter((of) => of.item && of.item.type !== 'folder');
+    await keepingPasswords(files, async () => {
+        for (const of of files) {
+            await downloadFile(of.item.id, of.item.name, of);
+            await new Promise(r => setTimeout(r, 300));
+            // Signed out, or the vault's password changed: nothing more is asked for.
+            if (_pageEnded || (of.vault.has_password && !of.password)) return;
+        }
+    });
 }
 
 // The password held for a vault, as the header its requests carry (none, when it has none or none is held).
@@ -20850,9 +20854,11 @@ async function zkResolveKey(vault, keyVersion, fileId) {
     // here would put the guess straight back.
     //
     // But the usual reason for a miss is a stale listing, not a missing file -- a download begun
-    // before the six-second refresh, say. That is worth one reload before giving up, because the
-    // alternative is telling someone their intact file failed to decrypt.
-    if (fileId && keyVersion == null) {
+    // before the six-second refresh, say. That is worth one reload before giving up, while the
+    // file's vault is still the open one, because the alternative is telling someone their intact
+    // file failed to decrypt.
+    if (fileId && keyVersion == null) keyVersion = zkFileKeyVersion(fileId);
+    if (fileId && keyVersion == null && isOpenVault(vault)) {
         try { await loadVaultFiles(); } catch (_) { /* the retry below reports it */ }
         keyVersion = zkFileKeyVersion(fileId);
     }
@@ -20933,12 +20939,11 @@ async function zkMaybeDecryptBlob(blob, vault, keyVersion = null, fileId = null)
 // going to deliver it.
 const ZK_RESUME_ATTEMPTS = 3;
 
-function zkDownloadHeaders() {
-    const headers = { ...authHeaders(authToken) };
-    if (state.currentVault && state.currentVault.has_password && state.vaultPassword) {
-        headers['X-Vault-Password'] = state.vaultPassword;
-    }
-    return headers;
+// What the requests of a download (`of`, see fileAsked) carry: the token of now, and the password of the download's own
+// vault, never the open one's. Where that one was refused meanwhile, the one given for the same vault since, if any.
+function downloadHeaders(of) {
+    const password = of.vault.has_password ? of.password || _vaultPasswordFor(of.vault.id) : null;
+    return { ...authHeaders(authToken), ...(password ? { 'X-Vault-Password': password } : {}) };
 }
 
 // --- streaming download sink ------------------------------------------------------------------
@@ -21184,7 +21189,8 @@ async function dvTryStandardStreamedDownload(response, fileName, size, mime, abo
     }
 }
 
-async function zkTryStreamedDownload(response, vault, keyVersion, fileId, fileName, abortCtl) {
+async function zkTryStreamedDownload(response, of, fileId, fileName, abortCtl) {
+    const vault = of.vault;
     const lib = eccLib();
     const declared = Number(response.headers.get('Content-Length'));
     if (!response.body || typeof lib.decryptStreamV2 !== 'function'
@@ -21211,6 +21217,8 @@ async function zkTryStreamedDownload(response, vault, keyVersion, fileId, fileNa
     const plaintextLength = framing.totalPlaintext;
     if (!Number.isSafeInteger(plaintextLength) || plaintextLength <= 0) return false;
 
+    // The key first: where it cannot be found, no download is open in the browser that nothing would ever end.
+    const { dek, context } = await zkResolveKey(vault, of.keyVersion, fileId);
     const sink = await dvOpenDownloadSink({
         filename: fileName,
         size: plaintextLength,
@@ -21218,7 +21226,6 @@ async function zkTryStreamedDownload(response, vault, keyVersion, fileId, fileNa
     });
     if (!sink) return false;
 
-    const { dek, context } = await zkResolveKey(vault, keyVersion, fileId);
     const etag = response.headers.get('ETag');
 
     let records = 0;                       // records HANDED OVER, which is what may be resumed from
@@ -21256,11 +21263,11 @@ async function zkTryStreamedDownload(response, vault, keyVersion, fileId, fileNa
             if (resume.done) { sink.done(); return true; }
 
             let next;
+            const headers = { ...downloadHeaders(of), 'Range': `bytes=${resume.offset}-`, 'If-Range': etag };
             try {
                 next = await fetch(
                     `${API_BASE}/vaults/${vault.id}/files/${fileId}/download`,
-                    { headers: { ...zkDownloadHeaders(), 'Range': `bytes=${resume.offset}-`,
-                                 'If-Range': etag }, signal: abortCtl ? abortCtl.signal : undefined });
+                    { headers, signal: abortCtl ? abortCtl.signal : undefined });
             } catch (_) {
                 sink.abort('reconnect-failed');
                 return 'failed';
@@ -21271,7 +21278,7 @@ async function zkTryStreamedDownload(response, vault, keyVersion, fileId, fileNa
             // rewound, so this cannot restart -- it can only fail honestly. Appending the new
             // version to the old one is the splice the tag exists to prevent.
             if (next.status !== 206 || !next.body) {
-                if (next.status === 401) await noteVaultRefusal(`/vaults/${vault.id}/`, zkDownloadHeaders(), next);
+                if (next.status === 401) await noteVaultRefusal(`/vaults/${vault.id}/`, headers, next);
                 sink.abort('object-changed');
                 return 'failed';
             }
@@ -22148,14 +22155,40 @@ async function readResponseWithProgress(response, onProgress) {
     return new Blob(chunks, { type: response.headers.get('Content-Type') || 'application/octet-stream' });
 }
 
-async function downloadFile(fileId, fileName) {
-    return transferGate.run(() => _downloadFile(fileId, fileName));
+// What a download needs of the page, taken when it is asked for and kept to its end: the file's vault, that vault's
+// password, the file as the list shows it, and the key it was stored under. By the time its turn comes, or an answer,
+// the page may show another vault, or none.
+function fileAsked(fileId) {
+    const vault = state.currentVault;
+    const listed = (state.currentFiles || []).find(i => i.id === fileId);
+    return {
+        vault, password: vault ? _vaultPasswordFor(vault.id) : null,
+        item: listed ? { ...listed } : null, keyVersion: zkFileKeyVersion(fileId),
+    };
+}
+
+// Runs `run` while `files` (each from fileAsked) keep their vault's password. One the server refuses meanwhile, whoever
+// sent it, is let go of: a file that still waits for its turn does not send it again.
+async function keepingPasswords(files, run) {
+    const refused = (e) => files.forEach((of) => {
+        if (of.vault && of.vault.id === e.detail.vaultId && e.detail.is(of.password)) of.password = null;
+    });
+    document.addEventListener('dockvault:vault-password-refused', refused);
+    try {
+        return await run();
+    } finally {
+        document.removeEventListener('dockvault:vault-password-refused', refused);
+    }
+}
+
+async function downloadFile(fileId, fileName, of = fileAsked(fileId)) {
+    return keepingPasswords([of], () => transferGate.run(() => _downloadFile(fileId, fileName, of)));
 }
 
 // The downloads under way in this session: logout aborts them all.
 const _downloadsOfThisSession = new Set();
 
-async function _downloadFile(fileId, fileName) {
+async function _downloadFile(fileId, fileName, of = fileAsked(fileId)) {
     // A cancel handle for the download. Aborting it stops the in-flight fetch/read; the Standard
     // path below wires it to the progress tray's Cancel button. (This does not change the transfer
     // -- it just lets the user stop one.) Declared before the try so the catch can tell a
@@ -22166,15 +22199,14 @@ async function _downloadFile(fileId, fileName) {
     if (_pageEnded) return;
     _downloadsOfThisSession.add(_dlAbort);
     _sinkUnavailableReason = null;   // a fresh download; only this run's sink attempt may set it
-    const vault = state.currentVault;    // the file's, to the end of the download
-    const _finfo = (state.currentFiles || []).find(i => i.id === fileId) || {};
+    const vault = of.vault;
+    const _finfo = of.item || {};
     const _fsize = Number(_finfo.size) || 0;
     const _fmime = _finfo.mime_type || 'application/octet-stream';
     try {
         // Zero-knowledge: if we couldn't decrypt this item's NAME we also lack the DEK for
         // its content epoch, so a download can't be decrypted here — say so plainly.
-        const locked = (state.currentFiles || []).find(i => i.id === fileId && i.zkLocked);
-        if (locked) {
+        if (_finfo.zkLocked) {
             showError("This file is encrypted under a key version you don't have, so it can't be downloaded here.");
             return;
         }
@@ -22183,11 +22215,7 @@ async function _downloadFile(fileId, fileName) {
         // as they arrive and it is the accumulated parts that are held until the end. The reader
         // does hand over each record, so a byte count is available to whoever wants to show one.
         showInfo(`Downloading "${fileName}"…`);
-        // Build headers with auth + vault password if needed
-        const headers = { ...authHeaders(authToken) };
-        if (vault.has_password && state.vaultPassword) {
-            headers['X-Vault-Password'] = state.vaultPassword;
-        }
+        const headers = downloadHeaders(of);
 
         // No silent whole-file download: when streaming is NOT going to be attempted (an org forced
         // buffered, no service worker, or a plain-HTTP context -> state.downloadSink !== 'streaming'),
@@ -22272,7 +22300,7 @@ async function _downloadFile(fileId, fileName) {
 
         if (isZkVault(vault) && state.downloadSink === 'streaming') {
             const streamed = await zkTryStreamedDownload(
-                response, vault, zkFileKeyVersion(fileId), fileId, fileName, _dlAbort);
+                response, of, fileId, fileName, _dlAbort);
             if (streamed === true) {
                 showSuccess(`Downloading "${fileName}"`);
                 return;
@@ -22308,8 +22336,7 @@ async function _downloadFile(fileId, fileName) {
 
         let blob;
         if (isZkVault(vault)) {
-            try { blob = await zkMaybeDecryptResponse(response, vault,
-                zkFileKeyVersion(fileId), fileId); }
+            try { blob = await zkMaybeDecryptResponse(response, vault, of.keyVersion, fileId); }
             catch (e) {
                 showError(isCodedCryptoError(e) ? safeMessageForCode(e.code, 'unlock')
                     : (e && e.userMessage) || 'Failed to decrypt file.');
@@ -22348,11 +22375,13 @@ async function _downloadFile(fileId, fileName) {
             showInfo(`Download of "${fileName}" cancelled.`);
             return;
         }
+        _dlAbort.abort();                  // nothing more is read of an answer that cannot be used
         // A coded crypto failure keeps its cause off the console, as every crypto path does.
         console.error('Download failed:', errorKind(error));
-        // A refusal the server explained (a view-only share, a scoped credential) is shown in its words,
-        // and a coded crypto failure (a file or a grant from a newer version) in the contract's.
-        showError((error && error.refusal)
+        // A refusal the server explained (a view-only share, a scoped credential) is shown in its words, a key that
+        // could not be found in the page's own (zkResolveKey), and a coded crypto failure (a file or a grant from a
+        // newer version) in the contract's.
+        showError((error && (error.refusal || error.userMessage))
             || (isCodedCryptoError(error) ? safeMessageForCode(error.code, 'unlock') : 'Failed to download file'));
     } finally {
         _downloadsOfThisSession.delete(_dlAbort);
@@ -22795,7 +22824,8 @@ async function openFilePreview(fileId, fileName, mime, src) {
     // busy server is waited for) is drawn over nothing.
     const asked = ++_previewAsked, askedIn = _sessionsEnded;
     const shown = () => asked === _previewAsked && askedIn === _sessionsEnded;
-    const pv = (src && src.vault) || state.currentVault;
+    const of = fileAsked(fileId);
+    const pv = (src && src.vault) || of.vault;
     const pvPassword = src ? src.password : state.vaultPassword;
     const mayDownload = src ? typeof src.download === 'function' : vaultCapAllowed('file.download');
     document.getElementById('file-preview-title').textContent = fileName;
@@ -22813,7 +22843,9 @@ async function openFilePreview(fileId, fileName, mime, src) {
         // without the download capability, never downloads through the download route; a preview still sends the
         // file, and a view-only recipient previews only when the share lets view-only recipients view files).
         dlBtn.style.display = mayDownload ? '' : 'none';
-        dlBtn.onclick = src ? () => src.download() : () => downloadFile(fileId, fileName);
+        // Of the vault the preview is of, whatever opened below it, with the password held for it now where it is open.
+        dlBtn.onclick = src ? () => src.download() : () => downloadFile(fileId, fileName,
+            { ...of, password: isOpenVault(pv) ? _vaultPasswordFor(pv.id) : of.password });
     }
     modal.classList.add('active');
     if (viaShareNoPreview(pv)) {
@@ -22891,8 +22923,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
         // ciphertext and the plaintext to exist as whole buffers on the way there, and a video is
         // exactly the size where that matters.
         let blob = isZkVault(pv)
-            ? await zkMaybeDecryptResponse(resp, pv,
-                zkFileKeyVersion(fileId), fileId)
+            ? await zkMaybeDecryptResponse(resp, pv, of.keyVersion, fileId)
             : await resp.blob();
         if (!shown()) return;
 
@@ -24234,15 +24265,12 @@ const uploadManager = {
         if (tray) tray.remove();
     },
 
-    // The password typed for the vault open now goes only to that vault: an upload into another one (the chat's, into
-    // the person's main vault, or a row left running after moving to another vault) is never sent it.
+    // The password held for the upload's own vault, whatever vault is open by now. The one typed for the open vault goes
+    // only to that vault: an upload into another one (the chat's, into the person's main vault, or a row left running
+    // after moving to another vault) is never sent it.
     _vaultHeaders(vaultId) {
-        const h = { ...authHeaders(authToken) };
-        if (state.currentVault && state.currentVault.has_password && state.vaultPassword
-                && vaultId != null && String(state.currentVault.id) === String(vaultId)) {
-            h['X-Vault-Password'] = state.vaultPassword;
-        }
-        return h;
+        const password = _vaultPasswordFor(vaultId);
+        return { ...authHeaders(authToken), ...(password ? { 'X-Vault-Password': password } : {}) };
     },
 
     _newId() { return `up_${Date.now()}_${++this.seq}`; },
@@ -24811,7 +24839,7 @@ const uploadManager = {
         return this.run(it.id);
     },
 
-    // The vault's new password was given: what stopped for want of it goes on from where it was.
+    // The vault's password was given, the new one or again: what stopped for want of it goes on from where it was.
     vaultUnlocked(vaultId) {
         for (const it of [...this.items.values()]) {
             if (it.needsPassword && it.status === 'error' && String(it.vaultId) === String(vaultId)) {
@@ -25169,6 +25197,8 @@ const uploadManager = {
             if (it.needsPassword && state.vaultCovered && state.currentVault
                     && String(state.currentVault.id) === String(it.vaultId)) {
                 it.error = "The vault's password was changed. Enter the new one, and this upload goes on.";
+            } else if (it.needsPassword && !isOpenVault({ id: it.vaultId })) {
+                it.error = "The vault's password is needed. Open the vault again, and this upload goes on.";
             }
             this.render();
             if (it.watch) { const w = it.watch; it.watch = null; try { w.failed(it.error); } catch (_) { /* ignored */ } }

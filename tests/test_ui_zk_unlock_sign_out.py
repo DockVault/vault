@@ -279,9 +279,8 @@ def test_transfers_waiting_for_the_key_at_a_sign_out_leave_the_next_person_room(
     waits: the next person signs in on the tab, and a download and an upload in a vault of their own start and
     finish. None of the first person's six ends, and none of them begins a download after the sign-out.
 
-    Each of the five hands the browser its download as it begins, before it asks for the key (the file is streamed
-    into it as it is decrypted), so the browser holds five downloads of the first person when they sign out; nothing
-    is written into them, since the key never comes."""
+    Each of the five asks for the key before it hands the browser a download, so the browser holds none of the first
+    person's when they sign out: none that would stand there without an end, since the key never comes."""
     ada, ada_c = zk("admin")
     ben, ben_c = zk("admin")
     page = browser.new_context(base_url=BASE_URL, accept_downloads=True).new_page()
@@ -313,12 +312,8 @@ def test_transfers_waiting_for_the_key_at_a_sign_out_leave_the_next_person_room(
         assert page.evaluate("() => zkState.privateKey === null")
         expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=15000)
         page.wait_for_function("() => transferGate.active === 5 && transferGate.waiting === 1", timeout=15000)
-        # The browser has the five downloads: each of the five asked for the key right after handing it its download.
-        for _ in range(300):
-            if len(landed) == 5:
-                break
-            page.wait_for_timeout(50)
-        assert sorted(landed) == [f"first-{n}.txt" for n in range(5)], landed
+        page.wait_for_timeout(1000)                           # time for a download that did not wait for the key
+        assert landed == []
         assert page.evaluate(GATE) == [5, 1]
 
         # Answered only: this page's sign-out goes through its download service worker, where no route can hold it.

@@ -33,8 +33,9 @@ def _function(head: str) -> str:
     return APP[start:APP.index("\n}\n", start) + 3]
 
 
-# The download, and the headers it sends its request with.
-DOWNLOAD = _function("function authHeaders(token) {") + _function("async function _downloadFile(fileId, fileName) {")
+# The download, what it takes of the page, and the headers it sends its request with.
+DOWNLOAD = "".join(map(_function, ("function authHeaders(token) {", "function fileAsked(fileId) {",
+                                  "function downloadHeaders(of) {", "async function _downloadFile(")))
 READ = _function("async function readResponseWithProgress(response, onProgress) {")
 
 STAGE = r"""
@@ -56,7 +57,7 @@ const fetch = async () => {
              body: { getReader: () => ({ read: async () => pieces.shift() }) } };
 };
 const dvTryStandardStreamedDownload = async () => false, zkTryStreamedDownload = async () => false;
-const zkFileKeyVersion = () => 1;
+const zkFileKeyVersion = () => 1, _vaultPasswordFor = () => null;
 // What decrypting in the page gives back: a blob under the answer's type, as the shipped code makes it.
 const zkMaybeDecryptResponse = async () => new Blob([new Uint8Array(CONTENT)], { type: answerType });
 const isCodedCryptoError = () => false, safeMessageForCode = () => '';

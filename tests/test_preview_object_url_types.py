@@ -136,6 +136,8 @@ LIFTED = "\n".join([
     _block("function _renderNoInlinePreview(bodyEl) {", "\n}\n"),
     # The headers the preview sends its request with.
     _block("function authHeaders(token) {", "\n}\n"),
+    # What it takes of the page when it is opened.
+    _block("function fileAsked(fileId) {", "\n}\n"),
     PREVIEW,
     CLOSE,
 ])
@@ -170,7 +172,7 @@ const isZkVault = (v) => v && v.type === 'zero_knowledge';
 // What ecc_crypto.js adds around a file: 28 bytes at the front, and 28 to each piece of a megabyte.
 const SEALED = { V2_CONTENT_HEADER_BYTES: 28, V2_CONTENT_CHUNK_OVERHEAD: 28, V2_CONTENT_CHUNK_DEFAULT: 1048576 };
 const eccLib = () => SEALED;
-const zkFileKeyVersion = () => 1;
+const zkFileKeyVersion = () => 1, _vaultPasswordFor = () => null;
 async function zkMaybeDecryptResponse(resp) { return resp.blob(); }
 function _renderPreviewTooLarge() { branch = 'too-large'; }
 function _renderPdfNotInline() { branch = 'pdf-not-inline'; }

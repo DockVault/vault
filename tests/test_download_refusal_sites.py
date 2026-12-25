@@ -32,14 +32,14 @@ PRE_FETCH = "if (state.downloadSink !== 'streaming' && _fsize > MAX_BUFFERED_DOW
 
 
 def _download_src(js: str) -> str:
-    start = js.index("async function _downloadFile(fileId, fileName) {")
+    start = js.index("async function _downloadFile(")
     return js[start:js.index("\n}\n", start) + 3]
 
 
-def _auth_src(js: str) -> str:
-    """The headers the download sends its request with (the page's authHeaders)."""
-    start = js.index("function authHeaders(token) {")
-    return js[start:js.index("\n}\n", start) + 3]
+def _asked_src(js: str) -> str:
+    """What the download takes of the page, and the headers it sends its request with."""
+    heads = ("function authHeaders(token) {", "function fileAsked(fileId) {", "function downloadHeaders(of) {")
+    return "".join(js[js.index(h):js.index("\n}\n", js.index(h)) + 3] for h in heads)
 
 
 def _code(src: str) -> str:
@@ -68,7 +68,7 @@ const fetch = async (url, opts) => {
     return { ok: true, body: { cancel: async () => { cancelled++; } } }; };
 const dvTryStandardStreamedDownload = async () => streamAnswer;
 const zkTryStreamedDownload = async () => streamAnswer;
-const zkFileKeyVersion = () => 1;
+const zkFileKeyVersion = () => 1, _vaultPasswordFor = () => null;
 const zkMaybeDecryptResponse = async () => ({ plaintext: true });
 const isCodedCryptoError = () => false, safeMessageForCode = () => '';
 const downloadProgress = { start: () => 1, update() {}, done() {} };
@@ -116,7 +116,7 @@ def test_each_of_the_four_refusals_refuses_a_file_over_the_ceiling_and_lets_a_sm
     node = shutil.which("node")
     assert node, "Node is required: the shipped download path must not be skipped"
     js = APP_JS.read_text(encoding="utf-8")
-    done = subprocess.run([node, "-"], input=HARNESS % (_auth_src(js) + _download_src(js)), capture_output=True, text=True,
+    done = subprocess.run([node, "-"], input=HARNESS % (_asked_src(js) + _download_src(js)), capture_output=True, text=True,
                           encoding="utf-8", timeout=60, cwd=str(ROOT))
     assert done.returncode == 0, done.stdout + done.stderr
     assert done.stdout.strip(), "the harness ended without writing its result"

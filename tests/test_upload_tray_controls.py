@@ -1839,10 +1839,11 @@ def test_the_source_half_on_code_only():
 
 def test_the_open_vaults_password_goes_only_to_that_vault():
     """An upload into another vault than the one open (the chat's, into the person's main vault; a row left running
-    after moving to another vault) is never sent the password typed for the open one."""
+    after moving to another vault) is never sent the password typed for the open one, but the one held for its own.
+    What it sends, run: test_a_transfer_goes_to_its_own_vault.py."""
     js = APP_JS.read_text(encoding="utf-8")
     headers = _code(js, "_vaultHeaders(vaultId) {")
-    assert "String(state.currentVault.id) === String(vaultId)" in headers and "vaultId != null" in headers
+    assert "_vaultPasswordFor(vaultId)" in headers and "currentVault" not in headers
     # (mutation: drop the vault argument from any call -> red.)
     assert "_vaultHeaders()" not in js
     assert js.count("this._vaultHeaders(it.vaultId)") >= 10

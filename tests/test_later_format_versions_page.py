@@ -81,8 +81,7 @@ const said = [];
 const showError = m => said.push('error:' + m), showInfo = () => {{}}, showSuccess = m => said.push('ok:' + m);
 const formatBytes = n => n + ' B';
 const isZkVault = () => true;
-const zkFileKeyVersion = () => 1;
-const zkDownloadHeaders = () => ({{}});
+const zkFileKeyVersion = () => 1, _vaultPasswordFor = () => null;
 const downloadProgress = {{ start: () => 1, update() {{}}, done() {{}} }};
 const readResponseWithProgress = async r => r.blob();
 const dvTryStandardStreamedDownload = async () => false;
@@ -164,7 +163,9 @@ def downloads() -> dict:
     js = APP_JS.read_text(encoding="utf-8")
     functions = "\n".join(_fn(js, head) for head in (
         "function authHeaders(token) {",
-        "async function _downloadFile(fileId, fileName) {",
+        "function fileAsked(fileId) {",
+        "function downloadHeaders(of) {",
+        "async function _downloadFile(",
         "async function zkTryStreamedDownload(",
         "async function zkMaybeDecryptResponse(",
         "async function zkMaybeDecryptBlob(",

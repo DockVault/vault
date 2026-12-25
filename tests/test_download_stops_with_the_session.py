@@ -30,8 +30,9 @@ def _object(head: str) -> str:
     return APP[start:APP.index("\n};\n", start) + 4]
 
 
-# The download, and the headers it sends its request with.
-DOWNLOAD = _function("function authHeaders(token) {") + _function("async function _downloadFile(fileId, fileName) {")
+# The download, what it takes of the page, and the headers it sends its request with.
+DOWNLOAD = "".join(map(_function, ("function authHeaders(token) {", "function fileAsked(fileId) {",
+                                  "function downloadHeaders(of) {", "async function _downloadFile(")))
 SINK = _function("async function dvOpenDownloadSink({ filename, size, mime }) {")
 ZK_STREAM = _function("async function zkTryStreamedDownload(")
 PROGRESS = _object("const downloadProgress = {")
@@ -79,7 +80,7 @@ const fetch = async (url, opts) => {
 let duringStream = null;
 const dvTryStandardStreamedDownload = async () => { if (duringStream) duringStream(); return false; };
 const zkTryStreamedDownload = async () => { if (duringStream) duringStream(); return false; };
-const zkFileKeyVersion = () => 1;
+const zkFileKeyVersion = () => 1, _vaultPasswordFor = () => null;
 const zkMaybeDecryptResponse = async () => new Blob([new Uint8Array([1, 2, 3, 4])]);
 const isCodedCryptoError = () => false, safeMessageForCode = () => '';
 const downloadProgress = { start: () => 1, update() {}, done() {} };
@@ -216,7 +217,7 @@ def test_a_sink_whose_handshake_ends_after_the_sign_out_starts_no_download():
 
 ZK_STAGE = r"""
 const API_BASE = '', ZK_RESUME_ATTEMPTS = 3;
-const zkDownloadHeaders = () => ({ 'Authorization': 'Bearer t' });
+const downloadHeaders = () => ({ 'Authorization': 'Bearer t' });
 const isCodedCryptoError = () => false;
 const zkResolveKey = async () => ({ dek: 'k', context: 'c' });
 const sinkSaid = [];
@@ -247,7 +248,7 @@ const leg = async (stopDuringRead) => {
     reads = 0; asked.length = 0; sinkSaid.length = 0;
     const ctl = new AbortController();
     beforeBreak = stopDuringRead ? () => ctl.abort() : null;
-    const result = await zkTryStreamedDownload(response, { id: 'V' }, 1, 'f', 'ana.bin', ctl);
+    const result = await zkTryStreamedDownload(response, { vault: { id: 'V' }, keyVersion: 1 }, 'f', 'ana.bin', ctl);
     return { result, asked: [...asked], sink: [...sinkSaid] };
 };
 """
