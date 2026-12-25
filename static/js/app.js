@@ -8358,6 +8358,7 @@ async function generateTempCreds(options = {}) {
     _tcGenerating = true;
     const submitBtn = document.querySelector('#generate-temp-creds-form button[type="submit"]');
     if (submitBtn) submitBtn.disabled = true;
+    const opened = _tcModalLoadSeq;                 // the dialog may be opened again, for another credential, meanwhile
     try {
         const body = {};
         if (options.validity_minutes != null) {
@@ -8384,15 +8385,16 @@ async function generateTempCreds(options = {}) {
         // catch below keeps the generate modal open so the operator's entered scope/note/passwords
         // survive a recoverable error.
         closeModal();
-        showTempCredsModal(creds);
+        showTempCredsModal(creds, opened !== _tcModalLoadSeq);
 
         // Reload active credentials after a short delay
         setTimeout(() => loadTempCreds(), 1000);
     } catch (error) {
-        _tcShowError('Failed to generate credentials: ' + error.message);
+        if (opened === _tcModalLoadSeq) _tcShowError('Failed to generate credentials: ' + error.message);
+        else showError('The temporary credential you asked for before was not made: ' + error.message);
     } finally {
         _tcGenerating = false;
-        if (submitBtn) submitBtn.disabled = false;
+        if (submitBtn && opened === _tcModalLoadSeq) submitBtn.disabled = false;
     }
 }
 
@@ -8412,8 +8414,8 @@ function _tcSftpRuns(fresh) {
     return _tcSftpAsk;
 }
 
-// Show temp credentials in a modal
-function showTempCredsModal(creds) {
+// Show temp credentials in a modal. ``late``: the form was opened again before they came, so it is said whose they are.
+function showTempCredsModal(creds, late) {
     // The server says where SFTP clients reach it -- the published port, and a host when one is
     // advertised; otherwise the address this page was loaded from is the one that works.
     const sftpHost = creds.sftp_host || window.location.hostname;
@@ -8457,7 +8459,7 @@ function showTempCredsModal(creds) {
     const inside = document.createElement('div');
     inside.innerHTML = `
         <div class="alert alert-warning mb-md">
-            ${iconSvg('alert-triangle', 'icon-sm')}<div class="alert-content"><strong>Copy these now.</strong> The password${hasPasscodes ? ' and vault passcode(s)' : ''} ${hasPasscodes ? 'are' : 'is'} shown once and can't be retrieved later.</div>
+            ${iconSvg('alert-triangle', 'icon-sm')}<div class="alert-content"><strong>Copy these now.</strong> The password${hasPasscodes ? ' and vault passcode(s)' : ''} ${hasPasscodes ? 'are' : 'is'} shown once and can't be retrieved later.${late ? ' They are for the credential you asked for before you opened the form again.' : ''}</div>
         </div>
         ${field('Username', creds.temp_username || 'N/A')}
         ${field('Password', creds.credential || 'N/A', true)}
@@ -29241,12 +29243,41 @@ function openNoteShare(id) {
 
 function _npEl(id) { return document.getElementById(id); }
 
+// A link form (for a note, a file or folder, an upload link) is the form of one item, one for each opening: what is
+// asked for in it is for that item, and its answer is shown there only. The address of one item in the form of
+// another would be sent to somebody as the link to that one.
+function _linkFormStands(modalId, form, opened) {
+    const modal = document.getElementById(modalId);
+    return form === opened && !!modal && modal.classList.contains('active');
+}
+
+// The answer came and its form is not there any more: say which link it was, and where it stands, not its address.
+function _sayLinkMadeLate(which, where, copySaved) {
+    if (copySaved) { showSuccess(`${which} was made. You find it ${where}.`); return; }
+    showToast(`${which} was made. You find it ${where}, but its address can no longer be shown. `
+        + 'Delete it there and make a new one.', 'warning');
+}
+
+function _sayNoLinkLate(which, e) {
+    showError(`${which} was not made: ${(e && e.message) || 'the server gave no reason.'}`);
+}
+
+// What was typed for one link never goes out with the next.
+function _emptyLinkFields(prefix) {
+    ['pin', 'password', 'message'].forEach((field) => {
+        const el = document.getElementById(prefix + '-' + field);
+        if (el) el.value = '';
+    });
+}
+
 async function openNotePublicLink(id) {
-    state.shareNoteId = id;
+    const form = state.noteLinkForm = { id };
     if (!state._noteLinkPolicy) {
         try { state._noteLinkPolicy = await apiRequest('/note-link-policy', { silent: true }); }
         catch (_) { state._noteLinkPolicy = { enabled: false, tags: [] }; }
     }
+    if (state.noteLinkForm !== form) return;        // another one was asked for meanwhile
+    _emptyLinkFields('note-public');
     const policy = state._noteLinkPolicy || { enabled: false, tags: [] };
     _npEl('note-public-form').hidden = false;
     _npEl('note-public-result').hidden = true;
@@ -29345,7 +29376,7 @@ function _npNeverChecked() {
 
 function _notePublicPayload() {
     const t = _notePublicSelectedTag();
-    const p = { note_id: state.shareNoteId, tag_id: t.id };
+    const p = { note_id: state.noteLinkForm.id, tag_id: t.id };
     const tok = parseInt(_npEl('note-public-token-len').value, 10);
     if (Number.isFinite(tok)) p.token_len = tok;
     const kind = _npEl('note-public-secret').value;
@@ -29389,9 +29420,18 @@ async function submitNotePublicLink() {
     ]);
     if (limit) { if (err) { err.textContent = limit; err.hidden = false; } return; }
     const btn = _npEl('note-public-create');
+    const form = state.noteLinkForm;
+    const here = () => _linkFormStands('note-public-link-modal', form, state.noteLinkForm);
+    const note = (state.notes || []).find(n => n.id === form.id);
+    const which = `The link for the note "${(note && note.title) || 'Untitled'}"`;
     btn.disabled = true;
     try {
         const link = await apiRequest('/note-links', { method: 'POST', body: JSON.stringify(_notePublicPayload()) });
+        if (!here()) {
+            _sayLinkMadeLate(which, 'on the Notes page, under Shared', (await _saveLinkReCopy('note', link)).saved);
+            loadNotes();
+            return;
+        }
         const url = window.location.origin + (link.url_path || ('/l/' + link.token));
         state._lastPublicLinkUrl = url;
         _npEl('note-public-form').hidden = true;
@@ -29400,12 +29440,16 @@ async function submitNotePublicLink() {
         btn.hidden = true;
         // Show the token FIRST (above), THEN try to save the owner-encrypted re-copy. A failure here
         // never fails creation or hides the token -- the link just stays one-time-show.
-        _setLinkReCopyNote('note-public-result', await _saveLinkReCopy('note', link));
-        if (_npEl('note-public-cancel')) _npEl('note-public-cancel').hidden = true;
-        if (_npEl('note-public-done')) _npEl('note-public-done').hidden = false;
+        const copy = await _saveLinkReCopy('note', link);
+        if (state.noteLinkForm === form) {
+            _setLinkReCopyNote('note-public-result', copy);
+            if (_npEl('note-public-cancel')) _npEl('note-public-cancel').hidden = true;
+            if (_npEl('note-public-done')) _npEl('note-public-done').hidden = false;
+        }
         // Refresh so the new link shows on the "Shared" tab without a page reload.
         loadNotes();
     } catch (e) {
+        if (!here()) { _sayNoLinkLate(which, e); return; }
         if (err) { err.textContent = (e && e.message) || 'Could not create the link.'; err.hidden = false; }
         btn.disabled = false;
     }
@@ -29452,8 +29496,10 @@ function _pflTagsForTarget(targetType) {
 
 async function openPublicFileLink(vaultId, targetType, targetId, targetName) {
     if (!vaultId || !targetId) { showError('Open the item first.'); return; }
-    state._pflTarget = { vaultId, targetType, targetId, targetName: targetName || 'this item' };
+    const target = state._pflTarget = { vaultId, targetType, targetId, targetName: targetName || 'this item' };
     if (!state._pflPolicy) { await refreshPublicFileLinkAvailability(); }
+    if (state._pflTarget !== target) return;        // another one was asked for meanwhile
+    _emptyLinkFields('pfl');
     const nameEl = _pflEl('pfl-target-name'); if (nameEl) nameEl.textContent = state._pflTarget.targetName;
     _pflEl('pfl-form').hidden = false;
     _pflEl('pfl-result').hidden = true;
@@ -29559,9 +29605,17 @@ async function submitPublicFileLink() {
         [_pflEl('pfl-max-uses'), 'The number of downloads', ''],
     ]);
     if (limit) { if (err) { err.textContent = limit; err.hidden = false; } return; }
-    const btn = _pflEl('pfl-create'); btn.disabled = true;
+    const btn = _pflEl('pfl-create');
+    const target = state._pflTarget;
+    const here = () => _linkFormStands('public-file-link-modal', target, state._pflTarget);
+    const which = `The link for the ${target.targetType} "${target.targetName}"`;
+    btn.disabled = true;
     try {
         const link = await apiRequest('/public-links', { method: 'POST', body: JSON.stringify(_pflPayload()) });
+        if (!here()) {
+            _sayLinkMadeLate(which, 'in its vault, under Public links', (await _saveLinkReCopy('public', link)).saved);
+            return;
+        }
         const url = window.location.origin + (link.url_path || ('/p/' + link.token));
         state._lastPflUrl = url;
         _pflEl('pfl-form').hidden = true;
@@ -29569,10 +29623,13 @@ async function submitPublicFileLink() {
         _pflEl('pfl-link-value').value = url;
         btn.hidden = true;
         // Show the token FIRST (above), THEN best-effort save the owner-encrypted re-copy.
-        _setLinkReCopyNote('pfl-result', await _saveLinkReCopy('public', link));
+        const copy = await _saveLinkReCopy('public', link);
+        if (state._pflTarget !== target) return;
+        _setLinkReCopyNote('pfl-result', copy);
         if (_pflEl('pfl-cancel')) _pflEl('pfl-cancel').hidden = true;
         if (_pflEl('pfl-done')) _pflEl('pfl-done').hidden = false;
     } catch (e) {
+        if (!here()) { _sayNoLinkLate(which, e); return; }
         if (err) { err.textContent = (e && e.message) || 'Could not create the link.'; err.hidden = false; }
         btn.disabled = false;
     }
@@ -30364,6 +30421,7 @@ function _rcShowMoveResult(r, out) {
 
 // ---- Owner: create a receiver -------------------------------------------------------------------
 async function openReceiverCreate() {
+    state._rcForm = {};
     // Asked afresh each time: the notice says how much of the owner's storage is left now.
     await refreshReceiverAvailability();
     const policy = state._receiverPolicy || { enabled: false, tags: [] };
@@ -30374,7 +30432,8 @@ async function openReceiverCreate() {
     if (_rcEl('rc-cancel')) _rcEl('rc-cancel').hidden = false;
     if (_rcEl('rc-done')) _rcEl('rc-done').hidden = true;
     const err = _rcEl('rc-error'); if (err) err.hidden = true;
-    ['rc-label', 'rc-pin', 'rc-password', 'rc-max-uploads', 'rc-retention-days'].forEach(id => { const e = _rcEl(id); if (e) e.value = ''; });
+    _emptyLinkFields('rc');
+    ['rc-label', 'rc-max-uploads', 'rc-retention-days'].forEach(id => { const e = _rcEl(id); if (e) e.value = ''; });
     const sel = _rcEl('rc-tag'); sel.replaceChildren();
     const tags = policy.tags || [];
     if (!tags.length) {
@@ -30504,7 +30563,11 @@ async function submitReceiver() {
     if (limit) { if (err) { err.textContent = limit; err.hidden = false; } return; }
     const payload = _rcPayload();
     if (!payload.max_total_bytes) { if (err) { err.textContent = 'Enter a total upload budget (MB).'; err.hidden = false; } return; }
-    const btn = _rcEl('rc-create'); btn.disabled = true;
+    const btn = _rcEl('rc-create');
+    const form = state._rcForm;
+    const here = () => _linkFormStands('receiver-create-modal', form, state._rcForm);
+    const which = 'The upload link' + (payload.label ? ` "${payload.label}"` : '');
+    btn.disabled = true;
     try {
         const rec = await apiRequest('/receivers', { method: 'POST', body: JSON.stringify(payload) });
         const url = window.location.origin + (rec.url_path || ('/u/' + rec.token));
@@ -30513,12 +30576,18 @@ async function submitReceiver() {
         // created in this session. In memory only: the server stores the token hashed and cannot
         // give it back, and writing it to disk here would quietly undo that.
         rcSessionUrls[rec.id] = url;
-        _rcShowLinkOnce(url, 'Create an upload link');
+        // Left meanwhile: its card has Copy link for as long as this page is open.
+        if (here()) _rcShowLinkOnce(url, 'Create an upload link');
+        else _sayLinkMadeLate(which, 'under Upload links', true);
         // Wrapped to the owner's own key when there is one, so the link can be copied again later.
         _saveLinkReCopy('receiver', { id: rec.id, token: rec.token, owner_id: currentUser && currentUser.id })
-            .then((rc) => { _setLinkReCopyNote('rc-result', rc); if (rc.saved) loadMyReceivers(); });
+            .then((rc) => {
+                if (_rcEl('rc-link-value').value === url) _setLinkReCopyNote('rc-result', rc);
+                if (rc.saved) loadMyReceivers();
+            });
         loadMyReceivers();
     } catch (e) {
+        if (!here()) { _sayNoLinkLate(which, e); return; }
         if (err) { err.textContent = (e && e.message) || 'Could not create the upload link.'; err.hidden = false; }
         btn.disabled = false;
     }
@@ -30570,9 +30639,18 @@ async function rcReplaceLink(r) {
         const url = window.location.origin + (res.url_path || ('/u/' + res.token));
         rcSessionUrls[r.id] = url;
         state._lastRcUrl = url;
-        _rcShowLinkOnce(url, 'New upload link');
+        // The dialog may be in use for another upload link by now.
+        if (_rcEl('receiver-create-modal').classList.contains('active')) {
+            showSuccess(`The new address of "${r.label || 'Upload link'}" is ready. Copy it from its card.`);
+        } else {
+            state._rcForm = null;                   // nor is it the form of one that is still being made
+            _rcShowLinkOnce(url, 'New upload link');
+        }
         _saveLinkReCopy('receiver', { id: r.id, token: res.token, owner_id: currentUser && currentUser.id })
-            .then((rc) => { _setLinkReCopyNote('rc-result', rc); if (rc.saved) loadMyReceivers(); });
+            .then((rc) => {
+                if (_rcEl('rc-link-value').value === url) _setLinkReCopyNote('rc-result', rc);
+                if (rc.saved) loadMyReceivers();
+            });
         loadMyReceivers();
     } catch (e) {
         showError((e && e.message) || 'Could not replace the link.');
