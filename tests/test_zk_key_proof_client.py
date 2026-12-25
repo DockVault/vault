@@ -128,8 +128,8 @@ def test_locking_empties_the_proof_key_cache():
 
 def test_removing_someone_is_never_held_up_by_the_proof():
     revoke = _function("revokeVaultPermission")
-    fallback = revoke[revoke.index("await zkRekeyForRevoke(state.currentVault.id, userId);"):]
-    fallback = fallback[:fallback.index("await apiRequest(`/vaults/${state.currentVault.id}/permissions/${userId}`")]
+    fallback = revoke[revoke.index("await zkRekeyForRevoke(vault.id, userId);"):]
+    fallback = fallback[:fallback.index("await apiRequest(`/vaults/${vault.id}/permissions/${userId}`")]
     assert "zkIsKeyProofRefusal(e) && await showConfirm(" in fallback
     assert "'Remove access now without rotating'" in fallback
     assert "rotate = false;" in fallback and "Access was NOT revoked" in fallback

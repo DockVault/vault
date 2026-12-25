@@ -416,7 +416,7 @@ def _function(name):
 
 def test_the_share_dialog_shows_a_ticked_recipients_key_for_a_zero_knowledge_vault():
     render = _function("renderVaultGrantList")
-    zk = render[render.index("if (isZkVault(state.currentVault)) {"):]
+    zk = render[render.index("if (isZkVault(vaultGrantState.vault)) {"):]
     zk = zk[:zk.index("label.append(")]
     assert "if (cb.checked) { showGrantRecipientKey(u.id, keyInfo); return; }" in zk
     show = _function("showGrantRecipientKey")

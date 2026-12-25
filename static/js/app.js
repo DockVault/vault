@@ -20251,6 +20251,8 @@ function zkRenderKeyDetails(vault, summary) {
 // someone else and something about it failed, the owner is offered to remove that person in the same step.
 async function zkOwnerResetFromDetails(vault, summary) {
     if (!vault || !zkIsCurrentVaultOwner(vault.id)) return;
+    const headers = {};
+    if (vault.has_password && state.vaultPassword) headers['X-Vault-Password'] = state.vaultPassword;
     const ok = await showConfirm(
         "Reset this vault's key? A new key is made and given to every remaining member, and the files already "
         + "in the vault stay readable. Use this when the vault's key check is damaged or a member's key does "
@@ -20274,8 +20276,6 @@ async function zkOwnerResetFromDetails(vault, summary) {
     try {
         await zkRekeyForRevoke(vault.id, remove, { ownerReset: true });
         if (remove) {
-            const headers = {};
-            if (vault.has_password && state.vaultPassword) headers['X-Vault-Password'] = state.vaultPassword;
             await apiRequest(`/vaults/${vault.id}/permissions/${remove}`, { method: 'DELETE', headers });
         }
     } catch (e) {
@@ -26774,8 +26774,46 @@ function vaultMemberPerson(id, username, options) {
 }
 
 // Load vault permissions tab
+// Whether ``vault`` is still the one that is open. An answer can take a minute while the server is busy.
+function isOpenVault(vault) {
+    return !!state.currentVault && state.currentVault.id === vault.id;
+}
+
+// What is chosen beside a name, or in a dialog, is for the vault that was shown there (``vault``), never for the one that
+// happens to be open when it is pressed. With another one open nothing is sent, and the page says so.
+function mayChangeAccessOf(vault) {
+    if (isOpenVault(vault)) return true;
+    showError(`"${vault.name}" is no longer the open vault, so nothing was changed. Open it again to change who has access.`);
+    return false;
+}
+
+// ``box`` lists who has access to ``vault``: what stood there for another vault goes at once. What somebody chooses
+// beside a name is done to the vault that is open, so nobody of another one may stand there, not even for a moment.
+function listsAccessTo(vault, box, waiting) {
+    if (box.dataset.vaultId === vault.id) return;
+    box.dataset.vaultId = vault.id;
+    box.replaceChildren(waiting);
+}
+
+// In place of a list that could not be read (``error``): that is said, with a way to ask again, and never that there is
+// nothing in it. One the person may not read, or that is gone, has the server's reason, and nothing to ask again.
+function listNotLoaded(text, error, again) {
+    const refused = !!error && (error.status === 403 || error.status === 404);
+    const box = _el('div', 'alert alert-error flex-wrap items-center justify-between list-not-loaded');
+    box.setAttribute('role', 'alert');
+    box.appendChild(_el('span', null, refused ? serverSaid(error, text) : text));
+    if (!refused) {
+        const btn = _el('button', 'btn btn-sm btn-secondary', 'Try again');
+        btn.type = 'button';
+        btn.addEventListener('click', () => { btn.disabled = true; again(); });
+        box.appendChild(btn);
+    }
+    return box;
+}
+
 async function loadVaultPermissions() {
     if (!state.currentVault) return;
+    const vault = state.currentVault;
 
     // Department (group) access section is loaded alongside the per-user table.
     loadVaultGroupAccess();
@@ -26787,7 +26825,12 @@ async function loadVaultPermissions() {
 
     const tbody = document.getElementById('permissions-table-body');
     if (!tbody) return;
-    
+    const waiting = document.createElement('tr');
+    const said = _el('td', 'text-secondary text-sm', 'Loading who has access…');
+    said.colSpan = 6;
+    waiting.appendChild(said);
+    listsAccessTo(vault, tbody, waiting);
+
     try {
         // Build headers with vault password if needed
         const headers = {};
@@ -26795,8 +26838,9 @@ async function loadVaultPermissions() {
             headers['X-Vault-Password'] = state.vaultPassword;
         }
         
-        const permissions = await apiRequest(`/vaults/${state.currentVault.id}/permissions`, { headers, whenFree: true });
-        
+        const permissions = await apiRequest(`/vaults/${vault.id}/permissions`, { headers, whenFree: true });
+        if (!isOpenVault(vault)) return;
+
         if (!permissions || permissions.length === 0) {
             tbody.innerHTML = `
                 <tr>
@@ -26861,7 +26905,7 @@ async function loadVaultPermissions() {
         tbody.querySelectorAll('button[data-action="revoke-permission"]').forEach(btn => {
             btn.addEventListener('click', () => {
                 const userId = btn.getAttribute('data-user-id');
-                revokeVaultPermission(userId);
+                revokeVaultPermission(userId, vault);
             });
         });
 
@@ -26869,30 +26913,31 @@ async function loadVaultPermissions() {
         // new level updates the existing entry in place (no revoke/re-add dance).
         tbody.querySelectorAll('select.perm-level-select').forEach(sel => {
             sel.addEventListener('change', () => {
-                changeVaultPermissionLevel(sel.getAttribute('data-user-id'), sel.value);
+                changeVaultPermissionLevel(sel.getAttribute('data-user-id'), sel.value, vault);
             });
         });
 
     } catch (error) {
         console.error('Failed to load permissions:', errorKind(error));
-        tbody.innerHTML = `
-            <tr>
-                <td colspan="6" style="text-align: center; padding: 20px; color: var(--error);">
-                    Failed to load permissions
-                </td>
-            </tr>
-        `;
+        if (!isOpenVault(vault)) return;
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 6;
+        cell.appendChild(listNotLoaded('Who has access could not be loaded.', error, loadVaultPermissions));
+        row.appendChild(cell);
+        tbody.replaceChildren(row);
     }
 }
 
 // Change an existing member's access level in place (read <-> read/write).
-async function changeVaultPermissionLevel(userId, level) {
+async function changeVaultPermissionLevel(userId, level, vault) {
+    if (!mayChangeAccessOf(vault)) return;
     try {
         const headers = {};
-        if (state.currentVault.has_password && state.vaultPassword) {
+        if (vault.has_password && state.vaultPassword) {
             headers['X-Vault-Password'] = state.vaultPassword;
         }
-        await apiRequest(`/vaults/${state.currentVault.id}/permissions`, {
+        await apiRequest(`/vaults/${vault.id}/permissions`, {
             method: 'POST',
             headers,
             body: JSON.stringify({ user_id: userId, level })
@@ -26906,8 +26951,9 @@ async function changeVaultPermissionLevel(userId, level) {
 }
 
 // Revoke vault permission
-async function revokeVaultPermission(userId) {
-    const zk = isZkVault(state.currentVault);
+async function revokeVaultPermission(userId, vault) {
+    if (!mayChangeAccessOf(vault)) return;
+    const zk = isZkVault(vault);
     // Zero-knowledge: rotating the key hands whoever rotates it the new key, so only someone who
     // holds the key may do it (the server refuses anyone else), and nobody rotates themselves out.
     // Anyone else who may manage the vault removes the access alone: the server switches off the
@@ -26918,7 +26964,7 @@ async function revokeVaultPermission(userId) {
         // Removing without a rotation is the weaker path, so it is taken only when the answer is
         // that this user does not hold the key, never because the check itself failed.
         try {
-            rotate = (await zkVaultKeyStatus(state.currentVault.id)).holdsKey;
+            rotate = (await zkVaultKeyStatus(vault.id)).holdsKey;
         } catch (_) {
             showError("Nothing was changed: whether you hold this vault's key could not be "
                 + 'checked. Please try again.');
@@ -26940,12 +26986,14 @@ async function revokeVaultPermission(userId) {
             + 'be treated as already seen.';
     }
     const confirmed = await showConfirm(message, 'Revoke Permission');
-    if (!confirmed) return;
+    if (!confirmed || !mayChangeAccessOf(vault)) return;
 
+    // From here on it is done to this vault to its end, whatever is opened meanwhile: a key that was rotated for
+    // somebody's removal goes with the removal.
     try {
         // Build headers with vault password if needed
         const headers = {};
-        if (state.currentVault.has_password && state.vaultPassword) {
+        if (vault.has_password && state.vaultPassword) {
             headers['X-Vault-Password'] = state.vaultPassword;
         }
 
@@ -26956,7 +27004,7 @@ async function revokeVaultPermission(userId) {
         // Without the key, the DELETE below is the whole removal (see above).
         if (rotate) {
             try {
-                await zkRekeyForRevoke(state.currentVault.id, userId);
+                await zkRekeyForRevoke(vault.id, userId);
             } catch (e) {
                 const why = e && e.message ? e.message : String(e);
                 // Removing someone is never held up by the key proof: when the rotation cannot be
@@ -26976,7 +27024,7 @@ async function revokeVaultPermission(userId) {
             }
         }
 
-        await apiRequest(`/vaults/${state.currentVault.id}/permissions/${userId}`, {
+        await apiRequest(`/vaults/${vault.id}/permissions/${userId}`, {
             method: 'DELETE',
             headers
         });
@@ -26998,6 +27046,8 @@ async function revokeVaultPermission(userId) {
 async function loadVaultGroupAccess() {
     const el = document.getElementById('vault-group-access-list');
     if (!el || !state.currentVault) return;
+    const vault = state.currentVault;
+    listsAccessTo(vault, el, _el('div', 'text-tertiary text-sm p-sm', 'Loading which departments have access…'));
     // Zero-knowledge vaults can't be shared to a department: a group has no key,
     // so the server rejects group grants. Explain it instead of showing dead UI;
     // sharing is per-user (the DEK is wrapped to each recipient).
@@ -27018,13 +27068,14 @@ async function loadVaultGroupAccess() {
         // would be refused, and every refusal is recorded as a refused administrator action.
         const isAdmin = currentUser && currentUser.role === 'admin';
         const [access, groups] = await Promise.all([
-            apiRequest(`/vaults/${state.currentVault.id}/group-access`, { silent: true }).catch(() => []),
-            isAdmin ? apiRequest('/groups', { silent: true }).catch(() => []) : callerDepartments()
+            apiRequest(`/vaults/${vault.id}/group-access`, { silent: true, whenFree: true }),
+            isAdmin ? apiRequest('/groups', { silent: true, whenFree: true }).catch(() => null) : callerDepartments()
         ]);
         const accessList = Array.isArray(access) ? access : [];
         const accessIds = new Set(accessList.map(a => a.group_id));
         // Where people share only with their contacts no department is given access (the server refuses it).
         if (typeof AccountPages !== 'undefined') await AccountPages.discoveryPolicy();
+        if (!isOpenVault(vault)) return;
         const oneByOne = sharingWithContactsOnly();
         const addable = oneByOne ? [] : (Array.isArray(groups) ? groups : []).filter(g => !accessIds.has(g.id));
         // Department access rendered as the SAME .data-table as the per-user permissions table:
@@ -27064,14 +27115,18 @@ async function loadVaultGroupAccess() {
                 </tbody>
             </table>`;
         } else {
-            const noneExist = currentUser.role === 'admin' && (Array.isArray(groups) ? groups : []).length === 0;
+            const noneExist = currentUser.role === 'admin' && Array.isArray(groups) && groups.length === 0;
             body = `<div class="text-tertiary text-sm p-sm">${noneExist
                 ? 'No departments exist yet. Create departments in the admin Groups area, then grant them access here.'
-                : 'No departments have access yet — only the owner and individually-added users can open this vault. Use “Add a department” above to grant a whole department access.'}</div>`;
+                : 'No departments have access yet — only the owner and individually-added users can open this vault.'
+                    + (groups ? ' Use “Add a department” above to grant a whole department access.' : '')}</div>`;
         }
         if (oneByOne && !accessList.length) body = '';      // no word of adding one: the note below says why
         el.replaceChildren();
         el.insertAdjacentHTML('beforeend', addRow + body);
+        if (!groups && !oneByOne) {
+            el.prepend(listNotLoaded('The departments you can add could not be loaded.', null, loadVaultGroupAccess));
+        }
         if (oneByOne) {
             // Said in the server's own words (app/core/contacts.py, CONTACTS_ONLY_DEPARTMENT).
             const note = document.createElement('p');
@@ -27084,18 +27139,19 @@ async function loadVaultGroupAccess() {
         if (addBtn) addBtn.onclick = () => {
             const gid = document.getElementById('vga-group-select').value;
             const perm = document.getElementById('vga-perm-select').value;
-            if (gid) addVaultGroupAccess(gid, perm);
+            if (gid) addVaultGroupAccess(gid, perm, vault);
         };
         // Inline access change — grant endpoint upserts, so re-POSTing updates in place (matches users).
         el.querySelectorAll('select.vga-level-select').forEach(sel => {
-            sel.addEventListener('change', () => addVaultGroupAccess(sel.dataset.groupId, sel.value));
+            sel.addEventListener('change', () => addVaultGroupAccess(sel.dataset.groupId, sel.value, vault));
             // A department's access is not changed where people are given access one by one: it may only go.
             if (oneByOne) sel.disabled = true;
         });
-        el.querySelectorAll('.vga-remove').forEach(b => { b.onclick = () => removeVaultGroupAccess(b.dataset.groupId); });
+        el.querySelectorAll('.vga-remove').forEach(b => { b.onclick = () => removeVaultGroupAccess(b.dataset.groupId, vault); });
         el.querySelectorAll('.vga-members').forEach(b => { b.onclick = () => openGroupMembersModal(b.dataset.groupId, b.dataset.groupName); });
     } catch (e) {
-        el.innerHTML = `<div class="alert alert-error">Failed to load department access: ${escapeHtml(e.message)}</div>`;
+        if (!isOpenVault(vault)) return;
+        el.replaceChildren(listNotLoaded('Which departments have access could not be loaded.', e, loadVaultGroupAccess));
     }
 }
 
@@ -27108,17 +27164,19 @@ async function callerDepartments() {
     } catch (_) { return []; }
 }
 
-async function addVaultGroupAccess(groupId, permission) {
+async function addVaultGroupAccess(groupId, permission, vault) {
+    if (!mayChangeAccessOf(vault)) return;
     try {
-        await apiRequest(`/vaults/${state.currentVault.id}/group-access`, { method: 'POST', body: JSON.stringify({ group_id: groupId, permission }) });
+        await apiRequest(`/vaults/${vault.id}/group-access`, { method: 'POST', body: JSON.stringify({ group_id: groupId, permission }) });
         showSuccess('Department access granted');
         await loadVaultGroupAccess();
     } catch (e) { showError('Failed to grant access: ' + e.message); }
 }
 
-async function removeVaultGroupAccess(groupId) {
+async function removeVaultGroupAccess(groupId, vault) {
+    if (!mayChangeAccessOf(vault)) return;
     try {
-        await apiRequest(`/vaults/${state.currentVault.id}/group-access/${groupId}`, { method: 'DELETE' });
+        await apiRequest(`/vaults/${vault.id}/group-access/${groupId}`, { method: 'DELETE' });
         showSuccess('Department access revoked');
         await loadVaultGroupAccess();
     } catch (e) { showError('Failed to revoke access: ' + e.message); }
@@ -27181,7 +27239,7 @@ async function openGroupMembersModal(groupId, groupName) {
 }
 
 // --- Searchable "Grant access" modal for individual users -------------------
-const vaultGrantState = { results: [], groups: [], excluded: new Set() };
+const vaultGrantState = { vault: null, results: [], groups: [], excluded: new Set() };
 let vaultGrantSearchTimer = null;
 let vaultGrantSearchSeq = 0;   // drops a stale/out-of-order search response (modal reopen, fast typing)
 
@@ -27245,6 +27303,8 @@ async function openVaultGrantModal() {
     document.getElementById('vault-grant-search').value = '';
     vaultGrantSearchSeq++;   // invalidate any in-flight search from a previous open
     vaultGrantState.excluded = null;   // not known yet who has access: nobody is offered before it is
+    const vault = vaultGrantState.vault = state.currentVault;
+    const opened = vaultGrantState.opened = {};     // opened again meanwhile, for another vault perhaps: not this one's
     grantListMessage('Type at least 2 characters to search for a user.');
     // Only the owner / a global admin may grant the Manager role — managers can
     // delegate read/write but not mint peer managers.
@@ -27256,7 +27316,7 @@ async function openVaultGrantModal() {
     modal.classList.add('active');
     try {
         const headers = {};
-        if (state.currentVault.has_password && state.vaultPassword) headers['X-Vault-Password'] = state.vaultPassword;
+        if (vault.has_password && state.vaultPassword) headers['X-Vault-Password'] = state.vaultPassword;
         // Non-admins can't read the admin-only /users list; the recipient picker searches the
         // scoped /users/search endpoint on input instead of preloading the whole directory. The
         // department filter is populated from the CALLER's own groups (the /groups list is
@@ -27266,11 +27326,12 @@ async function openVaultGrantModal() {
                 ? Promise.resolve({ groups: currentUser.groups })
                 : apiRequest('/users/me', { silent: true }).catch(() => ({ groups: [] })),
             // Refused it: whoever may give access without seeing who has it still may. No answer: not known yet.
-            apiRequest(`/vaults/${state.currentVault.id}/permissions`, { headers, silent: true, whenFree: true })
+            apiRequest(`/vaults/${vault.id}/permissions`, { headers, silent: true, whenFree: true })
                 .catch((e) => { if (e && e.status === 403) return []; throw e; })
         ]);
+        if (vaultGrantState.opened !== opened) return;
         vaultGrantState.excluded = new Set((Array.isArray(perms) ? perms : []).map(p => p.user_id));
-        if (state.currentVault.owner_id) vaultGrantState.excluded.add(state.currentVault.owner_id);
+        if (vault.owner_id) vaultGrantState.excluded.add(vault.owner_id);
         vaultGrantState.results = [];
         vaultGrantState.groups = Array.isArray(me && me.groups) ? me.groups : [];
         const groupSel = document.getElementById('vault-grant-group-filter');
@@ -27287,6 +27348,7 @@ async function openVaultGrantModal() {
         runVaultGrantSearch();                  // what was typed meanwhile
         setTimeout(() => document.getElementById('vault-grant-search').focus(), 60);
     } catch (e) {
+        if (vaultGrantState.opened !== opened) return;
         document.getElementById('vault-grant-list').innerHTML = `<div class="alert alert-error">Failed to load users: ${escapeHtml(e.message)}</div>`;
     }
 }
@@ -27314,7 +27376,7 @@ function renderVaultGrantList() {
         nameEl.textContent = u.username || '';
         People.card(nameEl, u);
         textWrap.appendChild(nameEl);
-        if (isZkVault(state.currentVault)) {
+        if (isZkVault(vaultGrantState.vault)) {
             const keyInfo = document.createElement('div');
             keyInfo.className = 'grant-key-info';
             textWrap.appendChild(keyInfo);
@@ -27382,8 +27444,9 @@ function updateVaultGrantCount() {
 async function confirmVaultGrant() {
     const ids = Array.from(document.querySelectorAll('#vault-grant-list input:checked')).map(c => c.value);
     const level = document.getElementById('vault-grant-level').value;
-    if (!ids.length) return;
-    const zk = isZkVault(state.currentVault);
+    const { vault } = vaultGrantState;           // the one the dialog was opened for, to the last of them
+    if (!ids.length || !mayChangeAccessOf(vault)) return;
+    const zk = isZkVault(vault);
     // A few at a time (static/js/zk-background.js), each share's requests one after another.
     const results = await runAtMost(ids, BULK_SHARE_AT_ONCE, async uid => {
         // Zero-knowledge: try to wrap the DEK to each recipient. A keyless recipient returns
@@ -27392,10 +27455,10 @@ async function confirmVaultGrant() {
         // they set up their encryption key.
         let pending = false;
         if (zk) {
-            const r = await zkShareVaultToUser(state.currentVault.id, uid);
+            const r = await zkShareVaultToUser(vault.id, uid);
             pending = !!(r && r.pending);
         }
-        await apiRequest(`/vaults/${state.currentVault.id}/permissions`, { method: 'POST', body: JSON.stringify({ user_id: uid, level }) });
+        await apiRequest(`/vaults/${vault.id}/permissions`, { method: 'POST', body: JSON.stringify({ user_id: uid, level }) });
         return { pending };
     });
     const settled = results.filter(r => r.status === 'fulfilled');
