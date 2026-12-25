@@ -174,6 +174,8 @@ def _caller(name: str, answer) -> dict:
 
 
 READS_THE_PAGE = {"loadEmailProfiles", "loadUserSshKeys", "loadRecentEvents", "showGrantRecipientKey"}
+# Their list is made in its turn, so they wait and ask again before they say it (test_busy_answers_are_waited_for.py).
+WAITS = {"loadUserSshKeys"}
 
 
 def _said(name: str, got: dict):
@@ -195,7 +197,7 @@ def test_a_busy_answer_is_shown_in_the_servers_words_and_not_sent_again(name):
         assert said == [BUSY + " " + fixed], got
     else:
         assert said == [BUSY], got
-    assert other == [] and got["sent"] == 1 and got["waits"] == [], got
+    assert other == [] and got["sent"] == (5 if name in WAITS else 1) and len(got["waits"]) == got["sent"] - 1, got
 
 
 @pytest.mark.parametrize("name", sorted(CALLERS))

@@ -1,7 +1,7 @@
 """The page waits and sends again what a busy server refused, where that is safe: every request of an upload, the
 reads of a vault with a password (a listing, a preview), and the lists that may be long: a folder's files, the notes,
 the shares and the vaults (tests/test_long_lists_on_the_page.py follows those lists on the page), and whatever else is
-made in a turn of its own (app/core/made_aside.py), where a script beside app.js reads it.
+made in a turn of its own (app/core/made_aside.py).
 
 Each such request has the vault's password checked, and on a small server the checks go one at a time, so a few people
 uploading into vaults with a password at once may be answered 503 with Retry-After. A file then failed on one such
@@ -182,7 +182,7 @@ def test_the_lists_of_notes_wait_too_and_links_that_could_not_be_read_are_never_
     assert out["paused"] and min(out["paused"]) >= 2000, "the second question after a cut list waits a moment"
 
 
-# ---- The lists that other scripts read --------------------------------------------------------------------------
+# ---- The other lists that take turns -----------------------------------------------------------------------------
 
 def _runs(script: str) -> dict:
     done = subprocess.run([shutil.which("node"), "-"], capture_output=True, text=True, encoding="utf-8", timeout=60,
@@ -228,3 +228,41 @@ job.look().then((found) => process.stdout.write(JSON.stringify({ asked, found })
 def test_a_key_whose_answer_was_lost_is_looked_for_until_the_vault_has_time():
     """Mutation: not told to wait -> on a busy vault the page says that nobody can tell what became of the key."""
     assert _runs(KEY) == {"asked": [["/users/u1/ssh-keys", "GET", True]], "found": {"id": "k1", "name": "laptop"}}
+
+
+def test_app_js_and_follow_js_wait_for_each_of_these_lists():
+    """Mutation: one of them not told to wait -> on a busy vault that page shows an error, or takes busy for none."""
+    js = strip_comments(APP_JS.read_text(encoding="utf-8"))
+    reads = re.findall(r"apiRequest\(((?:'/(?:temp-creds/list|public-links|receivers)'"
+                       r"|'/shares/' \+ shareId \+ '/claims'|`/(?:users|vaults)/[^`/]*/(?:ssh-keys|permissions)`)"
+                       r"(?:, \{[^}]*\})?)\)", js)
+    writes = [read for read in reads if "method:" in read]
+    assert len(reads) - len(writes) == 11 and all("whenFree: true" in read for read in reads if read not in writes), reads
+    follow = (APP_JS.parent / "follow.js").read_text(encoding="utf-8")
+    assert "const ask = (path) => apiRequest(path, { silent: true, whenFree: true });" in follow
+
+
+CREDENTIALS = """
+let answer = null, shown = null, tempCredTimers = {};
+const asked = [];
+const container = { replaceChildren: (one) => { shown = one.text; }, set innerHTML(text) { shown = text; } };
+const document = { getElementById: (id) => (id === 'active-temp-creds' ? container : null) };
+const console = { error() {} }, errorKind = () => '', _el = (_tag, _cls, text) => ({ text });
+const tempCredsOfferedKnown = async () => true, parseServerTime = (t) => t, emptyTempCredsState = () => 'none';
+const apiRequest = async (path, options) => { asked.push([path, options.whenFree]);
+    if (!answer) throw new Error('busy'); return answer; };
+let tempCredsAll = [], tempCredsLost = false, tempCredsLimit = 50;
+"""
+
+
+def test_credentials_that_could_not_be_read_are_never_shown_as_none():
+    source = (CREDENTIALS + _function("tempCredsNewestFirst") + _function("loadTempCreds") + _function("renderTempCreds")
+              + """
+(async () => { const out = {};
+    await loadTempCreds(); out.lost = shown; renderTempCreds(); out.filtered = shown;
+    answer = []; await loadTempCreds(); out.none = shown; out.asked = asked;
+    process.stdout.write(JSON.stringify(out)); })();
+""")
+    out = _runs(source)
+    assert "could not be loaded" in out["lost"] and out["filtered"] == out["lost"] and out["none"] == "none"
+    assert out["asked"] == [["/temp-creds/list", True]] * 2

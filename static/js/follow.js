@@ -29,7 +29,7 @@
 
     const byId = (id) => document.getElementById(id);
     const shows = (section) => { const s = byId(section + '-section'); return !!s && s.classList.contains('active'); };
-    const ask = (path) => apiRequest(path, { silent: true });
+    const ask = (path) => apiRequest(path, { silent: true, whenFree: true });
     const text = (value) => JSON.stringify(value === undefined ? null : value);
     const list = (value) => (Array.isArray(value) ? value : []);
     // A list that may be long, as the page itself asks for it: its turn is waited for while the server is busy, and
@@ -293,7 +293,7 @@
         row: '.cred-row, .exp-detail', id: pair,
         have: () => tempCredsAll, read: async () => tempCredsNewestFirst(await ask('/temp-creds/list')),
         // A row's countdown looks for the row it was started for, so none of the old ones is put back.
-        same: () => false, draw: (now) => { tempCredsAll = now; renderTempCreds(); },
+        same: () => false, draw: (now) => { tempCredsAll = now; tempCredsLost = false; renderTempCreds(); },
     };
     const NOTES = {
         shows: () => shows('notes') && !!state.noteLinks,

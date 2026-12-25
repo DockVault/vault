@@ -5515,7 +5515,7 @@ async function loadDashboardCounts(who) {
     if (!(await tempCredsOfferedKnown())) return true;   // not offered here: its card is hidden, nothing to count
     if (_dashboardSessionGone(who)) return false;
     try {
-        const tempCreds = await apiRequest('/temp-creds/list', { silent: true });
+        const tempCreds = await apiRequest('/temp-creds/list', { silent: true, whenFree: true });
         if (_dashboardSessionGone(who)) return false;
         show('dashboard-temp-creds-count', (Array.isArray(tempCreds) ? tempCreds : []).filter(c => c.is_active).length);
     } catch (error) {
@@ -6737,7 +6737,7 @@ async function revokeShare(shareId, title) {
 async function loadShareClaims(shareId, wrap) {
     wrap.replaceChildren(_el('div', 'spinner'));
     try {
-        const claims = await apiRequest('/shares/' + shareId + '/claims', { silent: true });
+        const claims = await apiRequest('/shares/' + shareId + '/claims', { silent: true, whenFree: true });
         renderShareClaims(shareId, claims, wrap);
     } catch (e) {
         wrap.replaceChildren(_el('div', 'alert alert-error', 'Failed to load recipients: ' + (e.message || '')));
@@ -8471,6 +8471,7 @@ function closeTempCredsModal() {
 let tempCredTimers = {};
 const tempCredsExpanded = new Set();
 let tempCredsAll = [];
+let tempCredsLost = false;   // the list could not be read, so nobody knows whether there are any
 
 // Classify a credential into a single status bucket.
 function credStatus(cred) {
@@ -8499,7 +8500,8 @@ async function loadTempCreds() {
     if (!(await tempCredsOfferedKnown())) { showTempCredsNotOffered(); return; }
 
     try {
-        const creds = await apiRequest('/temp-creds/list');
+        const creds = await apiRequest('/temp-creds/list', { whenFree: true });
+        tempCredsLost = false;
         Object.values(tempCredTimers).forEach(timer => clearInterval(timer));
         tempCredTimers = {};
         tempCredsAll = tempCredsNewestFirst(creds);
@@ -8507,8 +8509,10 @@ async function loadTempCreds() {
         renderTempCreds();
     } catch (error) {
         console.error('Failed to load temp creds:', errorKind(error));
+        // An empty list would say that there are none.
         tempCredsAll = [];
-        container.innerHTML = emptyTempCredsState();
+        tempCredsLost = true;
+        renderTempCreds();
     }
 }
 
@@ -8525,7 +8529,9 @@ function renderTempCreds() {
     if (tempCredsAll.length === 0) {
         const c0 = document.getElementById('tc-count');
         if (c0) c0.textContent = '';
-        container.innerHTML = emptyTempCredsState();
+        if (tempCredsLost) {
+            container.replaceChildren(_el('div', 'alert alert-error', 'The temporary credentials could not be loaded. Try again in a moment.'));
+        } else container.innerHTML = emptyTempCredsState();
         return;
     }
     if (list.length === 0) {
@@ -10138,7 +10144,7 @@ async function loadUserSshKeys(userId, root = document) {
     const host = root.querySelector(`.ssh-keys-list[data-user-id="${userId}"]`);
     if (!host) return;
     try {
-        const keys = await apiRequest(`/users/${userId}/ssh-keys`, { silent: true });
+        const keys = await apiRequest(`/users/${userId}/ssh-keys`, { silent: true, whenFree: true });
         renderUserSshKeys(userId, Array.isArray(keys) ? keys : [], root);
     } catch (e) {
         host.replaceChildren();
@@ -10231,7 +10237,7 @@ async function deleteSshKey(userId, keyId, keyName, root = document) {
         const row = root.querySelector(`.ssh-key-delete-btn[data-key-id="${keyId}"]`);
         AccountSaves.run({ form: 'key-' + keyId, tab: 'sftp', rest: [row], said: 'SSH key removed', home: 'us-tab-sftp',
             doing: `Your SSH key "${keyName}" is being removed`, failed: `Your SSH key "${keyName}" was not removed`,
-            look: async () => !(await apiRequest(`/users/${userId}/ssh-keys`, { silent: true }))
+            look: async () => !(await apiRequest(`/users/${userId}/ssh-keys`, { silent: true, whenFree: true }))
                 .some((key) => String(key.id) === String(keyId)),
             send, done: () => { loadUserSshKeys(userId, root).then(() => AccountWindow.settle('sftp')); } });
         return;
@@ -20255,7 +20261,7 @@ async function zkOwnerResetFromDetails(vault, summary) {
     if (installer && zkKeyTrouble(summary) && String(installer) !== String(currentUser && currentUser.id)) {
         let name = null;
         try {
-            const perms = await apiRequest(`/vaults/${vault.id}/permissions`, { silent: true });
+            const perms = await apiRequest(`/vaults/${vault.id}/permissions`, { silent: true, whenFree: true });
             const hit = (Array.isArray(perms) ? perms : []).find(p => String(p.user_id) === String(installer));
             name = hit ? (hit.username || null) : null;
         } catch (_) { /* no name: not offered */ }
@@ -26789,7 +26795,7 @@ async function loadVaultPermissions() {
             headers['X-Vault-Password'] = state.vaultPassword;
         }
         
-        const permissions = await apiRequest(`/vaults/${state.currentVault.id}/permissions`, { headers });
+        const permissions = await apiRequest(`/vaults/${state.currentVault.id}/permissions`, { headers, whenFree: true });
         
         if (!permissions || permissions.length === 0) {
             tbody.innerHTML = `
@@ -27200,6 +27206,10 @@ async function runVaultGrantSearch() {
         updateVaultGrantCount();
         return;
     }
+    if (!vaultGrantState.excluded) {            // openVaultGrantModal searches once it is
+        grantListMessage('It is not known yet who has access already.');
+        return;
+    }
     try {
         // Optional department narrow: the picker's dept <select> passes a group the caller belongs
         // to; the server ignores a foreign group id. Under the same_department org policy the server
@@ -27233,6 +27243,7 @@ async function openVaultGrantModal() {
     if (!modal) return;
     document.getElementById('vault-grant-search').value = '';
     vaultGrantSearchSeq++;   // invalidate any in-flight search from a previous open
+    vaultGrantState.excluded = null;   // not known yet who has access: nobody is offered before it is
     grantListMessage('Type at least 2 characters to search for a user.');
     // Only the owner / a global admin may grant the Manager role — managers can
     // delegate read/write but not mint peer managers.
@@ -27253,7 +27264,9 @@ async function openVaultGrantModal() {
             (Array.isArray(currentUser && currentUser.groups) && currentUser.groups.length)
                 ? Promise.resolve({ groups: currentUser.groups })
                 : apiRequest('/users/me', { silent: true }).catch(() => ({ groups: [] })),
-            apiRequest(`/vaults/${state.currentVault.id}/permissions`, { headers, silent: true }).catch(() => [])
+            // Refused it: whoever may give access without seeing who has it still may. No answer: not known yet.
+            apiRequest(`/vaults/${state.currentVault.id}/permissions`, { headers, silent: true, whenFree: true })
+                .catch((e) => { if (e && e.status === 403) return []; throw e; })
         ]);
         vaultGrantState.excluded = new Set((Array.isArray(perms) ? perms : []).map(p => p.user_id));
         if (state.currentVault.owner_id) vaultGrantState.excluded.add(state.currentVault.owner_id);
@@ -27270,6 +27283,7 @@ async function openVaultGrantModal() {
             groupSel.value = 'all';
             groupSel.onchange = () => runVaultGrantSearch();
         }
+        runVaultGrantSearch();                  // what was typed meanwhile
         setTimeout(() => document.getElementById('vault-grant-search').focus(), 60);
     } catch (e) {
         document.getElementById('vault-grant-list').innerHTML = `<div class="alert alert-error">Failed to load users: ${escapeHtml(e.message)}</div>`;
@@ -29313,7 +29327,7 @@ async function loadMyPublicLinks() {
     const host = _pflEl('pflm-list'); if (!host) return;
     host.replaceChildren(_el('div', 'spinner'));
     try {
-        const data = await apiRequest('/public-links', { silent: true });
+        const data = await apiRequest('/public-links', { silent: true, whenFree: true });
         await _refreshAccountKeypairFlag();
         renderMyPublicLinks((data && data.links) || []);
     } catch (e) {
@@ -29570,7 +29584,7 @@ async function _askReceiverPolicy(asker) {
     let shown = state._receiversEnabled || state._receiverPolicy.entitled === false;
     if (!shown) {
         try {
-            const mine = await apiRequest('/receivers', { silent: true });
+            const mine = await apiRequest('/receivers', { silent: true, whenFree: true });
             shown = !!(mine && Array.isArray(mine.receivers) && mine.receivers.length);
         } catch (_) { shown = false; }
         if (authToken !== asker) return authToken ? refreshReceiverAvailability() : false;
@@ -29615,7 +29629,8 @@ async function loadMyReceivers() {
     const host = _rcEl('receivers-list'); if (!host) return;
     host.replaceChildren(_el('div', 'spinner'));
     try {
-        const [data, main] = await Promise.all([apiRequest('/receivers', { silent: true }), _rcAskMainVault()]);
+        const [data, main] = await Promise.all([apiRequest('/receivers', { silent: true, whenFree: true }),
+            _rcAskMainVault()]);
         _rcMainVault = main;
         const receivers = (data && data.receivers) || [];
         renderMyReceivers(receivers);            // Links tab (table)
