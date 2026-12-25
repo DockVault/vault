@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Union
 import asyncio
 import contextlib
+import itertools
 import hashlib
 import hmac
 import uuid
@@ -65,6 +66,7 @@ from app.core import link_terminal
 from app.core import page_files
 from app.core import lock_wait
 from app.core import long_lists
+from app.core import made_aside
 from app.core import one_at_a_time
 from app.core.link_attempts import LOCKED_DETAIL, LinkAttempts
 from app.core.sign_in_lockout import source_of
@@ -152,7 +154,7 @@ from app.core.temp_scope import require_vault_cap, scope_denials_as_filter
 from app.api.answers import HeldChange, HeldChanges, SecondFactorAccepted, SignInStep
 from app.api.user_management_api import router as user_management_router
 from app.core.paths import PROJECT_ROOT
-from app.core.response_hash_utils import handle_conditional_response, ItemsWithETag, JsonList, ListWithETag
+from app.core.response_hash_utils import handle_conditional_response, ITEMS, ItemsWithETag, JsonList
 
 # Global tracking for active operations
 import threading
@@ -11756,12 +11758,29 @@ async def list_temp_credentials(
     Returns 304 Not Modified when data unchanged.
     """
     page = paging.asked(page)
-    from app.core.models import TemporaryCredential, ActiveSession
-    from datetime import datetime
-    from app.core import run_admins, temp_cred_slot
-    # What somebody wrote on theirs is not shown to a temporary administrator of a personal deployment.
-    notes_shown = not run_admins.kept_from_people(current_user)
+    from app.core.models import TemporaryCredential
+    creds, total = made_aside.few(_listed_temp_credentials(db, current_user), page)
+    if creds is not None:
+        result = _temp_credential_items(db, current_user, creds, datetime.now(timezone.utc))
+        # Use conditional response with ETag to reduce traffic
+        return handle_conditional_response(
+            request, result if page is None else paging.envelope("credentials", result, total, page))
+    who, let_in = current_user.id, _let_in_again(request, "TEMP_CREDS_VIEW")
+    db.close()
 
+    def make(session, user):
+        query, now = _listed_temp_credentials(session, user), datetime.now(timezone.utc)
+        shape = [ITEMS] if page is None else paging.envelope(
+            "credentials", [ITEMS], query.order_by(None).count(), page)
+        return ItemsWithETag(request, shape), (_temp_credential_items(session, user, some, now)
+                                               for some in made_aside.handfuls(query, page))
+    return made_aside.InOneGo(who, let_in, lambda session, user: made_aside.text_of(
+        _listed_temp_credentials(session, user), TemporaryCredential.note, page=page), make)
+
+
+def _listed_temp_credentials(db, current_user):
+    """The query of the credentials list_temp_credentials shows ``current_user``, newest first."""
+    from app.core.models import TemporaryCredential
     # A temp session (scoped OR legacy NULL-scope) sees only the credentials IT created —
     # never the whole deployment's, even though a NULL-scope temp cred keeps the admin role.
     # A degraded temp session whose cred id could not be loaded fails closed (empty).
@@ -11773,11 +11792,16 @@ async def list_temp_credentials(
                  if _my_cred_id is not None else query.filter(sqlalchemy.false()))
     elif not acts_as_admin(current_user):
         query = query.filter(TemporaryCredential.user_id == current_user.id)
-    query = query.order_by(TemporaryCredential.created_at.desc(), TemporaryCredential.id)
-    temp_creds, total = paging.take(query, page) if page is not None else (query.all(), None)
+    return query.order_by(TemporaryCredential.created_at.desc(), TemporaryCredential.id)
 
+
+def _temp_credential_items(db, current_user, temp_creds, now) -> list:
+    """What list_temp_credentials answers for ``temp_creds``, some of the listed ones, as of ``now``."""
+    from app.core.models import ActiveSession
+    from app.core import run_admins, temp_cred_slot
+    # What somebody wrote on theirs is not shown to a temporary administrator of a personal deployment.
+    notes_shown = not run_admins.kept_from_people(current_user)
     result = []
-    now = datetime.now(timezone.utc)  # Use timezone-naive to match database
 
     # Batch the device display names for the device-minted credentials, so the per-computer section
     # can name WHICH computer minted each one. Only the label (a user-chosen, non-identifying display
@@ -11794,7 +11818,7 @@ async def list_temp_credentials(
     # accounts the credentials belong to, each in one query rather than one per credential.
     from datetime import timedelta
     grace_minutes = int(os.getenv('TEMP_CRED_SESSION_GRACE_MINUTES', '65'))
-    grace_cutoff = datetime.now(timezone.utc) - timedelta(minutes=grace_minutes)
+    grace_cutoff = now - timedelta(minutes=grace_minutes)
     _cred_ids = [c.id for c in temp_creds]
     _sessions_of = {}
     if _cred_ids:
@@ -11858,11 +11882,7 @@ async def list_temp_credentials(
         # Use GET /temp-creds/{temp_username}/password to retrieve password
         
         result.append(item)
-    
-    # Use conditional response with ETag to reduce traffic
-    from app.core.response_hash_utils import handle_conditional_response
-    return handle_conditional_response(
-        request, result if page is None else paging.envelope("credentials", result, total, page))
+    return result
 
 
 
@@ -17459,12 +17479,26 @@ async def list_ssh_keys(
     user_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """List a user's authorized SSH public keys (admin or self)."""
     from app.core.models import UserSSHKey
+
+    def keys_of_them(session):
+        return (session.query(UserSSHKey).filter(UserSSHKey.user_id == user_id)
+                .order_by(UserSSHKey.created_at, UserSSHKey.id))
     owner = _ssh_key_target_user(user_id, current_user, db)
-    keys = db.query(UserSSHKey).filter(UserSSHKey.user_id == user_id).order_by(UserSSHKey.created_at).all()
-    return [_ssh_key_response(k, owner) for k in keys]
+    keys, _ = made_aside.few(keys_of_them(db))
+    if keys is not None:
+        return [_ssh_key_response(k, owner) for k in keys]
+    who, let_in = current_user.id, _let_in_again(request)
+    db.close()
+
+    def make(session, user):
+        owner = _ssh_key_target_user(user_id, user, session)
+        return JsonList(), ([_ssh_key_response(k, owner) for k in some]
+                            for some in made_aside.handfuls(keys_of_them(session)))
+    return made_aside.InOneGo(who, let_in, lambda session, user: made_aside.text_of(keys_of_them(session)), make)
 
 
 @app.post("/users/{user_id}/ssh-keys", response_model=SSHKeyResponse, responses={202: {"model": HeldChange}})
@@ -20650,18 +20684,34 @@ async def create_public_link(
 async def list_public_links(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """List MY public file/folder links (newest first). The token/URL is NEVER returned (stored hashed;
     shown once at creation)."""
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="A temporary session cannot list public links.")
-    links = db.query(PublicLink).filter(PublicLink.owner_id == current_user.id)\
-        .order_by(PublicLink.created_at.desc()).all()
+
+    def mine(session, user):
+        return (session.query(PublicLink).filter(PublicLink.owner_id == user.id)
+                .order_by(PublicLink.created_at.desc(), PublicLink.id))
+    links, _ = made_aside.few(mine(db, current_user))
+    if links is not None:
+        return {"links": _my_public_links(db, current_user, links)}
+    who, let_in = current_user.id, _let_in_again(request)
+    db.close()
+    return made_aside.InOneGo(
+        who, let_in, lambda session, user: made_aside.text_of(mine(session, user), PublicLink.message),
+        lambda session, user: (JsonList({"links": [ITEMS]}), (
+            _my_public_links(session, user, some) for some in made_aside.handfuls(mine(session, user)))))
+
+
+def _my_public_links(db: Session, current_user: User, links) -> list:
+    """The entries of list_public_links for these ``links`` of ``current_user``'s."""
     tag_ids = {l.tag_id for l in links if l.tag_id}
     tags = {t.id: t for t in db.query(NoteLinkTag).filter(NoteLinkTag.id.in_(tag_ids)).all()} if tag_ids else {}
     # Paused while the account does not include public links: they answer no one until it does again.
     paused = bool(links) and not _publishes_links(db, current_user)
-    return {"links": [_shown_paused_by_plan(_publiclink_public_dict(l, tags.get(l.tag_id)), paused) for l in links]}
+    return [_shown_paused_by_plan(_publiclink_public_dict(l, tags.get(l.tag_id)), paused) for l in links]
 
 
 # ---- Owner-encrypted re-copy of a link's URL token ("Show link again") --------------------------
@@ -22064,12 +22114,28 @@ async def create_receiver(
 async def list_receivers(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """List MY receivers (newest first). The token/URL is NEVER returned (stored hashed; shown once)."""
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="A temporary session cannot list upload links.")
-    rows = db.query(Receiver).filter(Receiver.owner_id == current_user.id)\
-        .order_by(Receiver.created_at.desc()).all()
+
+    def mine(session, user):
+        return (session.query(Receiver).filter(Receiver.owner_id == user.id)
+                .order_by(Receiver.created_at.desc(), Receiver.id))
+    rows, _ = made_aside.few(mine(db, current_user))
+    if rows is not None:
+        return {"receivers": _my_receivers(db, current_user, rows)}
+    who, let_in = current_user.id, _let_in_again(request)
+    db.close()
+    return made_aside.InOneGo(
+        who, let_in, lambda session, user: made_aside.text_of(mine(session, user), Receiver.message, Receiver.label),
+        lambda session, user: (JsonList({"receivers": [ITEMS]}), (
+            _my_receivers(session, user, some) for some in made_aside.handfuls(mine(session, user)))))
+
+
+def _my_receivers(db: Session, current_user: User, rows) -> list:
+    """The entries of list_receivers for these ``rows`` of ``current_user``'s."""
     tag_ids = {r.tag_id for r in rows if r.tag_id}
     tags = {t.id: t for t in db.query(ReceiverTag).filter(ReceiverTag.id.in_(tag_ids)).all()} if tag_ids else {}
     # How full each drop vault is, fetched for the whole page in ONE query rather than per row — the
@@ -22091,13 +22157,13 @@ async def list_receivers(
     _limits_blob = _global_settings_blob(db)
     most_days = receiver_policy.max_open_days(_limits_blob)
     keep_days = receiver_policy.keep_days_after_close(_limits_blob)
-    return {"receivers": [
+    return [
         _shown_paused_by_plan(
             _receiver_public_dict(r, tags.get(r.tag_id), stored.get(r.vault_id) or 0, held.get(r.vault_id, 0),
                                   most_days=most_days, keep_days=keep_days),
             paused, live=("active", "paused"))
         for r in rows
-    ]}
+    ]
 
 
 @app.get("/receiver-policy")
@@ -24094,6 +24160,7 @@ async def list_share_claims(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     page: Optional[Page] = Depends(page_of),
+    request: Request = None,
 ):
     """The recipients who have claimed a share, for the creator's (or an admin's) management view —
     so they can see usage and kick a specific recipient. Creator/admin only (via _load_manageable_share,
@@ -24103,19 +24170,39 @@ async def list_share_claims(
     department always. In the order they claimed it; with ``limit`` a page of them (app/core/paging.py):
     ``{"claims": [...], "total", "skip", "limit"}``."""
     page = paging.asked(page)
+
+    def claims_of(session, share):
+        return (session.query(ShareClaim, User.username)
+                .join(User, User.id == ShareClaim.user_id)
+                .filter(ShareClaim.share_id == share.id)
+                .order_by(ShareClaim.claimed_at.asc(), ShareClaim.id))
     share = _load_manageable_share(db, share_id, current_user)
-    query = (
-        db.query(ShareClaim, User.username)
-        .join(User, User.id == ShareClaim.user_id)
-        .filter(ShareClaim.share_id == share.id)
-        .order_by(ShareClaim.claimed_at.asc(), ShareClaim.id)
-    )
-    rows, total = paging.take(query, page) if page is not None else (query.all(), None)
+    rows, total = made_aside.few(claims_of(db, share), page)
+    if rows is not None:
+        out = _claims_shown(db, current_user, share, rows)
+        return out if page is None else paging.envelope("claims", out, total, page)
+    who, let_in = current_user.id, _let_in_again(request)
+    db.close()
+
+    def size(session, user):
+        return made_aside.text_of(claims_of(session, _load_manageable_share(session, share_id, user)), page=page)
+
+    def make(session, user):
+        share = _load_manageable_share(session, share_id, user)
+        query = claims_of(session, share)
+        shape = [ITEMS] if page is None else paging.envelope("claims", [ITEMS], query.order_by(None).count(), page)
+        return JsonList(shape), (_claims_shown(session, user, share, some)
+                                 for some in made_aside.handfuls(query, page))
+    return made_aside.InOneGo(who, let_in, size, make)
+
+
+def _claims_shown(db: Session, current_user: User, share: Share, rows) -> list:
+    """What list_share_claims shows ``current_user`` of these ``rows``, (a claim of ``share``, who claimed it)."""
     sent_to = {str(i) for i in (share.audience_user_ids or [])} & {str(c.user_id) for c, _name in rows}
     named = (contacts.names_shown(db, current_user, sent_to, contacts.policy(db), scope=_directory_search_scope(db))
              if sent_to else None)
     held = sent_to - named if named is not None else set()
-    out = [{
+    return [{
         "user_id": str(c.user_id),
         "username": None if str(c.user_id) in held else username,
         "download_count": c.download_count,
@@ -24124,7 +24211,6 @@ async def list_share_claims(
         "claimed_at": c.claimed_at.isoformat() if c.claimed_at else None,
         "last_access_at": c.last_access_at.isoformat() if c.last_access_at else None,
     } for c, username in rows]
-    return out if page is None else paging.envelope("claims", out, total, page)
 
 
 def _share_claim_dict(claim: ShareClaim, share: Share) -> dict:
@@ -25695,16 +25781,29 @@ async def list_contacts(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     page: Optional[Page] = Depends(page_of),
+    request: Request = None,
 ):
     """The caller's contacts that are active, by username: ``{"contacts": [{"id", "username", "since"}]}``. A
     suspended contact is left out until it is active again. With ``limit`` a page of them (app/core/paging.py):
     ``{"contacts": [...], "total", "skip", "limit"}``."""
     page = paging.asked(page)
     _contacts_refusal(current_user)
-    if page is None:
-        return {"contacts": contacts.contacts_of(db, current_user.id)}
-    listed, total = contacts.contacts_of(db, current_user.id, page)
-    return paging.envelope("contacts", listed, total, page)
+    who = current_user.id
+    rows, total = made_aside.few(contacts.active_contacts(db, who), page)
+    if rows is not None:
+        listed = contacts.contacts_shown(rows)
+        return {"contacts": listed} if page is None else paging.envelope("contacts", listed, total, page)
+    let_in = _let_in_again(request)
+    db.close()
+
+    def make(session, user):
+        _contacts_refusal(user)
+        query = contacts.active_contacts(session, user.id)
+        shape = {"contacts": [ITEMS]} if page is None else paging.envelope(
+            "contacts", [ITEMS], query.order_by(None).count(), page)
+        return JsonList(shape), map(contacts.contacts_shown, made_aside.handfuls(query, page))
+    return made_aside.InOneGo(who, let_in, lambda session, user: made_aside.text_of(
+        contacts.active_contacts(session, user.id), page=page), make)
 
 
 @app.delete("/contacts/{user_id}")
@@ -26283,7 +26382,7 @@ async def list_vaults(
     """
     listed = _vaults_listed(db, current_user)
     if long_lists.goes_at_once(db, (listed, VAULT_TEXTS)):
-        answer = ListWithETag(request)
+        answer = ItemsWithETag(request, [ITEMS])
         answer.add(_listed_vaults(db, current_user, listed.all()))
         return answer.answer()
     account = current_user.id
@@ -26303,7 +26402,7 @@ async def list_vaults(
         # By their ids alone: whom a vault is still listed for is asked with the rows, at the last look too.
         return {item['id']: item for item in _listed_vaults(session, user, _these(session.query(Vault), Vault, ids))}
 
-    return long_lists.WholeList(account, let_in, rows, read, ListWithETag(request), view=_vaults_listed_as,
+    return long_lists.WholeList(account, let_in, rows, read, ItemsWithETag(request, [ITEMS]), view=_vaults_listed_as,
                                 too_long=VAULTS_TOO_LONG)
 
 
@@ -27742,103 +27841,31 @@ async def list_vault_permissions(
     
     Performance: Supports ETag caching to reduce traffic.
     """
+    from app.core.models import vault_members
+    with _permissions_refusals():
+        vault = _vault_whose_people_are_shown(db, vault_id, current_user)
+        if made_aside.at_most(db.query(vault_members.c.user_id).filter(vault_members.c.vault_id == vault_id),
+                              long_lists.AT_ONCE_ROWS):
+            # Use conditional response with ETag
+            return handle_conditional_response(
+                request, [one for some in _vault_people(db, current_user, vault) for one in some])
+        who = current_user.id
+        let_in = _let_in_again(request, "VAULT_PERMISSIONS", vault_id, "vault.see_permissions")
+        db.close()
+    return made_aside.InOneGo(
+        who, let_in,
+        lambda session, user: made_aside.text_of(
+            session.query(vault_members.c.user_id).filter(vault_members.c.vault_id == vault_id)),
+        lambda session, user: (ItemsWithETag(request, [ITEMS]), _vault_people(
+            session, user, _vault_whose_people_are_shown(session, vault_id, user))),
+        kept=True, refusals=_permissions_refusals)
+
+
+@contextlib.contextmanager
+def _permissions_refusals():
+    """What list_vault_permissions answers when the people of a vault are not listed."""
     try:
-        # Get vault directly from database
-        from app.core.models import Vault
-        vault = db.query(Vault).filter(Vault.id == vault_id).first()
-        
-        if not vault:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Vault not found"
-            )
-        
-        # Owner, global admin, or a Manager (member with manage_permission) can view.
-        if not _can_manage_vault(db, vault, current_user):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only the vault owner or a manager can view permissions"
-            )
-
-        # Query vault_members table
-        from app.core.models import vault_members
-        from sqlalchemy import select
-
-        stmt = select(
-            vault_members.c.user_id,
-            vault_members.c.read_permission,
-            vault_members.c.write_permission,
-            vault_members.c.delete_permission,
-            vault_members.c.manage_permission,
-            vault_members.c.added_at,
-            vault_members.c.added_by,
-            User.username,
-            User.email
-        ).join(
-            User, User.id == vault_members.c.user_id
-        ).where(
-            vault_members.c.vault_id == vault_id
-        )
-
-        result = db.execute(stmt).fetchall()
-        # Who granted each row, named for the members' list as the members are (names_shown, below).
-        granter_ids = {row.added_by for row in result if row.added_by}
-        granter_names = dict(db.query(User.id, User.username).filter(User.id.in_(granter_ids)).all()) if granter_ids else {}
-
-        # For a zero-knowledge vault, surface each member's encryption-key status so the UI can show
-        # "Pending encryption key setup" for a member granted access before they created their key
-        # (allowed: the authz membership row exists, but no wrapped DEK can be issued until they have a
-        # keypair). Standard vaults have no per-member keys, so the flag is not applicable there.
-        is_zk = _is_zk_vault(vault)
-        keyed_user_ids = set()
-        if is_zk and result:
-            from app.core.models import UserKeyPair
-            member_ids = [row.user_id for row in result]
-            keyed_user_ids = {
-                uid for (uid,) in db.query(UserKeyPair.user_id).filter(
-                    UserKeyPair.user_id.in_(member_ids)).all()
-            }
-
-        # While the deployment shows addresses to administrators only, anybody else sees their own (emails_shown). The
-        # address of a member who hides from their contacts too goes to administrators only, whoever the viewer is.
-        # Under exact_username or off, or with share_with_contacts_only, the viewer sees the email addresses of their
-        # own contacts only (and their own); the others by username (app/core/contacts.py, emails_shown). Under
-        # directory_search_scope same_department, a member outside the viewer's departments shows theirs only to a
-        # contact, as the search finds them. A member whom the viewer could add by account id and could not find
-        # shows no username either (names_shown): under exact_username one who is not their contact, under
-        # same_department one outside their departments. Their row keeps the account id, the level, and when and by
-        # whom they were added, so whoever added them can tell which one it is. Who granted a row is named by the
-        # same rule, the vault's owner always (whoever sees the vault sees its owner's name).
-        pol, scope, people = contacts.policy(db), _directory_search_scope(db), [row.user_id for row in result]
-        shown = contacts.emails_shown(db, current_user, people, pol, scope=scope)
-        named = contacts.names_shown(db, current_user, people + list(granter_ids), pol, scope=scope)
-        if named is not None:
-            named.add(str(vault.owner_id))
-
-        permissions = []
-        for row in result:
-            has_key = row.user_id in keyed_user_ids
-            permissions.append({
-                "user_id": row.user_id,
-                "username": row.username if named is None or str(row.user_id) in named else None,
-                "email": row.email if shown is None or str(row.user_id) in shown else None,
-                "read_permission": row.read_permission,
-                "write_permission": row.write_permission,
-                "delete_permission": row.delete_permission,
-                "manage_permission": row.manage_permission,
-                "added_at": row.added_at,
-                "added_by": str(row.added_by) if row.added_by else None,
-                "added_by_username": granter_names.get(row.added_by)
-                if row.added_by and (named is None or str(row.added_by) in named) else None,
-                # ZK encryption-key status: null for a standard vault; for a ZK vault, whether the
-                # member has set up their key, and whether they're still pending it.
-                "has_encryption_key": (has_key if is_zk else None),
-                "pending_key_setup": (is_zk and not has_key),
-            })
-
-        # Use conditional response with ETag
-        return handle_conditional_response(request, permissions)
-        
+        yield
     except HTTPException:
         raise
     except Exception as e:
@@ -27846,6 +27873,103 @@ async def list_vault_permissions(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to list permissions"
         ) from e
+
+
+def _vault_whose_people_are_shown(db: Session, vault_id, current_user: User) -> Vault:
+    """The vault, where ``current_user`` may see who has access to it."""
+    vault = db.query(Vault).filter(Vault.id == vault_id).first()
+    if not vault:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Vault not found"
+        )
+    # Owner, global admin, or a Manager (member with manage_permission) can view.
+    if not _can_manage_vault(db, vault, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the vault owner or a manager can view permissions"
+        )
+    return vault
+
+
+def _vault_people(db: Session, current_user: User, vault: Vault):
+    """What list_vault_permissions shows ``current_user`` of the people of ``vault``, some of them at a time. They are
+    read in one statement, in the order it gives them."""
+    from app.core.models import vault_members
+    from sqlalchemy import select
+
+    stmt = select(
+        vault_members.c.user_id,
+        vault_members.c.read_permission,
+        vault_members.c.write_permission,
+        vault_members.c.delete_permission,
+        vault_members.c.manage_permission,
+        vault_members.c.added_at,
+        vault_members.c.added_by,
+        User.username,
+        User.email
+    ).join(
+        User, User.id == vault_members.c.user_id
+    ).where(
+        vault_members.c.vault_id == vault.id
+    )
+
+    result = db.execute(stmt).fetchall()
+    # Who granted each row, named for the members' list as the members are (names_shown, below).
+    granter_ids = {row.added_by for row in result if row.added_by}
+    granter_names = dict(db.query(User.id, User.username).filter(User.id.in_(granter_ids)).all()) if granter_ids else {}
+
+    # For a zero-knowledge vault, surface each member's encryption-key status so the UI can show
+    # "Pending encryption key setup" for a member granted access before they created their key
+    # (allowed: the authz membership row exists, but no wrapped DEK can be issued until they have a
+    # keypair). Standard vaults have no per-member keys, so the flag is not applicable there.
+    is_zk = _is_zk_vault(vault)
+    keyed_user_ids = set()
+    if is_zk and result:
+        from app.core.models import UserKeyPair
+        member_ids = [row.user_id for row in result]
+        keyed_user_ids = {
+            uid for (uid,) in db.query(UserKeyPair.user_id).filter(
+                UserKeyPair.user_id.in_(member_ids)).all()
+        }
+
+    # While the deployment shows addresses to administrators only, anybody else sees their own (emails_shown). The
+    # address of a member who hides from their contacts too goes to administrators only, whoever the viewer is.
+    # Under exact_username or off, or with share_with_contacts_only, the viewer sees the email addresses of their
+    # own contacts only (and their own); the others by username (app/core/contacts.py, emails_shown). Under
+    # directory_search_scope same_department, a member outside the viewer's departments shows theirs only to a
+    # contact, as the search finds them. A member whom the viewer could add by account id and could not find
+    # shows no username either (names_shown): under exact_username one who is not their contact, under
+    # same_department one outside their departments. Their row keeps the account id, the level, and when and by
+    # whom they were added, so whoever added them can tell which one it is. Who granted a row is named by the
+    # same rule, the vault's owner always (whoever sees the vault sees its owner's name).
+    pol, scope, people = contacts.policy(db), _directory_search_scope(db), [row.user_id for row in result]
+    shown = contacts.emails_shown(db, current_user, people, pol, scope=scope)
+    named = contacts.names_shown(db, current_user, people + list(granter_ids), pol, scope=scope)
+    if named is not None:
+        named.add(str(vault.owner_id))
+
+    def shown_as(row) -> dict:
+        has_key = row.user_id in keyed_user_ids
+        return {
+            "user_id": row.user_id,
+            "username": row.username if named is None or str(row.user_id) in named else None,
+            "email": row.email if shown is None or str(row.user_id) in shown else None,
+            "read_permission": row.read_permission,
+            "write_permission": row.write_permission,
+            "delete_permission": row.delete_permission,
+            "manage_permission": row.manage_permission,
+            "added_at": row.added_at,
+            "added_by": str(row.added_by) if row.added_by else None,
+            "added_by_username": granter_names.get(row.added_by)
+            if row.added_by and (named is None or str(row.added_by) in named) else None,
+            # ZK encryption-key status: null for a standard vault; for a ZK vault, whether the
+            # member has set up their key, and whether they're still pending it.
+            "has_encryption_key": (has_key if is_zk else None),
+            "pending_key_setup": (is_zk and not has_key),
+        }
+    for some in itertools.batched(result, made_aside.HANDFUL):
+        yield [shown_as(row) for row in some]
 
 
 @app.post("/vaults/{vault_id}/permissions")
@@ -30014,6 +30138,24 @@ def _bearer_credentials(request: Request) -> HTTPAuthorizationCredentials:
         return HTTPAuthorizationCredentials(scheme="Bearer", credentials=cookie_token(request) or "")
     scheme, _, token = raw.partition(" ")
     return HTTPAuthorizationCredentials(scheme=scheme, credentials=token.strip())
+
+
+def _let_in_again(request: Request, group_name=None, vault_id=None, cap=None):
+    """What asks again, in the thread a list is made in (app/core/made_aside.py), whether ``request`` is let in: the
+    session it came with, then what the route's decorators ask, recorded as they record it; it gives who asks. The
+    token is read here, before the thread."""
+    token = _bearer_credentials(request).credentials
+
+    def ask(session) -> User:
+        from app.core.endpoint_permissions import check_endpoint_permission
+        from app.core.temp_scope import require_cap_recorded
+        user = _user_for_token(token, session, let_in_before=True)
+        if group_name is not None:
+            check_endpoint_permission(session, user, group_name, {"vault_id": vault_id, "db": session})
+        if cap is not None:
+            require_cap_recorded(session, user, vault_id, cap)
+        return user
+    return ask
 
 
 def _vault_credential_fingerprint(db: Session, vault_id) -> Optional[str]:

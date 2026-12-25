@@ -807,6 +807,25 @@ out({ temporary, tempAsked, ownSession, opened, after: contactsItem.hidden,
     assert got == {"temporary": True, "tempAsked": [], "ownSession": False, "opened": True, "after": True, "text": ""}
 
 
+def test_the_contacts_are_waited_for_where_the_vault_is_busy():
+    """Mutation: not told to wait -> somebody with many contacts sees an error, and the pickers offer nobody."""
+    got = _contacts("""
+const real = global.apiRequest, waits = [];
+global.apiRequest = (path, options) => {
+    if (path === '/contacts') waits.push(!!options.whenFree);
+    return real(path, options);
+};
+answers = Object.assign({ 'GET /discovery-policy': { share_with_contacts_only: true } }, filled);
+P.sessionKnown({ is_temp_session: false });
+await P.openContacts();
+await settle();
+const page = waits.splice(0);
+await P.pickable([{ id: 'c1', username: 'cy' }]);
+out({ page, picker: waits });
+""")
+    assert got == {"page": [True], "picker": [True]}
+
+
 def test_pickers_offer_only_contacts_where_people_share_only_with_them():
     got = _contacts("""
 const found = [{ id: 'c1', username: 'cy' }, { id: 'x9', username: 'cyrus' }];

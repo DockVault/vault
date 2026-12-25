@@ -29,6 +29,7 @@ Usage:
 """
 import hashlib
 import json
+import secrets
 from typing import Any, Union, List
 from fastapi import Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -190,17 +191,31 @@ def create_not_modified_response() -> Response:
     )
 
 
+# Where the items of a list stand in the ``shape`` of its answer, as ``{"links": [ITEMS]}``: a word of no answer.
+ITEMS = "items-" + secrets.token_hex(16)
+
+
+def _around_the_items(shape: str) -> tuple:
+    """What stands before and after the items in the JSON of an answer's shape."""
+    before, _, after = shape.partition(f'"{ITEMS}"')
+    return before.encode("utf-8"), after.encode("utf-8")
+
+
 class JsonList:
-    """The answer the web framework makes of a route that returns a list, written item by item. One ``json.dumps`` of a
-    whole long list lets no other thread run until it is done, the event loop's neither, and holds the text twice."""
+    """The answer the web framework makes of a route that returns a list, or an answer of another ``shape`` with one
+    list in it, written item by item. One ``json.dumps`` of a whole long list lets no other thread run until it is done,
+    the event loop's neither, and holds the text twice."""
 
-    _begin, _between, _end = b"[", b",", b"]"
+    _between = b","
 
-    def __init__(self):
+    def __init__(self, shape=(ITEMS,)):
+        self._begin, self._end = _around_the_items(self.text(shape).decode("utf-8"))
         self._pieces, self._piece, self._empty = [], bytearray(self._begin), True
 
     def text(self, item) -> bytes:
         """What ``item`` is in the answer."""
+        if isinstance(item, BaseModel):                    # of a route with a response_model
+            return item.model_dump_json(by_alias=True).encode("utf-8")
         return JSONResponse(jsonable_encoder(item)).body
 
     def add(self, items: list) -> None:
@@ -228,14 +243,17 @@ class JsonList:
 
 
 class ItemsWithETag(JsonList):
-    """The answer of a list ``{"items": [...]}``: 304 when the caller has it already, else the list with its ETag. Byte
-    for byte what ``compute_response_hash`` and ``create_cached_response`` make of ``{"items": items}``."""
+    """The answer of a list ``{"items": [...]}``, or of another ``shape``: 304 when the caller has it already, else the
+    list with its ETag. Byte for byte what ``handle_conditional_response`` makes of it."""
 
-    _begin, _between, _end = b'{"items": [', b", ", b"]}"
+    _between = b", "
 
-    def __init__(self, request: Request):
-        super().__init__()
-        self._request, self._digest = request, hashlib.sha256(self._begin)
+    def __init__(self, request: Request, shape=None):
+        shape = {"items": [ITEMS]} if shape is None else shape
+        super().__init__(shape)
+        # The mark is made of the answer with its keys in order.
+        before, self._end_of_mark = _around_the_items(json.dumps(shape, default=str, sort_keys=True))
+        self._request, self._digest = request, hashlib.sha256(before)
 
     def text(self, item) -> bytes:
         return json.dumps(item, default=str).encode("utf-8")
@@ -243,23 +261,17 @@ class ItemsWithETag(JsonList):
     def add_text(self, text: bytes, item=None) -> None:
         if not self._empty:
             self._digest.update(self._between)
-        # The mark is made of the item with its keys in order. Kept beside each text, that would be the list twice.
+        # Its items too have their keys in order there. Kept beside each text, that would be the list twice.
         item = json.loads(text) if item is None else item
         self._digest.update(json.dumps(item, default=str, sort_keys=True).encode("utf-8"))
         super().add_text(text)
 
     def answer(self) -> Response:
-        self._digest.update(self._end)
+        self._digest.update(self._end_of_mark)
         etag = self._digest.hexdigest()
         if check_if_none_match(self._request, etag):
             return create_not_modified_response()
         return InPieces(self._all(), headers={"ETag": f'"{etag}"', "Cache-Control": "no-cache"})
-
-
-class ListWithETag(ItemsWithETag):
-    """The same for an answer that is the list itself."""
-
-    _begin, _between, _end = b"[", b", ", b"]"
 
 
 # Convenience function combining hash check and response creation

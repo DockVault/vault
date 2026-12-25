@@ -45,7 +45,7 @@ ROUTES = {
     ("api_server.py", "update_vault_info"): SAFE,
     ("api_server.py", "change_vault_password"): DONE_IN_PART,
     ("api_server.py", "update_vault_settings"): SAFE,
-    ("api_server.py", "list_vault_permissions"): READS,
+    ("api_server.py", "_permissions_refusals"): READS,           # list_vault_permissions', here and in a thread
     ("api_server.py", "grant_vault_permission"): SAFE,           # told and mailed only as the person is added
     ("api_server.py", "revoke_vault_permission"): GONE,
     ("api_server.py", "rotate_vault_encryption_key"): SAFE,      # it always refuses

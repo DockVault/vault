@@ -638,7 +638,7 @@
     let contactsPage = null;
 
     function readContactLists() {
-        return Promise.all([request('/contacts'), request('/contacts/requests')]);
+        return Promise.all([request('/contacts', { whenFree: true }), request('/contacts/requests')]);
     }
 
     // Who is a contact may have changed: the pickers read them again, and so does a card, which shows a contact more.
@@ -858,7 +858,7 @@
     function contactIds() {
         const now = Date.now();
         if (!contactsRead || now - contactsRead.at > 30000) {
-            contactsRead = { at: now, ids: request('/contacts').then((answer) => {
+            contactsRead = { at: now, ids: request('/contacts', { whenFree: true }).then((answer) => {
                 const ids = new Set();
                 (answer && Array.isArray(answer.contacts) ? answer.contacts : []).forEach((c) => ids.add(String(c.id)));
                 return ids;

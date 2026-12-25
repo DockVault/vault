@@ -38,7 +38,7 @@ from _throwaway_pg import reclaim_stale  # noqa: E402
 from app.api import api_server as api  # noqa: E402
 import _lists_world as lw  # noqa: E402
 from app.core import audit_privacy, data_requirements, database, one_at_a_time  # noqa: E402
-from app.core import settings_registry, surfaces  # noqa: E402
+from app.core import long_lists, settings_registry, surfaces  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.core import rate_limiter as R  # noqa: E402
 
@@ -112,6 +112,7 @@ def deployment(pg):
         mp.setattr(surfaces, "_declared", surfaces._declared)
         mp.setattr(R.rate_limiter, "check_rate_limit", lambda *a, **k: (True, 1, 0))
         mp.setattr(api, "_fire_offloop", lambda *a, **k: None)
+        mp.setattr(long_lists, "AT_ONCE_ROWS", 10 ** 9)                 # each as a short one is made
         one_at_a_time.mark_ready(data_requirements.running_version(), engine=background)
         d = lw.People(background, m.Base.metadata.tables, requests)
         d.background = background

@@ -1,6 +1,7 @@
 """The page waits and sends again what a busy server refused, where that is safe: every request of an upload, the
 reads of a vault with a password (a listing, a preview), and the lists that may be long: a folder's files, the notes,
-the shares and the vaults (tests/test_long_lists_on_the_page.py follows those lists on the page).
+the shares and the vaults (tests/test_long_lists_on_the_page.py follows those lists on the page), and whatever else is
+made in a turn of its own (app/core/made_aside.py), where a script beside app.js reads it.
 
 Each such request has the vault's password checked, and on a small server the checks go one at a time, so a few people
 uploading into vaults with a password at once may be answered 503 with Retry-After. A file then failed on one such
@@ -179,3 +180,51 @@ def test_the_lists_of_notes_wait_too_and_links_that_could_not_be_read_are_never_
         assert tries == 2 and shown == ["/notes"] and "as they were before" in said, how
     assert "could not be loaded" in out["first"][0], "never an empty list"
     assert out["paused"] and min(out["paused"]) >= 2000, "the second question after a cut list waits a moment"
+
+
+# ---- The lists that other scripts read --------------------------------------------------------------------------
+
+def _runs(script: str) -> dict:
+    done = subprocess.run([shutil.which("node"), "-"], capture_output=True, text=True, encoding="utf-8", timeout=60,
+                          input=script, cwd=str(APP_JS.parents[2]))
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout)
+
+
+DASHBOARD = """
+const { document } = require('./tests/js/mini_dom.js').install();
+const lane = document.createElement('div'); lane.id = 'lane-attention'; document.body.appendChild(lane);
+const asked = {};
+Object.assign(global, { authToken: 't', currentUser: { role: 'user' }, wholeList: async () => null,
+    isGivenUp: () => false, laneSays: () => {}, LANE_STILL_COMING: 'still coming',
+    state: { _receiversEnabled: true, _receiverPolicy: { enabled: true } },
+    apiRequest: async (path, options) => { asked[path] = !!(options && options.whenFree); throw new Error('busy'); } });
+require('vm').runInThisContext(require('fs').readFileSync('static/js/dashboard-actions.js', 'utf8'));
+window.DashboardActions.render({ vaults: [] }).then(() => process.stdout.write(JSON.stringify(asked)));
+"""
+
+
+def test_the_dashboards_lane_of_what_needs_attention_waits_for_its_lists():
+    """Mutation: not told to wait -> on a busy vault a link about to expire is missing from the lane without a word."""
+    assert _runs(DASHBOARD) == {"/shares": True, "/public-links": True, "/receivers": True}
+
+
+KEY = r"""
+const js = require('fs').readFileSync('static/js/account-window.js', 'utf8');
+const start = js.indexOf('    function addKey(e) {');
+const asked = [], fields = { 'us-ssh-name': { value: 'laptop' }, 'us-ssh-public': { value: 'ssh-ed25519 AAAA' } };
+let job = null;
+Object.assign(global, { KEY_FIELDS: Object.keys(fields), el: (id) => fields[id], wrong: () => {}, formSays: () => {},
+    allWrong: () => false, currentUser: { id: 'u1' }, pageOf: () => ({ querySelectorAll: () => [] }),
+    AccountSaves: { run: (its) => { job = its; } },
+    apiRequest: async (path, options) => { asked.push([path, options.method || 'GET', !!options.whenFree]);
+        return [{ id: 'k1', name: 'laptop' }]; } });
+require('vm').runInThisContext(js.slice(start, js.indexOf('\n    }\n', start) + 7));
+addKey({ preventDefault() {} });
+job.look().then((found) => process.stdout.write(JSON.stringify({ asked, found })));
+"""
+
+
+def test_a_key_whose_answer_was_lost_is_looked_for_until_the_vault_has_time():
+    """Mutation: not told to wait -> on a busy vault the page says that nobody can tell what became of the key."""
+    assert _runs(KEY) == {"asked": [["/users/u1/ssh-keys", "GET", True]], "found": {"id": "k1", "name": "laptop"}}

@@ -614,7 +614,7 @@
             doing: 'Your SSH key is being added', failed: 'Your SSH key was not added',
             send: () => apiRequest(`/users/${id}/ssh-keys`, { method: 'POST',
                 body: JSON.stringify({ name, public_key: key }) }),
-            look: async () => (await apiRequest(`/users/${id}/ssh-keys`, { silent: true }))
+            look: async () => (await apiRequest(`/users/${id}/ssh-keys`, { silent: true, whenFree: true }))
                 .find((one) => one.name === name && !before.has(String(one.id))) || null,
             done: (answer, open) => {
                 if (answer && answer.held) showHeldChange(answer); else showSuccess('SSH key added');
