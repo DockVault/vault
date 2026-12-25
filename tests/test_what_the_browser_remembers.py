@@ -28,7 +28,6 @@ AUTH_BOOT = STATIC / "js" / "auth-boot.js"
 TAB_STORE = STATIC / "js" / "tab-store.js"
 
 SETTING = "a setting of the vault, which the page fills in from the server"
-ACCOUNT = "the address or name of an account, as an administrator types many of them"
 OWN = "what a person says of themselves, of the kind browsers fill in for them"
 SIGN_IN = "the sign-in's own, for the browser and the password manager to fill in"
 HIDDEN = "a password, never shown: a browser writes none, and a password manager goes by the word"
@@ -47,8 +46,6 @@ PAGE_MAY = {
         "et-name", "et-description", "et-subject", "share-tag-name", "share-tag-description", "nl-tag-name",
         "nl-tag-description", "rt-tag-name", "rt-tag-description", "log-token-name", "recording-notice-contact",
         "ep-name", "ep-description", "ep-server", "ep-from-email", "ep-from-name")},
-    **{name: ACCOUNT for name in ("new-username", "new-email", "invite-username", "invite-email",
-                                  "edit-user-username", "edit-user-email", "et-test-addr")},
     **{name: HIDDEN for name in (
         "password", "signup-password", "vault-covered-password", "rc-password", "note-public-password", "pfl-password",
         "vault-password", "new-password", "change-password-new", "change-password-confirm", "us-email-cur-pw",
@@ -147,6 +144,39 @@ def test_what_people_write_is_not_remembered(field):
     assert _page().found[field]["autocomplete"] == "off"
 
 
+def test_nothing_typed_for_somebody_else_is_kept_with_the_administrators_own():
+    """A browser that is told of a new password offers to keep it, with the name typed before it, or in place of the
+    administrator's own for this address. Mutation: "new-password" on any of these: caught, here and in a browser."""
+    fields = _page().found
+    for name in ("new-username", "new-email", "invite-username", "invite-email", "edit-user-username",
+                 "edit-user-email", "et-test-addr"):
+        assert fields[name]["autocomplete"] == "off", name
+    for name in ("new-password", "change-password-new", "change-password-confirm"):
+        assert fields[name]["autocomplete"] == "one-time-code", name
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+@pytest.mark.parametrize("state, said", (
+    ({}, "new-password"), ({"forceNoRememberVaultPassword": True}, "one-time-code"),
+    ({"neverRememberVaultPassword": True}, "one-time-code"), ({"undecidedVaults": {}}, "one-time-code")))
+def test_a_vaults_new_password_is_offered_to_be_kept_only_where_it_may_be_remembered(state, said):
+    """Mutations: any of the three left out, or a field: caught."""
+    app = dict(_scripts())["app.js"]
+    asks = app[app.index("function sayWhetherToKeepVaultPasswords("):]
+    asks = asks[:asks.index("\n}\n") + 3]
+    got = subprocess.run(["node", "-e", """
+        const fields = {}, state = %s;
+        const document = { getElementById: (id) => ({ setAttribute: (k, v) => { fields[id] = [k, v]; } }) };
+        %s
+        sayWhetherToKeepVaultPasswords();
+        console.log(JSON.stringify(fields));""" % (json.dumps(state), asks)],
+        capture_output=True, text=True, timeout=30, check=True)
+    assert json.loads(got.stdout) == {name: ["autocomplete", said] for name in (
+        "vault-password", "new-vault-password", "confirm-new-vault-password")}
+    # Asked again each time one of the two windows with such a field opens.
+    assert app.count("    sayWhetherToKeepVaultPasswords();\n") == 2
+
+
 def test_no_password_outside_a_form_makes_a_browser_keep_the_text_before_it():
     """There a browser takes the last text of the whole page for the user name: a link shown a moment ago."""
     loose = {i: a.get("autocomplete") for i, a in _page().found.items() if a.get("type") == "password" and not a["of"]}
@@ -243,6 +273,17 @@ def test_every_text_field_a_script_makes_is_decided():
     assert "if (type === 'textarea') DockVaultTab.notKept(i);\n        else i.autocomplete = 'off';" in maker
 
 
+def test_no_script_makes_a_field_in_a_way_this_does_not_see():
+    """In the house's way, `const name = maker('input')`: else nobody is asked whether the browser may remember it.
+    Mutations: a maker of another name with nothing before it, double quotes, one handed on at once: caught."""
+    not_a_maker = {"addEventListener", "removeEventListener", "Event", "InputEvent", "closest", "matches",
+                   "querySelector", "querySelectorAll"}
+    for name, src in _scripts():
+        seen = {m.end() for m in _MADE.finditer(src)}
+        for m in re.finditer(r"""(\w+)\(\s*["'`](?:input|textarea)["'`]""", src, re.I):
+            assert m.group(1) in not_a_maker or m.end() in seen, (name, src.count("\n", 0, m.start()) + 1)
+
+
 def test_a_text_area_a_script_makes_goes_through_not_kept():
     """There a phone's keyboard keeps its suggestions: a field that says "off" itself has none in Chrome on Android."""
     made = [(k, setup) for k, setup in _made().items() if "textarea'" in setup.split("\n", 1)[0]]
@@ -254,8 +295,10 @@ def test_a_text_area_a_script_makes_goes_through_not_kept():
 def test_a_field_written_as_html_says_it_too():
     seen = 0
     for name, src in _scripts():
-        for m in re.finditer(r"(?m)^(?!\s*(?://|\*)).*?(<(?:input|textarea)\b(?:\$\{[^}]*\}|[^>])*>)", src):
-            tag = m.group(1)
+        for m in re.finditer(r"<(?:input|textarea)\b(?:\$\{[^}]*\}|[^>])*>", src):
+            tag = m.group()
+            if re.match(r"\s*(?://|\*)", src[src.rfind("\n", 0, m.start()) + 1:]):
+                continue                    # a comment
             kind = re.search(r'\btype="(\w[\w-]*)"', tag)
             if (kind.group(1) if kind else "text") in TEXT_TYPES:
                 seen += 1

@@ -3918,11 +3918,11 @@
                             <div class="modal-body">
                                 <div class="form-group">
                                     <label for="new-username">Username</label>
-                                    <input type="text" id="new-username" class="form-control" required>
+                                    <input type="text" id="new-username" class="form-control" autocomplete="off" required>
                                 </div>
                                 <div class="form-group">
                                     <label for="new-email">Email <span class="text-muted">(optional)</span></label>
-                                    <input type="email" id="new-email" class="form-control">
+                                    <input type="email" id="new-email" class="form-control" autocomplete="off">
                                 </div>
                                 <div class="form-group">
                                     <label for="new-full-name">Full name <span class="text-muted">(optional)</span></label>
@@ -3935,7 +3935,7 @@
                                 </div>
                                 <div class="form-group">
                                     <label for="new-password">Password</label>
-                                    <input type="password" id="new-password" class="form-control" required minlength="8" autocomplete="new-password">
+                                    <input type="password" id="new-password" class="form-control" required minlength="8" autocomplete="one-time-code">
                                     <!-- The rule is the deployment's (Settings > Security), read when the dialog opens. -->
                                     <small class="form-help" id="new-password-hint">At least 8 characters.</small>
                                 </div>
@@ -3968,12 +3968,12 @@
                             <div class="modal-body" id="invite-user-fields">
                                 <div class="form-group">
                                     <label for="invite-username">Username</label>
-                                    <input type="text" id="invite-username" class="form-control" required>
+                                    <input type="text" id="invite-username" class="form-control" autocomplete="off" required>
                                     <small class="form-help">The invitee claims this username; they set their own password.</small>
                                 </div>
                                 <div class="form-group">
                                     <label for="invite-email" id="invite-email-label">Email <span class="text-muted">(optional)</span></label>
-                                    <input type="email" id="invite-email" class="form-control">
+                                    <input type="email" id="invite-email" class="form-control" autocomplete="off">
                                     <!-- Says, before anything is sent, whether the invitation will be emailed or must be copied. -->
                                     <small class="form-help" id="invite-send-note" aria-live="polite"></small>
                                 </div>
@@ -4035,11 +4035,11 @@
                                 <input type="hidden" id="edit-user-id">
                                 <div class="form-group">
                                     <label for="edit-user-username">Username</label>
-                                    <input type="text" id="edit-user-username" class="form-control" required readonly>
+                                    <input type="text" id="edit-user-username" class="form-control" autocomplete="off" required readonly>
                                 </div>
                                 <div class="form-group">
                                     <label for="edit-user-email">Email <span class="text-muted">(optional)</span></label>
-                                    <input type="email" id="edit-user-email" class="form-control">
+                                    <input type="email" id="edit-user-email" class="form-control" autocomplete="off">
                                     <small class="form-help" id="edit-user-email-refused" hidden></small>
                                 </div>
                                 <div class="form-group">
@@ -4111,13 +4111,13 @@
                                     the keys they keep.</p>
                                 <div class="form-group">
                                     <label for="change-password-new">New Password</label>
-                                    <input type="password" id="change-password-new" class="form-control" required minlength="8" autocomplete="new-password" aria-describedby="change-password-note change-password-hint">
+                                    <input type="password" id="change-password-new" class="form-control" required minlength="8" autocomplete="one-time-code" aria-describedby="change-password-note change-password-hint">
                                     <!-- The rule is the deployment's (Settings > Security), read when the dialog opens. -->
                                     <small class="form-help" id="change-password-hint">At least 8 characters.</small>
                                 </div>
                                 <div class="form-group">
                                     <label for="change-password-confirm">Confirm Password</label>
-                                    <input type="password" id="change-password-confirm" class="form-control" required minlength="8" autocomplete="new-password">
+                                    <input type="password" id="change-password-confirm" class="form-control" required minlength="8" autocomplete="one-time-code">
                                 </div>
                             </div>
                             <div class="modal-footer">
@@ -4397,17 +4397,17 @@
                         <form id="change-vault-password-form" method="post">
                             <div class="form-group">
                                 <label for="current-vault-password">Current Password</label>
-                                <input type="password" id="current-vault-password" class="form-control" 
+                                <input type="password" id="current-vault-password" class="form-control" autocomplete="one-time-code" 
                                        placeholder="Leave empty if vault has no password">
                             </div>
                             <div class="form-group">
                                 <label for="new-vault-password">New Password</label>
-                                <input type="password" id="new-vault-password" class="form-control" 
+                                <input type="password" id="new-vault-password" class="form-control" autocomplete="new-password" 
                                        placeholder="Leave empty to remove password">
                             </div>
                             <div class="form-group">
                                 <label for="confirm-new-vault-password">Confirm New Password</label>
-                                <input type="password" id="confirm-new-vault-password" class="form-control" 
+                                <input type="password" id="confirm-new-vault-password" class="form-control" autocomplete="new-password" 
                                        placeholder="Confirm new password">
                             </div>
                             <div class="modal-footer">
@@ -4828,7 +4828,7 @@
                         </div>
                         <div class="form-group">
                             <label for="et-test-addr">Or send to a specific address</label>
-                            <input type="email" id="et-test-addr" class="form-control" placeholder="you@example.com">
+                            <input type="email" id="et-test-addr" class="form-control" autocomplete="off" placeholder="you@example.com">
                         </div>
                         <div id="et-test-msg" class="text-sm" role="status" aria-live="polite"></div>
                     </div>
@@ -4983,7 +4983,7 @@
     <script src="/static/js/key-window.js?v=20261228a" integrity="sha384-f7JuMjYLPoGReIcnUIlFOPe98f5/oPs4hknxuZUtfvkyYXxZ4wfU9AarqRsGtW92"></script>
     <script src="/static/js/key-set-up.js?v=20261228a" integrity="sha384-N49mj4F3vhx0LuzJs6g3jHRsj40uD8cgIXTK8m3gaecluMIbW/0XaWOlxBEXdwpw"></script>
     <script src="/static/js/key-reminder.js?v=20261228a" integrity="sha384-Mb0EhXncDmM0ctlyJCmoJxrs4T9BSQBigaSyx4hm2l4D7U32qAYFcQh1a3vUEEP4"></script>
-    <script src="/static/js/app.js?v=20261228a" integrity="sha384-NcOH9i5GtYGOacC2SGNjJBhEw3QfJ0LDWpWZojDFRBxNqT/8x8z5ItsPK5gXp7SI"></script>
+    <script src="/static/js/app.js?v=20261228a" integrity="sha384-hklIlswPCM+sfyzNVfOvP9lDLS6IX/H1jtXxiuVco2r/1mRXlHY83gM2sAIoL+Wk"></script>
     <script src="/static/js/follow.js?v=20261228a" integrity="sha384-mswvtxgQU/AkiGE0lGoHQH0NjmvbjvT83zT5zB/FoFUxzAqHSS/BhfofMnsA89Mx"></script>
     <script src="/static/js/dashboard-actions.js?v=20261228a" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
     <script src="/static/js/session-watch.js?v=20261228a" integrity="sha384-L2hnPmYmDJQTOdukGLd4AUXumhOXTJ0UlxNVrh5yPdDEh5R5NUyga5XTayB1pjuP"></script>

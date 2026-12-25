@@ -1711,6 +1711,8 @@ What the browser keeps of the person signed in:
   next time the vault is opened there.
 - The web app no longer writes the account's name, the name of an opened vault, what somebody searched for or the answer
   to a refused request to the browser's console.
+- What an administrator types about somebody else (the name, address and password of a new account, an invitation, a changed
+  password or address, a test email) is no longer remembered: those fields ask the browser and its password store not to.
 
 What the server's answers no longer hold:
 

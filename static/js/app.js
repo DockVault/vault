@@ -7646,6 +7646,15 @@ function effectiveVaultType() {
     return (sel && sel.value) || 'standard';
 }
 
+// A browser offers to keep a vault's new password, but not where the person or an administrator said that it is never to be
+// remembered, nor while that is not known yet. Said as a form with such a field opens.
+function sayWhetherToKeepVaultPasswords() {
+    const never = state.forceNoRememberVaultPassword || state.neverRememberVaultPassword || !!state.undecidedVaults;
+    for (const id of ['vault-password', 'new-vault-password', 'confirm-new-vault-password']) {
+        document.getElementById(id).setAttribute('autocomplete', never ? 'one-time-code' : 'new-password');
+    }
+}
+
 // Reflect the chosen vault type into the rest of the create form. The top-level
 // "Vault Password" is a web access gate that only applies to STANDARD vaults
 // (zero-knowledge vaults are unlocked by the browser passphrase flow in the
@@ -7872,6 +7881,7 @@ async function showCreateVault() {
         .catch(() => {});
 
     // Reflect the resolved type into password + team-mode visibility, then show.
+    sayWhetherToKeepVaultPasswords();
     syncCreateVaultForm();
     document.getElementById('create-vault-modal').classList.add('active');
 }
@@ -28481,6 +28491,7 @@ function setupVaultSettingsButtons() {
             changePasswordBtn.style.display = '';
             changePasswordBtn.onclick = () => {
                 if (!openVaultForm('password', vault)) return;
+                sayWhetherToKeepVaultPasswords();
                 document.getElementById('change-vault-password-form').reset();
                 openModal('change-vault-password-modal');
             };

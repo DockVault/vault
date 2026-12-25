@@ -100,3 +100,50 @@ def test_a_passphrase_shown_while_it_is_typed_never_reaches_the_disk(playwright,
         assert _on_the_disk(profile, [kept, control]) == {control}, "the browser writes, and this reads it"
     finally:
         context.close()
+
+
+def test_nobody_elses_name_is_kept_from_the_administrators_forms(playwright, browser_name, browser_type_launch_args,
+                                                                 base_url, admin, admin_creds, tmp_path):
+    """An administrator makes an account and gives another a new password: the browser keeps neither name nor password,
+    not among its passwords either. Mutation: "new-password" on the new account's password, or no word on its name:
+    caught."""
+    if browser_name != "chromium":
+        pytest.skip("the browser with a store of its own that notes the name before a password")
+    name, address = "zz-somebody-else-51", "zz-somebody-53@example.com"
+    first, second, control = "Somebodys-First-52-!", "Somebodys-Second-55-!", "Written-as-a-control 54 ladders"
+    profile = tmp_path / "profile"
+    made = None
+    context = playwright.chromium.launch_persistent_context(str(profile), channel="chromium",
+                                                            **browser_type_launch_args)
+    try:
+        page = context.new_page()
+        page.goto(base_url)
+        _sign_in_here(page, {"_username": admin_creds["username"], "_password": admin_creds["password"]})
+        page.evaluate("() => { showCreateUser(); }")
+        for field, text in (("username", name), ("email", address), ("password", first)):
+            page.click(f"#new-{field}")
+            page.keyboard.type(text)
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/users")) as answer:
+            page.click('#create-user-form button[type="submit"]')
+        made = answer.value.json()["id"]
+        expect(page.locator("#create-user-modal")).to_be_hidden()
+        page.evaluate("(id) => { showChangePasswordModal(id); }", made)
+        for field in ("new", "confirm"):
+            page.click(f"#change-password-{field}")
+            page.keyboard.type(second)
+        page.click('#change-password-form button[type="submit"]')
+        expect(page.locator("#change-password-modal")).to_be_hidden()       # it closes once the vault took it
+        # The control: a field that says nothing.
+        page.evaluate("""() => {
+            const f = document.body.appendChild(document.createElement('input'));
+            f.id = 'control'; f.style.cssText = 'position:fixed;top:0;left:0;z-index:99999'; }""")
+        page.click("#control")
+        page.keyboard.type(control)
+        page.keyboard.press("Tab")
+        page.wait_for_timeout(8000)
+        assert _on_the_disk(profile, [control]) == {control}, "the browser writes, and this reads it"
+    finally:
+        context.close()
+        if made:
+            admin.delete_user(made)
+    assert _on_the_disk(profile, [name, address, first, second]) == set()
