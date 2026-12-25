@@ -285,6 +285,13 @@ sign-on needs an `https` address, and an IP address serves it where the provider
   during an incident gives nobody a password back: the accounts it held stay held.
 - **Count a provider's second factor only on purpose** (off by default), and only with the `amr` or `acr` values
   you list. The Second factor page shows what the last test sign-in carried.
+- **Leave the automatic sign-in off where people share computers** (**Sign people in automatically when they open the
+  vault**, on the provider's Sessions page, off by default). With it, the length of a sign-in at the vault no longer
+  says how often a person proves who they are: the provider does, and whoever sits down at a browser that is still
+  signed in there opens the vault as that person, unless they pressed **Sign out** in it or told it **Do not sign me in
+  automatically on this computer**. Turn it on where each person has a computer of their own that locks by itself, and
+  set the provider's own sign-in frequency to what you want. The vault's second factor is still asked for, unless you
+  count the provider's (above).
 - **Take phone numbers only if you want them in the vault** (**Take phone number**, off by default). Administrators
   see every number, except a temporary administrator under the personal profile. Other people see it on the card with
   a person's details only while Settings, Accounts & Access, **What people see about each other** shows it (off by

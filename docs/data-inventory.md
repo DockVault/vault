@@ -328,8 +328,8 @@ list, `app/core/cache_names.py`.
 | `operation:*` | A transfer in progress: account id and username, the file name, size, progress. | An hour. |
 | Upload markers | A same-name upload in progress: the member's id and the name, encrypted. | 5 minutes by default. |
 | `device_reuse_alert:<device>` | That an alert was raised for a device. | An hour. |
-| `sso:state:<state>` | A single sign-on under way: the provider, its purpose (sign-in, link, test, confirmation), the nonce and the PKCE verifier sent to the provider, the hash of the tab's verifier or an app's PKCE challenge, the account and a hash of the session that started a link, a test or a confirmation, the action a confirmation is for, the view to return to, the client address, when it began, and the id of the invitation it accepts. | 10 minutes, or until the provider sends the browser back (read once). |
-| `sso:started:<address>` | The single sign-ons begun from one address, by state and time, to count the abandoned ones. The address is its throttle subject, as above. | 70 minutes after the last one began. |
+| `sso:state:<state>` | A single sign-on under way: the provider, its purpose (sign-in, link, test, confirmation; **from 0.42.0** also a sign-in the browser makes by itself, with the linked identity and the account it was made for), the nonce and the PKCE verifier sent to the provider, the hash of the tab's verifier or an app's PKCE challenge, the account and a hash of the session that started a link, a test or a confirmation, the action a confirmation is for, the view to return to, the client address, when it began, and the id of the invitation it accepts. | 10 minutes, or until the provider sends the browser back (read once). |
+| `sso:started:<address>` | The single sign-ons begun from one address, by state and time, to count the abandoned ones. The address is its throttle subject, as above. **New in 0.42.0:** `sso:started:quiet:<identity>`, the same for the sign-ins a browser makes by itself, counted for each linked identity and not for the address. | 70 minutes after the last one began. |
 | `sso:handover:<code hash>` | A finished link, test or confirmation, waiting for the tab that started it: the provider, the account and a hash of the session, the hash of the tab's verifier, and what the provider said of the person (subject, issuer, tenant, email and whether it is verified, display name, never a phone number); for a test, the summary the provider's row shows; for a confirmation, its action. | 60 seconds, or until the tab claims it (read once). |
 | `signin:code:<code hash>` | A one-time sign-in code: a sign-in through a passkey or a provider, waiting for the tab or app that started it. The account, the second factors it may give, the client address, the provider and its session and subject, the provider's logout hint (encrypted), and when it signed in. For an invitation accepted through a provider (no account yet), the invitation's id and the provider's answer: subject, issuer, tenant, email, display name, up to 1000 groups, and the full name and phone number when the provider's switches take them. | 60 seconds, or until it is redeemed (read once). |
 | `sso:reauth:<hash>` | A fresh sign-in at a provider that confirms one session for one action: the provider and the subject. The key is a hash of the session and the action. | 2 minutes, or until it is used (read once). |
@@ -608,6 +608,10 @@ it, and stays in the device's list as described below.
 (`welcome_tour_seen_at`), the browser keeps `welcome-tour-closed:` and the account's id, with the time it was
 closed, so the tour does not open by itself again in that browser. The next sign-in sends the time again, and the
 note is removed once the server has it. Signing out leaves it.
+
+**New in 0.42.0:** after a sign-in through a provider that may sign people in automatically, the browser keeps a sealed
+note for it, and what the person chose about it (see "Signing in automatically through a provider" under
+"What 0.42.0 added"). The session's marker says which provider the sign-in came through.
 
 **New in 0.41.0:** the browser keeps whether its sound for something new is turned off (`dockvault.sound`), when a
 tab last played it (`dockvault.sound.played`, a time, so that several tabs make one sound), and where the person put
@@ -1666,3 +1670,23 @@ write-ahead log and the output Docker keeps are out of its reach:
 [the hardening guide](guides/hardening.md#a-vault-that-keeps-no-addresses) says what to do about each.
 
 With `false`, the default, nothing of this applies.
+
+Signing in automatically through a provider (**Sign people in automatically when they open the vault**, for each
+provider, off as shipped):
+
+- Once somebody has signed in through a provider that allows it, the browser holds a sealed note of the provider and the
+  linked identity: `dv_quiet_note` in its local storage, with the provider's id and name on its button, the ids of the
+  identity and the account, how many times the account's sessions had been ended, when, and the id of the sign-in. It
+  names nobody and opens nothing. It goes with a press on **Sign out**, before the vault is asked anything; when a session
+  ends for a reason that is about the person; with a sign-in made another way; after one try that did not let them in;
+  and the vault takes none older than 30 days.
+- The provider learns that this person's browser opened the vault, and when, as at every sign-in. It is sent the address
+  it gave when the identity was linked, so that it answers for that person.
+- Beside the note, local storage holds when the browser last tried and whether that try came back (`dv_quiet_try`), that
+  the person was told of all this once (`dv_quiet_told`), and that they do not want it on this computer
+  (`dv_quiet_never`, also a cookie of that name for 400 days, which says nothing else). The tab's session storage holds
+  that a session ended in front of somebody there (`dv_quiet_ended`), until somebody signs in.
+- In the cache, the times of the last five minutes' tries, for each address (`sso_quiet_start:`, `sso_quiet_finish:`) and
+  for each note, under its hash (`sso_quiet_note:`).
+- A sign-in that came of it is recorded as any other. A provider that says no, or that answers for somebody else, leaves
+  no row in the audit log and changes nothing in anybody's account.

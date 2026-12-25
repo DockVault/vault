@@ -1515,6 +1515,16 @@ when they have one.
   sign-in for a scope they do not know. The provider fills an empty field and renews its own value at each sign-in. It
   never changes what a person or an administrator wrote or removed. A phone number is only shown, never used to sign
   in, to recover an account or to send anything.
+- **Signing in automatically** (from 0.42.0, off). With **Sign people in automatically when they open the vault**, on
+  the provider's **Sessions** page, a browser whose last sign-in came through this provider asks it without a press
+  when the vault is opened again, and the person is in if they are still signed in there. The provider shows nothing:
+  where it would have to ask something, or does not know the person any more, the ordinary sign-in page appears. How
+  often people sign in is then up to the provider. It is complete only where the vault trusts the provider's second
+  factor; otherwise it stops at the vault's code. **Sign out** ends it until the next sign-in, a page that closed in
+  front of the person waits for **Continue with ...**, and each person can tick **Do not sign me in automatically on
+  this computer** in **Your account**, under **Sign-in**. It is not for computers people share: whoever opens the vault
+  in a browser where the last person did not press **Sign out** comes in as that person. Administrators, auditors,
+  temporary credentials, the administration on demand and the installed app always ask for a press.
 - **People who leave** (all on by default). A provider's back-channel logout ends the sessions it names. When the
   provider refuses a person it knows, their access here ends. After 30 days without a sign-in through the
   provider, the person's SSH keys, temporary credentials and devices pause, and their password, a passkey by itself
