@@ -10,7 +10,7 @@ nothing for the others."""
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Dict, List, Optional, Sequence
 
 from app.core import calendar as cal
@@ -19,7 +19,6 @@ MOST_PEOPLE = 50
 MOST_DAYS = 14
 STEP = 15 * 60
 DAY = 24 * 3600
-EPOCH = datetime(1970, 1, 1)
 # What one stretch and one person take of an answer, at most.
 A_STRETCH, A_PERSON = 26, 300
 HABITS = ("working_days", "work_from", "work_to", "zone")
@@ -98,22 +97,22 @@ def _taken(db, people, first: int, last: int, without) -> Dict[uuid.UUID, dict]:
     days = (first // DAY - 1) * DAY, -(-last // DAY) * DAY + DAY
     steps = {id_: {"busy": _Steps(first, last, STEP), "maybe": _Steps(first, last, STEP),
                    "busy_days": _Steps(*days, DAY), "maybe_days": _Steps(*days, DAY)} for id_ in people}
-    begin, end = (EPOCH + timedelta(seconds=moment) for moment in days)
+    begin, end = (cal.EPOCH + timedelta(seconds=moment) for moment in days)
     to_this, to_all = aliased(CalendarAnswer), aliased(CalendarAnswer)
 
-    def said(one, number):
+    def said(one, time_at):
         return and_(one.event_id == CalendarPerson.event_id, one.user_id == CalendarPerson.user_id,
-                    one.time_number == number, one.revision >= CalendarEvent.asked_revision)
+                    one.time_at == time_at, one.revision >= CalendarEvent.asked_revision)
     word = func.coalesce(to_this.answer, to_all.answer, "")
     comes = or_(CalendarEvent.organiser_id == CalendarPerson.user_id, word == "yes")
     rows = db.query(CalendarPerson.user_id, CalendarEvent.all_day, CalendarTime.starts_at, CalendarTime.ends_at,
                     and_(comes, CalendarEvent.state == cal.PLANNED)).select_from(
         CalendarPerson).join(CalendarEvent, CalendarEvent.id == CalendarPerson.event_id).join(
         CalendarTime, CalendarTime.event_id == CalendarEvent.id).outerjoin(
-        to_this, said(to_this, CalendarTime.number)).outerjoin(to_all, said(to_all, cal.ALL_TIMES)).filter(
+        to_this, said(to_this, CalendarTime.starts_at)).outerjoin(to_all, said(to_all, cal.ALL_TIMES)).filter(
         CalendarPerson.user_id.in_(people), CalendarPerson.shows_as == "busy",
         or_(CalendarEvent.state == cal.PLANNED, and_(CalendarEvent.state == cal.VOTE, comes)),
-        CalendarTime.left_out.is_(False), word != "no",
+        CalendarTime.what == cal.TAKES_PLACE, word != "no",
         or_(CalendarEvent.cancelled_from.is_(None), CalendarTime.starts_at <= CalendarEvent.cancelled_from),
         CalendarTime.starts_at < end, CalendarTime.ends_at > begin,
         CalendarTime.starts_at > begin - timedelta(days=cal.MOST_DAYS_LONG + 1))
@@ -121,7 +120,7 @@ def _taken(db, people, first: int, last: int, without) -> Dict[uuid.UUID, dict]:
         rows = rows.filter(CalendarEvent.id != without)
     for user_id, all_day, starts, ends, sure in rows.yield_per(1000):
         kind = ("busy" if sure else "maybe") + ("_days" if all_day else "")
-        steps[user_id][kind].take(int((starts - EPOCH).total_seconds()), int((ends - EPOCH).total_seconds()))
+        steps[user_id][kind].take(int((starts - cal.EPOCH).total_seconds()), int((ends - cal.EPOCH).total_seconds()))
     return {id_: {"busy": of["busy"].stretches(), "maybe": of["maybe"].stretches(but=of["busy"].bits),
                   "busy_days": of["busy_days"].stretches(),
                   "maybe_days": of["maybe_days"].stretches(but=of["busy_days"].bits)} for id_, of in steps.items()}

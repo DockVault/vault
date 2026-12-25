@@ -677,6 +677,12 @@ async def register_public_key(
             db.commit()
         except Exception:  # noqa: BLE001
             db.rollback()
+        # And whoever invited them to an event sees that it can be sealed for them now. Best-effort, as above.
+        try:
+            from app.core import calendar_gone
+            calendar_gone.key_was_made(db, current_user.id)
+        except Exception:  # noqa: BLE001
+            db.rollback()
 
         _audit_zk(db, current_user, "zk_keypair_registered",
                   resource_id=current_user.id, resource_type="user",

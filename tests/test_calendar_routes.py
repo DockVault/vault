@@ -12,14 +12,15 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from test_calendar_core import KEY, NINE, Toy, _rows, w, world, wrap_for  # noqa: E402,F401
+from test_calendar_core import (  # noqa: E402,F401
+    KEY, NINE, Toy, _listed, _rows, _seen, w, world, wrap_for)
 from test_hybrid_key_routes import _asgi  # noqa: E402
 
 from app.api import api_server as api  # noqa: E402
 from app.api import calendar_router  # noqa: E402
 from app.core import calendar as cal  # noqa: E402
 from app.core import calendar_format as cf  # noqa: E402
-from app.core import database, readers, settings_registry, socket_frames  # noqa: E402
+from app.core import calendar_lists, calendar_read, database, readers, settings_registry, socket_frames  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.core.rate_limiter import RateLimiterUnavailable, rate_limiter  # noqa: E402
 
@@ -70,10 +71,35 @@ def _person(w, who):  # noqa: F811
     return {"id": str(who), "key": wrap_for(who), "key_sha384": w.key[who]} if who in w.key else {"id": str(who)}
 
 
-def _event(w, *invited, id_=None, copies=None, **more):  # noqa: F811
+def _list(w, of=None):  # noqa: F811
+    listed = _listed(w, w.ada, uuid.UUID(of) if of else None)
+    return {"text": listed.text, "number": listed.number, "before": listed.before,
+            "own_key": {"key": listed.key[0], "key_sha384": listed.key[1]}}
+
+
+def _event(w, *invited, id_=None, copies=None, of=None, **more):  # noqa: F811
     return {"id": str(id_ or uuid.uuid4()), "text": Toy.seal("Lunch"), "sender_key_sha384": w.key[w.ada],
             "copies": copies or {"shown": "nobody"}, "people": [_person(w, p) for p in (w.ada, *invited)],
-            "times": [[START, START + 3600, False]], **more}
+            "list": _list(w, of), "times": [[START, START + 3600, 0]], **more}
+
+
+def _saw(w, id_, revision):  # noqa: F811
+    seen = _seen(w, uuid.UUID(id_), revision)
+    return {"revision": seen.number, "text_sha384": seen.sha384}
+
+
+def _again(w, id_, revision, *invited, **more):  # noqa: F811
+    """What a page sends that saves an event another time."""
+    body = _event(w, *invited, of=id_, copies={"shown": "nobody", "before": "nobody"}, **more)
+    del body["id"]
+    return {**body, **_saw(w, id_, revision)}
+
+
+def _said(w, who, id_, revision, number, **more):  # noqa: F811
+    note = {"text": Toy.seal("late"), "number": number, "copies": {"shown": "nobody"},
+            "organiser_key": {"key": wrap_for(w.ada, kind=cf.NOTE), "key_sha384": w.key[w.ada]},
+            "own_key": {"key": wrap_for(who, kind=cf.NOTE), "key_sha384": w.key[who]}}
+    return {**_saw(w, id_, revision), "answer": "yes", "note": note, **more}
 
 
 def _made(w, *invited, **more):  # noqa: F811
@@ -95,20 +121,27 @@ def test_a_day_of_the_calendar_through_its_routes(r):
     assert status == 200 and one["id"] == id_
     got = _read(r, r.bob, id_)[0]
     assert (got["tag"], got["text"], got["key"]) == (one["tag"], Toy.seal("Lunch"), wrap_for(r.bob))
-    assert got["times"] == [[START, START + 3600, False]]
-    note = {"text": Toy.seal("late"), "number": 1, "copies": {"shown": "nobody"},
-            "organiser_key": {"key": wrap_for(r.ada, kind=cf.NOTE), "key_sha384": r.key[r.ada]},
-            "own_key": {"key": wrap_for(r.bob, kind=cf.NOTE), "key_sha384": r.key[r.bob]}}
-    said = {"revision": 1, "answer": "yes", "note": note}
+    assert got["times"] == [[START, START + 3600, 0]]
+    said = _said(r, r.bob, id_, 1, 1)
     assert r.ask(r.bob, "PUT", f"/calendar/events/{id_}/answer", said)[0] == 200
+    (note,) = r.ask(r.ada, "GET", f"/calendar/events/{id_}/notes")[1]["notes"]
+    assert (note["person"], note["text"], note["key"]) == (str(r.bob), Toy.seal("late"), wrap_for(r.ada, kind=cf.NOTE))
+    assert r.ask(r.ada, "GET", f"/calendar/events/{id_}/notes?after={uuid.UUID(int=2 ** 128 - 1)}")[1]["notes"] == []
     assert r.ask(r.bob, "PUT", f"/calendar/events/{id_}/mine", {"shows_as": "free", "reminder_minutes": None})[0] == 200
-    changed = {k: v for k, v in _event(r, r.bob).items() if k != "id"}
-    changed["copies"] = {"shown": "nobody", "before": "nobody"}
+    changed = _again(r, id_, 1, r.bob)
     put = (r.ada, "PUT", f"/calendar/events/{id_}")
-    assert r.ask(*put, {**changed, "revision": 1}) == (200, {"id": id_})
-    assert r.ask(*put, {**changed, "revision": 1}) == (409, {"detail": cal.CHANGED, "reason": "changed"})
-    more = {"revision": 2, "copies": {"shown": "nobody"}, "people": [_person(r, r.cyd)]}
+    assert r.ask(*put, changed) == (200, {"id": id_})
+    assert r.ask(*put, changed) == (409, {"detail": cal.CHANGED, "reason": "changed"})
+    assert r.ask(*put, {**_again(r, id_, 2, r.bob), "text_sha384": "0" * 96})[1]["reason"] == "changed"
+    more = {**_saw(r, id_, 2), "copies": {"shown": "nobody"}, "people": [_person(r, r.cyd)],
+            "sender_key_sha384": r.key[r.ada], "list": _list(r, id_)}
     assert r.ask(r.ada, "POST", f"/calendar/events/{id_}/people", more)[0] == 200
+    asked = {"people": [str(r.bob), str(r.eve), str(uuid.uuid4())]}
+    keys = r.ask(r.ada, "POST", "/calendar/public-keys", asked)[1]["keys"]
+    assert [(k["id"], k.get("key_sha384")) for k in keys] == list(zip(asked["people"], (r.key[r.bob], None, None)))
+    assert r.ask(r.bob, "POST", f"/calendar/events/{id_}/leave")[0] == 200
+    assert [one["id"] for one in r.ask(r.bob, "GET", "/calendar/left")[1]["events"]] == [id_]
+    assert r.ask(r.bob, "POST", f"/calendar/events/{id_}/come-back")[0] == 200
     assert r.ask(r.ada, "POST", f"/calendar/events/{id_}/cancel")[0] == 200
     got = _read(r, r.cyd, id_)[0]
     assert (got["state"], got["revision"], got["invited"]) == ("cancelled", 2, 2)
@@ -116,25 +149,28 @@ def test_a_day_of_the_calendar_through_its_routes(r):
     assert r.ask(r.ada, "DELETE", f"/calendar/events/{id_}")[0] == 200
     assert _read(r, r.ada, id_) == [] and r.ask(r.bob, "GET", MARCH)[1] == {"events": []}
     assert _rows(r, "audit_logs") == [], "nothing about single events is written down"
-    assert set(r.counted) == {"calendar_read", "calendar_save"}
+    assert set(r.counted) == {f"calendar_{name}" for name in ("read", "save", "answer", "own", "public_keys")}
 
 
 def test_all_a_body_says_arrives(r):
-    vote = _made(r, r.bob, r.cyd, state="vote", people_visible=False,
-                 times=[[START, START + 3600, False], [START + 7200, START + 9000, True]])
-    said = {"revision": 1, "answer": "maybe", "time": 1}
+    vote = _made(r, r.bob, r.cyd, state="vote", people_visible=False, vote_ends=START - 3600,
+                 times=[[START, START + 3600, 0], [START + 7200, START + 9000, 0]])
+    said = _said(r, r.bob, vote, 1, 1, answer="maybe", time=START + 7200)
     assert r.ask(r.bob, "PUT", f"/calendar/events/{vote}/answer", said)[0] == 200
     got = _read(r, r.ada, vote)[0]
-    assert (got["state"], got["people_visible"], [t[2] for t in got["times"]]) == ("vote", False, [False, True])
-    assert [(a["answer"], a["time"]) for p in got["people"] for a in p["answers"]] == [("maybe", 1)]
+    assert (got["state"], got["people_visible"], got["vote_ends"]) == ("vote", False, START - 3600)
+    assert [(a["answer"], a["time"]) for p in got["people"] for a in p["answers"]] == [("maybe", START + 7200)]
     day = START - 9 * 3600
-    whole = _made(r, all_day=True, times=[[day, day + 86400, False]])
+    whole = _made(r, all_day=True, times=[[day, day + 86400, 0], [day + 604800, day + 691200, 1]])
     quiet = _made(r, times=[], months=[202704, 202705])
-    one = _made(r, series=whole, replaces=0)
+    marked = _again(r, whole, 1, all_day=True, times=[[day, day + 86400, 2], [day + 604800, day + 691200, 1]])
+    one = _made(r, series={**marked, "id": whole}, replaces=day)
     got = {e["id"]: e for e in _read(r, r.ada, whole, quiet, one)}
-    assert got[whole]["all_day"] is True and got[whole]["replaced"] == [0]
+    assert got[whole]["all_day"] is True and [t[2] for t in got[whole]["times"]] == [2, 1]
     assert (got[quiet]["times"], got[quiet]["months"]) == ([], [202704, 202705])
-    assert (got[one]["series"], got[one]["replaces"], got[one]["all_day"]) == (whole, 0, False)
+    assert (got[one]["series"], got[one]["replaces"], got[one]["all_day"]) == (whole, day, False)
+    dropped = _again(r, whole, 2, all_day=True, drops=[one], times=[[day, day + 86400, 0]])
+    assert r.ask(r.ada, "PUT", f"/calendar/events/{whole}", dropped)[0] == 200 and _read(r, r.ada, one) == []
 
 
 def test_whose_open_pages_are_told_and_that_it_is_an_id_alone(r, monkeypatch):
@@ -155,8 +191,10 @@ def test_whose_open_pages_are_told_and_that_it_is_an_id_alone(r, monkeypatch):
 @pytest.mark.parametrize("change", [
     {"title": "Lunch"}, {"copies": {"shown": "nobody", "holder": "somebody"}},
     {"copies": {"shown": "nobody", "key": "x"}},
-    {"sender_key_sha384": "x"}, {"times": [[START, START + 3600]]}, {"times": [[START, 2 ** 70, False]]},
-    {"times": [["1", START, False]]}, {"people": []}, {"people": "all"}, {"state": "cancelled"}, {"all_day": "yes"},
+    {"sender_key_sha384": "x"}, {"times": [[START, START + 3600]]}, {"times": [[START, 2 ** 70, 0]]},
+    {"times": [["1", START, 0]]}, {"people": []}, {"people": "all"}, {"times": [[START, START, 3]]},
+    {"times": [[START, START, True]]}, {"all_day": "yes"}, {"list": None},
+    {"state": "over"}, {"vote_ends": "soon"},
     {"months": [202713, 202713, 1]}, {"replaces": -1}, {"text": None}, {"id": "1"},
 ])
 def test_a_body_holds_what_the_route_reads_and_nothing_else(r, change):
@@ -244,13 +282,18 @@ def test_without_a_calendar_every_route_refuses(r):
     tried = [("GET", MARCH, None), ("POST", "/calendar/read", {"ids": [id_]}),
              ("POST", "/calendar/busy", {"people": [str(r.bob)], "from": START, "to": START + 3600}),
              ("POST", "/calendar/keys", {"ids": [id_]}), ("POST", "/calendar/events", event),
-             ("PUT", f"/calendar/events/{id_}", {**{k: v for k, v in event.items() if k != "id"}, "revision": 1}),
+             ("PUT", f"/calendar/events/{id_}", _again(r, id_, 1)),
              ("DELETE", f"/calendar/events/{id_}", None), ("POST", f"/calendar/events/{id_}/cancel", None),
-             ("POST", f"/calendar/events/{id_}/people", {"revision": 1, "people": [{"id": str(r.bob)}]}),
-             ("PUT", f"/calendar/events/{id_}/answer", {"revision": 1, "answer": "yes"}),
+             ("POST", f"/calendar/events/{id_}/people", {
+                 **_saw(r, id_, 1), "people": [{"id": str(r.bob)}], "sender_key_sha384": r.key[r.ada],
+                 "list": _list(r, id_)}),
+             ("PUT", f"/calendar/events/{id_}/answer", {**_saw(r, id_, 1), "answer": "yes"}),
+             ("GET", f"/calendar/events/{id_}/notes", None), ("POST", f"/calendar/events/{id_}/leave", None),
+             ("POST", f"/calendar/events/{id_}/come-back", None), ("GET", "/calendar/left", None),
+             ("POST", "/calendar/public-keys", {"people": [str(r.bob)]}),
              ("PUT", f"/calendar/events/{id_}/mine", {"shows_as": "busy", "reminder_minutes": 5}),
              ("GET", "/calendar/book", None),
-             ("PUT", "/calendar/book", {"revision": 0, "text": "x", "own_key": note_key}),
+             ("PUT", "/calendar/book", {"revision": 0, "text_sha384": None, "text": "x", "own_key": note_key}),
              ("PUT", "/calendar/habits", {"working_days": 1, "work_from": 0, "work_to": 1, "zone": None,
                                           "pause_minutes": 0, "reminder_minutes": 0, "busy_shown": True})]
     named = {f"{method} {path.partition('?')[0].replace(id_, '{event_id}')}" for method, path, _body in tried}
@@ -282,7 +325,8 @@ def test_ones_own_calendar_through_its_routes(r):
     assert r.ask(r.ada, "PUT", "/calendar/habits", mine) == (200, {"status": "saved"})
     assert r.ask(r.ada, "PUT", "/calendar/habits", {**mine, "work_from": 960})[0] == 422
     own = {"key": wrap_for(r.ada, kind=cf.BOOK), "key_sha384": r.key[r.ada]}
-    assert r.ask(r.ada, "PUT", "/calendar/book", {"revision": 0, "text": Toy.seal("red"), "own_key": own}) == (
+    assert r.ask(r.ada, "PUT", "/calendar/book", {
+        "revision": 0, "text_sha384": None, "text": Toy.seal("red"), "own_key": own}) == (
         200, {"revision": 1})
     status, got = r.ask(r.ada, "GET", "/calendar/book")
     assert status == 200 and {k: got[k] for k in mine} == mine and got["text"] == Toy.seal("red")
@@ -290,9 +334,52 @@ def test_ones_own_calendar_through_its_routes(r):
 
 
 def test_a_window_is_asked_in_any_zone(r):
-    id_ = _made(r, times=[[START, START + 3600, False]])
+    id_ = _made(r, times=[[START, START + 3600, 0]])
     # The last hour of February in Athens is still February there, and in UTC; the first of April in Kiribati is March.
     for first, last, there in (("2027-02-01T00:00:00Z", "2027-02-28T23:00:00%2B02:00", False),
                                ("2027-04-01T00:00:00%2B14:00", "2027-04-10T00:00:00%2B14:00", True)):
         got = r.ask(r.ada, "GET", f"/calendar?from={first}&to={last}")[1]["events"]
         assert [one["id"] for one in got] == ([id_] if there else [])
+    # The first and the last day there is, in another zone, are none in UTC: refused, not an error of the server.
+    for edge in ("from=0001-01-01T00:00:00%2B14:00&to=0001-01-02T00:00:00Z",
+                 "from=9999-12-31T00:00:00Z&to=9999-12-31T23:59:59-14:00"):
+        assert r.ask(r.ada, "GET", f"/calendar?{edge}") == (422, {"detail": cal.NOT_A_TIME, "reason": "not_a_time"})
+
+
+def test_a_long_answer_is_counted_and_refused_before_it_waits_for_its_turn(r, monkeypatch):
+    """A page over its limit, or one that asks for what it may not have, would otherwise hold a place others wait
+    for."""
+    waited = []
+    real = calendar_lists.answer
+    monkeypatch.setattr(calendar_lists, "answer", lambda *args: waited.append(args[2]) or real(*args))
+    id_ = _made(r, r.bob)
+    asked = ((MARCH, None), ("/calendar/read", {"ids": [id_]}), (f"/calendar/events/{id_}/notes", None))
+    for path, body in asked:
+        assert r.ask(r.bob, "POST" if body else "GET", path, body)[0] == 200
+    assert len(waited) == 3 and waited[0] == calendar_read.A_TAG and waited[1] > calendar_read.AN_EVENT
+    waited.clear()
+    assert r.ask(r.cyd, "GET", f"/calendar/events/{id_}/notes")[0] == 404
+    r.limiter = "spent"
+    for path, body in asked:
+        assert r.ask(r.bob, "POST" if body else "GET", path, body)[0] == 429
+    assert waited == []
+
+
+def test_each_kind_of_request_has_a_limit_of_its_own(r):
+    """Reading does not use up what a save, an answer or a key from the vault has."""
+    id_ = _made(r, r.bob)
+    for who, method, path, body, prefix in (
+            (r.ada, "GET", MARCH, None, "calendar_read"),
+            (r.ada, "POST", "/calendar/read", {"ids": [id_]}, "calendar_read"),
+            (r.ada, "POST", f"/calendar/events/{id_}/cancel", None, "calendar_save"),
+            (r.bob, "PUT", f"/calendar/events/{id_}/answer", _said(r, r.bob, id_, 1, 1), "calendar_answer"),
+            (r.bob, "POST", "/calendar/keys", {"ids": [id_]}, "calendar_keys"),
+            (r.bob, "POST", "/calendar/public-keys", {"people": [str(r.ada)]}, "calendar_public_keys"),
+            (r.bob, "POST", f"/calendar/events/{id_}/leave", None, "calendar_own")):
+        r.counted.clear()
+        r.ask(who, method, path, body)
+        assert r.counted == [prefix], path
+    limits = {limit[2]: limit[:2] for limit in vars(calendar_router).values()
+              if isinstance(limit, tuple) and len(limit) == 3 and str(limit[2]).startswith("calendar_")}
+    assert limits["calendar_read"] == (240, 60) and limits["calendar_save"] == (60, 60)
+    assert limits["calendar_answer"] == (30, 60) and limits["calendar_keys"] == (120, 3600)

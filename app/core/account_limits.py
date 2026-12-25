@@ -761,8 +761,10 @@ def allocated(db, user_id, exclude_vault_id=None) -> int:
 
 def owned_room(db, owner_id) -> tuple:
     """(what the active vaults ``owner_id`` owns store, what other people gave those vaults), in two indexed sums
-    over the owner's vaults (vaults.owner_id, vault_storage_grants.vault_id)."""
+    over the owner's vaults (vaults.owner_id, vault_storage_grants.vault_id). Under the personal profile the owner's
+    calendar counts as stored too (app/core/calendar.py, space_used): their account has one space for all it keeps."""
     from sqlalchemy import func
+    from app.core import calendar, deployment_profile
     from app.core.models import Vault, VaultStorageGrant
     stored = db.query(func.coalesce(func.sum(Vault.total_size_bytes), 0)).filter(
         Vault.owner_id == owner_id, Vault.is_active == True).scalar()  # noqa: E712
@@ -770,7 +772,8 @@ def owned_room(db, owner_id) -> tuple:
              .join(Vault, Vault.id == VaultStorageGrant.vault_id)
              .filter(Vault.owner_id == owner_id, Vault.is_active == True,  # noqa: E712
                      VaultStorageGrant.user_id != owner_id).scalar())
-    return int(stored or 0), int(given or 0)
+    keeps = calendar.space_used(db, owner_id) if deployment_profile.is_personal() else 0
+    return int(stored or 0) + keeps, int(given or 0)
 
 
 def use(db, user) -> dict:

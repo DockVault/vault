@@ -19385,12 +19385,12 @@ async def delete_user(
                 # Its statements run now: the vaults trigger refuses here a hold placed after the checks above.
                 service.delete_vaults_rows_at_once([main_id], current_user)
             no_key_came_meanwhile(db, user.id)
-            from app.core import calendar, rollback_markers
+            from app.core import calendar_gone, rollback_markers
             # The database's cascade deletes the account's member rows, which may leave a vault with no version-2
             # wrap.
             rollback_markers.mark(db, rollback_markers.PQ_ONLY_VAULTS)
             # What they organised and others are in is cancelled, not taken from them.
-            calendar.person_leaves(db, user.id)
+            calendar_gone.person_leaves(db, user.id)
             db.delete(user)
             db.commit()
             return service
@@ -39167,7 +39167,8 @@ def _run_lightweight_migrations():
         # those deletions have no Python site to patch, now or in future.
         for _tbl, _kind, _vault_expr in (("files", 1, "d.vault_id"),
                                          ("folders", 2, "d.vault_id"),
-                                         ("vaults", 3, "NULL::uuid")):
+                                         ("vaults", 3, "NULL::uuid"),
+                                         ("calendar_events", 4, "NULL::uuid")):
             _retire_ddl.append(f"""
                 CREATE OR REPLACE FUNCTION dv_retire_{_tbl}_ids() RETURNS trigger
                 LANGUAGE plpgsql AS $dv$
@@ -40062,6 +40063,14 @@ END $$;""",
     with _ctx() as _db:
         _kept_chats.verify(_db)
 
+    # An older release deletes an account without what this one does for its events (app/core/calendar_gone.py).
+    from app.core import calendar_gone as _calendar_gone
+    with _ctx() as _db:
+        cancelled = _calendar_gone.after_an_older_release(_db)
+        _db.commit()
+        if cancelled:
+            print(f"[OK] Cancelled {cancelled} coming calendar event(s) whose organiser's account is gone")
+
     return not recording_failed
 
 
@@ -40083,7 +40092,8 @@ def _verify_retired_object_id_triggers(db) -> None:
 
     expected = {"trg_files_retire": "files",
                 "trg_folders_retire": "folders",
-                "trg_vaults_retire": "vaults"}
+                "trg_vaults_retire": "vaults",
+                "trg_calendar_events_retire": "calendar_events"}
     try:
         # Name alone is not enough, and both extra conditions were demonstrated to matter:
         # a trigger of the same name on ANY table satisfied a name-only lookup, and
@@ -40105,7 +40115,7 @@ def _verify_retired_object_id_triggers(db) -> None:
     if missing:
         raise RuntimeError(
             "Retired-object-id triggers are missing: " + ", ".join(sorted(missing)) + ". Object "
-            "ids of deleted files, folders or vaults would silently become re-claimable. Check "
+            "ids of deleted files, folders, vaults or calendar events would silently become re-claimable. Check "
             "the migration output above for the step that was skipped."
         )
 

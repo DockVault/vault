@@ -3,11 +3,15 @@
   * a change and an answer at once: the answer waits for the event and is then refused, because the event it was
     given to is another one. Without the lock it was kept as an answer to what its writer never saw;
   * two changes begun from the same revision at once: one is saved, the other is told so;
-  * two people answer at once: both answers stand, and the event's tag counts both;
+  * two people answer at once: both answers stand;
   * an answer while the event is being deleted: there is no such event any more, not a server error;
   * an event for one time of a series while the series is being deleted: refused, and nothing is left of it;
   * a series and an event for one of its times deleted at once: both are gone, and the database ends neither;
-  * two events with invitations at once by one person: together no more people than a day allows;
+  * two events with invitations at once by one person, who had no calendar before: together no more people than a day
+    allows, and one calendar;
+  * two events for the same time of a series at once: one is made;
+  * somebody leaves while the event is changed with them in it: the change is refused, or they are out of the new one;
+  * a deletion of an event writes down its id, also where a whole series goes;
   * a reading while a change is saved between two of its statements: text, key, times and people of one revision;
   * an event made, changed or answered while its organiser's account goes: none stays planned without an organiser;
   * when somebody is busy, read in several parts from more times than one part holds, as offline;
@@ -36,9 +40,11 @@ set_bare_api_env()
 
 import test_calendar_core as core  # noqa: E402
 from _throwaway_pg import reclaim_stale  # noqa: E402
+from test_deleted_vault_dirs_pg import _retire_trigger_statements  # noqa: E402
 from app.core import calendar as cal  # noqa: E402
 from app.core import calendar_busy as busy  # noqa: E402
 from app.core import calendar_format as cf  # noqa: E402
+from app.core import calendar_gone, calendar_read  # noqa: E402
 from app.core import models as m, settings_registry  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -73,6 +79,10 @@ def engine():
         else:
             pytest.skip("throwaway postgres never accepted a connection")
         m.Base.metadata.create_all(made)
+        with made.begin() as c:
+            for statement in _retire_trigger_statements():
+                if "calendar_events" in statement:
+                    c.execute(text(statement))
         yield made
     finally:
         made.dispose()
@@ -163,13 +173,14 @@ def _second_waits_for_first(w, first, second, pause=None):
 
 
 def _change(w, id_, words, *invited, **more):
-    return lambda db: cal.change(db, core._me(db, w.ada), id_, 1,
-                                 core._save(w, w.ada, *invited, before="nobody", words=words, **more),
-                                 scope=core.SCOPE)
+    seen = core._seen(w, id_, 1)
+    save = core._save(w, w.ada, *invited, before="nobody", words=words, of=id_, **more)
+    return lambda db: cal.change(db, core._me(db, w.ada), id_, seen, save, scope=core.SCOPE)
 
 
 def _answers(w, who, id_, **more):
-    return lambda db: cal.answer(db, core._me(db, who), id_, 1, "yes", **more)
+    seen, note = core._seen(w, id_, 1), core._next_note(w, who, id_)
+    return lambda db: cal.answer(db, core._me(db, who), id_, seen, "yes", note=note, **more)
 
 
 def _deletes(w, id_):
@@ -196,7 +207,7 @@ def test_two_people_answer_at_once(w):
     one, two = _second_waits_for_first(w, _answers(w, w.bob, id_), _answers(w, w.cyd, id_))
     assert isinstance(one, cal.Done) and isinstance(two, cal.Done)
     got = core._one(w, w.ada, id_)
-    assert got["tag"] == "1.2.0" and sum(len(p["answers"]) for p in got["people"]) == 2
+    assert sum(len(p["answers"]) for p in got["people"]) == 2
 
 
 def test_an_answer_that_meets_the_deletion(w):
@@ -205,27 +216,72 @@ def test_an_answer_that_meets_the_deletion(w):
     assert isinstance(gone, cal.Done) and answered == (404, None)
 
 
+def _moves(w, series, n, *invited, id_=None):
+    """An event for one time of ``series``, which is saved with it."""
+    times = core._times(w, series, **{f"at_{n}": 2})
+    whole = cal.Series(series, core._seen(w, series, 1),
+                       core._save(w, w.ada, w.bob, before="nobody", of=series, times=times))
+    save = core._save(w, w.ada, *invited, times=((*times[n][:2], 0),))
+    return lambda db: cal.create(db, core._me(db, w.ada), id_ or uuid.uuid4(), save, scope=core.SCOPE, series=whole,
+                                 replaces=times[n][0])
+
+
 def test_one_time_of_a_series_that_is_being_deleted(w):
-    id_ = core._create(w, w.ada, w.bob, times=core.WEEKLY).id
-    one = uuid.uuid4()
-    gone, made = _second_waits_for_first(w, _deletes(w, id_), lambda db: cal.create(
-        db, core._me(db, w.ada), one, core._save(w, w.ada, w.cyd), scope=core.SCOPE, series=id_, replaces=1))
+    id_, one = core._create(w, w.ada, w.bob, times=core.WEEKLY).id, uuid.uuid4()
+    gone, made = _second_waits_for_first(w, _deletes(w, id_), _moves(w, id_, 1, w.cyd, id_=one))
     assert isinstance(gone, cal.Done) and made == (404, None)
     assert w.count("SELECT count(*) FROM calendar_events WHERE id = :e", e=one) == 0
 
 
-def test_the_series_and_one_of_its_times_deleted_at_once(w, monkeypatch):
-    """The deletion of the one says so in its series: with its own row held first, it waited for the series while the
-    series' deletion waited for it, and the database ended one of the two."""
+def test_two_events_for_one_time_of_a_series(w):
     id_ = core._create(w, w.ada, w.bob, times=core.WEEKLY).id
-    one = core._create(w, w.ada, w.cyd, series=id_, replaces=1).id
-    people = cal._people_of
+    one, two = _second_waits_for_first(w, _moves(w, id_, 1, w.cyd), _moves(w, id_, 1, w.cyd))
+    assert isinstance(one, cal.Done) and two == (409, "changed")
+    assert w.count("SELECT count(*) FROM calendar_events WHERE series_id = :e", e=id_) == 1
 
-    def pause(hold):
-        monkeypatch.setattr(cal, "_people_of", lambda db, event_id: (hold(), people(db, event_id))[1])
-    first, second = _second_waits_for_first(w, _deletes(w, one), _deletes(w, id_), pause)
-    assert isinstance(first, cal.Done) and isinstance(second, cal.Done), (first, second)
+
+def test_a_time_goes_back_into_its_series_while_the_series_is_deleted(w):
+    """Both hold the series first: with the event for the one time held before it, each waited for the other."""
+    id_ = core._create(w, w.ada, w.bob, times=core.WEEKLY).id
+    one = core._move(w, w.ada, id_, 1, w.cyd, in_series=[w.bob]).id
+    save = core._save(w, w.ada, w.bob, before="nobody", of=id_, times=core.WEEKLY)
+    seen = core._seen(w, id_, 2)
+    back, gone = _second_waits_for_first(w, lambda db: cal.change(
+        db, core._me(db, w.ada), id_, seen, save, scope=core.SCOPE, drops=[one]), _deletes(w, id_))
+    assert isinstance(back, cal.Done) and isinstance(gone, cal.Done), (back, gone)
     assert w.count("SELECT count(*) FROM calendar_events WHERE id IN (:a, :b)", a=id_, b=one) == 0
+
+
+def test_one_time_is_left_while_its_series_is_left(w):
+    id_ = core._create(w, w.ada, w.bob, times=core.WEEKLY).id
+    one = core._move(w, w.ada, id_, 1, w.bob, in_series=[w.bob]).id
+
+    def leaves(which):
+        return lambda db: cal.leave(db, core._me(db, w.bob), which)
+    first, second = _second_waits_for_first(w, leaves(one), leaves(id_))
+    assert isinstance(first, cal.Done) and isinstance(second, cal.Done), (first, second)
+    assert core._read(w, w.bob, id_, one) == []
+
+
+def test_somebody_leaves_while_the_event_is_changed_with_them(w):
+    id_ = core._create(w, w.ada, w.bob, w.cyd).id
+    left, changed = _second_waits_for_first(w, lambda db: cal.leave(db, core._me(db, w.bob), id_),
+                                            _change(w, id_, "Dinner", w.bob, w.cyd))
+    assert isinstance(left, cal.Done) and changed == (422, "has_left")
+    changed, left = _second_waits_for_first(w, _change(w, id_, "Dinner", w.cyd),
+                                            lambda db: cal.leave(db, core._me(db, w.cyd), id_))
+    assert isinstance(left, cal.Done) and isinstance(changed, cal.Done)
+    assert [p["id"] for p in core._one(w, w.ada, id_)["people"]] == [str(w.ada)]
+
+
+def test_the_id_of_a_deleted_event_is_written_down(w):
+    id_ = core._create(w, w.ada, w.bob, times=core.WEEKLY).id
+    one = core._move(w, w.ada, id_, 1, w.cyd, in_series=[w.bob]).id
+    with w.factory() as db:
+        _deletes(w, id_)(db)
+    assert w.count("SELECT count(*) FROM retired_object_ids WHERE id IN (:a, :b) AND kind = 4", a=id_, b=one) == 2
+    for spent in (id_, one):
+        assert core._refused(core._create, w, w.cyd, id_=spent) == (409, "exists")
 
 
 def test_invitations_at_once_count_each_other(w, monkeypatch):
@@ -236,26 +292,27 @@ def test_invitations_at_once_count_each_other(w, monkeypatch):
                                      scope=core.SCOPE)
     one, two = _second_waits_for_first(w, make(w.bob), make(w.cyd))
     assert isinstance(one, cal.Done) and two == (429, "too_many")
+    assert w.count("SELECT invited FROM calendar_books WHERE user_id = :u", u=w.ada) == 1
 
 
 def test_a_reading_is_of_one_moment(w, monkeypatch):
     id_ = core._create(w, w.ada, w.bob, w.cyd).id
-    whole = cal._whole
+    whole = calendar_read._whole
 
     def meanwhile(db, *args):
         # After the first statement of the reading, a change of everything is saved.
         got = []
         writer = threading.Thread(target=_run, args=(lambda: _in_its_own(w, _change(
-            w, id_, "Dinner", w.bob, times=((core.DAY, core.DAY + timedelta(hours=1), False),))), got))
+            w, id_, "Dinner", w.bob, times=((core.DAY, core.DAY + timedelta(hours=1), 0),))), got))
         writer.start()
         writer.join(30)
         assert isinstance(got[0], cal.Done), got
         return whole(db, *args)
-    monkeypatch.setattr(cal, "_whole", meanwhile)
+    monkeypatch.setattr(calendar_read, "_whole", meanwhile)
     got = core._one(w, w.bob, id_)
     assert (got["revision"], got["key_revision"], got["text"], got["invited"]) == (1, 1, core.Toy.seal("Lunch"), 2)
     assert got["times"][0][0] == int((core.NINE[0] - datetime(1970, 1, 1)).total_seconds())
-    monkeypatch.setattr(cal, "_whole", whole)
+    monkeypatch.setattr(calendar_read, "_whole", whole)
     assert core._one(w, w.bob, id_)["revision"] == 2 and core._read(w, w.cyd, id_) == [], "the change took cyd out"
 
 
@@ -266,7 +323,7 @@ def _in_its_own(w, work):
 
 def _account_goes(w, who):
     def work(db):
-        cal.person_leaves(db, who)
+        calendar_gone.person_leaves(db, who)
         db.execute(text("DELETE FROM users WHERE id = :u"), {"u": who})
         db.commit()
         return "gone"
@@ -308,10 +365,10 @@ def test_a_change_and_an_answer_while_the_organisers_account_goes(w):
 
 def test_when_somebody_is_busy_is_read_in_parts(w):
     begin = core.DAY
-    first = int((begin - busy.EPOCH).total_seconds())
+    first = int((begin - cal.EPOCH).total_seconds())
     for n in range(3):
         times = tuple((begin + timedelta(minutes=45 * (3 * k + n)), begin + timedelta(minutes=45 * (3 * k + n) + 15),
-                       False) for k in range(140))
+                       0) for k in range(140))
         id_ = core._create(w, w.ada, w.bob, w.cyd, times=times).id
         for who, answer in ((w.bob, "yes"), (w.cyd, ("yes", "no", "maybe")[n])):
             core._answer(w, who, id_, 1, answer)

@@ -25,7 +25,7 @@ import pytest
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
-ALL_THREE = ["trg_files_retire", "trg_folders_retire", "trg_vaults_retire"]
+ALL = ["trg_files_retire", "trg_folders_retire", "trg_vaults_retire", "trg_calendar_events_retire"]
 
 
 def _verifier():
@@ -51,7 +51,7 @@ class _Db:
     """The one call the verifier makes, and a way to make it answer wrongly."""
 
     RELATION = {"trg_files_retire": "files", "trg_folders_retire": "folders",
-                "trg_vaults_retire": "vaults"}
+                "trg_vaults_retire": "vaults", "trg_calendar_events_retire": "calendar_events"}
 
     def __init__(self, present=None, raises=None, rows=None):
         self._present = present if present is not None else []
@@ -66,19 +66,19 @@ class _Db:
         return type("R", (), {"fetchall": lambda _self: rows})()
 
 
-def test_all_three_triggers_present_is_the_only_way_through():
-    _verifier()(_Db(present=ALL_THREE))
+def test_all_triggers_present_is_the_only_way_through():
+    _verifier()(_Db(present=ALL))
 
 
-@pytest.mark.parametrize("missing", ALL_THREE)
+@pytest.mark.parametrize("missing", ALL)
 def test_any_missing_trigger_stops_startup(missing):
     """Each one individually, because each covers a different family of object id.
 
-    Parameterised rather than tested as a set: a check that only looked for one of the three would
-    pass a set-based test that removed all three, and folder ids in particular are easy to think of
+    Parameterised rather than tested as a set: a check that only looked for one of them would
+    pass a set-based test that removed all, and folder ids in particular are easy to think of
     as unimportant -- they are not, because deleting a folder never removes its directory.
     """
-    present = [t for t in ALL_THREE if t != missing]
+    present = [t for t in ALL if t != missing]
     with pytest.raises(RuntimeError) as caught:
         _verifier()(_Db(present=present))
     assert missing in str(caught.value)
@@ -94,7 +94,8 @@ def test_a_disabled_trigger_does_not_count_as_present():
     """
     rows = [("trg_files_retire", "files", "D"),
             ("trg_folders_retire", "folders", "O"),
-            ("trg_vaults_retire", "vaults", "O")]
+            ("trg_vaults_retire", "vaults", "O"),
+            ("trg_calendar_events_retire", "calendar_events", "O")]
     with pytest.raises(RuntimeError) as caught:
         _verifier()(_Db(rows=rows))
     assert "trg_files_retire" in str(caught.value)
@@ -108,7 +109,8 @@ def test_a_trigger_on_the_wrong_table_does_not_count():
     """
     rows = [("trg_files_retire", "some_other_table", "O"),
             ("trg_folders_retire", "folders", "O"),
-            ("trg_vaults_retire", "vaults", "O")]
+            ("trg_vaults_retire", "vaults", "O"),
+            ("trg_calendar_events_retire", "calendar_events", "O")]
     with pytest.raises(RuntimeError) as caught:
         _verifier()(_Db(rows=rows))
     assert "trg_files_retire" in str(caught.value)

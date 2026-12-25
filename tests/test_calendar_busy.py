@@ -14,7 +14,7 @@ from test_calendar_core import (  # noqa: E402,F401
 from test_calendar_routes import r  # noqa: E402,F401
 from app.core import calendar as cal  # noqa: E402
 from app.core import calendar_busy as busy  # noqa: E402
-from app.core import calendar_lists  # noqa: E402
+from app.core import calendar_gone, calendar_lists  # noqa: E402
 from app.core import contacts  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -27,7 +27,7 @@ def _at(hours, day=0):
 
 
 def _time(start, end, day=0, out=False):
-    return (DAY + timedelta(days=day, hours=start), DAY + timedelta(days=day, hours=end), out)
+    return (DAY + timedelta(days=day, hours=start), DAY + timedelta(days=day, hours=end), int(out))
 
 
 def _ask(w, who, *people, first=_at(0), last=_at(24), **more):  # noqa: F811
@@ -70,8 +70,8 @@ def test_nobodys_answer_counts_for_somebody_else(w):  # noqa: F811
 def test_an_answer_to_one_time_goes_before_the_answer_to_all(w):  # noqa: F811
     done = _create(w, w.ada, w.bob, times=(_time(9, 10), _time(11, 12), _time(13, 14)))
     _answer(w, w.bob, done.id, 1, "yes")
-    _answer(w, w.bob, done.id, 1, "no", time_number=0)
-    _answer(w, w.bob, done.id, 1, "maybe", time_number=2)
+    _answer(w, w.bob, done.id, 1, "no", time_at=DAY + timedelta(hours=9))
+    _answer(w, w.bob, done.id, 1, "maybe", time_at=DAY + timedelta(hours=13))
     assert _of(w, w.cyd, w.bob) == {"busy": [[_at(11), _at(12)]], "maybe": [[_at(13), _at(14)]]}
 
 
@@ -97,8 +97,8 @@ def test_what_is_shown_as_free_left_out_or_cancelled_does_not_count(w):  # noqa:
 def test_a_proposed_time_is_a_maybe_for_its_organiser_and_for_who_said_yes_to_it(w):  # noqa: F811
     done = _create(w, w.ada, w.bob, w.cyd, w.dan, times=(_time(9, 10), _time(14, 15), _time(17, 18)), state=cal.VOTE)
     for who, words in ((w.bob, ("yes", "no", "maybe")), (w.cyd, ("no", "yes", "yes"))):
-        for number, word in enumerate(words):
-            _answer(w, who, done.id, 1, word, time_number=number)
+        for hour, word in zip((9, 14, 17), words):
+            _answer(w, who, done.id, 1, word, time_at=DAY + timedelta(hours=hour))
     nine, two, five = [_at(9), _at(10)], [_at(14), _at(15)], [_at(17), _at(18)]
     assert [(one["busy"], one["maybe"]) for one in _ask(w, w.dan, w.ada, w.bob, w.cyd, w.dan)] == [
         ([], [nine, two, five]), ([], [nine]), ([], [two, five]), ([], [])]
@@ -107,9 +107,9 @@ def test_a_proposed_time_is_a_maybe_for_its_organiser_and_for_who_said_yes_to_it
 def test_of_a_series_whose_organiser_is_gone_the_times_that_were_do_count(w, monkeypatch):  # noqa: F811
     done = _create(w, w.ada, w.bob, times=WEEKLY)
     _answer(w, w.bob, done.id, 1, "yes")
-    monkeypatch.setattr(cal, "_now", lambda: NINE[0] + timedelta(days=8))
+    monkeypatch.setattr(calendar_gone, "_now", lambda: NINE[0] + timedelta(days=8))
     with w.factory() as db:
-        cal.person_leaves(db, w.ada)
+        calendar_gone.person_leaves(db, w.ada)
         db.delete(_me(db, w.ada))
         db.commit()
     assert _of(w, w.cyd, w.bob, last=_at(24, day=13)) == {"busy": [[_at(9), _at(10)], [_at(9, 7), _at(10, 7)]]}
@@ -203,11 +203,11 @@ def test_one_question_has_its_limits(w):  # noqa: F811
 
 
 def test_the_fullest_answer_is_not_longer_than_what_is_kept_free_for_it(w):  # noqa: F811
-    times = tuple((DAY + timedelta(minutes=30 * n), DAY + timedelta(minutes=30 * n + 15), False)
+    times = tuple((DAY + timedelta(minutes=30 * n), DAY + timedelta(minutes=30 * n + 15), 0)
                   for n in range(busy.MOST_DAYS * 48))
     for n in range(0, len(times), cal.MOST_TIMES):
         _create(w, w.ada, times=times[n:n + cal.MOST_TIMES])
-    between = tuple((start + timedelta(minutes=15), end + timedelta(minutes=15), False) for start, end, _ in times)
+    between = tuple((start + timedelta(minutes=15), end + timedelta(minutes=15), 0) for start, end, _ in times)
     for n in range(0, len(times), cal.MOST_TIMES):
         _create(w, w.bob, w.ada, times=between[n:n + cal.MOST_TIMES])
     got = _ask(w, w.bob, w.ada, last=_at(24, 13))

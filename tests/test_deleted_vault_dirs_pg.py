@@ -55,7 +55,7 @@ def _retire_trigger_statements() -> list:
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     found = module.statements()
-    assert len(found) == 9 and any("trg_vaults_retire" in s for s in found)
+    assert len(found) == 12 and any("trg_vaults_retire" in s for s in found)
     return found
 
 

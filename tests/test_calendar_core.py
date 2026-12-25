@@ -1,5 +1,6 @@
-"""The calendar's rules (app/core/calendar.py), offline on a real database with its foreign keys enforced: who may see,
-change and answer an event, what a write must name, whose keys go with it, and what a page is told.
+"""The calendar's rules (app/core/calendar.py, calendar_read.py, calendar_gone.py), offline on a real
+database with its foreign keys enforced: who may see, change and answer an event, what a write must name, whose keys go
+with it, and what a page is told. tests/test_calendar_reach.py: whom one may invite, who hears of whom, the limits.
 
 The sealed texts here are a stand-in of the test's own (``Toy``): the bytes the calendar's pages write are not settled
 in this build, which therefore stores none (test_nothing_is_stored_while_the_format_is_not_settled).
@@ -23,6 +24,8 @@ from test_host_accounts import _insert, _person, _rows, world  # noqa: E402,F401
 
 from app.core import calendar as cal  # noqa: E402
 from app.core import calendar_format as cf  # noqa: E402
+from app.core import calendar_gone as gone  # noqa: E402
+from app.core import calendar_read as look  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.core import readers, settings_registry  # noqa: E402
 from app.core.config import settings  # noqa: E402
@@ -33,8 +36,8 @@ pytestmark = pytest.mark.unit
 SCOPE = "deployment"
 KEY = b"k" * 32
 DAY = datetime(2027, 3, 1)
-NINE = (DAY + timedelta(hours=9), DAY + timedelta(hours=10), False)
-WEEKLY = tuple((NINE[0] + timedelta(weeks=n), NINE[1] + timedelta(weeks=n), False) for n in range(4))
+NINE = (DAY + timedelta(hours=9), DAY + timedelta(hours=10), 0)
+WEEKLY = tuple((NINE[0] + timedelta(weeks=n), NINE[1] + timedelta(weeks=n), 0) for n in range(4))
 
 
 class Toy:
@@ -67,7 +70,7 @@ POINT = {sha: base64.b64encode(zk_key_proof.public_point(pem)).decode() for pem,
 
 
 def wrap_for(person, words="a key", kind=cf.EVENT):
-    head = cf.WRAP[kind] + b"\0\0\4"
+    head = cf.WRAP[kind] + b"\4"
     said = f"{words[:40]} for {person}".encode()
     return base64.b64encode(head + said.ljust(cf.WRAP_BYTES - len(head), b".")).decode()
 
@@ -103,10 +106,28 @@ def _wraps(w, *people, **other):
     return {p: (wrap_for(p), w.key[p]) if p in w.key else None for p in people}
 
 
+def _row(w, id_):
+    with w.factory() as db:
+        return db.get(m.CalendarEvent, id_)
+
+
+def _seen(w, id_, revision):
+    """What a page read that began from ``revision``: with the text there is now."""
+    row = _row(w, id_)
+    return cal.Seen(revision, row.text_sha384 if row else None)
+
+
+def _listed(w, organiser, id_=None):
+    row = _row(w, id_) if id_ else None
+    return cal.Listed(Toy.seal(f"list of {organiser}"), row.list_number + 1 if row else 1,
+                      (wrap_for(organiser, kind=cf.LIST), w.key[organiser]), row.list_sha384 if row else None)
+
+
 def _save(w, organiser, *invited, words="Lunch", times=(NINE,), readers_="nobody", key=None, before=None, inside=None,
-          **more):
-    return cal.Save(text=Toy.seal(words, **(inside or {})), sender_key=w.key[organiser],
-                    shown=cal.Shown(readers_, before, key), people=_wraps(w, organiser, *invited), times=times, **more)
+          of=None, **more):
+    return cal.Save(**{"text": Toy.seal(words, **(inside or {})), "sender_key": w.key[organiser],
+                       "shown": cal.Shown(readers_, before, key), "people": _wraps(w, organiser, *invited),
+                       "list": _listed(w, organiser, of), "times": times, **more})
 
 
 def _create(w, organiser, *invited, id_=None, series=None, replaces=None, **more):
@@ -115,25 +136,56 @@ def _create(w, organiser, *invited, id_=None, series=None, replaces=None, **more
                           scope=SCOPE, series=series, replaces=replaces)
 
 
-def _change(w, organiser, id_, began_from, *invited, before="nobody", **more):
+def _change(w, organiser, id_, began_from, *invited, before="nobody", drops=(), **more):
     with w.factory() as db:
-        return cal.change(db, _me(db, organiser), id_, began_from,
-                          _save(w, organiser, *invited, before=before, **more), scope=SCOPE)
+        return cal.change(db, _me(db, organiser), id_, _seen(w, id_, began_from),
+                          _save(w, organiser, *invited, before=before, of=id_, **more), scope=SCOPE, drops=drops)
 
 
-def _answer(w, who, id_, revision, word="yes", **more):
+def _times(w, id_, **what):
+    """The times of an event as they are, but for those named: ``at_1=2``."""
     with w.factory() as db:
-        return cal.answer(db, _me(db, who), id_, revision, word, **more)
+        rows = db.query(m.CalendarTime).filter(m.CalendarTime.event_id == id_).order_by(m.CalendarTime.starts_at)
+        return tuple((row.starts_at, row.ends_at, what.get(f"at_{n}", row.what)) for n, row in enumerate(rows))
+
+
+def _move(w, organiser, series, n, *invited, in_series=(), marked=2, revision=None, **more):
+    """An event of its own for the time number ``n`` of ``series``, which is saved with it."""
+    times = _times(w, series, **{f"at_{n}": marked})
+    whole = cal.Series(series, _seen(w, series, revision or _row(w, series).revision),
+                       _save(w, organiser, *in_series, before="nobody", of=series, times=times))
+    return _create(w, organiser, *invited, series=whole, replaces=times[n][0], **{"times": (times[n][:2] + (0,),),
+                                                                                   **more})
+
+
+OF_COURSE = object()
+
+
+def _answer(w, who, id_, revision, word="yes", note=OF_COURSE, **more):
+    """The answer with a note, as a page seals one wherever both have a key."""
+    if note is OF_COURSE:
+        note = _next_note(w, who, id_)
+    with w.factory() as db:
+        return cal.answer(db, _me(db, who), id_, _seen(w, id_, revision), word, note=note, **more)
+
+
+def _next_note(w, who, id_):
+    with w.factory() as db:
+        event, mine = db.get(m.CalendarEvent, id_), db.get(m.CalendarPerson, (id_, who))
+    if event is None or event.organiser_id not in w.key or who not in w.key or mine is None:
+        return None
+    return _note(w, who, event.organiser_id, mine.answer_no + 1, words="", readers_=event.readers,
+                 key=KEY if event.readers == "server" else None)
 
 
 def _window(w, who, first=DAY, last=DAY + timedelta(days=30)):
     with w.factory() as db:
-        return dict(cal.window(db, _me(db, who), first, last))
+        return dict(look.window(db, _me(db, who), first, last))
 
 
 def _read(w, who, *ids):
     with w.factory() as db:
-        return cal.read(db, _me(db, who), [str(i) for i in ids], scope=SCOPE)["events"]
+        return look.read(db, _me(db, who), [str(i) for i in ids], scope=SCOPE)["events"]
 
 
 def _one(w, who, id_):
@@ -166,15 +218,21 @@ def test_every_door_asks_who(w):
     settings_registry._cache.rows = {"calendar_enabled": (False, 1)}
     with w.factory() as db:
         ada, bob = _me(db, w.ada), _me(db, w.bob)
-        save = _save(w, w.ada)
+        save, seen = _save(w, w.ada), _seen(w, done.id, 1)
         for door in (lambda: cal.create(db, ada, uuid.uuid4(), save, scope=SCOPE),
-                     lambda: cal.change(db, ada, done.id, 1, save, scope=SCOPE),
-                     lambda: cal.add_people(db, ada, done.id, 1, cal.Shown("nobody"), {}, scope=SCOPE),
+                     lambda: cal.change(db, ada, done.id, seen, save, scope=SCOPE),
+                     lambda: cal.add_people(db, ada, done.id, seen, save.shown, {}, save.sender_key, save.list,
+                                            scope=SCOPE),
                      lambda: cal.cancel(db, ada, done.id), lambda: cal.delete(db, ada, done.id),
-                     lambda: cal.answer(db, bob, done.id, 1, "yes"),
+                     lambda: cal.answer(db, bob, done.id, seen, "yes"), lambda: cal.leave(db, bob, done.id),
+                     lambda: cal.come_back(db, bob, done.id), lambda: look.left(db, bob, scope=SCOPE),
+                     lambda: look.notes(db, bob, done.id), lambda: look.notes_size(db, bob, done.id),
                      lambda: cal.keep_mine(db, bob, done.id, shows_as="free", reminder_minutes=5),
-                     lambda: cal.keys_from_the_vault(db, bob, [str(done.id)]),
-                     lambda: cal.window(db, bob, DAY, DAY), lambda: cal.read(db, bob, [str(done.id)], scope=SCOPE)):
+                     lambda: look.keys_from_the_vault(db, bob, [str(done.id)]),
+                     lambda: look.public_keys(db, bob, [str(w.ada)], scope=SCOPE),
+                     lambda: look.window(db, bob, DAY, DAY), lambda: look.window_size(db, bob, DAY, DAY),
+                     lambda: look.read_size(db, bob, [str(done.id)]),
+                     lambda: look.read(db, bob, [str(done.id)], scope=SCOPE)):
             assert _refused(door) == (403, None)
 
 
@@ -187,17 +245,20 @@ def test_somebody_who_is_not_in_an_event_is_told_there_is_none_an_administrator_
         assert _window(w, stranger) == {} and _read(w, stranger, done.id) == []
         with w.factory() as db:
             me = _me(db, stranger)
-            for door in (lambda: cal.change(db, me, done.id, 1, _save(w, stranger, before="nobody"), scope=SCOPE),
+            seen = _seen(w, done.id, 1)
+            for door in (lambda: cal.change(db, me, done.id, seen, _save(w, stranger, before="nobody"), scope=SCOPE),
                          lambda: cal.cancel(db, me, done.id), lambda: cal.delete(db, me, done.id),
-                         lambda: cal.answer(db, me, done.id, 1, "yes"),
+                         lambda: cal.answer(db, me, done.id, seen, "yes"), lambda: cal.leave(db, me, done.id),
+                         lambda: cal.come_back(db, me, done.id), lambda: look.notes(db, me, done.id),
                          lambda: cal.keep_mine(db, me, done.id, shows_as="busy", reminder_minutes=None),
                          lambda: cal.cancel(db, me, uuid.uuid4()), lambda: cal.cancel(db, me, "no id")):
                 assert _refused(door) == (404, None)
     # Somebody invited sees it, and changes nothing of it.
     with w.factory() as db:
-        bob = _me(db, w.bob)
-        for door in (lambda: cal.change(db, bob, done.id, 1, _save(w, w.bob, before="nobody"), scope=SCOPE),
-                     lambda: cal.add_people(db, bob, done.id, 1, cal.Shown("nobody"), _wraps(w, w.cyd), scope=SCOPE),
+        bob, save = _me(db, w.bob), _save(w, w.bob, before="nobody")
+        for door in (lambda: cal.change(db, bob, done.id, seen, save, scope=SCOPE),
+                     lambda: cal.add_people(db, bob, done.id, seen, save.shown, _wraps(w, w.cyd), save.sender_key,
+                                            save.list, scope=SCOPE),
                      lambda: cal.cancel(db, bob, done.id), lambda: cal.delete(db, bob, done.id)):
             assert _refused(door) == (404, None)
     assert _one(w, w.ada, done.id)["revision"] == 1
@@ -215,7 +276,7 @@ def test_an_event_comes_back_as_it_was_sent_with_each_persons_own_key(w):
             1, 1, "nobody", POINT[w.key[w.ada]])
         assert got["own"] is (who == w.ada) and got["organiser"] == str(w.ada)
         assert [(datetime.fromtimestamp(a, None) - datetime.fromtimestamp(0, None), out) for a, _b, out in
-                got["times"]] == [(t[0] - datetime(1970, 1, 1), False) for t in WEEKLY]
+                got["times"]] == [(t[0] - datetime(1970, 1, 1), 0) for t in WEEKLY]
         assert [p["name"] for p in got["people"]] == sorted(
             ["ada", "bob"], key=lambda n: [p["name"] for p in got["people"]].index(n))
         assert got["months"] == [202703, 202703] and got["invited"] == 1
@@ -245,7 +306,7 @@ def test_a_key_must_be_wrapped_for_the_key_each_person_has_now(w):
     got = _one(w, w.eve, done.id)
     assert got["key"] is None and got["text"] == Toy.seal("Lunch")
     assert [p["has_key"] for p in _one(w, w.ada, done.id)["people"] if p["name"] == "eve"] == [False]
-    for wraps in ({w.bob: None}, {w.bob: (wrap_for(w.bob), w.key[w.cyd])}, {w.eve: (wrap_for(w.eve), w.key[w.bob])}):
+    for wraps in ({w.bob: (wrap_for(w.bob), w.key[w.cyd])}, {w.eve: (wrap_for(w.eve), w.key[w.bob])}):
         save = _save(w, w.ada)
         save = cal.Save(**{**save.__dict__, "people": {**save.people, **wraps}})
         with w.factory() as db, pytest.raises(cal.CalendarError) as refused:
@@ -259,6 +320,12 @@ def test_a_key_must_be_wrapped_for_the_key_each_person_has_now(w):
             assert _refused(cal.create, db, _me(db, w.ada), uuid.uuid4(), cal.Save(**{**save.__dict__, **wrong}),
                             scope=SCOPE)[1] == code
     assert len(_rows(w, "calendar_events")) == 1
+    # Somebody whose key the organiser did not say yes to is invited without one, and the organiser alone sees it.
+    waits = _create(w, w.ada, w.bob, w.cyd, people={**_wraps(w, w.ada, w.cyd), w.bob: None}).id
+    assert _one(w, w.bob, waits)["key"] is None
+    bob = next(p for p in _one(w, w.ada, waits)["people"] if p["name"] == "bob")
+    assert (bob["has_key"], bob["stale"]) == (False, True)
+    assert all("has_key" not in p and "stale" not in p for p in _one(w, w.cyd, waits)["people"])
 
 
 def test_somebody_who_has_a_key_by_now_gets_the_present_one_and_nobody_is_asked_again(w):
@@ -267,13 +334,14 @@ def test_somebody_who_has_a_key_by_now_gets_the_present_one_and_nobody_is_asked_
     _insert(w, "user_keypairs", user_id=w.eve, public_key=PAIRS[4][0], fingerprint="f" * 64)
     w.key[w.eve] = PAIRS[4][1]
 
-    def add(revision=1, shown="nobody", *people):
+    def add(revision=1, shown="nobody", *people, key=None):
         with w.factory() as db:
-            return cal.add_people(db, _me(db, w.ada), done.id, revision, cal.Shown(shown), _wraps(w, *people),
-                                  scope=SCOPE)
+            return cal.add_people(db, _me(db, w.ada), done.id, _seen(w, done.id, revision), cal.Shown(shown, None, key),
+                                  _wraps(w, *people), w.key[w.ada], _listed(w, w.ada, done.id), scope=SCOPE)
     assert _refused(add, 2, "nobody", w.eve) == (409, "changed")
     assert _refused(add, 1, "server", w.eve) == (409, "readers_changed")
     assert _refused(add, 1, None, w.eve) == (409, "readers_not_named")
+    assert _refused(add, 1, "nobody", w.eve, key=KEY) == (422, "copy_not_wanted")
     assert _refused(add, 1, "nobody", uuid.uuid4()) == (422, "not_invited")
     w.key[w.eve], keep = w.key[w.dan], w.key[w.eve]
     assert _refused(add, 1, "nobody", w.eve) == (409, "keys_changed")
@@ -289,21 +357,25 @@ def test_somebody_who_has_a_key_by_now_gets_the_present_one_and_nobody_is_asked_
 
 
 @pytest.mark.parametrize("times,code", [
-    (((NINE[1], NINE[0], False),), "not_a_time"),
-    (((NINE[0], NINE[0] + timedelta(days=32), False),), "not_a_time"),
-    (((NINE[0] + timedelta(seconds=1), NINE[1], False),), "not_a_time"),
-    (((datetime(1999, 12, 31), datetime(2000, 1, 2), False),), "not_a_time"),
-    (((datetime(2060, 1, 1), datetime(2060, 1, 2), False),), "too_far"),
+    (((NINE[1], NINE[0], 0),), "not_a_time"),
+    ((NINE, NINE), "not_sealed"),
+    ((WEEKLY[1], NINE), "not_sealed"),
+    (((NINE[0], NINE[0] + timedelta(days=32), 0),), "not_a_time"),
+    (((NINE[0] + timedelta(seconds=1), NINE[1], 0),), "not_a_time"),
+    (((NINE[0], NINE[1] + timedelta(seconds=1), 0),), "not_a_time"),
+    (((datetime(1999, 12, 31), datetime(2000, 1, 2), 0),), "not_a_time"),
+    (((datetime(2060, 1, 1), datetime(2060, 1, 2), 0),), "too_far"),
     ((NINE,) * 401, "too_many_times"),
+    ((WEEKLY[0], (*WEEKLY[1][:2], 2)), "moved_times"),
     ((), "not_a_time"),
 ])
 def test_a_time_no_event_can_have_is_refused(w, times, code):
-    assert _refused(_create, w, w.ada, times=times) == (422, code)
+    assert _refused(_create, w, w.ada, times=times)[1] == code and _rows(w, "calendar_events") == []
 
 
 def test_whole_days_votes_and_an_event_that_tells_only_its_months(w):
     assert _refused(_create, w, w.ada, all_day=True)[1] == "not_a_time"
-    whole = _create(w, w.ada, all_day=True, times=((DAY, DAY + timedelta(days=2), False),))
+    whole = _create(w, w.ada, all_day=True, times=((DAY, DAY + timedelta(days=2), 0),))
     assert _one(w, w.ada, whole.id)["all_day"] is True
     assert _refused(_create, w, w.ada, state="vote", times=(NINE,) * 11)[1] == "too_many_times"
     assert _refused(_create, w, w.ada, state="cancelled")[1] == "not_sealed"
@@ -315,7 +387,7 @@ def test_whole_days_votes_and_an_event_that_tells_only_its_months(w):
     assert set(_window(w, w.bob, datetime(2027, 5, 31), datetime(2027, 6, 30))) == {str(quiet.id)}
     assert _window(w, w.bob, datetime(2027, 6, 1), datetime(2027, 7, 1)) == {}
     assert _window(w, w.bob, datetime(2027, 1, 1), datetime(2027, 2, 28)) == {}
-    for months in ((202713, 202713), (202705, 202703), (202700, 202701)):
+    for months in ((202713, 202713), (202705, 202703), (202700, 202701), (199912, 200001)):
         assert _refused(_create, w, w.ada, times=(), months=months)[1] == "not_a_time"
 
 
@@ -331,36 +403,6 @@ def test_whom_one_may_not_share_with_one_may_not_invite_and_is_not_told_why(w, m
         cal.create(db, _me(db, w.ada), uuid.uuid4(), save, scope=SCOPE)
     assert (refused.value.status, refused.value.code, refused.value.detail) == (422, "not_invited", cal.NOT_INVITED)
     assert refused.value.more == {"people": [str(w.cyd), str(w.eve), str(nobody)]}
-    done = _create(w, w.ada, w.bob)
-    # Who is in it stays in it when the two are no contacts any more; nobody new comes in.
-    with w.factory() as db:
-        db.query(m.Contact).delete()
-        db.commit()
-    _change(w, w.ada, done.id, 1, w.bob, words="Dinner")
-    assert _refused(_change, w, w.ada, done.id, 2, w.bob, w.cyd)[1] == "not_invited"
-
-
-def test_a_full_calendar_and_too_many_invitations(w, monkeypatch):
-    monkeypatch.setattr(cal, "MOST_OPEN_INVITATIONS", 2)
-    first, _second = _create(w, w.ada, w.bob), _create(w, w.cyd, w.bob)
-    assert _refused(_create, w, w.ada, w.bob) == (422, "not_invited"), "as if bob could not be reached"
-    _answer(w, w.bob, first.id, 1, "no")
-    _create(w, w.ada, w.bob)
-    monkeypatch.setattr(cal, "MOST_EVENTS", 3)
-    monkeypatch.setattr(cal, "MOST_OPEN_INVITATIONS", 99)
-    assert _refused(_create, w, w.ada, w.bob)[1] == "not_invited"
-    _create(w, w.ada)
-    assert _refused(_create, w, w.ada) == (422, "full")
-    monkeypatch.setattr(cal, "MOST_EVENTS", 99)
-    monkeypatch.setattr(cal, "MOST_INVITED_A_DAY", 3)
-    _create(w, w.ada, w.dan)
-    assert _refused(_create, w, w.ada, w.dan) == (429, "too_many")
-    monkeypatch.setattr(cal, "MOST_PEOPLE", 2)
-    assert _refused(_create, w, w.cyd, w.bob, w.ada)[1] == "too_many_people"
-    done = _create(w, w.cyd, w.bob)
-    with w.factory() as db:
-        assert _refused(cal.add_people, db, _me(db, w.cyd), done.id, 1, cal.Shown("nobody"), _wraps(w, w.ada),
-                        scope=SCOPE)[1] == "too_many_people"
 
 
 # --------------------------------------------------------------------------- who can open it
@@ -425,7 +467,8 @@ def test_a_text_or_a_wrap_no_page_writes_is_refused(w):
     good = base64.b64decode(wrap_for(w.ada))
     for wrong in ("", "x", wrap_for(w.ada, kind=cf.NOTE), wrap_for(w.ada, kind=cf.BOOK), *(
             base64.b64encode(raw).decode() for raw in (
-                good[:-1], good + b".", b"DVZ1" + good[4:], good[:4] + b"\3" + good[5:], good[:8] + b"\2" + good[9:],
+                good[:-1], good + b".", b"DVZ1" + good[4:], good[:4] + b"\3" + good[5:],
+                good[:7] + bytes((good[7] ^ 1,)) + good[8:], good[:8] + b"\2" + good[9:],
                 b"DVZ2" + b"." * 1717))):
         people = {w.ada: (wrong, w.key[w.ada])}
         with w.factory() as db:
@@ -436,7 +479,7 @@ def test_a_text_or_a_wrap_no_page_writes_is_refused(w):
 
 def _keys(w, who, *ids):
     with w.factory() as db:
-        return cal.keys_from_the_vault(db, _me(db, who), [str(i) for i in ids])
+        return look.keys_from_the_vault(db, _me(db, who), [str(i) for i in ids])
 
 
 def test_somebody_without_a_key_reads_through_the_vault_and_it_is_written_down(w, monkeypatch):
@@ -458,7 +501,7 @@ def test_somebody_without_a_key_reads_through_the_vault_and_it_is_written_down(w
     assert [k["key"] for k in _keys(w, w.bob, both)] == [b64]
     monkeypatch.setattr(settings, "encryption_key", settings.encryption_key + "x")
     assert _keys(w, w.eve, both) == [{"id": str(both), "revision": 1, "why": "cannot_open"}]
-    monkeypatch.setattr(cal, "READ_AT_ONCE", 1)
+    monkeypatch.setattr(look, "READ_AT_ONCE", 1)
     assert _refused(_keys, w, w.eve, both, people_only) == (422, "too_long")
 
 
@@ -467,11 +510,11 @@ def test_somebody_without_a_key_reads_through_the_vault_and_it_is_written_down(w
 def _leaves(w, monkeypatch, who, now):
     """``who``'s account is deleted, at ``now``. What the pages of the others are told."""
     told = []
-    monkeypatch.setattr(cal, "_now", lambda: now)
-    monkeypatch.setattr(cal, "nudge", lambda people, event_id=None: told.append((set(people), event_id)))
+    monkeypatch.setattr(gone, "_now", lambda: now)
+    monkeypatch.setattr(gone, "nudge", lambda people, event_id=None: told.append((set(people), event_id)))
     with w.factory() as db:
-        coming = cal.coming_with_others(db, who)
-        cal.person_leaves(db, who)
+        coming = gone.coming_with_others(db, who)
+        gone.person_leaves(db, who)
         assert told == []
         db.delete(db.get(m.User, who))
         db.commit()
@@ -481,14 +524,14 @@ def _leaves(w, monkeypatch, who, now):
 def test_what_an_organiser_leaves_behind(w, monkeypatch):
     week = timedelta(days=7)
     alone, begins_now = _create(w, w.ada, times=(WEEKLY[3],)).id, _create(w, w.ada, w.bob).id
-    left_out = _create(w, w.ada, w.bob, times=(NINE, (*WEEKLY[1][:2], True))).id
+    left_out = _create(w, w.ada, w.bob, times=(NINE, (*WEEKLY[1][:2], 1))).id
     called_off = _create(w, w.ada, w.bob, times=(WEEKLY[3],)).id
     with w.factory() as db:
         cal.cancel(db, _me(db, w.ada), called_off)
     coming = _create(w, w.ada, w.bob, w.cyd, times=(WEEKLY[3],)).id
-    past = _create(w, w.ada, w.bob, times=((NINE[0] - 9 * week, NINE[1] - 9 * week, False),)).id
+    past = _create(w, w.ada, w.bob, times=((NINE[0] - 9 * week, NINE[1] - 9 * week, 0),)).id
     series = _create(w, w.ada, w.bob, times=WEEKLY).id
-    moved = _create(w, w.ada, w.cyd, series=series, replaces=1, times=(WEEKLY[1],)).id
+    moved = _move(w, w.ada, series, 1, w.cyd, in_series=[w.bob]).id
     others = _create(w, w.bob, w.ada, w.dan, times=(NINE,)).id
     _answer(w, w.bob, coming, 1)
     before = {(who, id_): _one(w, who, id_) for who, id_ in ((w.bob, past), (w.bob, series), (w.dan, others))}
@@ -512,7 +555,7 @@ def test_what_an_organiser_leaves_behind(w, monkeypatch):
         assert (got["state"], got["cancelled_from"], got["invited"]) == ("cancelled", None, 2)
     # Of a series only what is still to come is cancelled.
     got = _one(w, w.bob, series)
-    assert (got["state"], got["cancelled_from"]) == ("planned", cal._seconds(now)) and len(got["times"]) == len(WEEKLY)
+    assert (got["state"], got["cancelled_from"]) == ("planned", cf.seconds(now)) and len(got["times"]) == len(WEEKLY)
     assert _one(w, w.cyd, moved)["state"] == "cancelled"
     # Somebody else's event they were in goes on, without them.
     got = _one(w, w.dan, others)
@@ -544,70 +587,101 @@ def test_an_event_that_tells_only_its_months_is_to_come_until_the_last_is_over(w
 
 def test_nobody_answers_or_changes_an_event_without_an_organiser_and_the_last_one_out_takes_it_along(w, monkeypatch):
     id_ = _create(w, w.ada, w.bob, w.cyd).id
-    voted, called_off = _create(w, w.ada, w.bob, times=WEEKLY, state="vote").id, _create(w, w.ada, w.bob).id
+    voted = _create(w, w.ada, w.bob, times=WEEKLY, state="vote", vote_ends=WEEKLY[0][0]).id
+    called_off = _create(w, w.ada, w.bob).id
     with w.factory() as db:
         cal.cancel(db, _me(db, w.ada), called_off)
     _leaves(w, monkeypatch, w.ada, WEEKLY[0][0])
     assert _one(w, w.bob, voted)["state"] == "cancelled"            # nobody is left who could choose a time
     assert (_one(w, w.bob, called_off)["state"], _one(w, w.bob, called_off)["cancelled_from"]) == ("cancelled", None)
-    assert _refused(_answer, w, w.bob, id_, 1)[1] == "no_organiser"
+    assert _refused(_answer, w, w.bob, id_, 1)[1] == "no_organiser" and _row(w, voted).vote_ends is None
     assert _refused(_change, w, w.bob, id_, 1)[0] == 404
     with w.factory() as db:
         assert _refused(cal.cancel, db, _me(db, w.bob), id_)[0] == 404
-        done = cal.delete(db, _me(db, w.bob), id_)
+        assert _refused(cal.delete, db, _me(db, w.bob), id_)[0] == 404
+        done = cal.leave(db, _me(db, w.bob), id_)
         assert done.tell == {str(w.bob), str(w.cyd)} and _read(w, w.bob, id_) == []
         assert _one(w, w.cyd, id_)["invited"] == 1
-        cal.delete(db, _me(db, w.cyd), id_)
+        cal.leave(db, _me(db, w.cyd), id_)
         assert db.get(m.CalendarEvent, id_) is None
 
 
 def test_a_series_nobody_else_was_in_stays_while_somebody_has_one_of_its_times(w, monkeypatch):
     series = _create(w, w.ada, times=WEEKLY).id
-    moved = _create(w, w.ada, w.cyd, series=series, replaces=1, times=(WEEKLY[1],)).id
+    moved = _move(w, w.ada, series, 1, w.cyd).id
     _leaves(w, monkeypatch, w.ada, NINE[0] - timedelta(days=1))
     assert _one(w, w.cyd, moved)["state"] == "cancelled"
     with w.factory() as db:
         assert db.get(m.CalendarEvent, series) is not None
-        cal.delete(db, _me(db, w.cyd), moved)
+        cal.leave(db, _me(db, w.cyd), moved)
     assert _rows(w, "calendar_events") == []
 
 
 def test_a_time_that_was_moved_stays_known_to_the_series(w, monkeypatch):
-    """Nobody else was in the moved one; without it the series would show its old time again."""
+    """Nobody else was in the moved one; its time is not one of the series all the same."""
     series = _create(w, w.ada, w.bob, times=WEEKLY).id
-    moved = _create(w, w.ada, series=series, replaces=1, times=(WEEKLY[1],)).id
+    moved = _move(w, w.ada, series, 1, in_series=[w.bob]).id
     _leaves(w, monkeypatch, w.ada, NINE[0] + timedelta(days=400))
-    assert len(_one(w, w.bob, series)["replaced"]) == 1
+    assert [t[2] for t in _one(w, w.bob, series)["times"]] == [0, 2, 0, 0]
     with w.factory() as db:
         assert db.get(m.CalendarEvent, moved) is not None
-        cal.delete(db, _me(db, w.bob), series)
+        cal.leave(db, _me(db, w.bob), series)
         assert _rows(w, "calendar_events") == []
 
 
 # --------------------------------------------------------------------------- one of a series
 
 def test_an_event_that_stands_for_one_time_of_a_series(w):
-    series = _create(w, w.ada, w.bob, times=WEEKLY)
-    before = _window(w, w.bob)[str(series.id)]
-    one = _create(w, w.ada, w.cyd, series=series.id, replaces=2)
+    series = _create(w, w.ada, w.bob, times=WEEKLY).id
+    before = _window(w, w.bob)[str(series)]
+    one = _move(w, w.ada, series, 2, w.cyd, in_series=[w.bob])
     assert one.tell == {str(w.ada), str(w.bob), str(w.cyd)}
-    # Bob, who is in the series only, learns that this time is another event's.
-    assert _one(w, w.bob, series.id)["replaced"] == [2] and _window(w, w.bob)[str(series.id)] != before
+    # Bob, who is in the series only, reads that this time is another event's: in the sealed text and beside it.
+    assert [t[2] for t in _one(w, w.bob, series)["times"]] == [0, 0, 2, 0]
+    assert _window(w, w.bob)[str(series)] != before and _one(w, w.bob, series)["revision"] == 2
     got = _one(w, w.cyd, one.id)
-    assert (got["series"], got["replaces"], got["replaced"]) == (str(series.id), 2, [])
-    assert _refused(_create, w, w.ada, series=series.id, replaces=2) == (409, "changed")
-    assert _refused(_create, w, w.ada, series=series.id, replaces=4) == (409, "changed")
-    assert _refused(_create, w, w.ada, series=one.id, replaces=0) == (409, "changed")
-    assert _refused(_create, w, w.bob, series=series.id, replaces=1) == (404, None)
-    before = _window(w, w.bob)[str(series.id)]
+    assert (got["series"], got["replaces"]) == (str(series), cf.seconds(WEEKLY[2][0]))
+    # The series is another one by now; the time is taken, does not exist, or the series does not say it.
+    assert _refused(_move, w, w.ada, series, 1, in_series=[w.bob], revision=1) == (409, "changed")
+    assert _refused(_move, w, w.ada, series, 2, in_series=[w.bob]) == (409, "changed")
+    assert _refused(_move, w, w.ada, series, 1, in_series=[w.bob], marked=0) == (409, "moved_times")
+    assert _refused(_move, w, w.ada, one.id, 0) == (409, "changed")
+    assert _refused(_move, w, w.bob, series, 1) == (404, None)
+    for half in ({"replaces": WEEKLY[1][0]}, {"series": cal.Series(series, _seen(w, series, 2), _save(w, w.ada))}):
+        assert _refused(_create, w, w.ada, **half) == (422, "not_sealed")
+    # Its series cannot give the time back, nor leave it out, nor forget it, while the event is there.
+    for times in (WEEKLY, _times(w, series, at_2=1), WEEKLY[:2] + WEEKLY[3:]):
+        assert _refused(_change, w, w.ada, series, 2, w.bob, times=times) == (409, "moved_times")
     with w.factory() as db:
-        gone = cal.delete(db, _me(db, w.ada), one.id)
-    assert gone.tell == one.tell and _one(w, w.bob, series.id)["replaced"] == []
-    assert _window(w, w.bob)[str(series.id)] != before
-    _create(w, w.ada, w.cyd, series=series.id, replaces=1)
+        assert _refused(cal.delete, db, _me(db, w.ada), one.id) == (409, "part_of_a_series")
+    assert _row(w, series).revision == 2 and _row(w, one.id) is not None
+
+
+def test_one_time_goes_back_into_its_series_with_a_save_of_the_series(w):
+    series, other = _create(w, w.ada, w.bob, times=WEEKLY).id, _create(w, w.ada, w.dan).id
+    one = _move(w, w.ada, series, 2, w.cyd, in_series=[w.bob]).id
+    assert _refused(_change, w, w.ada, series, 2, w.bob, times=WEEKLY, drops=[one, other]) == (409, "changed")
+    assert _refused(_change, w, w.ada, series, 2, w.bob, times=_times(w, series), drops=[one]) == (409, "moved_times")
+    done = _change(w, w.ada, series, 2, w.bob, times=WEEKLY, drops=[one])
+    assert done.tell == {str(w.ada), str(w.bob), str(w.cyd)} and _row(w, one) is None and _row(w, other) is not None
+    assert [t[2] for t in _one(w, w.bob, series)["times"]] == [0, 0, 0, 0]
+    _move(w, w.ada, series, 1, w.cyd, in_series=[w.bob])
     with w.factory() as db:
-        assert cal.delete(db, _me(db, w.ada), series.id).tell == one.tell
+        cal.delete(db, _me(db, w.ada), other)
+        assert cal.delete(db, _me(db, w.ada), series).tell == {str(w.ada), str(w.bob), str(w.cyd)}
     assert all(_rows(w, table) == [] for table in ("calendar_events", "calendar_times", "calendar_people"))
+
+
+def test_who_said_yes_to_a_series_is_not_asked_again_for_what_was_taken_out_of_it(w):
+    series = _create(w, w.ada, w.bob, times=WEEKLY).id
+    asked = [_row(w, series).asked_revision]
+    _move(w, w.ada, series, 1, in_series=[w.bob])
+    asked.append(_row(w, series).asked_revision)
+    _change(w, w.ada, series, 2, w.bob, times=_times(w, series, at_3=1))
+    asked.append(_row(w, series).asked_revision)
+    _change(w, w.ada, series, 3, w.bob, times=_times(w, series, at_3=0))
+    asked.append(_row(w, series).asked_revision)
+    assert asked == [1, 1, 1, 4], "only a time that was not there asks again"
 
 
 # --------------------------------------------------------------------------- answering
@@ -615,6 +689,11 @@ def test_an_event_that_stands_for_one_time_of_a_series(w):
 def _note(w, who, organiser, number, words="I am late", readers_="nobody", key=None, inside=None):
     return cal.Note(Toy.seal(words, **(inside or {})), number, (wrap_for(organiser, words, cf.NOTE), w.key[organiser]),
                     (wrap_for(who, words, cf.NOTE), w.key[who]), cal.Shown(readers_, None, key))
+
+
+def _notes(w, who, id_, after=None):
+    with w.factory() as db:
+        return look.notes(db, _me(db, who), id_, after)
 
 
 def test_an_answer_and_its_note_are_read_by_the_organiser_and_the_writer_only(w):
@@ -625,42 +704,80 @@ def test_an_answer_and_its_note_are_read_by_the_organiser_and_the_writer_only(w)
     def bobs(who):
         return next(p for p in _one(w, who, done.id)["people"] if p["name"] == "bob")["answers"]
     for who, key in ((w.ada, wrap_for(w.ada, "I am late", cf.NOTE)), (w.bob, wrap_for(w.bob, "I am late", cf.NOTE))):
-        (one,) = bobs(who)
-        assert (one["answer"], one["time"], one["number"], one["revision"]) == ("maybe", -1, 1, 1)
-        assert one["note"] == {"text": Toy.seal("I am late"), "readers": "nobody", "key": key,
-                               "key_sha384": w.key[who], "sender_key": POINT[w.key[w.bob]]}
-    assert bobs(w.cyd) == [{"answer": "maybe", "time": -1, "revision": 1, "number": 1}]
-    # An answer without a note leaves none behind.
-    _answer(w, w.bob, done.id, 1, "yes")
-    assert bobs(w.ada) == [{"answer": "yes", "time": -1, "revision": 1, "number": 2}]
+        assert bobs(who) == [{"answer": "maybe", "time": -1, "revision": 1, "number": 1, "note": True}]
+        assert _notes(w, who, done.id) == {"more": None, "notes": [{
+            "person": str(w.bob), "answer": "maybe", "time": -1, "number": 1, "revision": 1,
+            "text": Toy.seal("I am late"), "readers": "nobody", "key": key, "key_sha384": w.key[who],
+            "sender_key": POINT[w.key[w.bob]]}]}
+    assert bobs(w.cyd) == [{"answer": "maybe", "time": -1, "revision": 1}] and _notes(w, w.cyd, done.id)["notes"] == []
 
 
-def test_where_the_organiser_hides_the_people_nobody_invited_sees_another(w):
-    done = _create(w, w.ada, w.bob, w.cyd, people_visible=False)
-    assert _answer(w, w.cyd, done.id, 1).tell == {str(w.ada), str(w.cyd)}
-    got = _one(w, w.bob, done.id)
-    assert {p["name"] for p in got["people"]} == {"ada", "bob"} and "cyd" not in json.dumps(got)
-    assert str(w.cyd) not in json.dumps(got)
-    assert {p["name"] for p in _one(w, w.ada, done.id)["people"]} == {"ada", "bob", "cyd"}
+def test_notes_are_read_so_many_at_once(w, monkeypatch):
+    done = _create(w, w.ada, w.bob, w.cyd, times=WEEKLY)
+    for who in (w.bob, w.cyd):
+        for time in WEEKLY[:2]:
+            _answer(w, who, done.id, 1, time_at=time[0])
+    monkeypatch.setattr(look, "NOTES_AT_ONCE", 3)
+    first = _notes(w, w.ada, done.id)
+    rest = _notes(w, w.ada, done.id, first["more"])
+    assert (len(first["notes"]), len(rest["notes"]), rest["more"]) == (3, 1, None)
+    assert {(n["person"], n["time"]) for n in first["notes"] + rest["notes"]} == {
+        (str(who), cf.seconds(time[0])) for who in (w.bob, w.cyd) for time in WEEKLY[:2]}
+
+
+def test_the_others_hear_of_an_answer_that_says_something_else_than_before(w):
+    done = _create(w, w.ada, w.bob, w.cyd, times=WEEKLY).id
+    everybody = {str(i) for i in (w.ada, w.bob, w.cyd)}
+
+    def heard(who, revision, **more):
+        before = _window(w, w.cyd)
+        told = _answer(w, who, done, revision, **more).tell
+        assert (_window(w, w.cyd) != before) is (told == everybody)
+        return told == everybody
+    assert [heard(w.bob, 1), heard(w.bob, 1)] == [True, False], "the same again, with another note at most"
+    assert heard(w.bob, 1, word="no", time_at=NINE[0])
+    assert heard(w.bob, 1), "what was said to the one time is gone with it"
+    _change(w, w.ada, done, 1, w.bob, w.cyd, words="Dinner", times=WEEKLY)
+    assert heard(w.bob, 2), "to what the event says now"
+
+
+def test_whoever_has_a_key_seals_their_answer(w):
+    """Else the answer is only the server's word."""
+    done, eves = _create(w, w.ada, w.bob, w.eve).id, _create(w, w.ada, w.eve).id
+    assert _refused(_answer, w, w.bob, done, 1, note=None) == (422, "note_needed")
+    _answer(w, w.eve, done, 1, note=None)                       # who has none is taken at the server's word
+    _answer(w, w.bob, done, 1)
+    assert _refused(_answer, w, w.bob, done, 1, note=None) == (422, "note_needed"), "the same answer without its note"
+    note = _next_note(w, w.bob, done)
+    for name in ("own_key", "organiser_key"):                   # a key wrapped for an event is none for a note
+        wrong = cal.Note(**{**note.__dict__, name: (wrap_for(w.bob), getattr(note, name)[1])})
+        assert _refused(_answer, w, w.bob, done, 1, note=wrong) == (422, "not_sealed"), name
+    said = next(p for p in _one(w, w.ada, done)["people"] if p["name"] == "eve")["answers"]
+    assert said == [{"answer": "yes", "time": -1, "revision": 1, "number": 1, "note": False}]
+    before = _window(w, w.ada)
+    assert _answer(w, w.eve, done, 1, note=None).tell == set() and _window(w, w.ada) == before, "the same again"
+    assert _answer(w, w.eve, eves, 1, note=None).tell == {str(w.ada), str(w.eve)}
 
 
 def test_answers_to_single_times_and_to_all(w):
     done = _create(w, w.ada, w.bob, times=WEEKLY)
+    at = [cf.seconds(time[0]) for time in WEEKLY]
     for number, word in ((0, "no"), (3, "maybe"), (0, "yes")):
-        _answer(w, w.bob, done.id, 1, word, time_number=number)
+        _answer(w, w.bob, done.id, 1, word, time_at=WEEKLY[number][0])
 
     def bobs():
         return [(a["time"], a["answer"]) for p in _one(w, w.ada, done.id)["people"] for a in p["answers"]]
-    assert bobs() == [(0, "yes"), (3, "maybe")]
+    assert bobs() == [(at[0], "yes"), (at[3], "maybe")]
     _answer(w, w.bob, done.id, 1, "no")
     assert bobs() == [(-1, "no")]
-    _answer(w, w.bob, done.id, 1, "yes", time_number=1)
-    assert bobs() == [(-1, "no"), (1, "yes")]
-    for more, code in (({"time_number": 4}, "not_an_answer"), ({"time_number": -2}, "not_an_answer"),
-                       ({"word": "perhaps"}, "not_an_answer")):
-        assert _refused(_answer, w, w.bob, done.id, 1, **more)[1] == code
+    _answer(w, w.bob, done.id, 1, "yes", time_at=WEEKLY[1][0])
+    assert bobs() == [(-1, "no"), (at[1], "yes")]
+    for more in ({"time_at": WEEKLY[1][1]}, {"time_at": datetime(1969, 12, 31)}, {"word": "perhaps"}):
+        assert _refused(_answer, w, w.bob, done.id, 1, **more)[1] == "not_an_answer"
     assert _refused(_answer, w, w.bob, done.id, 2)[1] == "changed"
     assert _refused(_answer, w, w.ada, done.id, 1)[1] == "own_event"
+    _change(w, w.ada, done.id, 1, w.bob, times=_times(w, done.id, at_2=1))
+    assert _refused(_answer, w, w.bob, done.id, 2, time_at=WEEKLY[2][0])[1] == "not_an_answer", "it is left out"
 
 
 def test_a_note_names_what_holds_carries_the_next_number_and_goes_to_the_vault_with_the_event(w):
@@ -673,7 +790,7 @@ def test_a_note_names_what_holds_carries_the_next_number_and_goes_to_the_vault_w
     assert _refused(say, 1, "server", None) == (422, "copy_needed")
     assert _refused(say, 2, "server") == (409, "changed")
     fits = {"event": str(done.id), "person": str(w.bob), "number": "1", "revision": "1", "answer": "yes",
-            "time_number": "-1", "readers": "server"}
+            "time": "-1", "readers": "server"}
 
     def says(inside):
         return _answer(w, w.bob, done.id, 1, note=_note(w, w.bob, w.ada, 1, readers_="server", key=KEY, inside=inside))
@@ -683,11 +800,12 @@ def test_a_note_names_what_holds_carries_the_next_number_and_goes_to_the_vault_w
     assert _copies(w) == [("answer", 1), ("event", 1)]
     say(2, "server")
     assert _copies(w) == [("answer", 2), ("event", 1)]
-    _answer(w, w.bob, done.id, 1, "no")
-    assert _copies(w) == [("event", 1)]
     w.key[w.ada], keep = w.key[w.cyd], w.key[w.ada]
-    assert _refused(say, 4, "server")[1] == "keys_changed"
+    assert _refused(say, 3, "server")[1] == "keys_changed"
     w.key[w.ada] = keep
+    # The event is for its people only from now on: the vault's copy of the note goes with that of the event.
+    _change(w, w.ada, done.id, 1, w.bob, readers_="nobody", before="server")
+    assert _copies(w) == [] and _notes(w, w.bob, done.id)["notes"][0]["readers"] == "server", "what its writer sealed"
 
 
 def test_a_change_of_the_time_asks_everybody_again_and_a_change_of_the_text_does_not(w):
@@ -700,7 +818,7 @@ def test_a_change_of_the_time_asks_everybody_again_and_a_change_of_the_text_does
         return said["revision"] >= got["asked_revision"]
     _change(w, w.ada, done.id, 1, w.bob, words="Dinner")
     assert stands()
-    _change(w, w.ada, done.id, 2, w.bob, times=((NINE[0], NINE[1] + timedelta(minutes=30), False),))
+    _change(w, w.ada, done.id, 2, w.bob, times=((NINE[0], NINE[1] + timedelta(minutes=30), 0),))
     assert not stands()
     _answer(w, w.bob, done.id, 3, "no")
     assert stands()
@@ -716,11 +834,15 @@ def test_a_cancelled_event_stays_and_takes_nothing_more(w):
     assert _refused(_change, w, w.ada, done.id, 1, w.bob)[1] == "cancelled"
     assert _refused(_answer, w, w.bob, done.id, 1)[1] == "cancelled"
     with w.factory() as db:
-        assert _refused(cal.add_people, db, _me(db, w.ada), done.id, 1, cal.Shown("nobody"), _wraps(w, w.cyd),
-                        scope=SCOPE)[1] == "cancelled"
+        assert _refused(cal.add_people, db, _me(db, w.ada), done.id, _seen(w, done.id, 1), cal.Shown("nobody"),
+                        _wraps(w, w.cyd), w.key[w.ada], _listed(w, w.ada, done.id), scope=SCOPE)[1] == "cancelled"
         again = _window(w, w.bob)
         cal.cancel(db, _me(db, w.ada), done.id)
     assert _window(w, w.bob) == again
+    # The organiser's own page seals it as cancelled, then or later; nobody new comes into it.
+    assert _refused(_change, w, w.ada, done.id, 1, w.bob, w.cyd, state="cancelled")[1] == "cancelled"
+    _change(w, w.ada, done.id, 1, w.bob, state="cancelled", inside={"state": "cancelled"})
+    assert (_one(w, w.bob, done.id)["state"], _one(w, w.bob, done.id)["revision"]) == ("cancelled", 2)
 
 
 def test_what_one_keeps_for_oneself_is_told_to_nobody(w):
@@ -750,41 +872,44 @@ def test_a_window_is_at_most_62_days(w):
 
 def test_an_answer_takes_so_much_and_says_what_is_left(w, monkeypatch):
     ids = [_create(w, w.ada, words="x" * 100).id for _ in range(3)]
-    monkeypatch.setattr(cal, "READ_BYTES", 250)
+    monkeypatch.setattr(look, "READ_BYTES", look.AN_EVENT * 3 // 2)
     strangers = _create(w, w.bob).id
 
     def ask(*asked):
         with w.factory() as db:
-            return cal.read(db, _me(db, w.ada), [str(i) for i in asked], scope=SCOPE)
+            return look.read(db, _me(db, w.ada), [str(i) for i in asked], scope=SCOPE)
     got = ask(ids[0], strangers, ids[1], ids[2], ids[0])
     assert [e["id"] for e in got["events"]] == [str(ids[0])] and got["more"] == [str(ids[1]), str(ids[2])]
-    monkeypatch.setattr(cal, "READ_BYTES", 1)
+    monkeypatch.setattr(look, "READ_BYTES", look.AN_EVENT * 5 // 2)
+    long = _create(w, w.ada, words="x" * 6000).id
+    assert len(ask(ids[0], ids[1])["events"]) == 2
+    got = ask(ids[0], long, ids[1])                             # in the order they were asked for
+    assert ([e["id"] for e in got["events"]], got["more"]) == ([str(ids[0])], [str(long), str(ids[1])])
+    monkeypatch.setattr(look, "READ_BYTES", 1)
     assert len(ask(ids[2])["events"]) == 1, "one always fits"
-    monkeypatch.setattr(cal, "READ_AT_ONCE", 2)
+    monkeypatch.setattr(look, "READ_AT_ONCE", 2)
     assert _refused(ask, *ids) == (422, "too_long")
 
 
-def test_what_an_event_takes_of_an_answer_is_counted_with_its_people_times_answers_and_notes(w):
+def test_what_is_counted_for_an_answer_is_not_less_than_the_answer(w):
     small = _create(w, w.ada, w.bob).id
-    large = _create(w, w.ada, w.bob, w.cyd, w.dan, times=WEEKLY, words="x" * 400).id
+    large = _create(w, w.ada, w.bob, w.cyd, w.dan, w.eve, times=WEEKLY, words="x" * 400).id
     _answer(w, w.bob, large, 1, note=_note(w, w.bob, w.ada, 1, words="y" * 200))
-    _answer(w, w.cyd, large, 1)
-    sizes = {}
+    for time in WEEKLY:
+        _answer(w, w.cyd, large, 1, time_at=time[0])
+    with w.factory() as db:
+        organisers, bobs = (look._sizes(db, _me(db, who), [large])[large] for who in (w.ada, w.bob))
+    assert bobs >= look.AN_EVENT + 5 * look.A_PERSON + len(WEEKLY) * (look.A_TIME + look.AN_ANSWER) + look.AN_ANSWER
+    assert organisers > bobs, "with the list only they are given"
     for who in (w.ada, w.bob, w.cyd):
         with w.factory() as db:
-            sizes[who] = cal._sizes(db, _me(db, who), [small, large, uuid.uuid4()])
-    text = {id_: len(Toy.seal(words)) for id_, words in ((small, "Lunch"), (large, "x" * 400))}
-    assert w.bob in sizes and small not in sizes[w.cyd]
-    assert abs(sizes[w.ada][small] - (cal.AN_EVENT + text[small] + 2 * cal.A_PERSON + cal.A_TIME)) < 4
-    without_note = cal.AN_EVENT + text[large] + 4 * cal.A_PERSON + 4 * cal.A_TIME + 2 * cal.AN_ANSWER
-    assert abs(sizes[w.cyd][large] - without_note) < 4
-    note = cal.A_NOTE + len(Toy.seal("y" * 200))
-    for who in (w.ada, w.bob):
-        assert abs(sizes[who][large] - without_note - note) < 6
-    # What is counted is not less than what is answered.
-    for who, counted in sizes.items():
-        for id_, size in counted.items():
-            assert len(json.dumps(_one(w, who, id_))) <= size
+            me, ids = _me(db, who), [str(small), str(large), str(uuid.uuid4())]
+            assert (small in look._sizes(db, me, [small, large])) is (who != w.cyd)
+            counted = look.read_size(db, me, ids)
+            assert len(json.dumps(look.read(db, me, ids, scope=SCOPE))) <= counted < 40000
+            assert len(json.dumps(look.notes(db, me, large))) <= look.notes_size(db, me, large)
+            window = [one._asdict() for one in look.window(db, me, DAY, DAY)]
+            assert len(json.dumps(window)) <= look.window_size(db, me, DAY, DAY)
 
 
 def test_a_name_the_people_search_keeps_from_somebody_is_kept_here_too(w, monkeypatch):
@@ -809,11 +934,11 @@ STARTS = {"working_days": 31, "work_from": 540, "work_to": 1020, "zone": None, "
 
 def _book(w, who):
     with w.factory() as db:
-        return cal.read_book(db, _me(db, who))
+        return look.book(db, _me(db, who))
 
 
 def test_ones_own_calendar_starts_with_what_the_table_says_and_keeps_what_one_says(w):
-    empty = {"revision": 0, "text": None, "key": None, "key_sha384": None}
+    empty = {"revision": 0, "text": None, "text_sha384": None, "key": None, "key_sha384": None, "sender_key": None}
     assert _book(w, w.ada) == {**STARTS, **empty} and _rows(w, "calendar_books") == []
     mine = {"working_days": 15, "work_from": 0, "work_to": 1440, "zone": "Europe/Athens", "pause_minutes": 0,
             "reminder_minutes": -1, "busy_shown": False}
@@ -829,21 +954,25 @@ def test_ones_own_calendar_starts_with_what_the_table_says_and_keeps_what_one_sa
 
 
 def test_the_sealed_part_of_ones_calendar_is_saved_from_the_revision_it_began_from(w):
-    def keep(began_from, words, wrap=(wrap_for(w.ada, kind=cf.BOOK), w.key[w.ada])):
+    def keep(began_from, words, wrap=(wrap_for(w.ada, kind=cf.BOOK), w.key[w.ada]), saw=OF_COURSE):
+        saw = _book(w, w.ada)["text_sha384"] if saw is OF_COURSE else saw
         with w.factory() as db:
-            return cal.keep_book(db, _me(db, w.ada), began_from, Toy.seal(words), wrap)
+            return cal.keep_book(db, _me(db, w.ada), cal.Seen(began_from, saw), Toy.seal(words), wrap)
     assert keep(0, "red: work") == 1 and keep(1, "red: home") == 2
     assert _refused(keep, 1, "blue") == (409, "changed")
+    # A database that was restored has the number, and another text under it.
+    assert _refused(keep, 2, "blue", saw="0" * 96) == _refused(keep, 2, "blue", saw=None) == (409, "changed")
     assert _refused(keep, 2, "blue", (wrap_for(w.bob, kind=cf.BOOK), w.key[w.bob])) == (409, "keys_changed")
+    assert _refused(keep, 2, "blue", (wrap_for(w.ada), w.key[w.ada])) == (422, "not_sealed"), "an event's key"
     got = _book(w, w.ada)
-    assert (got["revision"], got["text"], got["key"], got["key_sha384"]) == (
-        2, Toy.seal("red: home"), wrap_for(w.ada, kind=cf.BOOK), w.key[w.ada])
+    assert (got["revision"], got["text"], got["key"], got["key_sha384"], got["sender_key"]) == (
+        2, Toy.seal("red: home"), wrap_for(w.ada, kind=cf.BOOK), w.key[w.ada], POINT[w.key[w.ada]])
     assert {k: got[k] for k in STARTS} == STARTS and _copies(w) == []
     settings_registry._cache.rows = {"calendar_enabled": (False, 1)}
     with w.factory() as db:
         ada = _me(db, w.ada)
-        for door in (lambda: cal.read_book(db, ada), lambda: cal.keep_habits(db, ada, cal.Habits(**STARTS)),
-                     lambda: cal.keep_book(db, ada, 2, Toy.seal("x"), ("", ""))):
+        for door in (lambda: look.book(db, ada), lambda: cal.keep_habits(db, ada, cal.Habits(**STARTS)),
+                     lambda: cal.keep_book(db, ada, cal.Seen(2, None), Toy.seal("x"), ("", ""))):
             assert _refused(door) == (403, None)
 
 

@@ -3,7 +3,7 @@
 An answer is made, down to its JSON, in a thread and under a place in the memory that everything held whole shares
 (app/core/forms_in_memory.py). One is made at a time in a process, and of one account one alone stands in the line for
 it: somebody who asks for many at once comes between two others as anybody does. How much one answer may be is the
-calendar's to say (app/core/calendar.py, READ_BYTES, MOST_EVENTS); the page asks for the rest.
+calendar's to say (app/core/calendar_read.py, READ_BYTES); the page asks for the rest.
 
 Who waits holds no database connection and no thread. After WAIT_SECONDS it is answered busy (hash_slots.Busy: 503 with
 Retry-After), and the page asks again.

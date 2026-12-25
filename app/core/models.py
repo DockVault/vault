@@ -5,6 +5,7 @@ Implements a comprehensive schema for users, credentials, vaults, files, permiss
 from datetime import datetime, timedelta
 from typing import Optional, List
 from enum import Enum as PyEnum
+import secrets
 import sys
 import uuid
 
@@ -4279,6 +4280,7 @@ class RetiredObjectId(Base):
     KIND_FILE = 1
     KIND_FOLDER = 2
     KIND_VAULT = 3
+    KIND_CALENDAR_EVENT = 4
 
     id = Column(UUID(as_uuid=True), primary_key=True)
     kind = Column(Integer, nullable=False)
@@ -5717,28 +5719,41 @@ def item_copies_go_with(table, kind: str) -> None:
 # The calendar (app/core/calendar.py)
 # ============================================================================
 
+def calendar_mark() -> str:
+    """A word that says only that something changed. Drawn, not counted: it does not say how often."""
+    return secrets.token_hex(4)
+
+
 class CalendarEvent(Base):
     """One event, as its organiser's browser sealed it: what it is called, what is said about it, where it is and how
-    it repeats are in ``sealed_text``, which the server stores as it came. Beside it stands what the server works with:
-    who is invited (CalendarPerson), when it takes place (CalendarTime), and what follows.
+    it repeats are in ``sealed_text``, which the server stores as it came (``text_sha384``: its hash, which a page names
+    beside the revision to say what it saw). Beside it stands what the server works with: who is invited
+    (CalendarPerson), when it takes place (CalendarTime), and what follows.
 
-    ``id`` is the browser's choice, since the text is bound to it. ``revision`` goes up by one with every change of the
-    event, which is sealed under a new key each time; ``asked_revision`` is the one in which its times last changed, so
-    an answer given to an earlier one is shown and asked for again. ``change_no`` goes up with whatever else changes in
-    it (somebody added, an answer, a cancellation): with the two a page knows whether what it has is what there is.
+    ``id`` is the browser's choice, since the text is bound to it; that of a deleted event is spent for ever
+    (RetiredObjectId). ``revision`` goes up by one with every change of the event, which is sealed under a new key each
+    time; ``asked_revision`` is the one that last gave it a time it did not have, so an answer to an earlier one is
+    shown and asked for again. ``mark`` is another random word after whatever else changes in it for everybody
+    (somebody added, an answer, a cancellation), ``organiser_mark`` after what only its organiser is shown (an answer
+    where the list of people is hidden).
 
     ``readers``: who can open it, ``server`` (the people and the server) or ``nobody`` (only the people), never empty.
     The sealed text says it too, and a page does not write where the two differ (app/core/readers.py).
-    ``sender_key``: the organiser's public key it was sealed with (base64 of the point), which everybody in it needs to
-    open it, also when the organiser has another key by now or no account.
+    ``people_visible``: whether everybody in it sees who else is, and what they answered, but for answers from before
+    ``open_since``, the revision from which that holds. ``vote_ends``: until when a vote is open; nothing happens then
+    by itself.
     ``month_from`` and ``month_to``: the first and the last month it takes place in, as year times 100 plus month. They
     are what a calendar is asked by, and all there is where an event has no times here.
-    ``series_id`` and ``replaces``: this event stands for that time of that series, with people and a key of its own.
+    ``series_id`` and ``replaces``: this event stands for the time of that series that begins at that moment, with
+    people and a key of its own; the series' row of that time says so too (CalendarTime.what).
+    ``list_text``: the organiser's own list of whom each key was wrapped for, which only they can open (``list_key``);
+    ``list_number`` counts its changes. It goes with the organiser's account.
+    ``bytes``: what the event takes, about, with its people and times (app/core/calendar.py, space_used).
     ``organiser_id`` is empty once the organiser's account is deleted; ``made_by`` is the same id and stays, because the
     text is bound to it. From then on nobody changes the event. What was still to come is cancelled: all of it
     (``state``), or, of an event some of whose times have passed, those that begin after ``cancelled_from``.
 
-    A NEW table, as the four after it: created by create_all(), no lightweight-migration entry; an earlier release does
+    A NEW table, as the five after it: created by create_all(), no lightweight-migration entry; an earlier release does
     not know them and leaves them alone."""
     __tablename__ = 'calendar_events'
 
@@ -5746,19 +5761,29 @@ class CalendarEvent(Base):
     organiser_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True, index=True)
     made_by = Column(UUID(as_uuid=True), nullable=False)
     series_id = Column(UUID(as_uuid=True), ForeignKey('calendar_events.id', ondelete='CASCADE'), nullable=True)
-    replaces = Column(Integer, nullable=True)
+    replaces = Column(DateTime, nullable=True)
     revision = Column(Integer, nullable=False, default=1)
     asked_revision = Column(Integer, nullable=False, default=1)
-    change_no = Column(Integer, nullable=False, default=0)
+    open_since = Column(Integer, nullable=False, default=1)
+    mark = Column(String(8), nullable=False, default=calendar_mark)
+    organiser_mark = Column(String(8), nullable=False, default=calendar_mark)
     readers = Column(String(16), nullable=False)
     sealed_text = Column(LargeBinary, nullable=False)
-    sender_key = Column(String(132), nullable=False)
+    text_sha384 = Column(String(96), nullable=False)
     state = Column(String(16), nullable=False, default='planned')
+    vote_ends = Column(DateTime, nullable=True)
     cancelled_from = Column(DateTime, nullable=True)
     all_day = Column(Boolean, nullable=False, default=False)
     people_visible = Column(Boolean, nullable=False, default=True)
     month_from = Column(Integer, nullable=False)
     month_to = Column(Integer, nullable=False)
+    list_text = Column(LargeBinary, nullable=True)
+    list_sha384 = Column(String(96), nullable=True)
+    list_key = Column(Text, nullable=True)
+    list_key_sha384 = Column(String(96), nullable=True)
+    list_sender_key = Column(String(132), nullable=True)
+    list_number = Column(Integer, nullable=False, default=0)
+    bytes = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     changed_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
@@ -5766,40 +5791,44 @@ class CalendarEvent(Base):
         UniqueConstraint('series_id', 'replaces', name='uq_calendar_event_replaces'),
         CheckConstraint("readers IN ('server', 'nobody')", name='ck_calendar_event_readers'),
         CheckConstraint("state IN ('planned', 'vote', 'cancelled')", name='ck_calendar_event_state'),
+        CheckConstraint("vote_ends IS NULL OR state = 'vote'", name='ck_calendar_event_vote_ends'),
         CheckConstraint('(series_id IS NULL) = (replaces IS NULL)', name='ck_calendar_event_replaces'),
         CheckConstraint('month_from <= month_to', name='ck_calendar_event_months'),
-        CheckConstraint('revision >= 1 AND asked_revision >= 1 AND asked_revision <= revision',
-                        name='ck_calendar_event_revision'),
+        CheckConstraint('revision >= 1 AND asked_revision >= 1 AND asked_revision <= revision '
+                        'AND open_since >= 1 AND open_since <= revision', name='ck_calendar_event_revision'),
+        CheckConstraint(' AND '.join(f'(list_text IS NULL) = ({column} IS NULL)' for column in (
+            'list_sha384', 'list_key', 'list_key_sha384', 'list_sender_key')), name='ck_calendar_event_list'),
     )
 
 
 class CalendarTime(Base):
     """When an event takes place: one row for each time, in UTC, as the organiser's browser worked them out. The server
     does not know the rule of a series or the event's time zone, only these moments, by which it reminds people and
-    says when they are busy. ``number`` counts them from 0. ``left_out``: this time of a series does not take place, or
-    another event stands for it. For an event of whole days the moments are midnight UTC of its dates. An event may have
-    none: then the server knows only its months."""
+    says when they are busy. A time is named by the moment it begins, so no two of one event begin together. ``what``:
+    0, it takes place; 1, it is left out; 2, an event of its own stands for it. For an event of whole days the moments
+    are midnight UTC of its dates. An event may have none: then the server knows only its months."""
     __tablename__ = 'calendar_times'
 
     event_id = Column(UUID(as_uuid=True), ForeignKey('calendar_events.id', ondelete='CASCADE'), primary_key=True)
-    number = Column(Integer, primary_key=True, autoincrement=False)
-    starts_at = Column(DateTime, nullable=False)
+    starts_at = Column(DateTime, primary_key=True)
     ends_at = Column(DateTime, nullable=False)
-    left_out = Column(Boolean, nullable=False, default=False)
+    what = Column(SmallInteger, nullable=False, default=0)
 
     __table_args__ = (
         Index('idx_calendar_time_start', 'starts_at'),
         CheckConstraint('ends_at >= starts_at', name='ck_calendar_time_order'),
-        CheckConstraint('number >= 0', name='ck_calendar_time_number'),
+        CheckConstraint('what BETWEEN 0 AND 2', name='ck_calendar_time_what'),
     )
 
 
 class CalendarPerson(Base):
     """One person of one event, the organiser among them. ``sealed_key``: the event's key, wrapped for this person by
-    the organiser's browser (base64), with the revision it opens and which key of the person it was wrapped for (the
-    SHA-384 of the public one); all three empty for somebody who has no encryption key yet. ``shows_as`` and
-    ``reminder_minutes`` are the person's own: busy or free to others, and how long before they are reminded (NULL: as
-    their calendar says; -1: not at all). ``change_no`` goes up with these. ``answer_no`` counts what they answered."""
+    the organiser's browser (base64), with the revision it opens, which key of the person it was wrapped for (the
+    SHA-384 of the public one) and which public key of the organiser it was sealed with (``sender_key``, base64 of the
+    point: it is needed to open it, also when the organiser has another key by now or no account); all four empty for
+    somebody who has no encryption key yet. ``shows_as`` and ``reminder_minutes`` are the person's own: busy or free to
+    others, and how long before they are reminded (NULL: as their calendar says; -1: not at all). ``mark`` is another
+    random word after a change of these. ``answer_no`` counts what they answered."""
     __tablename__ = 'calendar_people'
 
     event_id = Column(UUID(as_uuid=True), ForeignKey('calendar_events.id', ondelete='CASCADE'), primary_key=True)
@@ -5807,34 +5836,56 @@ class CalendarPerson(Base):
     sealed_key = Column(Text, nullable=True)
     key_sha384 = Column(String(96), nullable=True)
     key_revision = Column(Integer, nullable=True)
+    sender_key = Column(String(132), nullable=True)
     shows_as = Column(String(8), nullable=False, default='busy')
     reminder_minutes = Column(Integer, nullable=True)
     answer_no = Column(Integer, nullable=False, default=0)
-    change_no = Column(Integer, nullable=False, default=0)
+    mark = Column(String(8), nullable=False, default=calendar_mark)
     added_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     __table_args__ = (
         Index('idx_calendar_person_user', 'user_id'),
-        CheckConstraint('(sealed_key IS NULL) = (key_sha384 IS NULL) AND '
-                        '(sealed_key IS NULL) = (key_revision IS NULL)', name='ck_calendar_person_key'),
+        CheckConstraint(' AND '.join(f'(sealed_key IS NULL) = ({column} IS NULL)' for column in (
+            'key_sha384', 'key_revision', 'sender_key')), name='ck_calendar_person_key'),
         CheckConstraint("shows_as IN ('busy', 'free')", name='ck_calendar_person_shows_as'),
         CheckConstraint('reminder_minutes >= -1', name='ck_calendar_person_reminder'),
     )
 
 
+class CalendarPastPerson(Base):
+    """Somebody who was in an event and is not any more, kept as long as the event is. ``answer_no``: how many answers
+    they had given, so the number of an answer never comes twice. ``left_with``: they left by themselves, and this is
+    the event they left (a series, for one that stands for a time of it); then only they can come back, with the key
+    they had. Empty: the organiser took them out, and may invite them again."""
+    __tablename__ = 'calendar_past_people'
+
+    event_id = Column(UUID(as_uuid=True), ForeignKey('calendar_events.id', ondelete='CASCADE'), primary_key=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    answer_no = Column(Integer, nullable=False)
+    left_with = Column(UUID(as_uuid=True), nullable=True)
+    sealed_key = Column(Text, nullable=True)
+    key_sha384 = Column(String(96), nullable=True)
+    key_revision = Column(Integer, nullable=True)
+    sender_key = Column(String(132), nullable=True)
+    since = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (Index('idx_calendar_past_person_user', 'user_id'),)
+
+
 class CalendarAnswer(Base):
-    """What one invited person answered: ``yes``, ``no`` or ``maybe``, to all of an event (``time_number`` -1) or to one
-    of its times, and to which ``revision``. A note, or another time they propose, is sealed in their browser
-    (``sealed_note``) under a key wrapped for the organiser and for themselves (``sender_key``: with which of their
-    public keys, as for an event); ``number`` counts this person's answers
-    to this event, and the note is bound to it. ``readers`` says who can open the note, as for an event, and is empty
-    where there is none. Goes with the person's place in the event."""
+    """What one invited person answered: ``yes``, ``no`` or ``maybe``, to the time that begins at ``time_at`` or to all
+    of an event (one second before 1970, the -1 of the sealed text), and to which ``revision``. Whoever has an
+    encryption key seals a note with every answer, also with empty words, so the answer is their own and not only the
+    server's word. The note is sealed in their browser (``sealed_note``) under a key wrapped for the organiser and for
+    themselves (``sender_key``: with which of their public keys, as for an event); ``number`` counts this person's
+    answers to this event, and the note is bound to it. ``readers`` says who can open the note, as for an event, and is
+    empty where there is none. Goes with the person's place in the event."""
     __tablename__ = 'calendar_answers'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     event_id = Column(UUID(as_uuid=True), nullable=False)
     user_id = Column(UUID(as_uuid=True), nullable=False)
-    time_number = Column(Integer, nullable=False, default=-1)
+    time_at = Column(DateTime, nullable=False)
     answer = Column(String(8), nullable=False)
     revision = Column(Integer, nullable=False)
     number = Column(Integer, nullable=False)
@@ -5850,9 +5901,10 @@ class CalendarAnswer(Base):
     __table_args__ = (
         ForeignKeyConstraint(['event_id', 'user_id'], ['calendar_people.event_id', 'calendar_people.user_id'],
                              ondelete='CASCADE', name='fk_calendar_answer_person'),
-        UniqueConstraint('event_id', 'user_id', 'time_number', name='uq_calendar_answer'),
+        UniqueConstraint('event_id', 'user_id', 'time_at', name='uq_calendar_answer'),
+        Index('idx_calendar_answer_user', 'user_id'),
         CheckConstraint("answer IN ('yes', 'no', 'maybe')", name='ck_calendar_answer'),
-        CheckConstraint('number >= 1 AND revision >= 1 AND time_number >= -1', name='ck_calendar_answer_numbers'),
+        CheckConstraint('number >= 1 AND revision >= 1', name='ck_calendar_answer_numbers'),
         CheckConstraint("readers IS NULL OR readers IN ('server', 'nobody')", name='ck_calendar_answer_readers'),
         CheckConstraint(' AND '.join(f'(sealed_note IS NULL) = ({column} IS NULL)' for column in (
             'readers', 'sealed_organiser_key', 'organiser_key_sha384', 'sealed_own_key', 'own_key_sha384',
@@ -5863,17 +5915,20 @@ class CalendarAnswer(Base):
 
 class CalendarBook(Base):
     """One person's own calendar beside the events. Sealed in their browser: the names of their kinds of event, and
-    which event has which (``sealed_text`` and ``sealed_key``, empty until they make one; ``revision`` counts its
-    changes). For the server to work with, and shown to whoever looks for a time with them: their working days (bit 0 is
-    Monday) and hours (minutes of the day), their time zone, and whether others see when they are busy.
-    ``pause_minutes``: how much earlier their own events end, 0 for not at all."""
+    which event has which (``sealed_text``, ``text_sha384`` and ``sealed_key``, empty until they make one; ``revision``
+    counts its changes). For the server to work with, and shown to whoever looks for a time with them: their working
+    days (bit 0 is Monday) and hours (minutes of the day), their time zone, and whether others see when they are busy.
+    ``pause_minutes``: how much earlier their own events end, 0 for not at all. ``invited_on`` and ``invited``: the last
+    day (UTC) they invited somebody, and how many they invited that day, whatever became of the events."""
     __tablename__ = 'calendar_books'
 
     user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
     revision = Column(Integer, nullable=False, default=0)
     sealed_text = Column(LargeBinary, nullable=True)
+    text_sha384 = Column(String(96), nullable=True)
     sealed_key = Column(Text, nullable=True)
     key_sha384 = Column(String(96), nullable=True)
+    sender_key = Column(String(132), nullable=True)
     working_days = Column(Integer, nullable=False, default=31)
     work_from = Column(Integer, nullable=False, default=540)
     work_to = Column(Integer, nullable=False, default=1020)
@@ -5881,11 +5936,13 @@ class CalendarBook(Base):
     pause_minutes = Column(Integer, nullable=False, default=5)
     reminder_minutes = Column(Integer, nullable=False, default=10)
     busy_shown = Column(Boolean, nullable=False, default=True)
+    invited_on = Column(Date, nullable=True)
+    invited = Column(Integer, nullable=False, default=0)
     changed_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     __table_args__ = (
-        CheckConstraint('(sealed_text IS NULL) = (sealed_key IS NULL) AND '
-                        '(sealed_text IS NULL) = (key_sha384 IS NULL)', name='ck_calendar_book_sealed'),
+        CheckConstraint(' AND '.join(f'(sealed_text IS NULL) = ({column} IS NULL)' for column in (
+            'text_sha384', 'sealed_key', 'key_sha384', 'sender_key')), name='ck_calendar_book_sealed'),
         CheckConstraint('working_days BETWEEN 0 AND 127', name='ck_calendar_book_days'),
         CheckConstraint('work_from >= 0 AND work_from < work_to AND work_to <= 1440', name='ck_calendar_book_hours'),
         CheckConstraint('pause_minutes BETWEEN 0 AND 30', name='ck_calendar_book_pause'),

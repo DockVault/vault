@@ -637,6 +637,18 @@ def stored_or_none(w, who):
         return None if pair is None else pair.encrypted_private_key
 
 
+def test_the_calendar_hears_of_a_key_and_a_failure_there_changes_nothing(world, registering, monkeypatch):
+    from app.core import calendar_gone
+    who, heard = person(world, pair=False, waited=False), []
+
+    def fails(db, user_id):
+        heard.append((user_id, stored_or_none(world, who)))
+        raise RuntimeError("no")
+    monkeypatch.setattr(calendar_gone, "key_was_made", fails)
+    assert registering(who, "sealed")[0] == 201
+    assert heard == [(who, "sealed")], "after the key is stored"
+
+
 def test_a_first_new_format_envelope_with_the_key_waits(world, still, registering):
     who = person(world, pair=False, waited=False)
     assert registering(who, ENVELOPE_V2)[:3:2] == refusal("pq-key-waiting")

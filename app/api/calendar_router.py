@@ -4,6 +4,9 @@ A body holds what its route reads and nothing else: a field this version does no
 newer than its server is told, instead of believing that something was kept. Every write that carries a sealed text
 has a part ``copies``: who can open it, as the page has just shown (app/core/readers.py).
 
+A long answer waits for its turn (app/core/calendar_lists.py) after the request was counted and looked at, so whoever
+is refused hears it at once and stands in nobody's way.
+
 Nothing about single events is written to the audit log or to the server's log, but one thing: that the server handed
 out a key from its own copy, to whom and of which events (POST /calendar/keys).
 """
@@ -22,7 +25,7 @@ from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import calendar as cal
 from app.core import calendar_format as cf
-from app.core import calendar_busy, calendar_lists, calendar_settings, readers
+from app.core import calendar_busy, calendar_gone, calendar_lists, calendar_read, calendar_settings, off_loop, readers
 from app.core.database import get_db
 from app.core.models import User
 
@@ -30,12 +33,17 @@ router = api_router(tags=["Calendar"])
 
 READ_LIMIT = (240, 60, "calendar_read")
 SAVE_LIMIT = (60, 60, "calendar_save")
+ANSWER_LIMIT = (30, 60, "calendar_answer")
+OWN_LIMIT = (60, 60, "calendar_own")
+KEYS_LIMIT = (120, 3600, "calendar_public_keys")
+VAULT_KEYS_LIMIT = (120, 3600, "calendar_keys")
 BUSY_LIMIT = (60, 3600, "calendar_busy")
 UNAVAILABLE = "The calendar is temporarily unavailable."
 
 Seconds = Annotated[StrictInt, Field(ge=0, le=4102444800)]          # to 2100
 Month = Annotated[StrictInt, Field(ge=200001, le=209912)]
 Number = Annotated[StrictInt, Field(ge=1, le=2 ** 31 - 1)]
+What = Annotated[StrictInt, Field(ge=0, le=2)]
 Sha384 = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{96}$")]
 Wrap = Annotated[StrictStr, Field(max_length=(cf.WRAP_BYTES + 2) // 3 * 4)]
 
@@ -67,38 +75,68 @@ class Person(Body):
 People = Annotated[List[Person], Field(min_length=1, max_length=cal.MOST_PEOPLE)]
 
 
+class OwnList(Body):
+    """The organiser's own list of whom the event's key was wrapped for, sealed for them alone. ``before``: the SHA-384
+    of the one it replaces, whose number was one less."""
+    text: StrictStr = Field(max_length=(cf.MOST[cf.LIST] + cf.AROUND + 2) // 3 * 4)
+    number: Number
+    own_key: Key
+    before: Optional[Sha384] = None
+
+    def listed(self) -> cal.Listed:
+        return cal.Listed(self.text, self.number, _pair(self.own_key), self.before)
+
+
 class Event(Body):
     text: StrictStr = Field(max_length=(cf.MOST[cf.EVENT] + cf.AROUND + 2) // 3 * 4)
     sender_key_sha384: Sha384
     copies: Copies = Copies()
     people: People
-    times: List[Tuple[Seconds, Seconds, StrictBool]] = Field(default_factory=list, max_length=cal.MOST_TIMES)
+    list: OwnList
+    times: List[Tuple[Seconds, Seconds, What]] = Field(default_factory=list, max_length=cal.MOST_TIMES)
     months: Optional[Tuple[Month, Month]] = None
-    state: Literal["planned", "vote"] = "planned"
+    state: Literal["planned", "vote", "cancelled"] = "planned"
+    vote_ends: Optional[Seconds] = None
     all_day: StrictBool = False
     people_visible: StrictBool = True
 
     def save(self) -> cal.Save:
         return cal.Save(text=self.text, sender_key=self.sender_key_sha384, shown=_shown(self.copies),
-                        people=_wraps(self.people), times=[(_moment(a), _moment(b), out) for a, b, out in self.times],
-                        months=self.months, state=self.state, all_day=self.all_day,
-                        people_visible=self.people_visible)
-
-
-class NewEvent(Event):
-    id: uuid.UUID
-    series: Optional[uuid.UUID] = None
-    replaces: Optional[Annotated[StrictInt, Field(ge=0, le=100000)]] = None
+                        people=_wraps(self.people), list=self.list.listed(),
+                        times=[(_moment(a), _moment(b), what) for a, b, what in self.times], months=self.months,
+                        state=self.state, vote_ends=None if self.vote_ends is None else _moment(self.vote_ends),
+                        all_day=self.all_day, people_visible=self.people_visible)
 
 
 class ChangedEvent(Event):
+    """``revision`` and ``text_sha384``: what the page had read. ``drops``: events that stood for times of this one, a
+    series, and are deleted with this save."""
     revision: Number
+    text_sha384: Sha384
+    drops: List[uuid.UUID] = Field(default_factory=list, max_length=cal.MOST_TIMES)
+
+
+class SavedSeries(Event):
+    id: uuid.UUID
+    revision: Number
+    text_sha384: Sha384
+
+
+class NewEvent(Event):
+    """``series``: the event stands for the time of that series that began at ``replaces``, and the series is saved
+    with it."""
+    id: uuid.UUID
+    series: Optional[SavedSeries] = None
+    replaces: Optional[Seconds] = None
 
 
 class MorePeople(Body):
     revision: Number
+    text_sha384: Sha384
+    sender_key_sha384: Sha384
     copies: Copies = Copies()
     people: People
+    list: OwnList
 
 
 class AnswerNote(Body):
@@ -111,8 +149,9 @@ class AnswerNote(Body):
 
 class Answer(Body):
     revision: Number
+    text_sha384: Sha384
     answer: Literal["yes", "no", "maybe"]
-    time: Annotated[StrictInt, Field(ge=-1, le=cal.MOST_TIMES)] = cal.ALL_TIMES
+    time: Annotated[StrictInt, Field(ge=-1, le=4102444800)] = -1
     note: Optional[AnswerNote] = None
 
 
@@ -123,6 +162,7 @@ class Mine(Body):
 
 class SealedBook(Body):
     revision: Annotated[StrictInt, Field(ge=0, le=2 ** 31 - 2)]
+    text_sha384: Optional[Sha384]
     text: StrictStr = Field(max_length=(cf.MOST[cf.BOOK] + cf.AROUND + 2) // 3 * 4)
     own_key: Key
 
@@ -138,7 +178,11 @@ class MyHabits(Body):
 
 
 class Ids(Body):
-    ids: List[uuid.UUID] = Field(min_length=1, max_length=cal.READ_AT_ONCE)
+    ids: List[uuid.UUID] = Field(min_length=1, max_length=calendar_read.READ_AT_ONCE)
+
+
+class Somebody(Body):
+    people: List[uuid.UUID] = Field(min_length=1, max_length=calendar_read.KEYS_AT_ONCE)
 
 
 class Busy(Body):
@@ -168,13 +212,14 @@ def _scope(db) -> str:
 
 
 def _run(db, user, limits, work):
-    """``work()`` for ``user``, counted against ``limits`` and run again after a deadlock that ended it; its refusal as
-    the answer, with ``reason`` for the page."""
+    """``work()`` for ``user``, counted against ``limits`` (None: it was) and run again after a deadlock that ended it;
+    its refusal as the answer, with ``reason`` for the page."""
     from app.api.api_server import RefusedWithMore, _busy_try_again
     from app.core import deadlock_retry
     try:
         cal.require(user)
-        _charge(user, limits)
+        if limits is not None:
+            _charge(user, limits)
         return deadlock_retry.run(db, work)
     except cal.CalendarError as exc:
         db.rollback()
@@ -196,6 +241,15 @@ def _charge(user, limits) -> None:
                             headers={"Retry-After": str(retry_after_seconds(reset, window))})
 
 
+async def _long(db, user, limits, size, make):
+    """A long answer of ``make()``: counted, looked at and measured (``size()``, bytes) first, then made in its
+    turn."""
+    def before() -> int:
+        return _run(db, user, limits, size)
+    bytes_ = await off_loop.run_to_end(before)
+    return await calendar_lists.answer(db, user.id, bytes_, lambda: _run(db, user, None, make))
+
+
 def _told(done: cal.Done) -> dict:
     cal.nudge(done.tell, done.id)
     return {"id": str(done.id)}
@@ -214,8 +268,8 @@ def calendar_config(current_user: User = Depends(get_current_user)):
     return {"available": True, "reason": None, "me": str(current_user.id), "saving": cf.READY,
             "readers": {**readers.for_page(calendar_settings.EVENT, current_user), "own_labels": readers.OWN_LABELS},
             "limits": {"people": cal.MOST_PEOPLE, "times": cal.MOST_TIMES, "vote_times": cal.MOST_VOTE_TIMES,
-                       "years_ahead": cal.MOST_YEARS_AHEAD, "window_days": cal.WINDOW_DAYS,
-                       "read_at_once": cal.READ_AT_ONCE, "busy_people": calendar_busy.MOST_PEOPLE,
+                       "years_ahead": cal.MOST_YEARS_AHEAD, "window_days": calendar_read.WINDOW_DAYS,
+                       "read_at_once": calendar_read.READ_AT_ONCE, "busy_people": calendar_busy.MOST_PEOPLE,
                        "busy_days": calendar_busy.MOST_DAYS}}
 
 
@@ -224,19 +278,34 @@ async def calendar_window(first: datetime = Query(alias="from"), last: datetime 
                           current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The caller's events in the months that hold ``from`` to ``to`` (at most 62 days), each only as ``id`` and
     ``tag``: a page then reads those it does not have with that tag, and forgets those that are not here."""
-    bounds = [moment.astimezone(timezone.utc).replace(tzinfo=None) if moment.tzinfo else moment
-              for moment in (first, last)]
-    return await calendar_lists.answer(db, current_user.id, cal.WINDOW_BYTES, lambda: {
-        "events": [one._asdict() for one in _run(
-            db, current_user, READ_LIMIT, lambda: cal.window(db, current_user, *bounds))]})
+    def bounds():
+        try:
+            return [moment.astimezone(timezone.utc).replace(tzinfo=None) if moment.tzinfo else moment
+                    for moment in (first, last)]
+        except OverflowError:               # the first or the last day there is, in another time zone
+            raise cal.CalendarError(422, cal.NOT_A_TIME, "not_a_time") from None
+    return await _long(db, current_user, READ_LIMIT,
+                       lambda: calendar_read.window_size(db, current_user, *bounds()),
+                       lambda: {"events": [one._asdict() for one in calendar_read.window(
+                           db, current_user, *bounds())]})
 
 
 @router.post("/calendar/read")
-async def calendar_read(body: Ids, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def calendar_events(body: Ids, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The events ``ids`` the caller is in, whole, as they stand at one moment; ``more``: ids to ask for again, where
     one answer did not hold all. An id in neither is no event of the caller's."""
-    return await calendar_lists.answer(db, current_user.id, cal.READ_BYTES, lambda: _run(
-        db, current_user, READ_LIMIT, lambda: cal.read(db, current_user, body.ids, scope=_scope(db))))
+    return await _long(db, current_user, READ_LIMIT, lambda: calendar_read.read_size(db, current_user, body.ids),
+                       lambda: calendar_read.read(db, current_user, body.ids, scope=_scope(db)))
+
+
+@router.get("/calendar/events/{event_id}/notes")
+async def calendar_notes(event_id: uuid.UUID, after: Optional[uuid.UUID] = None,
+                         current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The sealed notes to the answers of one event: for its organiser all, for anybody else in it their own.
+    ``more``: what to send as ``after`` for the rest."""
+    return await _long(db, current_user, READ_LIMIT,
+                       lambda: calendar_read.notes_size(db, current_user, event_id, after),
+                       lambda: calendar_read.notes(db, current_user, event_id, after))
 
 
 @router.post("/calendar/busy")
@@ -244,9 +313,9 @@ async def calendar_when_busy(body: Busy, current_user: User = Depends(get_curren
                              db: Session = Depends(get_db)):
     """When ``people`` are busy between ``from`` and ``to`` (at most 50 people, 14 days): times, never what
     (app/core/calendar_busy.py). ``without``: an event of the caller's own that is being moved."""
-    return await calendar_lists.answer(db, current_user.id, calendar_busy.answer_size(len(body.people)), lambda: {
-        "people": _run(db, current_user, BUSY_LIMIT, lambda: calendar_busy.read(
-            db, current_user, body.people, body.first, body.last, scope=_scope(db), without=body.without))})
+    return await _long(db, current_user, BUSY_LIMIT, lambda: calendar_busy.answer_size(len(body.people)), lambda: {
+        "people": calendar_busy.read(db, current_user, body.people, body.first, body.last, scope=_scope(db),
+                                     without=body.without)})
 
 
 @router.post("/calendar/keys")
@@ -254,38 +323,54 @@ def calendar_keys(body: Ids, current_user: User = Depends(get_current_user), db:
     """The keys of events the vault can open too, for somebody in them whose own key opens none of them (they have no
     encryption key, or a new one): ``{"keys": [{"id", "revision", "key"}]}``, or ``why`` instead of ``key``. Each time,
     the activity log says who asked and for which events."""
-    return {"keys": _run(db, current_user, READ_LIMIT, lambda: cal.keys_from_the_vault(db, current_user, body.ids)),
+    return {"keys": _run(db, current_user, VAULT_KEYS_LIMIT,
+                         lambda: calendar_read.keys_from_the_vault(db, current_user, body.ids)),
             "cannot_open": readers.CANNOT_OPEN_SAYS}
+
+
+@router.post("/calendar/public-keys")
+def calendar_public_keys(body: Somebody, current_user: User = Depends(get_current_user),
+                         db: Session = Depends(get_db)):
+    """The public encryption keys of people the caller's page seals for: those they may invite, those in their events,
+    and the organisers of the events they are in. ``public_key`` is null for everybody else, whatever the reason."""
+    return {"keys": _run(db, current_user, KEYS_LIMIT, lambda: calendar_read.public_keys(
+        db, current_user, body.people, scope=_scope(db)))}
 
 
 # --------------------------------------------------------------------------- the organiser
 
 @router.post("/calendar/events", status_code=201)
 def create_event(body: NewEvent, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """A new event, under the id the caller's page chose and sealed it for."""
     return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.create(
-        db, current_user, body.id, body.save(), scope=_scope(db), series=body.series, replaces=body.replaces)))
+        db, current_user, body.id, body.save(), scope=_scope(db), series=body.series and cal.Series(
+            body.series.id, cal.Seen(body.series.revision, body.series.text_sha384), body.series.save()),
+        replaces=None if body.replaces is None else _moment(body.replaces))))
 
 
 @router.put("/calendar/events/{event_id}")
 def change_event(event_id: uuid.UUID, body: ChangedEvent, current_user: User = Depends(get_current_user),
                  db: Session = Depends(get_db)):
-    """The event as the caller's page sealed it again, from ``revision``. Refused (409) when another change came first;
-    a page that got no answer reads the event before it saves again."""
+    """The event as the caller's page sealed it again, from the ``revision`` and the text it had read. Refused (409)
+    when another change came first; a page that got no answer reads the event before it saves again."""
     return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.change(
-        db, current_user, event_id, body.revision, body.save(), scope=_scope(db))))
+        db, current_user, event_id, cal.Seen(body.revision, body.text_sha384), body.save(), scope=_scope(db),
+        drops=body.drops)))
 
 
 @router.post("/calendar/events/{event_id}/people")
 def add_event_people(event_id: uuid.UUID, body: MorePeople, current_user: User = Depends(get_current_user),
                      db: Session = Depends(get_db)):
-    """More people for the event as it stands, or its key for people in it who had no encryption key."""
+    """More people for the event as it stands, or its key for people in it who had none that opens it."""
     return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.add_people(
-        db, current_user, event_id, body.revision, _shown(body.copies), _wraps(body.people), scope=_scope(db))))
+        db, current_user, event_id, cal.Seen(body.revision, body.text_sha384), _shown(body.copies), _wraps(body.people),
+        body.sender_key_sha384, body.list.listed(), scope=_scope(db))))
 
 
 @router.post("/calendar/events/{event_id}/cancel")
 def cancel_event(event_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """The event does not take place; everybody in it still sees it, crossed out."""
+    """The event does not take place, says the vault; everybody in it still sees it, crossed out. A page that has the
+    event's key saves it as cancelled instead (PUT), which says that the organiser did it."""
     return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.cancel(db, current_user, event_id)))
 
 
@@ -302,7 +387,7 @@ def coming_events_of(user_id: uuid.UUID, current_user: User = Depends(get_curren
     number, and nothing of the events."""
     from app.api.api_server import _admin_or_403
     _admin_or_403(db, current_user, interactive=True)
-    return {"coming_with_others": cal.coming_with_others(db, user_id)}
+    return {"coming_with_others": calendar_gone.coming_with_others(db, user_id)}
 
 
 # --------------------------------------------------------------------------- the invited, and one's own
@@ -310,11 +395,13 @@ def coming_events_of(user_id: uuid.UUID, current_user: User = Depends(get_curren
 @router.put("/calendar/events/{event_id}/answer")
 def answer_event(event_id: uuid.UUID, body: Answer, current_user: User = Depends(get_current_user),
                  db: Session = Depends(get_db)):
-    """The caller's answer to all of an event (``time`` -1) or to one of its times, with or without a sealed note."""
+    """The caller's answer to all of an event (``time`` -1) or to the time of it that begins then, with a sealed note
+    wherever they and the organiser have an encryption key."""
     note = body.note and cal.Note(body.note.text, body.note.number, _pair(body.note.organiser_key),
                                   _pair(body.note.own_key), _shown(body.note.copies))
-    return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.answer(
-        db, current_user, event_id, body.revision, body.answer, time_number=body.time, note=note)))
+    return _told(_run(db, current_user, ANSWER_LIMIT, lambda: cal.answer(
+        db, current_user, event_id, cal.Seen(body.revision, body.text_sha384), body.answer, time_at=_moment(body.time),
+        note=note)))
 
 
 def _pair(key: Key) -> Tuple[str, str]:
@@ -326,21 +413,42 @@ def keep_mine(event_id: uuid.UUID, body: Mine, current_user: User = Depends(get_
               db: Session = Depends(get_db)):
     """How the caller has the event: busy or free, and how long before they are reminded (null: as their calendar
     says; -1: not at all)."""
-    return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.keep_mine(
+    return _told(_run(db, current_user, OWN_LIMIT, lambda: cal.keep_mine(
         db, current_user, event_id, shows_as=body.shows_as, reminder_minutes=body.reminder_minutes)))
+
+
+@router.post("/calendar/events/{event_id}/leave")
+def leave_event(event_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The caller is not in the event any more. The organiser sees that they left, and only they can come back."""
+    return _told(_run(db, current_user, OWN_LIMIT, lambda: cal.leave(db, current_user, event_id)))
+
+
+@router.post("/calendar/events/{event_id}/come-back")
+def come_back_to_event(event_id: uuid.UUID, current_user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    """The caller, who left the event, is in it again."""
+    return _told(_run(db, current_user, OWN_LIMIT, lambda: cal.come_back(db, current_user, event_id)))
+
+
+@router.get("/calendar/left")
+def events_left(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The events the caller left and can come back to: whose each is and when it takes place."""
+    return {"events": _run(db, current_user, READ_LIMIT, lambda: calendar_read.left(
+        db, current_user, scope=_scope(db)))}
 
 
 @router.get("/calendar/book")
 def my_book(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The caller's own calendar: their working hours, zone and reminders, and the part only their browser reads."""
-    return _run(db, current_user, READ_LIMIT, lambda: cal.read_book(db, current_user))
+    return _run(db, current_user, READ_LIMIT, lambda: calendar_read.book(db, current_user))
 
 
 @router.put("/calendar/book")
 def keep_my_book(body: SealedBook, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """The sealed part of the caller's calendar, from ``revision``; the revision it is now."""
-    return {"revision": _run(db, current_user, SAVE_LIMIT, lambda: cal.keep_book(
-        db, current_user, body.revision, body.text, _pair(body.own_key)))}
+    """The sealed part of the caller's calendar, from the ``revision`` and the text (null: none) the page had read; the
+    revision it is now."""
+    return {"revision": _run(db, current_user, OWN_LIMIT, lambda: cal.keep_book(
+        db, current_user, cal.Seen(body.revision, body.text_sha384), body.text, _pair(body.own_key)))}
 
 
 @router.put("/calendar/habits")
@@ -348,5 +456,5 @@ def keep_my_habits(body: MyHabits, current_user: User = Depends(get_current_user
     """The caller's working hours, time zone, reminders, and whether others see when they are busy."""
     if body.work_from >= body.work_to:
         raise HTTPException(status_code=422, detail="Working hours end after they begin.")
-    _run(db, current_user, SAVE_LIMIT, lambda: cal.keep_habits(db, current_user, cal.Habits(**body.model_dump())))
+    _run(db, current_user, OWN_LIMIT, lambda: cal.keep_habits(db, current_user, cal.Habits(**body.model_dump())))
     return {"status": "saved"}

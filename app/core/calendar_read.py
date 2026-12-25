@@ -1,0 +1,355 @@
+"""What a page is told of the calendar (app/core/calendar.py has the rules and the writes).
+
+``window``: the events of at most 62 days, each only as its id and a tag that is another one after any change its
+reader can see. ``read``: the events a page does not have, or has with another tag, whole, all as of one moment;
+``notes``: what was written to the answers of one. So nothing has to be remembered about what was deleted, and a page
+that was away for a week asks the same as any other.
+
+**The tag** carries the revision and the beginning of the text's hash, so a page reads an event again also after a
+backup was restored under it, and words drawn anew at every other change. Where the organiser hides who is invited, no
+answer and nobody who comes or goes changes the tag of another than the organiser: it does not say how many there are,
+nor when one of them answers.
+"""
+from __future__ import annotations
+
+import base64
+import uuid
+from datetime import datetime, timedelta
+from typing import Dict, List, NamedTuple, Optional, Sequence
+
+from app.core import calendar as cal
+from app.core import calendar_format as cf
+from app.core import calendar_settings as cs
+from app.core import readers
+from app.core.calendar import CalendarError, as_id, month_of, require
+
+WINDOW_DAYS = 62
+READ_AT_ONCE = 50
+NOTES_AT_ONCE = 100
+KEYS_AT_ONCE = cal.MOST_PEOPLE
+LEFT_SHOWN = 100
+READ_BYTES = 1024 * 1024            # of one answer; one event always fits
+# What an event takes of an answer, about: itself with its key, and each person, time, answer and note beside its text.
+AN_EVENT, A_PERSON, A_TIME, AN_ANSWER, A_NOTE = 4096, 192, 32, 80, 7168
+A_TAG = 128
+TOO_MANY = "Ask for at most {} at once."
+
+
+def _within(ids: Sequence, most: int) -> None:
+    if len(ids) > most:
+        raise CalendarError(422, TOO_MANY.format(most), "too_long")
+
+
+# --------------------------------------------------------------------------- which events there are
+
+class Tagged(NamedTuple):
+    id: str
+    tag: str
+
+
+def _tag(event, mine, own: bool) -> str:
+    """Another value after any change that ``mine``'s person can see, but for another username."""
+    return ".".join((str(event.revision), event.text_sha384[:12], event.mark, *([event.organiser_mark] if own else []),
+                     mine.mark))
+
+
+def _window(db, user, first: datetime, last: datetime):
+    from app.core.models import CalendarEvent, CalendarPerson
+    require(user)
+    if not timedelta(0) <= last - first <= timedelta(days=WINDOW_DAYS):
+        raise CalendarError(422, f"Ask for at most {WINDOW_DAYS} days at once.", "too_long")
+    return db.query(CalendarEvent, CalendarPerson).join(
+        CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).filter(
+        CalendarPerson.user_id == user.id, CalendarEvent.month_from <= month_of(last),
+        CalendarEvent.month_to >= month_of(first))
+
+
+def window_size(db, user, first: datetime, last: datetime) -> int:
+    """About how many bytes ``window`` takes."""
+    return _window(db, user, first, last).count() * A_TAG
+
+
+def window(db, user, first: datetime, last: datetime) -> List[Tagged]:
+    """The events of ``user`` in the months that hold ``first`` to ``last`` (at most 62 days), as (id, tag)."""
+    from sqlalchemy.orm import load_only
+    from app.core.models import CalendarEvent, CalendarPerson
+    rows = _window(db, user, first, last).options(
+        load_only(CalendarEvent.revision, CalendarEvent.text_sha384, CalendarEvent.mark, CalendarEvent.organiser_mark,
+                  CalendarEvent.organiser_id), load_only(CalendarPerson.mark)).order_by(CalendarEvent.id)
+    return [Tagged(str(event.id), _tag(event, mine, event.organiser_id == user.id)) for event, mine in rows]
+
+
+# --------------------------------------------------------------------------- the events
+
+def one_moment(db) -> None:
+    """From here to its end, everything on ``db`` is read as the database stood at the next statement: an event's text,
+    its key, its times and its people are then of one revision, whatever is written meanwhile. What was open on it ends
+    here, unsaved."""
+    db.rollback()
+    if db.get_bind().dialect.name == "postgresql":
+        db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+
+
+class _Fits(NamedTuple):
+    now: List[uuid.UUID]
+    more: List[uuid.UUID]
+    bytes: int
+
+
+def _fits(db, user, ids: Sequence) -> _Fits:
+    """Which of ``ids`` one answer takes, and about how many bytes that is."""
+    require(user)
+    _within(ids, READ_AT_ONCE)
+    ids = list(dict.fromkeys(as_id(i) for i in ids))
+    sizes = _sizes(db, user, ids)
+    now, more, taken = [], [], 0
+    for id_ in ids:
+        if id_ in sizes:
+            fits = not now or taken + sizes[id_] <= READ_BYTES
+            (now if fits and not more else more).append(id_)
+            taken += sizes[id_] if fits and not more else 0
+    return _Fits(now, more, taken)
+
+
+def read_size(db, user, ids: Sequence) -> int:
+    """About how many bytes ``read`` takes."""
+    return _fits(db, user, ids).bytes
+
+
+def read(db, user, ids: Sequence, *, scope: str) -> dict:
+    """The events among ``ids`` that ``user`` is in, whole, all of one moment. ``more``: ids left for the next request,
+    where these were as much as one answer takes. An id that is in neither is no event of theirs any more."""
+    require(user)
+    one_moment(db)
+    fits = _fits(db, user, ids)
+    return {"events": _whole(db, user, fits.now, scope), "more": [str(id_) for id_ in fits.more]}
+
+
+def _sizes(db, user, ids) -> Dict[uuid.UUID, int]:
+    """About how many bytes of an answer each event of ``ids`` takes that ``user`` is in, from numbers the database
+    knows without reading the texts."""
+    from sqlalchemy import func
+    from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, CalendarTime
+    sizes = {id_: AN_EVENT + (text + (listed or 0 if organiser == user.id else 0)) * 4 // 3
+             for id_, organiser, text, listed in db.query(
+        CalendarEvent.id, CalendarEvent.organiser_id, cal.length(db, CalendarEvent.sealed_text),
+        cal.length(db, CalendarEvent.list_text)).join(
+        CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).filter(
+        CalendarPerson.user_id == user.id, CalendarEvent.id.in_(ids))}
+    for table, each in ((CalendarPerson, A_PERSON), (CalendarTime, A_TIME), (CalendarAnswer, AN_ANSWER)):
+        for id_, count in db.query(table.event_id, func.count()).filter(table.event_id.in_(sizes)).group_by(
+                table.event_id):
+            sizes[id_] += count * each
+    return sizes
+
+
+def _whole(db, user, ids, scope: str) -> List[dict]:
+    from app.core import contacts
+    from app.core.models import CalendarAnswer, CalendarEvent, CalendarPastPerson, CalendarPerson, CalendarTime, User
+    events = {e.id: e for e in db.query(CalendarEvent).filter(CalendarEvent.id.in_(ids))}
+    own = [id_ for id_, event in events.items() if event.organiser_id == user.id]
+    people, times, answers, left = ({id_: [] for id_ in ids} for _ in range(4))
+    # Only the reader's own key is read: those of 200 people are many.
+    mine = {p.event_id: p for p in db.query(CalendarPerson).filter(
+        CalendarPerson.event_id.in_(ids), CalendarPerson.user_id == user.id)}
+    for row in db.query(CalendarPerson.event_id, CalendarPerson.user_id, CalendarPerson.key_sha384).filter(
+            CalendarPerson.event_id.in_(ids)).order_by(CalendarPerson.added_at, CalendarPerson.user_id):
+        people[row.event_id].append(row)
+    for row in db.query(CalendarTime).filter(CalendarTime.event_id.in_(ids)).order_by(CalendarTime.starts_at):
+        times[row.event_id].append([cf.seconds(row.starts_at), cf.seconds(row.ends_at), row.what])
+    for row in db.query(CalendarAnswer.event_id, CalendarAnswer.user_id, CalendarAnswer.time_at, CalendarAnswer.answer,
+                        CalendarAnswer.revision, CalendarAnswer.number,
+                        CalendarAnswer.sealed_note.isnot(None).label("note")).filter(
+            CalendarAnswer.event_id.in_(ids)).order_by(CalendarAnswer.time_at):
+        answers[row.event_id].append(row)
+    for row in db.query(CalendarPastPerson.event_id, CalendarPastPerson.user_id).filter(
+            CalendarPastPerson.event_id.in_(own), CalendarPastPerson.left_with.isnot(None)).order_by(
+            CalendarPastPerson.since, CalendarPastPerson.user_id):
+        left[row.event_id].append(row)
+    listed = {row.user_id for rows in (*people.values(), *left.values()) for row in rows}
+    named = contacts.names_shown(db, user, [str(i) for i in listed], contacts.policy(db), scope=scope)
+    names = {id_: name if named is None or str(id_) in named or id_ == user.id else None
+             for id_, name in db.query(User.id, User.username).filter(User.id.in_(listed))}
+    keys = cal.keys_of(db, {row.user_id for id_ in own for row in people[id_]})
+    return [_event(user, events[id_], mine[id_], people[id_], times[id_], answers[id_], left[id_], names, keys)
+            for id_ in ids]
+
+
+def _event(user, event, mine, people, times, answers, left, names, keys) -> dict:
+    """One event as ``user`` sees it. The others in it and what they answered: the organiser always, the invited where
+    the organiser lets them, but for answers from before that. The organiser alone is told how many there are where
+    they are hidden, who left, and who has no key that opens the event (``stale``: they have an encryption key, and the
+    event was not wrapped for that one)."""
+    own = event.organiser_id == user.id
+    seen = {row.user_id for row in people} if own or event.people_visible else {user.id, event.made_by}
+    said: Dict[uuid.UUID, list] = {}
+    for row in answers:
+        if own or row.user_id == user.id or (event.people_visible and row.revision >= event.open_since):
+            said.setdefault(row.user_id, []).append({
+                "answer": row.answer, "time": cf.seconds(row.time_at), "revision": row.revision,
+                **({"number": row.number, "note": row.note} if own or row.user_id == user.id else {})})
+    return {
+        "id": str(event.id), "tag": _tag(event, mine, own), "revision": event.revision,
+        "text_sha384": event.text_sha384, "state": event.state, "vote_ends": _at(event.vote_ends),
+        "asked_revision": event.asked_revision, "all_day": event.all_day, "own": own,
+        "organiser": str(event.made_by), "organiser_deleted": event.organiser_id is None,
+        "cancelled_from": _at(event.cancelled_from),
+        "readers": event.readers, "people_visible": event.people_visible,
+        "series": str(event.series_id) if event.series_id else None, "replaces": _at(event.replaces),
+        "text": _b64(event.sealed_text), "key": mine.sealed_key, "key_sha384": mine.key_sha384,
+        "key_revision": mine.key_revision, "sender_key": mine.sender_key,
+        "times": times, "months": [event.month_from, event.month_to],
+        "people": [{"id": str(row.user_id), "name": names.get(row.user_id), "answers": said.get(row.user_id, []),
+                    **({"has_key": row.key_sha384 is not None,
+                        "stale": keys.get(row.user_id) not in (None, row.key_sha384)} if own else {})}
+                   for row in people if row.user_id in seen],
+        "invited": sum(row.user_id != event.made_by for row in people) if own or event.people_visible else None,
+        "mine": {"shows_as": mine.shows_as, "reminder_minutes": mine.reminder_minutes, "answers": mine.answer_no},
+        **({"left": [{"id": str(row.user_id), "name": names.get(row.user_id)} for row in left],
+            "list": {"number": event.list_number, "text": _b64(event.list_text), "text_sha384": event.list_sha384,
+                     "key": event.list_key, "key_sha384": event.list_key_sha384,
+                     "sender_key": event.list_sender_key}} if own else {}),
+        "changed_at": event.changed_at.isoformat() + "Z"}
+
+
+def _at(moment: Optional[datetime]) -> Optional[int]:
+    return cf.seconds(moment) if moment is not None else None
+
+
+def _b64(raw: Optional[bytes]) -> Optional[str]:
+    return base64.b64encode(raw).decode("ascii") if raw else None
+
+
+# --------------------------------------------------------------------------- the notes
+
+def _notes(db, user, event_id, after):
+    """The notes to one event that ``user`` may read, in the order they are asked for, and whether they are its
+    organiser."""
+    from sqlalchemy import or_
+    from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson
+    require(user)
+    row = db.query(CalendarEvent.id, CalendarEvent.organiser_id).join(
+        CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).filter(
+        CalendarEvent.id == as_id(event_id), CalendarPerson.user_id == user.id).first()
+    if row is None:
+        raise CalendarError(404, cal.NOT_FOUND)
+    own = row.organiser_id == user.id
+    return own, db.query(CalendarAnswer).filter(
+        CalendarAnswer.event_id == row.id, CalendarAnswer.sealed_note.isnot(None),
+        or_(CalendarAnswer.user_id == user.id, own), *([CalendarAnswer.id > as_id(after)] if after else [])).order_by(
+        CalendarAnswer.id).limit(NOTES_AT_ONCE + 1)
+
+
+def notes_size(db, user, event_id, after=None) -> int:
+    """About how many bytes ``notes`` takes."""
+    return _notes(db, user, event_id, after)[1].count() * A_NOTE
+
+
+def notes(db, user, event_id, after=None) -> dict:
+    """What was written to the answers of one event, for its organiser all of it, for anybody else in it their own:
+    each with the key wrapped for the reader. ``more``: what to send as ``after`` for the rest."""
+    own, rows = _notes(db, user, event_id, after)
+    found = rows.all()
+    return {"notes": [{
+        "person": str(n.user_id), "time": cf.seconds(n.time_at), "number": n.number, "revision": n.revision,
+        "answer": n.answer, "text": _b64(n.sealed_note), "readers": n.readers, "sender_key": n.sender_key,
+        "key": n.sealed_organiser_key if own else n.sealed_own_key,
+        "key_sha384": n.organiser_key_sha384 if own else n.own_key_sha384} for n in found[:NOTES_AT_ONCE]],
+        "more": str(found[NOTES_AT_ONCE - 1].id) if len(found) > NOTES_AT_ONCE else None}
+
+
+# --------------------------------------------------------------------------- keys
+
+def keys_from_the_vault(db, user, ids: Sequence) -> List[dict]:
+    """For somebody in an event that the vault can open too, and who has no encryption key, or another one than the
+    event was wrapped for: its key from the server's copy, with the revision it opens; or ``why`` there is none
+    (``cannot_open``, never as if there were no text). Who asked is written down before a key is handed out
+    (readers.open_copies). An id left out is no event of theirs, one that is for its people only, or one whose key they
+    have."""
+    from app.core.models import CalendarEvent, CalendarPerson
+    require(user)
+    _within(ids, READ_AT_ONCE)
+    own = cal.keys_of(db, [user.id]).get(user.id)
+    items = [readers.Item(cs.EVENT, id_, revision, text) for id_, revision, text, wrapped_for in db.query(
+        CalendarEvent.id, CalendarEvent.revision, CalendarEvent.sealed_text, CalendarPerson.key_sha384).join(
+            CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).filter(
+            CalendarPerson.user_id == user.id, CalendarEvent.readers == readers.SERVER,
+            CalendarEvent.id.in_([as_id(i) for i in ids])) if own is None or wrapped_for != own]
+    opened = readers.open_copies(db, items, why=readers.FOR_A_PERSON_WITHOUT_A_KEY, person=user)
+    return [{"id": str(item.id), "revision": item.number, **(
+        {"why": opened[item.id].why} if isinstance(opened[item.id], readers.NoKey)
+        else {"key": base64.b64encode(opened[item.id]).decode("ascii")})} for item in items]
+
+
+def public_keys(db, user, ids: Sequence, *, scope: str) -> List[dict]:
+    """The encryption keys ``user``'s page seals for: of people they may invite, of whoever is in an event of theirs,
+    of the organiser of an event they are in, and their own. Everybody else is answered as somebody without a key, for
+    every reason alike: nobody by that id, out of reach, no key set up. When a key was set up, and whether that was
+    soon after an administrator changed the account (as the share dialog shows it), is said of people they may
+    invite."""
+    from sqlalchemy import and_, or_, select
+    from sqlalchemy.orm import aliased
+    from app.core.models import CalendarEvent, CalendarPerson, UserKeyPair
+    from app.services import zk_key_proof
+    require(user)
+    _within(ids, KEYS_AT_ONCE)
+    ids = list(dict.fromkeys(as_id(i) for i in ids))
+    may = cal.in_reach(db, user, ids, scope)
+    me = aliased(CalendarPerson)
+    known = {row[0] for row in db.query(CalendarPerson.user_id).join(
+        CalendarEvent, CalendarEvent.id == CalendarPerson.event_id).filter(CalendarPerson.user_id.in_(ids), or_(
+            CalendarEvent.organiser_id == user.id, and_(
+                CalendarEvent.organiser_id == CalendarPerson.user_id,
+                CalendarEvent.id.in_(select(me.event_id).where(me.user_id == user.id))))).distinct()}
+    pairs = {pair.user_id: pair for pair in db.query(UserKeyPair).filter(UserKeyPair.user_id.in_(ids))}
+    hashes = cal.keys_of(db, ids)
+    found = []
+    for id_ in ids:
+        pair, reached = pairs.get(id_), str(id_) in may
+        if id_ not in hashes or not (reached or id_ in known or id_ == user.id):
+            found.append({"id": str(id_), "public_key": None})
+            continue
+        found.append({
+            "id": str(id_), "public_key": base64.b64encode(zk_key_proof.public_point(pair.public_key)).decode("ascii"),
+            "key_sha384": hashes[id_], "fingerprint": pair.fingerprint,
+            "registered_at": pair.created_at.isoformat() if reached and pair.created_at else None,
+            "registered_after_admin_change": pair.registered_after_admin_change if reached else None})
+    return found
+
+
+# --------------------------------------------------------------------------- one's own
+
+def left(db, user, *, scope: str) -> List[dict]:
+    """The events ``user`` left and can come back to, the last first: whose it is and when it takes place."""
+    from sqlalchemy import func
+    from app.core import contacts
+    from app.core.models import CalendarEvent, CalendarPastPerson, CalendarTime, User
+    require(user)
+    first = db.query(func.min(CalendarTime.starts_at)).filter(
+        CalendarTime.event_id == CalendarEvent.id).correlate(CalendarEvent).scalar_subquery()
+    rows = db.query(
+        CalendarEvent.id, User.id, User.username, CalendarEvent.month_from, CalendarEvent.month_to, first,
+        CalendarEvent.state, CalendarPastPerson.since).join(
+        CalendarPastPerson, CalendarPastPerson.event_id == CalendarEvent.id).outerjoin(
+        User, User.id == CalendarEvent.organiser_id).filter(
+        CalendarPastPerson.user_id == user.id, CalendarPastPerson.left_with == CalendarEvent.id).order_by(
+        CalendarPastPerson.since.desc(), CalendarEvent.id).limit(LEFT_SHOWN).all()
+    named = contacts.names_shown(db, user, [str(row[1]) for row in rows if row[1]], contacts.policy(db),
+                                 scope=scope)
+    return [{"id": str(id_), "organiser": name if named is None or str(organiser) in named else None,
+             "months": [month_from, month_to], "starts_at": _at(starts), "state": state,
+             "left_at": since.isoformat() + "Z"}
+            for id_, organiser, name, month_from, month_to, starts, state, since in rows]
+
+
+def book(db, user) -> dict:
+    """``user``'s own calendar: what the server works with, and the sealed part."""
+    from app.core.models import CalendarBook
+    require(user)
+    row = db.get(CalendarBook, user.id)
+    starts = {c.name: c.default.arg for c in CalendarBook.__table__.columns if c.default is not None}
+    return {**{name: getattr(row, name) if row else starts.get(name) for name in cal.Habits.__dataclass_fields__},
+            "revision": row.revision if row else 0, "text": _b64(row.sealed_text) if row else None,
+            **{name: getattr(row, column) if row else None for name, column in (
+                ("text_sha384", "text_sha384"), ("key", "sealed_key"), ("key_sha384", "key_sha384"),
+                ("sender_key", "sender_key"))}}
