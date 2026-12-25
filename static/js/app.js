@@ -27198,6 +27198,7 @@ function grantListMessage(msg) {
 // Server-side user search (a non-admin owner can't read the admin-only /users list), scoped +
 // rate-limited backend-side. Debounced by onVaultGrantSearchInput.
 async function runVaultGrantSearch() {
+    clearTimeout(vaultGrantSearchTimer);        // what is typed is asked for now: not once more in a moment
     const seq = ++vaultGrantSearchSeq;
     const q = (document.getElementById('vault-grant-search')?.value || '').trim();
     if (q.length < 2) {
@@ -27295,8 +27296,11 @@ function renderVaultGrantList() {
     if (!listEl) return;
     const list = vaultGrantState.results;
     if (!list.length) { grantListMessage('No matching users.'); updateVaultGrantCount(); return; }
+    // Whoever is ticked and in this answer too keeps their row, with the tick and what is said of their key.
+    const ticked = new Map(Array.from(listEl.querySelectorAll('input:checked'), c => [c.value, c.closest('.pick-row')]));
     const frag = document.createDocumentFragment();
     for (const u of list) {
+        if (ticked.has(u.id)) { frag.appendChild(ticked.get(u.id)); continue; }
         const label = document.createElement('label');
         label.className = 'pick-row';
         const cb = document.createElement('input');
