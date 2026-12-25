@@ -3,7 +3,8 @@
 **Who.** The deployment's own people while the calendar is on (``refusal``): no account from outside, no temporary
 credential. An event is its organiser's, who alone changes it, cancels it and says who is in it. Whom they may invite
 is whom they may both share with (app/core/contacts.py) and write to in the chat (app/core/chat.py); that is asked
-again at every save, also of who is in it already. Who was invited can leave, and then only they can come back.
+again at every save, also of who is in it already. Who was invited can leave, and then only they can come back, as
+long as the organiser may still reach them and does not close the way (``way_back``).
 Somebody who is not in an event is told that there is none, an administrator too.
 
 **What the server knows.** When an event takes place, who is invited and what they answered. What people write is sealed
@@ -53,11 +54,12 @@ MOST_DAYS_LONG = 31
 MOST_YEARS_AHEAD = 10
 EARLIEST = datetime(2000, 1, 1)
 MOST_EVENTS = 5000                  # that one person organises; and, apart, of others' that are not over
-MOST_OPEN_INVITATIONS = 100         # from one person to another, to what is still to come, without an answer
+MOST_OPEN_INVITATIONS = 100         # from one person to another, to what is not over, unanswered: cancelled ones too
 MOST_INVITED_A_DAY = 500            # by one person, whatever became of the events
 MOST_BYTES = 50 * 1024 * 1024       # of one person: the events they organise, their notes and their own calendar
 MOST_AT_ONCE = 20                   # new events in one request, all of the person alone (bring_in)
-MOST_NOTE_BYTES = 40 * 1024         # of one person's notes to one event, sealed
+MOST_NOTE_BYTES = 40 * 1024         # of one person's notes to one event, sealed: what they take past the shortest
+MOST_LEFT_AT_ONCE = 200             # events of one organiser, left in one request (leave_all)
 # What an event takes beside its texts, about: its row, and each person, time and note.
 AN_EVENT, A_PERSON, A_TIME, A_NOTE = 1024, 1024, 128, 1024
 
@@ -68,6 +70,8 @@ NO_ORGANISER = "The organiser's account was deleted. Nobody can change this even
 NOT_INVITED = "Some of these people cannot be invited. Take them out and save again."
 HAS_LEFT = "Somebody has left this event. Only they can come back. Take them out and save again."
 KEYS_CHANGED = "Somebody's encryption key is another one by now. Nothing was saved. Save again."
+NO_WAY_BACK = "You cannot come back to this event."
+NOT_SAVED = "Nothing was saved: somebody's account, or the series, was deleted at this moment. Reload the page."
 NOT_A_TEXT = "This is not an event as the calendar page writes it. Nothing was saved."
 NOT_READY = "Events cannot be saved in this version."
 NOT_A_TIME = "This is not a time an event can have."
@@ -118,7 +122,8 @@ class Save:
     """An event as its organiser's page sends it. ``people``: everybody in it, the organiser too, each with the event's
     key wrapped for them, or None for who has no encryption key, or one the organiser did not say yes to.
     ``times``: (start, end, what) in UTC, by their start. ``months``: the first and last, only where no times are
-    sent."""
+    sent. ``out``: whom this change takes out. Somebody who is in the event and in neither came back after the page
+    had read it, and is not put out by a page that does not know of them."""
     text: str
     sender_key: str
     shown: Shown
@@ -130,6 +135,7 @@ class Save:
     vote_ends: Optional[datetime] = None
     all_day: bool = False
     people_visible: bool = True
+    out: FrozenSet[uuid.UUID] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -191,17 +197,18 @@ def require(user) -> None:
         raise CalendarError(403, why)
 
 
-def in_reach(db, user, ids: Iterable[uuid.UUID], scope: str, *, in_it: bool = False) -> Set[str]:
+def in_reach(db, user, ids: Iterable[uuid.UUID], scope: str, *, in_it: bool = False,
+             as_admin: Optional[bool] = None) -> Set[str]:
     """Those of ``ids`` that ``user`` may invite: whom they may share with and write to in the chat, both. Somebody's
     own "who may add me to a group" is not asked. ``in_it``: they are in the event already; then an account that is
-    switched off is no reason to lose their place."""
+    switched off is no reason to lose their place. ``as_admin`` False: as anybody else, whatever power ``user`` has."""
     from app.core import chat, contacts
     from app.core.models import User
     ids = [id_ for id_ in ids if id_ != user.id]
     if not ids:
         return set()
-    may = contacts.may_reach(db, user, ids, contacts.policy(db), standing=True, scope=scope)
-    may &= chat.may_message(db, user, ids)
+    may = contacts.may_reach(db, user, ids, contacts.policy(db), standing=True, scope=scope, as_admin=as_admin)
+    may &= chat.may_message(db, user, ids, as_admin=as_admin)
     if in_it:
         may |= {str(id_) for (id_,) in db.query(User.id).filter(User.id.in_(ids), User.is_active.is_(False))}
     return may
@@ -395,32 +402,45 @@ def _within_their_space(db, user):
             raise CalendarError(422, NO_SPACE, "full")
 
 
-def _check_invited(db, user, book, new: Sequence[uuid.UUID], scope: str) -> None:
+def _check_invited(db, user, book, new: Sequence[uuid.UUID], scope: str, series_id=None) -> None:
     """``user`` may invite each of ``new``: people in reach (in_reach), whose calendar has room. One answer for every
     reason, so it tells nobody whether an account exists, or why its person cannot be reached. Counted in ``book``, the
-    inviter's own calendar: what was sent today, also where the event is gone by now."""
-    from sqlalchemy import and_, exists, func, not_
+    inviter's own calendar: what was sent today, also where the event is gone by now.
+
+    Nobody can fill somebody's calendar: what is cancelled and was never answered takes no room in it, but stays one of
+    the inviter's own open invitations. ``series_id``: the event stands for a time of that series; whoever is in the
+    series is not invited anew, and such an event of theirs is counted with its series. Two people who invite somebody
+    at the same moment may both take the last room: it is a bound on how much there is, and no promise."""
+    from sqlalchemy import and_, exists, func, not_, or_
+    from sqlalchemy.orm import aliased
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson
     new = [id_ for id_ in new if id_ != user.id]
     if not new:
         return
     may = in_reach(db, user, new, scope)
+    already = {id_ for (id_,) in db.query(CalendarPerson.user_id).filter(
+        CalendarPerson.event_id == series_id, CalendarPerson.user_id.in_(new))} if series_id else set()
     answered = exists().where(CalendarAnswer.event_id == CalendarPerson.event_id,
                               CalendarAnswer.user_id == CalendarPerson.user_id)
-    open_ = and_(CalendarEvent.organiser_id == user.id, CalendarEvent.state != CANCELLED, not_(answered))
+    place = aliased(CalendarPerson)
+    with_its_series = exists().where(place.event_id == CalendarEvent.series_id,
+                                     place.user_id == CalendarPerson.user_id)
+    unanswered = and_(not_(answered), not_(with_its_series))
     full = {str(id_) for id_, all_, waiting in db.query(
-        CalendarPerson.user_id, func.count(), func.count().filter(open_)).join(
+        CalendarPerson.user_id,
+        func.count().filter(or_(answered, and_(unanswered, CalendarEvent.state != CANCELLED))),
+        func.count().filter(CalendarEvent.organiser_id == user.id, unanswered)).join(
             CalendarEvent, CalendarEvent.id == CalendarPerson.event_id).filter(
             CalendarPerson.user_id.in_(new), CalendarEvent.made_by != CalendarPerson.user_id,
             CalendarEvent.month_to >= month_of(datetime.utcnow())).group_by(CalendarPerson.user_id)
         if all_ >= MOST_EVENTS or waiting >= MOST_OPEN_INVITATIONS}
-    wrong = [str(id_) for id_ in new if str(id_) not in may or str(id_) in full]
+    wrong = [str(id_) for id_ in new if str(id_) not in may or (str(id_) in full and id_ not in already)]
     if wrong:
         raise CalendarError(422, NOT_INVITED, "not_invited", people=wrong)
     today = datetime.utcnow().date()
     if book.invited_on != today:
         book.invited_on, book.invited = today, 0
-    book.invited += len(new)
+    book.invited += len(new) - len(already)
     if book.invited > MOST_INVITED_A_DAY:
         raise CalendarError(429, f"You can invite {MOST_INVITED_A_DAY} people a day. Try again tomorrow.", "too_many")
 
@@ -475,6 +495,8 @@ def _write(db, user, event, book, save: Save, *, scope: str, together: Optional[
     from app.core.models import CalendarPerson, CalendarTime
     months = _check_times(save)
     if save.people.get(user.id) is None:
+        if keys_of(db, [user.id]):
+            raise CalendarError(422, NOT_A_TEXT, "not_sealed")
         raise CalendarError(422, "Set up your encryption key first.", "no_key")
     if len(save.people) > MOST_PEOPLE:
         raise CalendarError(422, f"An event can have at most {MOST_PEOPLE} people.", "too_many_people")
@@ -482,6 +504,8 @@ def _write(db, user, event, book, save: Save, *, scope: str, together: Optional[
     was = None if is_new else (event.state, event.all_day, (event.month_from, event.month_to))
     standing = {} if is_new else {row.user_id: row for row in db.query(CalendarPerson).populate_existing().filter(
         CalendarPerson.event_id == event.id)}
+    if any(id_ not in save.people and id_ not in save.out for id_ in standing):
+        raise CalendarError(409, CHANGED, "changed")
     new = [id_ for id_ in save.people if id_ not in standing]
     if new and save.state == CANCELLED:
         raise CalendarError(409, IS_CANCELLED, "cancelled")
@@ -490,7 +514,7 @@ def _write(db, user, event, book, save: Save, *, scope: str, together: Optional[
     may = in_reach(db, user, stay, scope, in_it=True)
     if not may.issuperset(map(str, stay)):
         raise CalendarError(422, NOT_INVITED, "not_invited", people=[str(id_) for id_ in stay if str(id_) not in may])
-    _check_invited(db, user, book, new, scope)
+    _check_invited(db, user, book, new, scope, event.series_id)
     points = _points_of(db, [*save.people]) if together is None else together
     _check_keys(db, cf.EVENT, save.people, points)
     sender = _sender(db, user, save.sender_key, points)
@@ -654,7 +678,7 @@ def create(db, user, event_id, save: Save, *, scope: str, series: Optional[Serie
     except IntegrityError:
         db.rollback()
         _check_free(db, id_)
-        raise CalendarError(409, CHANGED, "changed") from None      # an account in it, or its series, went meanwhile
+        raise CalendarError(409, NOT_SAVED, "changed") from None    # an account in it, or its series, went meanwhile
     return done
 
 
@@ -765,6 +789,8 @@ def change(db, user, event_id, seen: Seen, save: Save, *, scope: str, drops: Ite
     require(user)
     event, _mine = _held(db, user, event_id, own=True)
     drops, tell = set(drops), set()
+    for id_ in sorted(drops):               # as a deleted account takes them (calendar_gone.hold)
+        _hold(db, id_)
     off = _off(db, drops, user.id) if drops else []
     for id_ in sorted(drops):
         tell |= people_of(db, id_)
@@ -832,7 +858,7 @@ def add_people(db, user, event_id, seen: Seen, shown: Shown, people: Mapping[uui
     may = in_reach(db, user, stay, scope, in_it=True)
     if not may.issuperset(map(str, stay)):
         raise CalendarError(422, NOT_INVITED, "not_invited", people=[str(id_) for id_ in stay if str(id_) not in may])
-    _check_invited(db, user, book, new, scope)
+    _check_invited(db, user, book, new, scope, event.series_id)
     _check_keys(db, cf.EVENT, people)
     sender = _sender(db, user, sender_key)
     with _within_their_space(db, user):
@@ -863,11 +889,13 @@ def cancel(db, user, event_id) -> Done:
     out, with what it said."""
     require(user)
     event, _mine = _held(db, user, event_id, own=True)
+    if event.state == CANCELLED:            # nobody is told a second time
+        db.commit()
+        return Done(event.id)
     off = _off(db, [event.id], user.id)
-    if event.state != CANCELLED:
-        event.state, event.vote_ends = CANCELLED, None
-        event.changed_at = datetime.utcnow()
-        _new_marks(event, everybody=True)
+    event.state, event.vote_ends = CANCELLED, None
+    event.changed_at = datetime.utcnow()
+    _new_marks(event, everybody=True)
     db.commit()
     return Done(event.id, people_of(db, event.id), news=off)
 
@@ -880,10 +908,8 @@ def delete(db, user, event_id) -> Done:
     event, _mine = _held(db, user, event_id, own=True)
     if event.series_id is not None:
         raise CalendarError(409, "This event belongs to a series. Save the series with it.", "part_of_a_series")
-    tell, ids = people_of(db, event.id), [event.id]
-    for (one,) in db.query(CalendarEvent.id).filter(CalendarEvent.series_id == event.id):
-        tell |= people_of(db, one)
-        ids.append(one)
+    ids = [event.id, *(one.id for one in _held_of(db, event.id))]
+    tell = set().union(*(people_of(db, one) for one in ids))
     done = Done(event.id, tell, news=_off(db, ids, user.id))
     db.query(CalendarEvent).filter(CalendarEvent.id == event.id).delete(synchronize_session=False)
     db.commit()
@@ -962,13 +988,14 @@ def answers():
         to_this, said(to_this, CalendarTime.starts_at)).outerjoin(to_all, said(to_all, ALL_TIMES))
 
 
-def takes_place():
-    """The times at which an event takes place, for a query over it and its times: not one left out, nor one that has an
-    event of its own, nor one cancelled when the organiser's account went."""
+def takes_place(time=None):
+    """The times at which an event takes place, for a query over it and its times (``time``: an alias of them): not one
+    left out, nor one that has an event of its own, nor one cancelled when the organiser's account went."""
     from sqlalchemy import and_, or_
     from app.core.models import CalendarEvent, CalendarTime
-    return and_(CalendarTime.what == TAKES_PLACE, or_(
-        CalendarEvent.cancelled_from.is_(None), CalendarTime.starts_at <= CalendarEvent.cancelled_from))
+    time = CalendarTime if time is None else time
+    return and_(time.what == TAKES_PLACE, or_(
+        CalendarEvent.cancelled_from.is_(None), time.starts_at <= CalendarEvent.cancelled_from))
 
 
 def _keep_note(db, user, event, row, note: Optional[Note]) -> Tuple[bytes, Optional[bytes]]:
@@ -989,9 +1016,11 @@ def _keep_note(db, user, event, row, note: Optional[Note]) -> Tuple[bytes, Optio
 
 
 def _notes_too_long(db, event_id, user_id) -> bool:
+    """An answer without words is a note too, of cf.SHORTEST bytes. Those are not counted, or somebody who answers each
+    time of a long series would be told to shorten what is empty."""
     from sqlalchemy import func
     from app.core.models import CalendarAnswer
-    return (db.query(func.sum(length(db, CalendarAnswer.sealed_note))).filter(
+    return (db.query(func.sum(length(db, CalendarAnswer.sealed_note) - cf.SHORTEST)).filter(
         CalendarAnswer.event_id == event_id, CalendarAnswer.user_id == user_id).scalar() or 0) > MOST_NOTE_BYTES
 
 
@@ -1008,27 +1037,72 @@ def keep_mine(db, user, event_id, *, shows_as: str, reminder_minutes: Optional[i
 def leave(db, user, event_id) -> Done:
     """``user`` is not in the event any more, nor in those that stand for its times: their place, answers and notes go.
     The organiser is told that they left, and only they can come back."""
-    from app.core.models import CalendarPerson
     require(user)
     event, _mine = _held(db, user, event_id, own=False)
     if event.organiser_id == user.id:
         raise CalendarError(409, "This is your own event.", "own_event")
-    events = [event, *_held_of(db, event.id)]
-    rows = db.query(CalendarPerson).populate_existing().filter(
-        CalendarPerson.user_id == user.id, CalendarPerson.event_id.in_([one.id for one in events])).all()
-    left, tell = {row.event_id for row in rows}, {str(user.id)}
-    _out(db, rows, left_with=event.id)
-    for one in events:
-        if one.id in left:
-            _new_marks(one, everybody=one.people_visible)
-            tell |= _told(db, one, user)
-    done = Done(event.id, tell)
-    if event.organiser_id is None:
-        from app.core import calendar_gone
-        db.flush()
-        calendar_gone.clear(db)
+    done = Done(event.id, _leave(db, user, [event, *_held_of(db, event.id)], lambda _one: event.id))
     db.commit()
     return done
+
+
+def _leave(db, user, events, with_) -> Set[str]:
+    """``user`` has no place in ``events``, which are held, any more; ``with_(event)``: with which one they left it.
+    Whose open pages to tell."""
+    from app.core import calendar_gone
+    from app.core.models import CalendarPerson
+    rows = {row.event_id: row for row in db.query(CalendarPerson).populate_existing().filter(
+        CalendarPerson.user_id == user.id, CalendarPerson.event_id.in_([one.id for one in events]))}
+    tell = {str(user.id)}
+    for one in events:
+        if one.id in rows:
+            _out(db, [rows[one.id]], left_with=with_(one))
+            _new_marks(one, everybody=one.people_visible)
+            tell |= _told(db, one, user)
+    if any(one.organiser_id is None for one in events):
+        db.flush()
+        calendar_gone.clear(db)
+    return tell
+
+
+class LeftAll(NamedTuple):
+    """``more``: there are others, for the same request again. ``tell``: whose open pages have something to read."""
+    count: int
+    more: bool
+    tell: Set[str]
+
+
+def leave_all(db, user, organiser_id) -> LeftAll:
+    """``user`` leaves every event that ``organiser_id`` made, whatever became of it, at most MOST_LEFT_AT_ONCE in one
+    request: for somebody whose calendar another one fills. As ``leave`` does for one: they can come back to each."""
+    from app.core.models import CalendarEvent, CalendarPerson
+    require(user)
+    if as_id(organiser_id) == user.id:
+        raise CalendarError(409, "These are your own events.", "own_event")
+    theirs = db.query(CalendarEvent).join(CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).filter(
+        CalendarPerson.user_id == user.id, CalendarEvent.made_by == as_id(organiser_id)).order_by(
+        CalendarEvent.series_id.isnot(None), CalendarEvent.id)
+    ids = [id_ for (id_,) in theirs.with_entities(CalendarEvent.id).limit(MOST_LEFT_AT_ONCE + 1)]
+    # A series before what stands for its times, then by their ids: the order every write here holds them in. An event
+    # for one time of a series that comes with a later request is left with the series all the same (``with_``).
+    events = theirs.filter(CalendarEvent.id.in_(ids[:MOST_LEFT_AT_ONCE])).populate_existing().with_for_update(
+        of=CalendarEvent).all() if ids else []
+    tell = _leave(db, user, events, _left_with(db, user, events)) if events else set()
+    db.commit()
+    return LeftAll(len(events), len(ids) > MOST_LEFT_AT_ONCE, tell)
+
+
+def _left_with(db, user, events):
+    """For each of ``events`` the event it is left with: its series, where they are in that or left it by themselves,
+    else itself."""
+    from app.core.models import CalendarPastPerson, CalendarPerson
+    series = {one.series_id for one in events if one.series_id is not None}
+    its = {id_ for (id_,) in db.query(CalendarPerson.event_id).filter(
+        CalendarPerson.user_id == user.id, CalendarPerson.event_id.in_(series))} | {
+        id_ for (id_,) in db.query(CalendarPastPerson.event_id).filter(
+            CalendarPastPerson.user_id == user.id, CalendarPastPerson.event_id.in_(series),
+            CalendarPastPerson.left_with == CalendarPastPerson.event_id)}
+    return lambda one: one.series_id if one.series_id in its else one.id
 
 
 def _held_of(db, series_id) -> list:
@@ -1038,10 +1112,12 @@ def _held_of(db, series_id) -> list:
         CalendarEvent.id).with_for_update(of=CalendarEvent).all()
 
 
-def come_back(db, user, event_id) -> Done:
-    """``user`` left the event and is in it again, as long as it is there: with the key they had, where it opens what
-    there is now; else their organiser's page gives them one. What they had answered is not there any more."""
-    from app.core.models import CalendarEvent, CalendarPastPerson, CalendarPerson
+def come_back(db, user, event_id, *, scope: str) -> Done:
+    """``user`` left the event and is in it again, as long as it is there, its organiser may still reach them and did
+    not close the way: with the key they had, where it opens what there is now; else their organiser's page gives them
+    one. What they had answered is not there any more. One answer for every reason why they cannot: an event does not
+    say how many are in it where that is hidden, nor what its organiser chose."""
+    from app.core.models import CalendarEvent, CalendarPastPerson, CalendarPerson, User
     require(user)
     id_ = as_id(event_id)
     left = db.query(CalendarPastPerson.event_id).filter(
@@ -1052,13 +1128,17 @@ def come_back(db, user, event_id) -> Done:
         _hold(db, one)
     rows = db.query(CalendarPastPerson).populate_existing().filter(
         CalendarPastPerson.user_id == user.id, CalendarPastPerson.left_with == id_).all()
-    if id_ not in {row.event_id for row in rows}:
-        raise CalendarError(404, NOT_FOUND)
+    if id_ not in {row.event_id for row in rows} or any(row.closed for row in rows):
+        raise CalendarError(404, NO_WAY_BACK)
+    organiser = db.query(User).join(CalendarEvent, CalendarEvent.organiser_id == User.id).filter(
+        CalendarEvent.id == id_).first()
+    if organiser is None or not in_reach(db, organiser, [user.id], scope):
+        raise CalendarError(404, NO_WAY_BACK)
     tell = {str(user.id)}
     for row in rows:
         event = db.get(CalendarEvent, row.event_id, populate_existing=True)
         if db.query(CalendarPerson).filter(CalendarPerson.event_id == event.id).count() >= MOST_PEOPLE:
-            raise CalendarError(422, f"An event can have at most {MOST_PEOPLE} people.", "too_many_people")
+            raise CalendarError(404, NO_WAY_BACK)
         kept = {name: getattr(row, name) for name in KEY_OF_A_PLACE} if row.key_revision == event.revision else {}
         db.add(CalendarPerson(event_id=event.id, user_id=user.id, answer_no=row.answer_no, **kept))
         db.delete(row)
@@ -1067,6 +1147,27 @@ def come_back(db, user, event_id) -> Done:
         tell |= _told(db, event, user)
     db.commit()
     return Done(id_, tell)
+
+
+def way_back(db, user, event_id, person, *, open_: bool) -> Done:
+    """Whether ``person``, who left ``user``'s event by themselves, can come back to it, and to what they left with it.
+    Closed, nobody can bring them back either: they left, and are not invited again."""
+    from app.core.models import CalendarPastPerson
+    require(user)
+    event, _mine = _held(db, user, event_id, own=True)
+    row = db.query(CalendarPastPerson).populate_existing().filter(
+        CalendarPastPerson.event_id == event.id, CalendarPastPerson.user_id == as_id(person),
+        CalendarPastPerson.left_with.isnot(None)).first()
+    if row is None:                         # they are back already
+        raise CalendarError(409, CHANGED, "changed")
+    # What they left with it is this event or its series: held, both, and so by whoever comes back.
+    changed = db.query(CalendarPastPerson).filter(
+        CalendarPastPerson.user_id == row.user_id, CalendarPastPerson.left_with == row.left_with,
+        CalendarPastPerson.closed.is_(open_)).update({"closed": not open_}, synchronize_session=False)
+    if changed:
+        _new_marks(event, everybody=False)
+    db.commit()
+    return Done(event.id, {str(user.id)} if changed else set())
 
 
 # --------------------------------------------------------------------------- one's own calendar

@@ -600,15 +600,15 @@ def _read_ids(target_ids) -> list:
 
 
 def may_reach(db, actor, target_ids, pol: Policy, *, standing=False, scope: Optional[str] = None,
-              exempt=None) -> set:
+              exempt=None, as_admin: Optional[bool] = None) -> set:
     """The ids among ``target_ids`` that ``actor`` may reach under ``pol`` (reach_conditions), as strings, from one
     statement. One that does not exist, does not read as an id, or is out of reach is left out alike."""
     from app.core.models import User
     ids = _read_ids(target_ids)
     if not ids:
         return set()
-    rows = db.query(User.id).filter(User.id.in_(ids), *reach_conditions(actor, pol, standing=standing,
-                                                                      scope=scope, exempt=exempt)).all()
+    rows = db.query(User.id).filter(User.id.in_(ids), *reach_conditions(
+        actor, pol, standing=standing, scope=scope, exempt=exempt, as_admin=as_admin)).all()
     return {str(r[0]) for r in rows}
 
 

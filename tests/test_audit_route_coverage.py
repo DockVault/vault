@@ -40,6 +40,8 @@ NOT_RECORDED = {
     ("app/api/calendar_router.py", "PUT /calendar/events/{event_id}/mine"): CALENDAR,
     ("app/api/calendar_router.py", "POST /calendar/events/{event_id}/leave"): CALENDAR,
     ("app/api/calendar_router.py", "POST /calendar/events/{event_id}/come-back"): CALENDAR,
+    ("app/api/calendar_router.py", "PUT /calendar/events/{event_id}/way-back"): CALENDAR,
+    ("app/api/calendar_router.py", "POST /calendar/leave-all"): CALENDAR,
     ("app/api/calendar_router.py", "POST /calendar/public-keys"):
         "a read: the public encryption keys of people the caller may invite",
     ("app/api/calendar_router.py", "PUT /calendar/book"): CALENDAR,

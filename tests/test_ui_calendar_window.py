@@ -578,7 +578,80 @@ def test_somebody_who_left_is_named_and_can_come_back_until_the_window_closes(wi
     win.press("Leave")
     win.says("You left this event.")
     win.open("ada", id_)
-    win.says("bob has left this event. Only bob can come back.")
+    win.says("bob has left this event. Only they can come back, as long as you let them.")
+
+
+def test_who_came_back_while_it_was_written_stays_in_it_unless_taken_out_by_hand(win, people):
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    people.run("bob", "desk.leave(a)", id_)
+    win.open("ada", id_)
+    win.press("Change")
+    win.box.get_by_label("Title").fill("Dinner")
+    people.run("bob", "desk.comeBack(a)", id_)
+    win.press("Save")
+    win.says("bob is in this event since you opened it")
+    expect(win.box.get_by_role("list", name="Invited").get_by_role("listitem")).to_have_count(3)
+    assert people.read("bob", id_)["words"]["title"] == "Lunch"
+    win.press("Save")
+    win.closed()
+    assert [people.read(name, id_)["words"]["title"] for name in ("bob", "cyd")] == ["Dinner", "Dinner"]
+
+
+def test_the_organiser_closes_the_way_back_and_opens_it_where_it_stands(win, people):
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    for name in ("bob", "cyd"):
+        people.run(name, "desk.leave(a)", id_)
+    win.open("ada", id_)
+    win.says("bob and cyd have left this event. Only they can come back, as long as you let them.")
+    row = win.box.get_by_role("list", name="Left this event").get_by_role("listitem").filter(has_text="cyd")
+    expect(row).to_contain_text("Can come back")
+    row.get_by_role("button", name="Do not let them back: cyd").click()
+    expect(row).to_contain_text("Cannot come back")
+    again = row.get_by_role("button", name="Let them back: cyd")
+    expect(again).to_be_focused()
+    with pytest.raises(Failed, match="You cannot come back to this event."):
+        people.run("cyd", "desk.comeBack(a)", id_)
+    assert people.run("cyd", "desk.left()") == [] and len(people.run("bob", "desk.left()")) == 1
+    again.press("Enter")
+    expect(row).to_contain_text("Can come back")
+    people.run("cyd", "desk.comeBack(a)", id_)
+    # Opened again, the window says what there is.
+    win.open("ada", id_)
+    win.says("bob has left this event.")
+
+
+def test_everything_from_one_person_goes_in_one_press_and_a_question(win, people):
+    """Crossed out or not, over or not: for whoever finds a calendar full of what somebody else put into it."""
+    ids = [people.save("ada", people.new("ada", "bob", title=f"No {n}")) for n in range(3)]
+    people.run("ada", "desk.readOne(a).then((s) => desk.cancel(s))", ids[1])
+    cyds = people.save("cyd", people.new("cyd", "bob"))
+    win.open("bob", ids[1])
+    win.press("Remove everything from ada")
+    win.title("Remove everything from ada?")
+    expect(win.box.get_by_role("button", name="Keep them")).to_be_focused()
+    win.says("You leave every event ada made, also those that are cancelled or over.")
+    win.press("Keep them")
+    win.press("Remove everything from ada")
+    win.press("Remove them")
+    win.title("Removed")
+    win.says("You left 3 events.")
+    win.box.locator(".modal-footer").get_by_role("button", name="Close").click()
+    win.closed()
+    assert len(people.run("bob", "desk.left()")) == 3
+    assert people.read("bob", cyds)["words"]["title"]
+
+
+def test_a_series_says_who_is_not_in_the_times_that_were_changed(win, people):
+    id_ = _series(people, "bob")
+    sheet = "desk.readOne(a).then((s) => desk.save({ ...desk.draftOf(s, { title: 'Moved', people: b }), " \
+            "id: crypto.randomUUID(), base: null, series: { sheet: s, start: s.words.times[1][0] }, when: [{ day: " \
+            "'2027-03-09', clock: '10:00', minutes: 60, zone: 'Europe/Athens' }], months: null }))"
+    people.run("ada", sheet, id_, [people.id["ada"], people.id["bob"]])
+    people.save("ada", people.draft("ada", id_, people=[people.id[name] for name in ("ada", "bob", "cyd")]))
+    win.open("ada", id_)
+    rows = win.box.get_by_role("list", name="Invited").get_by_role("listitem")
+    expect(rows.filter(has_text="cyd")).to_contain_text("Not in 1 time that you changed: invited after that.")
+    expect(rows.filter(has_text="bob")).not_to_contain_text("Not in")
 
 
 def test_whoever_left_meanwhile_is_taken_out_after_one_sentence(win, people):
@@ -589,7 +662,7 @@ def test_whoever_left_meanwhile_is_taken_out_after_one_sentence(win, people):
     people.run("bob", "desk.leave(a)", id_)
     win.press("Save")
     win.title("Somebody has left")
-    win.says("bob has left this event. Only bob can come back.")
+    win.says("bob has left this event, and nobody else can bring them back.")
     win.press("Take them out and save")
     win.closed()
     assert people.read("cyd", id_)["words"]["title"] == "Dinner"
@@ -631,7 +704,10 @@ def test_hidden_people_are_said_to_be_hidden_to_both_sides(win, people):
     win.open("ada", id_)
     win.says("Only you can see who is invited.")
     win.press("Change")
+    guess = win.box.get_by_text("can still guess it from when that person is busy", exact=False)
+    expect(guess).to_be_visible()
     win.box.get_by_label("Everybody sees who is invited").check()
+    expect(guess).to_be_hidden()
     win.press("Save")
     win.title("Show who is invited?")
     win.says("Everybody invited will see who else is invited.")

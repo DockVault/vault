@@ -246,6 +246,7 @@ differ, no note is written.
 | What happens | Who can still open what |
 |---|---|
 | Somebody is taken out, or leaves | the server gives them nothing more. A copy they kept opens for good; their key opens no later revision |
+| Somebody who left comes back | they do so by themselves, and only while the organiser may still reach them and has not closed the way back. If the event was saved since, they have no key for it until the organiser's page gives them one, or, with "Vault", until they get it from the server's copy. The organiser sees who left and who can come back, on the server's word |
 | The organiser deletes the event | it is gone from the server. Backups have it, and whoever kept text and key |
 | The organiser's account is deleted | what is to come is cancelled, what has passed stays; the invited still open both. The server's copy of an event with "Vault" stays with it, since somebody without a key has no other. The organiser's list goes |
 | The account of somebody invited is deleted | their answers and notes go with it |

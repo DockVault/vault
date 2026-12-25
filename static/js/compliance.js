@@ -1690,7 +1690,7 @@
         const off = offNotice(data.access_enabled);
         if (off) out.push(off);
         const bar = el('div', 'cmp-toolbar');
-        bar.appendChild(el('p', 'text-secondary text-sm', 'A legal hold keeps what is deleted from a vault, and from the chats it covers, until it is released. A second administrator confirms it, or it lapses.'));
+        bar.appendChild(el('p', 'text-secondary text-sm', 'A legal hold keeps what is deleted from a vault, and from the chats it covers, until it is released. A second administrator confirms it, or it lapses. It does not cover calendars: what people change or delete there is gone.'));
         bar.appendChild(button('Place a hold', 'btn-primary cmp-place-hold', () => openPlaceHold(data)));
         out.push(bar);
         if (!(data.cases || []).length) out.push(el('p', 'text-secondary cmp-empty', 'No legal holds.'));

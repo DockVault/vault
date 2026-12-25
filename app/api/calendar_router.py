@@ -113,26 +113,32 @@ class Event(Body):
     all_day: StrictBool = False
     people_visible: StrictBool = True
 
-    def save(self) -> cal.Save:
+    def save(self, out=()) -> cal.Save:
         return cal.Save(text=self.text, sender_key=self.sender_key_sha384, shown=_shown(self.copies),
                         people=_wraps(self.people), list=self.list.listed(),
                         times=[(_moment(a), _moment(b), what) for a, b, what in self.times], months=self.months,
                         state=self.state, vote_ends=None if self.vote_ends is None else _moment(self.vote_ends),
-                        all_day=self.all_day, people_visible=self.people_visible)
+                        all_day=self.all_day, people_visible=self.people_visible, out=frozenset(out))
 
 
-class ChangedEvent(Event):
-    """``revision`` and ``text_sha384``: what the page had read. ``drops``: events that stood for times of this one, a
-    series, and are deleted with this save."""
+class SavedAgain(Event):
+    """``revision`` and ``text_sha384``: what the page had read. ``out``: whom this save takes out of the event; it is
+    refused where somebody is in it whom it neither keeps nor takes out."""
     revision: Number
     text_sha384: Sha384
+    out: List[uuid.UUID] = Field(default_factory=list, max_length=cal.MOST_PEOPLE)
+
+    def save(self) -> cal.Save:
+        return super().save(self.out)
+
+
+class ChangedEvent(SavedAgain):
+    """``drops``: events that stood for times of this one, a series, and are deleted with this save."""
     drops: List[uuid.UUID] = Field(default_factory=list, max_length=cal.MOST_TIMES)
 
 
-class SavedSeries(Event):
+class SavedSeries(SavedAgain):
     id: uuid.UUID
-    revision: Number
-    text_sha384: Sha384
 
 
 class NewEvent(Event):
@@ -211,6 +217,15 @@ class Somebody(Body):
     people: List[uuid.UUID] = Field(min_length=1, max_length=calendar_read.KEYS_AT_ONCE)
 
 
+class WayBack(Body):
+    person: uuid.UUID
+    open: StrictBool
+
+
+class Whose(Body):
+    organiser: uuid.UUID
+
+
 class Busy(Body):
     people: List[uuid.UUID] = Field(min_length=1, max_length=calendar_busy.MOST_PEOPLE)
     first: Seconds = Field(alias="from")
@@ -267,13 +282,13 @@ def _charge(user, limits) -> None:
                             headers={"Retry-After": str(retry_after_seconds(reset, window))})
 
 
-async def _long(db, user, limits, size, make):
+async def _long(db, user, limits, size, make, line=None):
     """A long answer of ``make()``: counted, looked at and measured (``size()``, bytes) first, then made in its
-    turn."""
+    turn (``line``, or that of the answers)."""
     def before() -> int:
         return _run(db, user, limits, size)
     bytes_ = await off_loop.run_to_end(before)
-    return await calendar_lists.answer(db, user.id, bytes_, lambda: _run(db, user, None, make))
+    return await calendar_lists.answer(db, user.id, bytes_, lambda: _run(db, user, None, make), line)
 
 
 def _told(done: cal.Done, organiser=None) -> dict:
@@ -357,7 +372,7 @@ async def calendar_when_busy(body: Busy, current_user: User = Depends(get_curren
     (app/core/calendar_busy.py). ``without``: an event of the caller's own that is being moved."""
     return await _long(db, current_user, BUSY_LIMIT, lambda: calendar_busy.answer_size(len(body.people)), lambda: {
         "people": calendar_busy.read(db, current_user, body.people, body.first, body.last, scope=_scope(db),
-                                     without=body.without)})
+                                     without=body.without)}, calendar_lists.BUSY)
 
 
 @router.post("/calendar/keys")
@@ -446,6 +461,14 @@ def cancel_event(event_id: uuid.UUID, current_user: User = Depends(get_current_u
     return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.cancel(db, current_user, event_id)), current_user)
 
 
+@router.put("/calendar/events/{event_id}/way-back")
+def way_back_to_event(event_id: uuid.UUID, body: WayBack, current_user: User = Depends(get_current_user),
+                      db: Session = Depends(get_db)):
+    """Whether ``person``, who left the caller's event by themselves, can come back to it (``open``)."""
+    return _told(_run(db, current_user, OWN_LIMIT, lambda: cal.way_back(
+        db, current_user, event_id, body.person, open_=body.open)))
+
+
 @router.delete("/calendar/events/{event_id}")
 def delete_event(event_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The event is gone, for everybody in it."""
@@ -498,8 +521,19 @@ def leave_event(event_id: uuid.UUID, current_user: User = Depends(get_current_us
 @router.post("/calendar/events/{event_id}/come-back")
 def come_back_to_event(event_id: uuid.UUID, current_user: User = Depends(get_current_user),
                        db: Session = Depends(get_db)):
-    """The caller, who left the event, is in it again."""
-    return _told(_run(db, current_user, OWN_LIMIT, lambda: cal.come_back(db, current_user, event_id)))
+    """The caller, who left the event, is in it again. 404 where they cannot come back, whatever the reason."""
+    return _told(_run(db, current_user, OWN_LIMIT, lambda: cal.come_back(
+        db, current_user, event_id, scope=_scope(db))))
+
+
+@router.post("/calendar/leave-all")
+def leave_all_events(body: Whose, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The caller leaves every event ``organiser`` made, those too that are cancelled or over: ``left``, how many, at
+    most 200; ``more``: there are others, for the same request again."""
+    done = _run(db, current_user, OWN_LIMIT, lambda: cal.leave_all(db, current_user, body.organiser))
+    if done.count:
+        cal.nudge(done.tell)                                    # one word for all of them
+    return {"left": done.count, "more": done.more}
 
 
 @router.get("/calendar/left")

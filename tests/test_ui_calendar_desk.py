@@ -448,6 +448,20 @@ def test_people_who_cannot_be_invited_any_more_are_taken_out_by_name(people):  #
     assert [one["name"] for one in sheet["event"]["left"]] == ["bob"] and sheet["doubts"] == []
 
 
+def test_a_page_puts_nobody_out_whom_it_did_not_see(people):  # noqa: F811
+    """Bob was away when Ada's page read the event, and is back before it saves."""
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    people.run("bob", "desk.leave(a)", id_)
+    draft = people.draft("ada", id_, title="Dinner")
+    people.run("bob", "desk.comeBack(a)", id_)
+    assert _failed(people.save, "ada", draft).reason == "changed"
+    assert people.read("bob", id_)["words"]["title"] == "Lunch"
+    # Read again, Ada's page knows of him; whoever is taken out there is out.
+    people.save("ada", people.draft("ada", id_, title="Dinner", people=[people.id["ada"], people.id["bob"]]))
+    assert people.read("bob", id_)["words"]["title"] == "Dinner"
+    assert _failed(people.read, "cyd", id_).why == "gone"
+
+
 # ---- answers that never come ----
 
 @pytest.mark.parametrize("when", ["after", "before"])

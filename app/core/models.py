@@ -5860,13 +5860,15 @@ class CalendarPastPerson(Base):
     """Somebody who was in an event and is not any more, kept as long as the event is. ``answer_no``: how many answers
     they had given, so the number of an answer never comes twice. ``left_with``: they left by themselves, and this is
     the event they left (a series, for one that stands for a time of it); then only they can come back, with the key
-    they had. Empty: the organiser took them out, and may invite them again."""
+    they had, while the organiser has not closed the way (``closed``). Empty: the organiser took them out, and may
+    invite them again."""
     __tablename__ = 'calendar_past_people'
 
     event_id = Column(UUID(as_uuid=True), ForeignKey('calendar_events.id', ondelete='CASCADE'), primary_key=True)
     user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
     answer_no = Column(Integer, nullable=False)
     left_with = Column(UUID(as_uuid=True), nullable=True)
+    closed = Column(Boolean, nullable=False, default=False)
     sealed_key = Column(Text, nullable=True)
     key_sha384 = Column(String(96), nullable=True)
     key_revision = Column(Integer, nullable=True)

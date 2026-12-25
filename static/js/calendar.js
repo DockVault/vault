@@ -25,6 +25,7 @@
     const api = (method, path, body) => apiRequest(path, {
         method, silent: true, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
+    const BETWEEN_LOOKS = 5000;
     const page = () => document.getElementById('calendar-root');
     const section = () => document.getElementById('calendar-section');
     const inFront = () => Boolean(section() && section().classList.contains('active') && !document.hidden);
@@ -337,8 +338,13 @@
             remind(frame);
             return;
         }
-        clearTimeout(C.soon);
-        C.soon = setTimeout(look, 300);
+        // Whoever changes an event many times over does not make every page look as often.
+        if (C.soon) return;                                         // one look reads all that changed until then
+        C.soon = setTimeout(() => {
+            C.soon = null;
+            C.looked = Date.now();
+            look();
+        }, Math.max(300, (C.looked || 0) + BETWEEN_LOOKS - Date.now()));
     }
 
     // ---- a word in the corner ----

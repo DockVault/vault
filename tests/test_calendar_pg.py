@@ -97,7 +97,8 @@ class World:
     """What test_calendar_core's helpers need of a world: ``factory``, people and their ``key``."""
 
     def __init__(self, engine):
-        self.engine, self.factory, self.key = engine, sessionmaker(bind=engine), {}
+        # As the app's own sessions: nothing is written before the code says so.
+        self.engine, self.factory, self.key = engine, sessionmaker(bind=engine, autoflush=False), {}
         for name, (pem, sha) in zip(("ada", "bob", "cyd"), core.PAIRS):
             id_ = uuid.uuid4()
             with engine.begin() as c:
@@ -307,7 +308,7 @@ def test_a_reading_is_of_one_moment(w, monkeypatch):
         # After the first statement of the reading, a change of everything is saved.
         got = []
         writer = threading.Thread(target=_run, args=(lambda: _in_its_own(w, _change(
-            w, id_, "Dinner", w.bob, times=((core.DAY, core.DAY + timedelta(hours=1), 0),))), got))
+            w, id_, "Dinner", w.bob, out={w.cyd}, times=((core.DAY, core.DAY + timedelta(hours=1), 0),))), got))
         writer.start()
         writer.join(30)
         assert isinstance(got[0], cal.Done), got
@@ -518,8 +519,10 @@ def test_a_look_for_reminders_reads_the_times_of_its_moment(w):
             cursor = raw.cursor()
             cursor.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + statement, parameters)
             plan = list(parts(cursor.fetchone()[0][0]["Plan"]))
-            (times,) = [node for node in plan if node.get("Relation Name") == "calendar_times"]
-            assert times.get("Index Name") == "idx_calendar_time_start", plan
+            times = {node["Alias"]: node.get("Index Name") for node in plan
+                     if node.get("Relation Name") == "calendar_times"}
+            assert times.pop("calendar_times") == "idx_calendar_time_start", plan
+            assert None not in times.values(), "whether one is the first is looked up in the event's own"
             read = [node for node in plan if node.get("Relation Name", "").startswith("calendar_")]
             assert max(node["Actual Rows"] * node["Actual Loops"] for node in read) < 100, plan
     finally:

@@ -136,7 +136,15 @@ def _create(w, organiser, *invited, id_=None, series=None, replaces=None, **more
                           scope=SCOPE, series=series, replaces=replaces)
 
 
+def _all_but(w, id_, *stay):
+    """Whom a page takes out that read the event as it is and keeps ``stay``."""
+    with w.factory() as db:
+        return frozenset(who for (who,) in db.query(m.CalendarPerson.user_id).filter(
+            m.CalendarPerson.event_id == id_)) - set(stay)
+
+
 def _change(w, organiser, id_, began_from, *invited, before="nobody", drops=(), **more):
+    more = {"out": _all_but(w, id_, organiser, *invited), **more}
     with w.factory() as db:
         return cal.change(db, _me(db, organiser), id_, _seen(w, id_, began_from),
                           _save(w, organiser, *invited, before=before, of=id_, **more), scope=SCOPE, drops=drops)
@@ -153,7 +161,8 @@ def _move(w, organiser, series, n, *invited, in_series=(), marked=2, revision=No
     """An event of its own for the time number ``n`` of ``series``, which is saved with it."""
     times = _times(w, series, **{f"at_{n}": marked})
     whole = cal.Series(series, _seen(w, series, revision or _row(w, series).revision),
-                       _save(w, organiser, *in_series, before="nobody", of=series, times=times))
+                       _save(w, organiser, *in_series, before="nobody", of=series, times=times,
+                             out=_all_but(w, series, organiser, *in_series)))
     return _create(w, organiser, *invited, series=whole, replaces=times[n][0], **{"times": (times[n][:2] + (0,),),
                                                                                    **more})
 
@@ -256,7 +265,7 @@ def test_every_door_asks_who(w):
                                             scope=SCOPE),
                      lambda: cal.cancel(db, ada, done.id), lambda: cal.delete(db, ada, done.id),
                      lambda: cal.answer(db, bob, done.id, seen, "yes"), lambda: cal.leave(db, bob, done.id),
-                     lambda: cal.come_back(db, bob, done.id), lambda: look.left(db, bob, scope=SCOPE),
+                     lambda: cal.come_back(db, bob, done.id, scope=SCOPE), lambda: look.left(db, bob, scope=SCOPE),
                      lambda: look.notes(db, bob, done.id), lambda: look.notes_size(db, bob, done.id),
                      lambda: cal.keep_mine(db, bob, done.id, shows_as="free", reminder_minutes=5),
                      lambda: look.keys_from_the_vault(db, bob, [str(done.id)]),
@@ -280,7 +289,7 @@ def test_somebody_who_is_not_in_an_event_is_told_there_is_none_an_administrator_
             for door in (lambda: cal.change(db, me, done.id, seen, _save(w, stranger, before="nobody"), scope=SCOPE),
                          lambda: cal.cancel(db, me, done.id), lambda: cal.delete(db, me, done.id),
                          lambda: cal.answer(db, me, done.id, seen, "yes"), lambda: cal.leave(db, me, done.id),
-                         lambda: cal.come_back(db, me, done.id), lambda: look.notes(db, me, done.id),
+                         lambda: cal.come_back(db, me, done.id, scope=SCOPE), lambda: look.notes(db, me, done.id),
                          lambda: cal.keep_mine(db, me, done.id, shows_as="busy", reminder_minutes=None),
                          lambda: cal.cancel(db, me, uuid.uuid4()), lambda: cal.cancel(db, me, "no id")):
                 assert _refused(door) == (404, None)
@@ -345,7 +354,7 @@ def test_a_key_must_be_wrapped_for_the_key_each_person_has_now(w):
         assert (refused.value.code, refused.value.more) == ("keys_changed", {"people": [str(next(iter(wraps)))]})
     # The organiser without a key makes none; the key that sealed it is the one they have.
     save = _save(w, w.ada)
-    for wrong, code in (({"people": {w.ada: None}}, "no_key"), ({"people": _wraps(w, w.bob)}, "no_key"),
+    for wrong, code in (({"people": {w.ada: None}}, "not_sealed"), ({"people": _wraps(w, w.bob)}, "not_sealed"),
                         ({"sender_key": w.key[w.bob]}, "keys_changed")):
         with w.factory() as db:
             assert _refused(cal.create, db, _me(db, w.ada), uuid.uuid4(), cal.Save(**{**save.__dict__, **wrong}),
@@ -475,6 +484,25 @@ def test_a_write_names_what_the_page_showed_and_fewer_readers_take_the_copy_away
         409, "readers_not_allowed")
     _change(w, w.ada, done.id, 3, w.bob, readers_="server", before="nobody", key=KEY)
     assert _copies(w) == [("event", 4)]
+
+
+def test_a_second_cancel_tells_nobody(w):
+    done = _create(w, w.ada, w.bob)
+    with w.factory() as db:
+        first = cal.cancel(db, _me(db, w.ada), done.id)
+        before = _window(w, w.bob)
+        again = cal.cancel(db, _me(db, w.ada), done.id)
+    assert first.tell == {str(w.ada), str(w.bob)} and first.news
+    assert (again.id, set(again.tell), list(again.news)) == (done.id, set(), []) and _window(w, w.bob) == before
+
+
+def test_an_event_without_its_organiser_among_its_people_is_none(w):
+    """With a key they are in it as everybody is; without one they are told to set one up."""
+    for who, code in ((w.ada, "not_sealed"), (w.eve, "no_key")):
+        w.key.setdefault(w.eve, w.key[w.dan])
+        save = _save(w, who, w.bob, people=_wraps(w, w.bob))
+        with w.factory() as db:
+            assert _refused(cal.create, db, _me(db, who), uuid.uuid4(), save, scope=SCOPE) == (422, code)
 
 
 def test_nothing_is_stored_while_the_format_is_not_settled(w, monkeypatch):
@@ -688,11 +716,16 @@ def test_an_event_that_stands_for_one_time_of_a_series(w):
     assert _row(w, series).revision == 2 and _row(w, one.id) is not None
 
 
-def test_one_time_goes_back_into_its_series_with_a_save_of_the_series(w):
+def test_one_time_goes_back_into_its_series_with_a_save_of_the_series(w, monkeypatch):
     series, other = _create(w, w.ada, w.bob, times=WEEKLY).id, _create(w, w.ada, w.dan).id
     one = _move(w, w.ada, series, 2, w.cyd, in_series=[w.bob]).id
     assert _refused(_change, w, w.ada, series, 2, w.bob, times=WEEKLY, drops=[one, other]) == (409, "changed")
     assert _refused(_change, w, w.ada, series, 2, w.bob, times=_times(w, series), drops=[one]) == (409, "moved_times")
+    held, hold = [], cal._hold
+    monkeypatch.setattr(cal, "_hold", lambda db, id_: held.append(id_) or hold(db, id_))
+    many = sorted((uuid.uuid4() for _ in range(4)), reverse=True)
+    assert _refused(_change, w, w.ada, series, 2, w.bob, times=WEEKLY, drops=many) == (409, "changed")
+    assert held == [series, *sorted(many)], "in the order in which a deleted account or a new key takes them"
     done = _change(w, w.ada, series, 2, w.bob, times=WEEKLY, drops=[one])
     assert done.tell == {str(w.ada), str(w.bob), str(w.cyd)} and _row(w, one) is None and _row(w, other) is not None
     assert [t[2] for t in _one(w, w.bob, series)["times"]] == [0, 0, 0, 0]

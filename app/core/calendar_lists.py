@@ -12,7 +12,7 @@ Retry-After), and the page asks again.
 import asyncio
 import contextlib
 import json
-from typing import Callable
+from typing import Callable, Optional
 
 from starlette.responses import Response
 
@@ -55,15 +55,16 @@ class Line:
 
 
 ANSWERS = Line("make a calendar answer")
+BUSY = Line("say when people are busy")                  # beside the answers: it may take longer than any of them
 BROUGHT_IN = Line("bring in events")                     # beside the answers: who looks at a calendar waits for none
 
 
-async def answer(db, account, size: int, make: Callable[[], dict]) -> Response:
+async def answer(db, account, size: int, make: Callable[[], dict], line: Optional[Line] = None) -> Response:
     """What ``make`` gives, as JSON. ``make`` runs in a thread; ``size``: about the most bytes of its text. ``db``, the
     request's own session, gives its connection back for as long as this waits: what was read on it is read again."""
     account = str(account)
     db.rollback()
-    async with ANSWERS.turn(account):
+    async with (line or ANSWERS).turn(account):
         try:
             place = await forms_in_memory.forms().take(size, f"calendar:{account}", ANSWER)
         except forms_in_memory.NoRoom:

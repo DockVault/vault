@@ -437,6 +437,7 @@
 .cal-foot { display: flex; flex: 1 1 auto; flex-wrap: wrap; gap: .5rem; justify-content: flex-end; }
 .cal-quiet { justify-self: start; padding: 0; border: 0; background: none; color: var(--text-secondary); font: inherit; text-decoration: underline; cursor: pointer; }
 .cal-quiet:hover { color: var(--text-primary); }
+.cal-leave { display: grid; gap: .5rem; }
 .cal-answers { display: flex; flex-wrap: wrap; gap: .35rem; }
 .cal-answers .btn { flex: 1 1 auto; justify-content: center; }
 .cal-answers .is-on { border-color: var(--brand-secondary); background: var(--brand-glow); }

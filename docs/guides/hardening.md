@@ -764,6 +764,10 @@ A hold names at least one vault, and covers chats only when they were chosen wit
 as before: a message changed, deleted for everyone or removed by the retention setting is kept for the case, as it was,
 until the hold is released and its purge delay passes. A message deleted for everyone before the hold is gone.
 
+A hold does not cover calendars. While one stands, past events are not deleted by the setting that deletes them after
+some days, but whoever organises an event can still change and delete it, and everybody can change their answers. What
+is gone is not kept for the case.
+
 While a legal hold stands on a vault, or what it kept waits for its purge (files and folders deleted from the
 vault, and the old names of those renamed in it), the vault cannot be deleted, and a zero-knowledge vault's older
 key versions are not retired: what was kept was sealed under them, and only their owner's keys open it. A case

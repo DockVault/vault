@@ -48,6 +48,8 @@ CHUNK = 1024 * 1024
 CONTENT = b"DVZ2" + bytes((2, 4, 0, 0)) + struct.pack(">I", CHUNK)
 HEADER_BYTES, NONCE_BYTES, TAG_BYTES = 28, 12, 16
 AROUND = HEADER_BYTES + NONCE_BYTES + TAG_BYTES
+SMALLEST = 512                      # the block of a text of a few words
+SHORTEST = SMALLEST + AROUND        # its sealed text: an answer without words, say
 SALT = b"dockvault-zk-envelope-v2-salt-01"
 INFO = b"dockvault-zk-content-v2"
 
@@ -107,7 +109,7 @@ def text_sha384(raw: bytes) -> str:
 
 
 def _is_a_size(size: int, most: int) -> bool:
-    return size in (512, 1024, 2048) or (0 < size <= most and size % 4096 == 0)
+    return size in (SMALLEST, 1024, 2048) or (0 < size <= most and size % 4096 == 0)
 
 
 def check_text(kind: str, raw: bytes) -> None:

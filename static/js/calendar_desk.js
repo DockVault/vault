@@ -319,7 +319,9 @@
                     list: await listOf(event, { id, number, sha384: text.sha384, savedAt }, to),
                     times: words.months ? [] : words.times, months: words.months, state: words.state,
                     vote_ends: words.vote_ends, all_day: words.all_day, people_visible: words.people_visible,
-                    ...(event ? { revision: event.revision, text_sha384: event.text_sha384 } : {}),
+                    // Whom this takes out: the server refuses it where somebody else is in the event by now.
+                    ...(event ? { revision: event.revision, text_sha384: event.text_sha384,
+                        out: event.people.map((one) => one.id).filter((one) => !all.includes(one)) } : {}),
                 } };
             };
         }
@@ -858,6 +860,15 @@
             kinds, keepKinds, there, mineAll, bringIn,
             leave: tell('POST', 'leave'),
             comeBack: tell('POST', 'come-back'),
+            wayBack: tell('PUT', 'way-back'),                           // { person, open }: somebody who left
+            // Every event of one person is left, some at a time; how many they were.
+            leaveAll: async (organiser) => {
+                for (let count = 0; ;) {
+                    const got = await api('POST', '/calendar/leave-all', { organiser });
+                    count += got.left;
+                    if (!got.more) return count;
+                }
+            },
             keepMine: tell('PUT', 'mine'),                              // { shows_as, reminder_minutes }
             left: async () => (await api('GET', '/calendar/left')).events,
             book: () => api('GET', '/calendar/book'),

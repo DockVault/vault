@@ -270,7 +270,9 @@ def test_names_stay_out_where_the_person_wants_it_and_where_the_sign_in_has_ende
     told.deliver(DAY)
     assert [(n["title"], n["url"]) for n in _to(told, hides)] == [("Team Vault", "/#calendar")]
     assert [(n["title"], n["url"]) for n in _to(told, ended)] == [("Team Vault", "/")]
-    assert "ada" not in json.dumps(told.sent, default=str) and done.news
+    # An address or an id can hold these three letters by chance: what a person reads is looked at.
+    read = [n[part] for phone in (hides, ended) for n in _to(told, phone) for part in ("title", "body") if part in n]
+    assert read and not any("ada" in text for text in read) and done.news
 
 
 def test_a_sign_in_that_ends_on_the_way_out_takes_the_name_with_it(told):

@@ -17,7 +17,7 @@ set_bare_api_env()
 
 from _async_run import run_coroutine  # noqa: E402
 from test_calendar_core import (  # noqa: E402,F401
-    KEY, NINE, Toy, _listed, _rows, _seen, w, world, wrap_for)
+    KEY, NINE, Toy, _all_but, _listed, _rows, _seen, w, world, wrap_for)
 from test_hybrid_key_routes import _asgi  # noqa: E402
 
 from app.api import api_server as api  # noqa: E402
@@ -97,7 +97,8 @@ def _again(w, id_, revision, *invited, **more):  # noqa: F811
     """What a page sends that saves an event another time."""
     body = _event(w, *invited, of=id_, copies={"shown": "nobody", "before": "nobody"}, **more)
     del body["id"]
-    return {**body, **_saw(w, id_, revision)}
+    out = _all_but(w, uuid.UUID(id_), *(uuid.UUID(one["id"]) for one in body["people"]))
+    return {"out": [str(who) for who in out], **body, **_saw(w, id_, revision)}
 
 
 def _said(w, who, id_, revision, number, **more):  # noqa: F811
@@ -146,8 +147,21 @@ def test_a_day_of_the_calendar_through_its_routes(r):
     assert [(k["id"], k.get("key_sha384")) for k in keys] == list(zip(asked["people"], (r.key[r.bob], None, None)))
     assert r.ask(r.bob, "POST", f"/calendar/events/{id_}/leave")[0] == 200
     assert [one["id"] for one in r.ask(r.bob, "GET", "/calendar/left")[1]["events"]] == [id_]
+    away = (r.ada, "PUT", f"/calendar/events/{id_}/way-back")
+    assert r.ask(*away, {"person": str(r.bob), "open": False}) == (200, {"id": id_})
+    assert r.ask(r.bob, "POST", f"/calendar/events/{id_}/come-back") == (404, {"detail": cal.NO_WAY_BACK})
+    assert r.ask(*away, {"person": str(r.bob), "open": True})[0] == 200
     assert r.ask(r.bob, "POST", f"/calendar/events/{id_}/come-back")[0] == 200
+    # Cyd is in it, and this page says nothing of them: it did not see that they are.
+    blind = {**_again(r, id_, 2, r.bob), "out": []}
+    assert r.ask(*put, blind) == (409, {"detail": cal.CHANGED, "reason": "changed"})
     assert r.ask(r.ada, "POST", f"/calendar/events/{id_}/cancel")[0] == 200
+    leave_all = (r.bob, "POST", "/calendar/leave-all", {"organiser": str(r.ada)})
+    r.told.clear()
+    assert r.ask(*leave_all) == (200, {"left": 1, "more": False})
+    assert len(r.told) == 1 and all(frame["event_id"] is None for frame in r.told[0]), "one word for all of them"
+    r.told.clear()
+    assert r.ask(*leave_all) == (200, {"left": 0, "more": False}) and r.told == []
     got = _read(r, r.cyd, id_)[0]
     assert (got["state"], got["revision"], got["invited"]) == ("cancelled", 2, 2)
     assert r.ask(r.cyd, "DELETE", f"/calendar/events/{id_}") == (404, {"detail": cal.NOT_FOUND})
@@ -304,6 +318,8 @@ def test_without_a_calendar_every_route_refuses(r):
              ("PUT", f"/calendar/events/{id_}/answer", {**_saw(r, id_, 1), "answer": "yes"}),
              ("GET", f"/calendar/events/{id_}/notes", None), ("POST", f"/calendar/events/{id_}/leave", None),
              ("POST", f"/calendar/events/{id_}/come-back", None), ("GET", "/calendar/left", None),
+             ("PUT", f"/calendar/events/{id_}/way-back", {"person": str(r.bob), "open": False}),
+             ("POST", "/calendar/leave-all", {"organiser": str(r.bob)}),
              ("POST", "/calendar/public-keys", {"people": [str(r.bob)]}),
              ("PUT", f"/calendar/events/{id_}/mine", {"shows_as": "busy", "reminder_minutes": 5}),
              ("GET", "/calendar/book", None),

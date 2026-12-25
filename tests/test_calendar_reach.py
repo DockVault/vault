@@ -63,7 +63,7 @@ def _leave(w, who, id_):  # noqa: F811
 
 def _come_back(w, who, id_):  # noqa: F811
     with w.factory() as db:
-        return cal.come_back(db, _me(db, who), id_)
+        return cal.come_back(db, _me(db, who), id_, scope=SCOPE)
 
 
 # --------------------------------------------------------------------------- who has a calendar
@@ -253,7 +253,7 @@ def test_who_leaves_is_out_and_only_they_can_come_back(w):  # noqa: F811
     assert _leave(w, w.bob, done.id).tell == {str(w.ada), str(w.bob), str(w.cyd)}
     assert _window(w, w.bob) == {} and _read(w, w.bob, done.id) == [] and _rows(w, "calendar_answers") == []
     got = _one(w, w.ada, done.id)
-    assert (got["left"], got["invited"]) == ([{"id": str(w.bob), "name": "bob"}], 1)
+    assert (got["left"], got["invited"]) == ([{"id": str(w.bob), "name": "bob", "closed": False}], 1)
     # The organiser cannot put them back in, in no way.
     assert _refusal(_change, w, w.ada, done.id, 1, w.bob, w.cyd) == (422, "has_left", [str(w.bob)])
     assert _refusal(_add, w, w.ada, done.id, 1, w.bob) == (422, "has_left", [str(w.bob)])
@@ -299,14 +299,14 @@ def test_who_leaves_a_series_leaves_what_stands_for_its_times_too(w):  # noqa: F
     assert set(_window(w, w.bob)) == {str(series), str(one)}, "what they left by itself stays left"
 
 
-def test_an_event_without_an_organiser_is_among_those_one_left(w):  # noqa: F811
+def test_an_event_without_an_organiser_is_none_to_come_back_to(w):  # noqa: F811
     done = _create(w, w.ada, w.bob, w.cyd)
     _leave(w, w.bob, done.id)
     with w.factory() as db:
         gone.person_leaves(db, w.ada)
         db.commit()
-        (left,) = look.left(db, _me(db, w.bob), scope=SCOPE)
-    assert (left["id"], left["organiser"], left["state"]) == (str(done.id), None, "cancelled")
+        assert look.left(db, _me(db, w.bob), scope=SCOPE) == []
+    assert _refused(_come_back, w, w.bob, done.id) == (404, None)
     with w.factory() as db:
         row = db.get(m.CalendarEvent, done.id)
     assert row.sealed_text and [getattr(row, name) for name in (
@@ -361,8 +361,124 @@ def test_nobody_comes_back_into_an_event_that_is_full(w, monkeypatch):  # noqa: 
     _leave(w, w.bob, done.id)
     _add(w, w.ada, done.id, 1, w.cyd)
     monkeypatch.setattr(cal, "MOST_PEOPLE", 2)
-    assert _refused(_come_back, w, w.bob, done.id) == (422, "too_many_people")
+    assert _refused(_come_back, w, w.bob, done.id) == (404, None), "and it does not say that it is full"
     assert _rows(w, "calendar_past_people")[0]["user_id"] == w.bob
+
+
+def test_who_left_comes_back_only_while_the_organiser_may_still_reach_them(w):  # noqa: F811
+    done = _create(w, w.ada, w.bob)
+    _leave(w, w.bob, done.id)
+    _chat_reach("contacts")
+    assert _refused(_come_back, w, w.bob, done.id) == (404, None)
+    _friends(w, w.ada, w.bob)
+    _set(w.ada, w, is_active=False)                         # an organiser who is away is no reason
+    assert _come_back(w, w.bob, done.id).tell == {str(w.ada), str(w.bob)}
+
+
+def _way_back(w, who, id_, person, open_=False):  # noqa: F811
+    with w.factory() as db:
+        return cal.way_back(db, _me(db, who), id_, person, open_=open_)
+
+
+def test_the_organiser_sees_who_left_and_closes_the_way_back_and_opens_it(w):  # noqa: F811
+    done = _create(w, w.ada, w.bob, w.cyd)
+    for wrong in ((w.ada, w.bob), (w.bob, w.cyd)):          # who is in it, and by somebody who does not organise it
+        assert _refused(_way_back, w, wrong[0], done.id, wrong[1])[0] in (404, 409)
+    _leave(w, w.bob, done.id)
+    before = _window(w, w.ada), _window(w, w.cyd)
+    assert _way_back(w, w.ada, done.id, w.bob).tell == {str(w.ada)}
+    assert _window(w, w.ada) != before[0] and _window(w, w.cyd) == before[1]
+    assert _way_back(w, w.ada, done.id, w.bob).tell == set(), "it is closed already"
+    assert _one(w, w.ada, done.id)["left"] == [{"id": str(w.bob), "name": "bob", "closed": True}]
+    with w.factory() as db:
+        assert look.left(db, _me(db, w.bob), scope=SCOPE) == []
+    assert _refused(_come_back, w, w.bob, done.id) == (404, None)
+    # Closed is no invitation the other way: they left, and nobody puts them back.
+    assert _refusal(_add, w, w.ada, done.id, 1, w.bob) == (422, "has_left", [str(w.bob)])
+    _way_back(w, w.ada, done.id, w.bob, open_=True)
+    _come_back(w, w.bob, done.id)
+    assert _refused(_way_back, w, w.ada, done.id, w.bob) == (409, "changed"), "they are back"
+
+
+@pytest.mark.parametrize("by", ["the series", "its time"])
+def test_the_way_back_is_closed_for_all_that_was_left_together(w, by):  # noqa: F811
+    series = _create(w, w.ada, w.bob, times=WEEKLY).id
+    one = _move(w, w.ada, series, 1, w.bob, in_series=[w.bob]).id
+    alone = _move(w, w.ada, series, 2, w.bob, in_series=[w.bob]).id
+    _leave(w, w.bob, alone)
+    _leave(w, w.bob, series)
+    _way_back(w, w.ada, series if by == "the series" else one, w.bob)
+    assert _refused(_come_back, w, w.bob, series) == (404, None)
+    assert {row["event_id"]: bool(row["closed"]) for row in _rows(w, "calendar_past_people")} == {
+        series: True, one: True, alone: False}
+    _come_back(w, w.bob, alone)
+
+
+# --------------------------------------------------------------------------- leaving all of one person's
+
+def _leave_all(w, who, organiser):  # noqa: F811
+    with w.factory() as db:
+        done = cal.leave_all(db, _me(db, who), organiser)
+    return done.count, done.more, done.tell
+
+
+def test_all_that_one_person_made_is_left_in_one_go(w):  # noqa: F811
+    """What is over and what is cancelled too, and nothing of anybody else's."""
+    ids = [_create(w, w.ada, w.bob, w.cyd).id, _create(w, w.ada, w.bob, times=(
+        (NINE[0] - timedelta(days=900), NINE[1] - timedelta(days=900), 0),)).id]
+    _cancelled(w, _create(w, w.ada, w.bob).id)
+    own, cyds, not_in = _create(w, w.bob).id, _create(w, w.cyd, w.bob).id, _create(w, w.ada, w.cyd).id
+    _answer(w, w.bob, ids[0], 1)
+    assert _leave_all(w, w.bob, w.ada) == (3, False, {str(w.ada), str(w.bob), str(w.cyd)})
+    assert {row["event_id"] for row in _rows(w, "calendar_people") if row["user_id"] == w.bob} == {own, cyds}
+    assert _rows(w, "calendar_answers") == [] and len(_one(w, w.ada, not_in)["people"]) == 2
+    assert _leave_all(w, w.bob, w.ada) == (0, False, set())
+    assert _refused(_leave_all, w, w.bob, w.bob) == (409, "own_event")
+    _come_back(w, w.bob, ids[0])                            # each by itself, as after leaving it
+
+
+def test_events_whose_organiser_is_gone_are_left_in_one_go_too(w, monkeypatch):  # noqa: F811
+    done, both = _create(w, w.ada, w.bob).id, _create(w, w.ada, w.bob, w.cyd).id
+    _leaves(w, monkeypatch, w.ada, DAY)
+    assert _leave_all(w, w.bob, w.ada)[0] == 2
+    assert _row(w, done) is None and _row(w, both) is not None, "with the last person the event goes"
+
+
+@pytest.mark.parametrize("at_once", [1, 2, 200])
+def test_a_series_left_in_several_requests_comes_back_as_one(w, monkeypatch, at_once):  # noqa: F811
+    monkeypatch.setattr(cal, "MOST_LEFT_AT_ONCE", at_once)
+    series = _create(w, w.ada, w.bob, times=WEEKLY).id
+    moved = [_move(w, w.ada, series, n, w.bob, in_series=[w.bob]).id for n in (1, 2)]
+    alone = _move(w, w.ada, series, 3, w.bob, in_series=[w.bob]).id
+    _leave(w, w.bob, alone)
+    left, more = 0, True
+    while more:
+        count, more, _tell = _leave_all(w, w.bob, w.ada)
+        assert 0 < count <= at_once
+        left += count
+    assert left == 3 and _window(w, w.bob) == {}
+    _come_back(w, w.bob, series)
+    assert set(_window(w, w.bob)) == {str(series), *map(str, moved)}
+
+
+def test_an_event_for_one_time_of_a_series_one_is_not_in_is_left_by_itself(w):  # noqa: F811
+    series = _create(w, w.ada, times=WEEKLY).id
+    one = _move(w, w.ada, series, 1, w.bob).id
+    assert _leave_all(w, w.bob, w.ada)[0] == 1
+    _come_back(w, w.bob, one)
+
+
+# --------------------------------------------------------------------------- whom a save takes out
+
+def test_nobody_who_came_back_is_put_out_by_a_page_that_did_not_see_it(w):  # noqa: F811
+    """Coming back is no new revision, so the page's number alone would let its save pass."""
+    done = _create(w, w.ada, w.bob, w.cyd)
+    _leave(w, w.bob, done.id)
+    _come_back(w, w.bob, done.id)
+    assert _refused(_change, w, w.ada, done.id, 1, w.cyd, out=frozenset()) == (409, "changed")
+    assert _row(w, done.id).revision == 1
+    _change(w, w.ada, done.id, 1, w.cyd, out=frozenset({w.bob, uuid.uuid4()}))     # and somebody who left by now
+    assert {p["name"] for p in _one(w, w.ada, done.id)["people"]} == {"ada", "cyd"}
 
 
 def test_the_number_of_ones_answers_goes_on_after_one_was_out(w):  # noqa: F811
@@ -399,6 +515,28 @@ def test_where_people_are_hidden_nobody_invited_learns_of_another(w, monkeypatch
     assert not {"left", "list"} & set(got) and str(w.cyd) not in json.dumps(got)
     assert {p["name"] for p in _one(w, w.ada, done.id)["people"]} == {"ada", "bob", "cyd", "eve"}
     assert _one(w, w.ada, done.id)["invited"] == 3
+
+
+def test_how_much_fits_into_an_answer_does_not_tell_how_many_are_hidden(w, monkeypatch):  # noqa: F811
+    """``more`` begins at a size: with a hidden crowd counted, somebody could find out how large it is."""
+    few = _create(w, w.ada, w.bob, people_visible=False).id
+    many = _create(w, w.ada, w.bob, w.cyd, w.dan, w.eve, people_visible=False).id
+    seen = _create(w, w.ada, w.bob, w.cyd, w.dan, w.eve).id
+    for who in (w.cyd, w.dan):
+        _answer(w, who, many, 1)
+        _answer(w, who, seen, 1)
+
+    def sizes(who):
+        with w.factory() as db:
+            return look._sizes(db, _me(db, who), [few, many, seen])
+    bobs, adas = sizes(w.bob), sizes(w.ada)
+    assert bobs[few] == bobs[many] == bobs[seen] - 3 * look.A_PERSON - 2 * look.AN_ANSWER
+    assert adas[many] == adas[seen] == adas[few] + 3 * look.A_PERSON + 2 * look.AN_ANSWER
+    _answer(w, w.bob, many, 1)
+    assert sizes(w.bob)[many] == bobs[few] + look.AN_ANSWER, "their own they see"
+    # Opened, what was answered before stays between the two, and is not counted either.
+    _change(w, w.ada, many, 1, w.bob, w.cyd, w.dan, w.eve, people_visible=True)
+    assert sizes(w.bob)[many] == bobs[few] + look.AN_ANSWER + 3 * look.A_PERSON
 
 
 def test_the_organiser_hears_of_everything_where_people_are_hidden(w):  # noqa: F811
@@ -478,6 +616,29 @@ def test_only_the_organiser_is_told_which_events_stand_for_times_of_a_series(w):
     assert _one(w, w.ada, alone)["moved"] == [] and "moved" not in _one(w, w.bob, series)
 
 
+def test_the_organiser_learns_who_was_never_part_of_a_moved_time(w):  # noqa: F811
+    """Who is invited to a series after a time of it was moved is not in the event that stands for that time."""
+    series = _create(w, w.ada, w.bob, times=WEEKLY).id
+    one = _move(w, w.ada, series, 1, w.bob, in_series=[w.bob]).id
+    _move(w, w.ada, series, 2, w.bob, in_series=[w.bob])
+    _add(w, w.ada, series, _row(w, series).revision, w.cyd)
+
+    def missing():
+        return {p["name"]: p["missing"] for p in _one(w, w.ada, series)["people"]}
+    assert missing() == {"ada": 0, "bob": 0, "cyd": 2}
+    _add(w, w.ada, one, 1, w.cyd)
+    _leave(w, w.bob, one)                                   # who left it was part of it
+    assert missing() == {"ada": 0, "bob": 0, "cyd": 1}
+    assert all("missing" not in p for p in _one(w, w.bob, series)["people"])
+
+
+def test_a_calendar_past_its_space_can_still_be_changed_where_that_takes_no_more(w, monkeypatch):  # noqa: F811
+    done = _create(w, w.ada, w.bob, words="x" * 3000)
+    monkeypatch.setattr(cal, "MOST_BYTES", 10)
+    _change(w, w.ada, done.id, 1, w.bob, words="y" * 3000)
+    assert _refused(_change, w, w.ada, done.id, 2, w.bob, words="y" * 3001) == (422, "full")
+
+
 def test_an_event_says_when_it_was_changed_last(w):  # noqa: F811
     done = _create(w, w.ada, w.bob)
     for change in (lambda: _change(w, w.ada, done.id, 1, w.bob), lambda: _cancelled(w, done.id)):
@@ -535,8 +696,7 @@ def test_one_person_cannot_fill_anothers_calendar(w, monkeypatch):  # noqa: F811
     _answer(w, w.bob, first, 1, "no")
     _create(w, w.ada, w.bob)
     assert _refused(_create, w, w.ada, w.bob)[1] == "not_invited"
-    _cancelled(w, second)                                       # what does not take place asks nothing of anybody
-    _create(w, w.ada, w.bob)
+    _cancelled(w, second)                                       # one invitation and one word more all the same
     assert _refused(_create, w, w.ada, w.bob)[1] == "not_invited"
     # What is over waits for no answer; what is still to come this month does.
     with w.factory() as db:
@@ -559,6 +719,37 @@ def test_a_calendar_is_full_by_what_one_organises_oneself_and_apart_by_what_othe
     _create(w, w.bob, w.ada)                                    # and both have room for their own, and others'
     _create(w, w.bob)
     assert _refused(_create, w, w.bob) == (422, "full")
+
+
+def test_what_is_cancelled_and_was_never_answered_takes_no_room(w, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(cal, "MOST_EVENTS", 2)
+    said, silent = _create(w, w.ada, w.bob).id, _create(w, w.cyd, w.bob).id
+    _answer(w, w.bob, said, 1)
+    _cancelled(w, said)
+    assert _refused(_create, w, w.dan, w.bob)[1] == "not_invited"
+    with w.factory() as db:
+        cal.cancel(db, _me(db, w.cyd), silent)
+    _create(w, w.dan, w.bob)
+
+
+def test_one_time_of_a_series_is_no_new_invitation_to_who_is_in_it(w, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(cal, "MOST_INVITED_A_DAY", 3)
+    monkeypatch.setattr(cal, "MOST_OPEN_INVITATIONS", 1)
+    series = _create(w, w.ada, w.bob, times=WEEKLY).id
+    monkeypatch.setattr(cal, "_check_count", lambda *_: None)   # ada's own have room
+    monkeypatch.setattr(cal, "MOST_EVENTS", 1)                  # and bob's calendar is full with the series
+    assert _refused(_create, w, w.cyd, w.bob)[1] == "not_invited"
+    one = _move(w, w.ada, series, 1, w.bob, in_series=[w.bob]).id
+    two = _move(w, w.ada, series, 2, w.bob, w.cyd, in_series=[w.bob]).id          # cyd is new, and counts
+    with w.factory() as db:
+        assert [book.invited for book in db.query(m.CalendarBook).filter_by(user_id=w.ada)] == [2]
+    _change(w, w.ada, one, 1)                                   # taken out of the one, and in again
+    _change(w, w.ada, one, 2, w.bob)
+    _add(w, w.ada, two, 1, w.dan)
+    assert _refused(_add, w, w.ada, two, 1, w.eve) == (429, "too_many")
+    # In reach they must be all the same.
+    _chat_reach("contacts")
+    assert _refusal(_move, w, w.ada, series, 3, w.bob, in_series=[]) == (422, "not_invited", [str(w.bob)])
 
 
 def test_the_most_people_an_event_can_have(w, monkeypatch):  # noqa: F811
@@ -614,13 +805,18 @@ def test_under_the_personal_profile_the_calendar_is_part_of_the_accounts_space(w
 def test_the_notes_of_one_person_to_one_event_have_an_end_together(w, monkeypatch):  # noqa: F811
     done = _create(w, w.ada, w.bob, w.cyd, times=WEEKLY)
     one = len(base64.b64decode(Toy.seal("")))
-    monkeypatch.setattr(cal, "MOST_NOTE_BYTES", 2 * one)
+    monkeypatch.setattr(cf, "SHORTEST", one - 100)
+    monkeypatch.setattr(cal, "MOST_NOTE_BYTES", 200)
     _answer(w, w.cyd, done.id, 1)                               # somebody else's do not count
     _answer(w, w.bob, done.id, 1, time_at=WEEKLY[0][0])
     _answer(w, w.bob, done.id, 1, time_at=WEEKLY[1][0])
     _answer(w, w.bob, done.id, 1, time_at=WEEKLY[1][0])         # another in its place
     assert _refused(_answer, w, w.bob, done.id, 1, time_at=WEEKLY[2][0]) == (422, "too_long")
     assert len(_rows(w, "calendar_answers")) == 3
+    # An answer without words is of the shortest length, and there may be as many of those as there are times.
+    monkeypatch.setattr(cf, "SHORTEST", one)
+    for time_at, _end, _what in WEEKLY[2:]:
+        _answer(w, w.bob, done.id, 1, time_at=time_at)
     _answer(w, w.bob, done.id, 1)                               # one answer to all, in place of both
 
 
@@ -667,6 +863,8 @@ def test_the_start_cancels_what_an_older_release_left_behind(w, monkeypatch):  #
     assert {i: _row(w, i).state for i in (over, coming, running, vote, others)} == {
         over: "planned", coming: "cancelled", running: "cancelled", vote: "cancelled", others: "planned"}
     assert _row(w, vote).vote_ends is None and _row(w, alone) is None
+    assert {name for i in (over, coming, vote) for name in gone.ITS_LIST if getattr(_row(w, i), name)} == set()
+    assert _row(w, others).list_text
     with w.factory() as db:
         assert gone.after_an_older_release(db) == 0, "and the next start finds nothing to do"
 

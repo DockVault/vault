@@ -329,6 +329,11 @@
         const propose = input('checkbox', '');
         propose.checked = S.may_propose !== false;
         const tick = (box, says) => el('label', 'checkbox-label', box, el('span', null, says));
+        const hidden = el('small', 'cal-below', 'The others see neither names nor how many. Somebody who looks for a '
+            + 'time with one of them can still guess it from when that person is busy.');
+        const sayHidden = () => { hidden.hidden = visible.checked; };
+        visible.addEventListener('change', sayHidden);
+        sayHidden();
 
         // ---- who is invited ----
         const search = input('text', '');
@@ -493,7 +498,7 @@
             el('div', null, opens, titleField, when, voteEnds, repeat, field('Place', place), field('Text', text)),
             el('div', null, invite, rows, button('btn btn-secondary btn-block cal-find-open', () => O.find(),
                 words().icon('search'), 'Find a time'),
-                ...mine.nodes, ...(O.kind ? [O.kind.node] : []), tick(visible, 'Everybody sees who is invited'),
+                ...mine.nodes, ...(O.kind ? [O.kind.node] : []), tick(visible, 'Everybody sees who is invited'), hidden,
                     tick(propose, 'They may suggest another time')));
         box.addEventListener('input', (event) => { if (event.target.type !== 'date' && O.edited) O.edited(); });
         box.addEventListener('change', (event) => { if (event.target !== search) changed(); });
@@ -566,6 +571,11 @@
                 last.value = T.addDays(l.day, Math.floor((minuteOf(l.clock) + minutes) / DAY));
                 lasted = span();
                 seesEarly();
+                changed();
+            },
+            // People who came into the event while it was written here: they stay in it unless they are taken out by hand.
+            join(people) {
+                invited.push(...people.filter(({ id }) => id !== O.me.id && !invited.some((one) => one.id === id)));
                 changed();
             },
             setVote(times, minutes) { votes = [...times].sort((a, b) => a - b); voted = minutes; changed(); },

@@ -140,8 +140,9 @@ def read(db, user, ids: Sequence, *, scope: str) -> dict:
 
 def _sizes(db, user, ids) -> Dict[uuid.UUID, int]:
     """About how many bytes of an answer each event of ``ids`` takes that ``user`` is in, from numbers the database
-    knows without reading the texts."""
-    from sqlalchemy import func
+    knows without reading the texts. Only what they are shown of it counts (_event): how many events one answer takes
+    can be seen, and would else say how many are in one whose people are hidden, and when somebody answers."""
+    from sqlalchemy import and_, func, or_
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, CalendarTime
     sizes = {id_: AN_EVENT + (text + (listed or 0 if organiser == user.id else 0)) * 4 // 3
              for id_, organiser, text, listed in db.query(
@@ -149,9 +150,17 @@ def _sizes(db, user, ids) -> Dict[uuid.UUID, int]:
         cal.length(db, CalendarEvent.list_text)).join(
         CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).filter(
         CalendarPerson.user_id == user.id, CalendarEvent.id.in_(ids))}
-    for table, each in ((CalendarPerson, A_PERSON), (CalendarTime, A_TIME), (CalendarAnswer, AN_ANSWER)):
-        for id_, count in db.query(table.event_id, func.count()).filter(table.event_id.in_(sizes)).group_by(
-                table.event_id):
+    own = CalendarEvent.organiser_id == user.id
+    for table, each, shown in (
+            (CalendarPerson, A_PERSON, or_(own, CalendarEvent.people_visible, CalendarPerson.user_id.in_(
+                (user.id, CalendarEvent.made_by)))),
+            (CalendarTime, A_TIME, True),
+            (CalendarAnswer, AN_ANSWER, or_(own, CalendarAnswer.user_id == user.id, and_(
+                CalendarEvent.people_visible, CalendarAnswer.revision >= CalendarEvent.open_since)))):
+        rows = db.query(table.event_id, func.count()).filter(table.event_id.in_(sizes))
+        if shown is not True:
+            rows = rows.join(CalendarEvent, CalendarEvent.id == table.event_id).filter(shown)
+        for id_, count in rows.group_by(table.event_id):
             sizes[id_] += count * each
     return sizes
 
@@ -175,13 +184,14 @@ def _whole(db, user, ids, scope: str) -> List[dict]:
                         CalendarAnswer.sealed_note.isnot(None).label("note")).filter(
             CalendarAnswer.event_id.in_(ids)).order_by(CalendarAnswer.time_at):
         answers[row.event_id].append(row)
-    for row in db.query(CalendarPastPerson.event_id, CalendarPastPerson.user_id).filter(
+    for row in db.query(CalendarPastPerson.event_id, CalendarPastPerson.user_id, CalendarPastPerson.closed).filter(
             CalendarPastPerson.event_id.in_(own), CalendarPastPerson.left_with.isnot(None)).order_by(
             CalendarPastPerson.since, CalendarPastPerson.user_id):
         left[row.event_id].append(row)
     for row in db.query(CalendarEvent.series_id, CalendarEvent.replaces, CalendarEvent.id).filter(
             CalendarEvent.series_id.in_(own)).order_by(CalendarEvent.replaces):
         moved[row.series_id].append([cf.seconds(row.replaces), str(row.id)])
+    there = _in_its_moved(db, [id_ for id_ in own if moved[id_]])
     listed = {row.user_id for rows in (*people.values(), *left.values()) for row in rows}
     named = contacts.names_shown(db, user, [str(i) for i in listed], contacts.policy(db), scope=scope)
     names = {id_: name if named is None or str(id_) in named or id_ == user.id else None
@@ -192,14 +202,29 @@ def _whole(db, user, ids, scope: str) -> List[dict]:
     may = cal.in_reach(db, user, new, scope, in_it=True)
     keys = {id_: key for id_, key in keys.items() if id_ not in new or id_ == user.id or str(id_) in may}
     return [_event(user, events[id_], mine[id_], people[id_], times[id_], answers[id_], left[id_], moved[id_], names,
-                   keys) for id_ in ids]
+                   keys, there) for id_ in ids]
 
 
-def _event(user, event, mine, people, times, answers, left, moved, names, keys) -> dict:
+def _in_its_moved(db, series) -> Dict[tuple, int]:
+    """In how many of the events that stand for times of each of ``series`` somebody is, or was: (series, person) ->
+    number. Who came to the series after a time was moved, or came back to it, was never in that event."""
+    from sqlalchemy import func
+    from app.core.models import CalendarEvent, CalendarPastPerson, CalendarPerson
+    found: Dict[tuple, int] = {}
+    for table in (CalendarPerson, CalendarPastPerson) if series else ():
+        for one, person, count in db.query(CalendarEvent.series_id, table.user_id, func.count()).join(
+                table, table.event_id == CalendarEvent.id).filter(CalendarEvent.series_id.in_(series)).group_by(
+                CalendarEvent.series_id, table.user_id):
+            found[one, person] = found.get((one, person), 0) + count
+    return found
+
+
+def _event(user, event, mine, people, times, answers, left, moved, names, keys, there) -> dict:
     """One event as ``user`` sees it. The others in it and what they answered: the organiser always, the invited where
     the organiser lets them, but for answers from before that. The organiser alone is told how many there are where
-    they are hidden, who left, who has no key that opens the event (``stale``: they have an encryption key, and the
-    event was not wrapped for that one), and which events stand for times of it (``moved``)."""
+    they are hidden, who left (``closed``: and cannot come back), who has no key that opens the event (``stale``: they
+    have an encryption key, and the event was not wrapped for that one), which events stand for times of it
+    (``moved``), and of how many of those somebody has never been part (``missing``)."""
     own = event.organiser_id == user.id
     seen = {row.user_id for row in people} if own or event.people_visible else {user.id, event.made_by}
     said: Dict[uuid.UUID, list] = {}
@@ -221,11 +246,13 @@ def _event(user, event, mine, people, times, answers, left, moved, names, keys) 
         "times": times, "months": [event.month_from, event.month_to],
         "people": [{"id": str(row.user_id), "name": names.get(row.user_id), "answers": said.get(row.user_id, []),
                     **({"has_key": row.key_sha384 is not None,
-                        "stale": keys.get(row.user_id) not in (None, row.key_sha384)} if own else {})}
+                        "stale": keys.get(row.user_id) not in (None, row.key_sha384),
+                        "missing": len(moved) - there.get((event.id, row.user_id), 0) if moved else 0} if own else {})}
                    for row in people if row.user_id in seen],
         "invited": sum(row.user_id != event.made_by for row in people) if own or event.people_visible else None,
         "mine": {"shows_as": mine.shows_as, "reminder_minutes": mine.reminder_minutes, "answers": mine.answer_no},
-        **({"left": [{"id": str(row.user_id), "name": names.get(row.user_id)} for row in left], "moved": moved,
+        **({"left": [{"id": str(row.user_id), "name": names.get(row.user_id), "closed": row.closed} for row in left],
+            "moved": moved,
             "list": {"number": event.list_number, "text": _b64(event.list_text), "text_sha384": event.list_sha384,
                      "key": event.list_key, "key_sha384": event.list_key_sha384,
                      "sender_key": event.list_sender_key}} if own else {}),
@@ -342,7 +369,8 @@ def public_keys(db, user, ids: Sequence, *, scope: str) -> List[dict]:
 # --------------------------------------------------------------------------- one's own
 
 def left(db, user, *, scope: str) -> List[dict]:
-    """The events ``user`` left and can come back to, the last first: whose it is and when it takes place."""
+    """The events ``user`` left and can come back to, as far as their organiser may still reach them (asked when they
+    do, calendar.come_back), the last first: whose it is and when it takes place."""
     from sqlalchemy import func
     from app.core import contacts
     from app.core.models import CalendarEvent, CalendarPastPerson, CalendarTime, User
@@ -354,7 +382,8 @@ def left(db, user, *, scope: str) -> List[dict]:
         CalendarEvent.state, CalendarPastPerson.since).join(
         CalendarPastPerson, CalendarPastPerson.event_id == CalendarEvent.id).outerjoin(
         User, User.id == CalendarEvent.organiser_id).filter(
-        CalendarPastPerson.user_id == user.id, CalendarPastPerson.left_with == CalendarEvent.id).order_by(
+        CalendarPastPerson.user_id == user.id, CalendarPastPerson.left_with == CalendarEvent.id,
+        CalendarPastPerson.closed.is_(False), CalendarEvent.organiser_id.isnot(None)).order_by(
         CalendarPastPerson.since.desc(), CalendarEvent.id).limit(LEFT_SHOWN).all()
     named = contacts.names_shown(db, user, [str(row[1]) for row in rows if row[1]], contacts.policy(db),
                                  scope=scope)

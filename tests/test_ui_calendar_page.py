@@ -418,7 +418,9 @@ def test_where_one_writes_the_keys_take_back_the_words_and_not_the_move(people, 
     page = Page(people, "ada").open()
     _by_a_day(page, "Lunch")
     toast = _corner(page, MOVED)
-    page.event("Lunch").evaluate("(node, field) => node.parentNode.insertAdjacentHTML('beforeend', field)", field)
+    page.settled()
+    # Beside what the page draws, and not in it: the days are drawn anew whenever something is read.
+    page.root.evaluate("(node, field) => node.insertAdjacentHTML('beforeend', field)", field)
     box = page.root.get_by_role("textbox", name="field")
     box.focus()
     page.page.keyboard.type("word")
@@ -638,6 +640,23 @@ def test_what_the_server_says_changed_is_read(people):  # noqa: F811
     people.save("ada", people.draft("ada", id_, title="Dinner"))
     people.page.evaluate("() => { Calendar.onEvent(); Calendar.onEvent(); }")
     expect(page.event("Dinner")).to_be_visible()
+
+
+def test_an_event_changed_many_times_over_makes_no_page_look_as_often(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob").open()
+    page.asked("/calendar?")
+    people.page.evaluate("() => Calendar.onEvent()")
+    people.page.wait_for_function("() => window.asked.some(([, , path]) => path.startsWith('/calendar?'))")
+    page.settled()
+    page.asked("/calendar?")
+    people.save("ada", people.draft("ada", id_, title="Dinner"))
+    for _ in range(4):
+        people.page.evaluate("() => Calendar.onEvent()")
+        people.page.wait_for_timeout(400)
+    assert page.asked("/calendar?") == []
+    expect(page.event("Dinner")).to_be_visible(timeout=9000)    # the last change is read, a moment later
+    assert len(page.asked("/calendar?")) == 1
 
 
 # ---- what is remembered, and signing out ----

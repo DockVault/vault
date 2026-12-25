@@ -399,9 +399,8 @@
             const left = event.left || [];
             if (left.length) {
                 const all = listed(left.map((one) => W.nameOf(one.id)));
-                box.append(says('info',
-                    line(left.length === 1 ? `${all} has left this event. Only ${all} can come back.`
-                    : `${all} have left this event. Only they can come back.`)));
+                box.append(says('info', line(`${all} ${left.length === 1 ? 'has' : 'have'} left this event. Only they `
+                    + 'can come back, as long as you let them.'), leftPeople(W, event, left)));
             }
             drawPeople(W, sheet, at, people, null, take);
             if (event.own && others.some((one) => one.stale)) {
@@ -459,8 +458,10 @@
                     }, w ? 'Change' : 'Write it anew'));
                 }
             } else {
-                box.append(el('div', 'cal-part', el('span'),
-                    button('cal-quiet', () => W.go(leaveStep(W, sheet, at)), 'Leave this event')));
+                box.append(el('div', 'cal-part', el('span'), el('div', 'cal-leave',
+                    button('cal-quiet', () => W.go(leaveStep(W, sheet, at)), 'Leave this event'),
+                    button('cal-quiet', () => W.go(leaveAllStep(W, event)),
+                        `Remove everything from ${W.names.get(event.organiser) || 'this person'}`))));
             }
             if (others.length) {
                 desk.notes(sheet).then((notes) => drawPeople(W, sheet, at, people, notes, take), () => {
@@ -475,6 +476,31 @@
                     : answers && (answers.querySelector('[aria-pressed="true"]') || answers.querySelector('button')) };
         }
 
+        // Those who left, and for each whether they can come back. It is changed where it stands.
+        function leftPeople(W, event, left) {
+            const list = el('ul', 'cal-people');
+            list.setAttribute('aria-label', 'Left this event');
+            for (const person of left) {
+                const state = el('small', 'cal-state');
+                state.setAttribute('aria-live', 'polite');
+                const turn = button('btn btn-secondary btn-sm', () => W.run(async () => {
+                    await desk.wayBack(event.id, { person: person.id, open: person.closed });
+                    person.closed = !person.closed;
+                    say();
+                    saved(event.id);
+                }));
+                const say = () => {
+                    state.textContent = person.closed ? 'Cannot come back' : 'Can come back';
+                    turn.textContent = person.closed ? 'Let them back' : 'Do not let them back';
+                    turn.setAttribute('aria-label', `${turn.textContent}: ${W.nameOf(person.id)}`);
+                };
+                say();
+                list.append(el('li', 'cal-person', F.face(W.nameOf(person.id), ''),
+                    el('div', null, W.nameOf(person.id)), state, turn));
+            }
+            return list;
+        }
+
         // Each person's row. `notes` are there a moment later: until then nothing is said of whose word an answer is.
         function drawPeople(W, sheet, at, list, notes, take) {
             const { event, words: w } = sheet;
@@ -487,6 +513,10 @@
                 const canSee = event.own || person.id === me.id;
                 if (event.readers === 'nobody' && sheet.list && sheet.list[person.id] === null && !person.stale) {
                     about.push(el('small', null, 'Cannot read it: no key yet.'));
+                }
+                if (person.missing && event.state !== 'cancelled') {
+                    about.push(el('small', null, `Not in ${some(person.missing, 'time', 'times')} that you changed: `
+                        + 'invited after that.'));
                 }
                 if (notes && its && canSee && (!note || note.why)) about.push(el('small', null, 'Says the vault.'));
                 if (note && note.differs) about.push(el('small', 'is-warning',
@@ -643,9 +673,8 @@
                 : sheet.event.times.length > 1 ? 'You leave all its times.' : null;
             return {
                 title: 'Leave this event?',
-                box: el('div', 'cal-ask', line('It goes out of your calendar, and the organiser '
-                    + 'sees that you left. Only '
-                    + 'you can come back.'), more && line(more)),
+                box: el('div', 'cal-ask', line('It goes out of your calendar, and the organiser sees that you left. '
+                    + 'Only you can come back, as long as the organiser lets you.'), more && line(more)),
                 foot: [button('btn btn-secondary', () => W.back(), 'Stay'),
                     button('btn btn-danger', () => W.run(async () => {
                     await desk.leave(event.id);
@@ -660,6 +689,28 @@
                         }), 'Come back'), button('btn btn-primary', () => W.close(), 'Close')],
                     });
                 }), 'Leave')],
+            };
+        }
+
+        // For somebody whose calendar another person fills.
+        function leaveAllStep(W, event) {
+            const who = W.names.get(event.organiser) || 'this person';
+            return {
+                title: `Remove everything from ${who}?`,
+                box: el('div', 'cal-ask', line(`You leave every event ${who} made, also those that are cancelled `
+                    + 'or over. They go out of your calendar, and the organiser sees that you left.'),
+                    line('You can come back to each one under Settings in the calendar, as long as the organiser lets '
+                        + 'you. New invitations still come.')),
+                foot: [button('btn btn-secondary', () => W.back(), 'Keep them'),
+                    button('btn btn-danger', () => W.run(async () => {
+                        const count = await desk.leaveAll(event.organiser);
+                        saved(event.id);
+                        W.show({
+                            title: 'Removed',
+                            box: el('div', 'cal-ask', line(`You left ${some(count, 'event', 'events')}.`)),
+                            foot: [button('btn btn-primary', () => W.close(), 'Close')],
+                        });
+                    }), 'Remove them')],
             };
         }
 
@@ -748,8 +799,17 @@
                 }, async (error) => {
                     if (made && error.reason !== 'changed') { W.say(`${failure(error)} ${HALF}`); return true; }
                     if (error.reason !== 'changed' || !on) return false;
+                    const were = on.event.people.map((person) => person.id);
                     on = await desk.readOne(on.event.id);
                     W.learn(on.event);
+                    const came = on.event.people.filter((person) => !were.includes(person.id));
+                    if (came.length) {
+                        form.join(came.map(({ id: its }) => ({ id: its, name: W.names.get(its) || null })));
+                        W.say(`${listed(came.map((person) => W.nameOf(person.id)))} ${came.length === 1 ? 'is' : 'are'} `
+                            + 'in this event since you opened it, and in the list here now. Save again to put this '
+                            + 'in the place of what is there.');
+                        return true;
+                    }
                     W.say('This event was changed on another page of yours meanwhile. Save again to put this in its '
                         + 'place.');
                     return true;
@@ -1010,8 +1070,8 @@
         out: out('Somebody cannot be invited', (who, single) => `${who} cannot be invited by you any more. `
             + `${single ? 'They are' : 'They are all'} taken out when you save.`),
         left: out('Somebody has left', (who, single) => (single
-            ? `${who} has left this event. Only ${who} can come back. They are taken out when you save.`
-            : `${who} have left this event. Only they can come back. They are taken out when you save.`)),
+            ? `${who} has left this event, and nobody else can bring them back. They are taken out when you save.`
+            : `${who} have left this event, and nobody else can bring them back. They are taken out when you save.`)),
         organiser: ({ key }, nameOf) => ({
             title: 'The organiser has another key',
             box: [line('This event came with another key of the organiser than the one the server names now. Whose key '
