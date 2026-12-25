@@ -13,7 +13,8 @@ APP = Path(__file__).resolve().parents[1] / "app"
 COMMANDS = {**dict.fromkeys((
     "get", "getdel", "set", "setex", "delete", "unlink", "exists", "expire", "ttl", "pttl", "incr", "incrby", "mget",
     "hget", "hexists", "hset", "hgetall", "hincrby", "hdel", "hkeys", "hvals", "sadd", "srem", "smembers",
-    "sismember", "scard", "zadd", "zrem", "zcard", "zcount", "zremrangebyscore", "zremrangebyrank", "rpush", "lpush", "lrange"), 0), "eval": 2}
+    "sismember", "scard", "zadd", "zrem", "zcard", "zcount", "zremrangebyscore", "zremrangebyrank",
+    "rpush", "lpush", "lrange"), 0), "eval": 2}
 CLIENTS = {"redis", "r", "pipe", "redis_client", "_redis", "_client"}
 
 
