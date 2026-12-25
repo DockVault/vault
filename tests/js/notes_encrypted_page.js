@@ -663,7 +663,7 @@ const SCENARIOS = {
 
     async a_recovery_key_comes_first_where_wanted() {
         server.policy.choice = null;
-        t.answers['Encrypt your notes?'] = 'Save a recovery key first';
+        t.answers['Encrypt your notes?'] = 'Save a recovery file first';
         await loadNotes();
         const said = t.said.slice();
         t.answers['Encrypt your notes?'] = null;

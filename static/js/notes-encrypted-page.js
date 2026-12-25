@@ -752,8 +752,8 @@ const NotesPage = (() => {
             before: [paragraph('Your browser encrypts them before they are saved. The server then cannot read them.'),
                 ...(many ? [paragraph(`${count(many, 'The note you have is', `The ${many} notes you have are`)} `
                     + 'encrypted too:')] : [])],
-            after: [paragraph('If you lose your passphrase and your recovery key, your notes are lost.')],
-            actions: [{ label: 'Not now', value: 'later' }, { label: 'Save a recovery key first', value: 'recovery' },
+            after: [paragraph('If you lose your passphrase and your recovery file, your notes are lost.')],
+            actions: [{ label: 'Not now', value: 'later' }, { label: 'Save a recovery file first', value: 'recovery' },
                 { label: 'Encrypt my notes', value: 'on', primary: true }],
         });
         if (answer === 'recovery') {

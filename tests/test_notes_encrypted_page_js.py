@@ -205,7 +205,7 @@ def test_yes_starts_with_the_notes_there_are(did):
         "words": "Your browser encrypts them before they are saved. The server then cannot read them. The note you "
                  "have is encrypted too: plain Something here you did not write? Look at it before you go on. Once "
                  f"encrypted, a note counts as written by you. {NOT_THESE} If you lose your passphrase and your "
-                 "recovery key, your notes are lost.",
+                 "recovery file, your notes are lost.",
         "agreed": ["11111111-0000-4000-8000-000000000000"]}
 
 

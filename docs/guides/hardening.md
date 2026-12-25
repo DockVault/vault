@@ -56,7 +56,7 @@ key and passphrase: the server stores them and cannot read them. Five things to 
   browser that opens it keeps the whole address in its history, on its disk. For a shared computer, set a PIN, an end
   date or a number of views. Some mail filters change the `#` to `%23`: the note still opens, but the log of a proxy in
   front of the vault then has the key in the address it was asked for.
-- **A lost key is a lost note.** Without the passphrase and without the recovery key nobody can open encrypted notes,
+- **A lost key is a lost note.** Without the passphrase and without the recovery file nobody can open encrypted notes,
   you included.
 
 It does not cover the code that does the encrypting. Each time you open the vault in a browser, the server sends
