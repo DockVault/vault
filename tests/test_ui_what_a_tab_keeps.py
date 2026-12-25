@@ -89,9 +89,11 @@ def test_a_tab_opened_again_after_a_sign_out_holds_nothing(page: Page, locked, w
         _sign_in_here(page, locked[1][1])
     # The tab closed before the sign-out, brought back: its store as it was, and the browser's own as it is now.
     again = page.context.new_page()
-    # Once, as a browser does: a reload of the tab finds what the page left.
-    again.add_init_script("""if (!window.name) { window.name = 'brought back';
-        for (const [k, v] of Object.entries(%s)) sessionStorage.setItem(k, v); }""" % json.dumps(held))
+    # Once, as a browser does: a reload of the tab finds what the page left. The name comes last: an empty page before
+    # this one, which Firefox has, runs this too, and has no store.
+    again.add_init_script("""if (!window.name) {
+        for (const [k, v] of Object.entries(%s)) sessionStorage.setItem(k, v);
+        window.name = 'brought back'; }""" % json.dumps(held))
     again.goto("/")
     expect(again.locator("#login-screen" if who == "nobody" else "#dashboard-screen")).to_be_visible(timeout=15000)
     again.wait_for_timeout(1500)
