@@ -763,6 +763,15 @@ def days_after_a_restore(text):
     return "at least %d day%s" % (days, "" if days == 1 else "s")
 
 
+def recorded_addresses_go(text, chain, how=""):
+    """When a vault that keeps no addresses takes those in the restored activity log, security alerts and failed
+    sign-ins out, in words. Without a ``chain`` of the audit log in the backup or in the set nothing holds them back.
+    ``how``: what accepts the restore, to be named with it."""
+    if not chain:
+        return "within a day"
+    return "%s after the restore, counted from when it is accepted%s" % (days_after_a_restore(text), how)
+
+
 def env_keeping_no_addresses(text):
     """``text`` (a .env) with KEEP_NO_ADDRESSES=true as its last line and no other setting of that name, in any case, as
     docker compose finds them (env_settings); everything else as it was, with its own line ends. Pure."""
@@ -5213,6 +5222,21 @@ def read_volume_json(volume, rel, run=subprocess.run):
     try:
         data = json.loads(getattr(r, "stdout", "") or "")
     except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def read_archive_json(path, rel):
+    """The JSON file `rel` of a volume, read from the archive a backup made of it (a tar.gz of the volume's top folder),
+    or None: what read_volume_json reads once the archive is extracted."""
+    import posixpath
+    import tarfile
+    import zlib
+    try:
+        with tarfile.open(path, mode="r:gz") as tar:
+            member = next((m for m in tar if m.isfile() and posixpath.normpath(m.name) == rel), None)
+            data = json.loads(tar.extractfile(member).read()) if member else None
+    except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error):
         return None
     return data if isinstance(data, dict) else None
 
@@ -12304,15 +12328,22 @@ class DockVault:
         no_addresses_by = (None if keeps_no_addresses(bundle_text, surely=True)
                            else self._env_that_keeps_no_addresses(prefix))
         if no_addresses_by:
+            # Whether a chain of the audit log comes with the backup or is in the set: the restore mark's own condition,
+            # below, asked before anything is replaced.
+            keys_archive = dict(plan).get(names["keys"])
+            chain = bool(head_rel and keys_archive and (
+                read_archive_json(os.path.join(bundle, keys_archive), head_rel) is not None
+                or (volume_exists(names["keys"]) and read_volume_json(names["keys"], head_rel) is not None)))
             print(pal.paint(
                 "\n  Set '%s' keeps no addresses (KEEP_NO_ADDRESSES=true in %s), and this backup's .env does not say "
                 "so.\n  The restored vault will keep none either: it takes out the addresses in the restored data, "
                 "which cannot be\n  undone. Those beside sessions, counts and notices go within minutes of its start; "
-                "those in the activity log,\n  the security alerts and the failed sign-ins %s after the restore, "
-                "counted from when it is accepted\n  (%s). No page shows them meanwhile.\n"
+                "those in the activity log,\n  the security alerts and the failed sign-ins %s.\n"
+                "  No page shows them meanwhile.\n"
                 "  To turn the setting off with this restore, cancel (or stop here), take the line out of that file, "
                 "then restore."
-                % (prefix, no_addresses_by, days_after_a_restore(bundle_text), ACCEPT_RESTORE), "yellow"))
+                % (prefix, no_addresses_by, recorded_addresses_go(bundle_text, chain, "\n  (%s)" % ACCEPT_RESTORE)),
+                "yellow"))
         # Restore REPLACES the current data with the backup. Confirm loudly for an interactive
         # over-existing restore (mirrors the Reset typed-name gate); --non-interactive --force skips it.
         if existing and interactive:
@@ -12474,15 +12505,14 @@ class DockVault:
                 print(pal.paint("  %s: %s %s" % (label, problem, follows), "yellow"))
         self._say_what_the_restore_kept(kept_env, current_prefix, prefix)
         if no_addresses_by:
-            # Without a chain of the audit log in the backup or in the set, nothing holds the records back.
-            records = ("%s after the restore, counted from when it is accepted" % days_after_a_restore(bundle_text)
-                       if marked else "within a day")
             print(pal.paint("  Set '%s' keeps no addresses, and the backup's .env does not say so: "
                             "KEEP_NO_ADDRESSES=true was added to the restored .env, and the addresses in the restored "
                             "data are taken out again: those beside sessions, counts and notices within minutes of the "
                             "start, those in the activity log, the security alerts and the failed sign-ins %s. No page "
-                            "shows them meanwhile. If they are to stay, take the line out and restart before that."
-                            % (prefix, records), "yellow"))
+                            "shows them meanwhile. To keep all of them, take the line out and restart at once; those "
+                            "in the activity log, the security alerts and the failed sign-ins can still be kept so "
+                            "until theirs go."
+                            % (prefix, recorded_addresses_go(bundle_text, marked)), "yellow"))
             pinned = release_image_version(restored_env.get("DOCKVAULT_IMAGE"))
             # An image that is no published release is built from this folder, whose VERSION says which release it is.
             known = pinned or ("" if uses_release_image(restored_env) else read_version_file(self.root))

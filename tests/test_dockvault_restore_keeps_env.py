@@ -841,28 +841,57 @@ def test_a_name_in_a_value_is_read_as_docker_compose_reads_it(text, value):
     assert dv.container_env_values(text, {"HOST": "a"})["K"] == value
 
 
-@pytest.mark.parametrize("chain", [True, False], ids=["with the log's chain", "without one"])
+@pytest.mark.parametrize("chain", ["in the backup", "in the set", None])
 @pytest.mark.parametrize("line, days", [
     (b"", "at least 7 days"), (b"RETENTION_REDUCTION_DELAY_DAYS=30\n", "at least 30 days"),
     (b"RETENTION_REDUCTION_DELAY_DAYS='1'\n", "at least 1 day")], ids=["as shipped", "30", "1"])
 def test_a_restore_says_that_the_records_keep_theirs_for_days(tmp_path, monkeypatch, capsys, chain, line, days):
     """The vault deletes and changes nothing recorded for days after a restore is accepted, by the restored .env. Only
-    where the backup and the set have no chain of the audit log is there no such wait. Mutation: "within minutes" said
-    of all of them: caught."""
-    theirs = _env_bytes(HERE) + line
+    where the backup and the set have no chain of the audit log is there no such wait: the restore says so before it
+    begins as well, since who trusts in seven days has one. To keep all the addresses is a matter of minutes, and to
+    keep the recorded ones of those days. Mutations: "within minutes" said of all of them, the days promised beforehand
+    whatever the backup holds, and one time named for all: caught."""
+    theirs, replaced = _env_bytes(HERE) + line, []
     (tmp_path / ".env").write_bytes(_env_bytes(HERE) + b"KEEP_NO_ADDRESSES=true\n")
-    tool = _tool(tmp_path, monkeypatch, [])
-    monkeypatch.setattr(dv, "read_volume_json", lambda *a, **k: {"seq": 4} if chain else None)
+    tool, bundle = _tool(tmp_path, monkeypatch, []), _bundle(tmp_path, theirs)
+    keys = dv.set_volume_names(HERE)["keys"]
+    if chain == "in the backup":
+        _tgz(bundle / ("%s.tar.gz" % dv.VOLUME_BASENAMES["keys"]),
+             {"./marker.txt": b"x", "./audit-chain-head.json": b'{"seq": 4}'})
+    monkeypatch.setattr(dv, "volume_exists", lambda name, **k: chain == "in the set")
+    monkeypatch.setattr(dv, "untar_volume", lambda vol, *a, **k: replaced.append(vol) or True)
+    # What Docker reads in the keys volume: the set's own record until it is replaced, then the backup's.
+    monkeypatch.setattr(dv, "read_volume_json", lambda vol, rel, **k: {"seq": 4} if vol == keys and (
+        rel == "audit-chain-head.json") and chain == ("in the backup" if keys in replaced else "in the set") else None)
     monkeypatch.setattr(dv, "write_volume_file", lambda *a, **k: True)
-    _restore(tool, _bundle(tmp_path, theirs))
+    _restore(tool, bundle)
     before, after = _said(capsys).split("Restored set '%s'" % HERE)
-    wait = "%s after the restore, counted from when it is accepted" % days
-    assert wait + " (python dockvault.py audit accept-restore)" in before
+    wait = "%s after the restore, counted from when it is accepted" % days if chain else "within a day"
+    accepts = " (python dockvault.py audit accept-restore)" if chain else ""
+    assert "the security alerts and the failed sign-ins %s%s. " % (wait, accepts) in before
     assert "Those beside sessions, counts and notices go within minutes of its start" in before
-    assert "the security alerts and the failed sign-ins %s. " % (wait if chain else "within a day") in after
-    assert ("until you finish the restore: python dockvault.py audit accept-restore" in after) is chain
+    assert "the security alerts and the failed sign-ins %s. " % wait in after
+    assert ("To keep all of them, take the line out and restart at once; those in the activity log, the security "
+            "alerts and the failed sign-ins can still be kept so until theirs go.") in after
+    assert ("until you finish the restore: python dockvault.py audit accept-restore" in after) is bool(chain)
     for said in (before, after):
         assert "a minute" not in said and "No page shows them meanwhile." in said
+
+
+@pytest.mark.parametrize("files, found", [
+    ({"./audit-chain-head.json": b'{"seq": 4}'}, {"seq": 4}), ({"audit-chain-head.json": b'{"seq": 4}'}, {"seq": 4}),
+    ({"./old/audit-chain-head.json": b'{"seq": 4}'}, None), ({"./audit-chain-head.json": b"[4]"}, None),
+    ({"./audit-chain-head.json": b"{"}, None), ({"./audit-chain-head.json": b"\xff"}, None), ({"a": b"x"}, None),
+])
+def test_the_chains_record_is_read_in_the_backups_own_archive(tmp_path, files, found):
+    assert dv.read_archive_json(str(_tgz(tmp_path / "keys.tar.gz", files)), "audit-chain-head.json") == found
+
+
+@pytest.mark.parametrize("data", [None, b"", b"no archive", b"\x1f\x8b\x08\x00broken"])
+def test_an_archive_that_cannot_be_read_holds_no_record(tmp_path, data):
+    if data is not None:
+        (tmp_path / "keys.tar.gz").write_bytes(data)
+    assert dv.read_archive_json(str(tmp_path / "keys.tar.gz"), "audit-chain-head.json") is None
 
 
 @pytest.mark.parametrize("left_by", ["a restore of another set", "a reset"])
