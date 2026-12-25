@@ -59,6 +59,11 @@ def _kinds(asked):
             "messages": sum(1 for m, p in asked if m == "GET" and p.endswith("/messages"))}
 
 
+def _ours(errors):
+    """Without the one WebKit says of a list that is drawn while it is measured: it draws it the next time."""
+    return [e for e in errors if "ResizeObserver loop" not in e]
+
+
 def _item(page: Page, cid):
     return page.locator(f'.chat-item[data-conversation-id="{cid}"]')
 
@@ -100,7 +105,7 @@ def test_one_message_in_ten_chats_is_one_question(page: Page, ten, asked, errors
     assert asked == []
     read = page.evaluate("(id) => Chat._state.byId.get(id).members.map((p) => p.last_read_seq || 0)", team)
     assert sum(1 for seq in read if seq >= last) >= 3
-    assert errors == []
+    assert _ours(errors) == []
 
 
 def test_the_open_chat_shows_what_is_said_at_once_and_seen_without_a_question(
@@ -139,7 +144,7 @@ def test_the_open_chat_shows_what_is_said_at_once_and_seen_without_a_question(
     _still(page, asked)
     counted = _kinds(asked)
     assert counted["list"] == 0 and counted["one"] == [team] and counted["messages"] == 0
-    assert errors == []
+    assert _ours(errors) == []
 
 
 def test_somebody_taken_out_of_a_group_loses_it_and_a_new_chat_is_in_the_list(
@@ -155,4 +160,4 @@ def test_somebody_taken_out_of_a_group_loses_it_and_a_new_chat_is_in_the_list(
     new = _item(page, made["conversation"]["id"])
     expect(new.locator(".chat-item-preview")).to_contain_text("welcome", timeout=10000)
     expect(new.locator(".chat-item-count")).to_have_text("1")
-    assert not [e for e in errors if "404" not in e]
+    assert not [e for e in _ours(errors) if "404" not in e]
