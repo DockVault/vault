@@ -150,6 +150,10 @@ ADMINISTRATION_PASSKEY_SET_UP = "A passkey is added at the web address; set up a
 #      a row later in that order, or on a row of the rows' own table (data_requirements), so they cannot close
 #      a ring.
 #
+# Beside the list: a name's turn at its failed sign-ins (app/services/security_monitor.py NAME_TURN_LOCK), in a vault
+# that keeps no addresses. The failure is told in a transaction of its own, which takes that turn first, writes the
+# security alert and ends; it takes nothing of this list, so whoever waits for it waits for no more than that.
+#
 # Any of them may be skipped, and one already held may be taken again. The turns are an account's own: another
 # account's row may be held when a turn is taken. A lock the application takes on an account's row under a turn
 # leaves the row's key free (FOR NO KEY UPDATE), so the rows that name the account (a session, a held sign-in, a

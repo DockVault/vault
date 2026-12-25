@@ -230,6 +230,26 @@ def test_an_alert_of_guesses_from_several_places_says_how_many(guesses):
     assert not any(a in str(guesses.cache.sets) for a in (HOME, SECOND, "2001:db8"))
 
 
+def test_the_names_turn_comes_before_the_count_and_the_places_before_the_alert(guesses, monkeypatch):
+    """The failures of one name are told one after another (tests/test_guesses_for_one_name_pg.py), and the places of an
+    alert are there once another failure can find it. Mutations: the turn asked for after the count, and the places
+    begun after the alert is saved: caught."""
+    from app.services import security_monitor
+    monitor, steps = security_monitor.SecurityMonitor, []
+    for step in ("_take_the_names_turn", "_windowed_count", "_places_begun"):
+        monkeypatch.setattr(monitor, step, lambda self, *a, _did=getattr(monitor, step), _step=step, **k:
+                            (steps.append((_step, str(a[0]))), _did(self, *a, **k))[1])
+    sa.event.listen(guesses.session, "after_commit", lambda session: steps.append(("saved", "")))
+    guesses.failed(HOME, 4)
+    counted = [step for step, _of in steps]
+    assert counted == (["_take_the_names_turn", "_windowed_count"] if guesses.none_kept else ["_windowed_count"]) * 4
+    assert {of for step, of in steps if step == "_take_the_names_turn"} <= {"mallory"}
+    del steps[:]
+    guesses.failed(HOME)
+    assert [step for step, _of in steps] == (["_take_the_names_turn", "_windowed_count", "_places_begun", "saved"]
+                                             if guesses.none_kept else ["_windowed_count", "saved"])
+
+
 @KEEPS_NONE
 def test_a_new_alert_counts_the_places_that_went_on(guesses):
     """Five places guess on past the minutes one alert is open: the next one names five as well, not one."""

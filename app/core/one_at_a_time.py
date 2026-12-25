@@ -58,6 +58,7 @@ from sqlalchemy import text
 #   0x706c  app/core/account_limits.py        a person's turn at their public links (note and file links)
 #   0x7265  app/core/retention.py             the pruner's pass
 #   0x726d  app/core/rooms.py                 the rooms and their guests (PLAN_MAX_ROOMS, the guest maximums), and a room
+#   0x7361  app/services/security_monitor.py  a name's turn at its failed sign-ins, in a vault that keeps no addresses
 #   0x7362  app/services/vault_service.py     the deployment's stored total of storage
 #   0x7443  app/services/auth_service.py      an account's cap on temporary credentials
 #   0x7663  app/core/account_limits.py        a person's turn at the vaults they own

@@ -20,7 +20,7 @@ from app.core.addresses import address_to_show
 import json
 
 from sqlalchemy.orm import Session
-from sqlalchemy import and_, desc
+from sqlalchemy import and_, desc, text
 
 from app.core.models import AuditLog, User, SecurityAlert, SecurityRecord
 from app.core.security_records import ADDRESS_TOKEN, LOGIN, NAME_TOKEN, render_message, shown_details
@@ -30,6 +30,10 @@ from app.core.config import settings
 # How many open alerts of one key a repeat with ``fold_on`` is compared with. Past it a repeat opens an alert of its
 # own: the safe side, more alerts rather than one hidden inside another.
 _FOLD_CANDIDATES = 50
+
+# The class of a name's turn at its failed sign-ins (_take_the_names_turn); the classes of the app's advisory locks are
+# listed in app/core/one_at_a_time.py. The name's keyed stand-in, hashed, is the key.
+NAME_TURN_LOCK = 0x7361
 
 logger = logging.getLogger(__name__)
 
@@ -58,8 +62,9 @@ def _told_of_places(attempts: int, threshold: int, words: str,
     """For a vault that keeps no addresses, where the failed sign-ins for one name are one open alert wherever they come
     from: what brings that alert up to date with one more of them, the ``attempts``-th of its place, and gives its
     sentence (``words``, with {failures} and {places}). A place is told of from ``threshold`` on, its failures until
-    then with it, and each further failure after that. ``seen`` adds the place to those of the alert and says whether it
-    is new there and how many there are (_place_seen); once it could not, the alert names no number any more."""
+    then with it, and each further failure after that: the failures of one name are told one after another
+    (_take_the_names_turn). ``seen`` adds the place to those of the alert and says whether it is new there and how many
+    there are (_place_seen); once it could not, the alert names no number any more."""
     def told(alert_id, details: Dict[str, Any]) -> str:
         new, places = (seen(alert_id) if details.get('places', 1) else None) or (False, None)
         details['places'] = places
@@ -154,7 +159,9 @@ class SecurityMonitor:
         # The counter's key carries the name's keyed stand-in, never the name as typed, which can be a
         # password typed into the wrong box (app/core/name_keys.py).
         from app.core.name_keys import name_key
-        from app.core.addresses import throttle_subject
+        from app.core.addresses import keeps_addresses, throttle_subject
+        if not keeps_addresses():
+            self._take_the_names_turn(_sanitize_for_log(username))
         identifier = f"{name_key(username)}:{throttle_subject(ip_address)}"
 
         # Keep an in-memory trail purely as a Redis-outage fallback (see _windowed_count).
@@ -179,8 +186,6 @@ class SecurityMonitor:
         # only when it is shown (app/core/security_records.py).
         # A vault that keeps no addresses cannot tell one place's alert from another's: all are counted on the open one,
         # and its sentence says how many places and failures there were (_told_of_places).
-        from app.core.addresses import keeps_addresses
-
         def told(threshold, words):
             return {} if keeps_addresses() else {
                 "on_open": self._places_begun,
@@ -235,6 +240,21 @@ class SecurityMonitor:
         logger.info(f"Failed login recorded from {for_output(ADDRESS, ip_address)} "
                     f"({recent_attempts} recent attempts)")
     
+    def _take_the_names_turn(self, username) -> None:
+        """In a vault that keeps no addresses: wait until every other failed sign-in for this name is counted, and have
+        the next one wait until this one is: until its alert is written, which ends the transaction. All of them are
+        told on one alert, whatever place they come from, and of several at the same moment each would open one of its
+        own, or write over what another had just counted. Taken before the failure is counted, so that a place's
+        failures come in the order of their numbers. PostgreSQL only; elsewhere one writer works at a time. Where the
+        turn does not come within the connection's lock_timeout, the failure is counted without it."""
+        try:
+            if self.db.get_bind().dialect.name == "postgresql":
+                from app.core.name_keys import name_key
+                self.db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"),
+                                {"c": NAME_TURN_LOCK, "k": name_key(username)})
+        except Exception:  # noqa: BLE001 -- a number that is a little off is better than a failure nobody is told of
+            self.db.rollback()
+
     def _places_begun(self, alert_id) -> None:
         """Begin the set of the places an alert is raised from, with the place this request comes from. It is there for
         as long as the alert is open."""
@@ -612,7 +632,7 @@ class SecurityMonitor:
                 details lack must be absent from the open alert's too)
             on_repeat: Given the open alert's id and details where a repeat is counted on one: brings them up to date
                 in place and returns the alert's message as it is to read from then on
-            on_open: Given the id of an alert that was not there yet
+            on_open: Given the id of an alert that was not there yet, before another failure can find it
         """
         # Dedup / cooldown: within the cooldown window, collapse a repeat of the SAME
         # (event_type, username, ip_address) into the existing alert -- bump a repeat counter instead
@@ -673,9 +693,10 @@ class SecurityMonitor:
         )
         
         self.db.add(alert)
-        self.db.commit()
         if on_open is not None:
+            self.db.flush()
             on_open(alert.id)
+        self.db.commit()
         
         # Log the alert
         log_method = {
