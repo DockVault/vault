@@ -46,8 +46,9 @@ const said = async (run) => {
     try { return { gave: await run() }; } catch (e) { return { refused: e.code || e.message }; }
 };
 
-/** What a visitor sees who opens `/l/<token><hash>`. `server(body)`: [status, answer]. */
-function visit(hash, server, crypto = webcrypto) {
+/** What a visitor sees who opens `/l/<token><hash>`. `server(body)`: [status, answer]. `inPath`: what follows the token
+ *  in the path itself. */
+function visit(hash, server, crypto = webcrypto, inPath = '') {
     const { document } = install({});
     IDS.forEach(([, id, hidden]) => {
         const el = document.createElement('div');
@@ -56,7 +57,7 @@ function visit(hash, server, crypto = webcrypto) {
         document.body.appendChild(el);
     });
     const listeners = {};
-    const location = { pathname: '/l/' + TOKEN, search: '', hash };
+    const location = { pathname: '/l/' + TOKEN + inPath, search: '', hash };
     const asked = [];
     const window = { location, atob, crypto, addEventListener: (name, run) => { listeners[name] = run; },
         history: { replaceState: (_a, _b, to) => { location.hash = ''; asked.push(['address', to]); } } };
@@ -129,12 +130,13 @@ function visit(hash, server, crypto = webcrypto) {
         : [200, { title: 'Encrypted note', body: 'words of the server', encrypted: true, link_id: made.id,
             sealed_text: made.sealed.text, secret_kind: 'none', message: null, brand: 'Acme', ...more }]);
     const end = '#' + made.key;
-    const opened = async (hash, server, crypto) => {
-        const page = visit(hash, server, crypto);
+    const opened = async (hash, server, crypto, inPath) => {
+        const page = visit(hash, server, crypto, inPath);
         await rest();
         const first = page.seen();
         if (first === 'reveal') await page.press('reveal-btn');
-        return { first, seen: page.seen(), note: page.note(), words: page.words(), views: page.views() };
+        return { first, seen: page.seen(), note: page.note(), words: page.words(), views: page.views(),
+            ...(inPath ? { asked: page.asked } : {}) };
     };
     const page = visit(end, honest({ message: 'not the owner' }));
     await rest();
@@ -159,8 +161,20 @@ function visit(hash, server, crypto = webcrypto) {
 
     // Told before a view is spent.
     out.cut = {};
-    for (const [name, hash] of [['none', ''], ['some', end.slice(0, 44)], ['more', end + 'A']]) {
+    for (const [name, hash] of [['none', ''], ['some', end.slice(0, 44)], ['more', end + 'A'],
+        ['somebody', end.slice(0, 44) + ').']]) {
         out.cut[name] = await opened(hash, honest());
+    }
+    out.added = [];
+    for (const more of ['.', ')', '&utm_source=chat', '">', '%20and', '\u2026']) {
+        out.added.push(await opened(end + more, honest()));
+    }
+    // Something on the way wrote the # as %23, once or twice; a % that stands for nothing; a part of a key there.
+    const HASH = '%23' + made.key;
+    out.path = {};
+    for (const [name, inPath] of [['once', HASH], ['twice', HASH.replace('%', '%25')], ['added', HASH + '.'],
+        ['some', HASH.slice(0, 40)], ['stray', '%']]) {
+        out.path[name] = await opened('', honest(), webcrypto, inPath);
     }
     out.cut.pin = await opened('', coded);
     const cut = visit('', honest());
@@ -168,6 +182,11 @@ function visit(hash, server, crypto = webcrypto) {
     await cut.go(end);                                  // the whole link, pasted into the same tab
     out.cut.then = [cut.seen(), cut.location.hash];
     out.noCrypto = await opened(end, honest(), null);
+    // A browser that has what is asked for at first, and refuses it when the note is opened.
+    const refuses = { getRandomValues: a => webcrypto.getRandomValues(a), subtle: new Proxy(webcrypto.subtle, {
+        get: (subtle, name) => (name === 'digest' || name === 'importKey'
+            ? async () => { throw new DOMException('no', 'OperationError'); } : subtle[name].bind(subtle)) }) };
+    out.failsHalfWay = await opened(end, honest(), refuses);
 
     // A server that does not send what the address was made for.
     const plain = body => (body.peek ? [200, { available: true, secret_kind: 'none', brand: 'Acme' }]

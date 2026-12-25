@@ -20,19 +20,32 @@
 
   function $(id) { return document.getElementById(id); }
 
-  // token is the last path segment of /l/{token}
+  // The token is the last part of /l/{token}. Some mail filters and chats write %23 for the # of an address, and some
+  // do so twice: what follows it there is the key too. A % that stands for nothing is left as it is.
   var parts = window.location.pathname.split("/").filter(Boolean);
-  var token = parts.length ? decodeURIComponent(parts[parts.length - 1]) : "";
+  var token = parts.length ? parts[parts.length - 1] : "";
+  for (var again = 0; again < 3 && token.indexOf("#") < 0; again++) {
+    try { token = decodeURIComponent(token); } catch (_) { break; }
+  }
+  var keyInPath = "";
+  if (token.indexOf("#") >= 0) {
+    keyInPath = token.slice(token.indexOf("#") + 1);
+    token = token.slice(0, token.indexOf("#"));
+  }
 
   var library = null;        // of static/js/ecc_crypto.js, where the browser can use it
   var key = "";              // what followed the # of the address
   var turn = 0;              // of an address opened in this tab: an answer to an earlier one is dropped
 
   function takeKey() {
-    key = window.location.hash.slice(1);
-    if (window.location.hash) {
-      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    key = window.location.hash.slice(1) || keyInPath;
+    if (window.location.hash || keyInPath) {
+      window.history.replaceState(null, "", keyInPath ? "/l/" + encodeURIComponent(token)
+        : window.location.pathname + window.location.search);
+      keyInPath = "";
     }
+    // What a chat or a tracker put behind it, and what cannot be of a key, is not of the address: ")", ".", "&from=...".
+    key = key.replace(/^([A-Za-z0-9_-]{64})[^A-Za-z0-9_-].*$/, "$1");
     try {
       library = library || new ECCCryptoLibrary();
       library._subtle();
@@ -50,17 +63,19 @@
       return false;
     }
     if (encrypted && !hasKey()) {
-      notice("The address of this link is not complete, so the note cannot be opened. Open the whole link again, with "
-        + "everything after the # sign.");
+      notice("The address of this link is not complete, or something was added to it. Open the link again from the "
+        + "message you got, with everything after the # sign.");
       return false;
     }
     if (encrypted && !library) {
-      notice("This browser cannot open an encrypted note here. Use a current browser, and an address that begins with "
-        + "https.");
+      notice(CANNOT);
       return false;
     }
     return true;
   }
+
+  var CANNOT = "This browser cannot open an encrypted note here. Use a current browser, and an address that begins "
+    + "with https.";
 
   function bytesOf(base64) {
     var text = window.atob(base64);
@@ -76,7 +91,8 @@
     }).then(function (note) {
       renderContent({ title: note.title, body: note.text, message: note.message, brand: data.brand });
     }, function (error) {
-      notice(/_UNSUPPORTED$/.test((error && error.code) || "")
+      var code = (error && error.code) || "";
+      notice(/^CRYPTO_/.test(code) ? CANNOT : /_UNSUPPORTED$/.test(code)
         ? "This note was shared by a newer version of DockVault than this page. Reload the page and open the whole "
           + "link again."
         : "This note does not open. The link is not the one you were sent, or the note was changed on the server. Ask "

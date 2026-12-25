@@ -17,8 +17,11 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESS = ROOT / "tests" / "js" / "note_link_page.js"
 NOTE = ["plan", "buy bread\n<b>two</b>", "for you"]
 NOTHING = ["", "", ""]
-CUT = ("The address of this link is not complete, so the note cannot be opened. Open the whole link again, with "
-       "everything after the # sign.")
+READ = {"first": "reveal", "seen": "content", "note": NOTE, "words": "", "views": 1}
+CUT = ("The address of this link is not complete, or something was added to it. Open the link again from the message "
+       "you got, with everything after the # sign.")
+CANNOT = ("This browser cannot open an encrypted note here. Use a current browser, and an address that begins with "
+          "https.")
 OTHER = ("This link was made for an encrypted note, and the server sent something else. It is not shown. Tell the "
          "person who sent you the link.")
 CHANGED = ("This note does not open. The link is not the one you were sent, or the note was changed on the server. Ask "
@@ -94,7 +97,7 @@ def test_a_pin_is_asked_first(seen):
     assert seen["pin"] == ["secret-form", "secret-form", "That PIN is incorrect. Please try again.", "content", NOTE]
 
 
-@pytest.mark.parametrize("cut", ["none", "some", "more", "pin"])
+@pytest.mark.parametrize("cut", ["none", "some", "more", "somebody", "pin"])
 def test_an_address_that_is_not_whole_is_told_before_a_view_is_spent(seen, cut):
     """And before a PIN is asked for."""
     assert seen["cut"][cut] == _refused(CUT)
@@ -105,9 +108,32 @@ def test_the_whole_link_pasted_into_the_same_tab_opens(seen):
     assert seen["cut"]["then"] == ["reveal", ""]
 
 
+def test_what_was_put_behind_the_address_does_not_keep_the_note_closed(seen):
+    """A full stop, a bracket, a tracker's words: none can be of a key. Mutation: not cut off."""
+    assert seen["added"] == [READ] * 6
+
+
+def test_a_key_that_came_in_the_path_is_never_sent_on(seen):
+    """Some mail filters write %23 for the #. The first request, for the page, has it then; no later one does, and the
+    address bar is cleaned of it. Mutations: the path not cut at the #, decoded once only, not cleaned."""
+    asks = [["address", "/l/tokentoken"], ["/note-links/tokentoken/redeem", {"peek": True}],
+            ["/note-links/tokentoken/redeem", {}]]
+    for one in ("once", "twice", "added"):
+        assert seen["path"][one] == {**READ, "asked": asks}, one
+    assert seen["path"]["some"] == {**_refused(CUT), "asked": asks[:2]}
+
+
+def test_a_stray_sign_in_the_path_does_not_stop_the_page(seen):
+    """It was "Loading" for ever. The server says that there is no such link."""
+    assert seen["path"]["stray"]["asked"][0][0] == "/note-links/tokentoken%25/redeem"
+
+
 def test_a_browser_that_cannot_decrypt_is_told_before_a_view_is_spent(seen):
-    assert seen["noCrypto"] == _refused("This browser cannot open an encrypted note here. Use a current browser, and "
-                                        "an address that begins with https.")
+    assert seen["noCrypto"] == _refused(CANNOT)
+
+
+def test_a_browser_that_fails_half_way_is_not_told_that_the_note_was_changed(seen):
+    assert seen["failsHalfWay"] == _refused(CANNOT, "reveal", 1)
 
 
 def test_an_address_with_a_key_shows_nothing_that_was_not_encrypted(seen):
