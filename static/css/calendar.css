@@ -387,7 +387,7 @@
 .cal-window .modal-header { padding: var(--space-md) var(--space-lg); }
 .cal-window .modal-header h3 { font-size: var(--text-xl); }
 .cal-window .modal-body { padding: 0; }
-.cal-window .modal-footer { position: sticky; bottom: 0; z-index: 7; padding: var(--space-md) var(--space-lg); background: var(--surface-0); }
+.cal-window .modal-footer { flex-wrap: wrap; position: sticky; bottom: 0; z-index: 7; padding: var(--space-md) var(--space-lg); background: var(--surface-0); }
 .cal-window .modal-footer[hidden] { display: none; }
 .cal-window[aria-busy="true"] .btn { opacity: .7; }
 .cal-inside p { max-width: none; margin: 0; overflow-wrap: anywhere; }
@@ -416,16 +416,22 @@
 .cal-face.is-no { opacity: .6; }
 .cal-mine { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
 .cal-mine .cal-f { flex: 1 1 9rem; margin: 0; }
-.cal-answer { display: grid; gap: .5rem; padding: var(--space-md) var(--space-lg); border-top: 1px solid var(--surface-3); background: var(--surface-1); }
+.cal-answer { display: grid; flex: 1 1 100%; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .5rem; }
+.cal-answer .cal-answers { grid-column: 1 / -1; }
+.cal-answer :is(input, select) { min-width: 0; min-height: 38px; padding: .4rem .6rem; border: 1px solid var(--surface-4); border-radius: var(--radius-md); background: var(--surface-0); color: var(--text-primary); font: inherit; }
+.cal-answer :is(input, select):focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: -1px; }
+.cal-foot { display: flex; flex: 1 1 auto; flex-wrap: wrap; gap: .5rem; justify-content: flex-end; }
+.cal-quiet { justify-self: start; padding: 0; border: 0; background: none; color: var(--text-secondary); font: inherit; text-decoration: underline; cursor: pointer; }
+.cal-quiet:hover { color: var(--text-primary); }
 .cal-answers { display: flex; flex-wrap: wrap; gap: .35rem; }
-.cal-answers .btn { flex: 1 1 5rem; justify-content: center; }
+.cal-answers .btn { flex: 1 1 auto; justify-content: center; }
 .cal-answers .is-on { border-color: var(--brand-secondary); background: var(--brand-glow); }
 .cal-window .cal-vote, .cal-find-step { padding: var(--space-md) var(--space-lg); }
 /* what is asked */
 .cal-ask { display: grid; gap: .75rem; padding: var(--space-lg); }
-.cal-choice label { display: flex; gap: .65rem; align-items: flex-start; padding: .65rem 0; border-top: 1px solid var(--surface-3); cursor: pointer; }
+.cal-choice label { display: flex; gap: .65rem; align-items: baseline; padding: .65rem 0; border-top: 1px solid var(--surface-3); cursor: pointer; }
 .cal-choice label:first-child { border-top: 0; }
-.cal-choice input { flex: none; margin-top: .2rem; }
+.cal-choice input { position: relative; top: .15em; flex: none; margin: 0; }
 .cal-key { display: grid; gap: .3rem; padding: .65rem 0; border-top: 1px solid var(--surface-3); }
 .cal-print span { font-family: var(--font-mono); font-size: var(--text-xs); }
 /* writing one */
@@ -437,6 +443,9 @@
 .cal-f small { margin-top: .3rem; }
 .cal-f-row { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 .cal-f-row + .cal-f-row, .cal-f > select + .cal-f-row, .cal-f-row + .checkbox-label { margin-top: .4rem; }
+.cal-day-ticks { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .25rem; }
+.cal-day-tick { display: grid; gap: .2rem; justify-items: center; padding: .4rem 0; border: 1px solid var(--surface-3); border-radius: var(--radius-md); font-size: var(--text-xs); cursor: pointer; }
+.cal-form .cal-below { display: block; margin: 0 0 .85rem; }
 .cal-f-row em { font-style: normal; color: var(--text-secondary); }
 .cal-inside :is(input:not([type="checkbox"], [type="radio"]), select, textarea) { width: 100%; min-height: 38px; padding: .4rem .6rem; border: 1px solid var(--surface-4); border-radius: var(--radius-md); background: var(--surface-0); color: var(--text-primary); font: inherit; }
 .cal-inside .cal-f-row :is(input:not([type="checkbox"]), select) { flex: 1 1 0; width: auto; min-width: 84px; }
@@ -458,6 +467,9 @@
     .cal-window .modal-footer .btn { flex: 1 1 0; justify-content: center; }
     .cal-window :is(.btn, .btn-icon, .modal-close), .cal-inside :is(input:not([type="checkbox"], [type="radio"]), select) { min-height: 44px; }
     .cal-window :is(.btn-icon, .modal-close) { min-width: 44px; }
+    .cal-answer :is(input, select), .cal-quiet { min-height: 44px; }
+    .cal-window .cal-answers .btn { flex: 1 1 auto; padding-inline: .6rem; }
+    .cal-foot { flex-basis: 100%; }
     .cal-window :is(.checkbox-label, .cal-choice label, .cal-found-one) { min-height: 44px; }
     .cal-two { grid-template-columns: minmax(0, 1fr); }
     .cal-two > div + div { border-top: 1px solid var(--surface-3); border-left: 0; }

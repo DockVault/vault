@@ -11,8 +11,8 @@
  * night is never offered, unless they work then; it can still be chosen by hand.
  *
  * Options of mount: people [{ id, name }], me, zone, day, minutes, lengths, from and to (working hours as minutes of
- * the day), working, now, ask({ people, from, to }) with seconds, take({ at, minutes }), and vote([at, ...]) where a
- * vote can be asked for instead.
+ * the day), working, now, ask({ people, from, to }) with seconds, take({ at, minutes }), and
+ * vote([at, ...], minutes) where a vote can be asked for instead; foot, an element of the caller's for the two buttons.
  */
 (function () {
     'use strict';
@@ -186,14 +186,16 @@
         const grid = el('div', 'cal-find-grid');
         const verdict = el('p', 'cal-find-verdict');
         verdict.setAttribute('role', 'status');
-        const foot = el('div', 'cal-find-foot');
-        const vote = button('btn btn-secondary', 'Ask for votes instead', () => o.vote(s.found.map((one) => one.at)));
+        const foot = o.foot || el('div', 'cal-find-foot');
+        const vote = button('btn btn-secondary', 'Ask for votes instead', () => o.vote(s.found.map((one) => one.at),
+            s.minutes));
         const take = button('btn btn-primary', '', () => o.take({ at: s.at, minutes: s.minutes }));
         if (o.vote) foot.append(vote);
         foot.append(take);
         const box = el('div', 'cal cal-find');
         box.append(controls, offered, grid, verdict,
-            el('p', 'cal-find-note', 'You see when somebody is busy, never with what.'), foot);
+            el('p', 'cal-find-note', 'You see when somebody is busy, never with what.'));
+        if (!o.foot) box.append(foot);
         root.replaceChildren(box);
 
         const nameOf = (who) => (s.people.find((p) => p.id === who) || {}).name || 'Somebody';

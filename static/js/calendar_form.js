@@ -5,10 +5,10 @@
  *     const form = CalendarForm.mount(root, options);
  *     form.draft()       { draft, mine } as CalendarDesk.save takes the one and keepMine() the other, or { says }: a
  *                        sentence about what is missing, with the field focused
- *     form.setTime({ at, minutes }), form.setVote([at, ...]), form.people(), form.span(), form.focus()
+ *     form.setTime({ at, minutes }), form.setVote([at, ...], minutes), form.people(), form.span(), form.focus()
  *
  * Options: start (what the form begins with: a draft, of which any part may be missing), me { id, name }, zone, habits
- * { minutes, reminder, pause }, readers { choices, proposed }, mine { shows_as, reminder_minutes }, strange (this page
+ * { minutes, pause }, readers { choices, proposed }, mine { shows_as, reminder_minutes }, strange (this page
  * cannot work with when it is: that part is shown and not changed), names (id -> name), search(text) -> people,
  * busy({ people, from, to }) -> answers, find() (the button "Find a time"), edited() (something was changed).
  */
@@ -58,6 +58,20 @@
         box.setAttribute('aria-label', name);
         return box;
     }
+
+    const minuteOf = (clock) => +clock.slice(0, 2) * 60 + +clock.slice(3);
+    const clockOf = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+
+    // ---- ending early ----
+
+    // Whether an event that ends at `end` (minutes of the day) looks like one that ends `pause` minutes early: 9:55 is
+    // one of five minutes, 10:00 is none.
+    function endsEarly(end, pause) {
+        const grid = pause % 15 ? 15 : 30;
+        return Boolean(pause) && (end + pause) % grid === 0 && end % grid !== 0;
+    }
+    // How long an event of `minutes` is for somebody whose events end early.
+    const shorter = (minutes, pause) => (minutes > pause ? minutes - pause : minutes);
 
     // ---- how it repeats, in words ----
 
@@ -154,12 +168,14 @@
         const first = (S.when && S.when[0]) || {};
         const today = T.local(Date.now(), O.zone).day;
         const zone = first.zone || O.zone;
-        const minuteOf = (clock) => +clock.slice(0, 2) * 60 + +clock.slice(3);
-        const clockOf = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-        const lasts = first.allDay ? O.habits.minutes : (first.minutes ?? O.habits.minutes);
+        const { pause } = O.habits;
+        const usual = shorter(O.habits.minutes, pause);
+        const lasts = first.allDay ? usual : (first.minutes ?? usual);
+        let voted = lasts;                                  // how long each time of a vote is
         const begins = first.clock || '09:00';
         const invited = (S.people || []).filter((id) => id !== O.me.id)
-            .map((id) => ({ id, name: names.get(id) || null }));
+            .map((id) => ({ id, name: names.get(id) || null }))
+            .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
         let votes = S.state === 'vote' ? S.when.map((one) => T.times(one)[0].from) : null;
         let free = new Map();
 
@@ -197,7 +213,9 @@
         const clocks = el('div', 'cal-f-row', from, el('em', null, 'to'), to);
         const until = el('div', 'cal-f-row', el('em', null, 'until'), last);
         const wholeLabel = el('label', 'checkbox-label', whole, el('span', null, 'Whole days'));
-        const one = el('div', null, el('div', 'cal-f-row', day), clocks, until, wholeLabel);
+        const early = input('checkbox', '');
+        const earlyLabel = el('label', 'checkbox-label', early, el('span', null, `End ${pause} minutes early`));
+        const one = el('div', null, el('div', 'cal-f-row', day), clocks, until, earlyLabel, wholeLabel);
         const several = el('ul', 'cal-votes');
         const ends = input('datetime-local', '', 'The vote ends');
         const atLocal = (seconds) => { const l = T.local(seconds * 1000, O.zone); return `${l.day}T${l.clock}`; };
@@ -380,6 +398,8 @@
             repeat.hidden = Boolean(votes) || O.single;
             clocks.hidden = whole.checked;
             until.hidden = !whole.checked && !longer;
+            const length = (span() || {}).minutes;
+            earlyLabel.hidden = !pause || whole.checked || !(early.checked || length > pause);
             if (votes) {
                 several.replaceChildren(...votes.map((at) => {
                     const l = T.local(at, O.zone);
@@ -398,7 +418,6 @@
                 parts.push(`It ends on ${words().dayText(T.addDays(its.day, 1), LONG)}.`);
             }
             if (!whole.checked) parts.push(`${zone.split('/').pop().replace(/_/g, ' ')} time.`);
-            if (!whole.checked && O.habits.pause) parts.push(`${O.habits.pause} minutes are kept free after it.`);
             note.textContent = O.strange ? 'This page cannot work with when this is, so it cannot be changed here.'
                 : parts.join(' ');
         }
@@ -410,7 +429,14 @@
             if (O.edited) O.edited();
         }
         let lasted = span();
+        const seesEarly = () => { early.checked = T.isClock(to.value) && endsEarly(minuteOf(to.value), pause); };
+        seesEarly();
         when.addEventListener('change', (event) => {
+            if (event.target === early && T.isClock(to.value)) {
+                const by = early.checked ? DAY - pause : pause;
+                to.value = clockOf((minuteOf(to.value) + by) % DAY);
+            }
+            if (event.target === to) seesEarly();
             // The end goes with the beginning, as long as the event was.
             if (event.target === from && T.isClock(from.value) && lasted && lasted.minutes < DAY) {
                 to.value = clockOf(minuteOf(from.value) + lasted.minutes);
@@ -454,10 +480,9 @@
             let list = S.when;
             if (!O.strange) {
                 if (votes) {
-                    const minutes = first.allDay ? O.habits.minutes : lasts;
                     list = votes.map((at) => {
                         const l = T.local(at, zone);
-                        return { day: l.day, clock: l.clock, minutes, zone };
+                        return { day: l.day, clock: l.clock, minutes: voted, zone };
                     });
                 } else {
                     const its = entered();
@@ -498,12 +523,16 @@
                 [day.value, from.value, to.value] = [l.day, l.clock, clockOf(minuteOf(l.clock) + minutes)];
                 last.value = T.addDays(l.day, Math.floor((minuteOf(l.clock) + minutes) / DAY));
                 lasted = span();
+                seesEarly();
                 changed();
             },
-            setVote(times) { votes = [...times].sort((a, b) => a - b); changed(); },
-            minutes: () => { const its = span(); return its && its.minutes ? its.minutes : lasts; },
+            setVote(times, minutes) { votes = [...times].sort((a, b) => a - b); voted = minutes; changed(); },
+            minutes: () => { const its = span(); return votes ? voted : its && its.minutes ? its.minutes : lasts; },
         };
     }
 
-    window.CalendarForm = Object.freeze({ mount, repeatText, mineFields, stateOf, face, REMIND });
+    window.CalendarForm = Object.freeze({
+        mount, repeatText, mineFields, stateOf, face, endsEarly, shorter,
+        parts: Object.freeze({ el, button, input, select, field, group, minuteOf, clockOf, REMIND }),
+    });
 }());

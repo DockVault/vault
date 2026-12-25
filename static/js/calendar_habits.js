@@ -1,0 +1,113 @@
+/*
+ * A person's own calendar settings, as a form: when they work and where, whether their events end early, how they are
+ * reminded, whether others see when they are busy, and the events they left. It draws and reads the form; loading and
+ * saving is the window's (static/js/calendar_window.js).
+ *
+ *     const form = CalendarHabits.mount(root, { habits, zone, left, comeBack, edited });
+ *     form.value()       the habits as PUT /calendar/habits takes them, or { says }: a sentence about what is wrong,
+ *                        with the field focused
+ *
+ * `habits`: that part of GET /calendar/book; `zone`: this device's; `left`: the answer of GET /calendar/left;
+ * `comeBack(event)`: a promise, true when the person is in the event again.
+ */
+(function () {
+    'use strict';
+
+    const T = window.CalendarTime;
+    const { el, button, input, select, field, group, minuteOf, clockOf, REMIND } = window.CalendarForm.parts;
+    const words = () => window.CalendarViews.words;
+    const MONDAY = '2024-01-01';
+    const NAMES = ['working_days', 'work_from', 'work_to', 'zone', 'pause_minutes', 'reminder_minutes', 'busy_shown'];
+    const EARLY = [['0', 'No'], ['5', '5 minutes'], ['10', '10 minutes'], ['15', '15 minutes']];
+    const spoken = (zone) => zone.replace(/_/g, ' ');
+
+    function withValue(options, value, text) {
+        return options.some(([key]) => key === String(value)) ? options : [...options, [String(value), text]];
+    }
+    function zones(has) {
+        const all = Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : ['UTC'];
+        return [...new Set([...all, 'UTC', ...(has ? [has] : [])])].sort();
+    }
+    // When an event took place, as far as the server knows it: its first time, or its first month.
+    function whenText({ starts_at: at, months }, zone) {
+        if (at !== null) {
+            return words().dayText(T.local(at * 1000, zone).day, { day: 'numeric', month: 'long', year: 'numeric' });
+        }
+        const month = String(months[0]);
+        return words().dayText(`${month.slice(0, 4)}-${month.slice(4)}-01`, { month: 'long', year: 'numeric' });
+    }
+
+    function mount(root, O) {
+        const H = O.habits;
+        const days = [0, 1, 2, 3, 4, 5, 6].map((n) => {
+            const tick = input('checkbox', '');
+            tick.checked = Boolean(H.working_days & (1 << n));
+            const name = (weekday) => words().dayText(T.addDays(MONDAY, n), { weekday });
+            tick.setAttribute('aria-label', name('long'));
+            return { tick, node: el('label', 'cal-day-tick', tick, el('span', null, name('short'))) };
+        });
+        const from = input('time', clockOf(H.work_from), 'From');
+        const to = input('time', clockOf(H.work_to), 'To');
+        const zone = select([['', `As on this device (${spoken(O.zone)})`],
+            ...zones(H.zone).map((one) => [one, spoken(one)])], H.zone || '');
+        const early = select(withValue(EARLY, H.pause_minutes, `${H.pause_minutes} minutes`), H.pause_minutes);
+        const remind = select(withValue(REMIND.slice(1), H.reminder_minutes, `${H.reminder_minutes} minutes before`),
+            H.reminder_minutes);
+        const shown = input('checkbox', '');
+        shown.checked = H.busy_shown;
+
+        const rows = O.left.map((event) => {
+            const said = el('small', null, event.state === 'cancelled' ? 'Cancelled' : '');
+            const li = el('li', 'cal-person', el('span', null,
+                `${event.organiser ? `Event of ${event.organiser}` : 'An event'}, ${whenText(event, O.zone)}`), said);
+            const again = button('btn btn-secondary btn-sm', async () => {
+                if (!await O.comeBack(event)) return;
+                again.remove();
+                said.textContent = 'You are in it again';
+                li.tabIndex = -1;
+                li.focus();
+            }, 'Come back');
+            again.setAttribute('aria-label', `Come back to ${li.firstChild.textContent}`);
+            li.append(again);
+            return li;
+        });
+        const box = el('div', 'cal-form cal-two',
+            el('div', null,
+                group('You work on', el('div', 'cal-day-ticks', ...days.map((one) => one.node))),
+                group('Working hours', el('div', 'cal-f-row', from, el('em', null, 'to'), to)),
+                field('Time zone', zone, el('small', null,
+                    'Whoever looks for a time with you sees your working hours and your time zone.')),
+                el('label', 'checkbox-label', shown, el('span', null, 'Others see when I am busy')),
+                el('small', 'cal-below', 'They see the times and never what they are for. Turned off, they see that '
+                    + 'your times are not shown.')),
+            el('div', null,
+                field('My events end early', early, el('small', null,
+                    'So there is a break before the next one. You can turn it off for each event.')),
+                field('Remind me', remind, el('small', null, 'Each event can have its own.')),
+                rows.length ? group('Events you left', el('ul', 'cal-people', ...rows), el('small', null,
+                    'What they are about stands only in the event itself.')) : null));
+        const changed = () => { if (O.edited) O.edited(); };
+        box.addEventListener('input', changed);
+        box.addEventListener('change', changed);
+        root.replaceChildren(box);
+
+        return {
+            value() {
+                const [a, b] = [from, to].map((one) => (T.isClock(one.value) ? minuteOf(one.value) : null));
+                const end = b === 0 ? 1440 : b;             // midnight is the end of the day here
+                if (a === null || b === null || end <= a) {
+                    (a === null ? from : to).focus();
+                    return { says: 'Working hours end after they begin.' };
+                }
+                return {
+                    working_days: days.reduce((sum, one, n) => sum + (one.tick.checked ? 1 << n : 0), 0),
+                    work_from: a, work_to: end, zone: zone.value || null, pause_minutes: Number(early.value),
+                    reminder_minutes: Number(remind.value), busy_shown: shown.checked,
+                };
+            },
+        };
+    }
+
+    const habitsOf = (book) => Object.fromEntries(NAMES.map((name) => [name, book[name]]));
+    window.CalendarHabits = Object.freeze({ mount, habitsOf });
+}());

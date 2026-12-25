@@ -9,41 +9,51 @@ import re
 import pytest
 from _calendar_page import _answer as page_files
 from _calendar_page import at
-from _calendar_people import ROOT, People, at_desks, plain, r, w, world  # noqa: F401
+from _calendar_people import ROOT, Failed, People, at_desks, plain, r, w, world  # noqa: F401
 from playwright.sync_api import expect
 
 from app.core import calendar_settings, readers
 
 MORE = ("static/js/dialogs.js", "static/js/calendar_views.js", "static/js/calendar_find.js",
-        "static/js/calendar_vote.js", "static/js/calendar_form.js", "static/js/calendar_window.js")
-OPEN = """async ([name, id, who, what, readers, now]) => {
+        "static/js/calendar_vote.js", "static/js/calendar_form.js", "static/js/calendar_habits.js",
+        "static/js/calendar_window.js")
+OPEN = """async ([name, id, who, what, readers, now, habits]) => {
     window.saved = [];
     window.unlocked = 0;
     const events = CalendarWindow.make({
         desk: window.desks[name], me: { id, name }, zone: 'Europe/Athens', readers, now: () => now,
-        habits: { minutes: 60, pause: 0, from: 540, to: 1020, working: true },
+        habits: { minutes: 60, pause: 0, from: 540, to: 1020, working: true, ...habits },
         search: async (text) => Object.entries(who).filter(([one]) => one.includes(text.toLowerCase()))
             .map(([one, its]) => ({ id: its, name: one })),
         unlock: async () => { window.unlocked += 1; if (window.spare) window.has[name] = window.spare; return true; },
-        saved: (one) => window.saved.push(one),
+        saved: (one) => window.saved.push(one), kept: (habits) => { window.kept_habits = habits; },
     });
-    window.made = 'look' in what ? await events.look(what.look, what.start) : events.create(what.create);
+    window.made = 'look' in what ? await events.look(what.look, what.start)
+        : 'create' in what ? events.create(what.create) : await events.settings();
 }"""
 DAY = "2027-03-01"
 NOW = at("2027-02-20", "12:00")
+ANSWER = "desk.readOne(a).then((s) => desk.answer(s, b, c))"
 
 
 class Window:
     def __init__(self, people):
         self.people, self.page = people, people.page
-        self.box = people.page.locator(".cal-window")
+        self.box, self.habits, self.now = people.page.locator(".cal-window"), {}, NOW
+
+    def settings(self, name):
+        """Somebody's window at their own settings."""
+        return self._open(name, {})
 
     def open(self, name, look=None, start=None, **create):
         """Somebody's window: at the event ``look``, or for a new one."""
-        what = {"look": look, "start": start} if look else {"create": create or {"day": DAY, "clock": "09:00"}}
+        return self._open(name, {"look": look, "start": start} if look else {
+            "create": create or {"day": DAY, "clock": "09:00"}})
+
+    def _open(self, name, what):
         self.page.evaluate("() => document.querySelectorAll('.cal-window').forEach((one) => one.remove())")
         rule = {**readers.for_page(calendar_settings.EVENT), "own_labels": ""}
-        self.page.evaluate(OPEN, [name, self.people.id[name], self.people.id, what, rule, NOW])
+        self.page.evaluate(OPEN, [name, self.people.id[name], self.people.id, what, rule, self.now, self.habits])
         return self
 
     def title(self, text):
@@ -100,6 +110,7 @@ def _series(people, *invited, **more):  # noqa: F811
 # ---- writing one ----
 
 def test_an_event_is_written_and_the_invited_are_asked_about_by_their_key(win, people):
+    people.w.rule("choose_nobody")
     win.open("ada")
     win.title("New event")
     win.box.get_by_label("Title").fill("Release plan")
@@ -107,12 +118,16 @@ def test_an_event_is_written_and_the_invited_are_asked_about_by_their_key(win, p
     win.invite("bob")
     win.press("Send invitations")
     win.title("Whose key is this?")
+    win.says("bob gets one of your events for the first time. The server says this is bob's key. "
+             "If it matters, compare the number with bob first.")
+    expect(win.box).not_to_have_attribute("aria-busy", "true")
+    expect(win.box.get_by_role("button", name="Save", exact=True)).to_have_css("opacity", "1")
     with people.w.factory() as db:
         from app.core import models as m
         assert db.query(m.CalendarEvent).count() == 0, "saved before the question was answered"
     shown = win.box.locator(".cal-print span").inner_text()
     assert re.fullmatch(r"Key ([0-9A-F]{4} ){7}[0-9A-F]{4}", shown)
-    win.press("Save with these keys")
+    win.press("Save")
     id_ = win.closed()
     seen = people.read("bob", id_)
     assert (seen["words"]["title"], seen["words"]["place"], seen["by"]) == ("Release plan", "Room 2", "key")
@@ -125,14 +140,33 @@ def test_whoever_is_left_out_of_the_keys_is_invited_and_cannot_read_it(win, peop
     win.box.get_by_label("Title").fill("Release plan")
     win.invite("bob", "cyd")
     win.press("Send invitations")
+    win.title("Whose keys are these?")
+    win.says("bob and cyd get one of your events for the first time. The server says these are their keys.")
     win.box.get_by_label("cyd can open it with this key").uncheck()
-    win.press("Save with these keys")
+    win.press("Save")
     id_ = win.closed()
     assert people.read("bob", id_)["words"]["title"] == "Release plan"
     assert people.read("cyd", id_)["why"] == "no_key"
 
 
+def test_a_person_is_asked_about_once_and_not_for_each_event(win, people):
+    people.w.rule("choose_nobody")
+    for title in ("First", "Second"):
+        win.open("ada")
+        win.box.get_by_label("Title").fill(title)
+        win.invite("bob", "eve")
+        win.press("Send invitations")
+        if title == "First":
+            win.says("Has no key yet, so they see when it is and not what is written.")
+            win.press("Save")
+        id_ = win.closed()
+        assert people.read("bob", id_)["words"]["title"] == title
+    win.open("ada", id_)
+    expect(win.box.locator(".cal-person", has_text="eve")).to_contain_text("Cannot read it: no key yet.")
+
+
 def test_going_back_from_a_question_saves_nothing_and_keeps_what_was_written(win, people):
+    people.w.rule("choose_nobody")
     win.open("ada")
     win.box.get_by_label("Title").fill("Release plan")
     win.invite("bob")
@@ -143,7 +177,7 @@ def test_going_back_from_a_question_saves_nothing_and_keeps_what_was_written(win
     expect(win.box.get_by_label("Title")).to_have_value("Release plan")
     assert not [one for one in people.answers if one[1] == "POST" and one[2] == "/calendar/events"]
     win.press("Send invitations")
-    win.press("Save with these keys")
+    win.press("Save")
     win.closed()
 
 
@@ -206,6 +240,47 @@ def test_escape_from_a_changed_form_asks_before_it_goes_back_to_the_event(win, p
     win.title("Close without saving?")
     win.box.locator(".modal-footer").get_by_role("button", name="Close", exact=True).click()
     win.title("Lunch")
+
+
+def test_the_x_pressed_again_goes_back_to_what_was_written(win):
+    win.open("ada")
+    win.box.get_by_label("Title").fill("Release plan")
+    for title in ("Close without saving?", "New event", "Close without saving?"):
+        win.box.locator(".modal-close").click()
+        win.title(title)
+    win.press("Go back")
+    expect(win.box.get_by_label("Title")).to_have_value("Release plan")
+
+
+def test_a_second_press_while_the_first_one_works_does_nothing(win, people):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("bob", id_)
+    win.box.get_by_role("button", name="Yes").evaluate("(one) => { one.click(); one.click(); }")
+    expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
+    expect(win.box).not_to_have_attribute("aria-busy", "true")
+    assert len([one for one in people.answers if one[1] == "PUT"]) == 1
+
+
+def test_a_series_is_shown_at_the_time_that_comes_next(win, people):
+    id_ = _series(people)
+    win.now = at("2027-03-08", "09:30")
+    win.open("ada", id_)
+    win.says("Monday, March 8, 9:00 AM")
+    win.now = at("2027-03-08", "10:00")
+    win.open("ada", id_)
+    win.says("Monday, March 15, 9:00 AM")
+    win.open("ada", id_, start=at("2027-03-01", "09:00") // 1000)
+    win.says("Monday, March 1, 9:00 AM")
+
+
+def test_going_back_from_finding_a_time_ends_it(win):
+    win.page.evaluate("""() => { const { mount } = window.CalendarFind; window.ended = 0;
+        window.CalendarFind = { mount: (...all) => { const find = mount(...all);
+            return { ...find, close: () => { window.ended += 1; find.close(); } }; } }; }""")
+    win.open("ada")
+    win.press("Find a time")
+    win.press("Go back")
+    assert win.page.evaluate("() => window.ended") == 1
 
 
 def test_a_time_is_found_and_taken_into_the_form(win):
@@ -285,6 +360,26 @@ def test_the_organisers_other_key_is_asked_about_before_anything_is_written_to_i
     expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
 
 
+def test_the_organisers_key_set_up_after_somebody_else_changed_the_account_says_so(win, people):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.new_key("ada")
+    people.change = _flagged
+    win.open("bob", id_)
+    win.press("Yes")
+    win.title("The organiser has another key")
+    win.says("Set up within 14 days after an administrator changed")
+
+
+def test_an_event_goes_over_midnight(win, people):
+    win.open("ada")
+    win.box.get_by_label("Title").fill("Night work")
+    win.box.get_by_label("From", exact=True).fill("23:00")
+    win.box.get_by_label("To", exact=True).fill("01:30")
+    win.press("Save")
+    [[start, end, _what]] = people.read("ada", win.closed())["event"]["times"]
+    assert (start, end - start) == (at(DAY, "23:00") // 1000, 9000)
+
+
 def test_a_vote_is_taken_part_in_and_ended_in_the_window(win, people):
     entered = [{"day": DAY, "clock": clock, "minutes": 60, "zone": "Europe/Athens"} for clock in ("09:00", "13:00")]
     id_ = people.save("ada", people.new("ada", "bob", state="vote", when=entered))
@@ -323,7 +418,7 @@ def test_one_time_of_a_series_gets_an_event_of_its_own(win, people):
     expect(win.box.get_by_label("To", exact=True)).to_have_value("12:00")
     win.press("Save")
     if win.box.count():
-        win.press("Save with these keys")
+        win.press("Save")
     own = win.closed()
     assert own != id_
     assert people.read("bob", own)["event"]["replaces"] == second
@@ -339,7 +434,7 @@ def test_this_one_and_all_after_it_is_a_series_of_its_own(win, people):
     win.box.get_by_label("Title").fill("Later")
     win.box.get_by_label("From", exact=True).fill("10:00")
     win.press("Save")
-    win.press("Save with these keys")
+    win.press("Save")
     new = win.closed()
     starts = [one[0] for one in people.read("bob", new)["event"]["times"]]
     assert starts == [at(day, "10:00") // 1000 for day in ("2027-03-15", "2027-03-22")]
@@ -397,7 +492,8 @@ def test_what_cannot_be_opened_is_written_over_only_after_a_yes(win, people):
     id_ = people.save("ada", people.new("ada"))
     people.new_key("ada")
     win.open("ada", id_)
-    win.says("saved with another key than the one you have now")
+    win.says("it was saved for another key of yours")
+    win.says("Look on your other devices first.")
     win.press("Write it anew")
     win.box.get_by_label("Title").fill("Lunch again")
     win.press("Save")
@@ -446,8 +542,9 @@ def test_somebody_who_has_a_key_by_now_is_let_in(win, people):
     win.press("Let them open it")
     win.says("Key ")
     win.box.get_by_label("bob can open it with this key").check()
-    win.press("Save with these keys")
+    win.press("Save")
     win.title("Lunch")
+    expect(win.box.get_by_role("button", name="Let them open it")).to_have_count(0)
     assert people.read("bob", id_)["words"]["title"] == "Lunch"
 
 
@@ -488,14 +585,352 @@ def test_a_reminder_is_for_this_person_alone_and_saved_at_once(win, people):
     assert people.read("ada", id_)["event"]["mine"]["reminder_minutes"] is None
 
 
+def test_an_answer_is_always_in_sight_and_leaving_is_at_the_end(win, people):
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", "dan", "eve", text="A line\n" * 40))
+    for size in ({"width": 360, "height": 640}, {"width": 1280, "height": 760}):
+        win.page.set_viewport_size(size)
+        win.open("bob", id_)
+        for name in ("Yes", "Maybe", "No", "Another time"):
+            answer = win.box.locator(".modal-footer").get_by_role("button", name=name, exact=True)
+            expect(answer).to_be_in_viewport(ratio=1)
+        expect(win.box.get_by_role("button", name="Yes")).to_be_focused()
+        leave = win.box.locator(".modal-body").get_by_role("button", name="Leave this event")
+        expect(leave).not_to_be_in_viewport()
+        leave.click()
+        win.title("Leave this event?")
+
+
+def test_what_finding_a_time_is_for_is_always_in_sight(win):
+    win.open("ada")
+    win.press("Find a time")
+    take = win.box.locator(".modal-footer").get_by_role("button", name=re.compile("^Take "))
+    expect(take).to_be_in_viewport(ratio=1)
+    expect(win.box.locator(".modal-footer").get_by_role("button", name="Ask for votes instead")).to_be_visible()
+
+
+def test_people_stand_in_the_same_order_everywhere(win, people):
+    id_ = people.save("ada", people.new("ada", "eve", "cyd", "dan", "bob"))
+    def order(name):
+        win.open(name, id_)
+        return win.box.locator(".cal-person > div").evaluate_all("(all) => all.map((one) => one.firstChild.data)")
+    assert order("cyd") == ["ada", "cyd (you)", "bob", "dan", "eve"]
+    assert order("ada") == ["ada (you)", "bob", "cyd", "dan", "eve"]
+    win.press("Change")
+    assert win.box.locator(".cal-form .cal-person > span:nth-child(2)").all_inner_texts() == [
+        "ada", "bob", "cyd", "dan", "eve"]
+
+
+def test_an_event_that_tells_the_server_only_its_months_is_moved_in_the_window(win, people):
+    id_ = people.save("ada", people.new("ada", "bob", months=[202703, 202703]))
+    win.open("ada", id_)
+    win.press("Change")
+    win.box.get_by_label("Day", exact=True).fill("2027-04-30")
+    win.box.get_by_label("From", exact=True).fill("10:00")
+    win.box.get_by_label("Repeat", exact=True).select_option("month")
+    win.box.get_by_label("It ends").select_option("count")
+    win.box.get_by_label("How many times").fill("2")
+    win.press("Find a time")
+    expect(win.box.get_by_role("button", name="Ask for votes instead")).to_have_count(0)
+    win.press("Go back")
+    win.press("Save")
+    win.closed()
+    seen = people.read("bob", id_)
+    assert (seen["event"]["months"], seen["event"]["times"], seen["words"]["months"]) == (
+        [202704, 202705], [], [202704, 202705])
+    assert seen["words"]["times"][0][0] == at("2027-04-30", "10:00") // 1000 and seen["doubts"] == []
+
+
+# ---- what is shown as whose word ----
+
+def _told(people, change):  # noqa: F811
+    """The server answers with every event as ``change(event)`` leaves it."""
+    def lie(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            change(event)
+        return answer
+    people.change = lie
+
+
+def _flagged(answer):
+    """Every key the server hands out was set up after an administrator changed the account."""
+    for one in answer.get("keys", []) if isinstance(answer, dict) else []:
+        if "public_key" in one:
+            one["registered_after_admin_change"] = True
+    return answer
+
+
+def test_what_the_vault_says_otherwise_is_said_beside_the_event(win, people):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    _told(people, lambda event: event["times"][0].__setitem__(1, event["times"][0][1] + 60))
+    win.open("bob", id_)
+    win.says("The server has other times for this event than the ones written in it.")
+
+
+def test_an_answer_to_an_earlier_time_of_the_event_is_none(win, people):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.do("bob", ANSWER, id_, {"answer": "yes"})
+    win.open("ada", id_)
+    expect(win.box.locator(".cal-person", has_text="bob")).to_contain_text("Yes")
+    draft = people.draft("ada", id_)
+    people.save("ada", {**draft, "when": [{**draft["when"][0], "clock": "15:00"}]})
+    win.open("ada", id_)
+    expect(win.box.locator(".cal-person", has_text="bob")).to_contain_text("Not answered")
+
+
+def test_a_note_that_cannot_be_read_or_says_something_else_is_named(win, people):
+    id_ = _series(people, "bob")
+    first = at(DAY, "09:00") // 1000
+    people.do("bob", ANSWER, id_, {"answer": "yes", "text": "To all of them"})
+    people.do("bob", ANSWER, id_, {"answer": "no", "text": "Not this one", "time": first})
+    row = win.box.locator(".cal-person", has_text="bob")
+    win.open("ada", id_, first)
+    expect(row).to_contain_text("Not this one")
+    win.open("ada", id_, first + 7 * 86400)
+    expect(row).to_contain_text("To all of them")
+    expect(row).not_to_contain_text("vault")
+
+    def other(answer):
+        for note in answer.get("notes", []) if isinstance(answer, dict) else []:
+            note["answer"] = "maybe"
+        return answer
+    people.change = other
+    win.open("ada", id_, first)
+    expect(row).to_contain_text("The note with it says something else.")
+    people.change = None
+    people.new_key("ada")
+    win.open("ada", id_, first)
+    expect(row).to_contain_text("Says the vault.")
+
+
+def test_another_time_is_only_offered_where_the_organiser_takes_one(win, people):
+    id_ = people.save("ada", people.new("ada", "bob", may_propose=False))
+    win.open("bob", id_)
+    expect(win.box.get_by_role("button", name="Maybe")).to_be_visible()
+    expect(win.box.get_by_role("button", name="Another time")).to_have_count(0)
+
+
+# ---- what is done with it ----
+
+def test_an_event_nobody_was_invited_to_or_that_is_cancelled_is_deleted(win, people):
+    alone, shared = people.save("ada", people.new("ada")), people.save("ada", people.new("ada", "bob"))
+    people.do("ada", "desk.readOne(a).then((s) => desk.cancel(s, b))", shared)
+    for id_ in (alone, shared):
+        win.open("ada", id_)
+        expect(win.box.get_by_role("button", name="Cancel event")).to_have_count(0)
+        win.press("Delete")
+        win.title("Delete this event?")
+        win.press("Delete")
+        assert win.closed() == id_
+        with pytest.raises(Failed) as gone:
+            people.read("ada", id_)
+        assert gone.value.why == "gone"
+
+
+def test_all_after_the_first_time_is_the_whole_series(win, people):
+    id_ = _series(people)
+    win.open("ada", id_, at(DAY, "09:00") // 1000)
+    win.press("Change")
+    win.box.get_by_label("This one and all after it").check()
+    win.press("Go on")
+    win.box.get_by_label("Title").fill("All of them")
+    win.press("Save")
+    assert win.closed() == id_
+    assert people.read("ada", id_)["words"]["title"] == "All of them"
+
+
+def test_what_is_lost_of_a_cut_is_said_of_the_times_after_it(win, people):
+    id_ = _series(people)
+    last = at("2027-03-22", "09:00") // 1000
+    alone = people.new("ada", when=[{"day": "2027-03-23", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens"}])
+    people.do("ada", "desk.readOne(a).then((s) => desk.save({ ...b, series: { sheet: s, start: c } }, d))",
+              id_, alone, last)
+    win.open("ada", id_, at("2027-03-15", "09:00") // 1000)
+    win.press("Change")
+    win.box.get_by_label("This one and all after it").check()
+    win.press("Go on")
+    win.press("Save")
+    win.title("Some times were changed on their own")
+    win.says("They are after this one.")
+
+
+@pytest.mark.parametrize("more", [{"months": [202703, 202703]}, {"zone": "Mars/Olympus"}], ids=["months", "strange"])
+def test_a_series_whose_single_times_cannot_be_changed_offers_none(win, people, more):
+    id_ = _series(people, **({} if "zone" in more else more))
+    if "zone" in more:                          # as a page writes it whose browser knows a zone this one does not
+        win.page.evaluate("""([zone]) => { const { ada } = window.desks; window.desks.ada = { ...ada,
+            readOne: async (id) => { const sheet = await ada.readOne(id); sheet.words.when[0].zone = zone;
+                return sheet; } }; }""", [more["zone"]])
+    win.open("ada", id_, at(DAY, "09:00") // 1000)
+    win.press("Cancel event" if win.box.get_by_role("button", name="Cancel event").count() else "Delete")
+    expect(win.box.get_by_label("Only this one")).to_have_count(0)
+    win.press("Keep it")
+    win.press("Change")
+    win.title("Change event")
+    fields = win.box.get_by_label("Day", exact=True)
+    expect(fields).to_be_disabled() if "zone" in more else expect(fields).to_be_enabled()
+
+
+def test_an_event_does_not_stand_in_its_own_way(win, people):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.do("bob", ANSWER, id_, {"answer": "yes"})
+    state = win.box.locator(".cal-form .cal-person", has_text="bob").locator(".cal-state")
+    win.open("ada", id_)
+    win.press("Change")
+    expect(state).to_have_text("Free")
+    win.open("ada")
+    win.invite("bob")
+    expect(state).to_have_text("Busy")
+    for clock in ("10:00", "08:00"):                    # right after it and right before it
+        win.box.get_by_label("From", exact=True).fill(clock)
+        win.box.get_by_label("From", exact=True).blur()
+        expect(state).to_have_text("Free")
+
+
+def test_the_reminder_of_the_form_is_kept_and_a_failure_of_it_is_not_one_of_the_event(win, people):
+    for fails in (False, True):
+        win.open("ada")
+        win.box.get_by_label("Title").fill("Lunch")
+        win.box.get_by_label("Remind me").select_option("30")
+        if fails:
+            win.page.evaluate("""() => { const real = window.fetch; window.fetch = (url, options) => (
+                url.endsWith('/mine') ? Promise.reject(new Error('cut')) : real(url, options)); }""")
+        win.press("Save")
+        id_ = win.closed()
+        assert people.read("ada", id_)["event"]["mine"]["reminder_minutes"] == (None if fails else 30)
+
+
+def test_a_key_that_changed_or_is_flagged_is_not_ticked(win, people):
+    people.w.rule("choose_nobody")
+
+    def asked(*names):
+        win.open("ada")
+        win.box.get_by_label("Title").fill("Lunch")
+        win.invite(*names)
+        win.press("Send invitations")
+        return [win.box.get_by_label(f"{name} can open it with this key") for name in names]
+    [bob] = asked("bob")
+    expect(bob).to_be_checked()
+    win.press("Save")
+    win.closed()
+    people.new_key("bob")
+    [bob] = asked("bob")
+    win.says("This is another key than the one you said yes to.")
+    expect(bob).not_to_be_checked()
+    people.change = _flagged
+    [cyd] = asked("cyd")
+    win.says("Set up within 14 days after an administrator changed")
+    expect(cyd).not_to_be_checked()
+
+
+def test_going_back_a_step_goes_back_to_where_it_was_left_from(win):
+    win.open("ada")
+    win.press("Find a time")
+    win.press("Go back")
+    expect(win.box.get_by_role("button", name="Find a time")).to_be_focused()
+
+
+# ---- ending early ----
+
+def test_an_event_ends_early_and_one_press_turns_it_off(win, people):
+    win.habits = {"pause": 5}
+    win.open("ada")
+    to, early = win.box.get_by_label("To", exact=True), win.box.get_by_label("End 5 minutes early")
+    expect(to).to_have_value("09:55")
+    expect(early).to_be_checked()
+    early.uncheck()
+    expect(to).to_have_value("10:00")
+    early.check()
+    expect(to).to_have_value("09:55")
+    win.box.get_by_label("From", exact=True).fill("13:00")
+    win.box.get_by_label("From", exact=True).blur()
+    expect(to).to_have_value("13:55")
+    to.fill("14:30")
+    to.blur()
+    expect(early).not_to_be_checked()
+    win.box.get_by_label("Whole days").check()
+    expect(early).to_be_hidden()
+    win.habits = {}
+    win.open("ada")
+    expect(win.box.get_by_label("To", exact=True)).to_have_value("10:00")
+    expect(win.box.get_by_label(re.compile("minutes early"))).to_be_hidden()
+
+
+def test_a_vote_is_about_times_as_long_as_was_chosen(win, people):
+    win.open("ada")
+    win.box.get_by_label("Title").fill("Release plan")
+    win.press("Find a time")
+    win.box.get_by_label("How long").select_option("30")
+    win.press("Ask for votes instead")
+    win.press("Save")
+    got = people.read("ada", win.closed())["event"]
+    assert got["state"] == "vote" and {end - start for start, end, _what in got["times"]} == {1800}
+
+
+# ---- the person's own settings ----
+
+def test_the_settings_are_kept_and_come_back(win, people):
+    win.settings("ada")
+    win.title("Calendar settings")
+    expect(win.box.get_by_label("Monday")).to_be_checked()
+    expect(win.box.get_by_label("Sunday")).not_to_be_checked()
+    win.box.get_by_label("Monday").uncheck()
+    win.box.get_by_label("Sunday").check()
+    win.box.get_by_label("From", exact=True).fill("10:00")
+    win.box.get_by_label("To", exact=True).fill("00:00")
+    win.box.get_by_label("Time zone").select_option("America/New_York")
+    win.box.get_by_label("My events end early").select_option("0")
+    win.box.get_by_label("Remind me").select_option("-1")
+    win.box.get_by_label("Others see when I am busy").uncheck()
+    win.press("Save")
+    expect(win.box).to_have_count(0)
+    book = people.run("ada", "desk.book()")
+    want = {"working_days": 0b1011110, "work_from": 600, "work_to": 1440, "zone": "America/New_York",
+            "pause_minutes": 0, "reminder_minutes": -1, "busy_shown": False}
+    assert {name: book[name] for name in want} == want == win.page.evaluate("() => window.kept_habits")
+    win.settings("ada")
+    expect(win.box.get_by_label("To", exact=True)).to_have_value("00:00")
+    expect(win.box.get_by_label("Time zone")).to_have_value("America/New_York")
+    win.box.get_by_label("From", exact=True).fill("")
+    win.press("Save")
+    win.says("Working hours end after they begin.")
+    expect(win.box.get_by_label("From", exact=True)).to_be_focused()
+
+
+def test_an_event_somebody_left_is_found_in_the_settings(win, people):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.settings("bob")
+    expect(win.box.get_by_text("Events you left")).to_have_count(0)
+    people.run("bob", "desk.leave(a)", id_)
+    win.settings("bob")
+    win.says("Event of ada, March 1, 2027")
+    win.box.get_by_role("button", name="Come back to Event of ada").click()
+    win.says("You are in it again")
+    assert people.read("bob", id_)["words"]["title"] == "Lunch"
+
+
 # ---- on a phone, and by keyboard ----
+
+def test_a_choice_stands_level_with_its_words(win, people):
+    win.open("ada", _series(people))
+    win.press("Change")
+    for label in win.box.locator(".cal-choice label").all():
+        off = label.evaluate("""(one) => { const words = document.createRange();
+            words.selectNodeContents(one.querySelector('span').firstChild);
+            const middle = (box) => box.top + box.height / 2;
+            return middle(one.querySelector('input').getBoundingClientRect())
+                - middle(words.getBoundingClientRect()); }""")
+        assert abs(off) <= 1.5, off
+
 
 @pytest.mark.parametrize("width", [360, 1280])
 def test_nothing_is_wider_than_the_window(win, people, width):
     win.page.set_viewport_size({"width": width, "height": 760})
     id_ = _series(people, "bob", title="A long title without any end to it at all, " * 3)
-    for name, what in (("ada", None), ("ada", id_), ("bob", id_)):
-        win.open(name, what)
+    for name, what in (("ada", None), ("ada", id_), ("bob", id_), ("bob", "settings")):
+        if what == "settings":
+            win.settings(name)
+        else:
+            win.open(name, what)
         win.page.wait_for_timeout(350)                          # it has come in
         over = win.page.evaluate("""() => { const box = document.querySelector('.cal-window .modal-content');
             const edge = box.getBoundingClientRect().right + 1;
@@ -510,6 +945,7 @@ def test_nothing_is_wider_than_the_window(win, people, width):
 
 
 def test_an_event_is_made_without_a_mouse(win, people):
+    people.w.rule("choose_nobody")
     win.open("ada")
     keys = win.page.keyboard
     keys.type("Lunch")
@@ -528,7 +964,7 @@ def test_an_event_is_made_without_a_mouse(win, people):
     keys.press("Enter")
     win.title("Whose key is this?")
     for _ in range(10):
-        if win.page.evaluate("() => document.activeElement.textContent") == "Save with these keys":
+        if win.page.evaluate("() => document.activeElement.textContent") == "Save":
             break
         keys.press("Tab")
     keys.press("Enter")

@@ -6,10 +6,11 @@
  *     const events = CalendarWindow.make({ desk, me, zone, habits, readers, search, unlock, now, saved });
  *     events.look(id, start)              an event; `start` (seconds) is the time of a series that was pressed
  *     events.create({ day, clock, minutes, allDay })
+ *     events.settings()                   the person's own calendar settings
  *
  * `me`: { id, name }; `habits`: { minutes, pause, from, to, working }; `readers`: that part of GET /calendar/config;
  * `search(text)` gives people, each { id, name }; `unlock()` asks for the key and answers whether it is open;
- * `saved(id)` is told of what was saved. Both calls give the dialog.
+ * `saved(id)` is told of what was saved, `kept(habits)` of other settings. Each call gives the dialog.
  */
 (function () {
     'use strict';
@@ -70,7 +71,9 @@
         damaged: 'This cannot be opened: it is not what was saved, or not for this event.',
         vault: 'The vault\'s copy of the key cannot be opened.',
     };
-    const OWN_KEY = 'This was saved with another key than the one you have now, so it cannot be opened here.';
+    const OWN_KEY = ['This browser\'s key cannot open it: it was saved for another key of yours.',
+        'Look on your other devices first. Where it still opens, copy what it says. If it opens nowhere, write it '
+        + 'anew: what was in it is lost then.'];
     const ANSWERS = [['yes', 'Yes'], ['maybe', 'Maybe'], ['no', 'No']];
     const SAID = { yes: 'Yes', maybe: 'Maybe', no: 'No' };
 
@@ -240,10 +243,13 @@
                 });
             }
             const nameOf = (id) => names.get(id) || 'a deleted account';
+            // Everywhere in the same order: the organiser, this person, and the others by their names.
             const learn = (event) => {
                 for (const person of [...event.people, ...(event.left || [])]) {
                     if (person.name) names.set(person.id, person.name);
                 }
+                const rank = ({ id }) => (id === event.organiser ? 0 : id === me.id ? 1 : 2);
+                event.people.sort((a, b) => rank(a) - rank(b) || nameOf(a.id).localeCompare(nameOf(b.id)));
             };
             return { made, go, show, back, close, run, ask, nameOf, learn, names,
                 say: (text) => { status.textContent = text; },
@@ -274,15 +280,15 @@
             const time = times.find((t) => t[0] === start) || times.find((t) => t[1] * 1000 > now()) || times[0];
             const at = time ? time[0] : null;
             const isSeries = times.length > 1 && event.state !== 'vote';
+            const foot = [];
             const others = event.people.filter((one) => one.id !== me.id);
             const entered = w && w.when[0];
             const cancelled = event.state === 'cancelled' || (w && w.state === 'cancelled');
             const box = el('div', 'cal-sheet');
             const part = (icon, ...inside) => el('div', 'cal-part', words().icon(icon), el('div', null, ...inside));
             const again = () => reload(W, event.id, at);
-            const about = { readers: event.readers };
             const act = async (work) => {
-                if (!await W.ask(work, about)) return;
+                if (!await W.ask(work)) return;
                 saved(event.id);
                 await again();
             };
@@ -299,7 +305,7 @@
             }
             if (event.series) top.append(line('This stands for one time of a series.', 'cal-soft'));
             box.append(top);
-            // The answer, or the vote: what an invited person came for.
+            // The vote, or the answer: what an invited person came for. The answer is always in sight.
             async function take(from, until) {
                 const { minutes, ...rest } = w.when[0];
                 const l = T.local(from * 1000, rest.zone || O.zone);
@@ -322,11 +328,12 @@
                     },
                 });
             } else if (!event.own && !cancelled && !event.organiser_deleted) {
-                box.append(answerPart(W, sheet, at, isSeries, does));
+                foot.push(answerPart(W, sheet, at, isSeries, does));
             }
 
             if (sheet.why) {
-                const inside = [line(event.own && sheet.why === 'no_key' ? OWN_KEY : CLOSED[sheet.why])];
+                const inside = (event.own && sheet.why === 'no_key' ? OWN_KEY : [CLOSED[sheet.why]])
+                    .map((text) => line(text));
                 if (sheet.why === 'locked') {
                     inside.push(button('btn btn-primary btn-sm', () => W.run(async () => {
                         if (await O.unlock()) await again();
@@ -395,7 +402,6 @@
             box.append(part('bell', el('div', 'cal-mine', ...mine.nodes), kept));
 
             // What can be done with it.
-            const foot = [];
             if (event.own) {
                 const quiet = !others.length || cancelled;
                 foot.push(button('btn btn-secondary', () => W.go(goneStep(W, sheet, at, isSeries, quiet, does)),
@@ -406,29 +412,32 @@
                         else W.go(formStep(W, { sheet }));
                     }, w ? 'Change' : 'Write it anew'));
                 }
-            } else foot.push(button('btn btn-secondary', () => W.go(leaveStep(W, sheet, at)), 'Leave this event'));
+            } else {
+                box.append(el('div', 'cal-part', el('span'),
+                    button('cal-quiet', () => W.go(leaveStep(W, sheet, at)), 'Leave this event')));
+            }
             if (others.length) {
                 desk.notes(sheet).then((notes) => drawPeople(W, sheet, at, people, notes, take), () => {
                     people.after(el('small', null, 'What was written with the answers could not be read.'));
                 });
             }
             return { title: (w && w.title) || 'Event', box, foot,
-                focus: box.querySelector('.cal-answers button') || foot[foot.length - 1] };
+                focus: event.own ? foot[foot.length - 1] : (foot[0] || box).querySelector('.cal-answers button') };
         }
 
         // Each person's row. `notes` are there a moment later: until then nothing is said of whose word an answer is.
         function drawPeople(W, sheet, at, list, notes, take) {
             const { event, words: w } = sheet;
             const count = { yes: 0, maybe: 0, no: 0, open: 0 };
-            const rank = (person) => (person.id === event.organiser ? 0 : 1);
-            const sorted = [...event.people].sort((a, b) => rank(a) - rank(b)
-                || W.nameOf(a.id).localeCompare(W.nameOf(b.id)));
-            const rows = sorted.map((person) => {
+            const rows = event.people.map((person) => {
                 const its = person.id === event.organiser ? null : answerOf(event, person, at);
                 if (person.id !== event.organiser) count[its ? its.answer : 'open'] += 1;
                 const note = notes && its && notes.find((one) => one.person === person.id && one.time === its.time);
                 const about = [];
                 const canSee = event.own || person.id === me.id;
+                if (event.readers === 'nobody' && sheet.list && sheet.list[person.id] === null && !person.stale) {
+                    about.push(el('small', null, 'Cannot read it: no key yet.'));
+                }
                 if (notes && its && canSee && (!note || note.why)) about.push(el('small', null, 'Says the vault.'));
                 if (note && note.differs) about.push(el('small', 'is-warning',
                     'The note with it says something else.'));
@@ -645,26 +654,26 @@
             let on = sheet;                                        // the state it is saved over
             let made = false;                                      // the new series is there already
             const box = el('div');
-            const strange = Boolean(base) && (Boolean(base.months) || !D.workable(sheet.words));
+            const strange = Boolean(base) && !D.workable(sheet.words);
             const form = F.mount(box, {
                 start: begins, me, zone: O.zone, habits: O.habits, readers: O.readers, names: W.names, strange,
                 mine: sheet ? sheet.event.mine : null, single: Boolean(one), search: O.search,
                 busy: (what) => desk.busy({ ...what, without: fresh ? null : id }),
-                edited: () => { if (W.step() === step) W.edited(); }, find: () => findStep(W, form, Boolean(one)),
+                edited: () => { if (W.step() === step) W.edited(); },
+                find: () => findStep(W, form, !one && !(base && base.months)),
             });
             async function save() {
                 const got = form.draft();
                 if (got.says) { W.say(got.says); return; }
                 for (const person of form.people()) if (person.name) W.names.set(person.id, person.name);
                 await W.run(async () => {
-                    const about = { readers: got.draft.readers };
-                    const draft = { months: strange ? base.months : null, ...got.draft, id, base: fresh ? null : on };
+                    const draft = { months: base ? base.months : null, ...got.draft, id, base: fresh ? null : on };
                     if (one) draft.series = { sheet: on, start: one[0] };
-                    if (!made && !await W.ask((said) => desk.save(draft, said), about)) return;
+                    if (!made && !await W.ask((said) => desk.save(draft, said))) return;
                     if (cut) {
                         made = true;
                         const { before } = desk.split(on, after);
-                        if (!await W.ask((said) => desk.save(before, said), { ...about, cut: true })) {
+                        if (!await W.ask((said) => desk.save(before, said), { cut: true })) {
                             W.say(HALF);
                             return;
                         }
@@ -704,20 +713,22 @@
             return { day: l.day, clock: l.clock, minutes: Math.round((to - from) / 60), zone };
         }
 
-        function findStep(W, form, single) {
+        // `votes`: a vote can be asked for instead of taking one time.
+        function findStep(W, form, votes) {
             const span = form.span();
             const box = el('div', 'cal-find-step');
+            const foot = el('div', 'cal-foot');
             let find = null;
             const at = W.go({
                 title: 'Find a time', wide: true, box, back: () => { if (find) find.close(); },
-                foot: [button('btn btn-secondary', () => W.back(), 'Go back')],
+                foot: [button('btn btn-secondary', () => W.back(), 'Go back'), foot],
             });
             find = window.CalendarFind.mount(box, {
                 people: form.people(), me: me.id, zone: O.zone, day: (span && span.day) || T.local(now(), O.zone).day,
-                minutes: form.minutes(), from: O.habits.from, to: O.habits.to, working: O.habits.working, now,
+                minutes: form.minutes(), from: O.habits.from, to: O.habits.to, working: O.habits.working, now, foot,
                 ask: (what) => desk.busy(what),
                 take: (what) => { W.back(); form.setTime(what); },
-                ...(single ? {} : { vote: (times) => { W.back(); form.setVote(times); } }),
+                ...(!votes ? {} : { vote: (times, minutes) => { W.back(); form.setVote(times, minutes); } }),
             });
             return at;
         }
@@ -726,12 +737,49 @@
             const W = open();
             const { day, clock, minutes, allDay } = start;
             const when = !day ? undefined : [allDay ? { day, days: start.days || 1, allDay: true }
-                : { day, clock: clock || '09:00', minutes: minutes || O.habits.minutes, zone: O.zone }];
+                : { day, clock: clock || '09:00', minutes: F.shorter(minutes || O.habits.minutes, O.habits.pause),
+                    zone: O.zone }];
             W.go(formStep(W, { start: { when } }));
             return W.made;
         }
 
-        return Object.freeze({ look, create });
+        // ---- the person's own settings ----
+
+        async function settings() {
+            const W = open();
+            const wait = { title: 'Calendar settings', box: el('div', 'cal-ask', line('One moment …')), foot: [] };
+            W.go(wait);
+            await W.run(async () => {
+                const [book, left] = await Promise.all([desk.book(), desk.left()]);
+                if (!W.isClosed()) W.show(settingsStep(W, window.CalendarHabits.habitsOf(book), left));
+            });
+            if (W.step() === wait) wait.box.replaceChildren(line('Your settings could not be read.'));
+            return W.made;
+        }
+        function settingsStep(W, habits, left) {
+            const box = el('div');
+            const form = window.CalendarHabits.mount(box, {
+                habits, left, zone: O.zone, edited: () => W.edited(),
+                comeBack: (event) => W.run(async () => {
+                    await desk.comeBack(event.id);
+                    saved(event.id);
+                    return true;
+                }),
+            });
+            const save = button('btn btn-primary', () => {
+                const got = form.value();
+                if (got.says) { W.say(got.says); return; }
+                W.run(async () => {
+                    await desk.keepHabits(got);
+                    if (O.kept) O.kept(got);
+                    W.close();
+                });
+            }, 'Save');
+            return { title: 'Calendar settings', wide: true, box,
+                foot: [button('btn btn-secondary', () => W.made.close(), 'Cancel'), save] };
+        }
+
+        return Object.freeze({ look, create, settings });
     }
 
     // ---- what is asked before something is saved ----
@@ -790,43 +838,49 @@
         organiser: ({ key }, nameOf) => ({
             title: 'The organiser has another key',
             box: [line('This event came with another key of the organiser than the one the server names now. Whose key '
-                + 'it is, is the server\'s word: compare it with the organiser before you write to '
-                    + 'them.'), keyText(key),
+                + 'it is, is the server\'s word. If it matters, compare the number with them first.'), keyText(key),
             key.flagged ? el('p', 'is-warning', FLAGGED) : null].filter(Boolean),
             yes: 'It is theirs, send it', take: (said) => { said.organiser = key.sha384; },
         }),
-        keys: ({ people }, nameOf, { readers }) => {
-            const without = readers === 'server' ? 'opens it through the server'
-                : 'sees when it is, and not what is written';
+        keys: ({ people: them }, nameOf) => {
+            const people = [...them].sort((a, b) => nameOf(a.id).localeCompare(nameOf(b.id)));
             const ticks = new Map();
             const rows = people.map((one) => {
                 const name = nameOf(one.id);
                 if (one.is === 'none') {
                     return el('li', 'cal-key', el('b', null, name),
-                        line(`Has no key yet, and ${without}.`, 'cal-soft'));
+                        line('Has no key yet, so they see when it is and not what is written.', 'cal-soft'));
                 }
                 const tick = el('input');
                 tick.type = 'checkbox';
                 tick.checked = one.is === 'new' && !one.flagged;
                 ticks.set(one.id, tick);
                 return el('li', 'cal-key', el('b', null, name), keyText(one),
-                    one.is === 'changed' ? el('p', 'is-warning',
-                        'This is another key than the one they had for this event.') : null,
+                    one.is === 'changed' ? el('p', 'is-warning', 'This is another key than the one you said yes to.')
+                        : null,
                     one.flagged ? el('p', 'is-warning', FLAGGED) : null,
                     el('label', 'checkbox-label', tick, el('span', null, `${name} can open it with this key`)));
             });
-            const some_ = people.some((one) => one.is !== 'none');
+            const [fresh, some_] = [['new'], ['new', 'changed']].map((which) => people
+                .filter((one) => which.includes(one.is)).map((one) => nameOf(one.id)));
+            const one = some_.length === 1;
             return {
-                title: some_ ? 'Whose key is this?' : 'Somebody has no key yet',
-                box: [some_ ? line('These keys get this event for the first time. Whose they are is '
-                    + 'the server\'s word: '
-                    + `compare each fingerprint with the person. Whoever you leave out ${without}.`) : null,
-                el('ul', 'cal-keys', ...rows)].filter(Boolean),
-                yes: some_ ? 'Save with these keys' : 'Save anyway',
+                title: !some_.length ? 'Somebody has no key yet' : one ? 'Whose key is this?'
+                    : 'Whose keys are these?',
+                box: [some_.length ? line([
+                    fresh.length && `${listed(fresh)} ${fresh.length === 1 ? 'gets' : 'get'} one of your events `
+                        + 'for the first time.',
+                    `The server says ${one ? `this is ${some_[0]}'s key` : 'these are their keys'}. If it matters, `
+                        + `compare the ${one ? `number with ${some_[0]}` : 'numbers with them'} first.`,
+                ].filter(Boolean).join(' ')) : null,
+                el('ul', 'cal-keys', ...rows),
+                some_.length ? line('Whoever you leave out sees when it is, and not what is written.', 'cal-soft')
+                    : null].filter(Boolean),
+                yes: some_.length ? 'Save' : 'Save anyway',
                 take: (said) => {
                     said.keys = { ...said.keys };
-                    for (const one of people) {
-                        said.keys[one.id] = ticks.has(one.id) && ticks.get(one.id).checked ? one.sha384 : null;
+                    for (const { id, sha384 } of people) {
+                        said.keys[id] = ticks.has(id) && ticks.get(id).checked ? sha384 : null;
                     }
                 },
             };
