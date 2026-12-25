@@ -1334,10 +1334,12 @@ class Posted(NamedTuple):
     pending: list   # [(attachment source row id)] waiting for delivery
 
 
-def post(db, me, conversation_id, text, *, client_id=None, reply_to=None, files=None, passwords=None) -> Posted:
+def post(db, me, conversation_id, text, *, client_id=None, reply_to=None, files=None, passwords=None,
+         receipts=None) -> Posted:
     """Write ``text`` (and ``files``: [(vault_id, file_id)] of Standard vaults ``me`` may read, ``passwords`` the
-    vaults' passwords by id) in the conversation. A retry with the same ``client_id`` returns the message already
-    written. The copies for the recipients are made afterwards (deliver_pending)."""
+    vaults' passwords by id, ``receipts`` what those gave, app/core/vault_receipts.py) in the conversation. A retry with
+    the same ``client_id`` returns the message already written. The copies for the recipients are made afterwards
+    (deliver_pending)."""
     from app.core.models import ChatMessage
     conv, member = membership(db, conversation_id, me.id)
     _room_open(db, conv)
@@ -1371,7 +1373,7 @@ def post(db, me, conversation_id, text, *, client_id=None, reply_to=None, files=
     elif in_room:
         sources = _refs_or_busy(db, me, conv, files)
     else:
-        sources = _check_files(db, me, conv, files, passwords or {})
+        sources = _check_files(db, me, conv, files, passwords or {}, receipts)
     conv = _locked(db, conv.id)
     if client_id is not None:
         # Again under the lock: the same message sent twice at once is written once.
@@ -1589,7 +1591,7 @@ def _may_share(db, me) -> bool:
     return False
 
 
-def _check_files(db, me, conv, files, passwords) -> list:
+def _check_files(db, me, conv, files, passwords, receipts=None) -> list:
     """Each file of ``files`` as a Source, after asking what a download asks (the vault's permission and password,
     a Standard vault, a file without a password of its own) and that the recipients may be sent files."""
     from app.core.authorization import PermissionService
@@ -1629,7 +1631,8 @@ def _check_files(db, me, conv, files, passwords) -> list:
             continue
         seen.add((vault_id, file_id))
         if vault_id not in opened:
-            opened[vault_id] = _open_vault(service, vault_id, me, passwords.get(str(vault_id)))
+            opened[vault_id] = _open_vault(service, vault_id, me, passwords.get(str(vault_id)),
+                                           (receipts or {}).get(str(vault_id)))
         vault = opened[vault_id]
         if getattr(vault, "room_id", None) is not None:
             raise ChatError(409, "Files of a secure room stay in the room.")
@@ -1693,12 +1696,12 @@ def _refuse_who_cannot_receive(db, others) -> None:
                              "to receive files in.")
 
 
-def _open_vault(service, vault_id, me, password):
+def _open_vault(service, vault_id, me, password, receipt=None):
     from app.services.vault_service import (InvalidPasswordError, PasswordRequiredError, RateLimitExceededError,
                                             VaultNotFoundError)
     from app.core.authorization import PermissionDeniedError, ResourceNotFoundError
     try:
-        return service.get_vault(vault_id, me, password, require_password=True)
+        return service.get_vault(vault_id, me, password, require_password=True, receipt=receipt)
     except PasswordRequiredError:
         raise ChatError(401, "A vault you picked files from needs its password.")
     except InvalidPasswordError:

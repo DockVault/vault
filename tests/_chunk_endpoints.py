@@ -83,7 +83,7 @@ class ChunkWorld:
             def __init__(self, db, ps):
                 self.db = db
 
-            def get_vault(self, vault_id, user, password, require_password=False, allow_share=False):
+            def get_vault(self, vault_id, user, password, require_password=False, allow_share=False, receipt=None):
                 world.doors += 1
                 if change_password_at_door and world.doors == 1:
                     world.hash = "a new hash"           # committed while the door checks the old one

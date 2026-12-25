@@ -598,6 +598,13 @@
       "source": ["app/core/web_push.py", "app/core/push_notices.py", "static/js/push.js"]
     },
     {
+      "id": "0x0909", "name": "dv-mac-vault-receipt-v1", "kind": "keyed-hash", "status": "preferred",
+      "summary": "A receipt for a vault's password, sent in its place: when the password was typed, when the receipt was given, its end and its latest end, a keyed mark of the vault password's hash, and HMAC-SHA256 over the kind of receipt, the sign-in, the vault, the user and these, under a key derived from the deployment key.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
+      "params": {"hkdf_salt": "dockvault-vault-receipt-v1", "hkdf_info": "vault-receipt", "mac_label": "dvvault-receipt-v1\u0000", "mark_label": "dvvault-receipt-mark-v1\u0000"},
+      "source": ["app/core/vault_receipts.py"]
+    },
+    {
       "id": "0x0911", "name": "dv-digest-content-sha256", "kind": "digest", "status": "preferred",
       "summary": "SHA-256 of a file's plaintext, which the server checks after it decrypts a file.",
       "components": [{"role": "hash", "alg": "SHA-256", "spec": "FIPS 180-4"}],
@@ -613,7 +620,7 @@
       "id": "0x0913", "name": "dv-digest-vault-password-sha256", "kind": "digest", "status": "preferred",
       "summary": "SHA-256 of a vault's stored password hash, which changes when the password changes and so voids what was proved against the old one.",
       "components": [{"role": "hash", "alg": "SHA-256", "spec": "FIPS 180-4"}],
-      "source": ["app/core/security.py", "app/core/vault_unlock_receipts.py"]
+      "source": ["app/core/security.py", "app/core/vault_unlock_receipts.py", "app/core/vault_receipts.py"]
     },
     {
       "id": "0x0914", "name": "dv-digest-export-sha256", "kind": "digest", "status": "preferred",

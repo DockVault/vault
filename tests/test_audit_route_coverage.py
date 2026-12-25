@@ -131,6 +131,8 @@ NOT_RECORDED = {
         "the person's own saved searches on the Activity page",
     ("app/api/api_server.py", "DELETE /activity/saved-searches/{search_id}/default"):
         "the person's own saved searches on the Activity page",
+    ("app/api/api_server.py", "POST /vaults/{vault_id}/receipts"):
+        "opens a vault with its password, as each request with the password did before; nothing is stored",
     ("app/api/api_server.py", "PUT /vaults/{vault_id}/favorite"):
         "the person's own favourites",
     ("app/api/api_server.py", "DELETE /vaults/{vault_id}/favorite"):

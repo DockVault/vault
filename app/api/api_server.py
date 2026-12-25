@@ -295,6 +295,9 @@ async def _file_service_error_handler(request: StarletteRequest, exc: FileServic
     if getattr(exc, "vault_id", None):
         # Which vault refused its password: a copy or a move sends two, and the page never repeats a refused one.
         content["vault_id"] = str(exc.vault_id)
+    if getattr(exc, "reason", None):
+        # Why the receipt sent in the password's place is no good any more (app/core/vault_receipts.py).
+        content["reason"], content["hours"] = exc.reason, exc.hours
     return JSONResponse(status_code=status_code, content=content)
 
 
@@ -2806,6 +2809,9 @@ def _user_for_token(token, db, *, let_in_before=False) -> User:
     # When this sign-in had two kinds of factor (the token's mfa_at, carried through renewals): what a secure room
     # that asks for a second factor reads (app/core/rooms.py).
     user._mfa_at = payload.get("mfa_at") if isinstance(payload.get("mfa_at"), int) else None
+    # Which sign-in this is, through its renewals: what a receipt for a vault's password is bound to
+    # (app/core/vault_receipts.py). From the checked token alone, never from what else the request says.
+    user._sign_in_id = payload.get("sign_in_id") if isinstance(payload.get("sign_in_id"), str) else None
 
     # Surface the temp-session context (scope, vault mode, per-vault caps) so the
     # permission decorator and the data layer can enforce least privilege.
@@ -5172,6 +5178,20 @@ def _force_no_remember_vault_password(db: Session) -> bool:
     """Org policy: when True, browser-remembering a vault password is forbidden deployment-wide, so
     every vault's EFFECTIVE unlock_remember_minutes is clamped to 0 (always re-ask). Default False."""
     return bool(_global_settings_blob(db).get("force_no_remember_vault_password", False))
+
+
+def _vault_password_remembered_minutes(db: Session, user, vault) -> int:
+    """How long ``vault``'s password may be remembered for ``user`` in a browser now, in minutes; 0: not at all. The
+    vault's own choice (unlock_remember_minutes; one that says nothing: REMEMBERED_MINUTES), unless the administrator's
+    rule or the person's own preference says never."""
+    from app.core import vault_receipts
+    if _force_no_remember_vault_password(db):
+        return 0
+    row = db.query(UserPreference.preferences).filter(UserPreference.user_id == user.id).first()
+    if _sanitize_preferences(row[0] if row else {}).get("never_remember_vault_password") == "on":
+        return 0
+    own = vault.unlock_remember_minutes
+    return vault_receipts.REMEMBERED_MINUTES if own is None else max(0, int(own))
 
 
 def _zk_idle_lock_minutes(db: Session) -> int:
@@ -27021,6 +27041,7 @@ async def get_vault(
     vault_id: uuid.UUID,
     request: Request,
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
     x_access_check: Optional[str] = Header(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -27047,7 +27068,8 @@ async def get_vault(
         # soft-verified (and rate-limited) inside get_vault. allow_share=True: a recipient with an
         # active whole-vault share claim may open the vault (read-only). SFTP never passes this.
         vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
-                                                             require_password=False, allow_share=True)
+                                                             require_password=False, allow_share=True,
+                                                             receipt=x_vault_receipt)
 
         # Get owner username
         owner = db.query(User).filter(User.id == vault.owner_id).first()
@@ -27118,11 +27140,8 @@ async def get_vault(
             _stamp_vault_view(db, current_user, vault.id)
         return VaultResponse(**vault_dict)
 
-    except (PasswordRequiredError, InvalidPasswordError) as e:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(e)
-        )
+    except (PasswordRequiredError, InvalidPasswordError):
+        raise                                       # answered with the vault's id: _file_service_error_handler
     except ResourceNotFoundError as e:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -27268,6 +27287,52 @@ async def unset_vault_favorite(
     return {"vault_id": str(vault_id), "is_favorite": False}
 
 
+class VaultOpening(BaseModel):
+    """What opens a vault with a password: the password, or the stored receipt it gave before."""
+    password: Optional[str] = Field(default=None, max_length=1024)
+    stored: Optional[str] = Field(default=None, max_length=512)
+
+
+@app.post("/vaults/{vault_id}/receipts")
+@require_endpoint_permission("VAULT_VIEW")
+async def open_vault_once(
+    vault_id: uuid.UUID,
+    opening: VaultOpening,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Give a vault's password once and go on with receipts in its place (app/core/vault_receipts.py): ``open``, sent
+    as X-Vault-Receipt with each request into the vault, and ``stored``, which the browser may keep and which gives both
+    anew here until the password may no longer be remembered (null where it may not be at all). How long each is good is
+    said in seconds. A wrong password counts as everywhere; a stored receipt that is no good counts nothing and is
+    answered 401, with the ``reason`` where it was good once. A vault without a password, and a session that carries no
+    sign-in of its own, get none: ``open`` is null."""
+    from app.core import vault_receipts
+    vault_service = VaultService(db, PermissionService(db))
+    # Read before the password is checked: one changed meanwhile gives a receipt that is void, and never one for a
+    # password nobody gave.
+    password_hash = _vault_credential_fingerprint(db, vault_id)
+    # No passcode opens this door: one that may be used so often, or for so long, would give a receipt good for longer.
+    vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, opening.password,
+                                                         require_password=False)
+    none = {"open": None, "stored": None, "open_seconds": None, "stored_seconds": None, "hours": None}
+    if not password_hash:
+        return none
+    sign_in = getattr(current_user, "_sign_in_id", None)
+    remembered = _vault_password_remembered_minutes(db, current_user, vault)
+    stands = None
+    if not opening.password:
+        stands = vault_receipts.look(opening.stored, vault_receipts.STORED, sign_in=sign_in, vault_id=vault_id,
+                                     user_id=current_user.id, password_hash=password_hash,
+                                     remember_minutes=remembered)
+        if not stands.good:
+            raise PasswordRequiredError("Vault password is required", vault_id, stands.reason, stands.hours)
+    if not sign_in:
+        return none
+    return vault_receipts.give(sign_in=sign_in, vault_id=vault_id, user_id=current_user.id,
+                               password_hash=password_hash, remember_minutes=remembered, stands=stands)._asdict()
+
+
 @app.post("/vaults/{vault_id}/delete")
 @require_endpoint_permission("VAULT_DELETE")
 @require_vault_cap("vault.delete")
@@ -27375,11 +27440,8 @@ async def delete_vault(
         # A missing/already-deleted vault should be a clean 404, not a generic 500 (the
         # VaultNotFoundError subclasses FileServiceError, not ResourceNotFoundError).
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-    except (PasswordRequiredError, InvalidPasswordError) as e:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(e)
-        )
+    except (PasswordRequiredError, InvalidPasswordError):
+        raise                                       # answered with the vault's id: _file_service_error_handler
     except ResourceNotFoundError as e:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -27682,11 +27744,8 @@ async def change_vault_password(
         # Too many wrong vault passwords: 429, as the application's own handler answers it (the catch-all
         # below would answer 500).
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
-    except (PasswordRequiredError, InvalidPasswordError) as e:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(e)
-        )
+    except (PasswordRequiredError, InvalidPasswordError):
+        raise                                       # answered with the vault's id: _file_service_error_handler
     except (VaultNotFoundError, ResourceNotFoundError) as e:
         # A missing vault is a clean 404; VaultNotFoundError subclasses
         # FileServiceError, not ResourceNotFoundError, so it must be named here.
@@ -29148,7 +29207,8 @@ async def list_vault_files(
     folder_id: Optional[str] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    x_vault_password: Optional[str] = Header(None)
+    x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None)
 ):
     """
     List files and folders in a vault or folder.
@@ -29168,7 +29228,8 @@ async def list_vault_files(
         # allow_share=True: a recipient with an active whole-vault share claim may list
         # the vault's contents (read-only). SFTP listing never passes this flag.
         vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
-                                                             require_password=True, allow_share=True)
+                                                             require_password=True, allow_share=True,
+                                                             receipt=x_vault_receipt)
         folder_uuid = _listed_folder(db, current_user, vault_id, folder_id)
         if long_lists.goes_at_once(db, *_listed_texts(db, vault_id, folder_uuid)):
             here = db, vault, current_user, vault_id, folder_uuid
@@ -29262,11 +29323,8 @@ def _listing_refusals():
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=str(e)
         )
-    except (PasswordRequiredError, InvalidPasswordError) as e:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(e)
-        )
+    except (PasswordRequiredError, InvalidPasswordError):
+        raise                                       # answered with the vault's id: _file_service_error_handler
     except PermissionDeniedError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except VaultNotFoundError as e:
@@ -29826,7 +29884,8 @@ async def upload_file(
     replaces: Optional[str] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    x_vault_password: Optional[str] = Header(None)
+    x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None)
 ):
     """
     Upload one or more files to a vault with streaming support.
@@ -29861,7 +29920,8 @@ async def upload_file(
         # becoming the value the request is compared with.
         password_hash_before = _vault_credential_fingerprint(db, vault_id)
         # Verify vault access and password (from header for security)
-        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
+        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                             require_password=True, receipt=x_vault_receipt)
         # A path-scoped temp credential may only upload INTO a folder within its scope
         # (uploading to the vault root, folder_id None, is denied for a scoped credential).
         require_folder_scope(db, current_user, vault_id, folder_id)
@@ -30425,11 +30485,8 @@ async def upload_file(
         # Too many wrong vault passwords: 429, as the application's own handler answers it (the catch-all
         # below would answer 500).
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
-    except (PasswordRequiredError, InvalidPasswordError) as e:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(e)
-        )
+    except (PasswordRequiredError, InvalidPasswordError):
+        raise                                       # answered with the vault's id: _file_service_error_handler
     except FileTooLargeError as e:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -31213,12 +31270,14 @@ async def init_chunked_upload(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
 ):
     """Start (or resume) a chunked upload. Returns the session and the indices
     already received so the client can skip them."""
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
-    vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
+    vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                         require_password=True, receipt=x_vault_receipt)
 
     # Require WRITE to OPEN an upload session. get_vault only proves READ, so
     # without this a read-only member could stream chunks to staging (only /complete refused them). A
@@ -31631,6 +31690,7 @@ async def upload_chunk(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
 ):
     """Store a single chunk. Idempotent: re-sending a chunk overwrites it."""
     permission_service = PermissionService(db)
@@ -31639,7 +31699,8 @@ async def upload_chunk(
     # comparison proves and what it does not. Read before the door checks the password: a change committed between
     # the two then fails the comparison, rather than becoming the value the request is compared with.
     _vault_password_hash = _vault_credential_fingerprint(db, vault_id)
-    await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
+    await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                 require_password=True, receipt=x_vault_receipt)
 
     session = db.query(ChunkedUploadSession).filter(
         ChunkedUploadSession.id == session_id,
@@ -31863,6 +31924,7 @@ async def complete_chunked_upload(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
 ):
     """Assemble buffered chunks through the real encryption pipeline and create
     the File record. Rejects with the missing indices if any chunk is absent.
@@ -31887,7 +31949,7 @@ async def complete_chunked_upload(
 
     try:
         return await _complete_chunked_upload(
-            vault_id, session_id, request, current_user, db, x_vault_password, admit, its_name)
+            vault_id, session_id, request, current_user, db, x_vault_password, x_vault_receipt, admit, its_name)
     except HTTPException as refused:
         # Refused, it waits for its person, for as long as they like. It is not uploading: nobody else's list shows it,
         # and it keeps the name from nobody. The next finish takes the name again (_web_upload_name_lock). Busy (503)
@@ -31909,7 +31971,7 @@ async def complete_chunked_upload(
 
 
 async def _complete_chunked_upload(vault_id, session_id, request, current_user, db,
-                                   x_vault_password, admit, its_name):
+                                   x_vault_password, x_vault_receipt, admit, its_name):
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
     audit_logger = AuditLogger(db)
@@ -31917,7 +31979,8 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
     # door checks the password: a change committed between the two then fails that comparison, rather than becoming
     # the value the request is compared with.
     password_hash_before = _vault_credential_fingerprint(db, vault_id)
-    vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
+    vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                         require_password=True, receipt=x_vault_receipt)
 
     def _the_session(user):
         found = db.query(ChunkedUploadSession).filter(
@@ -32405,11 +32468,13 @@ async def list_resumable_uploads(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
 ):
     """List the caller's incomplete (resumable) upload sessions for this vault."""
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
-    await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
+    await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                 require_password=True, receipt=x_vault_receipt)
 
     now = datetime.utcnow()
     sessions = db.query(ChunkedUploadSession).filter(
@@ -32449,11 +32514,13 @@ async def get_upload_session(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
 ):
     """Status of one session plus the exact indices already received (for resume)."""
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
-    await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
+    await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                 require_password=True, receipt=x_vault_receipt)
 
     session = db.query(ChunkedUploadSession).filter(
         ChunkedUploadSession.id == session_id,
@@ -32488,11 +32555,13 @@ async def cancel_chunked_upload(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
 ):
     """Cancel a session and delete its buffered chunks."""
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
-    await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
+    await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                 require_password=True, receipt=x_vault_receipt)
 
     session = db.query(ChunkedUploadSession).filter(
         ChunkedUploadSession.id == session_id,
@@ -32656,6 +32725,7 @@ async def download_file(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
     purpose: Optional[str] = Query(None),
 ):
     """Download a file while exposing a cancellable, principal-bound operation.
@@ -32667,7 +32737,7 @@ async def download_file(
     spending the preview allowance instead of a download. Who may read stays a download's: a view-only share's
     recipient is refused here (view_only_ok=False). The preview route is what the web app uses now."""
     return await _serve_file(vault_id, file_id, request, file_password, current_user, db, x_vault_password,
-                             as_preview=(purpose == 'preview'), view_only_ok=False)
+                             as_preview=(purpose == 'preview'), view_only_ok=False, receipt=x_vault_receipt)
 
 
 @app.get("/vaults/{vault_id}/files/{file_id}/preview")
@@ -32681,6 +32751,7 @@ async def preview_file(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
 ):
     """The file's bytes for the browser to show, not to save: served inline and never cached, under a
     sandboxing Content-Security-Policy, every type a browser would run as plain text, recorded
@@ -32696,7 +32767,7 @@ async def preview_file(
     preview discloses the content as a download does and cannot stop copying; what the share's maker is told
     says so. A zero-knowledge vault's file is ciphertext either way."""
     return await _serve_file(vault_id, file_id, request, file_password, current_user, db, x_vault_password,
-                             as_preview=True, view_only_ok=True)
+                             as_preview=True, view_only_ok=True, receipt=x_vault_receipt)
 
 
 def _begin_anew(db) -> None:
@@ -32722,7 +32793,7 @@ def _whose_download(db, user, username: str) -> dict:
 
 
 async def _serve_file(vault_id, file_id, request, file_password, current_user, db, x_vault_password,
-                      *, as_preview: bool, view_only_ok: bool):
+                      *, as_preview: bool, view_only_ok: bool, receipt: Optional[str] = None):
     """Serve a file's bytes as a download or a preview (the two routes above)."""
     from app.services.activity_monitor import ProgressTracker
 
@@ -32754,6 +32825,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
             x_vault_password,
             require_password=True,
             allow_share=True,
+            receipt=receipt,
         )
         require_file_scope(db, current_user, vault_id, file_id)
         # A view-only share claim covers a preview, when its share lets view-only recipients view files, and
@@ -33369,11 +33441,8 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
         )
         return streaming_response
 
-    except (PasswordRequiredError, InvalidPasswordError) as e:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(e),
-        )
+    except (PasswordRequiredError, InvalidPasswordError):
+        raise                                       # answered with the vault's id: _file_service_error_handler
     except RateLimitExceededError as e:
         # Too many wrong vault or file passwords: refused before any password was read, with 429 as everywhere
         # else (the generic handler below answered it with 500). Like a wrong password, it keeps a burned share.
@@ -33487,7 +33556,8 @@ async def delete_file(
     request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    x_vault_password: Optional[str] = Header(None)
+    x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None)
 ):
     """
     Delete a file from a vault.
@@ -33499,7 +33569,8 @@ async def delete_file(
     
     try:
         # Verify vault access and password
-        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
+        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                             require_password=True, receipt=x_vault_receipt)
         # A path-scoped temp credential may only delete a file within its file/folder scope.
         require_file_scope(db, current_user, vault_id, file_id)
 
@@ -33549,11 +33620,8 @@ async def delete_file(
         # Too many wrong vault passwords: 429, as the application's own handler answers it (the catch-all
         # below would answer 500).
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
-    except (PasswordRequiredError, InvalidPasswordError) as e:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(e)
-        )
+    except (PasswordRequiredError, InvalidPasswordError):
+        raise                                       # answered with the vault's id: _file_service_error_handler
     except HTTPException:
         # Explicit HTTP errors (e.g. 404 cross-vault file) must propagate as-is
         # rather than be re-wrapped into a generic 500 below.
@@ -33587,6 +33655,7 @@ async def get_file_info(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
 ):
     """Read-only metadata for one file: dates, size, MIME, uploader/last-modifier usernames and
     (Standard vaults only) the stored plaintext SHA-256. Gated + scoped exactly like the listing;
@@ -33596,7 +33665,8 @@ async def get_file_info(
     vault_service = VaultService(db, permission_service)
     try:
         vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
-                                                             require_password=True, allow_share=True)
+                                                             require_password=True, allow_share=True,
+                                                             receipt=x_vault_receipt)
         # A path-scoped temp credential may only read info for a file within its scope.
         require_item_scope(db, current_user, vault_id, file_id)
 
@@ -33657,8 +33727,8 @@ async def get_file_info(
         # Too many wrong vault passwords: 429, as the application's own handler answers it (the catch-all
         # below would answer 500).
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
-    except (PasswordRequiredError, InvalidPasswordError) as e:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+    except (PasswordRequiredError, InvalidPasswordError):
+        raise                                       # answered with the vault's id: _file_service_error_handler
     except PermissionDeniedError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except (VaultNotFoundError, FolderNotFoundError, FileNotFoundError, ResourceNotFoundError):
@@ -33699,6 +33769,7 @@ async def preview_render_file(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
 ):
     """Render a Standard-vault text file (Markdown / HTML / source) to a SANITIZED, CSP-locked HTML
     document for display inside a fully sandboxed preview iframe.
@@ -33739,7 +33810,8 @@ async def preview_render_file(
         # becoming the value the request is compared with.
         password_hash_before = _vault_credential_fingerprint(db, vault_id)
         vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
-                                                             require_password=True, allow_share=False)
+                                                             require_password=True, allow_share=False,
+                                                             receipt=x_vault_receipt)
         # Rendering exposes the content: gate it with the download scopes, not merely see_files.
         require_file_scope(db, current_user, vault_id, file_id)
         require_download_scope(db, current_user, vault_id, file_id)
@@ -33807,8 +33879,8 @@ async def preview_render_file(
         resp.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
         resp.headers["X-Content-Type-Options"] = "nosniff"
         return resp
-    except (PasswordRequiredError, InvalidPasswordError) as e:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+    except (PasswordRequiredError, InvalidPasswordError):
+        raise                                       # answered with the vault's id: _file_service_error_handler
     except RateLimitExceededError as e:
         # Too many wrong file passwords: 429, as everywhere else (the clause below answered it with 404).
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
@@ -33837,7 +33909,8 @@ async def rename_file(
     request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    x_vault_password: Optional[str] = Header(None)
+    x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None)
 ):
     """
     Rename a file or folder in a vault.
@@ -33850,7 +33923,8 @@ async def rename_file(
     
     try:
         # Verify vault access and password
-        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
+        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                             require_password=True, receipt=x_vault_receipt)
         # A path-scoped temp credential may only rename a file/folder within its scope (this endpoint
         # is id-polymorphic — the id may be a file or a folder; rename keeps it in the same folder,
         # so the source check covers it).
@@ -33926,11 +34000,8 @@ async def rename_file(
         # Too many wrong vault passwords: 429, as the application's own handler answers it (the catch-all
         # below would answer 500).
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
-    except (PasswordRequiredError, InvalidPasswordError) as e:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(e)
-        )
+    except (PasswordRequiredError, InvalidPasswordError):
+        raise                                       # answered with the vault's id: _file_service_error_handler
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -33990,7 +34061,7 @@ class FolderMoveCopy(BaseModel):
 
 
 def _gate_move_copy_destination(db, vault_service, current_user, dest_vault_id, dest_folder_id,
-                                dest_password, caps, *, again=False, password_hash_before=None):
+                                dest_password, caps, *, again=False, password_hash_before=None, receipt=None):
     """Shared destination gate for move/copy: prove access + password to the destination vault, the
     scoped-temp caps hold on the destination, and (for a scoped temp) the destination folder — INCLUDING
     the vault root — is in scope. Returns the destination vault.
@@ -34002,7 +34073,7 @@ def _gate_move_copy_destination(db, vault_service, current_user, dest_vault_id, 
         dest_vault = _vault_again(db, current_user, dest_vault_id, password_hash_before)
     else:
         dest_vault = vault_service.get_vault(dest_vault_id, current_user, dest_password,
-                                             require_password=True)
+                                             require_password=True, receipt=receipt)
     for cap in caps:
         require_cap(current_user, dest_vault_id, cap)
     # Unconditional (NOT `if dest_folder_id is not None`): require_folder_scope denies the vault ROOT
@@ -34049,9 +34120,10 @@ def _vault_again(db, user, vault_id, password_hash_before, *, allow_share=False)
     vault = VaultService(db, PermissionService(db)).get_vault(
         vault_id, user, None, require_password=False, allow_share=allow_share)
     if _vault_credential_fingerprint(db, vault_id) != password_hash_before:
+        from app.core import vault_receipts
         raise PasswordRequiredError(
             "This vault's password changed in the meantime. Enter the password again.",
-            vault_id)
+            vault_id, vault_receipts.CHANGED)
     return vault
 
 
@@ -34097,7 +34169,9 @@ async def copy_file_endpoint(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
     x_dest_vault_password: Optional[str] = Header(None),
+    x_dest_vault_receipt: Optional[str] = Header(None),
     x_file_password: Optional[str] = Header(None),
 ):
     """Copy a file to another folder/vault, leaving the original. Standard vaults only (the server
@@ -34116,7 +34190,8 @@ async def copy_file_endpoint(
                 user, _ = _admitted_again(db, token, vault_id, source_password, "FILE_DOWNLOAD", "file.download")
             else:
                 # Source: access + password on the path vault.
-                vault_service.get_vault(vault_id, user, x_vault_password, require_password=True)
+                vault_service.get_vault(vault_id, user, x_vault_password,
+                                        require_password=True, receipt=x_vault_receipt)
             # The file is in scope, and belongs to the source vault: in this order, so that a credential limited to
             # some folders is not told whether a file outside them is there.
             require_item_scope(db, user, vault_id, file_id)
@@ -34126,7 +34201,8 @@ async def copy_file_endpoint(
             # Destination: access + password + the write cap + folder scope.
             _gate_move_copy_destination(db, vault_service, user, body.dest_vault_id, body.dest_folder_id,
                                         x_dest_vault_password, ["file.upload"], again=again,
-                                        password_hash_before=dest_password if again else None)
+                                        password_hash_before=dest_password if again else None,
+                                        receipt=x_dest_vault_receipt)
             # Overwriting a same-name file in the destination DELETES it, so it needs delete authority on
             # the DESTINATION vault — the client flag alone must not let an upload-only principal destroy
             # another user's file (same rule as every other replace path, _principal_can_replace_file).
@@ -34196,7 +34272,9 @@ async def move_file_endpoint(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
     x_dest_vault_password: Optional[str] = Header(None),
+    x_dest_vault_receipt: Optional[str] = Header(None),
     x_file_password: Optional[str] = Header(None),
 ):
     """Move a file. Within one vault this is a reparent (no re-encryption, no transfer slot); across
@@ -34215,14 +34293,16 @@ async def move_file_endpoint(
             if again:
                 user, _ = _admitted_again(db, token, vault_id, source_password, "FILE_DELETE", "file.delete")
             else:
-                vault_service.get_vault(vault_id, user, x_vault_password, require_password=True)
+                vault_service.get_vault(vault_id, user, x_vault_password,
+                                        require_password=True, receipt=x_vault_receipt)
             require_item_scope(db, user, vault_id, file_id)           # first, as a copy's
             if not db.query(File.id).filter(File.id == file_id, File.vault_id == vault_id,
                                             file_expiry.live_clause()).first():
                 raise HTTPException(status_code=404, detail="File not found in this vault")
             _gate_move_copy_destination(db, vault_service, user, body.dest_vault_id, body.dest_folder_id,
                                         x_dest_vault_password, ["file.upload"], again=again,
-                                        password_hash_before=dest_password if again else None)
+                                        password_hash_before=dest_password if again else None,
+                                        receipt=x_dest_vault_receipt)
             # Same rule as copy: overwriting a same-name file in the destination needs delete authority
             # there, not just the client flag.
             replace = ((body.replace_same_name or told is not None)
@@ -34308,13 +34388,15 @@ async def move_folder_endpoint(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
 ):
     """Move a folder within its vault (a reparent). Cross-vault folder moves are not supported yet."""
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
     audit_logger = AuditLogger(db)
     try:
-        await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
+        await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                     require_password=True, receipt=x_vault_receipt)
         # The scope first: a scoped credential is not told whether a folder outside it is there.
         require_item_scope(db, current_user, vault_id, folder_id)
         if not db.query(Folder.id).filter(Folder.id == folder_id, Folder.vault_id == vault_id).first():
@@ -34353,6 +34435,7 @@ async def copy_folder_endpoint(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
 ):
     """Recursively copy a folder (its files + subfolders) within its vault. Standard vaults only;
     cross-vault folder copies are not supported yet."""
@@ -34369,7 +34452,8 @@ async def copy_folder_endpoint(
             if again:
                 user, _ = _admitted_again(db, token, vault_id, password, "FOLDER_MANAGE", "folder.create")
             else:
-                vault_service.get_vault(vault_id, user, x_vault_password, require_password=True)
+                vault_service.get_vault(vault_id, user, x_vault_password,
+                                        require_password=True, receipt=x_vault_receipt)
             # The scope first, as in a move.
             require_item_scope(db, user, vault_id, folder_id)
             if not db.query(Folder.id).filter(Folder.id == folder_id, Folder.vault_id == vault_id).first():
@@ -34442,7 +34526,8 @@ async def create_folder(
     request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    x_vault_password: Optional[str] = Header(None)
+    x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None)
 ):
     """
     Create a folder in a vault.
@@ -34461,7 +34546,8 @@ async def create_folder(
     
     try:
         # Verify vault access and password
-        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
+        vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                             require_password=True, receipt=x_vault_receipt)
         
         # Extract folder data
         folder_name = folder_data.get('name')
@@ -34597,11 +34683,8 @@ async def create_folder(
         # Too many wrong vault passwords: 429, as the application's own handler answers it (the catch-all
         # below would answer 500).
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
-    except (PasswordRequiredError, InvalidPasswordError) as e:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(e)
-        )
+    except (PasswordRequiredError, InvalidPasswordError):
+        raise                                       # answered with the vault's id: _file_service_error_handler
     except DuplicateNameError as e:
         # Same-name folder already exists in this parent (pre-check or unique-index race).
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
@@ -34639,7 +34722,8 @@ async def delete_folder(
     request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    x_vault_password: Optional[str] = Header(None)
+    x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None)
 ):
     """Delete a folder and everything inside it (recursive, secure file wipe). When a file in it
     cannot be deleted, the delete stops there and answers 409: the folder is kept, with that file and
@@ -34650,7 +34734,8 @@ async def delete_folder(
     audit_logger = AuditLogger(db)
     try:
         password_before = _vault_credential_fingerprint(db, vault_id)       # before the check, as a move reads it
-        await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
+        await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                     require_password=True, receipt=x_vault_receipt)
         # A path-scoped temp credential may only delete a folder (subtree) within its scope.
         require_folder_scope(db, current_user, vault_id, folder_id)
         # folder deletion recursively wipes every file in the subtree — require DELETE
@@ -34733,8 +34818,8 @@ async def delete_folder(
         # Too many wrong vault passwords: 429, as the application's own handler answers it (the catch-all
         # below would answer 500).
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
-    except (PasswordRequiredError, InvalidPasswordError) as e:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+    except (PasswordRequiredError, InvalidPasswordError):
+        raise                                       # answered with the vault's id: _file_service_error_handler
     except HTTPException:
         raise
     except PermissionDeniedError as e:
@@ -34788,6 +34873,7 @@ async def zk_seal_names(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
 ):
     """Seal legacy plaintext names of EXISTING zero-knowledge objects with the client's
     ciphertext. Only converts a still-plaintext (unsealed) row to its encrypted form; an
@@ -34796,7 +34882,8 @@ async def zk_seal_names(
     from app.core.security import is_zk_sealed_name
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
-    vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
+    vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                         require_password=True, receipt=x_vault_receipt)
     if not _is_zk_vault(vault):
         raise HTTPException(status_code=400, detail="Name sealing applies only to zero-knowledge vaults")
     permission_service.require_vault_permission(current_user, vault_id, VaultPermissionEnum.WRITE)

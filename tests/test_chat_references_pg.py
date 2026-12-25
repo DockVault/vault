@@ -446,7 +446,7 @@ def _team(w, monkeypatch, owner, *others):
     with w.factory() as db:
         cid = chat.create_group(db, _me(db, owner), "Team", list(others)).id
     fid = _file(w, vault, "terms.pdf")
-    monkeypatch.setattr(chat, "_check_files", lambda db, me, conv, files, passwords: [
+    monkeypatch.setattr(chat, "_check_files", lambda db, me, conv, files, passwords, receipts=None: [
         chat.Source(vault, fid, "terms.pdf", "application/pdf", 5)])
     monkeypatch.setattr(chat, "_refuse_strangers_for_files", lambda db, me, others: None)
     return cid, vault, fid

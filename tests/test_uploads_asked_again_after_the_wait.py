@@ -88,7 +88,7 @@ class _World:
             def __init__(self, db, ps):
                 self.db = db
 
-            def get_vault(self, vault_id, user, password, require_password=False, allow_share=False):
+            def get_vault(self, vault_id, user, password, require_password=False, allow_share=False, receipt=None):
                 if world.change_at_door and not world.waited:
                     world.hash = "a new hash"
                 if ask("vault"):

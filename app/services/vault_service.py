@@ -249,11 +249,14 @@ class FileNotFoundError(FileServiceError):
 
 
 class PasswordRequiredError(FileServiceError):
-    """Raised when password is required but not provided. ``vault_id``: the vault that asked for its own."""
+    """Raised when password is required but not provided. ``vault_id``: the vault that asked for its own. ``reason``,
+    ``hours``: why a receipt sent in its place, which was good once, is not any more (app/core/vault_receipts.py)."""
 
-    def __init__(self, message="", vault_id=None):
+    def __init__(self, message="", vault_id=None, reason=None, hours=None):
         super().__init__(message)
         self.vault_id = vault_id
+        self.reason = reason
+        self.hours = hours
 
 
 class InvalidPasswordError(FileServiceError):
@@ -1040,6 +1043,7 @@ class VaultService:
         vault_password: Optional[str] = None,
         require_password: bool = False,
         allow_share: bool = False,
+        receipt: Optional[str] = None,
     ) -> Vault:
         """
         Get a vault with access verification.
@@ -1057,6 +1061,9 @@ class VaultService:
                 A password-protected vault is still refused for a share grant (the
                 permission layer declines it, and the password gate below blocks file
                 access without the real password / a temp passcode).
+            receipt: An open receipt the vault's password gave (app/core/vault_receipts.py), in the password's place.
+                Handed on only by the routes for which one is enough: never where the password itself is asked for
+                (deleting the vault, changing its password).
 
         Returns:
             Vault object
@@ -1091,12 +1098,24 @@ class VaultService:
         if allow_share:
             self.permission_service.stamp_share_scope(user, vault)
 
+        # A receipt of this sign-in stands for the password it was given for: nothing is hashed, and it opens the vault
+        # also while the wrong attempts are used up, as it cannot be guessed. One that is no good is not a wrong
+        # attempt; alone it is refused, and with a password beside it the password decides.
+        opened = False
+        if vault.password_hash and receipt:
+            from app.core import vault_receipts
+            looked = vault_receipts.look(receipt, vault_receipts.OPEN, sign_in=getattr(user, "_sign_in_id", None),
+                                         vault_id=vault.id, user_id=user.id, password_hash=vault.password_hash)
+            opened = looked.good
+            if not opened and not vault_password and not current_vault_passcode():
+                raise PasswordRequiredError("Vault password is required", vault_id, looked.reason, looked.hours)
+
         # Password / passcode gate for a password-protected vault. On file access (require_password) a
         # real password OR a temp-credential passcode is required; on a metadata read a supplied
         # password is soft-verified. BOTH checks share the same inline, failure-only, fixed-window rate
         # counter so neither is an unthrottled brute-force surface (the soft-verify path used to be
         # un-throttled). Skipped entirely for a metadata read with no password supplied.
-        if vault.password_hash and (require_password or vault_password):
+        if vault.password_hash and not opened and (require_password or vault_password):
             rate_key = f"rate_limit:vault:{vault_id}:{user.id}"
             from app.core import rate_limit_settings
             from app.core import vault_attempt_throttle

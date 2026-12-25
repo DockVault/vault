@@ -316,7 +316,7 @@ def route(world, monkeypatch):
         def __init__(self, db, _perms):
             self.db = db
 
-        def get_vault(self, vault_id, user, password, require_password=False):
+        def get_vault(self, vault_id, user, password, require_password=False, receipt=None):
             return world.db.get(m.Vault, vault_id)
 
         def delete_vault_rows(self, vault_id, user, opened_with=None):

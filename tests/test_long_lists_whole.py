@@ -541,9 +541,17 @@ def test_what_ends_while_a_list_waits_is_not_shown(signed_in, monkeypatch, who, 
     w = signed_in
     w.who = who
     monkeypatch.setattr(ll, "AT_ONCE_ROWS", IN_A_THREAD)
-    with pytest.raises(HTTPException) as refused:
+    with pytest.raises((HTTPException, api.PasswordRequiredError)) as refused:
         run_coroutine(_changed_while_it_waits(w, lambda db: _list(w, db, who, w.top), change, between))
-    assert refused.value.status_code == status, refused.value.detail
+    assert _answered(refused.value)[0] == status, refused.value
+
+
+def _answered(refused):
+    """What the person is answered: a vault's refusal of the password goes to the one handler for it whole."""
+    if isinstance(refused, HTTPException):
+        return refused.status_code, {"detail": refused.detail}
+    answer = run_coroutine(api._file_service_error_handler(None, refused))
+    return answer.status_code, json.loads(answer.body)
 
 
 def test_a_password_set_while_the_door_looks_at_the_old_one_is_not_taken_for_the_one_that_was_right(signed_in,
@@ -561,9 +569,10 @@ def test_a_password_set_while_the_door_looks_at_the_old_one_is_not_taken_for_the
     monkeypatch.setattr(api.VaultService, "get_vault", door)
     with w.factory() as db:
         answer = run_coroutine(_list(w, db, "olga", w.top))
-    with pytest.raises(HTTPException) as refused:
+    with pytest.raises(api.PasswordRequiredError) as refused:
         _got(answer)
-    assert refused.value.status_code == 401 and "changed in the meantime" in refused.value.detail
+    status, said = _answered(refused.value)
+    assert status == 401 and "changed in the meantime" in said["detail"] and said["reason"] == "password_changed"
 
 
 def test_a_list_that_waited_is_the_one_of_now(signed_in, monkeypatch):

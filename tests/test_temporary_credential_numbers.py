@@ -364,7 +364,7 @@ class _OneVault:
     def __init__(self, db, permission_service):
         pass
 
-    def get_vault(self, vault_id, user, password, require_password=False):
+    def get_vault(self, vault_id, user, password, require_password=False, receipt=None):
         return _OneVault.vault
 
 

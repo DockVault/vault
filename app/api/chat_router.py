@@ -623,6 +623,8 @@ class NewMessage(BaseModel):
     files: List[FileRef] = Field(default_factory=list, max_length=60)
     # The passwords of the password-protected vaults the files come from, by vault id. Never logged or stored.
     vault_passwords: dict = Field(default_factory=dict)
+    # Or the open receipt a vault's password gave (app/core/vault_receipts.py), by vault id.
+    vault_receipts: dict = Field(default_factory=dict)
 
 
 class MessageChange(BaseModel):
@@ -648,10 +650,10 @@ def list_messages(conversation_id: uuid.UUID, before: Optional[int] = Query(None
 @router.post("/chat/conversations/{conversation_id}/messages")
 def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
                  current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Write a message. With ``files`` (Standard vaults the caller may read; ``vault_passwords`` for those with a
-    password), each other member gets a copy in their main vault's Shared folder, made just after the answer. In a
-    secure room's channel ``files`` are files of the room's vaults, which the message points at where they are (no
-    copy, no password). A retry with the same ``client_id`` answers the message already written."""
+    """Write a message. With ``files`` (Standard vaults the caller may read; ``vault_passwords`` or
+    ``vault_receipts`` for those with a password), each other member gets a copy in their main vault's Shared folder,
+    made just after the answer. In a secure room's channel ``files`` are files of the room's vaults, which the message
+    points at where they are (no copy, no password). A retry with the same ``client_id`` answers the message already written."""
     _ready_in(current_user)
     if body.client_id:
         # A retry of a message already written (its answer lost) is answered with it, before any charge or second
@@ -677,12 +679,13 @@ def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
             # room's channel is shared with no one: it stays where it is, for those who read it already.
             from app.api.api_server import _enforce_step_up
             _enforce_step_up(db, current_user, request, "share.create")
-    passwords = {str(k): v for k, v in (body.vault_passwords or {}).items()
-                 if isinstance(v, str) and len(v) <= 1024 and len(str(k)) <= 64}
+    passwords, receipts = ({str(k): v for k, v in (given or {}).items()
+                            if isinstance(v, str) and len(v) <= 1024 and len(str(k)) <= 64}
+                           for given in (body.vault_passwords, body.vault_receipts))
     try:
         posted = chat.post(db, current_user, conversation_id, body.text, client_id=body.client_id,
                            reply_to=body.reply_to, files=[(f.vault_id, f.file_id) for f in body.files],
-                           passwords=passwords)
+                           passwords=passwords, receipts=receipts)
     except chat.ChatError as exc:
         _raise(exc)
     msg, conv = posted.message, posted.conversation

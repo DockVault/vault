@@ -580,7 +580,7 @@ def test_a_file_sent_in_a_chat_keeps_the_id_it_pointed_at_on_every_row(place, mo
     with w.factory() as db:
         cid = chat.create_group(db, _me(db, w.ada), "Team", [w.bob]).id
     sent = _file(w, vault, "terms.pdf")
-    monkeypatch.setattr(chat, "_check_files", lambda db, me, conv, files, passwords: [
+    monkeypatch.setattr(chat, "_check_files", lambda db, me, conv, files, passwords, receipts=None: [
         chat.Source(vault, sent, "terms.pdf", "application/pdf", 5)])
     monkeypatch.setattr(chat, "_refuse_strangers_for_files", lambda db, me, others: None)
     with w.factory() as db:

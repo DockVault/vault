@@ -79,7 +79,7 @@ def test_no_vault_password_or_passcode_is_checked_on_the_event_loop():
         # hashes nothing.
         assert _name(call) != "_admitted" or fn == "move_receiver_files_to_main_vault", \
             f"{fn} checks its vaults at the door on the event loop"
-    assert len(checked) == 20, checked
+    assert len(checked) == 21, checked
 
 
 @pytest.mark.parametrize("route", ["_self_signup", "_accept_invite", "second_factor_login_verify"])
@@ -226,7 +226,7 @@ class _Service:
     def __init__(self):
         self.seen = []
 
-    def get_vault(self, vault_id, user, vault_password=None, require_password=False, allow_share=False):
+    def get_vault(self, vault_id, user, vault_password=None, require_password=False, allow_share=False, receipt=None):
         from app.services.vault_service import current_vault_passcode
         self.seen.append((threading.get_ident(), vault_password, current_vault_passcode(), require_password))
         return "the vault"

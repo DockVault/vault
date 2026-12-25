@@ -112,7 +112,7 @@ class _World:
             def __init__(self, db, ps):
                 self.db = db
 
-            def get_vault(self, vault_id, user, password, require_password=False, allow_share=False):
+            def get_vault(self, vault_id, user, password, require_password=False, allow_share=False, receipt=None):
                 world.db.checked_out()
                 which = world.which[vault_id]
                 if world.change_at_door == which and not world.waited:

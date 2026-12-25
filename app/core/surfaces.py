@@ -360,6 +360,7 @@ ROUTES = {
     "GET /vaults/{vault_id}": USER,
     "PATCH /vaults/{vault_id}": USER,
     "POST /vaults/{vault_id}/delete": USER,
+    "POST /vaults/{vault_id}/receipts": USER,
     "DELETE /vaults/{vault_id}/favorite": USER,
     "PUT /vaults/{vault_id}/favorite": USER,
     "PUT /vaults/{vault_id}/group": USER,
