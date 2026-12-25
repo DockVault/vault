@@ -443,7 +443,7 @@ out({ watch: Object.keys(watch).sort(), back, strange,
 def test_the_next_page_says_what_was_lost_with_the_session_by_either_way():
     """A message being written, a download under way, something still being saved under Your account: by the tab's
     storage, and by the tab's name when a refusal has emptied that. The name can add these three sentences and nothing
-    else. After a new password it can add a fourth: that passkeys go on signing in, which the storage names.
+    else. After a new password it can add a fourth: that the account keeps its passkeys, which the storage names.
     Mutation: the download left out of either way: caught."""
     keys = _slice("let _endedReason = '';", "// How long a sign-out waits for the notices")
     out = _node(r"""
@@ -485,8 +485,9 @@ out(got);
     assert out == {
         "save": {"kept": changed, "named": changed, "note": {"c": "password_changed", "t": False, "s": True}},
         "passkeys": {"kept": "Your password was changed. Sign in again. Your account keeps 1 passkey: Mac.",
-                     "named": "Your password was changed. Sign in again. Your passkeys still sign you in without the "
-                              "password. Look at them under Your account.",
+                     "named": "Your password was changed. Sign in again. Your account keeps its passkeys. Look at them "
+                              "under Your account. If the sign-in asks for a passkey you do not have, tell whoever "
+                              "runs this vault at once.",
                      "note": {"c": "password_changed", "t": False, "k": True}},
         "ended": {"kept": f"{ran_out} {lost}", "named": f"{ran_out} {lost}",
                   "note": {"c": "ran_out", "t": False, "u": True}},
@@ -527,6 +528,33 @@ out({ said, carriedOn: [a, b, c] });
     assert out == {"said": [[None, "Your session has ended. Sign in again."], [None, "User account is locked"],
                             [None, "Your session has ended. Sign in again."]],
                    "carriedOn": [False, False, False]}
+
+
+def test_a_request_refused_beside_the_persons_own_new_password_waits_for_what_the_vault_answered():
+    """The new password ends the session, and its own notice makes the page ask for something, which is refused before
+    the answer to the password is here. That answer names the passkeys that stay, which the sign-in screen has to say.
+    Any other end is told at once, and one whose answer never comes after three seconds. Mutations: not waited for;
+    waited for whatever ended the session."""
+    waits = _slice("const PASSWORD_ANSWER_WAIT_MS", "// The server closed the socket for its session")
+    out = _node(r"""
+const said = [], timers = [];
+globalThis.setTimeout = (fn, ms) => { timers.push([ms, fn]); return 0; };
+globalThis.logout = (how, reason) => { said.push(reason); authToken = null; };
+let saving = true, answered;
+globalThis.AccountSaves = { has: (form) => form === 'password' && saving,
+                            all: () => new Promise((done) => { answered = done; }) };
+const steps = [];
+const refused = (why) => { authToken = mine; _signOutRefused(mine, 401, 'Session has been terminated.', 0, why); };
+const CHANGED = 'Your password was changed. Sign in again.', LOCKED = 'Your account was locked. Ask an administrator.';
+refused(CHANGED); await settle(); steps.push(said.length);
+saving = false; answered(); await settle(); steps.push(said.length);
+saving = true; refused(LOCKED); await settle(); steps.push(said.length);
+refused(CHANGED); await settle(); steps.push(said.length);
+timers.filter(([ms]) => ms === 3000).pop()[1](); await settle(); steps.push(said.length);
+out({ steps, said });
+""", REASONS, waits, REQUESTS, without_watch=True)
+    changed, locked = "Your password was changed. Sign in again.", "Your account was locked. Ask an administrator."
+    assert out == {"steps": [0, 1, 2, 2, 3], "said": [changed, locked, changed]}
 
 
 def test_a_refusal_carries_on_only_with_a_renewal_of_its_own_sign_in():

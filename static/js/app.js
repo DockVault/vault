@@ -1332,6 +1332,8 @@ function showLoading(element, message = 'Loading...') {
 // ended on the page, may be sent again with it (_mayResendWith).
 // `why`: what the answer says ended the session (_whySessionEnded), '' for nothing.
 async function _signOutRefused(token, status, detail, sentEnded, why) {
+    const mine = why && why === SIGNED_OUT_REASONS.password_changed ? ownPasswordAnswered() : null;
+    if (mine) await mine;
     if (window.SessionWatch && typeof SessionWatch.refusedSession === 'function') {
         const carriedOn = await SessionWatch.refusedSession(token, status, detail, why);
         return !!carriedOn && _mayResendWith(token, sentEnded);
@@ -13405,20 +13407,26 @@ function appSocketTaken(ws, line) {
     appSocketSignedIn();
 }
 
+// A new password this page has just sent ends its session too. Its answer says what the sign-in screen has to tell of
+// the passkeys that stay, and may come a moment after the page hears of the end: from the socket, or from a request
+// beside it that is refused. So it is waited for before the page signs out, a few seconds at most. null: none comes.
+const PASSWORD_ANSWER_WAIT_MS = 3000;
+function ownPasswordAnswered() {
+    if (!window.AccountSaves || !window.AccountSaves.has('password')) return null;
+    return Promise.race([window.AccountSaves.all(),
+        new Promise((resolve) => setTimeout(resolve, PASSWORD_ANSWER_WAIT_MS))]);
+}
+
 // The server closed the socket for its session: the page asks it for the account now, and signs out with the reason
 // when that is refused too (static/js/session-watch.js, endedElsewhere), rather than at its next request, up to a
 // minute later. A session renewed meanwhile, in this tab or another, goes on, and so does the try to connect again,
-// which a sign-out stops. A new password this page has just sent ends the session too, and its answer, which says
-// what the sign-in screen has to tell, may come a moment after this: it is waited for.
-const PASSWORD_ANSWER_WAIT_MS = 3000;
+// which a sign-out stops.
 async function appSocketSessionEnded() {
     const watch = window.SessionWatch;
     const token = authToken;
     if (!token || !watch || typeof watch.endedElsewhere !== 'function') return;
-    if (window.AccountSaves && window.AccountSaves.has('password')) {
-        await Promise.race([window.AccountSaves.all(),
-            new Promise((resolve) => setTimeout(resolve, PASSWORD_ANSWER_WAIT_MS))]);
-    }
+    const answer = ownPasswordAnswered();
+    if (answer) await answer;
     watch.endedElsewhere(token).catch(() => { /* asked again at the next refusal */ });
 }
 
