@@ -117,28 +117,30 @@ def _passkey(db, user, **state):
 
 def test_an_account_with_passkeys_is_told_they_sign_in_without_the_password(db, told, monkeypatch):
     """Whoever had the account may have added one, and it lasts: a new password is no answer to it. Only the ones that
-    sign the account in by themselves are counted: a retired one, one that never checked the person and one that comes
-    after the password are not, nor is another account's."""
+    sign the account in by themselves are counted: a retired one, one that never checked the person and one that is a
+    way in only after the password are not, nor is another account's. (Where the sign-in asks for a passkey, those it
+    asks for are named too: test_the_next_sign_in_asks_for_a_passkey.py.)"""
     from datetime import datetime
+    monkeypatch.setattr(api, "_login_second_factor_in_effect", lambda db, user: False)
     alice, bob = _user(db, "alice"), _user(db, "bob")
     _passkey(db, bob)
     for state in ({"retired_at": datetime(2026, 11, 1)}, {"uv_initialized": False}, {"discoverable": False},
                   {"rp_id": "old.example.test"}):
         _passkey(db, alice, **state)
     api._remind_of_ssh_keys(db, alice)
-    assert told == [] and api._passkeys_that_sign_in_alone(db, alice) == []
+    assert told == [] and api._passkeys_after_a_password(db, alice) == ([], None)
     with monkeypatch.context() as off:                      # one that never checked the person comes after the password
         off.setattr("app.core.webauthn_settings.require_uv", lambda: False)
-        assert api._passkeys_that_sign_in_alone(db, alice) == []
+        assert api._passkeys_after_a_password(db, alice) == ([], None)
     _passkey(db, alice, label="Mac", created_at=datetime(2026, 12, 3, 9))
     api._remind_of_ssh_keys(db, alice)
     ((ids, ntype, title, body, target),) = told
     assert ids == [str(alice.id)] and ntype == "account_changed" and target == "#profile/sign-in"
     assert title == "Your account keeps its passkeys"
     # By its name and the day it was added: the one somebody else made is told from the others by that.
-    assert ('Your account has 1 passkey: "Mac" (added on 3 December 2026). It still signs you in without the password'
-            in body)
-    assert "a new password does not remove a passkey" in body and "remove any you do not recognise" in body
+    assert body == ('Your password was reset. Your account has 1 passkey: "Mac" (added on 3 December 2026). A new '
+                    "password does not remove a passkey. It still signs you in without the password. If you do not "
+                    "know it, sign in and remove it under Your account.")
     # One from the offer signs in alone just the same.
     _passkey(db, alice, asked_after_password=False, label="Windows computer", created_at=datetime(2026, 12, 9, 9))
     _key(db, alice, "laptop")
@@ -147,7 +149,8 @@ def test_an_account_with_passkeys_is_told_they_sign_in_without_the_password(db, 
     _ids, _ntype, title, body, target = told[-1]
     assert title == "Your account keeps its passkeys, SSH keys and devices" and target == "#profile/sign-in"
     assert body.startswith('Your password was changed. Your account has 2 passkeys: "Mac" (added on 3 December 2026) '
-                           'and "Windows computer" (added on 9 December 2026). They still sign you in ')
+                           'and "Windows computer" (added on 9 December 2026). A new password does not remove a '
+                           "passkey. They still sign you in ")
     assert "Your account has 1 SSH key." in body and "Your account also has 1 registered device." in body
 
 
@@ -180,12 +183,16 @@ def test_whoever_sets_a_new_password_is_told_there_and_then_which_passkeys_go_on
     db.commit()
     monkeypatch.setattr(api, "_sessions_turn", lambda db, user_id: None)
     _passkey(db, alice, asked_after_password=False, label="Mac", created_at=datetime(2026, 12, 3, 9))
-    _passkey(db, alice, discoverable=False, label="comes after the password")
-    stay = [{"label": "Mac", "created_at": "2026-12-03T09:00:00Z"}]
-    assert _change(db, alice, sftp_enabled=not bool(alice.sftp_enabled)).passkeys_that_stay is None
-    assert _change(db, alice, new_password="Mine-Now-8x!").passkeys_that_stay == stay
+    _passkey(db, alice, asked_after_password=False, discoverable=False, label="comes after the password")
+    stay = [{"label": "Mac", "created_at": "2026-12-03T09:00:00Z", "alone": True, "asked": False}]
+    says = ("It still signs you in without the password. If you do not know it, sign in and remove it under Your "
+            "account.")
+    unchanged = _change(db, alice, sftp_enabled=not bool(alice.sftp_enabled))
+    assert unchanged.passkeys_that_stay is None and unchanged.passkeys_say is None
+    changed = _change(db, alice, new_password="Mine-Now-8x!")
+    assert changed.passkeys_that_stay == stay and changed.passkeys_say == says
     token = _link(db, alice, created_by=None, made_by_other=False)
-    assert _use(db, token) == {"ok": True, "passkeys_that_stay": stay}
+    assert _use(db, token) == {"ok": True, "passkeys_that_stay": stay, "passkeys_say": says}
     with pytest.raises(HTTPException) as used:
         _use(db, token)
     assert used.value.status_code == 404 and "Mac" not in str(used.value.detail)
@@ -194,10 +201,11 @@ def test_whoever_sets_a_new_password_is_told_there_and_then_which_passkeys_go_on
     def by_ada(**fields):
         return run_coroutine(api.update_user(user_id=alice.id, user_update=api.UserUpdate(**fields), current_user=ada,
                                              db=db, request=_request()))
-    assert by_ada(password="Admin-Chosen-8x!").passkeys_that_stay == stay
+    chosen = by_ada(password="Admin-Chosen-8x!")
+    assert chosen.passkeys_that_stay == stay and chosen.passkeys_say is None     # that is said to the owner
     assert by_ada(sftp_enabled=not bool(alice.sftp_enabled)).passkeys_that_stay is None
     # What an administrator who approves a colleague's change is answered with (_approve_credential_change).
-    assert _set_by(db, ada, alice) == {"passkeys_that_stay": stay} and _set_by(db, ada, bob) == {}
+    assert _set_by(db, ada, alice)["passkeys_that_stay"] == stay and _set_by(db, ada, bob) == {}
 
 
 def test_the_answer_to_a_new_password_stands_when_the_passkeys_cannot_be_read(db, world, monkeypatch):  # noqa: F811
@@ -205,16 +213,22 @@ def test_the_answer_to_a_new_password_stands_when_the_passkeys_cannot_be_read(db
 
     def broken(*_a, **_k):
         raise RuntimeError("the passkeys cannot be read")
-    monkeypatch.setattr(api, "_passkeys_that_sign_in_alone", broken)
+    monkeypatch.setattr(api, "_passkeys_after_a_password", broken)
     assert _change(db, alice, new_password="Mine-Now-8x!").passkeys_that_stay is None
 
 
-def test_whose_passkey_comes_after_the_password_is_told_of_none(db, told):
+def test_whose_passkey_comes_after_the_password_reads_that_the_next_sign_in_asks_for_it(db, told, monkeypatch):
+    """An administrator's passkey is not said to sign in without the password. It is named all the same: where it is a
+    stranger's, the new password opens nothing for its owner."""
     ada = _user(db, "ada")
     ada.role = RoleEnum.ADMIN
     _passkey(db, ada)
     api._remind_of_ssh_keys(db, ada)
-    assert told == []
+    ((_ids, _ntype, _title, body, _target),) = told
+    assert "The next sign-in asks for it." in body and "without the password" not in body
+    monkeypatch.setattr(api, "_login_second_factor_in_effect", lambda db, user: False)
+    api._remind_of_ssh_keys(db, ada)
+    assert len(told) == 1                               # nothing asks for it, and it opens nothing by itself
 
 
 def _device(db, user, **state):

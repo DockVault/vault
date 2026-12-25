@@ -230,7 +230,7 @@ def test_a_reset_link_without_the_choice_leaves_them_as_before(db):
     ada, anna = _user(db, "ada", RoleEnum.ADMIN), _broken_into(db)
     made = _link(db, ada, anna, factors=False)
     assert "second_factors_removed" not in made and _left(db, anna)["keys"] == 2 and _left(db, anna)["sessions"] == 1
-    assert _use(db, made).keys() == {"ok", "passkeys_that_stay"}
+    assert _use(db, made).keys() == {"ok", "passkeys_that_stay", "passkeys_say"}
     assert _left(db, anna)["keys"] == 2
     assert _rows(db, "password_reset_completed") == [{"link_made_by_other": True}]
 

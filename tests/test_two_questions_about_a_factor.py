@@ -102,6 +102,8 @@ PLACES = {
     (API, "_passkey_removal_says"): OWED,               # does the password go alone once this key is gone?
     (API, "_passkey_only_factor_says"): BOTH,           # one key is asked for, and there is nothing else to show
     (API, "_passkeys_by_name"): ONLY_SHOWS,             # after a new password, at a held set-up, at a promotion
+    (API, "_passkey_in_the_way"): OWED,                 # does the next sign-in stop at a passkey?
+    (API, "_passkeys_after_a_password"): OWED,          # which of them does it ask for?
     ("app/core/passkey_sessions.py", "<module>"): THE_KEY,  # with which key a session was made
     ("app/core/passkey_sessions.py", "still_there"): THE_KEY,       # is the one a sign-in began with still held?
     # a demand for a factor that the password alone would still lead to setting up: the offered key becomes it
@@ -492,7 +494,8 @@ def test_an_administrator_taking_the_real_key_away_leaves_the_next_one_to_be_set
     assert done["left_without_a_factor"] is True and h.user.second_factor_reset_at is not None
     # It still signs in, and becomes the factor at its first sign-in: whoever took the real one away is told of it by
     # its name and its day, and so is the owner, in place of "your account's last second factor".
-    assert done["passkeys_that_stay"] == [{"label": offered.label, "created_at": offered.created_at.isoformat() + "Z"}]
+    assert done["passkeys_that_stay"] == [{"label": offered.label, "created_at": offered.created_at.isoformat() + "Z",
+                                           "alone": True, "asked": False}]
     title, said = h.S._credential_change_notice(cc.PASSKEY, done)
     assert title == "A passkey was removed from your account"
     named = f'"{offered.label}"' if offered.label else "one without a name"

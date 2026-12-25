@@ -572,8 +572,9 @@ def test_the_owner_is_advised_by_who_made_the_change(monkeypatch):
     api = types.SimpleNamespace(
         _notify_users=lambda ids, kind, title, body, target: said.append(body),
         _fire_action_email=lambda db, key, **k: mailed.append(k["action_context"]["change"]),
-        _change_time_text=lambda: "now")
+        _change_time_text=lambda: "now", _whom_to_tell=lambda db, user: whom)
     monkeypatch.setattr(sso_router, "_api", lambda: api)
+    whom = "an administrator"
     alice = _user()
     sso_router._tell_owner(None, alice, None, "t", "You unlinked your account from Contoso.", removed=True)
     sso_router._tell_owner(None, alice, None, "t", "You linked Contoso.")
@@ -588,6 +589,9 @@ def test_the_owner_is_advised_by_who_made_the_change(monkeypatch):
                     "root unlinked your account from Contoso. If you did not expect this, ask an administrator.",
                     "You linked Contoso. If you did not do this, tell an administrator at once.",
                     "You unlinked your account from Contoso. If you did not do this, tell an administrator at once."]
+    whom = "the person who runs the server"     # to the only administrator, whom no other can help
+    sso_router._tell_owner(None, alice, None, "t", "You linked Contoso.")
+    assert said[-1] == "You linked Contoso. If you did not do this, tell the person who runs the server at once."
     assert mailed == said                       # the email carries the same advice as the notice
 
 

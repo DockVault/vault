@@ -237,6 +237,26 @@ out({ one: await said([key('k-1', 'phone'), key('k-2', 'Windows computer', quiet
     assert got["six"] == "7 passkeys: “a”, “b”, “c”, “d”, “e” and 2 more"
 
 
+def test_an_administrator_reads_of_each_kept_passkey_how_it_signs_in():
+    """After a password an administrator set: which sign in without it (``alone``), and whether the next sign-in with
+    it asks for one (``asked``). One that does only that is not said to sign in by itself."""
+    got = _node(r"""
+const key = (label, alone, asked) => ({ label, created_at: null, alone, asked });
+out([[key('Mac', false, true)], [key('Mac', true, true)], [key('Mac', true, true), key('phone', false, true)],
+     [key('Mac', true, false), key('phone', true, false)]].map((keys) => passkeysThatStay('carol', keys)));
+""")
+    ends = ", lock the account now. That throws a stranger out at once. "
+    assert [said[:said.index("To remove a passkey")] for said in got] == [
+        "carol’s account keeps 1 passkey: “Mac”. The next sign-in with the password asks for it. If carol does not "
+        "know it" + ends,
+        "carol’s account keeps 1 passkey: “Mac”. It signs in without the password. The next sign-in with the password "
+        "asks for it. If carol does not know it" + ends,
+        "carol’s account keeps 2 passkeys: “Mac” and “phone”. 1 of them signs in without the password. The next "
+        "sign-in with the password asks for one of them. If carol does not know one of them" + ends,
+        "carol’s account keeps 2 passkeys: “Mac” and “phone”. They sign in without the password. If carol does not "
+        "know one of them" + ends]
+
+
 def test_a_removal_promises_an_emailed_code_only_where_the_vault_can_send_one():
     """A removal holds the key to the account's zero-knowledge vaults for up to 14 days. A code sent by email
     releases it sooner, but only where the vault sends email and the account has an address to send it to;

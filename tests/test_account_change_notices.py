@@ -140,6 +140,7 @@ def test_somebody_made_an_administrator_reads_which_passkeys_their_account_has(s
     monkeypatch.setattr(webauthn_settings, "usable_passkeys", lambda db, user_id, **kw: 2)
     monkeypatch.setattr(webauthn_settings, "why_a_key_is_no_factor", lambda db, key, **kw: usable.get(key.label))
     monkeypatch.setattr(api, "_passkeys_of", lambda db, user_id: keys)
+    monkeypatch.setattr(api, "_passkey_in_the_way", lambda db, user: None)      # an authenticator app beside them
     api._notify_account_status_changes(None, USER, by_name="alice", role=("user", "admin"))
     said = ('Your account has 2 passkeys: "Mac" (added on 3 November 2026) and one without a name (added on 5 November '
             "2026). Each of them can be used to sign in to it. Look at your passkeys under Your account, and remove any "

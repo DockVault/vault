@@ -1874,6 +1874,8 @@ class UserResponse(BaseModel):
     # The passkeys that go on signing the account in without the password ({label, created_at} each), oldest first.
     # Only in the answer to a change that set a new password, and only where there are any.
     passkeys_that_stay: Optional[List[Dict[str, Any]]] = None
+    # What the owner is told of them. Only in the answer to a change of one's own password.
+    passkeys_say: Optional[str] = None
     # A new password took the account's passkeys and other second factors with it. Only in the answer to that change.
     second_factors_removed: Optional[bool] = None
 
@@ -8681,7 +8683,7 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
             sign_in.spend_sign_ins_under_way(db, target.id)
         # Left with no factor, the account may still hold passkeys that were never asked for after the password. Each
         # signs in, and becomes the factor at its first sign-in: whoever removed this one, and the owner, are told.
-        stay = _passkeys_that_sign_in_alone(db, target) if left_without else []
+        stay = _passkeys_after_a_password(db, target)[0] if left_without else []
         return {"passkey_id": str(row.id), "passkey_label": row.label or "", "left_without_a_factor": left_without,
                 "signed_out": bool(for_someone_else), **({"passkeys_that_stay": stay} if stay else {})}
     raise ValueError(f"unknown credential change: {kind}")
@@ -9145,7 +9147,8 @@ def _credential_change_notice(kind, result, by_host=False, *, mask_new_email=Fal
                 else " It was the last one your account was asked for after the password. Your account still has "
                      f"{_passkeys_in_words(stay)}. {'It signs' if len(stay) == 1 else 'They sign'} in without the "
                      "password. At your next sign-in with the password you set up a new second factor. Then look at your "
-                     "passkeys under Your account, and remove any you do not recognise.")
+                     "passkeys under Your account, and remove any you do not recognise. If the sign-in asks for a "
+                     "passkey you do not have, tell an administrator at once.")
         return ("A passkey was removed from your account",
                 f"{who} removed {named} from your account. It can no longer sign in or prove a step-up.{out}{last}")
     return ("Your account was changed", f"{who} changed your sign-in details.")
@@ -9228,12 +9231,16 @@ def _passkeys_at_a_promotion(db, user) -> str:
     account with none, and where they cannot be read: the notice goes out all the same."""
     try:
         keys = _passkeys_by_name(db, user)
+        if not keys:
+            return ""
+        said = f" Your account has {_passkeys_in_words(keys)}. "
+        if _passkey_in_the_way(db, user) == PASSKEY_ASKED:
+            # An administrator's passkeys are all asked for: one that was only offered is, from the next sign-in on.
+            return said + _passkeys_say(db, user, [{**key, "alone": False} for key in keys], PASSKEY_ASKED)
     except Exception as e:  # noqa: BLE001
         print(f"⚠ the passkeys were left out of a role notice: {type(e).__name__}")
         return ""
-    if not keys:
-        return ""
-    return (f" Your account has {_passkeys_in_words(keys)}. {'It' if len(keys) == 1 else 'Each of them'} can be used to "
+    return (said + f"{'It' if len(keys) == 1 else 'Each of them'} can be used to "
             "sign in to it. Look at your passkeys under Your account, and remove any you do not recognise.")
 
 
@@ -10127,20 +10134,20 @@ def _devices_that_sync(db, user_id) -> int:
 
 def _passkeys_that_sign_in_alone(db, user) -> list:
     """The account's passkeys that sign ``user`` in without the password (:func:`_passkey_signs_in_alone`), as
-    :func:`_passkeys_by_name` gives them. A new password leaves them all, so whoever sets one is told of them; and so
-    is an administrator who takes away the last passkey the account is asked for."""
+    :func:`_passkeys_by_name` gives them."""
     return _passkeys_by_name(db, user, lambda key: bool(getattr(key, "uv_initialized", False))
                              and _passkey_signs_in_alone(db, user, key))
 
 
-def _passkeys_by_name(db, user, wanted=lambda key: True, *, every_one=False) -> list:
+def _passkeys_by_name(db, user, wanted=lambda key: True, *, every_one=False, more=lambda key: {}) -> list:
     """The account's passkeys that can be used, of them the ``wanted`` ones, oldest first, each as {label,
     created_at}: what a person needs to tell the one that is not theirs. ``every_one``: those that cannot be used
-    now as well."""
+    now as well. ``more``: what else is said of a key."""
     from app.core import webauthn_settings
     if not every_one and not webauthn_settings.usable_passkeys(db, user.id):
         return []
-    return [{"label": getattr(key, "label", None) or "", "created_at": _passkey_time(getattr(key, "created_at", None))}
+    return [{"label": getattr(key, "label", None) or "", "created_at": _passkey_time(getattr(key, "created_at", None)),
+             **more(key)}
             for key in _passkeys_of(db, user.id)
             if key.retired_at is None and (every_one or webauthn_settings.why_a_key_is_no_factor(db, key) is None)
             and wanted(key)]
@@ -10151,7 +10158,7 @@ PASSKEYS_NAMED = 5
 
 
 def _passkeys_in_words(keys) -> str:
-    """``keys`` (:func:`_passkeys_that_sign_in_alone`) for a sentence: how many, and each by its name and the day it was
+    """``keys`` (:func:`_passkeys_by_name`) for a sentence: how many, and each by its name and the day it was
     added, so that its owner can tell the one that is not theirs."""
     named = [(f'"{key["label"]}"' if key["label"] else "one without a name")
              + (f" (added on {_cc_date(datetime.fromisoformat(key['created_at'].replace('Z', '+00:00')))})"
@@ -10160,6 +10167,104 @@ def _passkeys_in_words(keys) -> str:
         named = named[:PASSKEYS_NAMED] + [f"{len(named) - PASSKEYS_NAMED} more"]
     return (f"{len(keys)} passkey{'' if len(keys) == 1 else 's'}: "
             + (named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]))
+
+
+# What a sign-in with the password does about passkeys, where the account has no authenticator app to show instead.
+# Whoever stole the password may have added the passkey: the owner is sent to remove it only where they can.
+PASSKEY_ASKED = "asked"                     # it asks for one of the account's passkeys
+PASSKEY_MAY_BE_ASKED = "may be asked"       # it sets a second factor up, unless a passkey signed in first and is it now
+
+
+def _passkey_in_the_way(db, user) -> Optional[str]:
+    """Whether the next sign-in of ``user`` with the password can stop at a passkey they may not have (PASSKEY_ASKED,
+    PASSKEY_MAY_BE_ASKED: :func:`_ask_for_the_passkey_a_demand_was_met_with`), or None."""
+    from app.core.active_factors import active_factors
+    held = active_factors(db, user.id)
+    if held.code or not held.passkeys or not _login_second_factor_in_effect(db, user):
+        return None
+    return PASSKEY_ASKED if held.passkey_owed else PASSKEY_MAY_BE_ASKED
+
+
+AN_ADMINISTRATOR = "an administrator"
+WHO_RUNS_THE_SERVER = "the person who runs the server"
+
+
+def _whom_to_tell(db, user) -> str:
+    """Who can put a stranger out of the account of ``user`` when its owner cannot: an administrator, or, for the only
+    one there is, and where there is none, whoever runs the server (python dockvault.py accounts). Never raises: a
+    notice is not lost to this."""
+    from app.core.last_admin import can_administer
+    try:
+        others = any(admin.id != user.id and can_administer(admin) for admin in _active_admins(db))
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ the administrators could not be read for a notice: {type(e).__name__}")
+        return AN_ADMINISTRATOR
+    return AN_ADMINISTRATOR if others else WHO_RUNS_THE_SERVER
+
+
+def _if_you_did_not_add_it(db, user) -> str:
+    """For the owner of an account whose sign-in asks for a passkey somebody else may have added: whom to tell, who can
+    do it without that passkey, and what they do. The lock is first: it throws a stranger out at once."""
+    whom = _whom_to_tell(db, user)
+    first = "lock your account at once, and then " if whom == AN_ADMINISTRATOR else ""
+    return (f"If you did not add it, tell {whom} at once, even if you can no longer sign in. They can {first}set a new "
+            "password for you and remove the passkey.")
+
+
+def _passkeys_after_a_password(db, user) -> tuple:
+    """The passkeys that matter to whoever signs ``user`` in after a new password, as :func:`_passkeys_by_name` gives
+    them, and what the next sign-in does about them (:func:`_passkey_in_the_way`). Those that sign in without the
+    password (``alone``: :func:`_passkey_signs_in_alone`), and, where the sign-in asks for a passkey, those it asks for
+    (``asked``). A new password leaves them all."""
+    from app.core import webauthn_settings
+    if not webauthn_settings.usable_passkeys(db, user.id):
+        return [], None
+    way = _passkey_in_the_way(db, user)
+    asked = set() if way != PASSKEY_ASKED else {
+        key.id for key in webauthn_settings.asked_after_the_password(db, _passkeys_of(db, user.id))}
+
+    def alone(key):
+        return bool(getattr(key, "uv_initialized", False)) and _passkey_signs_in_alone(db, user, key)
+    return _passkeys_by_name(db, user, lambda key: alone(key) or key.id in asked,
+                             more=lambda key: {"alone": alone(key), "asked": key.id in asked}), way
+
+
+def _passkeys_say(db, user, keys, way) -> str:
+    """What the owner of an account that keeps ``keys`` after a new password reads behind their names
+    (:func:`_passkeys_after_a_password`): how they sign in, and what to do about one they do not know. Only what they
+    can do: where the next sign-in asks for a passkey, whoever has none of these does not get in to remove one."""
+    one, alone = len(keys) == 1, sum(1 for key in keys if key["alone"])
+    said = "" if not alone else (
+        "It still signs you in without the password. " if one else
+        "They still sign you in without the password. " if alone == len(keys) else
+        f"{alone} of them still {'signs' if alone == 1 else 'sign'} you in without the password. ")
+    if way == PASSKEY_ASKED:
+        whom = _whom_to_tell(db, user)
+        return said + (f"The next sign-in asks for it. If it is not yours, tell {whom} at once." if one else
+                       f"The next sign-in asks for one of them. If none of them is yours, tell {whom} at once. If one "
+                       "is, sign in with it and remove the ones you do not know under Your account.")
+    unknown = f"If you do not know {'it' if one else 'one of them'}, sign in"
+    if way == PASSKEY_MAY_BE_ASKED:
+        return said + (f"{unknown} now and remove it under Your account. If the sign-in asks for a passkey you do not "
+                       f"have, tell {_whom_to_tell(db, user)} at once.")
+    return said + f"{unknown} and remove it under Your account."
+
+
+def _before_a_new_password(db, user) -> Optional[str]:
+    """For the open session, beside the form that changes one's own password: a new password signs its owner out, and
+    the next sign-in may stop at a passkey that is not theirs. None where it cannot."""
+    keys, way = _passkeys_after_a_password(db, user)
+    if way is None or not keys:
+        return None
+    one, named = len(keys) == 1, _passkeys_in_words(keys)
+    which = "it" if one else "one of them"
+    if way == PASSKEY_ASKED:
+        return (f"Your account has {named}. A new password signs you out, and the next sign-in asks for {which}. If "
+                f"{'it is not' if one else 'none of them is'} yours, tell {_whom_to_tell(db, user)} at once, before "
+                "you change the password."
+                + ("" if one else " If one is, remove the ones you do not know now, under Passkeys."))
+    return (f"Your account has {named}. A new password signs you out, and the next sign-in may ask for {which}. If you "
+            f"do not know {which}, remove it now, under Passkeys, before you change the password.")
 
 
 def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str] = None) -> Optional[dict]:
@@ -10173,15 +10278,13 @@ def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str]
     kept = db.query(UserSSHKey.id).filter(UserSSHKey.user_id == user.id).count()
     runs_sftp = check_sftp_status() != "disabled"
     devices = _devices_that_sync(db, user.id)
-    passkeys = _passkeys_that_sign_in_alone(db, user)
+    passkeys, way = _passkeys_after_a_password(db, user)
     if not (kept or devices or passkeys):
         return None
     said = [opening or f"Your password was {'changed' if changed else 'reset'}."]
     if passkeys:
-        still = "It still signs" if len(passkeys) == 1 else "They still sign"
-        said.append(f"Your account has {_passkeys_in_words(passkeys)}. {still} you in without the password: a new "
-                    "password does not remove a "
-                    "passkey. Look at them under Your account, and remove any you do not recognise.")
+        said.append(f"Your account has {_passkeys_in_words(passkeys)}. A new password does not remove a passkey. "
+                    + _passkeys_say(db, user, passkeys, way))
     if kept:
         keys, still = (("1 SSH key", "It still signs") if kept == 1 else (f"{kept} SSH keys", "They still sign"))
         if runs_sftp:
@@ -10264,12 +10367,12 @@ _after_commit_work.handler(_SSH_KEY_REMINDERS, _send_ssh_key_reminders)
 
 def _passkeys_that_stay(db, user) -> dict:
     """For the answer to whoever has just set a new password for ``user``: the passkeys that sign the account in
-    without it (:func:`_passkeys_that_sign_in_alone`), named, or nothing at all where there are none. The page says so
-    there and then: the notice in the app can be dismissed by anybody else who can sign in. Best-effort: the password
-    is set."""
+    without it, or that the next sign-in asks for (:func:`_passkeys_after_a_password`), named, with what their owner is
+    told of them (``passkeys_say``), or nothing at all where there are none. The page says so there and then: the notice
+    in the app can be dismissed by anybody else who can sign in. Best-effort: the password is set."""
     try:
-        keys = _passkeys_that_sign_in_alone(db, user)
-        return {"passkeys_that_stay": keys} if keys else {}
+        keys, way = _passkeys_after_a_password(db, user)
+        return {"passkeys_that_stay": keys, "passkeys_say": _passkeys_say(db, user, keys, way)} if keys else {}
     except Exception as e:  # noqa: BLE001
         print(f"⚠ the passkeys an account keeps could not be read: {type(e).__name__}")
         return {}
@@ -11422,7 +11525,8 @@ async def second_factor_login_verify(
                                            ip_address=client_ip, details={})
                 from app.api import sso_router as sso_routes
                 said = (f"A recovery code was used to sign in{f' from {client_ip}' if client_ip else ''}. "
-                        + sso_routes.owners_advice(user, undo="make new recovery codes under Your account"))
+                        + sso_routes.owners_advice(user, undo="make new recovery codes under Your account",
+                                                   whom=_whom_to_tell(db, user)))
                 _notify_users([str(user.id)], "second_factor_recovery_used",
                               title="A recovery code was used to sign in", body=said, target=account_targets.SIGN_IN)
                 # By email too: whoever signed in with it can dismiss the one in the app.
@@ -14417,7 +14521,8 @@ async def update_own_account(
         if "password" in changes:
             # As after a reset by link: the new password left the account's passkeys and SSH keys where they were.
             _remind_of_ssh_keys(db, user, changed=True)
-            answer.passkeys_that_stay = _passkeys_that_stay(db, user).get("passkeys_that_stay")
+            stay = _passkeys_that_stay(db, user)
+            answer.passkeys_that_stay, answer.passkeys_say = stay.get("passkeys_that_stay"), stay.get("passkeys_say")
         return answer
 
     # With no current password nothing is checked, hashed or spent (a password or an address is changed only with it).
@@ -15948,16 +16053,20 @@ def _count_a_try_at_a_passkey(user) -> None:
 
 def _passkey_notice(db, user, title: str, change: str, *, removed: bool = False,
                     undo="remove it under Your account", target: str = account_targets.SIGN_IN,
-                    what_to_do: Optional[str] = None) -> None:
+                    what_to_do: Optional[str] = None, may_ask_for_a_passkey: bool = False) -> None:
     """Tell the owner what was just done to the factors of their own account (a passkey added or removed, an
     authenticator app set up): in the app, and by email when the account has an address and email is configured.
     What to do if it was not them follows what was done (``removed``; ``undo``: how what was added is undone, or a
     function that tells it) and whether the account has a password anybody can type (sso_router.owners_advice); where a
-    rule of the vault did it, ``what_to_do`` says that instead. Best-effort, after the commit."""
+    rule of the vault did it, ``what_to_do`` says that instead. ``may_ask_for_a_passkey``: undoing it asks for the
+    account's factor, which can be the very passkey a stranger added. Best-effort, after the commit."""
     try:
         from app.api import sso_router as sso_routes
+        whom = _whom_to_tell(db, user)
         said = f"{change} " + (what_to_do or sso_routes.owners_advice(
-            user, removed=removed, undo=undo() if callable(undo) else undo))
+            user, removed=removed, undo=undo() if callable(undo) else undo, whom=whom))
+        if may_ask_for_a_passkey and _passkey_in_the_way(db, user):
+            said += f" If that asks for a passkey you do not have, tell {whom} at once."
     except Exception as e:      # noqa: BLE001 -- told without the advice rather than not at all
         print(f"⚠ passkey notice advice skipped: {type(e).__name__}")
         said = change
@@ -15990,8 +16099,8 @@ def _passkey_last_factor_refusal(db, user, row) -> Optional[str]:
         # that time starts again when the account has none, so adding one at the deadline and removing it at
         # once would put the requirement off for ever. A lost device is an administrator's to remove (the
         # time to set a new one up starts then), or is removed after another passkey was added.
-        return ("Your role must hold a passkey, and this is your last one. Add another passkey first, or ask an "
-                "administrator to remove this one.")
+        return ("Your role must hold a passkey, and this is your last one. Add another passkey first, or ask "
+                f"{_whom_to_tell(db, user)} to remove this one.")
     if factors.code or usable(db, user.id, without=row.id, asked_for=True) > 0:
         return None
     # What is left is at most a key that is never asked for after the password: it meets no demand for a factor.
@@ -16042,7 +16151,8 @@ def _passkey_only_factor_says(db, user, keys, held) -> Optional[str]:
         return None
     return ((f'Your passkey "{row.label}"' if row.label else "Your passkey") + " is your only second factor. "
             + ("If you lose it" if row.backup_eligible else "If you lose the device it is on")
-            + ", you cannot sign in, and an administrator has to reset your second factor. Add a second passkey"
+            + f", you cannot sign in, and {_whom_to_tell(db, user)} has to reset your second factor. Add a second "
+            + "passkey"
             + (" or an authenticator app." if sign_in.has_a_password_it_can_type(user) else "."))
 
 
@@ -16267,7 +16377,7 @@ async def passkey_register_verify(
                    "provisional: it signs you in, but does not count for the actions that need your own factor "
                    + (f"until you confirm it with an older factor or until {until}." if shown["confirmable"]
                       else f"until {until}."))
-    _passkey_notice(db, user, "A passkey was added to your account", change)
+    _passkey_notice(db, user, "A passkey was added to your account", change, may_ask_for_a_passkey=True)
     if pending is not None:
         # Forced enrollment: the pipeline spends the pending login and finishes the sign-in with the new key as
         # the second proof (or holds it for another step the table asks for).
@@ -16305,7 +16415,8 @@ async def list_my_passkeys(
     the next passkey whether it is; ``password_goes_on``: the password alone signs in, now and with no passkey left.
     ``one_touch``: this account could be offered a passkey after a sign-in, so the page
     has the same with one press. ``older_sign_ins``: the account is signed in elsewhere from before the vault wrote down
-    with which passkey, so that sign-in ends whichever passkey is removed."""
+    with which passkey, so that sign-in ends whichever passkey is removed. ``before_a_new_password``: that the sign-in
+    after a new password can stop at a passkey (:func:`_before_a_new_password`)."""
     from app.core import passkey_offer, passkey_sessions, sso_only, webauthn_settings
     _passkey_refuse_temp(current_user)
     now = datetime.utcnow()
@@ -16331,6 +16442,8 @@ async def list_my_passkeys(
                             "providers": [{"id": str(p.id), "label": p.label or p.name} for p in providers]},
             "asked_choice": kind == "password" and _passkey_asked_is_the_owners(db, current_user),
             "only_factor_says": _passkey_only_factor_says(db, current_user, keys, held) if at_sign_in else None,
+            "before_a_new_password": (_before_a_new_password(db, current_user)
+                                      if keys and sign_in.has_a_password_it_can_type(current_user) else None),
             "password_goes_on": sign_in.has_a_password_it_can_type(current_user) and not at_sign_in,
             "one_touch": passkey_offer.for_account(db, current_user),
             "older_sign_ins": bool(keys) and passkey_sessions.any_that_does_not_say(
@@ -16429,7 +16542,8 @@ async def ask_for_my_passkey_after_the_password(
     named = f"The passkey \"{label}\"" if label else "Your passkey"
     if body.asked:
         _passkey_notice(db, current_user, "A passkey is asked for after your password",
-                        f"{named} is now asked for after your password.", undo="turn it off under Your account")
+                        f"{named} is now asked for after your password.", undo="turn it off under Your account",
+                        may_ask_for_a_passkey=True)
     else:
         _passkey_notice(db, current_user, "A passkey is no longer asked for after your password",
                         f"{named} is no longer asked for after your password.", removed=True)
@@ -16915,9 +17029,8 @@ def _ask_for_the_passkey_a_demand_was_met_with(db, user, row, request) -> None:
                     f"A second factor is required for your account. {named}, added on {added}, was used to sign in, so "
                     "it is that second factor now. Your password alone no longer signs you in.",
                     what_to_do="If the passkey is yours, add an authenticator app, or a passkey on a security key or "
-                               "another device, under Your account while you are still signed in. If you did not add "
-                               "it, tell an administrator at once, even if you can no longer sign in. They can lock "
-                               "your account at once, and then set a new password for you and remove the passkey.")
+                               "another device, under Your account while you are still signed in. "
+                               + _if_you_did_not_add_it(db, user))
 
 
 @app.post("/auth/passkeys/sign-in/verify")

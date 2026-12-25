@@ -481,10 +481,13 @@ def test_the_owner_is_advised_by_what_was_done_and_by_whether_the_account_has_a_
     is changed only by an account that has one anybody can type: one that signs in only through its provider has
     none, and is sent to an administrator."""
     h = Harness(monkeypatch, _user())
+    monkeypatch.setattr(h.S, "_whom_to_tell", lambda db, user: "an administrator")      # there is one
     status, shown, _ = h.register(label="one")
     assert status == 201, shown
+    # It is the account's only second factor now, so its removal asks for it: whoever has not got it tells somebody.
     assert h.notices[-1]["body"].endswith(
-        "If you did not do this, remove it under Your account and change your password.")
+        "If you did not do this, remove it under Your account and change your password. If that asks for a passkey you "
+        "do not have, tell an administrator at once.")
     (row,) = h.rows()
     status, out = _call(h.S, "DELETE", f"/users/me/passkeys/{row.id}", None, {"X-Second-Factor": "ok"})
     assert status == 200, out
@@ -509,6 +512,7 @@ def test_turning_the_authenticator_app_off_is_told_to_the_owner_in_the_app_and_b
     of a passkey removed, from wherever it was done."""
     from app.core.models import SecondFactorEnrollment
     h = Harness(monkeypatch, _user(), totp=True)
+    monkeypatch.setattr(h.S, "_whom_to_tell", lambda db, user: "an administrator")      # there is one
     monkeypatch.setattr(h.S, "_second_factor_effective", lambda db, user: {"required": False})
     status, out = _call(h.S, "DELETE", "/users/me/second-factor", None, {"X-Second-Factor": "ok"})
     assert status == 200 and out == {"disabled": True}, out
@@ -532,6 +536,7 @@ def test_new_recovery_codes_are_told_to_the_owner_in_the_app_and_by_email(monkey
     monkeypatch.setattr(sf, "generate_recovery_codes", lambda: [("abcdefghij", "abcd", "hash")])
     old = types.SimpleNamespace(id=uuid.uuid4(), user_id=h.user.id, code_prefix="old", code_hash="h", consumed_at=None)
     h.db.rows_of(SecondFactorRecoveryCode).append(old)
+    monkeypatch.setattr(h.S, "_whom_to_tell", lambda db, user: "an administrator")      # there is one
     regenerate = "/users/me/second-factor/recovery/regenerate"
     assert _call(h.S, "POST", regenerate, None, {})[0] == 403 and h.notices == [] and h.emails == []
     status, out = _call(h.S, "POST", regenerate, None, {"X-Second-Factor": "ok"})
@@ -630,7 +635,7 @@ def test_an_administrator_removes_a_passkey_as_a_credential_change_and_never_the
     h.rows()[:] = [lost, offered]
     status, out = _call(h.S, "DELETE", f"/users/{target.id}/passkeys/{lost.id}")
     assert status == 200 and out == {"removed": True, "passkeys_that_stay": [
-        {"label": "Mac", "created_at": "2026-12-03T09:00:00Z"}]}, out
+        {"label": "Mac", "created_at": "2026-12-03T09:00:00Z", "alone": True, "asked": False}]}, out
     assert 'still has 1 passkey: "Mac" (added on 3 December 2026)' in h.notices[-1]["body"]
 
 

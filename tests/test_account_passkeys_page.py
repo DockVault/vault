@@ -27,7 +27,7 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 _SHIPPED = ("_el", "parseServerTime", "_passkeyWhen", "_passkeyStateText", "_addressFixable", "renderAccountPasskeys",
             "_addPasskey", "_account2FAPasskeys", "renderAccount2FA", "_accountFactorsChanged", "_passkeyAskedSwitch",
             "_passkeyAskBox", "_passkeyMadeHere", "_passkeysHere", "_myPasskeyHere", "_setMyPasskeyHere",
-            "_markPasskeyUsedHere", "_forgetPasskeyHere", "_setPasskeyLeads")
+            "_markPasskeyUsedHere", "_forgetPasskeyHere", "_setPasskeyLeads", "_beforeANewPassword")
 
 
 def _function(js, name):
@@ -110,6 +110,51 @@ def account_node(scenario: str):
                           cwd=str(ROOT), env=dict(os.environ, TZ="UTC"))
     assert done.returncode == 0, done.stdout + done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_the_form_for_a_new_password_says_first_that_the_next_sign_in_can_stop_at_a_passkey():
+    """The vault's own sentence, in the form, and gone again where the vault says none, has passkeys off, or does not
+    answer: a line from before a removal would send the person to an administrator for nothing."""
+    got = account_node(r"""
+const line = document.createElement('p'); line.id = 'us-password-passkeys'; line.hidden = true;
+document.body.appendChild(line);
+const said = [];
+const SAYS = 'The next sign-in asks for it.';
+const says = LIST([KEY('a')], { before_a_new_password: SAYS });
+for (const answer of [says, LIST([KEY('a')], { before_a_new_password: null }), says, new Error('no answer'), says,
+                      LIST([], { enabled: false })]) {
+    answers['GET /users/me/passkeys'] = answer;
+    await renderAccountPasskeys();
+    said.push([line.textContent, line.hidden]);
+}
+out(said);
+""")
+    says, silent = ["The next sign-in asks for it.", False], ["", True]
+    assert got == [says, silent, says, silent, says, silent]
+    page = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    form = page[page.index('<form id="us-password-form"'):]
+    form = " ".join(form[:form.index("</form>")].split())
+    line = form.index('id="us-password-passkeys" hidden></p>')
+    # Before the first field, and read with it by a screen reader, which goes to that field as the form opens.
+    assert line < form.index('id="us-cur-pw"') and 'aria-describedby="us-password-passkeys us-cur-pw-error"' in form
+
+
+def test_ones_own_new_password_is_answered_on_the_sign_in_screen_in_the_vaults_words():
+    """What the vault says of the kept passkeys goes to the sign-in screen the change leads to. A page that finds only
+    the note in the tab's name, which holds no names, says what is true whichever way the sign-in goes."""
+    js = APP_JS.read_text(encoding="utf-8")
+    note = re.search(r"\nconst PASSKEYS_STAY = .*?;\n", js, re.S).group(0)
+    lifted = "".join(_function(js, n) for n in ("passkeysInWords", "myPasskeysThatStay", "ownPasswordChanged"))
+    got = account_node("let _staysAfterMine = '';" + note + lifted + r"""
+const keys = [{ label: 'Mac', created_at: null }];
+const after = (answer) => { ownPasswordChanged(answer); return _staysAfterMine; };
+out([after({ passkeys_that_stay: keys, passkeys_say: 'The next sign-in asks for it.' }),
+     after({ passkeys_that_stay: keys }), after({}), after(null), PASSKEYS_STAY]);
+""")
+    assert got == ["Your account keeps 1 passkey: “Mac”. The next sign-in asks for it.",
+                   "Your account keeps 1 passkey: “Mac”.", "", "",
+                   "Your account keeps its passkeys. Look at them under Your account. If the sign-in asks for a "
+                   "passkey you do not have, tell whoever runs this vault at once."]
 
 
 def test_a_key_that_no_longer_signs_its_owner_in_says_why_and_what_to_do():

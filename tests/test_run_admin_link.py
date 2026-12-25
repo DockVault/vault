@@ -614,19 +614,23 @@ def test_the_done_screen_of_a_persons_account_is_as_before(name):
     ("ann", "Password updatedYour password has been changed. Sign in with your new password to continue."),
     (DRAWN_NAME, f"Password setSign in as {DRAWN_NAME}, with this password, then a code.")],
     ids=["a person", "a temporary administrator"])
-@pytest.mark.parametrize("keys,said", [
+@pytest.mark.parametrize("keys,says,said", [
     ([{"label": "Mac", "created_at": "2026-12-03T09:00:00Z"}],
-     "Your account keeps 1 passkey: \u201cMac\u201d (added on December 3, 2026). It still signs you in without the "
-     "password. If you do not know it, sign in and remove it under Your account."),
+     "The next sign-in asks for it. If it is not yours, tell an administrator at once.",
+     "Your account keeps 1 passkey: \u201cMac\u201d (added on December 3, 2026). The next sign-in asks for it. If it "
+     "is not yours, tell an administrator at once."),
     ([{"label": "Mac", "created_at": "2026-12-03T09:00:00Z"}, {"label": None, "created_at": None}],
+     "They still sign you in without the password.",
      "Your account keeps 2 passkeys: \u201cMac\u201d (added on December 3, 2026) and one without a name. They still "
-     "sign you in without the password. If you do not know one of them, sign in and remove it under Your account."),
+     "sign you in without the password."),
 ], ids=["one", "two"])
-def test_the_done_screen_names_the_passkeys_that_go_on_signing_in_and_stays(name, before, keys, said):
+def test_the_done_screen_names_the_passkeys_the_account_keeps_and_stays(name, before, keys, says, said):
     """A new password does not touch a passkey somebody made with the old one. The person who has just set it reads
-    which there are and where to remove one, and the screen waits for them: it leaves by its button alone."""
+    which there are and, in the vault's own words, what to do about one that is not theirs: whether the next sign-in
+    asks for it is the vault's to know. The screen waits for them: it leaves by its button alone."""
     got = _page(f"/#reset={TOKEN}", {"/reset/check": {"status": 200, "json": {"username": name}},
-                                     "/reset/use": {"status": 200, "json": {"ok": True, "passkeys_that_stay": keys}}})
+                                     "/reset/use": {"status": 200, "json": {"ok": True, "passkeys_that_stay": keys,
+                                                                            "passkeys_say": says}}})
     assert got["card"] == before + said + "Go to sign in"
     assert got["timersBeforeClick"] == [] and got["reloads"] == 1
 

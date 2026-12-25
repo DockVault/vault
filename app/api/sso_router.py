@@ -1826,17 +1826,19 @@ def _how_to_set_a_password(db, user) -> str:
 BY_AN_ADMINISTRATOR = "If you did not expect this, ask an administrator."
 
 
-def owners_advice(user, *, removed: bool = False, undo: str = "unlink it under Your account") -> str:
+def owners_advice(user, *, removed: bool = False, undo: str = "unlink it under Your account",
+                  whom: str = "an administrator") -> str:
     """What the owner of ``user`` does about a change made from their own account, if they did not make it. What was
-    added is undone under Your account (``undo``); what was removed is gone, and an administrator is told. Only an
-    account with a password anybody can type changes it: one that signs in only through its provider, or whose
-    password nobody knows, has none to change, and its owner tells an administrator."""
+    added is undone under Your account (``undo``); what was removed is gone, and an administrator is told, or who can
+    help the only one there is (``whom``: api_server._whom_to_tell). Only an account with a password anybody can type
+    changes it: one that signs in only through its provider, or whose password nobody knows, has none to change, and its
+    owner tells ``whom``."""
     from app.services import sign_in
     typable = sign_in.has_a_password_it_can_type(user)
     if removed:
-        return f"If you did not do this, {'change your password and ' if typable else ''}tell an administrator at once."
+        return f"If you did not do this, {'change your password and ' if typable else ''}tell {whom} at once."
     if not typable:
-        return "If you did not do this, tell an administrator at once."
+        return f"If you did not do this, tell {whom} at once."
     return f"If you did not do this, {undo} and change your password."
 
 
@@ -1848,7 +1850,7 @@ def _tell_owner(db, user, row, title: str, change: str, *, advice: Optional[str]
     api = _api()
     try:
         if advice is None:
-            advice = owners_advice(user, removed=removed)
+            advice = owners_advice(user, removed=removed, whom=api._whom_to_tell(db, user))
     except Exception as exc:  # noqa: BLE001 -- told without the advice rather than not at all
         log.info("sso owner advice skipped: %s", type(exc).__name__)
         advice = ""

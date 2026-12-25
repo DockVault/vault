@@ -2898,7 +2898,7 @@ function _renderResetForm(token, info) {
         }
         const answer = await res.json().catch(() => null);
         _resetDone(info && info.username, answer && answer.passkeys_that_stay,
-            !!(answer && answer.second_factors_removed));
+            !!(answer && answer.second_factors_removed), answer && answer.passkeys_say);
     });
     body.appendChild(form); pw.focus();
 }
@@ -2906,11 +2906,11 @@ function _renderResetForm(token, info) {
 // The password is set. A temporary administrator's account (its name drawn by the host, in the form the look
 // answered with) is named, since nobody types such a name from memory and the sign-in that follows asks for a code
 // too; that screen stays until its button is pressed. So does the one that names passkeys the account keeps (`keys`,
-// as the vault answered), which sign it in without the new password: somebody else may have made one with the old
-// password. And so does the one that says the account's second factors went with the old password (`factorsRemoved`),
+// and `says` what to do about them, as the vault answered): somebody else may have made one with the old password. And
+// so does the one that says the account's second factors went with the old password (`factorsRemoved`),
 // since the next sign-in sets a new one up. Any other account sees the screen it always saw, which goes to the sign-in
 // by itself after a moment.
-function _resetDone(username, keys, factorsRemoved) {
+function _resetDone(username, keys, factorsRemoved, says) {
     if (window.QuietSignIn) QuietSignIn.forget();      // the sign-in that follows is the new password's
     try { history.replaceState(null, '', location.pathname); } catch (_) {}
     document.documentElement.removeAttribute('data-reset');
@@ -2930,7 +2930,7 @@ function _resetDone(username, keys, factorsRemoved) {
             body.appendChild(_el('p', 'text-secondary mb-lg',
                 'Your password has been changed. Sign in with your new password to continue.'));
         }
-        const stay = myPasskeysThatStay(keys);
+        const stay = myPasskeysThatStay(keys, says);
         if (stay) body.appendChild(_el('p', 'alert alert-warning mb-lg', stay));
         if (factorsRemoved) {
             body.appendChild(_el('p', 'text-secondary mb-lg', 'An administrator had your passkeys and other second '
@@ -5676,9 +5676,12 @@ const MAYBE_NOT_SAVED = 'What you were saving under Your account may not be save
 const STILL_SIGNED_IN_ELSEWHERE = 'You are still signed in in another tab.';
 // And after a change of one's own password, which passkeys the account keeps (myPasskeysThatStay). The tab's name
 // holds no names: a page that has only that says this.
-const PASSKEYS_STAY = 'Your passkeys still sign you in without the password. Look at them under Your account.';
+const PASSKEYS_STAY = 'Your account keeps its passkeys. Look at them under Your account. If the sign-in asks for a '
+    + 'passkey you do not have, tell whoever runs this vault at once.';
 let _staysAfterMine = '';
-function ownPasswordChanged(answer) { _staysAfterMine = myPasskeysThatStay(answer && answer.passkeys_that_stay); }
+function ownPasswordChanged(answer) {
+    _staysAfterMine = myPasskeysThatStay(answer && answer.passkeys_that_stay, answer && answer.passkeys_say);
+}
 function _withWhatWasLost(reason, unsent, stopped, unsaved, keys) {
     return [reason, unsent && MESSAGE_NOT_SENT, stopped && DOWNLOAD_STOPPED, unsaved && MAYBE_NOT_SAVED, keys]
         .filter(Boolean).join(' ');
@@ -11059,13 +11062,11 @@ function passkeysInWords(keys) {
         + (named.length ? named.join(', ') + ' and ' : '') + last;
 }
 
-// The same, said to the person whose passkeys they are, where they have just set a new password.
-function myPasskeysThatStay(keys) {
+// The same, said to the person whose passkeys they are, where they have just set a new password. What to do about one
+// they do not know (`says`) is the vault's to say: only it knows whether the next sign-in asks for a passkey.
+function myPasskeysThatStay(keys, says) {
     if (!Array.isArray(keys) || !keys.length) return '';
-    const one = keys.length === 1;
-    return 'Your account keeps ' + passkeysInWords(keys) + '. ' + (one ? 'It still signs' : 'They still sign')
-        + ' you in without the password. If you do not know ' + (one ? 'it' : 'one of them')
-        + ', sign in and remove it under Your account.';
+    return ('Your account keeps ' + passkeysInWords(keys) + '. ' + (typeof says === 'string' ? says : '')).trim();
 }
 
 // What takes a stranger's password and passkeys away in one change, named wherever a step by itself would leave the
@@ -11074,14 +11075,20 @@ function _allInOneChange() {
     return 'use Change Password. It can remove their passkeys and other second factors in the same change.';
 }
 
-// What an administrator is told of the passkeys an account keeps, which sign it in without its password. `before` the
-// change: how to take them with it. After it, a removal is a second change, so what works at once is named first.
+// What an administrator is told of the passkeys an account keeps: those that sign it in without its password, and those
+// the sign-in with the password asks for (`alone` and `asked`, as the vault says of each). `before` the change: how to
+// take them with it. After it, a removal is a second change, so what works at once is named first.
 function passkeysThatStay(name, keys, before) {
     if (!keys || !keys.length) return '';
     const one = keys.length === 1;
     const unknown = 'If ' + name + ' does not know ' + (one ? 'it' : 'one of them') + ', ';
-    return name + '’s account keeps ' + passkeysInWords(keys) + '. ' + (one ? 'It signs' : 'They sign')
-        + ' in without the password. ' + unknown + (before ? _allInOneChange()
+    const alone = keys.filter((key) => key.alone !== false).length;
+    const how = !alone ? '' : (one ? 'It signs' : alone === keys.length ? 'They sign'
+        : alone + ' of them ' + (alone === 1 ? 'signs' : 'sign')) + ' in without the password. ';
+    const asked = keys.some((key) => key.asked) ? 'The next sign-in with the password asks for '
+        + (one ? 'it' : 'one of them') + '. ' : '';
+    const keeps = name + '’s account keeps ' + passkeysInWords(keys) + '. ' + how + asked;
+    return keeps + unknown + (before ? _allInOneChange()
             : 'lock the account now. That throws a stranger out at once. To remove a passkey is then a second change '
                 + 'to these sign-in details: another administrator approves it, or the person who runs the server '
                 + 'makes it.');
@@ -11298,15 +11305,26 @@ function _passkeyStateText(key, owner, when) {
     return null;
 }
 
+// In the form that changes one's own password: the change signs this session out, and the sign-in after it can stop at
+// a passkey that is not the person's own. What to do first, as the vault says it (before_a_new_password), or nothing.
+function _beforeANewPassword(says) {
+    const line = document.getElementById('us-password-passkeys');
+    if (!line) return;
+    line.textContent = typeof says === 'string' ? says : '';
+    line.hidden = !line.textContent;
+}
+
 async function renderAccountPasskeys() {
     const section = document.getElementById('us-passkeys-section');
     const body = document.getElementById('us-passkeys-body');
     if (!section || !body) return;
+    _beforeANewPassword('');
     body.replaceChildren(_el('div', 'spinner'));      // never the list of whoever used this tab before
     let data;
     try { data = await apiRequest('/users/me/passkeys', { silent: true }); }
     catch (_) { section.style.display = 'none'; return; }
     if (!data || data.enabled === false) { section.style.display = 'none'; return; }
+    _beforeANewPassword(data.before_a_new_password);
     const keys = data.passkeys || [];
     const here = _myPasskeyHere();
     // Removed elsewhere: this browser holds none of theirs any more, as far as it knows.

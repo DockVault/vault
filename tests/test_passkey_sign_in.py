@@ -286,11 +286,12 @@ def test_where_a_factor_is_demanded_the_offered_passkey_becomes_it_at_its_first_
     assert 'The passkey "Windows computer", added on 3 November 2026, was used to sign in' in change
     assert "Your password alone no longer signs you in." in change
     # Said to the owner who made it (a second way in, while this one is open), and to one who did not and may be
-    # locked out by it: the way out is an administrator.
+    # locked out by it: the way out is an administrator, or, in a vault that has none as here, whoever runs the server.
     advice = more["what_to_do"]
     assert "add an authenticator app, or a passkey on a security key or another device" in advice
     assert "while you are still signed in" in advice
-    assert "If you did not add it, tell an administrator at once, even if you can no longer sign in." in advice
+    assert ("If you did not add it, tell the person who runs the server at once, even if you can no longer sign in."
+            in advice)
     # Once: it is an ordinary passkey now.
     assert h.sign_in(auth, sign_count=2)[0] == 200 and len(told) == 1
 

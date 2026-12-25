@@ -83,7 +83,7 @@ def test_a_reset_that_comes_after_the_keys_commit_keeps_its_mark(monkeypatch):
     h = RouteHarness(monkeypatch, alice)
     reset_at = datetime(2026, 11, 21, 12, 0)
 
-    def the_reset_lands_here(db, user, title, change):
+    def the_reset_lands_here(db, user, title, change, **_more):
         for row in h.rows():
             row.retired_at = reset_at
         user.second_factor_reset_at = reset_at

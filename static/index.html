@@ -4278,9 +4278,13 @@
                                         </span>
                                     </div>
                                     <form id="us-password-form" method="post" class="us-form" novalidate hidden>
+                                        <!-- The next sign-in can stop at a passkey (_beforeANewPassword in app.js). -->
+                                        <p class="alert alert-warning mb-sm" id="us-password-passkeys" hidden></p>
                                         <div class="form-group">
                                             <label for="us-cur-pw">Current password</label>
-                                            <input type="password" id="us-cur-pw" class="form-control" autocomplete="current-password" aria-describedby="us-cur-pw-error">
+                                            <input type="password" id="us-cur-pw" class="form-control"
+                                                autocomplete="current-password"
+                                                aria-describedby="us-password-passkeys us-cur-pw-error">
                                             <small class="us-field-error" id="us-cur-pw-error" role="alert" hidden></small>
                                         </div>
                                         <div class="form-group">
@@ -5014,7 +5018,7 @@
     <!-- What the page has in place of a vault's password; app.js uses it as it loads. -->
     <script src="/static/js/vault-receipts.js?v=20261226a" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
     <script src="/static/js/side-menu.js?v=20261226a" integrity="sha384-OH+uNCxqkQ/8/6xkaI2ywoDkG5pYM3xPhndrQvjqOVAhLx3BZxUqNdoL1nHH0MdA"></script>
-    <script src="/static/js/app.js?v=20261228a" integrity="sha384-halGfuqMa/538zFZ9qVTnYGG0b2Pd0MImc623nnxu8ajK1Tqkc+cXIC6sD+ikrcp"></script>
+    <script src="/static/js/app.js?v=20261228a" integrity="sha384-vM0WBZ5LGl62O0qsQLw73F7dO4dML3qBlhh8szZM/8aOJxYrbne9hFMl7Z1VbcHv"></script>
     <script src="/static/js/follow.js?v=20261228a" integrity="sha384-mswvtxgQU/AkiGE0lGoHQH0NjmvbjvT83zT5zB/FoFUxzAqHSS/BhfofMnsA89Mx"></script>
     <script src="/static/js/dashboard-actions.js?v=20261228a" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
     <script src="/static/js/session-watch.js?v=20261228a" integrity="sha384-L2hnPmYmDJQTOdukGLd4AUXumhOXTJ0UlxNVrh5yPdDEh5R5NUyga5XTayB1pjuP"></script>
