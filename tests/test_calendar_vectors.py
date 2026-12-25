@@ -24,6 +24,8 @@ set_bare_api_env()
 import calendar_reference as ref  # noqa: E402
 import crypto_reference_vectors as vectors  # noqa: E402
 from app.core import calendar_format as cf  # noqa: E402
+from app.core import crypto_policy  # noqa: E402
+from app.core.crypto_suites import REGISTRY  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.crypto_compatibility]
 
@@ -256,6 +258,17 @@ def test_the_server_knows_a_wrap_by_its_eight_bytes_and_its_length():
 
 
 # --------------------------------------------------------------------------- the document
+
+def test_the_registry_holds_the_four_wraps_under_the_same_numbers_and_names():
+    """Held, not in use: nothing the vault ships writes one yet, so no reader takes one."""
+    held = {suite.kind: suite for suite in REGISTRY.suites if suite.kind in ref.WRAPS}
+    assert {kind: (int(suite.id, 16), suite.name, suite.key_suite, suite.status) for kind, suite in held.items()} == {
+        kind: (wrap.suite, wrap.name, "dv-key-p384", "reserved") for kind, wrap in ref.WRAPS.items()}
+    assert set(crypto_policy.CALENDAR_KINDS) == set(ref.WRAPS)
+    level = REGISTRY.wrap_level("calendar-p384-v4")
+    assert set(level.suites) == {wrap.name for wrap in ref.WRAPS.values()}
+    assert level.name not in crypto_policy.wrap_levels(), "a setting of a vault can name the calendar's wraps"
+
 
 def test_the_document_names_the_same_numbers_labels_fields_and_sizes():
     for kind, wrap in ref.WRAPS.items():

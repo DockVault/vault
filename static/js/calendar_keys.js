@@ -4,6 +4,7 @@
  *
  *     const keys = CalendarKeys.make({ lib, me, privateKey, fingerprint });
  *     await keys.own()                      { point, sha384 } of the reader's own key, or null while it is not open
+ *                                           (or where the browser cannot work out its public half)
  *     await keys.seal(kind, words, place)   { text, sha384, keys, key }
  *     await keys.open(kind, item, place)    { words, copies, savedAt, sha384 }
  *
@@ -49,9 +50,10 @@
 
         async function own() {
             const key = privateKey();
-            if (!key) return null;
+            const half = key && lib.ownPublicKey(key);
+            if (!half) return null;
             if (!mine || mine.of !== key) {
-                const point = new Uint8Array(await lib._crypto().kem('key').publicToRaw(lib.ownPublicKey(key)));
+                const point = new Uint8Array(await lib._crypto().kem('key').publicToRaw(half));
                 mine = { of: key, point, sha384: await sha384(point) };
             }
             return mine;

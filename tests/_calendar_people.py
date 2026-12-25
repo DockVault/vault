@@ -43,14 +43,12 @@ PAGE = """async ([people]) => {
     window.makeKey = async (name, { scalar, point }) => {
         const raw = hex(point);
         const jwk = { kty: 'EC', crv: 'P-384', x: url(raw.slice(1, 49)), y: url(raw.slice(49)) };
-        const publicKey = await crypto.subtle.importKey('jwk', jwk, curve, true, []);
-        const secret = await crypto.subtle.importKey('jwk', { ...jwk, d: url(hex(scalar)) }, curve, false,
+        // As the app has it: from the text of a private key, and it cannot be taken out again.
+        const whole = await crypto.subtle.importKey('jwk', { ...jwk, d: url(hex(scalar)) }, curve, true,
             ['deriveBits']);
-        window.pairs.set(secret, publicKey);
-        window.has[name] = secret;
+        window.has[name] = await window.lib.importPrivateKeyPEM(await window.lib.exportPrivateKeyPEM(whole), false);
     };
-    window.pairs = new Map();
-    window.lib = calendarWraps(new ECCCryptoLibrary(), window.pairs);
+    window.lib = calendarWraps(new ECCCryptoLibrary());
     const print = async (pem) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
         new TextEncoder().encode(pem.trim())))).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32)
         .replace(/(.{4})/g, '$1 ').trim().toUpperCase();

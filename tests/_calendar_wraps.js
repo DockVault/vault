@@ -1,7 +1,7 @@
 // The two calls static/js/calendar_keys.js needs that the vault's library does not have yet: wrapping a text's key for
 // somebody else, and opening what somebody else wrapped. Written from docs/design/vault-calendar-encryption-v1.md,
 // section 4, and checked against its vectors; only the tests use it.
-function calendarWraps(lib, pairs) {
+function calendarWraps(lib) {
     const HEADER = {
         'wrap-event': ['0a0281', 'dockvault-zk-event-key-v4'], 'wrap-answer': ['0b0291', 'dockvault-zk-answer-key-v4'],
         'wrap-book': ['0c02a1', 'dockvault-zk-book-key-v4'], 'wrap-roster': ['1102b1', 'dockvault-zk-roster-key-v4'],
@@ -29,10 +29,9 @@ function calendarWraps(lib, pairs) {
         return join(utf8(subjectId), [0], utf8(recipientId), [0], number);
     }
     async function ownPoint({ privateKey }) {
-        return new Uint8Array(await crypto.subtle.exportKey('raw', pairs.get(privateKey)));
+        return new Uint8Array(await crypto.subtle.exportKey('raw', lib.ownPublicKey(privateKey)));
     }
 
-    lib.ownPublicKey = (privateKey) => pairs.get(privateKey) || null;
     lib.sealCalendarKey = async (kind, raw, sealed, given, own, recipient) => {
         const mine = await ownPoint(own);
         const to = recipient || mine;

@@ -22,9 +22,10 @@ async function person({ id, scalar, point }) {
     const jwk = { kty: 'EC', crv: 'P-384', x: url(raw.slice(1, 49)), y: url(raw.slice(49)) };
     const curve = { name: 'ECDH', namedCurve: 'P-384' };
     const secret = { ...jwk, d: url(bytes(scalar)) };
-    const publicKey = await crypto.subtle.importKey('jwk', jwk, curve, true, []);
-    const privateKey = await crypto.subtle.importKey('jwk', secret, curve, false, ['deriveBits']);
-    const lib = calendarWraps(new Library(), new Map([[privateKey, publicKey]]));
+    // As the page has it: from the text of a private key, and it cannot be taken out again.
+    const whole = await crypto.subtle.importKey('jwk', secret, curve, true, ['deriveBits']);
+    const lib = calendarWraps(new Library());
+    const privateKey = await lib.importPrivateKeyPEM(await lib.exportPrivateKeyPEM(whole), false);
     const has = { open: true };
     const keys = CalendarKeys.make({
         lib, me: id, privateKey: () => (has.open ? privateKey : null), fingerprint: async (pem) => pem.split("\n")[0],
@@ -56,6 +57,10 @@ async function person({ id, scalar, point }) {
         (got) => JSON.stringify(got.words)));
     out.look = await answerOf(who.ada.keys.look(b64(who.bob.raw)).then(
         ({ point, sha384, fingerprint }) => ({ point: b64(point), sha384, fingerprint })));
+    // A key whose public half the library never worked out seals nothing: nobody else's word for it is taken.
+    const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-384' }, false, ['deriveBits']);
+    out.no_half = await answerOf(CalendarKeys.make({ lib: who.ada.lib, me: who.ada.id,
+        privateKey: () => pair.privateKey }).seal('event', event.words, event.place));
     out.own = await who.ada.keys.own().then(({ point, sha384 }) => ({ point: b64(point), sha384 }));
 
     // A save that does not open again is none.

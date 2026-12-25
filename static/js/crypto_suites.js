@@ -474,6 +474,10 @@ const CryptoSuites = (() => {
     {"name": "wrap-note", "single_writer": true, "summary": "A note's key wrapped to the note's owner."},
     {"name": "wrap-notelink", "single_writer": true, "summary": "The key of a public link to a note wrapped to the link's owner."},
     {"name": "wrap-notecopy", "single_writer": true, "summary": "The key of a copy of a note wrapped to the person it was sent to."},
+    {"name": "wrap-event", "single_writer": true, "summary": "An event's key wrapped to one of its people."},
+    {"name": "wrap-answer", "single_writer": true, "summary": "The key of an answer to an invitation wrapped to the event's organiser, and to the person who answers."},
+    {"name": "wrap-book", "single_writer": true, "summary": "The key of a person's own calendar wrapped to that person."},
+    {"name": "wrap-roster", "single_writer": true, "summary": "The key of the list of who is in an event wrapped to its organiser."},
     {"name": "content-zk", "single_writer": true, "summary": "File content of a zero-knowledge vault, encrypted in the browser."},
     {"name": "content-server", "single_writer": true, "summary": "File content of a Standard vault, encrypted by the server."},
     {"name": "content-staging", "single_writer": true, "summary": "A resumable upload's chunk, sealed while it waits on disk."},
@@ -730,6 +734,30 @@ const CryptoSuites = (() => {
       "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"version": 4, "purpose": 9, "info_label": "dv-w4-link", "psk_id": "dv-w4-self", "psk_info": "dockvault-zk-self-psk-v4", "length": 1721},
       "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0281", "name": "dv-wrap-event-p384-gcm-v4", "kind": "wrap-event", "status": "reserved",
+      "summary": "Reserved for the key of an event of the calendar, wrapped by who writes the event to one of its people, in the version-4 form for a P-384 key. Nothing reads or writes it.",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+    },
+    {
+      "id": "0x0291", "name": "dv-wrap-answer-p384-gcm-v4", "kind": "wrap-answer", "status": "reserved",
+      "summary": "Reserved for the key of an answer to an invitation, wrapped by who answers to the organiser and to themselves, in the version-4 form for a P-384 key. Nothing reads or writes it.",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+    },
+    {
+      "id": "0x02a1", "name": "dv-wrap-book-p384-gcm-v4", "kind": "wrap-book", "status": "reserved",
+      "summary": "Reserved for the key of a person's own calendar, wrapped to themselves, in the version-4 form for a P-384 key. Nothing reads or writes it.",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+    },
+    {
+      "id": "0x02b1", "name": "dv-wrap-roster-p384-gcm-v4", "kind": "wrap-roster", "status": "reserved",
+      "summary": "Reserved for the key of the list of who is in an event, wrapped by its organiser to themselves, in the version-4 form for a P-384 key. Nothing reads or writes it.",
+      "key_suite": "dv-key-p384",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
     },
     {
       "id": "0x02c1", "name": "dv-wrap-notecopy-p384-gcm-v4", "kind": "wrap-notecopy", "status": "allowed",
@@ -1343,6 +1371,16 @@ const CryptoSuites = (() => {
       "summary": "Version-4 wraps of a copy of a note to another person's P-384 key, by whoever sends it. Read, not yet written. No setting of a vault names it.",
       "suites": [
         "dv-wrap-notecopy-p384-gcm-v4"
+      ]
+    },
+    {
+      "name": "calendar-p384-v4", "post_quantum": false,
+      "summary": "Version-4 wraps of what the calendar seals, each to a person's P-384 key. No setting of a vault names it, and nothing writes them yet.",
+      "suites": [
+        "dv-wrap-event-p384-gcm-v4",
+        "dv-wrap-answer-p384-gcm-v4",
+        "dv-wrap-book-p384-gcm-v4",
+        "dv-wrap-roster-p384-gcm-v4"
       ]
     },
     {

@@ -138,4 +138,5 @@ def test_a_public_key_is_looked_at_as_it_will_be_used(seen):
 def test_nothing_is_handed_over_that_does_not_open_again_or_while_the_key_is_closed(seen):
     assert seen["not_read_back"] == {"why": "damaged"}
     assert seen["closed"]["own"] is None
+    assert seen["no_half"] == {"why": "locked"}
     assert seen["closed"]["open"] == seen["closed"]["seal"] == {"why": "locked"}

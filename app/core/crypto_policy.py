@@ -93,6 +93,8 @@ NOTE_HYBRID_WRITER = False
 # Nor does any page send a copy of an encrypted note to somebody else.
 NOTE_COPY_KIND = "wrap-notecopy"
 NOTE_COPY_WRITER = False
+# The wraps of what the calendar seals: a level of their own too, and no setting of a vault names it.
+CALENDAR_KINDS = ("wrap-event", "wrap-answer", "wrap-book", "wrap-roster")
 
 # Whether anything reads these settings to choose what to write. Not in this release.
 IN_EFFECT = False
@@ -195,7 +197,7 @@ def _vault_levels() -> tuple:
     """The wrap levels a setting may name: those of a vault's keys, in the registry's order."""
     reg = _registry()
     return tuple(level for level in reg.wrap_order
-                 if not any(reg.by_name(name).kind in NOTE_KINDS for name in level.suites))
+                 if not any(reg.by_name(name).kind in NOTE_KINDS + CALENDAR_KINDS for name in level.suites))
 
 
 def wrap_levels() -> Tuple[str, ...]:
