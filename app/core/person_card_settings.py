@@ -4,7 +4,8 @@ that reads them is app/core/person_card.py.
 
 - ``people_see_full_name`` (PEOPLE_SEE_FULL_NAME, on), ``people_see_email`` (PEOPLE_SEE_EMAIL, on) and
   ``people_see_phone`` (PEOPLE_SEE_PHONE, off): whether the card with a person's details shows that field to other
-  people. Off: the field is in no answer to them. Administrators see every field, on the Users page and on the card.
+  people. Off: the field is in no answer to them. Administrators see every field, on the Users page and on the card;
+  a temporary one on a personal deployment sees neither the full name nor the phone number.
   With the email address off, no list shows one to anybody else either (contacts.emails_shown: a vault's members, a
   secure room's people), but a guest's to the admins and managers of their room, who invited that address, and a search
   matches an address only when it is typed whole (contacts.address_matches). A temporary credential an administrator

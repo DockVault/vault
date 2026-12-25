@@ -424,8 +424,7 @@ async def _answer(send, status: int, body: bytes, headers=(), content_type: byte
     await send({"type": "http.response.body", "body": body})
 
 
-# How long a body that takes no place may take to come, and what all of them hold together at most. Neither had an end:
-# one account that began a hundred a minute and finished none ended a vault of 512 MiB.
+# How long a body that takes no place may take to come, and what all of them hold together at most.
 SHORT_BODY_SECONDS = 60.0
 SHORT_BODIES_TOGETHER = 16 * MiB
 

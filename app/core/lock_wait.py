@@ -1,9 +1,8 @@
 """A request that waits for a database lock on the event loop waits alone.
 
 The routes work on synchronous database sessions on the one event loop. A statement that has to wait for a row or a
-turn another transaction holds used to hold the loop as well, up to the connection's lock_timeout (5 s), and nobody
-was answered meanwhile; and where the holder itself needed the loop to go on (a route that locks a row and then has a
-password hashed in a worker thread), nothing could end the wait before the timeout.
+turn another transaction holds would hold the loop as well, up to the connection's lock_timeout, and with it whatever
+else the loop has to do, the holder's own next step included.
 
 ``alone(coroutine)`` runs a route so that such a wait pauses only that route. The route runs in a greenlet of its own.
 A statement that may take a lock (request_end.may_lock) is sent from a worker thread; the loop stands still for it for

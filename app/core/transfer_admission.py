@@ -1,9 +1,8 @@
 """How many transfers a deployment will carry at once.
 
-Every transfer now costs a bounded, roughly constant amount of memory -- about 40 MB for an HTTP
-transfer of any size, one or two records for an open SFTP handle. What was never bounded is how
-many of them happen at the same time. A hundred simultaneous downloads were all attempted, and the
-count that existed fed a dashboard statistic and gated nothing.
+Every transfer costs a bounded amount of memory -- at most about 40 MB for an HTTP transfer of any
+size, one or two records for an open SFTP handle -- and this module bounds how many of them happen
+at the same time.
 
 Bounding one transfer and not their number leaves the same failure available, reached a different
 way: the per-transfer figure is what makes a limit meaningful, not what makes it unnecessary.
@@ -42,9 +41,8 @@ def link_ceiling(limit) -> int:
 
 def copy_share(limit) -> int:
     """The slots one account's copies, moves to another vault and folder copies may hold at once, beside a ceiling
-    configured as ``limit``: a quarter of it, at least one. A copy needs no slow client to last: one account's
-    folder copies of a large tree held every slot for minutes, and everyone else's downloads and uploads waited,
-    then were refused."""
+    configured as ``limit``: a quarter of it, at least one. A copy of a large tree can last long without a slow
+    client, so one account's copies leave room for everyone else's downloads and uploads."""
     return max(1, int(limit) // 4)
 
 

@@ -544,8 +544,9 @@ class Settings(BaseSettings):
     rate_limit_api_upload_chunk_window: int = Field(default=60)
     rate_limit_api_download: int = Field(default=300)  # File downloads (headroom for many files/ranges)
     rate_limit_api_download_window: int = Field(default=60)
-    # Reads the page repeats on a timer (security events, notifications, audit, monitor), and people's profile photos.
-    # Lenient so normal polling plus a browsing burst never trips the shared default bucket.
+    # Reads the page repeats on a timer (security events, notifications, audit, monitor). Profile photos have a budget
+    # of their own (app/core/rate_limiter.py). Lenient so normal polling plus a browsing burst never trips the
+    # shared default bucket.
     rate_limit_api_poll: int = Field(default=600)
     rate_limit_api_poll_window: int = Field(default=60)
     # A call's signalling and keep-alive (two-person and group calls), for each signed-in account. A six-person

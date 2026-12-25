@@ -13763,9 +13763,9 @@ class DockVault:
         queued = 32 if queued is None else queued
         print(pal.paint("\n  Transfers at once", "cyan"))
         print("  current ceiling: %d  (%d more may wait for a slot)" % (limit, queued))
-        print("  Each transfer in flight costs the deployment a fixed amount of memory whatever")
-        print("  the file weighs: budget roughly 260 MB plus 40 MB per transfer across the stack.")
-        print("  At %d that is about %d MB. Lower it on a small machine." % (limit, 260 + 40 * limit))
+        print("  A transfer takes some memory while it runs, whatever the file weighs: up to about 40 MB.")
+        print("  That comes on top of what the vault takes at rest: about 210 MB, or 320 MB with SFTP in")
+        print("  the same container. Lower the ceiling on a small machine.")
 
         requested = getattr(args, "set_gb", None) if args else None
         interactive = not (args and getattr(args, "non_interactive", False))
@@ -13785,8 +13785,7 @@ class DockVault:
                     self._fail("that is not a number of transfers")
         if wanted is not None and wanted != limit:
             self._set_env_key(self._env_path(), "MAX_CONCURRENT_TRANSFERS", str(wanted))
-            print(pal.paint("  Set MAX_CONCURRENT_TRANSFERS=%d in .env (about %d MB at that "
-                            "ceiling)." % (wanted, 260 + 40 * wanted), "green"))
+            print(pal.paint("  Set MAX_CONCURRENT_TRANSFERS=%d in .env." % wanted, "green"))
         if requested is None and interactive:
             answer = ask("New limit in GB (-1 for unlimited, blank to keep)", pal, default="")
             if not (answer or "").strip():
