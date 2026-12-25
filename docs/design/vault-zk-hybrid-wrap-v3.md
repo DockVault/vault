@@ -443,7 +443,8 @@ added again. This is read when it is needed, never stored.
 older release also keeps (`vault_member_keys` and the vault's member rows). A `key_wraps` row is served
 only to its recipient, and only while that recipient is a member by those records. Every path that
 switches a person's key rows off (a removal, a rotation that removes them, the deactivation of their
-account) deletes their version-3 rows of that vault in the same transaction. The grace of
+account) deletes their version-3 rows of that vault in the same transaction, and switches their row of
+`vault_member_index_keys` off (built in 0.42.0: `app/services/name_index_keys.py`). The grace of
 `ZK_ORPHAN_GRACE_SECONDS`, counted from `created_at`, applies only to the sweep of orphan rows, such as
 those an older image leaves (section 13).
 
@@ -1678,7 +1679,7 @@ the envelope without the header in the last 30 days, signed out since or not, is
 last fetch and the date the wait ends (`docs/design/vault-private-key-envelope-v2.md`, section 14).
 
 The writer of version-3 wraps (`WRAP_V3_WRITER` in `app/core/crypto_policy.py`) stays off in 0.41.0 and 0.42.0, and is
-not turned on before five things are built: (1) the "verified" account statement, and with it a person's kept rows
+not turned on before six things are built: (1) the "verified" account statement, and with it a person's kept rows
 going once they have opened their row to their new key (3.3); (2) a loss read under the locks of a giving up that
 costs less than the whole one, which takes about two of the five seconds a giving up of 2,000 vaults of 50 epochs
 holds its locks; (3) a giving up that keeps a person's row of an epoch, or of a generation, unless the person's own
@@ -1695,7 +1696,19 @@ loaded test host (`tests/test_giving_up_beside_writers_pg.py`): of 200 vaults of
 3.5 seconds of being sent (1.3 to 2.4 without the giving up); (5) the endings of a kept row that 3.3 names besides its
 vault and its person's account: with its generation's replacement, with its epoch at a retirement of old epochs, and
 when its person's key rows are switched off, a removal among them. In this release a kept row goes only with its vault
-or its person's account: the one statement that deletes `key_wraps` rows, the giving up's, leaves the kept ones.
+or its person's account: the one statement that deletes `key_wraps` rows, the giving up's, leaves the kept ones;
+(6) a store of a team data-key wrap (`0x0213`) that takes it only sealed to the hybrid key of its epoch's own team
+generation, so for a new epoch to the vault's present team key ("Each epoch stays with its own generation", 3.2).
+A member who was removed keeps the team private key they had. A new epoch's data key sealed to that generation's hybrid
+key is one they can open, and with it all that is written afterwards, though a new team key was made to shut them out.
+Nothing else stops it: the generation before keeps its components, for its older epochs, and the tables take a row
+sealed to any active component of the vault. The server can check it without anything secret, under the vault's lock
+and before the commit: the row's component is a `wrap` component of this vault whose `team_generation` is the
+`team_key_version` of the epoch's entry in `vaults.team_key`, or, for an epoch the same request makes,
+`vaults.team_key_version` as the request leaves it; and where the request makes a generation, its hybrid key is
+none the vault had before, compared by key as the classical team key is compared by point. What it cannot see is
+whether the wrap's bytes were sealed to the key the row names. A holder's browser finds that when it opens the
+row, and reports it (10.1).
 `tests/test_wrap_writer_conditions.py` asks the build whether each is there, and fails if the writer is on while any
 is missing. Until then a kept row counts toward nothing, is served to nobody for use, and stands in the way of nothing
 (`tests/test_kept_rows_inert_pg.py`).

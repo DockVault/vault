@@ -57,7 +57,7 @@ REGISTRY = crypto_suites.REGISTRY
 # change that ships it. This release makes the hybrid key and writes the version-2 private-key envelope that holds it.
 ENVELOPE_V2_WRITER = True
 # The wraps of a post-quantum level: the web app reads them, and nothing in this release makes a vault use them.
-# It is not turned on before all five of these are built (tests/test_wrap_writer_conditions.py fails if it is):
+# It is not turned on before all six of these are built (tests/test_wrap_writer_conditions.py fails if it is):
 # (1) the "verified" account statement, and with it a person's kept rows going once they have opened their row to
 #     their new key;
 # (2) a loss read under the locks of a giving up that costs less than the whole read (app/services/key_loss.py,
@@ -68,7 +68,11 @@ ENVELOPE_V2_WRITER = True
 #     coroutine, so while one waits for a row a giving up holds, every request of that worker waits as long;
 # (5) a kept row going with its generation's replacement, with its epoch at a retirement of old epochs, and when its
 #     person's key rows are switched off (a removal among them): in this release one goes only with its vault or its
-#     person's account (app/services/kept_rows.py).
+#     person's account (app/services/kept_rows.py);
+# (6) a store of a team data-key wrap that takes it only sealed to the hybrid key of its epoch's own team generation,
+#     so for a new epoch to the vault's present team key: a member who was removed still has the team key from before,
+#     and could open the new data key and all that is written under it. The tables take a wrap sealed to any active key
+#     of the vault's teams. How the server checks it, from public values: docs/design/vault-zk-hybrid-wrap-v3.md, 15.
 WRAP_V3_WRITER = False
 SIGNED_KEY_BUNDLES = False
 # Whether a vault may ask its members for a key type beyond those every member holds. Not in this release: the hybrid

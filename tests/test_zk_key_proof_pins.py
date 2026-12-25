@@ -106,6 +106,17 @@ _ATTRIBUTES = {"team_public_key", "team_key", "team_key_version", "dek_version",
                "encrypted_index_key", "proof_public_key", "sealed_private_key", "dek_check", "lineage_tag"}
 
 
+def _only_switches_off(update):
+    """A bulk update that writes who switched a key off and when, and nothing else."""
+    values = update.args[0] if update.args else None
+    if not isinstance(values, ast.Dict) or not all(isinstance(k, ast.Constant) for k in values.keys):
+        return False
+    written = {k.value: v for k, v in zip(values.keys, values.values)}
+    off = written.get("is_active")
+    return (written.keys() <= {"is_active", "revoked_at", "revoked_by"}
+            and isinstance(off, ast.Constant) and off.value is False)
+
+
 def _writers():
     found = {}
     for path in sorted((ROOT / "app").rglob("*.py")):
@@ -124,7 +135,8 @@ def _writers():
                                  if isinstance(t, ast.Attribute) and t.attr in _ATTRIBUTES), None)
                 elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                       and node.func.attr == "update"
-                      and any(c in ast.unparse(node.func.value) for c in _CONSTRUCTORS)):
+                      and any(c in ast.unparse(node.func.value) for c in _CONSTRUCTORS)
+                      and not _only_switches_off(node)):
                     what = "bulk update"
                 if what:
                     found.setdefault((rel, fn.name), set()).add(what)
@@ -139,6 +151,20 @@ def test_only_the_guarded_handlers_install_key_material():
     assert not unexpected, f"key material is written outside the guarded handlers: {unexpected}"
     stale = [k for k in KEY_MATERIAL_WRITERS if k not in found]
     assert not stale, f"listed writers that no longer write key material: {stale}"
+
+
+@pytest.mark.parametrize("values, only_off", [
+    ('{"is_active": False, "revoked_at": now, "revoked_by": by}', True),
+    ('{"is_active": True}', False),
+    ('{"is_active": on}', False),
+    ('{"is_active": False, "encrypted_index_key": key}', False),
+    ('{"revoked_at": None}', False),
+    ("values", False),
+    ('{**values, "is_active": False}', False),
+])
+def test_a_bulk_update_counts_as_an_install_unless_it_only_switches_off(values, only_off):
+    call = ast.parse(f"q.update({values}, synchronize_session=False)", mode="eval").body
+    assert _only_switches_off(call) is only_off
 
 
 def test_the_scan_sees_a_new_writer():

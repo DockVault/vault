@@ -415,10 +415,17 @@ class _LabelWrites(ast.NodeVisitor):
         return None
 
     def _model_table(self, node):
-        values = _assigned(self.scopes[-1], node.id) if isinstance(node, ast.Name) else [node]
-        tables = {self.classes[n.id] for v in values if v is not None
-                  for n in ast.walk(v) if isinstance(n, ast.Name) and n.id in self.classes}
-        return tables.pop() if len(tables) == 1 else None
+        """The table of the row ``node`` names: the one model class in what it was assigned from, or, where that
+        names none itself (a row taken out of a dict that was read before), in what those names were assigned from."""
+        values, seen = [node], set()
+        while values:
+            names = {n.id for v in values if v is not None for n in ast.walk(v) if isinstance(n, ast.Name)}
+            tables = {self.classes[n] for n in names if n in self.classes}
+            if tables:
+                return tables.pop() if len(tables) == 1 else None
+            values = [v for n in sorted(names - seen) for v in _assigned(self.scopes[-1], n)]
+            seen |= names
+        return None
 
     def _labels(self, node, seen):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -498,6 +505,21 @@ def test_every_label_the_code_writes_into_a_store_is_a_label_of_one_of_its_kinds
             assert default == _STALE_DEFAULTS[(table, s.label_column)] and default not in _labels_of(s)
         else:
             assert REGISTRY.by_label(default).kind in s.kinds, (table, default)
+
+
+@pytest.mark.parametrize("taken, table", [
+    ("row = db.query(Index).first()", "index_rows"),
+    ("stored = {r.id: r for r in db.query(Index).all()}\n    row = stored.get(uid)", "index_rows"),
+    ("stored = db.query(Index).all() + db.query(Member).all()\n    row = stored[0]", None),
+    ("stored = read(db)\n    row = stored.get(uid)", None),
+    ("row = row", None),
+])
+def test_the_reading_tells_the_table_of_a_row_from_where_it_was_taken(taken, table):
+    source = f"def f(db, uid):\n    {taken}\n    row.label = 'x'\n"
+    reader = _LabelWrites(ast.parse(source), {"Index": "index_rows", "Member": "member_rows"}, "label")
+    reader.visit(reader.tree)
+    line = source.count("\n")
+    assert (reader.writes, reader.unresolved) == (([(table, "x", line)], []) if table else ([], [line]))
 
 
 def test_the_reading_sees_every_write_of_the_label_column_in_the_text():

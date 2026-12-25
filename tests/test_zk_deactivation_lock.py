@@ -39,7 +39,7 @@ from app.api.ecc_router import _rekey_owed  # noqa: E402
 from app.core.key_wrap_algorithms import DIRECT_DEK_ALGO  # noqa: E402
 from app.core.models import (  # noqa: E402
     AccountInvitation, AuditLog, ChatGroupCall, ChatGroupCallParticipant, CredentialChange, RoleEnum,
-    SystemSetting, User, UserSSHKey, Vault, VaultMemberKey, vault_members,
+    SystemSetting, User, UserSSHKey, Vault, VaultMemberIndexKey, VaultMemberKey, vault_members,
 )
 
 pytestmark = pytest.mark.unit
@@ -61,7 +61,7 @@ def db():
         for table in (User.__table__, Vault.__table__, vault_members, VaultMemberKey.__table__,
                       CredentialChange.__table__, AccountInvitation.__table__, UserSSHKey.__table__,
                       AuditLog.__table__, ChatGroupCall.__table__, ChatGroupCallParticipant.__table__,
-                      SystemSetting.__table__):
+                      SystemSetting.__table__, VaultMemberIndexKey.__table__):
             table.create(engine)
         # The application's own session flags (app/core/database.py).
         Session = sessionmaker(bind=engine, autocommit=False, autoflush=False)

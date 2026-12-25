@@ -24,6 +24,7 @@ from app.core.models import User, Vault, UserKeyPair, VaultMemberKey, VaultMembe
 from app.core.models import VaultKeyProof, ZkKeyProofChallenge
 from app.core.security import SecretPurpose, decrypt_secret_strict, encrypt_secret
 from app.services import ecc_pop, ecc_update_pop
+from app.services import name_index_keys
 from app.services import zk_key_proof
 from app.services.hybrid_keys import HybridKeyRefusal
 from app.core import fixed_step_up
@@ -1388,26 +1389,19 @@ async def get_vault_index_key(
     Gated by the same check that releases the DEK. That is deliberate rather than convenient: this
     key does not decrypt anything, but it does let its holder CONFIRM a guessed filename against
     stored indices, so releasing it more freely than the DEK would hand out a capability to
-    principals who cannot read the vault at all.
+    principals who cannot read the vault at all. It goes to the owner and to members who hold a key of
+    the vault that is switched on, and to nobody who was removed (app/services/name_index_keys.py).
     """
     vault = db.query(Vault).filter(Vault.id == vault_id).first()
-    # A caller with NO relationship to the vault gets 403 whether or not it exists, so this endpoint
-    # does not confirm a vault's existence to a stranger — parity with the DEK sibling
-    # GET /vaults/{id}/keys, which carries the same _reaches_vault gate. That matters here because the
-    # index key lets its holder CONFIRM a guessed filename against stored indices (see the docstring),
-    # so leaking existence more freely than the DEK would hand a capability to principals who cannot
-    # read the vault at all. The same reachability test the /keys handler uses (_reaches_vault).
-    if not _reaches_vault(db, vault, current_user.id):
+    # A stranger and a removed member get the same 403 whether or not the vault exists, so this
+    # endpoint does not confirm a vault's existence. GET /vaults/{id}/keys tells a removed member that
+    # they hold no key, which the revoke flow reads; nothing asks that here.
+    if vault is None or not _is_member(db, vault, current_user.id):
         raise HTTPException(status_code=403, detail="No access to this vault's keys")
     if not may_release_vault_key(db, current_user, vault):
         raise HTTPException(status_code=403, detail="No access to this vault's keys")
 
-    row = db.query(VaultMemberIndexKey).filter(
-        VaultMemberIndexKey.vault_id == vault.id,
-        VaultMemberIndexKey.user_id == current_user.id,
-        VaultMemberIndexKey.is_active == True,  # noqa: E712
-    ).order_by(VaultMemberIndexKey.index_key_version.desc()).first()
-
+    row = name_index_keys.own(db, vault.id, current_user.id)
     if row is None:
         return {"index_key": None, "index_key_version": None}
     return {
@@ -1490,7 +1484,8 @@ async def put_vault_index_key(
     is refused with 409: overwriting it would swap the key under that member (a mint race, or a
     manager handing out a different key), and last-writer-wins would leave members disagreeing about
     what a name hashes to. Replacing the key is the explicit, opt-in "rotate name index" operation
-    (a new version), never a side effect of this call.
+    (a new version), never a side effect of this call. A copy that a removal switched off is no wrap
+    they have: for a member added again, the one sent here takes its place.
 
     Authorization is the vault-management gate, not mere read access: handing a member a wrap binds
     who can compute this vault's name indices, which is the same class of decision as granting a
@@ -1541,13 +1536,13 @@ async def put_vault_index_key(
     # Members who already hold a wrap at this version. Their wrap is immutable here: overwriting it
     # would swap the key under them. A body that targets any of them is refused whole -- partial
     # success would leave the caller unsure which wraps landed.
-    existing_uids = {
-        r.user_id for r in db.query(VaultMemberIndexKey.user_id).filter(
+    stored = {
+        r.user_id: r for r in db.query(VaultMemberIndexKey).filter(
             VaultMemberIndexKey.vault_id == vault.id,
             VaultMemberIndexKey.index_key_version == 1,
-            VaultMemberIndexKey.is_active == True,  # noqa: E712
         ).all()
     }
+    existing_uids = {uid for uid, r in stored.items() if r.is_active}
     overwrites = [str(uid) for uid, _ in incoming if uid in existing_uids]
     if overwrites:
         raise HTTPException(
@@ -1556,6 +1551,18 @@ async def put_vault_index_key(
                     "cannot be replaced for an existing member. Add only new members."))
 
     for uid, wrap in incoming:
+        off = stored.get(uid)
+        if off is not None:
+            # A member who was removed and added again. Their one row at this version takes the new copy;
+            # the old one never comes back.
+            off.encrypted_index_key = wrap.encrypted_index_key
+            off.ephemeral_public_key = wrap.ephemeral_public_key
+            off.wrapping_algorithm = NAME_INDEX_ALGO
+            off.is_active = True
+            off.granted_by = current_user.id
+            off.granted_at = datetime.now(timezone.utc)
+            off.revoked_at = off.revoked_by = off.retired_at = None
+            continue
         db.add(VaultMemberIndexKey(
             vault_id=vault.id,
             user_id=uid,
@@ -2744,7 +2751,8 @@ async def revoke_member_key(
         mk.is_active = False
         mk.revoked_at = datetime.now(timezone.utc)
         mk.revoked_by = current_user.id
-    if rows:
+    # Their copy of the name-index key goes with them, also where a rotation switched the keys off before.
+    if name_index_keys.switch_off(db, [vault.id], user_id, current_user.id) or rows:
         db.commit()
     _audit_zk(db, current_user, "zk_member_key_revoked", resource_id=vault_id,
               details={"target_user_id": str(user_id), "keys_deactivated": len(rows)})
@@ -3037,6 +3045,7 @@ async def rekey_vault(
                 mk.is_active = False
                 mk.revoked_at = now
                 mk.revoked_by = current_user.id
+            name_index_keys.switch_off(db, [locked.id], request.revoke_user_id, current_user.id)
 
     if _is_hierarchical(locked):
         # A new DEK is ALWAYS minted and wrapped to a team pubkey (routine: the current team

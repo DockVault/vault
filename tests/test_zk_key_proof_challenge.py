@@ -88,11 +88,17 @@ def test_a_planted_plaintext_key_does_not_unseal(monkeypatch):
 
 
 def test_one_reachability_check_serves_every_key_route():
-    """Three routes answer a stranger the same 403 whether or not the vault exists. One helper, so they
-    cannot drift apart."""
+    """Three routes answer a stranger the same 403 whether or not the vault exists. Two ask one helper, so they
+    cannot drift apart. The name-index key's asks less widely: somebody who was removed, whom the helper lets
+    through to be told that they hold no key, is a stranger there."""
     assert "_reaches_vault = " not in ROUTER, "an inline copy of the reachability check is back"
-    for anchor in ("async def get_vault_keys(", "async def get_vault_index_key(", "async def key_proof_challenge("):
+    for anchor in ("async def get_vault_keys(", "async def key_proof_challenge("):
         assert _body(ROUTER, anchor).count("_reaches_vault(db, vault, current_user.id)") == 1, anchor
+    index_key = _body(ROUTER, "async def get_vault_index_key(")
+    asked = index_key.index("if vault is None or not _is_member(db, vault, current_user.id):\n"
+                            "        raise HTTPException(status_code=403, ")
+    assert asked < index_key.index("may_release_vault_key(") < index_key.index("name_index_keys.own(")
+    assert "_reaches_vault(" not in index_key
 
 
 def test_create_uses_the_same_checks_as_creating_a_vault():

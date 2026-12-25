@@ -2341,7 +2341,8 @@
         "zk-crypto-client-too-old"
       ],
       "notes": [
-        "index_key and index_key_version are null when the caller holds no name-index key.",
+        "index_key and index_key_version are null when the caller holds no name-index key, or no key of the vault that is switched on.",
+        "Somebody who is neither the vault's owner nor a member of it is answered vault-no-access, a removed member too.",
         "A version-3 share into a vault whose current key age is post-quantum only writes no name-index row; nothing is lost, since nothing is sealed under that key yet.",
         "A name-index row with no classical wrap (stored under 0x0230) is served with index_key null and its pq_wrap."
       ]

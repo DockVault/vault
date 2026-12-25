@@ -861,7 +861,8 @@ def test_a_fresh_database_and_an_upgraded_one_hold_the_same_places_indexes():
 
 # Writes of is_active that are not an account's: (module, function, target).
 NOT_AN_ACCOUNT = {("app/api/api_server.py", "grant_device_vault_endpoint", "grant.is_active"),
-                  ("app/api/ecc_router.py", "grant_member_key", "existing.is_active")}
+                  ("app/api/ecc_router.py", "grant_member_key", "existing.is_active"),
+                  ("app/api/ecc_router.py", "put_vault_index_key", "off.is_active")}
 # Each place an account is made or set active, and the function it is in: what the contract holds to the rule. A new
 # one fails here until it is added, once its function takes a place.
 EXPECTED = {

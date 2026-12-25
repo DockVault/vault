@@ -516,7 +516,8 @@ def _blacklist_user_vault_keys(db: Session, user_id, revoked_by) -> int:
     reconciler skips owner rows). Blacklisting the owner's row would drop the vault's guaranteed
     key-holder — and for a sole-owner vault that is irreversible (no client left holds the DEK to
     re-wrap it), bricking the vault. A departing OWNER is an ownership-transfer problem, not a
-    key-blacklist one, so their owned vaults are left intact. Returns the count blacklisted.
+    key-blacklist one, so their owned vaults are left intact. Their copies of the affected vaults'
+    name-index keys are switched off too. Returns the count of wrapped DEKs blacklisted.
 
     LOCKING: each affected vault's row is locked (SELECT ... FOR UPDATE, in ascending id order)
     before that vault's keys are read and switched off. It is the lock a key rotation holds from its
@@ -560,6 +561,8 @@ def _blacklist_user_vault_keys(db: Session, user_id, revoked_by) -> int:
         mk.revoked_at = now
         mk.revoked_by = revoked_by
         blacklisted += 1
+    from app.services import name_index_keys
+    name_index_keys.switch_off(db, {mk.vault_id for mk in rows} - owned_vault_ids, user_id, revoked_by)
     return blacklisted
 
 

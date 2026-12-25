@@ -28491,6 +28491,9 @@ async def revoke_vault_permission(
                 mk.is_active = False
                 mk.revoked_at = now
                 mk.revoked_by = current_user.id
+            # And their copy of the vault's name-index key.
+            from app.services import name_index_keys
+            name_index_keys.switch_off(db, [vault_id], user_id, current_user.id)
 
         reach.tell()
         db.commit()

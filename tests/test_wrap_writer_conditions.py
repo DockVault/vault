@@ -1,4 +1,4 @@
-"""The version-3 wrap writer (app/core/crypto_policy.py, WRAP_V3_WRITER) is not turned on before five things are
+"""The version-3 wrap writer (app/core/crypto_policy.py, WRAP_V3_WRITER) is not turned on before six things are
 built. This file asks the application itself, offline, whether each is:
 
 1. the "verified" account statement, and with it a person's kept rows going once they have opened their row to
@@ -17,7 +17,12 @@ built. This file asks the application itself, offline, whether each is:
    person's key rows are switched off (a removal among them). In this release a kept row goes only with its vault or
    its person's account: missing while every statement of app/ that deletes key_wraps rows leaves the kept ones.
    The day one such statement is written this check no longer finds the condition missing, and whoever writes it
-   brings this check up to the three endings, each asked of the build as the others are.
+   brings this check up to the three endings, each asked of the build as the others are;
+6. a store of a team data-key wrap that takes it only sealed to the hybrid key of its epoch's own team generation.
+   Else a member who was removed could open a new epoch with the team key they still have. Missing while no
+   statement of app/ writes a key_wraps row at all. The day one is written this check no longer finds the condition
+   missing, and whoever writes it brings this check up to it: a rotation of the team key whose wrap names the
+   component of the generation before is refused by the build, and nothing of it is stored.
 
 Each check reads what the build does, not a flag written beside the writer: the day one of them is built, its check
 finds it, and the writer may be on only when none is missing.
@@ -49,6 +54,7 @@ OWN_FORM = "a giving up that keeps a person's row unless their own key row of th
 LOOP = "no route that waits for a vault's row on the event loop"
 ENDINGS = ("a kept row going with its generation's replacement, with its epoch at a retirement of old epochs, and "
            "when its person's key rows are switched off")
+OWN_GENERATION = "a team data-key wrap stored only when it is sealed to its epoch's own team key"
 APP = Path(__file__).resolve().parent.parent / "app"
 
 
@@ -165,6 +171,41 @@ def test_the_endings_check_finds_a_deletion_that_takes_kept_rows_and_nothing_els
     assert key_wraps_deletions_that_take_kept_rows(tmp_path) == [("rows.py", 4), ("rows.py", 6), ("rows.py", 8)]
 
 
+def key_wraps_writes(root: Path = APP) -> list:
+    """The places of the application that make a key_wraps row, as (file, line): ``KeyWrap(...)``, an insert of it, or
+    SQL that inserts into the table."""
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call):
+                called = ast.unparse(node.func)
+                made = re.search(r"(^|\.)KeyWrap$", called) or (
+                    re.search(r"(^|\.)insert$", called) and any(re.search(r"\bKeyWrap\b", ast.unparse(a))
+                                                                for a in node.args))
+            else:
+                made = (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                        and re.search(r"INSERT\s+INTO\s+key_wraps\b", node.value, re.I))
+            if made:
+                found.append((path.relative_to(root).as_posix(), node.lineno))
+    return sorted(found)
+
+
+def test_the_check_of_writes_finds_each_way_to_make_a_row_and_nothing_else(tmp_path):
+    (tmp_path / "rows.py").write_text(
+        "def a(db):\n"
+        "    db.add(m.KeyWrap(kind='team'))\n"
+        "def b(db):\n"
+        "    db.execute(insert(KeyWrap).values(kind='team'))\n"
+        "def c(db):\n"
+        "    db.execute(text('INSERT INTO key_wraps (kind) VALUES (:k)'))\n"
+        "def none(db):\n"
+        "    db.add(KeyWrapReport(state='open'))\n"
+        "    db.query(KeyWrap).filter(KeyWrap.kind == 'team').all()\n"
+        "class KeyWrap(Base):\n"
+        "    pass\n", encoding="utf-8")
+    assert key_wraps_writes(tmp_path) == [("rows.py", 2), ("rows.py", 4), ("rows.py", 6)]
+
+
 def vault_rows_waited_for_on_the_loop(root: Path = APP) -> list:
     """The coroutine functions of the application that ask for a vault's row FOR UPDATE in their own body, as
     (file, function): each runs on the event loop, so while it waits for the row every request of its worker waits."""
@@ -218,6 +259,8 @@ def _missing(w, owner, loss) -> list:  # noqa: F811
         missing.append(LOOP)
     if not key_wraps_deletions_that_take_kept_rows():
         missing.append(ENDINGS)
+    if not key_wraps_writes():
+        missing.append(OWN_GENERATION)
     return missing
 
 
@@ -228,6 +271,6 @@ def test_the_writer_is_not_on_while_any_condition_is_missing(world, owner, still
 
 
 def test_this_build_has_none_of_them(world, owner, still, loss):  # noqa: F811
-    """What the checks above find in this build: all five missing. The day one is built, this says so, and the
+    """What the checks above find in this build: all six missing. The day one is built, this says so, and the
     lines beside WRAP_V3_WRITER and this test are brought up to date with it."""
-    assert _missing(world, owner, loss) == [VERIFIED, CHEAPER, OWN_FORM, LOOP, ENDINGS]
+    assert _missing(world, owner, loss) == [VERIFIED, CHEAPER, OWN_FORM, LOOP, ENDINGS, OWN_GENERATION]
