@@ -457,9 +457,13 @@ def test_your_account_says_what_a_removal_and_a_loss_would_cost(monkeypatch):
     laptop.asked_after_password = None
     assert told() == ([None, None], None, False)                      # the other one is still asked for
     laptop.retired_at = datetime.utcnow()
+    whom = {"tell": "an administrator"}
+    monkeypatch.setattr(o.S, "_whom_to_tell", lambda db, user: whom["tell"])
     says = ('Your passkey "Phone" is your only second factor. If you lose the device it is on, you cannot sign in, and an '
             "administrator has to reset your second factor. Add a second passkey or an authenticator app.")
     assert told() == ([alone], says, False)
+    whom["tell"] = "the person who runs the server"                   # said to the only administrator
+    assert told()[1] == says.replace("an administrator", whom["tell"])
     phone.backup_eligible, phone.label = True, None
     assert told()[1].startswith("Your passkey is your only second factor. If you lose it, you cannot sign in")
     o.person.password_hash = None                                     # signs in through a provider
