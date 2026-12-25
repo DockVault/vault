@@ -379,7 +379,7 @@ def test_a_message_refused_for_a_vaults_password_asks_for_it_before_it_is_sent_a
     got = _node("""
     const asked = []; let typed = null;
     globalThis.showPrompt = async (m) => { asked.push(m); return typed; };
-    globalThis.emit = () => {}; globalThis.mergeMessages = () => {}; globalThis.refreshListSoon = () => {};
+    globalThis.emit = () => {}; globalThis.mergeMessages = () => {}; globalThis.didHere = () => {};
     globalThis.S = { drafts: new Map() }; globalThis.refusedElsewhere = () => {};
     const sent = [];
     globalThis.api = async (path, how) => {
