@@ -208,3 +208,31 @@ def test_a_new_name_is_still_there_after_a_lock_and_an_unlock(page: Page, two_va
     page.evaluate("() => document.getElementById('edit-vault-info-form').requestSubmit()")
     expect(page.locator(TITLE)).to_have_text("Another name", timeout=10000)
     _locked_and_unlocked(page, labelled["label"], "Another name", "Another description")
+
+
+def test_a_folder_that_left_the_list_is_not_renamed_under_a_key_that_is_guessed(page: Page, two_vaults):
+    """The question for its new name stands while another folder is opened: which key its name has is not known there."""
+    labelled, _, _ = two_vaults
+    _open_labelled(page, labelled)
+    page.wait_for_function("() => listedHere()")
+    page.evaluate("() => { createFolder(); }")
+    page.fill("#confirm-modal-input", "Plans")
+    page.click("#confirm-modal-confirm-btn")
+    folder = page.locator(".file-name[data-folder-id]", has_text="Plans")
+    expect(folder).to_be_visible(timeout=10000)
+    sent = []
+    page.on("request", lambda q: sent.append(q.url) if q.url.endswith("/rename") else None)
+    page.evaluate("() => { renameVaultItem(state.currentFiles[0].id, 'Plans', 'folder'); }")
+    page.fill("#rename-name-input", "Drafts")
+    page.evaluate("() => document.querySelector('.file-name[data-folder-id]').click()")
+    page.wait_for_function("() => !!state.currentFolderId && listedHere()")
+    page.click("#rename-save")
+    expect(page.get_by_text("Open its folder and try again.").first).to_be_visible()
+    page.evaluate("() => { document.querySelector('#vault-breadcrumb [data-folder-id=\"\"]').click(); }")
+    expect(folder).to_be_visible(timeout=10000)
+    assert sent == []
+    page.evaluate("() => { renameVaultItem(state.currentFiles[0].id, 'Plans', 'folder'); }")
+    page.fill("#rename-name-input", "Drafts")
+    page.click("#rename-save")
+    expect(page.locator(".file-name[data-folder-id]", has_text="Drafts")).to_be_visible(timeout=10000)
+    assert len(sent) == 1

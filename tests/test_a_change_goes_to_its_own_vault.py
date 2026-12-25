@@ -210,6 +210,36 @@ def test_a_late_answer_closes_only_the_dialog_it_was_asked_in(which, meanwhile, 
     assert got["extended"] == (["a"] if which == "extend" and not fails else [])
 
 
+@pytest.mark.parametrize("listed", [True, False])
+def test_an_encrypted_name_is_changed_under_its_own_key_or_not_at_all(listed):
+    """Its item left the list while the new name was typed: the version of its key is not known any more. Mutation:
+    version 1 taken then: caught."""
+    js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    script = (f"const LISTED = {json.dumps(listed)};" + """
+const A = { id: 'a', name: 'A', type: 'zero_knowledge' }, sent = [], keys = [], told = [];
+const state = { currentVault: A, currentFiles: [{ id: 'f', type: 'folder', name_key_version: 3 }] };
+const showRenameDialog = async () => { if (!LISTED) state.currentFiles = []; return 'New'; };
+const isZkVault = () => true, vaultPasswordHeader = () => ({}), showInfo = () => {}, showSuccess = () => {};
+const showError = (m) => told.push(m), loadVaultFiles = async () => {};
+const zkGetWriteDek = async (vault, version) => { keys.push(version); return 'k' + version; };
+const zkGetCurrentDekVersion = async () => 3, zkUploadNameCandidates = async () => [];
+const eccLib = () => ({ encryptName: async (n, key) => key + ':' + n, nameBlindIndex: async () => 'b' });
+const apiRequest = async (path, how) => { sent.push([path, JSON.parse(how.body)]); };
+""" + "".join(_function(js, name) for name in ("isOpenVault", "mayChangeVault", "zkNameEpoch", "renameVaultItem"))
+              + "renameVaultItem('f', 'Old', 'folder').then(() => console.log(JSON.stringify({ sent, keys, told })));")
+    done = subprocess.run([shutil.which("node"), "-"], input=script, capture_output=True, text=True, encoding="utf-8",
+                          timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    got = json.loads(done.stdout)
+    if listed:
+        assert got["keys"] == [3] and got["told"] == []
+        assert got["sent"][0][1]["enc_name"] == "k3:New" and got["sent"][0][1]["name_key_version"] == 3
+    else:
+        assert got["sent"] == [] and got["keys"] == []
+        assert got["told"] == ['"Old" is no longer in the list, so it can\'t be renamed here. Open its folder and try '
+                               'again.']
+
+
 def test_what_is_kept_of_the_vault_on_screen_can_be_put_back():
     """A name that the state only answers (a getter) cannot be written back: putVaultBack would stop there, half done.
     Mutation: 'vaultPassword' kept in place of what holds it: caught."""

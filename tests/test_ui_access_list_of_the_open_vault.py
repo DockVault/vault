@@ -201,6 +201,16 @@ def test_what_is_chosen_beside_a_name_goes_to_its_own_vault_or_nowhere(page, adm
     assert sent == []
 
 
+def test_the_message_names_the_level_that_was_chosen(page, admin_creds, two_vaults):
+    first, _ = two_vaults
+    _login(page, admin_creds["username"], admin_creds["password"])
+    _open(page, first)
+    level = page.locator(f'{PEOPLE} select.perm-level-select[data-user-id="{first["person"]["id"]}"]')
+    for chosen in ("Manager", "Read & write", "Read only"):
+        level.select_option(label=chosen)
+        expect(page.locator(".toast-success", has_text=f"Access updated to {chosen}").first).to_be_visible(timeout=10000)
+
+
 def test_a_removal_confirmed_after_another_vault_was_opened_is_not_sent(page, admin_creds, two_vaults):
     first, second = two_vaults
     _login(page, admin_creds["username"], admin_creds["password"])

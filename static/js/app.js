@@ -23214,6 +23214,12 @@ async function renameVaultItem(itemId, currentName, type) {
             try {
                 const vid = vault.id;
                 const item = (state.currentFiles || []).find(i => i.id === itemId);
+                if (!item) {
+                    // Another folder is listed now, or it is gone: which key it was sealed under is not known here.
+                    showError(`"${currentName}" is no longer in the list, so it can't be renamed here. `
+                        + 'Open its folder and try again.');
+                    return;
+                }
                 const epoch = zkNameEpoch(item);
                 const dek = await zkGetWriteDek(vid, epoch);
                 const lib = eccLib();
@@ -27298,7 +27304,10 @@ async function loadVaultPermissions() {
     }
 }
 
-// Change an existing member's access level in place (read <-> read/write).
+// The levels of access, as the list of who has it names them.
+const VAULT_LEVELS = { read: 'Read only', write: 'Read & write', manage: 'Manager' };
+
+// Change an existing member's access level in place.
 async function changeVaultPermissionLevel(userId, level, vault) {
     if (!mayChangeAccessOf(vault)) return;
     try {
@@ -27311,7 +27320,7 @@ async function changeVaultPermissionLevel(userId, level, vault) {
             headers,
             body: JSON.stringify({ user_id: userId, level })
         });
-        showSuccess(`Access updated to ${level === 'write' ? 'Read & write' : 'Read only'}`);
+        showSuccess(`Access updated to ${VAULT_LEVELS[level]}`);
     } catch (error) {
         console.error('Failed to update permission level:', errorKind(error));
         showError('Failed to update access: ' + error.message);
