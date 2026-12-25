@@ -153,3 +153,42 @@ def test_setup_explains_keeping_no_addresses_and_asks_with_no_as_the_default(tmp
     got = _tool(tmp_path, monkeypatch)._collect_setup_config(argparse.Namespace(non_interactive=False))
     assert asked == [False] and got["keep_no_addresses"] == ("true" if answer else None)
     assert "no record says which network" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("line,named", [
+    ("KEEP_NO_ADRESSES=true", "KEEP_NO_ADRESSES"), ("KEEP_NO_ADDRESS=true", "KEEP_NO_ADDRESS"),
+    ("KEEPS_NO_ADDRESSES=true", "KEEPS_NO_ADDRESSES"), ("KEEP-NO-ADDRESSES=true", "KEEP-NO-ADDRESSES"),
+    ("NO_ADDRESSES=true", "NO_ADDRESSES"), ("export KEEP_NO_IP_ADDRESSES=1", "KEEP_NO_IP_ADDRESSES"),
+    ("keep_no_addresses=true", "keep_no_addresses"), ("Keep_No_Adresses = true", "Keep_No_Adresses"),
+])
+def test_a_line_of_env_nearly_named_so_is_told_of_at_every_start(tmp_path, capsys, line, named):
+    """The vault ignores a name it does not know, in silence: this one would leave the addresses it was to keep out."""
+    assert dv.nearly_keep_no_addresses("A=1\n%s\n" % line) == [named]
+    (tmp_path / ".env").write_text("A=1\n%s\n" % line, encoding="utf-8")
+    dv.DockVault(dv.Palette(False), root=str(tmp_path))._note_a_misspelt_no_addresses()
+    said = " ".join(capsys.readouterr().out.split())
+    assert "WARNING: .env has a line %s: " % named in said
+    if named == "keep_no_addresses":
+        assert said.endswith("write it in capitals, as .env.example does.")
+    else:
+        assert "KEEP_NO_ADDRESSES=true. As it stands it keeps them" in said
+
+
+def test_no_other_settings_name_is_taken_for_it(tmp_path, capsys):
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    set_out = "\n".join(line.lstrip("# ") for line in example.splitlines())
+    assert "KEEP_NO_ADDRESSES=" in set_out and dv.nearly_keep_no_addresses(set_out) == []
+    (tmp_path / ".env").write_text("KEEP_NO_ADDRESSES=true\nKEEP_NO_ADRESSES=true\n# KEEP_NO_ADDRESS=1\n",
+                                   encoding="utf-8")
+    dv.DockVault(dv.Palette(False), root=str(tmp_path))._note_a_misspelt_no_addresses()
+    said = " ".join(capsys.readouterr().out.split())
+    assert said.count("WARNING") == 1 and "another line says so already" in said
+
+
+def test_a_start_and_a_restart_both_look():
+    import inspect
+    recreate = inspect.getsource(dv.DockVault._recreate_stack)
+    assert "self._note_a_misspelt_no_addresses()" in recreate
+    callers = [name for name, f in vars(dv.DockVault).items()
+               if callable(f) and "self._recreate_stack(" in inspect.getsource(f)]
+    assert callers, "nothing starts the stack through _recreate_stack any more"

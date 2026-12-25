@@ -768,3 +768,54 @@ def test_the_volumes_of_the_set_the_host_was_on_open_again_from_the_kept_env(tmp
         _stop_pg(pg)
         for v in mine:
             _run("docker", "volume", "rm", "-f", v, timeout=60)
+
+
+# --------------------------------------------------------------------------- a vault that keeps no addresses
+
+@pytest.mark.parametrize("theirs_said", [{}, {"KEEP_NO_ADDRESSES": "false"}, {"keep_no_addresses": "0"}],
+                         ids=["no-line", "false", "small-letters"])
+@pytest.mark.parametrize("ends", [b"\n", b"\r\n"], ids=["unix", "windows"])
+def test_a_restore_of_a_backup_from_before_keeps_no_addresses_all_the_same(tmp_path, monkeypatch, capsys, theirs_said,
+                                                                           ends):
+    """The vault was told to keep no addresses after the backup was made. The backup's .env would have it write them
+    down again without a word: the line is carried over, the rest is the backup's, and the restore says so."""
+    ours = _env_bytes(HERE)
+    theirs = (ours + b"".join(b"%s=%s\n" % (k.encode(), v.encode()) for k, v in theirs_said.items())).replace(b"\n", ends)
+    current = ours + b"KEEP_NO_ADDRESSES=true\n"
+    (tmp_path / ".env").write_bytes(current)
+    _restore(_tool(tmp_path, monkeypatch, []), _bundle(tmp_path, theirs))
+
+    assert (tmp_path / ".env").read_bytes() == ours.replace(b"\n", ends) + b"KEEP_NO_ADDRESSES=true" + ends
+    assert (tmp_path / (".env." + HERE)).read_bytes() == current
+    said = _said(capsys)
+    assert "KEEP_NO_ADDRESSES=true was added to the restored .env" in said and "take the line out and restart" in said
+    assert "does not know that setting" not in said
+
+
+def test_an_older_release_in_the_restored_env_is_told_of(tmp_path, monkeypatch, capsys):
+    ours = _env_bytes(HERE)
+    pinned = ours + b"DOCKVAULT_IMAGE=" + dv.release_image_ref("0.40.0").encode() + b"\n"
+    pinned = pinned if dv.parse_env(pinned.decode())["DOCKVAULT_IMAGE"].endswith("0.40.0") else re.sub(
+        rb"(?m)^DOCKVAULT_IMAGE=.*$", b"DOCKVAULT_IMAGE=" + dv.release_image_ref("0.40.0").encode(), ours)
+    (tmp_path / ".env").write_bytes(ours + b"KEEP_NO_ADDRESSES=yes\n")
+    _restore(_tool(tmp_path, monkeypatch, []), _bundle(tmp_path, pinned))
+    assert "The restored .env starts vault 0.40.0, which does not know that setting" in _said(capsys)
+
+
+@pytest.mark.parametrize("ours,theirs", [(b"", b""), (b"", b"KEEP_NO_ADDRESSES=true\n"),
+                                         (b"KEEP_NO_ADDRESSES=true\n", b"KEEP_NO_ADDRESSES=true\nSMTP_HOST=x\n")])
+def test_where_nothing_is_to_be_carried_over_the_backups_env_is_installed_as_it_is(tmp_path, monkeypatch, capsys, ours,
+                                                                                   theirs):
+    same = _env_bytes(HERE)
+    (tmp_path / ".env").write_bytes(same + ours)
+    _restore(_tool(tmp_path, monkeypatch, []), _bundle(tmp_path, same + theirs))
+    assert (tmp_path / ".env").read_bytes() == same + theirs and "KEEP_NO_ADDRESSES" not in _said(capsys)
+
+
+def test_another_sets_vault_is_left_as_it_was_and_the_difference_is_said(tmp_path, monkeypatch, capsys):
+    """Taking addresses out cannot be undone, and another set is another vault: its own .env decides."""
+    theirs = _env_bytes(THERE)
+    (tmp_path / ".env").write_bytes(_env_bytes(HERE) + b"KEEP_NO_ADDRESSES=true\n")
+    _restore(_tool(tmp_path, monkeypatch, []), _bundle(tmp_path, theirs))
+    assert (tmp_path / ".env").read_bytes() == theirs
+    assert "the restored set '%s' does (its .env has no KEEP_NO_ADDRESSES=true)" % THERE in _said(capsys)

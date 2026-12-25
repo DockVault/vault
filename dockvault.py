@@ -297,6 +297,7 @@ def docker_available(run=subprocess.run):
 # --- setup: secrets + .env authoring (the pure, testable core) --------------------------------
 import base64   # noqa: E402
 import contextlib  # noqa: E402
+import difflib  # noqa: E402
 import glob     # noqa: E402
 import hashlib  # noqa: E402
 import json     # noqa: E402
@@ -679,11 +680,45 @@ RECORDING_PRESET_HELP = (
 )
 RECORDING_LOCK_GROUP = "audit_levels"
 # KEEP_NO_ADDRESSES (see .env.example), as setup explains it before it asks.
+KEEP_NO_ADDRESSES = "KEEP_NO_ADDRESSES"
+NO_ADDRESSES_SINCE = "0.41.0"
 KEEP_NO_ADDRESSES_HELP = (
     "This vault can write down no address anyone connected from: not in its records, sessions, logs, notices or",
-    "emails. Limits on wrong passwords go on, under a random code that is only in memory and new every day.",
+    "emails. Limits on wrong passwords go on, under a random code whose key is only in memory and new every day.",
     "What you lose: no record says which network an attack or a sign-in came from.",
 )
+
+
+def nearly_keep_no_addresses(text):
+    """The names a .env's lines give that are nearly KEEP_NO_ADDRESSES and not it, as written: the vault takes a name
+    it does not know for somebody else's and says nothing, and here that would keep the addresses the line was to keep
+    out. Pure."""
+    found = []
+    for raw in without_bom(text).splitlines():
+        line = raw.strip()
+        key = env_line_key(line.partition("=")[0]) if "=" in line and not line.startswith("#") else ""
+        alike = re.sub(r"[^A-Z]+", "_", key.upper())
+        if key and key != KEEP_NO_ADDRESSES and key not in found and difflib.SequenceMatcher(
+                None, alike, KEEP_NO_ADDRESSES).ratio() >= 0.8:
+            found.append(key)
+    return found
+
+
+def keeps_no_addresses(env):
+    """Whether ``env`` (a parsed .env) has the vault keep no addresses, as the vault reads it: the name in any case.
+    Pure."""
+    return any(_env_true(value) for key, value in (env or {}).items() if key.upper() == KEEP_NO_ADDRESSES)
+
+
+def env_keeping_no_addresses(text):
+    """``text`` (a .env) with KEEP_NO_ADDRESSES=true as its last line and no other line of that name, in any case; every
+    other line as it was, with its own line end. Pure."""
+    kept = [raw for raw in text.splitlines(keepends=True)
+            if "=" not in raw or env_line_key(without_bom(raw).partition("=")[0]).upper() != KEEP_NO_ADDRESSES]
+    end = "\r\n" if "\r\n" in text else "\n"
+    if kept and not kept[-1].endswith(("\n", "\r")):
+        kept[-1] += end
+    return "".join(kept) + KEEP_NO_ADDRESSES + "=true" + end
 
 
 def recording_preset_config(preset, lock=False, locked_keys=None):
@@ -10036,6 +10071,23 @@ class DockVault:
         if note:
             print(self.pal.paint("  Note: " + note, "yellow"))
 
+    def _note_a_misspelt_no_addresses(self):
+        """At a start or a restart: a line of .env that is nearly KEEP_NO_ADDRESSES, which nothing else would tell of."""
+        try:
+            with open(self._env_path(), encoding="utf-8") as handle:
+                text = handle.read()
+        except (OSError, UnicodeDecodeError):
+            return
+        for key in nearly_keep_no_addresses(text):
+            if key.upper() == KEEP_NO_ADDRESSES:      # the vault reads it so too, and so may not everything beside it
+                said = "write it in capitals, as .env.example does"
+            else:
+                said = ("no setting has that name, so nothing reads it: if the vault is to keep no addresses, the line is "
+                        "KEEP_NO_ADDRESSES=true. As it stands %s" % (
+                            "another line says so already" if keeps_no_addresses(parse_env(text))
+                            else "it keeps them"))
+            print(self.pal.paint("  WARNING: .env has a line %s: %s." % (key, said), "yellow"))
+
     def _pull_release_image(self):
         """Pull the release image .env pins. Reports the remedy itself, since a failure here is
         almost always a tag that was never published rather than a broken deployment."""
@@ -10150,6 +10202,7 @@ class DockVault:
             return False
         if not self._container_logs_readable():
             return False
+        self._note_a_misspelt_no_addresses()
         try:
             inactive = profile_reconciliation_args(self._normalize_compose_profile())
         except (OSError, ValueError):
@@ -12207,6 +12260,8 @@ class DockVault:
         # that ends before the backup's .env is installed leaves the current one in place, so the copy is then
         # removed again: it would be a second plaintext copy of the same secrets.
         current_prefix, kept_env = self._keep_env_before_restore(prefix, sealed_env_bytes, env_path)
+        no_addresses = keeps_no_addresses(self._load_env()) and not keeps_no_addresses(bundle_env)
+        carry_no_addresses = no_addresses and current_prefix == prefix
         try:
             # Stop the stack FIRST: extracting pg_data under a live Postgres both fails to take effect (the
             # running server keeps serving its cached state - the "restored, saw the same files" trap) and
@@ -12312,7 +12367,16 @@ class DockVault:
                                      % (kept_here, exc), None, False)
             # install the paired .env (mode-600) so the restored set is whole again. For a sealed bundle
             # the plaintext was decrypted into memory above; write those exact bytes.
-            if sealed_env_bytes is not None:
+            if carry_no_addresses:
+                # This vault was told to keep no addresses after the backup was made: the backup's .env is installed
+                # with that line, so that the restore does not have it write them down again.
+                theirs = sealed_env_bytes
+                if theirs is None:
+                    with open(env_path, "rb") as f:
+                        theirs = f.read()
+                self._atomic_write_secret(self._env_path(),
+                                          env_keeping_no_addresses(theirs.decode("utf-8")).encode("utf-8"))
+            elif sealed_env_bytes is not None:
                 self._atomic_write_secret(self._env_path(), sealed_env_bytes)
             else:
                 _copy_secret(env_path, self._env_path())
@@ -12337,6 +12401,20 @@ class DockVault:
             if problem:
                 print(pal.paint("  %s: %s %s" % (label, problem, follows), "yellow"))
         self._say_what_the_restore_kept(kept_env, current_prefix, prefix)
+        if carry_no_addresses:
+            print(pal.paint("  This vault keeps no addresses, and the backup's .env does not say so: KEEP_NO_ADDRESSES=true "
+                            "was added to the restored .env, and the addresses in the restored data are taken out again, "
+                            "the first of them within minutes of the start. If they are to stay, take the line out and "
+                            "restart at once.", "yellow"))
+            pinned = release_image_version(restored_env.get("DOCKVAULT_IMAGE"))
+            if is_downgrade(NO_ADDRESSES_SINCE, pinned):
+                print(pal.paint("  The restored .env starts vault %s, which does not know that setting: it writes addresses "
+                                "down until the vault runs %s or newer (python dockvault.py update)."
+                                % (pinned, NO_ADDRESSES_SINCE), "red"))
+        elif no_addresses:
+            print(pal.paint("  The set this host was on, '%s', keeps no addresses; the restored set '%s' does (its .env has "
+                            "no KEEP_NO_ADDRESSES=true). Add the line and restart if it is to keep none either."
+                            % (current_prefix, prefix), "yellow"))
         finish = "python dockvault.py audit accept-restore"
         rekey = "python dockvault.py audit rekey --old-key-file %s" % kept_here
         if carried is not None:
