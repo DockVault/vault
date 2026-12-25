@@ -452,17 +452,28 @@ an administrator sets those networks still shows them the address they ask from,
 out: it is read from that request and kept nowhere. A limit that asks "the same place as before?" compares a code: 128
 bits of HMAC-SHA256 of the address (of an IPv6 address, its /64) under a random key. The key is made in the web
 process, is new every day, and stands in no file, setting, table, cache or log. The key before it is kept for one more
-hour, in memory, for what was locked under it. Without the key a code cannot be tried against a list of addresses, by
-the server's operator either. Two things follow from that:
+hour, in memory, for what was locked under it. So a key is gone 25 hours after it was made at the latest, and with a
+restart; from then on nobody can try its codes against a list of addresses, the server's operator included. Two things
+follow from that:
 
 - a restart of the web server, and each daily change of the key, begins the counts by place again; a lock by place ends
   with a restart, and at the latest with its key. The count for one account from all places together, and a lock an
   administrator set, do not depend on the key and stay;
-- whoever can read the memory of the running vault can read the key, and the addresses of the moment with it.
+- **while a key lives it can be had by whoever controls the running vault**: by reading its memory, or by running a
+  command in its container as the vault's own account (`docker exec`), which may ask the web process for the key as the
+  SFTP server does. With the key and the database, each code of the last 25 hours can then be tried against every IPv4
+  address there is. Whoever may use Docker on the host can do this; they could as well watch the live connections.
+
+Write the name as it stands here, in capitals. The vault ignores a setting it does not know, so a misspelt line keeps
+the addresses in silence; `dockvault.py` warns of one that is nearly named so when it starts or restarts the vault. The
+start's log and Settings say "this vault keeps no addresses" where it does.
 
 **What was stored before** goes too when a vault that kept addresses is told to keep none. Sessions, counts, locks,
 notices, saved searches, security alerts and the log-access file are cleaned in the first passes of the timer that
-deletes old records (`LOG_PRUNE_INTERVAL_MINUTES`). The activity log's addresses are taken out through its integrity
+deletes old records (`LOG_PRUNE_INTERVAL_MINUTES`); the cache writes its copy on the disk again, and an identity
+provider's token kept for signing out there too goes where it names an address (the provider may then ask the person
+whether to sign out). The database's statistics, which hold samples of the values of a column, are made again. The
+activity log's addresses are taken out through its integrity
 chain, which then still verifies: about two hours and a half as shipped, and always within a day of the start. The
 container's log and the same place in Settings say when it is done, or what it waits for. The lists of events, their
 export and the alerts leave an address out from the start on, also one a hold keeps: turn the setting off to see that
@@ -475,11 +486,15 @@ one. The removal waits:
 **What no switch reaches.** Look after these yourself:
 
 - **backups made before**, and the exports people downloaded, those of a compliance case included. Delete them once you
-  no longer need them, or let them age out;
+  no longer need them, or let them age out. Restored over the vault it was made of, such a backup does not have it keep
+  addresses again: `dockvault.py restore` carries `KEEP_NO_ADDRESSES=true` over into the restored `.env`, says so, and
+  the restored addresses are taken out like those before. Restored as another set of volumes, or by hand, its own `.env`
+  decides: add the line before the first start;
 - **the database's own files.** PostgreSQL overwrites a changed row later, not at once, and its write-ahead log
-  (`pg_wal`) holds the old content until it is written over. On a quiet vault that can take days. To hurry it, run
-  `VACUUM FULL` on the database while nobody works, or move to a new volume with a backup and a restore made after
-  the page says that it is done;
+  (`pg_wal`) holds the old content until it is written over. On a quiet vault that can take days. To hurry it, once the
+  page says that it is done and while nobody works, run `VACUUM FULL` on the whole database (no table named, so that
+  the server's own tables, which held the old statistics, are written anew as well), or move to a new volume with a
+  backup and a restore made after the page says so;
 - **the output Docker kept.** `python dockvault.py restart` and `update` make the containers anew where a setting
   changed, and the old log goes with the old container. A log sent on to journald, syslog or a collector stays there;
 - **a reverse proxy, a tunnel or a load balancer** in front of the vault, which writes its own log, and names an address

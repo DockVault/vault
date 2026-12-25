@@ -3,11 +3,13 @@ app/core/addresses.py).
 
 Each vault here is a stack of its own on the image under test. People use it from known places: through a reverse
 proxy that names an IPv4 and an IPv6 address, and directly from an address of this host (IPv4: the containers listen on
-nothing else). They sign in, get passwords and codes wrong, move files over SFTP, open and fill links, chat and call,
-and set off a leak detector, and an administrator does an administrator's work. Then each of those addresses, the
-network it is in and the other ways its bytes are written (tests/_address_search.py) are looked for in
+nothing else). They sign in, get passwords and codes wrong, keep a page's live connection open, move files over SFTP,
+open and fill links, chat and call, and set off a leak detector, and an administrator does an administrator's work.
+Then each of those addresses, the network it is in and the other ways its bytes are written (tests/_address_search.py)
+are looked for in
 
-  * a dump of the whole database, and every row version its write-ahead log still holds (the volume's files);
+  * a dump of the whole database, the statistics it keeps of its columns' values, and every row version its write-ahead
+    log still holds (the volume's files);
   * every key and value of the cache, and every command the cache was sent during the day;
   * everything each container printed;
   * every file of every volume, the log pull's among them;
@@ -15,8 +17,9 @@ network it is in and the other ways its bytes are written (tests/_address_search
 
 A search that finds nothing proves nothing alone, so the same day is spent in a vault as shipped, where the same search
 must find each address in the database, the cache, the log and the volumes. The switch is then turned on over that
-vault's volumes, and what was stored before must go: everything but the audit log in the first pass of the pruner, and
-the audit log's addresses once its days are written anew. That takes about two hours and a half, so the test waits for
+vault's volumes, with the cache running on as `docker compose up` leaves it, and what was stored before must go:
+everything but the audit log in the first pass of the pruner, the cache's copy on its disk among it, and the audit
+log's addresses once its days are written anew. That takes about two hours and a half, so the test waits for
 it only when ADDRESS_REMOVAL_WAIT_MINUTES gives it the time.
 
 The administration on demand is a process of its own: its part of the day is a test of its own, in both settings.
@@ -169,11 +172,12 @@ class Vault:
         return [self.container(r) for r in ("db", "redis", "mail", "api")] + (
             [self.container("sftp")] if self.layout == "split" else [])
 
-    def up(self):
+    def up(self, *only):
+        """Start it, or make the services named ``only`` anew and leave the others running."""
         if not self.volumes:
             self.volumes = stack_volumes(self.compose)
             refuse_volumes_in_use(self.volumes, self.project)
-        started = self.compose("up", "-d", "--force-recreate")
+        started = self.compose("up", "-d", "--force-recreate", *(("--no-deps", *only) if only else ()))
         ends, healthy = time.time() + 300, False
         while started.returncode == 0 and time.time() < ends and not healthy:
             time.sleep(1)
@@ -235,6 +239,15 @@ class Vault:
                   timeout=300)
         assert out.returncode == 0 and out.stdout.count(b"COPY public.") > 80, (out.stderr or b"")[-400:]
         return out.stdout
+
+    def statistics(self) -> bytes:
+        """The samples the database keeps of its columns' values, as they are now."""
+        return self.psql("SELECT concat_ws(' ', tablename || '.' || attname, most_common_vals::text, "
+                         "histogram_bounds::text) FROM pg_stats WHERE schemaname = 'public'").encode()
+
+    def caches_copy(self) -> bytes:
+        """What the cache last wrote of itself to its disk (in memory as shipped, and no volume)."""
+        return run(["docker", "exec", self.container("redis"), "cat", "/data/dump.rdb"], text=False, timeout=60).stdout
 
     def cache(self) -> bytes:
         """Every key and what it holds, raw."""
@@ -361,6 +374,24 @@ class Person:
         self.token, self.password = said["access_token"], password
         return answer
 
+    def keeps_a_page_open(self, taken=True):
+        """Open the live connection a page keeps, sign in on it when signed in, and wait for a word or its end."""
+        import websocket
+        header = {k: v for k, v in self.http.headers.items() if k in ("X-Forwarded-For", "User-Agent")}
+        try:
+            live = websocket.create_connection(self.base.replace("http", "ws", 1) + "/ws/monitor", timeout=20, host=HOST,
+                                               header=header, origin=f"http://{HOST}", http_no_proxy=["*"])
+        except websocket.WebSocketBadStatusException as refused:
+            assert not taken, (self.name, refused.status_code)
+            return
+        try:
+            live.send(json.dumps({"type": "auth", "token": self.token or "nobody"}))
+            self.read.append(("the live connection", str(live.recv()).encode()))
+        except websocket.WebSocketConnectionClosedException:
+            assert self.token is None, self.name
+        finally:
+            live.close()
+
     def sftp(self, username, password=None, key=None, work=None):
         """Sign in over SFTP: what ``work`` answers with the open session, or None when the sign-in is refused."""
         import paramiko
@@ -417,9 +448,13 @@ def _a_day(vault) -> SimpleNamespace:
         guesser.signs_in(ada, "wrong", 401)
         guesser.post("/auth/forgot-password", {"identifier": "nobody@example.org"}, (202, 403, 404))
         guesser.get("/invites/" + secrets.token_urlsafe(24), 404)
+        guesser.keeps_a_page_open()
     a, b, c = places[proxied6]("ada"), places[direct4]("bob"), places[proxied4]("cy")
     a.signs_in(ada, PASSWORD), b.signs_in(bob, PASSWORD), c.signs_in(cy, PASSWORD)
     ids = {who.name: who.get("/users/me").json()["id"] for who in (a, b, c)}
+    for who in (a, b, c):
+        who.keeps_a_page_open()
+    assert b"ws_connect" in b"".join(vault.commands), "nobody counted who opens a live connection"
 
     # A second factor, a wrong code and a right one.
     seed = b.post("/users/me/second-factor/totp/enroll", {"current_password": PASSWORD}).json()["secret"]
@@ -584,6 +619,8 @@ print(json.dumps([get("message/%s/raw" % m["ID"]) for m in json.loads(get("messa
 def _everything_kept(vault, day):
     """(where, what) of everything the vault kept or gave out."""
     yield "database", vault.database()
+    vault.psql("ANALYZE")
+    yield "database's statistics", vault.statistics()
     yield "cache", vault.cache()
     yield "cache's commands", b"".join(vault.commands)
     for role, said in vault.printed().items():
@@ -645,15 +682,18 @@ def test_as_shipped_the_same_search_finds_them_and_the_switch_takes_them_out(tmp
         for name in vault.planted:
             places = sorted(found.get(name, {}))
             kinds = {re.split(r"[ :]", where)[0] for where in places}
-            assert {"database", "cache", "log", "volume", "administrator's"} <= kinds, (name, places)
+            assert {"database", "database's", "cache", "cache's", "log", "volume", "administrator's"} <= kinds, (
+                name, places)
         assert vault.proxied4 in day.notices and vault.proxied6 in day.notices, day.notices
+        _need("the cache", run(["docker", "exec", vault.container("redis"), "redis-cli", "save"], timeout=60))
+        assert Search(vault.planted).found(vault.caches_copy()), "the cache's copy names none: nothing to take out"
 
-        # Turned on: the containers are made anew, over the same volumes.
+        # Turned on: the vault's own containers are made anew, over the same volumes, and the others run on.
         vault.env["KEEP_NO_ADDRESSES"] = "true"
         vault._write()
         vault.monitor.terminate()
         vault.commands = []
-        vault.up()
+        vault.up("vault-api", "vault-sftp")
         _the_switch_takes_them_out(vault, day)
     finally:
         vault.down()
@@ -681,6 +721,19 @@ def _the_switch_takes_them_out(vault, day):
             tables[block.group(1).decode()] = got
     assert set(tables) <= {"audit_logs"}, _told({t: {n: f for n, f in g.items()} for t, g in tables.items()})
     assert "audit_logs" in tables, "the audit log's addresses are still to go at this point"
+    # Nor do the statistics of the tables that are done, nor the copy the cache wrote of itself since.
+    sampled = {}
+    for column in vault.statistics().split(b"\n"):
+        got = Search(vault.planted).found(column)
+        if got:
+            sampled[column.split(b" ", 1)[0].decode()] = got
+    assert {name.split(".")[0] for name in sampled} <= {"audit_logs", "security_alerts", "security_records"}, _told(sampled)
+    ends = time.time() + 30
+    while (left := Search(vault.planted).found(vault.caches_copy())) and time.time() < ends:
+        time.sleep(1)
+    assert not left, _told({name: {"the cache's copy": forms} for name, forms in left.items()})
+    # The removal names the keys it deletes to the cache: no other command does.
+    vault.commands = [c for c in vault.commands if not c.lstrip().lower().startswith((b'"del"', b'"hdel"'))]
     # Nor does an administrator's page name one that is still there.
     seen = SimpleNamespace(told=_the_administrators_pages(vault, admin), answers=[], mails=[])
     rest = _where(vault, seen, but=("database", "volume vault_pg_data"))
@@ -697,8 +750,9 @@ def _the_switch_takes_them_out(vault, day):
         assert time.time() < began + WAIT_MINUTES * 60, status
         time.sleep(60)
     print(f"the audit log's addresses were gone {(time.time() - began) / 60:.0f} minutes after the rest")
-    left = Search(vault.planted).found(vault.database())
-    assert not left, _told({n: {"database": f} for n, f in left.items()})
+    for where, what in (("database", vault.database()), ("database's statistics", vault.statistics())):
+        left = Search(vault.planted).found(what)
+        assert not left, _told({n: {where: f} for n, f in left.items()})
     assert b"the addresses this vault stored before are gone" in vault.printed()["api"]
     kept = vault.psql("SELECT count(*) FROM audit_logs WHERE action LIKE 'login%'")
     assert int(kept) > 5, "the rows themselves were to stay"
@@ -737,9 +791,12 @@ def test_the_administration_on_demand_goes_by_the_same(tmp_path, keeps):
         assert sorted(answers.values())[0] in (401, 403) and sorted(answers.values())[1] == 404, answers
         inside = next(place for place, status in answers.items() if status != 404)
         admin, outside = people.pop(inside), people.popitem()[1]
+        for who in (admin, outside):
+            who.keeps_a_page_open(taken=False)
         for header in (vault.proxied4, vault.proxied6):
             outside.http.headers["X-Forwarded-For"] = header
             outside.get("/users", 404)
+            outside.keeps_a_page_open(taken=False)
 
         admin.post("/auth/login", {"username": "admin", "password": "wrong"}, 401)
         held = admin.post("/auth/login", {"username": "admin", "password": vault.admin_password}).json()
@@ -766,6 +823,8 @@ def test_the_administration_on_demand_goes_by_the_same(tmp_path, keeps):
         assert Person(vault, "ada", inside, told).sftp("ada", PASSWORD) is None
         elsewhere = "directly" if inside == "the proxy" else "the proxy"
         assert Person(vault, "ada", elsewhere, told).sftp("ada", PASSWORD) is not None
+        admin.keeps_a_page_open(taken=False)
+        assert b"ws_connect" in b"".join(vault.commands), "nobody counted who opens a live connection"
 
         time.sleep(6)
         for page in ("/users", "/activity/events?limit=200", "/activity/export", "/activity/now", "/settings/recording",
