@@ -58,8 +58,9 @@ REFUSES = """() => {
     const at = document.querySelector('#rooms-section .chat-scroll');
     const over = new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt});
     at.dispatchEvent(over);
+    const offered = !!document.querySelector('#rooms-section .chat-drop-veil:not([hidden])');
     at.dispatchEvent(new DragEvent('dragleave', {bubbles: true, dataTransfer: dt}));
-    return !over.defaultPrevented;
+    return !offered;
 }"""
 
 PANEL = "#chat-channel-vault-panel"
