@@ -110,7 +110,8 @@ out({ first, wanted, old: said(old.el).length, none: said(none.el), unread: said
 
 
 def test_a_reset_link_takes_them_only_when_it_is_ticked_and_says_so_after():
-    """Mutations: the choice not sent; sent when it was not ticked; nothing said of the old password."""
+    """Then the list is read again: the row still says which second factors the account has.
+    Mutations: the choice not sent; sent when it was not ticked; nothing said of the old password; the list left."""
     got = _page(r"""
 answers['/users/u-carol/passkeys'] = { passkeys: [key('Linux computer', '2026-06-14T10:00:00Z')] };
 answers['/users/u-carol/reset-link'] = { reset_link: 'https://v/?reset=x', username: 'carol', expires_in_minutes: 15 };
@@ -118,10 +119,13 @@ answers['/users/u-carol/send-reset-link'] = { email_sent: true };
 await press('.copy-reset-link-btn');
 await press('.send-reset-link-btn');
 const plain = { sent: sent.splice(0), toasts: toasts.splice(0) };
+const rows = [reloads.length];
 tick_it = true;
 for (const path of ['reset-link', 'send-reset-link']) answers['/users/u-carol/' + path].second_factors_removed = true;
 await press('.copy-reset-link-btn');
+rows.push(reloads.length);
 await press('.send-reset-link-btn');
+rows.push(reloads.length);
 const ticked = { sent: sent.splice(0), toasts: toasts.splice(0) };
 answers['/users/u-carol/send-reset-link'] = { email_sent: false, second_factors_removed: true };
 await press('.send-reset-link-btn');
@@ -129,7 +133,7 @@ const unsent = toasts.splice(0);
 confirmAnswer = false;
 sent.length = 0;
 await press('.copy-reset-link-btn');
-out({ plain, ticked, unsent, declined: sent, ticks: seen.map((s) => s.ticked) });
+out({ plain, ticked, unsent, declined: sent, ticks: seen.map((s) => s.ticked), read: rows });
 """)
     copy, send = "/users/u-carol/reset-link", "/users/u-carol/send-reset-link"
     assert got["plain"] == {"sent": [[copy, None], [send, None]],
@@ -143,6 +147,7 @@ out({ plain, ticked, unsent, declined: sent, ticks: seen.map((s) => s.ticked) })
     assert got["unsent"] == [["error", "Could not send the reset link (check email configuration). " + gone
                               + " If a stranger may be signed in, lock the account now. That throws them out at once."]]
     assert got["declined"] == [] and got["ticks"] == [False] * 6
+    assert got["read"] == [0, 1, 2]
 
 
 def test_only_an_administrator_is_asked_and_never_about_their_own_account():
@@ -184,7 +189,8 @@ _SHOW = re.search(r"\nfunction showChangePasswordModal\(.*?\n\}\n",
 
 
 def test_the_password_dialog_sends_the_tick_and_says_what_went():
-    """Mutations: the tick not sent; sent when it was not ticked; the old choice kept for the next person."""
+    """Then the list is read again. Mutations: the tick not sent; sent when it was not ticked; the old choice kept for
+    the next person; the list left as it was."""
     got = _page(r"""
 globalThis.usersView = { users: [carol] };
 globalThis.window = globalThis;
@@ -215,15 +221,16 @@ const send = async (tick) => {
 const tick_ = tick;
 answers.change = { username: 'carol', second_factors_removed: true };
 const first = await send(true);
+const rows = reloads.length;
 answers.change = { username: 'carol' };
 const second = await send(false);
 currentUser = { id: 'me', username: 'alice', role: 'user' };
 showChangePasswordModal('u-carol');
-out({ asked, toasts, ticked: [first, second], other: !!box() });
+out({ asked, toasts, ticked: [first, second], other: !!box(), read: [rows, reloads.length] });
 """)
     assert got["asked"] == [["/users/u-carol", {"password": "Chosen-8x!", "remove_second_factors": True}],
                             ["/users/u-carol", {"password": "Chosen-8x!"}]]
     assert got["toasts"] == [["success", "Password changed. The passkeys and other second factors of carol are "
                                          "removed, and every sign-in has ended.", 15000],
                              ["success", "Password changed successfully"]]
-    assert got["ticked"] == [False, False] and got["other"] is False
+    assert got["ticked"] == [False, False] and got["other"] is False and got["read"] == [1, 1]

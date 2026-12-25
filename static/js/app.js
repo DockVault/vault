@@ -11953,6 +11953,7 @@ function attachUserListeners() {
                 else if (r && r.email_sent) showSuccess('Reset link sent to ' + username + '.');
                 else showError('Could not send the reset link (check email configuration).'
                     + (gone ? ' ' + gone + _lockNow() : ''));
+                if (gone) loadUsers();                          // the row still says which second factors they have
             } catch (e) {
                 showError('Could not send the reset link: ' + (e.message || ''));
             } finally { btn.disabled = false; }
@@ -11978,7 +11979,10 @@ function attachUserListeners() {
                 if (r && r.held) showHeldChange(r);
                 else if (r && r.reset_link) _showResetLinkModal(r.reset_link, r.username || username, r.expires_in_minutes);
                 else showError('Could not create a reset link.');
-                if (r && r.second_factors_removed) showToast(factorsGone(username, true), 'success', 15000);
+                if (r && r.second_factors_removed) {
+                    showToast(factorsGone(username, true), 'success', 15000);
+                    loadUsers();
+                }
             } catch (e) {
                 showError('Could not create a reset link: ' + (e.message || ''));
             } finally { btn.disabled = false; }
@@ -33712,6 +33716,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (r && r.held_changes) showHeldChange(r);
                 else if (r && r.second_factors_removed) {
                     showToast('Password changed. ' + factorsGone(r.username), 'success', 15000);
+                    loadUsers();
                 } else showSuccess('Password changed successfully');
                 const stay = r && r.passkeys_that_stay;
                 if (stay) showToast(passkeysThatStay(r.username, stay), 'warning', 30000);
