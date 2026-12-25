@@ -55,7 +55,7 @@
         asking: new Map(),       // conversation id -> its next question (askSoon)
         saying: new Map(),       // conversation id -> how many of its reads are on their way to the vault (sayRead)
         behind: new Set(),       // conversations to ask about once those have got there (readBehind)
-        unseen: new Set(),       // shown as read because they are open, though what is new is not drawn yet
+        unseen: new Set(),       // shown as read because they are open, though that was not said yet (lookAgain)
         typing: new Map(),       // conversation id -> Map(user id -> timer)
         activeId: null,          // the conversation open on the page
         views: new Set(),
@@ -343,7 +343,10 @@
         // The conversation in view shows nothing new, nor one read here since this answer was asked for.
         S.unseen.delete(c.id);
         if (readIn(c.id)) {
-            if (c.unread && lastCounted(c) > lastSeq(c.id)) S.unseen.add(c.id);
+            if (c.unread && lastCounted(c) > (c.last_read_seq || 0)) {
+                S.unseen.add(c.id);
+                lookAgain(c.id);
+            }
             c.unread = 0;
             c.missed_calls = 0;
             heardOf(c.id, (seq) => seq > lastSeq(c.id));            // but not on the page yet
@@ -355,9 +358,14 @@
         return c;
     }
 
-    // Left before what was new in it was drawn: how much of it is new is asked again.
-    function leftUnseen(id) {
-        if (S.unseen.has(id) && conv(id) && !readIn(id)) askSoon(id, 0);
+    // Shown as read because it is open, though nothing said so yet. A moment later it was read, or the person had only
+    // passed by, or left before what was new was drawn: then how much of it is new is asked again.
+    function lookAgain(id) {
+        setTimeout(() => {
+            if (!S.unseen.has(id) || !conv(id)) return;
+            if (readIn(id)) markRead(id);
+            else askSoon(id, 0);
+        }, LIST_REFRESH_MS);
     }
 
     // Of the new messages heard of, only those stay that ``still`` says are not counted or read yet. How many they are.
@@ -795,7 +803,7 @@
                 }
                 if (o.before || (o.after == null && !reachesBack(t, out.messages || []))) t.hasOlder = !!out.has_older;
                 mergeMessages(id, out.messages || [], o.after == null && !o.before ? 'replace' : 'merge', asked);
-                leftUnseen(String(id));
+                if (S.unseen.has(String(id))) lookAgain(String(id));
                 if (o.after != null && out.has_newer) {
                     if (t.loading === mine) t.loading = null;
                     const last = lastSeq(id);

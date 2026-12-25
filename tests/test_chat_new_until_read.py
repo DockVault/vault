@@ -349,7 +349,7 @@ out([go.length, S.threads.get(C1).messages.map((m) => [m.seq, !!m.deleted])]);
 @pytest.mark.parametrize("how", ["another chat", "the page"])
 def test_a_number_hidden_while_the_chat_was_open_comes_back_when_it_was_not_drawn(how):
     """The answer with the number came first, and the messages, asked for before it, only after the person had left:
-    that answer is the older one and says no number. Mutation: not asked again (leftUnseen, loadThread): caught."""
+    that answer is the older one and says no number. Mutation: not asked again (lookAgain, loadThread): caught."""
     out = _page("""
 await list(group(C1, 2, 6, 6, 0, { kind: 'direct' }));
 window_(C1);
@@ -360,6 +360,7 @@ on('dockvault:chat', { chat_event: 'message', conversation_id: C1, actor_id: 'p1
 await settle();
 Chat._acts.askSoon(C1, 0);
 await settle();
+await rest();                                           // longer than the page looks after it (lookAgain)
 const open_ = number(C1);
 if (%s) { leave(); } else shown.front = false;
 go({ conversation: group(C1, 2, 7, 6, 1, { kind: 'direct', listed: true }), messages: [line(7)] });
@@ -403,9 +404,31 @@ out(S.conversations.map((c) => c.id === C1));
     assert out == [False, True]
 
 
+@pytest.mark.parametrize("stays", [False, True])
+def test_a_chat_shown_in_passing_is_not_read_by_an_answer_that_comes_just_then(stays):
+    """A notice of another chat opens the page, which shows the last one for a moment. Its new message is here already,
+    and not read. Mutations: only messages that are not here looked at (asItStands), or nothing done about them a
+    moment later (lookAgain): caught, each."""
+    out = _page("""
+await list(group(C1, 2, 7, 6, 1, { kind: 'direct' }));
+S.threads.set(C1, { messages: [line(6), line(7)], loaded: true, told: new Map(), emptied: new Set() });
+const first = number(C1);
+S.activeId = C1;                                        // shown, and nothing drawn yet
+answers[C1] = group(C1, 2, 7, 6, 1, { kind: 'direct', muted: true });
+Chat._acts.askSoon(C1, 0);
+await Promise.resolve();
+while (!S.byId.get(C1).muted) await Promise.resolve();
+const shown_ = number(C1);
+if (%s) S.activeId = null;
+await rest();
+out([first, shown_, number(C1), paths('/read').map(([, body]) => body.seq), S.unseen.size]);
+""" % str(not stays).lower())
+    assert out == ([1, 0, 0, [7], 0] if stays else [1, 0, 1, [], 0])
+
+
 def test_a_number_hidden_while_the_chat_is_open_costs_no_question_once_it_is_read():
     """Drawn and read here; then the person leaves, and older messages come. Mutations: asked though the chat is still
-    in front (leftUnseen), or though it was read (markRead): caught, each."""
+    in front (lookAgain), or though it was read (markRead): caught, each."""
     out = _page("""
 await list(group(C1, 2, 6, 6, 0, { kind: 'direct' }));
 window_(C1);
