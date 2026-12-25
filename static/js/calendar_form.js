@@ -32,6 +32,15 @@
         b.addEventListener('click', onClick);
         return b;
     }
+    // Fills `list` with what `make` gives, where `what` is something else than the last time. Leaving a field draws the
+    // window again while the press that left it is still going on: a button that is replaced then loses that press.
+    const drawn = new WeakMap();
+    function redraw(list, what, make) {
+        const key = JSON.stringify(what);
+        if (drawn.get(list) === key) return;
+        drawn.set(list, key);
+        list.replaceChildren(...make());
+    }
     function input(type, value, label) {
         const node = el('input');
         node.type = type;
@@ -277,7 +286,7 @@
             if (wanted === 'had' && as) wanted = as[0];
             const list = offers.map(([key, rule]) => [key, ruleText(rule)]);
             if (had && !as) list.push(['had', ruleText(had)]);
-            rep.replaceChildren(...[['', 'Does not repeat'], ...list]
+            redraw(rep, [list, wanted], () => [['', 'Does not repeat'], ...list]
                 .map(([key, text]) => new Option(text, key, false, key === wanted)));
             endRow.hidden = !rep.value;
             endDay.hidden = endKind.value !== 'until';
@@ -337,7 +346,7 @@
             const state = (id) => (its && !its.allDay && free.has(id) ? STATE[free.get(id)] : '');
             const row = ({ id, name }) => {
                 const li = el('li', 'cal-person', face(name), el('span', null, name || 'Deleted account'),
-                    el('small', 'cal-state', id === O.me.id ? 'You' : state(id)));
+                    el('small', 'cal-state', id === O.me.id ? 'You' : null));
                 if (id !== O.me.id) {
                     const out = button('btn-icon', () => {
                         invited.splice(invited.findIndex((p) => p.id === id), 1);
@@ -350,7 +359,11 @@
                 }
                 return li;
             };
-            rows.replaceChildren(row(O.me), ...invited.map(row));
+            const people = [O.me, ...invited];
+            redraw(rows, people.map(({ id, name }) => [id, name]), () => people.map(row));
+            for (const [i, { id }] of invited.entries()) {
+                rows.children[i + 1].querySelector('.cal-state').textContent = state(id);
+            }
         }
         async function look() {
             const text_ = search.value.trim();
@@ -429,7 +442,7 @@
             const length = (span() || {}).minutes;
             earlyLabel.hidden = !pause || whole.checked || !(early.checked || length > pause);
             if (votes) {
-                several.replaceChildren(...votes.map((at) => {
+                redraw(several, votes, () => votes.map((at) => {
                     const l = T.local(at, O.zone);
                     const says = `${words().dayText(l.day, LONG)}, ${words().clockText(l.clock)}`;
                     const out = button('btn-icon', () => {
@@ -497,9 +510,9 @@
         // ---- what was entered ----
 
         const wrong = (node, says) => { node.focus(); return { says }; };
-        const LONG = 'An event lasts 31 days at most.';
+        const TOO_LONG = 'An event lasts 31 days at most.';
         const PROBLEMS = {
-            day: 'Choose a day.', clock: 'Choose when it begins and ends.', length: LONG,
+            day: 'Choose a day.', clock: 'Choose when it begins and ends.', length: TOO_LONG,
             many: `A series has 1 to ${T.MOST_TIMES} times.`, far: 'A series lasts 10 years at most.',
             end: 'The series ends before it begins.', none: 'This series has no times.',
         };

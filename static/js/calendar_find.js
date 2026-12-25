@@ -403,7 +403,8 @@
             const at = s.at;
             const known = Boolean(s.answers) && at !== null;
             take.disabled = !known || at < o.now();
-            take.textContent = known ? `Take ${timeText(at)}` : 'Take this time';
+            const says = known ? `Take ${timeText(at)}` : 'Take this time';
+            if (take.textContent !== says) take.textContent = says;     // a press that is going on would be lost
             vote.disabled = !s.answers;
             if (!known) {
                 verdict.textContent = '';

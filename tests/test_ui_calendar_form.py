@@ -1,6 +1,8 @@
 """The form an event is written in (static/js/calendar_form.js), by itself in a page: what it keeps of an event that is
 changed, what it says is wrong, and answers of the server that come late or in another order.
 """
+import re
+
 import pytest
 
 from _calendar_page import ROOT, at
@@ -108,6 +110,36 @@ def test_the_times_of_a_vote_are_in_order_and_one_can_be_taken_out(form):
     assert [one["day"] for one in form.draft()["when"]] == ["2027-03-01", "2027-03-03"]
     outs.first.click()
     assert [one["day"] for one in form.draft()["when"]] == ["2027-03-03"] and outs.count() == 0
+
+
+def test_days_are_written_with_their_names(form):
+    """An event over midnight says so as soon as its form is there."""
+    late = {**START["when"][0], "clock": "23:00", "minutes": 120}
+    page = form({"when": [late]})
+    assert page.get_by_text("It ends on Tuesday, March 2.").is_visible()
+    page.evaluate("(times) => window.form.setVote(times, 45)", [at("2027-03-03", "09:00")])
+    assert page.locator(".cal-votes").inner_text().split() == ["Wednesday,", "March", "3,", "9:00", "AM"]
+
+
+def test_a_button_pressed_right_after_writing_still_does_what_it_says(form):
+    """Leaving the title draws the form again between the press and its release: what did not change stays the very same
+    buttons, words and choices, or the press is lost (in Safari even for the words of a button alone)."""
+    page = form({"people": [BOB, "c-cyd"]})
+    page.evaluate("(times) => window.form.setVote(times, 45)", [at(f"2027-03-0{n}", "09:00") for n in (1, 2, 3)])
+    nodes = """() => { const now = [...document.querySelectorAll('.cal-people *, .cal-votes *, option')];
+        const was = window.was || now; window.was = now;
+        return [now.length, now.length === was.length && now.every((node, i) => node === was[i])]; }"""
+    many, _same = page.evaluate(nodes)
+    assert many > 20
+    for n, name in enumerate(("Take bob out", re.compile("^Take Tuesday, March 2,.* out of the vote"))):
+        title = page.get_by_label("Title")
+        title.press_sequentially(f"{n}")
+        title.blur()
+        assert page.evaluate(nodes) == [many, True]
+        title.press_sequentially("x")
+        page.get_by_role("button", name=name).click()
+        assert page.get_by_role("button", name=name).count() == 0
+        many, _same = page.evaluate(nodes)
 
 
 def test_who_can_open_it_is_what_the_event_says_and_not_what_a_new_one_starts_with(form):

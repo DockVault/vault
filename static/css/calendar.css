@@ -360,7 +360,7 @@
 .cal-vote-what details { font-size: var(--text-sm); color: var(--text-secondary); overflow-wrap: anywhere; }
 .cal-vote-what summary { width: fit-content; cursor: pointer; }
 .cal-vote-marks { display: flex; }
-.cal-vote-marks span, .cal-vote-heads span { display: grid; flex: 0 0 2.4rem; place-items: center; color: var(--text-secondary); }
+.cal-vote-marks span, .cal-vote-heads span { display: grid; flex: none; width: 2.4rem; place-items: center; color: var(--text-secondary); }
 .cal-vote-heads span { font-size: var(--text-xs); font-weight: 650; }
 .cal-vote-marks .is-yes { color: var(--cal-teal); }
 .cal-vote-marks .icon { width: 18px; height: 18px; stroke-width: 2.5; }

@@ -737,7 +737,11 @@
                 title: !sheet ? 'New event' : one ? 'Change this time' : cut ? 'Change from here on' : 'Change event',
                 wide: true, box, foot: [button('btn btn-secondary', () => W.made.close(), 'Cancel'), send],
             };
-            const label = () => { send.textContent = !sheet && invites() ? 'Send invitations' : 'Save'; };
+            // Written only when it is another word: Safari forgets a press on a button whose text is replaced.
+            const label = () => {
+                const says = !sheet && invites() ? 'Send invitations' : 'Save';
+                if (send.textContent !== says) send.textContent = says;
+            };
             new MutationObserver(label).observe(box.querySelector('.cal-people'), { childList: true });
             label();
             step.focus = box.querySelector('.is-big input');

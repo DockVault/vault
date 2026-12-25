@@ -205,6 +205,23 @@ def test_who_can_open_it_stands_before_the_title_and_is_kept(win, people):
     assert people.read("ada", id_)["event"]["readers"] == "nobody"
 
 
+def test_the_word_on_the_button_is_replaced_only_by_another_one(win):
+    """Safari forgets a press on a button whose text is replaced while it is held down, as leaving the title does."""
+    win.open("ada")
+    word = """() => {
+        const word = document.querySelector('.cal-window .modal-footer .btn-primary').firstChild;
+        const same = word === (window.word || word); window.word = word; return [word.data, same]; }"""
+    assert win.page.evaluate(word) == ["Save", True]
+    win.box.get_by_label("Title").fill("Lunch")
+    win.box.get_by_label("Title").blur()
+    assert win.page.evaluate(word) == ["Save", True]
+    win.invite("bob")
+    assert win.page.evaluate(word) == ["Send invitations", False]
+    win.box.get_by_label("Title").fill("Dinner")
+    win.box.get_by_label("Title").blur()
+    assert win.page.evaluate(word) == ["Send invitations", True]
+
+
 def test_a_form_that_is_not_filled_in_says_what_is_missing(win):
     win.open("ada")
     win.press("Save")

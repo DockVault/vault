@@ -56,7 +56,8 @@ def _count(page):
 
 def _bring(page, name=None):
     page.window.get_by_role("button", name=name or re.compile("^Bring in")).click()
-    expect(page.window.locator(".modal-header h3")).to_have_text(re.compile("Your events are here|Stopped|Not all of them came in"))
+    ends = re.compile("Your events are here|Stopped|Not all of them came in")
+    expect(page.window.locator(".modal-header h3")).to_have_text(ends)
 
 
 def _kept(people, name="ada"):  # noqa: F811

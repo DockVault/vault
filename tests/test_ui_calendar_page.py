@@ -332,6 +332,9 @@ def test_an_event_of_one_s_own_alone_is_moved_at_once(people):  # noqa: F811
     assert people.read("ada", id_)["words"]["times"][0][0] * 1000 == at("2027-03-02", "09:00")
 
 
+MOVED = re.compile("^Moved to Tue,? 2 Mar, 09:00$")            # each browser has its own commas
+
+
 def _corner(page, text):
     """The word in the corner of the page, whole."""
     toast = page.page.locator(".toast")
@@ -345,7 +348,7 @@ def test_an_event_moved_at_once_is_said_and_goes_back_with_one_press(people):  #
     was = people.read("ada", id_)["words"]
     page = Page(people, "ada").open()
     _by_a_day(page, "Lunch")
-    toast = _corner(page, "Moved to Tue 2 Mar, 09:00")
+    toast = _corner(page, MOVED)
     toast.get_by_role("button", name="Undo", exact=True).press("Enter")
     expect(page.event("Lunch")).to_have_attribute("aria-label", re.compile("Monday 1 March, 09:00 to 10:00"))
     expect(toast).to_have_count(0)
@@ -357,7 +360,7 @@ def test_an_event_changed_after_its_move_is_not_moved_back(people):  # noqa: F81
     id_ = people.save("ada", people.new("ada"))
     page = Page(people, "ada").open()
     _by_a_day(page, "Lunch")
-    toast = _corner(page, "Moved to Tue 2 Mar, 09:00")
+    toast = _corner(page, MOVED)
     page.settled()
     # Another title is no reason not to: it stays, and only the time goes back.
     people.run("ada", "desk.readOne(a).then((s) => desk.save(desk.draftOf(s, { title: 'Dinner' })))", id_)
@@ -365,7 +368,7 @@ def test_an_event_changed_after_its_move_is_not_moved_back(people):  # noqa: F81
     expect(page.event("Dinner")).to_have_attribute("aria-label", re.compile("Monday 1 March, 09:00"))
     page.settled()
     _by_a_day(page, "Dinner")
-    toast = _corner(page, "Moved to Tue 2 Mar, 09:00")
+    toast = _corner(page, MOVED)
     page.settled()
     people.run("ada", "desk.readOne(a).then((s) => desk.save(desk.draftOf(s, { when: b })))", id_, MARCH["when"])
     toast.get_by_role("button", name="Undo").click()
@@ -500,11 +503,9 @@ def test_a_move_that_others_or_a_series_are_in_is_seen_before_it_is_saved(people
     expect(page.window.get_by_label("Day", exact=True).first).to_have_value("2027-03-02")
     assert people.read("ada", id_)["event"]["revision"] == before
     page.window.get_by_role("button", name="Save", exact=True).click()
-    page.settled()
-    now = people.read("ada", id_)["event"]
-    assert now["revision"] > before
     expect(page.event("Every week" if series else "Lunch")).to_have_attribute(
         "aria-label", re.compile("Tuesday 2 March"))
+    assert people.read("ada", id_)["event"]["revision"] > before
 
 
 def test_a_move_the_server_did_not_take_is_said_in_the_window(people):  # noqa: F811
@@ -591,7 +592,7 @@ def test_a_later_sign_in_still_knows_whose_key_was_taken(people):  # noqa: F811
 
 def test_two_pages_of_one_person_do_not_take_back_what_the_other_saw(people):  # noqa: F811
     id_ = people.save("ada", people.new("ada"))
-    page = Page(people, "ada").open()
+    expect(Page(people, "ada").open().event("Lunch")).to_be_visible()
     people.page.evaluate("() => Calendar.reset()")
     place = f"dv-calendar-seen:{people.id['ada']}"
     rows = dict(people.page.evaluate("(place) => JSON.parse(localStorage.getItem(place))", place))

@@ -8,6 +8,7 @@
   * from 360 to 1920 wide, in both looks and themes: nothing runs off the side, nothing is too pale to read.
 """
 import random
+import re
 from datetime import date, timedelta
 
 import pytest
@@ -30,7 +31,8 @@ def opened(browser):
                                    reduced_motion="reduce", **more).new_page()
         page.on("pageerror", lambda e: wrong.append(str(e)))
         page.on("console", lambda m: wrong.append(m.text) if m.type == "error" and not any(
-            x in m.text for x in ("Failed to load", "about:blank")) else None)      # the page's own empty frames
+            x in m.text for x in ("Failed to load", "about:blank", "downloadable font")) else None)
+        # (The page's own empty frames; and a letter Firefox was still loading when the page was closed.)
         pages.append(page)
         return page
     yield new
@@ -211,7 +213,7 @@ def test_the_arrows_go_from_event_to_event(opened):
     page.keyboard.press("Enter")
     assert told(page, "open") == [["Week's news 2027-01-22", "node"]]
     page.keyboard.press("PageDown")
-    expect(page.locator(".cal-bar h2")).to_contain_text("25 – 29 January 2027")
+    expect(page.locator(".cal-bar h2")).to_contain_text(re.compile("25 ?– ?29 January 2027"))
     page.keyboard.press("PageUp")
     assert page.evaluate("() => document.activeElement.matches('.cal-ev, .cal-band, h2')")
 
@@ -247,7 +249,7 @@ def test_an_event_is_moved_with_the_keys(opened):
     page.keyboard.press("m")
     for _ in range(3):
         page.keyboard.press("ArrowRight")
-    expect(page.locator(".cal-bar h2")).to_contain_text("25 – 29 January")
+    expect(page.locator(".cal-bar h2")).to_contain_text(re.compile("25 ?– ?29 January"))
     expect(said).to_have_text("Monday 25 January, 13:30 to 14:15")
     expect(page.locator(".cal-held").first).to_be_visible()
     page.keyboard.press("Escape")
