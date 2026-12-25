@@ -198,6 +198,37 @@ def _refused(call, *args, **kwargs):
     return refused.value.status, refused.value.code
 
 
+def _bring_in(w, who, events):
+    with w.factory() as db:
+        return cal.bring_in(db, _me(db, who), events, scope=SCOPE)
+
+
+def _several(w, who, n):
+    return [(uuid.uuid4(), _save(w, who), "busy") for _ in range(n)]
+
+
+def test_twenty_events_at_most_are_brought_in_at_once(w):  # noqa: F811
+    for n in (0, 21):
+        assert _refused(_bring_in, w, w.ada, _several(w, w.ada, n)) == (422, "too_long")
+    assert len(_bring_in(w, w.ada, _several(w, w.ada, 20)).ids) == 20
+
+
+def test_events_that_take_more_than_a_calendar_holds_are_not_brought_in(w, monkeypatch):  # noqa: F811
+    with w.factory() as db:
+        monkeypatch.setattr(cal, "MOST_BYTES", cal.space_used(db, w.ada) + 3 * cal.AN_EVENT)
+    assert _refused(_bring_in, w, w.ada, _several(w, w.ada, 5)) == (422, "full")
+    with w.factory() as db:
+        assert db.query(m.CalendarEvent).count() == 0
+    _bring_in(w, w.ada, _several(w, w.ada, 1))
+
+
+def test_events_that_stand_for_somebody_else_are_not_said_to_be_ones_own(w):  # noqa: F811
+    """The same ids with the same texts are the answer that was lost only for the person who sent them first."""
+    events = _several(w, w.ada, 2)
+    assert [_bring_in(w, w.ada, events).again for _ in range(2)] == [False, True]
+    assert _refused(_bring_in, w, w.bob, [(id_, _save(w, w.bob), as_) for id_, _s, as_ in events]) == (409, "exists")
+
+
 # --------------------------------------------------------------------------- who has a calendar
 
 def test_who_has_no_calendar(w):
