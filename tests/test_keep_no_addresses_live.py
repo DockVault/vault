@@ -22,6 +22,9 @@ everything but the audit log in the first pass of the pruner, the cache's copy o
 log's addresses once its days are written anew. That takes about two hours and a half, so the test waits for
 it only when ADDRESS_REMOVAL_WAIT_MINUTES gives it the time.
 
+As shipped, the cache's folder is in memory. ADDRESS_TEST_CACHE=disk gives it a volume, an append-only file and a copy
+every few seconds, as an operator may: the search then reads that volume too.
+
 The administration on demand is a process of its own: its part of the day is a test of its own, in both settings.
 
 The limits are asked in both settings: a place that guessed too often is refused, on the web and over SFTP, and
@@ -58,6 +61,7 @@ from conftest import host_cannot_take_a_stack
 
 # How long to wait for the audit log's addresses to go after the switch: 0, the default, does not wait for them.
 WAIT_MINUTES = float(os.environ.get("ADDRESS_REMOVAL_WAIT_MINUTES") or 0)
+CACHE_ON_DISK = os.environ.get("ADDRESS_TEST_CACHE") == "disk"
 
 pytestmark = [pytest.mark.integration, pytest.mark.docker, pytest.mark.slow,
               pytest.mark.timeout(3600 + 60 * WAIT_MINUTES),
@@ -125,6 +129,12 @@ class Vault:
             **env}
         self.volumes, self.monitor, self.started = [], None, False
         shutil.copytree(REPO / "deploy", os.path.join(self.workdir, "deploy"))
+        if CACHE_ON_DISK:
+            file = Path(self.workdir, "deploy", "docker-compose.yml")
+            shipped = file.read_text(encoding="utf-8")
+            assert shipped.count('redis-server "$$conf"') == 1
+            file.write_text(shipped.replace('redis-server "$$conf"',
+                                            'redis-server "$$conf" --appendonly yes --save 5 1'), encoding="utf-8")
         os.makedirs(os.path.join(self.workdir, "certs"), exist_ok=True)
         make_tls_folders(self.workdir)
         self._write()
@@ -140,7 +150,9 @@ class Vault:
         command = '    command: ["python", "run_combined.py"]\n' if self.layout == "combined" else ""
         lines = ["services:\n",
                  f"  vault-db:\n    container_name: {self.project}-db\n",
-                 f"  vault-redis:\n    container_name: {self.project}-redis\n",
+                 f"  vault-redis:\n    container_name: {self.project}-redis\n" + (
+                     "    tmpfs: !override [/tmp, '/run/redis:size=1m', '/run/redis-tools:exec,size=1m']\n"
+                     "    volumes: ['vault_redis_data:/data']\n" if CACHE_ON_DISK else ""),
                  f"  mail:\n    image: {MAILPIT}\n    container_name: {self.project}-mail\n    networks:\n"
                  "      vault-network: {}\n",
                  f"  {web}:\n    container_name: {self.project}-api\n    image: {self.image}\n    build: !reset null\n"
@@ -156,6 +168,8 @@ class Vault:
                      f"        - {{subnet: {self.inside}.0/22, gateway: {self.proxy}}}\n"
                      "  outside:\n    ipam:\n      config:\n"
                      f"        - {{subnet: {self.outside}.0/22, gateway: {self.direct4}}}\n")
+        if CACHE_ON_DISK:
+            lines.append(f"volumes:\n  vault_redis_data:\n    name: {self.project}_vault_redis_data\n")
         with io.open(os.path.join(self.workdir, "round.override.yml"), "w", newline="\n") as handle:
             handle.write("".join(lines))
 
@@ -246,8 +260,10 @@ class Vault:
                          "histogram_bounds::text) FROM pg_stats WHERE schemaname = 'public'").encode()
 
     def caches_copy(self) -> bytes:
-        """What the cache last wrote of itself to its disk (in memory as shipped, and no volume)."""
-        return run(["docker", "exec", self.container("redis"), "cat", "/data/dump.rdb"], text=False, timeout=60).stdout
+        """What the cache last wrote of itself to its disk (in memory as shipped, and no volume): its copy, and its
+        append-only file where it keeps one."""
+        return run(["docker", "exec", self.container("redis"), "find", "/data", "-type", "f", "-exec", "cat", "{}", "+"],
+                   text=False, timeout=60).stdout
 
     def cache(self) -> bytes:
         """Every key and what it holds, raw."""
@@ -686,6 +702,7 @@ def test_as_shipped_the_same_search_finds_them_and_the_switch_takes_them_out(tmp
                 name, places)
         assert vault.proxied4 in day.notices and vault.proxied6 in day.notices, day.notices
         _need("the cache", run(["docker", "exec", vault.container("redis"), "redis-cli", "save"], timeout=60))
+        assert not CACHE_ON_DISK or f"{vault.project}_vault_redis_data" in vault.volumes
         assert Search(vault.planted).found(vault.caches_copy()), "the cache's copy names none: nothing to take out"
 
         # Turned on: the vault's own containers are made anew, over the same volumes, and the others run on.
