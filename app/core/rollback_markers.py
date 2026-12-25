@@ -59,7 +59,7 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 - ``keeps-no-addresses``: the last start kept no client addresses (KEEP_NO_ADDRESSES=true, recorded by
   app/core/address_removal.py). An earlier release ignores the setting and writes them down again.
 - ``addresses-taken-out-of-the-audit-log``: a removal of the addresses in the audit log that .env asked for stands in
-  the log's chain (app/core/audit_value_removal.py, request_no_addresses). A release before 0.41.0 takes no removal
+  the log's chain (app/core/audit_value_removal.py, request_no_addresses). A release before 0.42.0 takes no removal
   from the server and none without a waiting time: its check of the audit log fails. For good, as the chain is.
 - ``older-releases-refuse-pq-wraps``: a person's hybrid key, or a private-key envelope of version 2 or later
   exists (app/core/pq_wrap_marker.py). A release before 0.41.0 reads neither.
@@ -71,13 +71,12 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 
 Each row asks for the release that introduced it (Row.introduced): 0.37.0 for the first rows, 0.39.0 for
 ``run-administrators``, 0.40.0 for the two of the rooms and ``cases-asking-for-chats``, 0.41.0 for
-``people-group-choices``, the hybrid keys and the two of addresses. A build made before that release asks for its own
-version instead, so it starts on its own data (required_version). A row about records no release up to 0.42 reads (the
-version-3 wraps and the vaults that only they open) asks for 0.43.0, so that none of them starts on data a later
-release wrote; a release without the reader raises it, the one that brings the reader makes it its own version (see
-ROWS). A build older than the version a row already asks for leaves that row as it is, also when
-ALLOW_START_ON_NEWER_DATA started it
-(recording_marker.asks_above_this_build).
+``people-group-choices`` and the hybrid keys, 0.42.0 for the two of addresses. A build made before that release asks
+for its own version instead, so it starts on its own data (required_version). A row about records no release up to 0.42
+reads (the version-3 wraps and the vaults that only they open) asks for 0.43.0, so that none of them starts on data a
+later release wrote; a release without the reader raises it, the one that brings the reader makes it its own version
+(see ROWS). A build older than the version a row already asks for leaves that row as it is, also when
+ALLOW_START_ON_NEWER_DATA started it (recording_marker.asks_above_this_build).
 
 How a row keeps in step with its state. sync(db, key) answers the question in the caller's transaction and writes
 the row (recording_marker.write_row, the shared upsert) or removes it. It first takes a lock of its own for the row
@@ -505,7 +504,7 @@ ROWS = (
         "setting and writes addresses down again: beside sessions, in Activity, in alerts, in notices and in its log.",
         "Set KEEP_NO_ADDRESSES=false, or remove the line, " + _THEN_START + " Addresses are written down from that "
         "start on, as the other settings say.",
-        _no_addresses, ("system_settings",), "0.41.0"),
+        _no_addresses, ("system_settings",), "0.42.0"),
     Row(ADDRESSES_REMOVED,
         "The addresses recorded before KEEP_NO_ADDRESSES was turned on were taken out of the audit log, and the log's "
         "chain of seals says so. A release before {introduced} does not know a removal .env asks for: its check of the "
@@ -513,7 +512,7 @@ ROWS = (
         "nothing undoes it, since the chain is never rewritten. Only a restore of a backup made before "
         "KEEP_NO_ADDRESSES was turned on goes back; ALLOW_START_ON_NEWER_DATA starts this version all the same, with "
         "its check of the audit log failing while it runs.",
-        _addresses_removed, ("system_settings",), "0.41.0"),
+        _addresses_removed, ("system_settings",), "0.42.0"),
 )
 BY_KEY = {row.key: row for row in ROWS}
 KEYS = tuple(row.key for row in ROWS)

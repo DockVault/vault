@@ -8,24 +8,21 @@ commit's matrix against this file (tests/test_release_conditions_0_41.py and tes
 0.41.0 adds tables, columns on users, vaults, vault_member_keys, vault_member_index_keys, active_sessions and
 account_invitations, each nullable or with a default in the database, and lets the key columns of vault_member_keys
 and vault_member_index_keys be empty, which only a vault opened by version-3 wraps alone needs (a row of a later
-release, below). 0.40.0 reads none of it. What 0.40.0 cannot read, or would ignore, is kept as four rows of
+release, below). 0.40.0 reads none of it. What 0.40.0 cannot read, or would ignore, is kept as two rows of
 data_requirements (app/core/rollback_markers.py): older-releases-refuse-pq-wraps, once a person holds a post-quantum
-key; people-group-choices, while a person has chosen who may put them into a group chat; keeps-no-addresses, while
-.env has KEEP_NO_ADDRESSES=true; and addresses-taken-out-of-the-audit-log, once that setting had the addresses of the
-audit log taken out. 0.40.0 refuses to start on each of them, and so does every older one back to 0.33.1: each has
-refused since then to start on a row that asks for a newer version than its own, whatever the row's key
-(app/core/data_requirements.py, unmet). dockvault.py update asks the running vault for them and refuses to go back
-unless --force-downgrade is given. The first four conditions say so (blocks_rollback). The two rows of version-3 wraps
-ask for a later release, since no build of 0.41.0 writes such a wrap (WRAP_V3_WRITER), and that release's conditions
-list them.
+key, and people-group-choices, while a person has chosen who may put them into a group chat. 0.40.0 refuses to start
+on either, and so does every older one back to 0.33.1: each has refused since then to start on a row that asks for a
+newer version than its own, whatever the row's key (app/core/data_requirements.py, unmet). dockvault.py update asks
+the running vault for them and refuses to go back unless --force-downgrade is given. The first two conditions say so
+(blocks_rollback). The two rows of version-3 wraps ask for a later release, since no build of 0.41.0 writes such a
+wrap (WRAP_V3_WRITER), and that release's conditions list them.
 
 reversible is true. The matrix's words for it are the tool's: a downgrade is refused across an edge marked irreversible
 (its "about"), and a direct edge lists its caveats in its conditions (its "kinds"). Marked false, the tool would refuse
 every vault the way back to 0.40.0, also one that kept CRYPTO_REWRAP=off and where nobody chose who may add them to a
 group, which goes back as it is. Where a row stands, the vault itself stops the way back, and says why (the
-conditions above). The rows of earlier edges each had an undo; older-releases-refuse-pq-wraps and
-addresses-taken-out-of-the-audit-log have none but a restore, and their conditions say so, which is where the matrix
-puts a caveat.
+conditions above). The rows of earlier edges each had an undo; older-releases-refuse-pq-wraps has none but a restore,
+and its condition says so, which is where the matrix puts a caveat.
 
 requires_backup is true. The edges into 0.31.0 and 0.34.0 ask for one too. update (backup_reason) then takes a backup
 before it changes anything, or goes on with --backup-verified on the operator's word, and the web app's notice of the
@@ -34,9 +31,8 @@ step that can be taken back. Here that backup is the only way back once one pers
 vault that keeps the default comes to as soon as somebody with an encryption key unlocks it after their 30 days. Going
 back across the edge asks for a backup by its own rule (a downgrade has no down-migrations), whatever this flag says.
 
-The tool shows on the way back only the conditions whose text begins "Going back" (plan_downgrade_path): the fifth. The
-first four are shown, on the way back, by the running vault in the words of its own rows; on the way up, with the
-others.
+The tool shows on the way back only the conditions whose text begins "Going back" (plan_downgrade_path): the third. The
+first two are shown, on the way back, by the running vault in the words of its own rows; on the way up, with the others.
 
 The release keeps the matrix's schema_version (SCHEMA_VERSION). The documentation site reads the file from main each
 time it is asked for it and refuses a schema_version it does not know, so a new one reaches the site first and never
@@ -58,12 +54,9 @@ SCHEMA_VERSION = 3
 
 # The rows a 0.41.0 database may hold that 0.40.0 refuses to start on and that 0.41.0 introduced
 # (app/core/rollback_markers.py, KEYS), each with the condition that lists it.
-ROW_KEYS = ("people-group-choices", "keeps-no-addresses", "addresses-taken-out-of-the-audit-log",
-            "older-releases-refuse-pq-wraps")
+ROW_KEYS = ("people-group-choices", "older-releases-refuse-pq-wraps")
 ROW_CONDITION = {"older-releases-refuse-pq-wraps": "older-releases-refuse-pq-wraps",
-                 "people-group-choices": "older-releases-refuse-group-choices",
-                 "keeps-no-addresses": "older-releases-refuse-no-addresses",
-                 "addresses-taken-out-of-the-audit-log": "older-releases-refuse-removed-addresses"}
+                 "people-group-choices": "older-releases-refuse-group-choices"}
 
 DETECT = {
     "older-releases-refuse-pq-wraps": (
@@ -71,11 +64,6 @@ DETECT = {
         "'older-releases-refuse-pq-wraps'"),
     "older-releases-refuse-group-choices": (
         "SELECT key, requires_at_least, reason, since FROM data_requirements WHERE key = 'people-group-choices'"),
-    "older-releases-refuse-no-addresses": (
-        "SELECT key, requires_at_least, reason, since FROM data_requirements WHERE key = 'keeps-no-addresses'"),
-    "older-releases-refuse-removed-addresses": (
-        "SELECT key, requires_at_least, reason, since FROM data_requirements WHERE key = "
-        "'addresses-taken-out-of-the-audit-log'"),
 }
 
 SUMMARY = {
@@ -104,32 +92,19 @@ SUMMARY = {
         "choice: it ends when each of them chooses anyone again in their privacy settings, or their account is "
         "deleted. Until then only ALLOW_START_ON_NEWER_DATA=true starts 0.40.0, which adds people to groups without "
         "asking them and shows no invitation that waits. The check lists the record."),
-    "older-releases-refuse-no-addresses": (
-        "From 0.41.0 KEEP_NO_ADDRESSES=true in .env keeps no client address anywhere (off as shipped, so nothing "
-        "changes until somebody writes the line). While it is on, the table data_requirements records it: 0.40.0 "
-        "refuses to start, as does every older release back to 0.33.1, since it would write addresses down again. To go "
-        "back, take the line out and start 0.41.0 once. The check lists the record."),
-    "older-releases-refuse-removed-addresses": (
-        "A vault that kept addresses before KEEP_NO_ADDRESSES was turned on has those of its activity log taken out "
-        "within a day, and the log's chain of seals says so for good. The table data_requirements records it: 0.40.0 "
-        "refuses to start, as does every older release back to 0.33.1, because it does not know a removal .env asks for: "
-        "its check of the audit log would fail, and it would seal nothing more. Turning the setting off again does "
-        "not undo it: the way back is a backup made before the setting was turned on. ALLOW_START_ON_NEWER_DATA=true "
-        "starts 0.40.0 all the same, with that check failing. The check lists the record."),
     "going-back-to-0-40-0": (
-        "Going back, while nobody has a post-quantum key, nobody chose who may add them to a group chat and "
-        "KEEP_NO_ADDRESSES was not turned on: run python dockvault.py update --tag v0.40.0. Everyone signs in to the "
-        "web app once more; the cookie left in a browser opens nothing in 0.40.0. 0.40.0 shows no groups of vaults, "
-        "full names, phone numbers or profile photos: they stay in the database, unread, and show again after the "
-        "next upgrade. The sounds picked for calls, whether groups of vaults show, and what was seen of What's new "
-        "stay until that person saves any display choice in 0.40.0. Where read marks are on, 0.40.0 shows each "
-        "member's read mark to everyone in a conversation, also that of someone who hides when they are online. "
-        "Under DEPLOYMENT_PROFILE=personal a person who chose nothing is asked before being added to a group; 0.40.0 "
-        "adds them without asking and shows no invitation that waits. What an administrator turned off of a person's "
-        "SFTP access stays off, but in 0.40.0 the person can turn it on again. 0.40.0 deletes an accepted invitation "
-        "made from the host 30 days after it was accepted. A group deleted while 0.41.0 ran stays deleted. A line "
-        "CRYPTO_REWRAP=on-unlock written into .env stops 0.40.0, which takes only off: take it out, or set it to "
-        "off, before going back."),
+        "Going back, while nobody has a post-quantum key and nobody chose who may add them to a group chat: run "
+        "python dockvault.py update --tag v0.40.0. Everyone signs in to the web app once more; the cookie left in a "
+        "browser opens nothing in 0.40.0. 0.40.0 shows no groups of vaults, full names, phone numbers or profile "
+        "photos: they stay in the database, unread, and show again after the next upgrade. The sounds picked for "
+        "calls, whether groups of vaults show, and what was seen of What's new stay until that person saves any "
+        "display choice in 0.40.0. Where read marks are on, 0.40.0 shows each member's read mark to everyone in a "
+        "conversation, also that of someone who hides when they are online. Under DEPLOYMENT_PROFILE=personal a "
+        "person who chose nothing is asked before being added to a group; 0.40.0 adds them without asking and shows "
+        "no invitation that waits. What an administrator turned off of a person's SFTP access stays off, but in "
+        "0.40.0 the person can turn it on again. 0.40.0 deletes an accepted invitation made from the host 30 days "
+        "after it was accepted. A group deleted while 0.41.0 ran stays deleted. A line CRYPTO_REWRAP=on-unlock "
+        "written into .env stops 0.40.0, which takes only off: take it out, or set it to off, before going back."),
     "session-in-a-cookie": (
         "From 0.41.0 the web app keeps its session in a cookie no script can read. Everyone signs in to the web app "
         "once more: a page open during the upgrade works on until it is reloaded, and then says that the vault was "
@@ -160,25 +135,19 @@ SUMMARY = {
 CONDITIONS = (
     "older-releases-refuse-pq-wraps",
     "older-releases-refuse-group-choices",
-    "older-releases-refuse-no-addresses",
-    "older-releases-refuse-removed-addresses",
     "going-back-to-0-40-0",
     "session-in-a-cookie",
     "profile-photos",
     "host-tools-need-the-new-checkout",
 )
 # The conditions whose rows stop the upgraded deployment going back across the edge.
-BLOCKS_ROLLBACK = {"older-releases-refuse-pq-wraps", "older-releases-refuse-group-choices",
-                   "older-releases-refuse-no-addresses", "older-releases-refuse-removed-addresses"}
+BLOCKS_ROLLBACK = {"older-releases-refuse-pq-wraps", "older-releases-refuse-group-choices"}
 # Checked on the upgraded database: going back.
-ON_UPGRADED = {"older-releases-refuse-pq-wraps", "older-releases-refuse-group-choices",
-               "older-releases-refuse-no-addresses", "older-releases-refuse-removed-addresses"}
+ON_UPGRADED = {"older-releases-refuse-pq-wraps", "older-releases-refuse-group-choices"}
 # The tables each query reads, and the columns of each it names.
 READS = {
     "older-releases-refuse-pq-wraps": {"data_requirements": {"key", "requires_at_least", "reason", "since"}},
     "older-releases-refuse-group-choices": {"data_requirements": {"key", "requires_at_least", "reason", "since"}},
-    "older-releases-refuse-no-addresses": {"data_requirements": {"key", "requires_at_least", "reason", "since"}},
-    "older-releases-refuse-removed-addresses": {"data_requirements": {"key", "requires_at_least", "reason", "since"}},
 }
 
 

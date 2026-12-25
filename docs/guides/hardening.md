@@ -509,7 +509,7 @@ one. The removal waits:
 **Turning it off** is allowed. Addresses are kept from then on as the other settings say, and none comes back. The
 activity log holds a row for each change.
 
-No release before 0.41.0 starts while the setting is on, because it would write addresses down again: turn it off and
+No release before 0.42.0 starts while the setting is on, because it would write addresses down again: turn it off and
 start the vault once before you go back. And once addresses were taken out of the activity log of a vault that kept
 them before, no such release starts at all, since it could not verify the log any more: only a backup made before the
 setting was turned on goes back. `python dockvault.py update` says so and refuses.

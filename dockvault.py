@@ -681,7 +681,7 @@ RECORDING_PRESET_HELP = (
 RECORDING_LOCK_GROUP = "audit_levels"
 # KEEP_NO_ADDRESSES (see .env.example), as setup explains it before it asks.
 KEEP_NO_ADDRESSES = "KEEP_NO_ADDRESSES"
-NO_ADDRESSES_SINCE = "0.41.0"
+NO_ADDRESSES_SINCE = "0.42.0"
 KEEP_NO_ADDRESSES_HELP = (
     "This vault can write down no address anyone connected from: not in its records, sessions, logs, notices or",
     "emails. Limits on wrong passwords go on, under a random code whose key is only in memory and new every day.",

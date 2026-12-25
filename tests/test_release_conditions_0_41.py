@@ -150,7 +150,7 @@ def test_the_rows_listed_are_those_0_41_0_introduced_and_they_stop_a_rollback():
     0.41.0 and not listed, a query asking for another key, or BLOCKS_ROLLBACK emptied: caught."""
     from app.core import rollback_markers as rbm
     assert set(rc.ROW_KEYS) == {key for key in rbm.KEYS if rbm.BY_KEY[key].introduced == rc.INTO}
-    assert set(rc.ROW_KEYS) == {rbm.GROUP_CHOICES, rbm.PQ_WRAPS, rbm.NO_ADDRESSES, rbm.ADDRESSES_REMOVED}
+    assert set(rc.ROW_KEYS) == {rbm.GROUP_CHOICES, rbm.PQ_WRAPS}
     for key in rc.ROW_KEYS:
         cid = rc.ROW_CONDITION[key]
         assert re.findall(r"WHERE key = '([^']+)'", rc.DETECT[cid]) == [key], cid
@@ -223,26 +223,6 @@ def test_the_group_text_is_the_choice_the_code_offers():
                            "chooses anyone again in their own privacy settings, or their account is deleted")
     assert ("it ends when each of them chooses anyone again in their privacy settings, or their account is "
             "deleted") in text
-
-
-def test_the_texts_of_addresses_are_what_0_40_0_does():
-    """Off as shipped; 0.40.0 has no such setting and ignores one it does not know; the row ends when the setting is off;
-    and 0.40.0 holds a removal to the waiting time, in its check and before it seals on, where 0.41.0's own waits for
-    nothing. Mutation: the default turned on, or a waiting time given to the server's removal: caught."""
-    from app.core import config, rollback_markers as rbm
-    text = rc.SUMMARY["older-releases-refuse-no-addresses"]
-    assert config.Settings.model_fields["keep_no_addresses"].default is False and "off as shipped" in text
-    old = _at_source_floor("app/core/config.py")
-    assert "keep_no_addresses" not in old and "extra='ignore'" in old
-    assert "take the line out and start 0.41.0 once" in text and "KEEP_NO_ADDRESSES=false" in rbm.texts(rbm.NO_ADDRESSES)[1]
-    text = rc.SUMMARY["older-releases-refuse-removed-addresses"]
-    verify, seal = _at_source_floor("app/core/audit_chain_verify.py"), _at_source_floor("app/core/audit_integrity.py")
-    assert "if not_before < seal.sealed_at + delay:" in verify
-    assert "return audit_chain_verify.justification_problem(view, seal, record)" in seal
-    here = (ROOT / "app" / "core" / "audit_chain_verify.py").read_text(encoding="utf-8")
-    assert "if not_before < seal.sealed_at + (timedelta(0) if by_configuration else delay):" in here
-    assert "its check of the audit log would fail, and it would seal nothing more" in text
-    assert rbm.texts(rbm.ADDRESSES_REMOVED)[1].startswith("nothing undoes it")
 
 
 def test_the_way_back_says_what_0_40_0_does_not_show_or_ignores():
