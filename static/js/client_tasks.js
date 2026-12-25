@@ -40,10 +40,13 @@
  * - keeps the turn's id with the tab (sessionStorage), so that a page that is loaded again goes on with it. A second
  *   tab that has the id too, being a copy of the first, leaves the unit to it while it runs there (navigator.locks);
  * - sends the same request again after the wait the server names, when it says that the account asked too often (429)
- *   or that it is busy for a moment (503 with Retry-After), and asks more slowly once the account has used more than
- *   its share for such work (SHARE), so that the person's own requests are never the ones refused;
+ *   or that it is busy or away for a moment (502, 503, 504), and asks more slowly once the account has used more than
+ *   its share for such work (SHARE), so that the person's own requests are never the ones refused. So a step may
+ *   reach the server twice;
+ * - calls it "network", wherever in a step it happens, when no answer came;
  * - looks again by itself, while the session lasts, when a unit's turn was with another app, or when the server could
- *   not be reached or did not take a report: after a turn's length, and then less and less often;
+ *   not be reached or did not take a report: after a turn's length, and then less and less often, and not after three
+ *   failures in a row. state().goesOn says whether it does: only then may a view say that work goes on by itself;
  * - reports "waiting" when the handler leaves what is left to the person's answer (ctx.leave): no failure, and the next
  *   run on this page goes on with the same turn;
  * - reports "done" when the handler returns; the server decides whether it is, and a "done" it does not bear out
@@ -72,7 +75,8 @@ const ClientTasks = (() => {
     const SHARE = 0.6;
     const SLICE_MS = 1000;
     const PAUSE_SECONDS = 10;       // after a refusal that names no wait
-    const BUSY_MOST = 5;            // times in a row that a server may say it is busy
+    const AWAY = [502, 503, 504];   // the server is busy, being started again, or not reached by what is in front of it
+    const BUSY_MOST = 5;            // times that one request may meet that and go again
     // Stops after which the unit's turn is still this tab's.
     const GOES_ON = ['stopped', 'waiting', 'left'];
     // What a field's name must not say it holds, read word by word ("wrapPassphrase", "private_key"): a word that
@@ -335,6 +339,7 @@ const ClientTasks = (() => {
             });
             return {
                 running,
+                goesOn: running || !!callOff,       // the units are looked at again without the person doing anything
                 tasks,
                 blocking: tasks.some((t) => t.blocks),
                 needsUpdate: tasks.some((t) => t.status === 'needs-update'),
@@ -419,16 +424,20 @@ const ClientTasks = (() => {
                 }
             }
 
-            // One request. Asked too often, or told that the server is busy for a moment, the same one goes again after
-            // the wait the server names: it did nothing with this one.
+            // One request. Asked too often, or told that the server is busy or away for a moment, the same one goes
+            // again after the wait the server names. Fails with "network" where the server gave no answer: not
+            // reached, the answer lost, or nothing but AWAY from whatever stands in front of it.
             async function send(method, path, body) {
                 for (let busy = 0; ;) {
                     await rest(nextAt - now());
-                    const answer = await env.request(method, path, body);
-                    const status = answer ? answer.status : 0;
-                    if (answer) pace(answer);
-                    if (status !== 429 && !(status === 503 && answer.retryAfter && busy < BUSY_MOST)) return answer;
-                    if (status === 503) busy += 1;
+                    let answer = null;
+                    try { answer = await env.request(method, path, body); } catch (_) { /* no answer */ }
+                    if (!answer) throw codeError('network');
+                    pace(answer);
+                    const away = AWAY.includes(answer.status);
+                    if (answer.status !== 429 && !away) return answer;
+                    if (away) busy += 1;
+                    if (busy > BUSY_MOST) throw codeError('network');
                     await rest((answer.retryAfter || PAUSE_SECONDS) * 1000);
                 }
             }
@@ -477,15 +486,7 @@ const ClientTasks = (() => {
                     (p) => p.method === method && p.path.test(path));
                 if (!allowed) throw codeError('route.undeclared');
                 if (body !== undefined && bodyProblem(body, 0)) throw codeError('body.refused');
-                let answer = null;
-                try {
-                    answer = await send(method, path, body);
-                } catch (error) {
-                    if (error instanceof Stopped) throw error;
-                    // Not reached, or the answer was lost.
-                }
-                if (!answer) throw codeError('network');
-                return answer;
+                return send(method, path, body);
             }
 
             async function progress(fields) {
@@ -505,7 +506,12 @@ const ClientTasks = (() => {
                 await spec.write();
                 await live();
                 let holds = false;
-                try { holds = (await spec.readBack()) === true; } catch (_) { holds = false; }
+                try {
+                    holds = (await spec.readBack()) === true;
+                } catch (error) {
+                    // Without an answer nothing is known of what is there.
+                    if (error instanceof Stopped || (error && error.code === 'network')) throw error;
+                }
                 if (!holds) throw codeError('readback.failed');
                 if (typeof spec.giveUpOld === 'function') {
                     await live();

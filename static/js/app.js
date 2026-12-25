@@ -30812,7 +30812,11 @@ async function wholeList(path, name, options = {}) {
         try {
             const before = _knownNotes(path);
             const got = await apiRequest(path, { ...options, whenFree: true });
-            if (got && Array.isArray(got[name])) return _inOrder(path, got[name], before);
+            if (got && Array.isArray(got[name])) {
+                // Encrypted while the answer was on its way: asked for once more.
+                if (!again && before && EncryptedNotes.cameLate(got[name], before)) continue;
+                return _inOrder(path, got[name], before);
+            }
             throw listNotWhole();
         } catch (e) {
             if (again || !(e && e.unanswered) || isGivenUp(e)) throw e;
@@ -33583,6 +33587,7 @@ function closeModal() {
     closeFilePreview(); // free any in-memory decrypted preview blob
     forgetNamesAskedAbout();
     clearCredentialInputsOnClose();
+    if (typeof NotesPage !== 'undefined') NotesPage.dialogsClosed();
     if (typeof _stepUpSettle === 'function') _stepUpSettle(null);
 }
 

@@ -79,8 +79,9 @@ const P = require('../../static/js/notes-encrypted-page.js');
 for (const id of ['notes-section', 'notes-list', 'notes-state', 'notes-readable-again', 'note-editor-who',
     'notes-lock-btn', 'note-view-modal', 'note-link-snapshot-modal', 'note-link-snapshot-title',
     'note-link-snapshot-body', 'note-public-link-modal', 'note-public-link-value', 'note-public-message',
+    'note-public-pin', 'note-public-password', 'notes-search', 'notes-go-on',
     'note-editor-modal', 'note-editor-title-input', 'note-editor-body-input', 'confirm-modal']) {
-    const el = document.createElement(id === 'notes-lock-btn' ? 'button' : 'div');
+    const el = document.createElement(['notes-lock-btn', 'notes-go-on'].includes(id) ? 'button' : 'div');
     el.id = id;
     if (id.endsWith('-modal')) el.classList.add('modal');
     (id === 'notes-section' || id === 'note-view-modal' ? document.body : document.getElementById('notes-section'))
@@ -92,6 +93,10 @@ let server;
 let t;                      // what this scenario saw and answers
 const zk = global.zkState = { privateKey: null };
 let pem;
+// The runner of the work in the background: whether it goes on, and who is told when that changes.
+const work = { goesOn: true, told: [] };
+global.ClientTasks = { state: () => ({ goesOn: work.goesOn }), subscribe: (fn) => { work.told.push(fn); } };
+const workGoesOn = (yes) => { work.goesOn = yes; work.told.forEach((fn) => fn({ goesOn: yes })); };
 
 Object.assign(global, {
     currentUser: { id: ME }, eccLib: () => lib, zkKeyUnlocked: () => !!zk.privateKey,
@@ -185,8 +190,11 @@ Object.assign(global, {
     },
 });
 
+const LINK = ['note-public-message', 'note-public-pin', 'note-public-password', 'note-public-link-value'];
 // Until what was started in the background has come to rest.
 const rest = () => new Promise(done => setTimeout(done, 120));
+// The same, and not before `done` holds, on a machine with much else to do.
+const until = async (done) => { for (let i = 0; i < 100 && !done(); i++) await rest(); };
 const lock = zkLockAllVaults;
 const cards = () => by('notes-list').children.map(c => c.textContent);
 const note = (title, body, id = ME, revision = 1) => server.notes.set(id, { id, revision, title, body });
@@ -323,6 +331,19 @@ const SCENARIOS = {
         const out = { same: after('text'), typed: after('text and more'), saving: after('text', { saving: true }),
             another: after('text', { id: null }), readable: after('text', { sealed: false }),
             closed: after('text and more', {}, false) };
+        for (const [name, active] of [['shut', false], ['stands', true]]) {     // closed by the person, without a lock
+            state.noteEdited = { id: ME, sealed: true, began: ['secret', 'text'] };
+            fields.forEach((field) => { field.value = 'secret'; });
+            by('note-public-link-modal').classList.toggle('active', active);
+            editor.classList.toggle('active', active);
+            LINK.forEach((id) => { by(id).value = 'secret'; });
+            state._lastPublicLinkUrl = 'secret';
+            if (active) fields[1].value = 'typed';
+            P.dialogsClosed();
+            out[name] = [...fields, ...LINK.map(by)].map((field) => field.value)
+                .concat(state._lastPublicLinkUrl, !!state.noteEdited);
+        }
+        editor.classList.remove('active');
         const ask = by('confirm-modal');
         ask.textContent = 'Delete note "secret"?';
         ask.classList.add('active');
@@ -333,12 +354,21 @@ const SCENARIOS = {
         state.noteQuestion = false;
         out.question = [ask.classList.contains('active'), ask.textContent, t.said];
         by('note-public-link-modal').classList.add('active');
-        by('note-public-message').value = 'secret';
+        LINK.forEach((id) => { by(id).value = 'secret'; });
         by('note-public-link-value').value = state._lastPublicLinkUrl = 'https://vault/l/x#key';
         state.noteLinkForm = { id: ME, sealed: true };          // the first link: the list has none yet
         lock();
-        out.link = [by('note-public-link-modal').classList.contains('active'), by('note-public-message').value,
-            by('note-public-link-value').value, state._lastPublicLinkUrl, state.noteLinkForm];
+        out.link = [by('note-public-link-modal').classList.contains('active'), ...LINK.map((id) => by(id).value),
+            state._lastPublicLinkUrl, state.noteLinkForm];
+        const search = () => [state.notesQuery, by('notes-search').value];
+        state.notesQuery = by('notes-search').value = 'secret';
+        lock();                                                 // nothing encrypted is listed: nobody's words
+        out.search = [search()];
+        await elsewhere('secret one', 'x');
+        await loadNotes();
+        state.notesQuery = by('notes-search').value = 'secret';
+        lock();
+        out.search.push(search(), cards());
         return out;
     },
 
@@ -593,7 +623,7 @@ const SCENARIOS = {
         by('notes-list').children[3].querySelector('button').focus();
         const draws = t.draws;
         await zkEnsureUnlocked('x');
-        await rest();
+        await until(() => cards().every((card) => card.startsWith('open')));
         delete lib.openNote;
         return { order, draws: t.draws - draws, keyboard: document.activeElement.textContent };
     },
@@ -831,7 +861,8 @@ const SCENARIOS = {
             state: by('notes-state').textContent, open: !!state.notes[0].encrypted && !state.notes[0].title };
         state.notes = N.came(late, known);
         renderNotes();
-        const lateOne = { told: told(), yes: (await N.agreed(state.notes)).map(n => n.id === two) };
+        const lateOne = { told: told(), yes: (await N.agreed(state.notes)).map(n => n.id === two),
+            late: [N.cameLate(late, known), N.cameLate(late, N.known())] };
         // Asked for after that, the same rows are what they look like.
         state.notes = N.came(JSON.parse(JSON.stringify(late)), N.known());
         renderNotes();
@@ -872,6 +903,51 @@ const SCENARIOS = {
         await loadNotes();
         said.stopped = line();
         return said;
+    },
+
+    async what_is_said_of_the_work_follows_it() {
+        for (let i = 1; i <= 2; i++) note('note ' + i, '', randomUUID());
+        t.answers['Encrypt 2 more notes?'] = 'Encrypt 2 notes';
+        await loadNotes();
+        await zkEnsureUnlocked('x');
+        await rest();
+        const now = () => [by('notes-state').textContent, by('notes-go-on').hidden];
+        const seen = [now()];
+        workGoesOn(false);
+        seen.push(now());
+        t.said = [];
+        server.sent = [];
+        by('notes-go-on').click();
+        await rest();
+        const pressed = [t.said, server.sent.map(([method, route]) => `${method} ${route}`)];
+        workGoesOn(true);
+        seen.push(now());
+        workGoesOn(false);
+        lock();
+        seen.push(now());
+        workGoesOn(true);
+        return { seen, pressed };
+    },
+
+    // The answer to the last step was lost, or another tab was faster: the server says so in the next list.
+    async a_note_the_server_lists_as_encrypted_is_so_on_the_page() {
+        const id = randomUUID();
+        note('secret', 'words', id);
+        note('two', 'y', randomUUID());
+        await loadNotes();
+        await zkEnsureUnlocked('x');
+        const row = state.notes[0];
+        await elsewhere('secret', 'words', id);
+        const listed = [server.shown(server.notes.get(id))];
+        const kept = [state.notes[1].title];
+        P.asListed(listed);
+        const text = [row.title, row.body, row.encrypted].map((one, i) => one !== ['secret', 'words'][i]);
+        await rest();
+        const open = cards();
+        lock();
+        const draws = t.draws;
+        P.asListed(listed);
+        return { text, open, locked: cards(), kept, idle: t.draws === draws };
     },
 
     async a_person_can_look_at_the_notes_before_they_say_yes() {
@@ -1245,6 +1321,7 @@ const SCENARIOS = {
         zk.privateKey = null;
         P.signedOut();
         localStorage.clear();
+        work.goesOn = true;
         global.state = { notes: [], notesReceived: [] };
         document.querySelectorAll('.active').forEach(el => el.classList.remove('active'));
         by('notes-section').classList.add('active');

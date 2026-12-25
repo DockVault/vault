@@ -102,6 +102,9 @@ const EncryptedNotes = (() => {
         rows.forEach((row) => { if (!row.encrypted && !before.has(row.id)) sentBefore.add(row); });
         return rows;
     }
+    // Whether an answer is from before a note in it became encrypted here: its text would stand readable on the page,
+    // also after a lock.
+    const cameLate = (rows, before) => rows.some((row) => !before.has(row.id) && wasEncrypted(row));
     // The server took the encryption off, or lost it: the person is told.
     const lostIt = (note) => wasEncrypted(note) && !sentBefore.has(note);
 
@@ -437,8 +440,8 @@ const EncryptedNotes = (() => {
     return Object.freeze({
         orderly,
         holdKey, forget, signedOut, view, isClosed, open, openParts, cleaned, canSeal, seal, saved, deleted, accept,
-        hashOf, bytesOf, base64Of, wholeCharacters, nameOf, account: () => account, wasEncrypted, known, came, lostIt,
-        wordsOf, toDo, nobodyHere, sayYes, sayNo, saidYes, agreed, stillOld, putOff, wasPutOff,
+        hashOf, bytesOf, base64Of, wholeCharacters, nameOf, account: () => account, wasEncrypted, known, came, cameLate,
+        lostIt, wordsOf, toDo, nobodyHere, sayYes, sayNo, saidYes, agreed, stillOld, putOff, wasPutOff,
     });
 })();
 

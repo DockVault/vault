@@ -210,14 +210,16 @@ def test_yes_starts_with_the_notes_there_are(did):
 
 
 def test_a_lock_takes_the_dialogs_with_words_away(did):
-    """What a person typed stays, and nothing else of an encrypted note. Mutations: the editor left, one with changes
-    taken, a closed one's text left, the question left or another one taken, the link's form or its address left: each
-    caught."""
+    """What a person typed stays, and nothing else of an encrypted note. Without a lock, a dialog that is closed keeps
+    nothing. Mutations: the editor left, one with changes taken, a closed one's text left, the question left or another
+    one taken, the link's form, its code or its address left, the search left, one emptied for nobody: each caught."""
     kept = [True, "secret", "text", True]
     assert did["a_lock_takes_the_dialogs_with_words_away"] == {
         "same": [False, "", "", False], "typed": [True, "secret", "text and more", True], "saving": kept,
         "another": kept, "readable": kept, "closed": [False, "", "", False],
-        "other": [True, 'Delete note "secret"?', 0], "question": [False, "", [["taken back"]]], "link": [False, "", "", "", None]}
+        "shut": [""] * 7 + [False], "stands": ["secret", "typed"] + ["secret"] * 5 + [True],
+        "other": [True, 'Delete note "secret"?', 0], "question": [False, "", [["taken back"]]],
+        "link": [False, "", "", "", "", "", None], "search": [["secret"] * 2, ["", ""], ["closed: |"]]}
 
 
 def test_a_yes_is_for_the_list_that_was_shown(did):
@@ -299,7 +301,7 @@ def test_a_list_from_before_a_note_was_encrypted_is_no_alarm(did):
     quiet = [True, ["", ""]]
     assert got["own"] == {"same": True, "told": quiet, "cards": ["open: one|x", "open: two|y"], "open": True,
                           "state": "1 note is still to be encrypted. This goes on by itself while the page is open."}
-    assert got["lateOne"] == {"told": quiet, "yes": [True]}, "and it is not encrypted a second time"
+    assert got["lateOne"] == {"told": quiet, "yes": [True], "late": [True, False]}, "not encrypted a second time"
     assert got["after"] == [False, ["readable", ""]] and got["unknown"] == "readable"
     assert got["other"] == [False, False]
 
@@ -313,6 +315,23 @@ def test_the_page_says_how_many_are_left(did):
         "stopped": "1 note is encrypted. Unlock it to read and search it.",
         "locked": "1 note is encrypted. Unlock it to read and search it. 2 notes are still to be encrypted. Unlock to "
                   "go on."}
+
+
+def test_what_is_said_of_the_work_follows_it(did):
+    """It goes on by itself only where it does; where it stands, there is a button. Mutations: said all the same, the
+    page not told when it stops, the button shown while the key is locked: each caught."""
+    left = "2 notes are still to be encrypted."
+    assert did["what_is_said_of_the_work_follows_it"] == {
+        "seen": [[left + " This goes on by itself while the page is open.", True], [left, False],
+                 [left + " This goes on by itself while the page is open.", True], [left + " Unlock to go on.", True]],
+        "pressed": [[["tasks", "unlock"]], ["PUT /notes/encryption-choice"]]}
+
+
+def test_a_note_the_server_lists_as_encrypted_is_so_on_the_page(did):
+    """Mutations: the row left as it was, drawn when nothing changed: each caught."""
+    assert did["a_note_the_server_lists_as_encrypted_is_so_on_the_page"] == {
+        "text": [True] * 3, "open": ["open: secret|words", "open: two|y"], "locked": ["closed: |", "open: two|y"],
+        "kept": ["two"], "idle": True}
 
 
 def test_a_person_can_look_at_the_notes_before_they_say_yes(did):

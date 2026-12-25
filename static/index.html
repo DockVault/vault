@@ -1318,6 +1318,7 @@
                         <button class="tab-btn" data-notes-tab="shared" type="button">Shared <span id="notes-shared-count" class="badge badge-secondary" hidden>0</span></button>
                     </div>
                     <p id="notes-state" class="text-secondary text-sm mb-md" role="status" hidden></p>
+                    <button id="notes-go-on" class="btn btn-secondary btn-sm mb-md" type="button" hidden>Go on now</button>
                     <div id="notes-readable-again" class="alert alert-warning mb-md" role="status" hidden></div>
                     <div id="notes-tab-mine">
                         <div id="notes-list" class="grid" style="grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--space-md); align-items: start;"></div>
@@ -5020,10 +5021,10 @@
     <script src="/static/js/ecc_crypto.js?h=740957b027141447" integrity="sha384-dAlXsCcUFEfe6z0E5xs+a5vSqXZny18PEQAIWJZ+hsYNjeMMHt1gWdnH7aZO0pEd"></script>
     <template id="pq-library"><script src="/static/js/vendor/noble/noble-pq.js?h=44d19ebead997d82" integrity="sha384-RNGevq2ZfYLggnzFlGi5r7XG0WpH+2Lpd1b2SYhySG9z5zt9Mb2V4PMLBW92z9W5"></script></template>
     <template id="media-library"><script src="/static/js/vendor/livekit/livekit-client.js?h=b89e4afa9035a65f" integrity="sha384-uJ5K+pA1pl84EytNWQLvwyxnOacolzrB49omXZhP04TzyQYqVrzhXekB5rq0lyfN"></script></template>
-    <script src="/static/js/notes-encrypted.js?h=6733ce709cd36cfc" integrity="sha384-ZzPOcJzTbPxxbTCWhK14lW1sb61+0jxvYuP60wprLX2zV6n+YcC4vRG5TcpbaVr+"></script>
+    <script src="/static/js/notes-encrypted.js?h=449edb9fffb45c52" integrity="sha384-RJ7bn/+0XFKQ3bADMdhmByNVIQc4oEf88VFoKJwpbAaQuvRFlBQvGjO89k9oYHUY"></script>
     <script src="/static/js/note-links-encrypted.js?h=2a87d818c7afe12e" integrity="sha384-KofYGMev4S5VK5sB3t53GCcUxBzRvBFWAZ0YCw0x41EXuGhVNJ4wCSCRDk2yN6lD"></script>
-    <script src="/static/js/notes-encrypted-page.js?h=1a498d5115030ed9" integrity="sha384-GkmNURUDDtnCpr5ZvMqh2KTXTzg4vwIMVTIDCxl25p60wpirPIYMQ+G2zzd9KS6n"></script>
-    <script src="/static/js/notes-takeover.js?h=8cbb9de0b0dc50c0" integrity="sha384-jLud4LDcUMBKybCDJqqFzADAqM/f53LUcZcaKONfgUfHAbBS6oNJZ2PeJiH2C4Kk"></script>
+    <script src="/static/js/notes-encrypted-page.js?h=3ab9b90aee6e18eb" integrity="sha384-Orm5Cu5uGOtf7SCsLjPRyX/s5JTDNe3Jl45QRuWxnlnAdvabm+vHAI9G3Cj4oOQH"></script>
+    <script src="/static/js/notes-takeover.js?h=cbda77e3bede8436" integrity="sha384-y9p3477ehDYaNOlXhvln/Vj85vGYKZlRPFmjKIHeq9pwtYKTYZBmVmKeTMmiprJy"></script>
     <script src="/static/js/zk-background.js?h=21cb738f9fdd68f4" integrity="sha384-Ictzj5/daPREz7/l0/QQuqjzqt8axlB9UWhdPOcvFUnMBtWVXv/q1dIZ5orjGO4D"></script>
     <script src="/static/js/zk-hybrid-keys.js?h=9ee833d81d6f51d2" integrity="sha384-nugz2B1vUdLFm/En4bNyQ9RW61CBul4qKAVfZj0sxLxYPGYokmID5qxSzFhgfRdV"></script>
     <script src="/static/js/zk-hybrid-page.js?h=1f08906f44693467" integrity="sha384-HwiQb0RpNGcxrTy54GChp8oIpr7gx5cUaRgcOH/xNSqL2r44Otf9wClSoSmsxzm9"></script>
@@ -5039,7 +5040,7 @@
     <script src="/static/js/tables.js?h=dacc1f6b060f6fa9" integrity="sha384-2swfawYPb6nzue5KBnhYxUWKtpYxZ1WOjbyCyYMF/UFzXF8RC3YUxjidlwzuEJJM"></script>
     <script src="/static/js/passkeys.js?h=547ad88915ec7303" integrity="sha384-VHrYiRXscwPyUrbiiNcfOi5vAbC05lyxyLwugyTFFLuhOaiS1Ip2Hiva9stSXggd"></script>
     <script src="/static/js/sso.js?h=a772f4f28ea3304d" integrity="sha384-p3L08o6jME1zk+1S/D6dVmzmzgula92+eDOi5//nZDiPnXBp7VbLH2veBulLDsfX"></script>
-    <script src="/static/js/client_tasks.js?h=7cd5a10963dfad43" integrity="sha384-fNWhCWPfrUN0qr2MHDuhh026VLVo+sSkcsJB3JqZ7ujjSXVMrjVVKu+u4ZYqY7N0"></script>
+    <script src="/static/js/client_tasks.js?h=0ad67ced09a80f5d" integrity="sha384-CtZ87QmoD139iwcqcl4hlpWCveKaNu30AKg9O7/8kkCa/WZoteyGbKeoGi1q0uVh"></script>
     <script src="/static/js/client_task_views.js?h=df7a8caec3cf1d07" integrity="sha384-33qMrsPPHQeinmvZKbHUhBjJ8LyLlZ48mZGQH0NhKobYAOGJqRHyw6u/kTYWuQa0"></script>
     <script src="/static/js/client_task_admin.js?h=b78455fc4e87c691" integrity="sha384-t4RV/E6HxpHUSxcvn4DsjXrk+WYfE5TXgtaoC0gUOU7RT5j+biz/jRmI6Qe0vZKx"></script>
     <script src="/static/js/key-window.js?h=e7f3fe478f73689d" integrity="sha384-5/P+R49zaJ0ylqtAdbFDRErXCmxR2q3rb8QGvSdOBzBWg+i32pY0k8NkgEKfghxv"></script>
@@ -5050,7 +5051,7 @@
     <script src="/static/js/vault-receipts.js?h=e3d8bedf53152431" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
     <script src="/static/js/long-folder.js?h=aa0f1f6ff86e4819" integrity="sha384-qg8fb/huSBkjzmJgSQBtEZagH42J9sbtJaGnHq5tudDF/msuwt5Sibqdy55IY+LT"></script>
     <script src="/static/js/side-menu.js?h=204c48499fe279e4" integrity="sha384-IExISZ/ieeRPAOJDOFSxnbj1kFoKyBHmL5a4xVjbyUsfXHwctr6Gs2XRf/2zLSLp"></script>
-    <script src="/static/js/app.js?h=be9fcdbca9f8eae7" integrity="sha384-vp/NvKn46uealyVmbSECx+Zm9iMWK3Jup/Bs0JQCdJuq8m/D/MfWPYlYmE5ZYn3w"></script>
+    <script src="/static/js/app.js?h=1a4d98ab077f91e1" integrity="sha384-Gk2Yqwd/keH4C1wgA5iajh0XpKD9NywFAnexSW0D2t22G3c2wjm0stcpYEoxfpgX"></script>
     <script src="/static/js/between-vaults.js?h=646989e55487c019" integrity="sha384-ZGmJ5VSHwBkOWm3kEsqYqqzOEtdMp77oNPrs30LD7jX9ONvVm7//aT3lRoJHvwZw"></script>
     <script src="/static/js/follow.js?h=fa40d31a599d1a40" integrity="sha384-+kDTGlmdGkDTeVJDfe2z+n2PDXw3f8tSJP53zNQyHsjVV/2Muh8OGSI2Y9vQNzoi"></script>
     <script src="/static/js/dashboard-actions.js?h=cd1a46578e44c210" integrity="sha384-zRpGV45EwhBWKa1iUNjXUhE7s2gmyJXmlq4hSrpw5RjGMPXkE2fX81Q112WEO4AF"></script>

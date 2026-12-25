@@ -144,10 +144,11 @@ const paused = [];
 globalThis.setTimeout = ((real) => (fn, ms) => { paused.push(ms); return real(fn, 0); })(globalThis.setTimeout);
 const _noteShown = (n) => n;
 const _linkShown = (l) => l;
-let orderly = true;
+let orderly = true, late = 0;
 const notesLog = [];
 const EncryptedNotes = { orderly: () => orderly, known: () => { notesLog.push('known'); return new Set(['a']); },
     stillOld: (ids) => notesLog.push(['readable', ...ids]),
+    cameLate: (rows, before) => { late--; return late >= 0 && before.has('a') && rows.length === 2; },
     came: (rows, before) => { notesLog.push(['came', rows.length, [...before].join()]); return rows; } };
 const _noteCard = (n) => ({ text: n.title }), _noteLinkCard = _noteCard;
 let two = 1, links = null, whole = true, tries = 0, shownError = null;
@@ -179,6 +180,8 @@ orderly = true; two = 2; out.log = {};
 for (const path of ['/notes', '/notes/received', '/other']) {
     notesLog.length = 0; await wholeList(path, 'notes'); out.log[path] = notesLog.slice();
 }
+out.late = [];
+for (late of [1, 9]) { notesLog.length = 0; await wholeList('/notes', 'notes'); out.late.push(notesLog.slice()); }
 process.stdout.write(JSON.stringify(out)); })();
 """
 
@@ -207,6 +210,8 @@ def test_the_lists_of_notes_wait_too_and_links_that_could_not_be_read_are_never_
     came = ["came", 2, "a"]
     assert out["log"] == {"/notes": ["known", "/notes", ["readable", "a"], came],
                           "/notes/received": ["known", "/notes/received", came], "/other": ["/other"]}
+    # One that was on its way while a note in it became encrypted is asked for once more, and once only.
+    assert out["late"] == [["known", "/notes", *out["log"]["/notes"]]] * 2
 
 
 # ---- The other lists that take turns -----------------------------------------------------------------------------

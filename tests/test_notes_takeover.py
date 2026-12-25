@@ -169,16 +169,18 @@ def test_every_note_is_encrypted_with_the_words_and_the_times_it_had(w, ann, tmp
     assert [a["action"] for a in w.audits].count("note_encrypted") == 4
 
 
-# After each of a note's three steps, and how many notes are encrypted then. An answer that was lost fails the read of
-# that one note; at the other two steps it ends the run, though the confirmation was done.
+# After each of a note's three steps, and how many notes are encrypted then. An answer that was lost ends the run, which
+# says nothing of the note: the page looks again by itself.
 @pytest.mark.parametrize("step,then,encrypted", [
     ("PUT", "closed", 0), ("GET", "closed", 0), ("POST", "closed", 1), ("PUT", "sign-out", 0), ("GET", "sign-out", 0),
-    ("POST", "sign-out", 1), ("PUT", "lost", 0), ("GET", "lost", 3), ("POST", "lost", 1)])
+    ("POST", "sign-out", 1), ("PUT", "lost", 0), ("GET", "lost", 0), ("POST", "lost", 1)])
 def test_broken_off_anywhere_nothing_is_lost_and_the_next_unlock_goes_on(                     # noqa: F811
         w, ann, tmp_path, step, then, encrypted):
     said, _ = page(w, ann, tmp_path, after=once(step, then))
     assert all_there(w, ann) == encrypted
     assert (said and said["tasks"][0][0][0]) == {"closed": None, "sign-out": "stopped", "lost": "failed"}[then]
+    if then == "lost":
+        assert said["tasks"][0][0][1] == "network" and said["goesOn"] == [True] and said["leftOut"] == []
     later(w)
     page(w, ann, tmp_path)
     assert all_there(w, ann) == 4 and unit(w)[0] == "done"
@@ -284,17 +286,28 @@ def test_a_note_refused_once_is_named_until_the_next_run_took_it(w, ann, tmp_pat
     assert all_there(w, ann) == 4 and said["leftOut"] == [] and unit(w)[0] == "done"
 
 
-@pytest.mark.parametrize("status", [401, 503])
-def test_a_lost_session_or_a_busy_server_ends_the_run(w, ann, tmp_path, status):               # noqa: F811
+def test_a_lost_session_ends_the_run(w, ann, tmp_path):                                       # noqa: F811
     """Not that one note's fault: the others would only be refused too."""
-    said, requests = page(w, ann, tmp_path, before=once("PUT", (status, None)))
+    said, requests = page(w, ann, tmp_path, before=once("PUT", (401, None)))
     assert all_there(w, ann) == 0 and said["leftOut"] == []
     assert len([1 for method, path, _ in requests if method == "PUT" and "/beside" in path]) == 1
 
 
-@pytest.mark.parametrize("step", ["PUT", "GET", "POST"])
-def test_asked_too_often_it_waits_and_goes_on_by_itself(w, ann, tmp_path, step):               # noqa: F811
-    said, _ = page(w, ann, tmp_path, before=once(step, (429, None)))
+def test_an_answer_to_the_progress_that_was_lost_ends_nothing_for_good(w, ann, tmp_path):     # noqa: F811
+    """The next run finds what is done already and tells the page."""
+    lost = ["lost"]
+    said, _ = page(w, ann, tmp_path, again=True,
+                   after=lambda method, path: lost.pop() if lost and path.endswith("/progress") else None)
+    assert said["tasks"][0][0][:2] == ["failed", "network"] and said["goesOn"] == [True, False]
+    assert said["tasks"][1][0][0] == "done" and all_there(w, ann) == 4
+    assert said["listed"] == [0, 1, 4]
+
+
+# Too often, and what stands in front of a vault that is started again.
+@pytest.mark.parametrize("step,status", [("PUT", 429), ("GET", 429), ("POST", 429), ("PUT", 502), ("GET", 503),
+                                         ("POST", 504)])
+def test_asked_too_often_or_for_nothing_it_waits_and_goes_on_by_itself(w, ann, tmp_path, step, status):  # noqa: F811
+    said, _ = page(w, ann, tmp_path, before=once(step, (status, None)))
     assert all_there(w, ann) == 4 and unit(w) == ("done", 4, 0, None) and said["leftOut"] == []
 
 

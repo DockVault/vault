@@ -26,6 +26,8 @@ const NotesPage = (() => {
     const COUNTS = 'Once encrypted, a note counts as written by you.';
     const NOT_THESE = 'The server can still read copies you sent to somebody, public links you made before, and '
         + 'backups made before.';
+    // What is typed for a link, and its address.
+    const LINK_FIELDS = ['note-public-message', 'note-public-pin', 'note-public-password', 'note-public-link-value'];
     const NOTHING = Object.freeze({ offered: false, choice: null, max_chars: 0, readable: 0, encrypted: 0 });
 
     let policy = NOTHING;
@@ -132,6 +134,7 @@ const NotesPage = (() => {
             forgetLinkShown();
             forgetEditor();
             forgetQuestion();
+            forgetSearch();
             const view = byId('note-view-modal');
             if (view && rows().some((n) => n.encrypted)) {
                 renderNoteView();                   // also where it is closed: its text is still in the page
@@ -142,7 +145,7 @@ const NotesPage = (() => {
     }
 
     // An open editor stays with what was typed in it, which is asked for the key when it is saved. One in which nothing
-    // was changed only shows an encrypted note, and goes; one that is closed keeps no text.
+    // was changed only shows an encrypted note, and goes; one that is closed keeps no text, whoever closed it.
     function forgetEditor() {
         const editor = byId('note-editor-modal');
         const fields = ['note-editor-title-input', 'note-editor-body-input'].map(byId);
@@ -155,6 +158,24 @@ const NotesPage = (() => {
         }
         state.noteEdited = null;
         fields.forEach((field) => { field.value = ''; });
+    }
+
+    // The words of the search, which can be a title's.
+    function forgetSearch() {
+        if (!rows().concat(links()).some((n) => n.encrypted)) return;
+        state.notesQuery = '';
+        if (byId('notes-search')) byId('notes-search').value = '';
+    }
+
+    // Every dialog was closed: what was written in the notes' own ones does not wait in the page for the next lock.
+    function dialogsClosed() {
+        try {
+            forgetEditor();
+            const form = byId('note-public-link-modal');
+            if (!form || form.classList.contains('active')) return;
+            state._lastPublicLinkUrl = '';
+            LINK_FIELDS.forEach((id) => { if (byId(id)) byId(id).value = ''; });
+        } catch (_) { /* a lock empties them too */ }
     }
 
     // A question that names a note is taken back, and one that was answered leaves no title in the page.
@@ -171,7 +192,7 @@ const NotesPage = (() => {
         if (form && form.sealed) {
             state.noteLinkForm = null;
             byId('note-public-link-modal').classList.remove('active');
-            if (byId('note-public-message')) byId('note-public-message').value = '';
+            LINK_FIELDS.forEach((id) => { if (byId(id)) byId(id).value = ''; });
         } else if (!links().some((l) => l.encrypted)) return;
         state._lastPublicLinkUrl = '';
         const address = byId('note-public-link-value');
@@ -223,6 +244,7 @@ const NotesPage = (() => {
     // ---- opening ----------------------------------------------------------------------------------------------
 
     function drawn() {
+        followWork();
         drawLock();
         const may = unlocked() && EncryptedNotes.canSeal() && !trouble;
         if (may && (rows().some(EncryptedNotes.isClosed) || links().some(EncryptedLinks.isClosed))) openAll();
@@ -275,10 +297,43 @@ const NotesPage = (() => {
     const toDo = () => EncryptedNotes.toDo(state.notes || []).filter((n) => !leftOut().has(n.id));
     const leftOut = () => (typeof NotesTakeOver === 'undefined' ? new Map() : NotesTakeOver.leftOut());
 
+    // Whether the rest is encrypted without the person doing anything: the runner is at it, or looks again later.
+    const goesOn = () => typeof ClientTasks !== 'undefined' && ClientTasks.state().goesOn;
+
     function sayToDo() {
         const many = sealsNew() ? toDo().length : 0;
-        return !many ? '' : `${count(many, '1 note is', `${many} notes are`)} still to be encrypted. ${unlocked()
-            ? 'This goes on by itself while the page is open.' : 'Unlock to go on.'}`;
+        const stands = !!many && unlocked() && !goesOn();
+        const button = byId('notes-go-on');
+        if (button) {
+            button.hidden = !stands;
+            if (!button.dataset.wired) {
+                button.dataset.wired = '1';
+                button.addEventListener('click', goOn);
+            }
+        }
+        return !many ? '' : `${count(many, '1 note is', `${many} notes are`)} still to be encrypted.${stands ? ''
+            : unlocked() ? ' This goes on by itself while the page is open.' : ' Unlock to go on.'}`;
+    }
+
+    // The person pressed for the rest, after it stopped.
+    async function goOn() {
+        try {
+            if (await mayWrite(FOR_ALL)) await encryptRest(true);
+        } catch (error) {
+            told(error, 'The server could not be reached. Try again.');
+        }
+    }
+
+    // What is said of the work follows it: also where it stops long after the lists were drawn.
+    let went = null;
+    function followWork() {
+        if (went !== null || typeof ClientTasks === 'undefined') return;
+        went = goesOn();
+        ClientTasks.subscribe((now) => {
+            if (now.goesOn === went) return;
+            went = now.goesOn;
+            if (state.notes) sayState();
+        });
     }
 
     function sayState() {
@@ -814,6 +869,16 @@ const NotesPage = (() => {
         drawLock();
     }
 
+    // The server's `rows` of encrypted notes, while that work goes on. One that stands readable on the page became
+    // encrypted without this page hearing of it: the answer was lost, or another tab did it.
+    function asListed(rows) {
+        const now = new Map(rows.map((row) => [row.id, row]));
+        const stale = (state.notes || []).filter((n) => !n.encrypted && now.has(n.id));
+        if (!stale.length) return;
+        stale.forEach((n) => Object.assign(n, now.get(n.id)));
+        renderNotes();
+    }
+
     // That work ended, whatever came of it.
     function tookOver() {
         if (state.notes) sayState();
@@ -908,7 +973,7 @@ const NotesPage = (() => {
         policyIs, sealsNew, keyIs, keyOpened, keyLocked, signedOut, drawn, came, readable, wordsFor, wordsForOlder,
         wordsBeforeEdit, readableLink, wordsForLink, sealsLink, whoReadsLink, sealLink, whatHolds, heardWhy,
         sayWhoReads, mayWrite, kept,
-        send, drawChoice, accept, tookOne, tookOver,
+        send, drawChoice, accept, tookOne, tookOver, asListed, dialogsClosed,
     });
 })();
 

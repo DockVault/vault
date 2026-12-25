@@ -117,7 +117,9 @@ const NotesTakeOver = (() => {
         let noKey = false;          // reset on another device: the notes wait for the next one
         try {
             for (let round = 0; round < ROUNDS; round++) {
-                const readable = rowsOf(ctx, await ctx.call('GET', '/notes')).filter((n) => !n.encrypted);
+                const listed = rowsOf(ctx, await ctx.call('GET', '/notes'));
+                NotesPage.asListed(listed.filter((n) => n.encrypted));
+                const readable = listed.filter((n) => !n.encrypted);
                 const todo = (await EncryptedNotes.agreed(readable)).filter((n) => !failed.has(n.id));
                 others = readable.filter((n) => !todo.includes(n));
                 left = 0;

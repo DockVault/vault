@@ -11,8 +11,9 @@
 //                              unlocked once more after the run. The person said yes in this browser when the notes
 //                              were those of `yes`, or, where it is null, as the server lists them first; false: never
 //                              here. `known`: ids this browser has seen encrypted. The last line is
-//                              {ok, tasks, shown, tookOver, tookOne, console, left}: `left`, what of the yes is still
-//                              open; `tookOne`, what the page was told of each note.
+//                              {ok, tasks, shown, tookOver, tookOne, console, left, goesOn, listed}: `left`, what of
+//                              the yes is still open; `tookOne`, what the page was told of each note; `goesOn`, whether
+//                              it looks again by itself after each run; `listed`, how many encrypted ones a list had.
 
 const fs = require('fs');
 const { webcrypto } = require('crypto');
@@ -35,13 +36,15 @@ if (known) kept.set('dv-note-revisions:' + account, JSON.stringify(known.map((id
 let tookOver = 0;
 const tookOne = [];
 global.eccLib = () => lib;
-global.NotesPage = { tookOver: () => { tookOver += 1; },
+const listed = [];
+global.NotesPage = { tookOver: () => { tookOver += 1; }, asListed: (rows) => listed.push(rows.length),
     tookOne: (id, revision, sealed) => tookOne.push([id, revision, !!(sealed && sealed.key && sealed.text)]) };
 const N = global.EncryptedNotes = require('../../static/js/notes-encrypted.js');
 global.NotesTakeOver = require('../../static/js/notes-takeover.js');
 const ClientTasks = require('../../static/js/client_tasks.js');
 
 let signedIn = true;
+const goesOn = [];              // after each unlock's run, whether the page looks again by itself
 let waiting = null;
 let buffered = '';
 process.stdin.setEncoding('utf8');
@@ -68,6 +71,7 @@ async function unlock() {
     await N.holdKey(await lib.derivePublicKeyPEMFromPrivatePEM(pem), account);
     zk.privateKey = await lib.importPrivateKeyPEM(pem, false);
     await ClientTasks.at('unlock', { request, live: () => signedIn, unlocked: () => !!zk.privateKey });
+    goesOn.push(ClientTasks.state().goesOn);
     return ClientTasks.state().tasks.map((t) => [t.status, t.lastErrorCode, t.itemsDone, t.itemsTotal]);
 }
 
@@ -80,7 +84,7 @@ async function unlock() {
         const answered = await request('GET', '/notes');
         const shown = answered.data.notes.map(N.view).map((n) => [n.title, n.body, n.sealedState, n.savedAt || null]);
         const left = (JSON.parse(kept.get('dv-note-yes:' + account) || 'null') || { old: [] }).old.map(([id]) => id);
-        answer = { ok: true, tasks, shown, tookOver, tookOne, console: written, left,
+        answer = { ok: true, tasks, shown, tookOver, tookOne, console: written, left, goesOn, listed,
             leftOut: [...NotesTakeOver.leftOut()] };
     } catch (error) {
         answer = { ok: false, error: String((error && error.stack) || error), console: written };

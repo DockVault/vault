@@ -109,7 +109,8 @@ module.exports = async ({ ClientTasks, server }) => {
     for case in out["result"]:
         assert _paths(case["requests"]) == ["GET /client-tasks/mine", "GET /client-tasks/mine"], case
         assert case["told"] == 0 and case["events"] == [] and case["results"] == [None, None], case
-        assert case["state"] == {"running": False, "tasks": [], "blocking": False, "needsUpdate": False}
+        assert case["state"] == {"running": False, "goesOn": False, "tasks": [], "blocking": False,
+                                 "needsUpdate": False}
 
 
 def test_the_shipped_runner_sends_one_get_with_the_session_and_swallows_any_failure(tmp_path):
@@ -226,13 +227,14 @@ module.exports = async ({ ClientTasks, server }) => {
     return seen;
 };
 """ % _task())
-    for case in out["result"]:
+    # Without an answer nothing is known of what is there.
+    for case, code in zip(out["result"], ["readback.failed", "network"], strict=True):
         requests = case["requests"]
         assert _paths(requests) == ["GET /client-tasks/mine", "POST /client-tasks/u1/lease", "PUT /test/items/0",
                                     "GET /test/items/0", "POST /client-tasks/u1/progress"]
-        assert requests[-1][2] == {"lease": "L1", "state": "failed", "error_code": "readback.failed"}
+        assert requests[-1][2] == {"lease": "L1", "state": "failed", "error_code": code}
         [task] = case["state"]["tasks"]
-        assert (task["status"], task["lastErrorCode"]) == ("failed", "readback.failed")
+        assert (task["status"], task["lastErrorCode"]) == ("failed", code)
 
 
 @pytest.mark.parametrize("code,status", [("lease_lost", "elsewhere"), ("lease_held", "elsewhere"),
@@ -675,7 +677,8 @@ def test_asked_too_often_the_same_request_goes_again_after_the_wait_the_server_n
 module.exports = async ({ ClientTasks, server }) => {
     const seen = {};
     for (const [name, status, retryAfter, lockAt] of [['often', 429, 7, 0], ['unnamed', 429, null, 0],
-                                                      ['busy', 503, 3, 0], ['locked', 429, 30, 2000]]) {
+                                                      ['busy', 503, 3, 0], ['away', 502, null, 0],
+                                                      ['late', 504, null, 0], ['locked', 429, 30, 2000]]) {
         let clock = 1000;
         let unlocked = true;
         let refuse = 3;
@@ -703,8 +706,27 @@ module.exports = async ({ ClientTasks, server }) => {
     assert seen["often"] == {"waited": 21000, "longest": 1000, "status": "done", "reports": went}
     assert seen["unnamed"]["waited"] == 30000 and seen["unnamed"]["status"] == "done"
     assert seen["busy"] == {"waited": 9000, "longest": 1000, "status": "done", "reports": went}
+    assert seen["away"] == seen["late"] == seen["unnamed"]
     assert seen["locked"] == {"waited": 2000, "longest": 1000, "status": "waiting", "reports": ["running"]}
     assert seen["after"] == {"status": "done", "leases": [None, "L1"]}
+
+
+def test_a_write_the_server_is_too_busy_for_says_nothing_of_the_item(tmp_path):
+    """Asked six times, and then no answer like any other. Mutation: the refusal handed to the handler, which takes it
+    for the item's: caught."""
+    out = _node(tmp_path, """
+module.exports = async ({ ClientTasks, server }) => {
+    let clock = 0;
+    const s = server({ tasks: [%s], routes: { 'PUT /test/items/0': () => ({ status: 503, data: null }) } });
+    const runner = ClientTasks.createRunner({ handlers: [handler], now: () => clock, later: () => () => {},
+        wait: async (ms) => { clock += ms; } });
+    await runner.at('unlock', { request: s.request });
+    const state = runner.state();
+    return { sent: s.requests.filter(([m]) => m === 'PUT').length, code: state.tasks[0].lastErrorCode,
+        goesOn: state.goesOn };
+};
+""" % _task())
+    assert out["result"] == {"sent": 6, "code": "network", "goesOn": True}
 
 
 def test_a_server_that_is_busy_all_the_time_is_let_be(tmp_path):
@@ -719,6 +741,78 @@ module.exports = async ({ ClientTasks, server }) => {
 };
 """ % _task())
     assert out["result"] == {"clock": 10000, "sent": 7, "status": "stopped"}
+
+
+def test_an_answer_that_is_lost_is_the_network_wherever_it_happens(tmp_path):
+    """Once each: the list, the turn, a write, its read-back, the old form given up, a report, the last one. The unit is
+    looked at again and done, and until then, also while it runs, the state says that it goes on. Mutations: a lost
+    report the handler's fault, a lost read-back one that does not hold, only the next look counted: each caught."""
+    out = _node(tmp_path, """
+module.exports = async ({ ClientTasks, server }) => {
+    const seen = {};
+    for (const [name, nth, method, end] of [['list', 0, 'GET', '/mine'], ['turn', 0, 'POST', '/lease'],
+        ['write', 1, 'PUT', ''], ['read', 1, 'GET', ''], ['old', 1, 'DELETE', ''], ['report', 1, 'POST', '/progress'],
+        ['last', 4, 'POST', '/progress']]) {
+        const s = server({ tasks: [%s], routes: %s });
+        let left = nth;
+        let next = null;
+        const request = async (m, path, body) => {
+            const got = await s.request(m, path, body);
+            if (m === method && path.endsWith(end) && (end || path.startsWith('/test/')) && left-- === 0) {
+                throw new Error('Failed to fetch');
+            }
+            return got;
+        };
+        const runner = ClientTasks.createRunner({ handlers: [handler], later: (fn) => {
+            next = fn; return () => { next = null; }; } });
+        const said = [];
+        const quiet = [];
+        runner.subscribe((state) => { said.push(state.goesOn); if (state.running && !state.goesOn) quiet.push(1); });
+        await runner.at('unlock', { request });
+        const task = runner.state().tasks[0];
+        const first = [task ? task.status : null, task ? task.lastErrorCode : null, runner.state().goesOn];
+        const go = next;
+        next = null;
+        go();
+        await runner.at('again', { request });
+        seen[name] = [first, runner.state().tasks[0].status, runner.state().goesOn, said[said.length - 1],
+            quiet.length];
+    }
+    return seen;
+};
+""" % (_task(), READS))
+    ends = ["done", False, False, 0]
+    network = ["failed", "network", True]
+    assert out["result"] == {
+        "list": [[None, None, True], *ends], "turn": [["stopped", None, True], *ends],
+        **{name: [network, *ends] for name in ("write", "read", "old", "report", "last")}}
+
+
+def test_after_three_failures_in_a_row_nothing_is_looked_at_again(tmp_path):
+    """Until the person does something. Mutations: the count not looked at, one more or one less: each caught."""
+    out = _node(tmp_path, """
+module.exports = async ({ ClientTasks, server }) => {
+    let failed = 0;
+    const s = server({ tasks: [%s], progress: (id, body) => (body.state === 'failed'
+        ? { status: 200, data: { task: { state: 'failed', attempts: ++failed } } } : null),
+        routes: { 'PUT /test/items/0': () => { throw new Error('Failed to fetch'); } } });
+    let next = null;
+    const runner = ClientTasks.createRunner({ handlers: [handler], later: (fn) => {
+        next = fn; return () => { next = null; }; } });
+    const seen = [];
+    await runner.at('unlock', { request: s.request });
+    for (let i = 0; i < 6; i++) {
+        seen.push([failed, runner.state().goesOn]);
+        if (!next) break;
+        const go = next;
+        next = null;
+        go();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return seen;
+};
+""" % _task())
+    assert out["result"] == [[1, True], [2, True], [3, False]]
 
 
 def test_a_run_leaves_the_person_a_part_of_what_the_account_may_ask(tmp_path):
