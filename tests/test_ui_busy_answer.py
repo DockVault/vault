@@ -333,8 +333,9 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     keys wait too, all in one place (afterTheWait), and so does what the page asks as it opens, on a 429 or a busy
     answer, and what it asks once after a sign-in, on a busy answer alone (askAgainWhenTold and askAgainForSession;
     brand.js, ask, for the vault's name and colours), ten times at most. The page of a link (public-link.js,
-    redeemWhenFree) asks again too, five times at most and after no wait over 30 seconds: a busy answer there has spent
-    no use of the link, and whoever opened it has no account and no other page to go to. The chat (chat.js) asks again
+    redeemWhenFree) asks again too, five times at most and after no wait over 30 seconds, and the page of a note's link
+    (note-link.js) does three times at most: a busy answer there has spent no use of the link, and whoever opened it has
+    no account and no other page to go to. The chat (chat.js) asks again
     how a conversation or the list stands, and says again what was read, after a wait that doubles each time, five times
     at most: a busy vault would else leave the page behind what was said. No other 503 leads to a wait, and nothing else
     after one sends a request again, nor goes round a loop that does, unless the person asks for it. (What a function
@@ -359,7 +360,7 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
                     assert "showConfirm(" in after[:min(sends)], (path.name, name, after[:400])
     assert resends == {("app.js", "_pasteOne"), ("app.js", "_sendSignOut"), ("app.js", "_fetchWhenFree"),
                        ("app.js", "_whenSignInsAreTaken"), ("brand.js", "ask"),
-                       ("public-link.js", "redeemWhenFree")}, resends
+                       ("public-link.js", "redeemWhenFree"), ("note-link.js", "redeemWhenFree")}, resends
     assert [s for s in seen if s[1] == "_whenSignInsAreTaken"] == [("app.js", "_whenSignInsAreTaken", "429")]
     # Who asks through it: the two previews, the reads of apiRequest, and the uploads' one way out (_send).
     users = [path.name for path in sorted((ROOT / "static" / "js").glob("*.js"))
@@ -367,9 +368,12 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     assert users == ["app.js"] * 4, users
     assert [s for s in seen if s[1] == "_pasteOne"] == [("app.js", "_pasteOne", "429")]
     assert any(s[2] == "503" for s in seen)          # the scan reads what it is meant to
-    link = strip_comments((ROOT / "static" / "js" / "public-link.js").read_text(encoding="utf-8"))
-    assert "BUSY_RETRIES = 5, BUSY_WAIT_MOST_SECONDS = 30;" in link and link.count("setTimeout(resolve, ") == 1
-    assert "if (!(wait > 0) || wait > BUSY_WAIT_MOST_SECONDS || asked >= BUSY_RETRIES) { return resp; }" in link
+    for name, tries in (("public-link.js", 5), ("note-link.js", 3)):
+        link = strip_comments((ROOT / "static" / "js" / name).read_text(encoding="utf-8"))
+        assert f"BUSY_RETRIES = {tries}, BUSY_WAIT_MOST_SECONDS = 30;" in link, name
+        assert link.count("setTimeout(resolve, ") == 1, name
+        assert ("if (!(wait > 0) || wait > BUSY_WAIT_MOST_SECONDS || asked >= BUSY_RETRIES) { return resp; }"
+                in link), name
     keys = strip_comments((ROOT / "static" / "js" / "zk-hybrid-keys.js").read_text(encoding="utf-8"))
     assert [s for s in seen if s[0] == "zk-hybrid-keys.js"] == [("zk-hybrid-keys.js", "waits", n) for n in ("429", "503")]
     assert keys.count("pause(") == 1, "one place waits"

@@ -10,7 +10,8 @@ folder or file name; the offline lanes could not see it, because their databases
 
 Static on purpose: it reads the syntax tree of app/, so it costs nothing and needs no deployment. It looks only
 at what a query projects (the arguments of query, with_entities, add_columns, load_only, values and select),
-never at filters or ordering.
+never at filters or ordering. How many bytes a field takes as it is stored (long_lists.bytes_of) is not its text, and
+may be asked.
 """
 import ast
 import pathlib
@@ -63,6 +64,14 @@ def _projecting(call):
     return isinstance(func, ast.Name) and func.id in PROJECTING
 
 
+def _read_in(arg):
+    """The nodes of ``arg``, but for what is asked for its stored size alone."""
+    yield arg
+    for child in ast.iter_child_nodes(arg):
+        if not (isinstance(child, ast.Call) and _model_of(child.func) == "bytes_of"):
+            yield from _read_in(child)
+
+
 def sealed_column_reads(source, filename="<source>"):
     """(line, "Model.field") for every sealed field a query projects in ``source``."""
     hits = []
@@ -70,7 +79,7 @@ def sealed_column_reads(source, filename="<source>"):
         if not (isinstance(call, ast.Call) and _projecting(call)):
             continue
         for arg in list(call.args) + [kw.value for kw in call.keywords]:
-            for node in ast.walk(arg):
+            for node in _read_in(ast.Tuple([arg], ast.Load())):
                 if not isinstance(node, ast.Attribute):
                     continue
                 model = _model_of(node.value)
@@ -123,6 +132,8 @@ def test_no_query_in_app_reads_a_sealed_name_as_a_column():
     "select(Vault.description)",
     "db.query(func.lower(Folder.name))",
     "db.query(File).options(load_only(File.checksum_sha256))",
+    "db.query(long_lists.bytes_of(Note.body), Note.title)",
+    "db.query(func.left(Note.title, long_lists.bytes_of(Note.body)))",
 ])
 def test_the_guard_sees_a_column_query_of_a_sealed_field(source):
     assert sealed_column_reads(source)
@@ -134,6 +145,7 @@ def test_the_guard_sees_a_column_query_of_a_sealed_field(source):
     "db.query(File.id, File.size).order_by(File.name)",
     "select(Folder.id).where(Folder.vault_id == v)",
     "db.query(Share.name)",
+    "db.query(long_lists.bytes_of(Note.title, Note.body)).scalar()",
 ])
 def test_the_guard_leaves_whole_rows_filters_and_other_fields_alone(source):
     assert not sealed_column_reads(source)
