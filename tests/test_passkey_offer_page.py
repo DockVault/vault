@@ -21,10 +21,9 @@ global.window = global.window || global;
 // A clock of the test's own.
 let now = 1750000000000, timers = [];
 Date.now = () => now;
-const real = setTimeout;
 global.setTimeout = (fn, ms) => { const t = { fn, at: now + (ms || 0) }; timers.push(t); return t; };
 global.clearTimeout = (t) => { timers = timers.filter((x) => x !== t); };
-const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((go) => real(go, 0)); };
+const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((go) => setImmediate(go)); };
 const pass = async (ms) => {
     const end = now + ms;
     for (;;) {

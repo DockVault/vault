@@ -1,5 +1,5 @@
 """The web app's step-up dialog where a passkey alone is enough (the server lists ``passkey_alone``,
-app/core/step_up_methods.py): one button above whatever else would do in a browser where a passkey was used, beneath it
+app/core/step_up_methods.py): one button above whatever else would do where the person used one in this browser, beneath it
 in any other (another device, where the password is what is at hand), nothing to type where the passkey is all the
 account has, and the rest asked for as before when the passkey was refused or the browser has none. Driven in Node
 against the shipped functions, on the small document of tests/js/mini_dom.js."""
@@ -11,7 +11,7 @@ pytestmark = pytest.mark.unit
 
 STUBS = r"""
 let closed = false, supported = true, here = true;
-globalThis._passkeyUsedHere = () => here;
+globalThis._myPasskeyHere = () => (here ? '' : null);
 window.Passkeys = { supported: () => supported, get: async () => { if (closed) throw new Error('closed'); return { rawId: 'k' }; },
                     cancelled: (e) => e.message === 'closed', failureText: () => 'It did not work.' };
 globalThis.Passkeys = window.Passkeys;

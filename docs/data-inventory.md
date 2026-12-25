@@ -687,9 +687,12 @@ one. Signing out removes it. Which of a person's own groups are folded on the Va
 **New in 0.42.0:** a browser in which a passkey was used or made keeps, in `passkeysHere` in local storage, the id of
 each account that did, with the id the vault gave the passkey made on this device (nothing where it is not known). The
 page offers no passkey to a person who has one there, and marks that one "This device" under Your account. Neither id
-is a secret or a name. An account's entry goes when the person removes that passkey, or opens the list and finds it
-gone; signing out leaves it. That any passkey was used in the browser is kept as before (`passkeyUsedHere`, a mark that
-names nobody): it puts the passkey first on the sign-in page and in the window that confirms an action.
+is a secret or a name. An account's entry goes when the person removes that passkey, opens the list and finds it gone,
+or when the vault refuses it at the sign-in page; signing out leaves it. `passkeyLeads`, a mark that names nobody, says
+that the last sign-in in the browser was one touch of a passkey: "Sign in with a passkey" then comes first on the
+sign-in page. Any other sign-in removes it. That any passkey was used in the browser is
+kept as before (`passkeyUsedHere`, which names nobody either): the browser offers a passkey at the username field there.
+It goes with the last entry of `passkeysHere`.
 
 **New in 0.41.0:** a message half written in a chat or in a room is kept while the page is open, with the files chosen
 for it, so that it is there again when the person comes back to the conversation; so is a change begun to a message
@@ -1767,6 +1770,7 @@ off in an updated one until an administrator turns it on):
 - `user_preferences`: what became of the offer (`passkey_offer`): that the person wants no more offers, or how often it
   was shown and not taken and on which day last. Once a passkey was made from it the second is removed.
 - The cache: `passkey_offer:asked:` and `passkey_offer:ticket:`, for half an hour at most (see [Cache](#cache-redis)).
-- The browser: `passkeysHere`, whose passkey it holds (see [The browser](#the-browser)).
+- The browser: `passkeysHere`, whose passkey it holds, and `passkeyLeads`, that the last sign-in there was one touch
+  (see [The browser](#the-browser)).
 - Whether a device can check its owner by a fingerprint, a face or a PIN is asked by the page of its browser. The answer
   stays in the page and is not sent. The fingerprint, the face and the PIN never leave the device.

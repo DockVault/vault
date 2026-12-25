@@ -27,7 +27,7 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 _SHIPPED = ("_el", "parseServerTime", "_passkeyWhen", "_passkeyStateText", "_addressFixable", "renderAccountPasskeys",
             "_addPasskey", "_account2FAPasskeys", "renderAccount2FA", "_accountFactorsChanged", "_passkeyAskedSwitch",
             "_passkeyAskBox", "_passkeyMadeHere", "_passkeysHere", "_myPasskeyHere", "_setMyPasskeyHere",
-            "_markPasskeyUsedHere")
+            "_markPasskeyUsedHere", "_forgetPasskeyHere", "_setPasskeyLeads")
 
 
 def _function(js, name):
@@ -71,7 +71,7 @@ const showConfirm = async (message) => { confirms.push(message); return true; };
 const kept = {};
 const storage = { getItem: (k) => (k in kept ? kept[k] : null), setItem: (k, v) => { kept[k] = String(v); },
                   removeItem: (k) => { delete kept[k]; } };
-const PASSKEY_USED_HERE = 'passkeyUsedHere', PASSKEYS_HERE = 'passkeysHere';
+const PASSKEY_USED_HERE = 'passkeyUsedHere', PASSKEYS_HERE = 'passkeysHere', PASSKEY_LEADS = 'passkeyLeads';
 let authToken = 'me';
 const _tokenClaims = (token) => (token ? { sub: token } : null);
 let _passkeyAskChoice = null;
@@ -504,12 +504,36 @@ answers['DELETE /users/me/passkeys/new'] = {};
 await renderAccountPasskeys();
 body.querySelectorAll('.passkey-row')[1].querySelectorAll('button').find((b) => b.textContent === 'Remove').click();
 for (let i = 0; i < 20; i++) await tick();
-seen.push(_myPasskeyHere(), kept.passkeyUsedHere);
+seen.push(_myPasskeyHere(), kept.passkeyUsedHere || null);
 // Used at a sign-in whose session is not the page's yet.
 _markPasskeyUsedHere('', 'the next'); seen.push(_passkeysHere());
 out(seen);
 """)
-    assert got == ["", "new", "new", None, "1", {"the next": ""}]
+    assert got == ["", "new", "new", None, None, {"the next": ""}]
+
+
+def test_a_passkey_that_is_gone_leaves_no_mark_that_leads_to_it():
+    """Removed on another device, or here: the sign-in page must not put its button first any more. The marks of another
+    person who uses this browser stay."""
+    got = account_node(r"""
+const seen = [];
+const start = (people) => { kept.passkeysHere = JSON.stringify(people); kept.passkeyUsedHere = kept.passkeyLeads = '1'; };
+const now = () => [kept.passkeysHere || null, kept.passkeyUsedHere || null, kept.passkeyLeads || null];
+start({ me: 'gone' });
+answers['GET /users/me/passkeys'] = LIST([]);
+await renderAccountPasskeys(); seen.push(now());
+start({ me: 'gone', someone: 'theirs' });
+await renderAccountPasskeys(); seen.push(now());
+start({ me: 'one' });
+answers['GET /users/me/passkeys'] = LIST([KEY('one')]);
+answers['DELETE /users/me/passkeys/one'] = {};
+await renderAccountPasskeys(); seen.push(now());
+body.querySelectorAll('button').find((b) => b.textContent === 'Remove').click();
+for (let i = 0; i < 20; i++) await tick();
+seen.push(now());
+out(seen);
+""")
+    assert got == [[None, None, None], ['{"someone":"theirs"}', "1", None], ['{"me":"one"}', "1", "1"], [None, None, None]]
 
 
 def test_whoever_could_be_offered_one_sets_this_device_up_with_one_press():

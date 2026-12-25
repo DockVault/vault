@@ -134,7 +134,12 @@ def test_one_press_sets_it_up_and_the_password_alone_still_signs_in_elsewhere(
     expect(row.locator(".passkey-this-device")).to_have_text("This device")
     expect(page.locator("#us-2fa-body")).to_contain_text("Two-factor authentication is off.")
     _sign_out(page)
-    # Next time: one touch, with no name and no password, and that button stands first.
+    # Next time: one touch, with no name and no password. From then on that button stands first here.
+    expect(page.locator("#passkey-sign-in-btn")).to_be_visible(timeout=8000)
+    _shot(page, "sign-in-page-with-one-made")
+    page.click("#passkey-sign-in-btn")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    _sign_out(page)
     first = page.locator(".login-actions .btn").first
     expect(first).to_have_id("passkey-sign-in-btn")
     expect(first).to_have_class(re.compile(r"\bbtn-primary\b"))
@@ -253,11 +258,57 @@ def test_dont_ask_again_holds_on_another_device(page: Page, browser, no_offer, a
         other.close()
 
 
+def _one_touch_leads(page):
+    """Out, in with one touch, and out again: the button is the first one here from then on."""
+    _sign_out(page)
+    page.click("#passkey-sign-in-btn")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    _sign_out(page)
+    expect(page.locator(".login-actions .btn").first).to_have_id("passkey-sign-in-btn")
+
+
 def test_the_next_person_in_the_same_browser_is_offered_one_too(page: Page, no_offer, authenticator, person):
     _sign_in(page, person())
     _take(page)
-    _sign_out(page)
+    _one_touch_leads(page)
     _sign_in(page, person())
+    expect(page.locator(CARD)).to_be_visible(timeout=10000)
+    _sign_out(page)
+    # The first person's passkey is still there, but it was not them who signed in last.
+    first = page.locator(".login-actions .btn").first
+    expect(page.locator("#passkey-sign-in-btn")).to_be_visible(timeout=8000)
+    expect(first).to_have_id("login-submit")
+    expect(first).to_have_class(re.compile(r"\bbtn-primary\b"))
+
+
+def test_a_passkey_removed_on_another_device_no_longer_leads_and_another_is_offered(
+        page: Page, browser, no_offer, authenticator, person):
+    """The mislaid laptop, found again: its button was refused at every press and stood first for good, and the card stayed
+    away because this browser was believed to hold a passkey."""
+    user = person()
+    _sign_in(page, user)
+    _take(page)
+    _one_touch_leads(page)
+    other = _another_browser(browser)
+    try:
+        second = other.new_page()
+        _sign_in(second, user)
+        _open_account(second)
+        second.locator("#us-passkeys-body .passkey-row").get_by_role("button", name="Remove").click()
+        expect(second.locator("#confirm-modal.active")).to_be_visible(timeout=8000)
+        second.click("#confirm-modal-confirm-btn")
+        second.fill("#stepup-password-input", user["_password"])
+        second.keyboard.press("Enter")
+        expect(second.locator("#us-passkeys-body .passkey-row")).to_have_count(0, timeout=10000)
+    finally:
+        other.close()
+    page.click("#passkey-sign-in-btn")
+    expect(page.locator("#login-error")).to_contain_text("That passkey was not accepted.", timeout=10000)
+    first = page.locator(".login-actions .btn").first
+    expect(first).to_have_id("login-submit")
+    expect(first).to_have_class(re.compile(r"\bbtn-primary\b"))
+    assert page.evaluate("document.activeElement.id") == "passkey-sign-in-btn"     # it moved past the one that was pressed
+    _sign_in(page, user)
     expect(page.locator(CARD)).to_be_visible(timeout=10000)
 
 

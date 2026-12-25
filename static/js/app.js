@@ -3169,6 +3169,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
 
         // Stored for every tab of the browser (static/js/session-tabs.js).
         _keepSignIn(authToken);
+        _setPasskeyLeads(false);
         
         // FIXED: Use user data from login response (login endpoint returns user object), as this page acts with it
         // (the surface that serves the page, asked when it loaded). A session ended meanwhile (a sign-out in
@@ -3637,12 +3638,13 @@ async function _ssoResume(back, fell) {
     }
 }
 
-// "Sign in with a passkey" before "Sign in", as the strong one of the two: in a browser where a passkey was used.
+// "Sign in with a passkey" before "Sign in", as the strong one of the two: where one touch signed in last
+// (PASSKEY_LEADS). "Sign in" is the one that is moved, so a passkey button that was just pressed keeps the focus.
 function _passkeyButtonLeads(on) {
     const button = document.getElementById('passkey-sign-in-btn');
     const submit = document.getElementById('login-submit');
     if (!button || !submit) return;
-    if (on) submit.before(button); else submit.after(button);
+    if (on) button.after(submit); else button.before(submit);
     [[button, on], [submit, !on]].forEach(([one, strong]) => {
         one.classList.toggle('btn-primary', strong);
         one.classList.toggle('btn-secondary', !strong);
@@ -3655,7 +3657,7 @@ async function _initPasskeySignIn(policy) {
     if (!window.Sso) _noteSignInOrigin(policy, offered ? ['a passkey'] : []);     // else written with the providers
     const on = offered && !_signInOriginElsewhere(policy) && !!window.Passkeys && Passkeys.supported();
     if (button) button.style.display = on ? '' : 'none';
-    _passkeyButtonLeads(on && !_passwordStage && _passkeyUsedHere());
+    _passkeyButtonLeads(on && !_passwordStage && _passkeyLeads());
     if (!on) return;
     if (button && _passwordStage) { button.dataset.wasShown = '1'; button.style.display = 'none'; }    // as above
     if (button && !button.dataset.wired) {
@@ -3692,6 +3694,19 @@ function _passkeyUsedHere() {
     try { return storage.getItem(PASSKEY_USED_HERE) === '1'; } catch (_) { return false; }
 }
 
+// Whether the last sign-in in this browser was one touch of a passkey. The sign-in page cannot know who comes next, so the
+// button leads for the person who signed in last, and only where it did the whole sign-in for them: not for the next
+// person in the same browser, nor where the password is asked for too.
+const PASSKEY_LEADS = 'passkeyLeads';
+
+function _passkeyLeads() {
+    try { return storage.getItem(PASSKEY_LEADS) === '1'; } catch (_) { return false; }
+}
+
+function _setPasskeyLeads(on) {
+    try { if (on) storage.setItem(PASSKEY_LEADS, '1'); else storage.removeItem(PASSKEY_LEADS); } catch (_) {}
+}
+
 // Whose passkey was used here: by account, the passkey that person made on this device, or '' where it is not known to be
 // this device's own. The offer after a sign-in goes by person (static/js/passkey-offer.js), and Your account marks the
 // passkey of this device.
@@ -3715,10 +3730,35 @@ function _myPasskeyHere(session = authToken) {
 function _setMyPasskeyHere(id, session = authToken) {
     const me = (_tokenClaims(session) || {}).sub;
     if (!me) return;
+    if (id === null) { _forgetPasskeyHere(me); return; }
     const kept = _passkeysHere();
-    if (id === null) delete kept[me];
-    else kept[me] = id;
+    kept[me] = id;
     try { storage.setItem(PASSKEYS_HERE, JSON.stringify(kept)); } catch (_) {}
+}
+
+// This browser holds no passkey of `account` any more that the vault takes: nothing here leads to one, and they may be
+// offered one again. Without an account (it is not known whose it was) everybody's marks go.
+function _forgetPasskeyHere(account) {
+    const kept = account ? _passkeysHere() : {};
+    if (account) delete kept[account];
+    _setPasskeyLeads(false);
+    try {
+        if (Object.keys(kept).length) storage.setItem(PASSKEYS_HERE, JSON.stringify(kept));
+        else [PASSKEYS_HERE, PASSKEY_USED_HERE].forEach((mark) => storage.removeItem(mark));
+    } catch (_) {}
+}
+
+// The vault refused a passkey at the sign-in page: it was removed on another device, say, or by an administrator. The
+// handle a passkey carries is its account's id (app/services/webauthn_service.py, user_handle_for).
+function _passkeyRefusedHere(credential) {
+    let account = '';
+    try {
+        const hex = Array.from(new Uint8Array(Passkeys._codec.toBuffer(credential.response.userHandle)),
+            (byte) => byte.toString(16).padStart(2, '0')).join('');
+        if (hex.length === 32) account = hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
+    } catch (_) {}
+    _forgetPasskeyHere(account);
+    _passkeyButtonLeads(false);
 }
 
 // `made`: the passkey just made on this device, where one was; `session`: of the sign-in that is about to open.
@@ -3812,6 +3852,7 @@ async function _passkeySignIn({ conditional = false } = {}) {
             return;
         }
         const { challenge_id, options, expires_in } = offer;
+        const lapses = Date.now() + (Number(expires_in) || 300) * 1000;
         if (conditional) {
             // The challenge lapses (expires_in); the browser keeps the offer open past that. Renew it a little before,
             // while the person is at the field and the page is in view; otherwise let it go, and focus starts a new one.
@@ -3836,6 +3877,8 @@ async function _passkeySignIn({ conditional = false } = {}) {
         const data = resp && await resp.json().catch(() => null);
         if (!current()) return;
         if (!data || !resp.ok) {
+            // The vault's own refusal of the passkey. One it could not judge (busy, the time was up) says nothing of it.
+            if (data && data.detail && resp.status === 401 && Date.now() < lapses) _passkeyRefusedHere(credential);
             refuse(_signInRefusal(resp, data, 'passkey', 'That passkey was not accepted.'));
             return;
         }
@@ -3860,7 +3903,7 @@ async function _passkeySignInAnswer(data, how) {
     if (data.second_factor_required) { beginSecondFactor(data); return; }
     const form = document.getElementById('login-form');
     if (form) form.reset();
-    await finishSecondFactorLogin(data.session);
+    await finishSecondFactorLogin(data.session, how !== 'provider');
 }
 
 // The password form behind a link, when every provider of this vault holds its people to no password (the sign-in
@@ -3982,7 +4025,7 @@ function _cancelPasswordStage() {
     const pw = document.getElementById('password');
     if (pw) pw.value = '';
     const button = document.getElementById('passkey-sign-in-btn');
-    if (button && button.dataset.wasShown) { button.style.display = ''; _passkeyButtonLeads(_passkeyUsedHere()); }
+    if (button && button.dataset.wasShown) { button.style.display = ''; _passkeyButtonLeads(_passkeyLeads()); }
     const errorDiv = document.getElementById('login-error');
     if (errorDiv) errorDiv.style.display = 'none';
 }
@@ -4159,14 +4202,16 @@ function beginSecondFactor(data) {
 }
 
 // Complete a two-step login once the factor is proven (verify) or enrollment finishes (acknowledge). `accessToken` is
-// the marker of the session the answer opened: the token itself is in the cookie the answer set.
-async function finishSecondFactorLogin(accessToken) {
+// the marker of the session the answer opened: the token itself is in the cookie the answer set. `oneTouch`: a passkey was
+// the whole sign-in.
+async function finishSecondFactorLogin(accessToken, oneTouch = false) {
     if (!accessToken) return;
     // A fresh interactive login — never a scoped temp credential (those don't do MFA).
     authToken = accessToken;
     isScopedTemp = false;
     sessionAccess = null;
     try { _keepSignIn(accessToken); storage.setItem('isScopedTemp', ''); } catch (_) {}
+    _setPasskeyLeads(oneTouch);
     // On a page that has ended a session, a new page opens the session just stored (see the sign-in above), with its
     // account stored beside it, as the password sign-in stores it (the new page also verifies a token stored alone).
     if (_pageEnded) {
@@ -4910,8 +4955,8 @@ function _buildStepUpBody(action, methods, said) {
     // beside it is asked for only if the passkey was not enough.
     const alone = methods.includes('passkey_alone') && !!window.Passkeys && Passkeys.supported();
     const nothingElse = alone && !otpMethod && !hasRecovery && methods.includes('passkey');
-    // Above the password in a browser where a passkey was used: on another device the password is what is at hand.
-    const passkeyFirst = alone && (nothingElse || _passkeyUsedHere());
+    // Above the password where this person used one in this browser: elsewhere the password is what is at hand.
+    const passkeyFirst = alone && (nothingElse || _myPasskeyHere() !== null);
     const hasPassword = methods.includes('password') && !confirmed && !nothingElse;
     const hasPasskey = methods.includes('passkey') && !!window.Passkeys && Passkeys.supported() && !alone;
     let otpMode = otpMethod ? 'otp' : (hasRecovery ? 'recovery' : null);   // 'otp' | 'recovery'
@@ -11266,7 +11311,6 @@ async function renderAccountPasskeys() {
             try {
                 await apiRequest('/users/me/passkeys/' + encodeURIComponent(key.id), { method: 'DELETE' });
                 showSuccess('Passkey removed.');
-                if (keys.length === 1) { try { storage.removeItem(PASSKEY_USED_HERE); } catch (_) {} }
                 if (keys.length === 1 || key.id === here) _setMyPasskeyHere(null);
             } catch (e) {
                 showError((e.unanswered ? AccountSaves.lost('The passkey may have been removed.', e) : e.message)
