@@ -1,0 +1,76 @@
+// static/js/calendar_keys.js in Node, with the vault's own library and the stand-in for the two calls it does not have
+// yet (tests/_calendar_wraps.js). tests/test_calendar_keys_js.py gives the cases and judges the answers.
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+globalThis.window = globalThis;
+for (const file of ['static/js/calendar_text.js', 'static/js/calendar_keys.js', 'tests/_calendar_wraps.js']) {
+    vm.runInThisContext(fs.readFileSync(path.join(ROOT, file), 'utf8'), { filename: file });
+}
+const Library = require(path.join(ROOT, 'static/js/ecc_crypto.js'));
+
+const given = JSON.parse(fs.readFileSync(0, 'utf8'));
+const bytes = (hex) => Uint8Array.from(Buffer.from(hex, 'hex'));
+const b64 = (raw) => Buffer.from(raw).toString('base64');
+const answerOf = (work) => work.then((value) => value, (error) => ({ why: error.why || String(error.stack) }));
+
+async function person({ id, scalar, point }) {
+    const raw = bytes(point);
+    const url = (part) => Buffer.from(part).toString('base64url');
+    const jwk = { kty: 'EC', crv: 'P-384', x: url(raw.slice(1, 49)), y: url(raw.slice(49)) };
+    const curve = { name: 'ECDH', namedCurve: 'P-384' };
+    const secret = { ...jwk, d: url(bytes(scalar)) };
+    const publicKey = await crypto.subtle.importKey('jwk', jwk, curve, true, []);
+    const privateKey = await crypto.subtle.importKey('jwk', secret, curve, false, ['deriveBits']);
+    const lib = calendarWraps(new Library(), new Map([[privateKey, publicKey]]));
+    const has = { open: true };
+    const keys = CalendarKeys.make({
+        lib, me: id, privateKey: () => (has.open ? privateKey : null), fingerprint: async (pem) => pem.split("\n")[0],
+    });
+    return { id, raw, lib, keys, has };
+}
+
+(async () => {
+    const who = { ada: await person(given.people.ada), bob: await person(given.people.bob) };
+    const out = { opened: {}, refused: {}, sealed: {}, closed: {} };
+    for (const one of given.wraps) {
+        out.opened[one.name] = await answerOf((await person(one.reader)).keys.open(one.kind, one.item, one.place).then(
+            (got) => [JSON.stringify(got.words), got.copies, got.savedAt, got.sha384]));
+    }
+    for (const one of given.refusals) {
+        out.refused[one.name] = await answerOf((await person(one.reader)).keys.open(one.kind, one.item, one.place));
+    }
+    for (const [kind, one] of Object.entries(given.seal)) {
+        const place = { ...one.place, people: one.people.map((name) => ({ id: who[name].id, point: who[name].raw })) };
+        out.sealed[kind] = await answerOf(who[one.by].keys.seal(kind, one.words, place));
+    }
+    const wrong = Object.entries(out.sealed).filter(([, one]) => one.why);
+    if (wrong.length) throw new Error(`not sealed: ${JSON.stringify(wrong)}`);
+    const event = given.seal.event;
+    const mine = out.sealed.event;
+    out.more = await answerOf(who.ada.keys.again('event', { text: mine.text, key: mine.keys[who.ada.id].key },
+        event.place, [{ id: who.bob.id, point: who.bob.raw }]));
+    out.by_copy = await answerOf(who.bob.keys.open('event', { text: mine.text, copy: mine.key }, event.place).then(
+        (got) => JSON.stringify(got.words)));
+    out.look = await answerOf(who.ada.keys.look(b64(who.bob.raw)).then(
+        ({ point, sha384, fingerprint }) => ({ point: b64(point), sha384, fingerprint })));
+    out.own = await who.ada.keys.own().then(({ point, sha384 }) => ({ point: b64(point), sha384 }));
+
+    // A save that does not open again is none.
+    const seal = who.ada.lib.sealCalendarKey;
+    who.ada.lib.sealCalendarKey = async (kind, raw, ...rest) => seal(kind, raw.map((b) => b ^ 1), ...rest);
+    out.not_read_back = await answerOf(who.ada.keys.seal('event', event.words,
+        { ...event.place, people: [{ id: who.ada.id }] }));
+    who.ada.lib.sealCalendarKey = seal;
+
+    who.ada.has.open = false;
+    const first = given.wraps[0];
+    out.closed.own = await who.ada.keys.own();
+    out.closed.open = await answerOf(who.ada.keys.open(first.kind, first.item, first.place));
+    out.closed.seal = await answerOf(who.ada.keys.seal('event', event.words, { ...event.place, people: [] }));
+    out.closed.by_copy = await answerOf(who.ada.keys.open('event', { text: mine.text, copy: mine.key }, event.place)
+        .then((got) => got.copies));
+    process.stdout.write(JSON.stringify(out));
+})().catch((error) => { console.error(error); process.exit(1); });

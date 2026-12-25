@@ -1,0 +1,169 @@
+/*
+ * Seals and opens the calendar's texts: the block (calendar_text.js) under a key of its own, made here for this one
+ * save, and that key for each person it is for (docs/design/vault-calendar-encryption-v1.md, sections 2 and 4).
+ *
+ *     const keys = CalendarKeys.make({ lib, me, privateKey, fingerprint });
+ *     await keys.own()                      { point, sha384 } of the reader's own key, or null while it is not open
+ *     await keys.seal(kind, words, place)   { text, sha384, keys, key }
+ *     await keys.open(kind, item, place)    { words, copies, savedAt, sha384 }
+ *
+ * `lib` is the vault's own library (ecc_crypto.js), `privateKey()` gives the reader's private key while it is open,
+ * `fingerprint(pem)` is what "Your account" shows of a key. `place` says what a text is bound to: { owner, subject,
+ * number }, for sealing also { copies, savedAt, people }, each { id, point }.
+ *
+ * The public half of the reader's own key is worked out from the private one and never taken from the server. What is
+ * sealed is opened again before it is handed over: a save takes the place of what was there.
+ *
+ * An Error's `why` is 'locked' (no key is open), 'later' (a newer page wrote it) or 'damaged' (it does not open: it was
+ * changed, or was made for something else).
+ */
+(function () {
+    'use strict';
+
+    const WRAP = { event: 'wrap-event', note: 'wrap-answer', own: 'wrap-book', list: 'wrap-roster' };
+    const KEY_BYTES = 32;
+
+    function base64(bytes) {
+        let text = '';
+        for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        return btoa(text);
+    }
+    const fromBase64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+    async function sha384(bytes) {
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-384', bytes));
+        return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    function problem(why, cause) {
+        const error = new Error(why, { cause });
+        error.why = why;
+        return error;
+    }
+    // A browser that has no cryptography to offer is no damage of the text.
+    function judged(error) {
+        if (error.why || /UNAVAILABLE/.test(error.code || '')) return error;
+        return problem(/UNSUPPORTED/.test(error.code || '') ? 'later' : 'damaged', error);
+    }
+
+    function make({ lib, me, privateKey, fingerprint }) {
+        let mine = null;                            // what own() worked out, and from which private key
+
+        async function own() {
+            const key = privateKey();
+            if (!key) return null;
+            if (!mine || mine.of !== key) {
+                const point = new Uint8Array(await lib._crypto().kem('key').publicToRaw(lib.ownPublicKey(key)));
+                mine = { of: key, point, sha384: await sha384(point) };
+            }
+            return mine;
+        }
+        async function opened() {
+            const has = await own();
+            if (!has) throw problem('locked');
+            return has;
+        }
+
+        const slots = ({ owner, subject, number }) => ({ vaultId: owner, objectId: subject, dekEpoch: number });
+        const contentKey = (raw) => lib._crypto().aead('name').importRaw(raw, true, ['encrypt', 'decrypt']);
+
+        // The two calls of the library that wrap a key for somebody else and open what somebody else wrapped. A point
+        // is left out where it is the reader's own.
+        const wrap = (kind, raw, sealed, { subject, number }, person) => lib.sealCalendarKey(WRAP[kind], raw, sealed,
+            { subjectId: subject, recipientId: person.id, revision: number }, { privateKey: privateKey() },
+            person.id === me ? undefined : person.point);
+        const unwrap = (kind, item, sealed, { subject, number }) => lib.openCalendarKey(WRAP[kind], item.key, sealed,
+            { subjectId: subject, recipientId: me, revision: number }, { privateKey: privateKey() },
+            item.sender ? fromBase64(item.sender) : undefined);
+
+        async function read(kind, raw, sealed, place) {
+            const block = new Uint8Array(await lib.decryptFileV2(sealed, await contentKey(raw), slots(place)));
+            try {
+                return { ...window.CalendarText.read(kind, block), sha384: await sha384(sealed) };
+            } finally {
+                block.fill(0);
+            }
+        }
+
+        async function wrapped(kind, raw, sealed, place, people) {
+            const has = await opened();
+            const out = {};
+            await Promise.all(people.map(async (person) => {
+                const point = person.id === me ? has.point : person.point;
+                out[person.id] = {
+                    key: await wrap(kind, raw, sealed, place, person),
+                    key_sha384: person.id === me ? has.sha384 : await sha384(point),
+                };
+            }));
+            return out;
+        }
+
+        // `words` sealed for `people`, one of whom is the reader. `key` is the text's own key for the server, and only
+        // there where the text says that the server has one.
+        async function seal(kind, words, place) {
+            await opened();
+            const block = window.CalendarText.block(kind, words, place);
+            const raw = crypto.getRandomValues(new Uint8Array(KEY_BYTES));
+            try {
+                const sealed = (await lib.encryptFileV2(block, await contentKey(raw), slots(place))).bytes;
+                const keys = await wrapped(kind, raw, sealed, place, place.people);
+                const again = await open(kind, { text: base64(sealed), key: keys[me].key }, place);
+                if (JSON.stringify(again.words) !== JSON.stringify(words) || again.copies !== place.copies) {
+                    throw problem('damaged');
+                }
+                return {
+                    text: base64(sealed), sha384: again.sha384, keys, key: place.copies === 1 ? base64(raw) : null,
+                };
+            } finally {
+                raw.fill(0);
+                block.fill(0);
+            }
+        }
+
+        // `item`: { text, key, sender }, the reader's wrap and the public key it was made with; no sender where the
+        // reader made it. With { text, copy } the text is opened with the key the server handed out.
+        async function open(kind, item, place) {
+            const sealed = fromBase64(item.text);
+            let raw = null;
+            try {
+                if (item.copy) {
+                    raw = fromBase64(item.copy);
+                } else {
+                    await opened();
+                    raw = await unwrap(kind, item, sealed, place);
+                }
+                return await read(kind, raw, sealed, place);
+            } catch (error) {
+                throw judged(error);
+            } finally {
+                if (raw) raw.fill(0);
+            }
+        }
+
+        // The key of a text the reader has a wrap of, wrapped for more people: over the very text it opens here.
+        async function again(kind, item, place, people) {
+            const sealed = fromBase64(item.text);
+            let raw = null;
+            try {
+                await opened();
+                raw = await unwrap(kind, item, sealed, place);
+                await read(kind, raw, sealed, place);
+                return await wrapped(kind, raw, sealed, place, people);
+            } catch (error) {
+                throw judged(error);
+            } finally {
+                if (raw) raw.fill(0);
+            }
+        }
+
+        // Somebody's public key as the server gave it, looked at: its hash, and the fingerprint its owner sees under
+        // "Your account", worked out from the very key that will be used.
+        async function look(point64) {
+            const point = fromBase64(point64);
+            const pem = await lib.exportPublicKeyPEM(await lib._crypto().kem('key').publicFromRaw(point));
+            return { point, sha384: await sha384(point), fingerprint: await fingerprint(pem) };
+        }
+
+        return { own, seal, open, again, look };
+    }
+
+    window.CalendarKeys = Object.freeze({ make });
+}());

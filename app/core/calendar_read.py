@@ -287,10 +287,10 @@ def keys_from_the_vault(db, user, ids: Sequence) -> List[dict]:
 
 def public_keys(db, user, ids: Sequence, *, scope: str) -> List[dict]:
     """The encryption keys ``user``'s page seals for: of people they may invite, of whoever may stay in an event of
-    theirs, of the organiser of an event they are in, and their own. Everybody else is answered as somebody without a key, for
-    every reason alike: nobody by that id, out of reach, no key set up. When a key was set up, and whether that was
-    soon after an administrator changed the account (as the share dialog shows it), is said of people they may
-    invite."""
+    theirs, of the organiser of an event they are in, and their own. Everybody else is answered as somebody without a
+    key, for every reason alike: nobody by that id, out of reach, no key set up. When a key was set up, and whether
+    that was soon after an administrator changed the account (as the share dialog shows it), is said of people they
+    may invite."""
     from sqlalchemy import select
     from sqlalchemy.orm import aliased
     from app.core.models import CalendarEvent, CalendarPerson, UserKeyPair
