@@ -251,7 +251,7 @@ def test_the_jobs_and_which_the_hold_switch_stops():
         ("security_alert_values", True), ("audit_env_retention", False), ("person_erase", True),
         ("audit_value_removal", True), ("audit_ip_shortening", True), ("audit_logs", True), ("audit_archive", False),
         ("tripwire_expected", False), ("tripwire_digest", False),
-        ("deleted_files", False), ("deleted_vault_dirs", False)]
+        ("deleted_files", False), ("part_files", False), ("deleted_vault_dirs", False)]
 
 
 def test_finished_sessions_and_sign_ins_go_after_their_window(env, factory):

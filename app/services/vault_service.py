@@ -18,7 +18,7 @@ from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 
 from app.core.models import User, Vault, Folder, File, VaultPermissionEnum
 from app.core import durable_write, file_expiry
-from app.core import item_names, kept_tables, removal_notes
+from app.core import item_names, kept_tables, part_files, removal_notes
 from app.core import vault_access
 from app.core.safe_log import safe_event
 from app.core.security import (
@@ -421,6 +421,13 @@ def _room_refusal(short) -> "StorageLimitExceeded":
     from app.core import rooms
     used, limit = short
     return StorageLimitExceeded(rooms.storage_text(limit), kind='room', used=used, cap=limit)
+
+
+def _refuse_when_full(error) -> None:
+    """Raise the refusal of a file whose writing met a full disk; nothing for any other ``error``."""
+    from app.core import free_space
+    if free_space.is_full(error):
+        raise StorageLimitExceeded(free_space.FULL_TEXT, kind='disk', used=0, cap=0) from error
 
 
 def _disk_refusal(room) -> "StorageLimitExceeded":
@@ -1756,7 +1763,13 @@ class VaultService:
         storage_path = self._get_file_storage_path(vault_id, uuid.uuid4(), folder_id)
         # Any directory made here is on the disk before the file in it is; the context below syncs
         # the file and its name when it is closed, before the caller commits the row.
-        durable_write.make_directories(storage_path.parent)
+        # While it is written it has another name (app/core/part_files.py).
+        try:
+            durable_write.make_directories(storage_path.parent)
+            part_path = part_files.path_for(self.storage_path, storage_path)
+        except OSError as error:
+            _refuse_when_full(error)
+            raise
         
         # Detect MIME type if not provided
         if not mime_type:
@@ -1790,6 +1803,8 @@ class VaultService:
             storage_path=storage_path,
             codec=codec,
             guard=free_space.WriteGuard(storage_path.parent, _no_more_room),
+            part_path=part_path,
+            full=_refuse_when_full,
         )
         
         # File object will be created after upload completes with actual size

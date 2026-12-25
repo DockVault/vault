@@ -50,7 +50,9 @@ CLASSIFIED = {
     # The folder of an upload that has ended: its finish, a cancel, a finish that failed, the clean-up.
     ("app/core/upload_pieces.py", "remove_now"): (["os.unlink", "shutil.rmtree"], STAGING),
     ("app/services/streaming_upload.py", "receive_bounded"): (["dest_path.unlink"], STAGING),
-    ("app/services/streaming_upload.py", "StreamingUploadContext.__exit__"): (["self.storage_path.unlink"], STAGING),
+    ("app/services/streaming_upload.py", "StreamingUploadContext.__exit__"): (["path.unlink"], STAGING),
+    # A file nobody finished writing: it never got the name a row could have.
+    ("app/core/part_files.py", "sweep"): (["os.unlink"], STAGING),
     ("app/core/upload_chunk_crypto.py", "seal_stream_to_file"): (["dest_path.unlink"], STAGING),
     ("app/sftp/sftp_server.py", "VaultSFTPHandle.close"): (["os.remove"], STAGING),
     ("app/sftp/sftp_server.py", "_sweep_sftp_tmp"): (["f.unlink"], STAGING),

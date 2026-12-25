@@ -166,12 +166,13 @@ def test_no_terminal_is_written_on_the_error_path_even_if_cleanup_fails(parts, t
     """
     security, Context, vault_id, file_id = parts
     path = tmp_path / "survivor.bin"
+    written = tmp_path / "survivor.bin.part"        # its name until it is whole (app/core/part_files.py)
 
     import pathlib
     real_unlink = pathlib.Path.unlink
 
     def _refuse(self, *a, **kw):
-        if self == path:
+        if self in (path, written):
             raise PermissionError("cleanup cannot remove this file")
         return real_unlink(self, *a, **kw)
 
@@ -182,7 +183,8 @@ def test_no_terminal_is_written_on_the_error_path_even_if_cleanup_fails(parts, t
             ctx.write_chunk(b"partial content")
             raise RuntimeError("the upload failed")
 
-    assert path.exists(), "the test needs the cleanup to have failed to prove anything"
+    assert written.exists(), "the test needs the cleanup to have failed to prove anything"
+    assert not path.exists()
     with pytest.raises(security.EncryptionError, match="without a terminal"):
-        with open(path, "rb") as f:
+        with open(written, "rb") as f:
             security.decrypt_gcm_chunk_stream(f, vault_id, file_id)

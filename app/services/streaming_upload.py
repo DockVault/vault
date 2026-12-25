@@ -3,8 +3,9 @@ Streaming upload context for handling chunked file uploads.
 """
 import hashlib
 from pathlib import Path
+from typing import Optional
 
-from app.core import durable_write
+from app.core import durable_write, part_files
 
 
 class ChunkTooLarge(Exception):
@@ -76,9 +77,14 @@ class StreamingUploadContext:
     ``security.IdentityChunkCodec`` (zero-knowledge passthrough).
     """
 
-    def __init__(self, file_id, storage_path: Path, codec, guard=None):
+    def __init__(self, file_id, storage_path: Path, codec, guard=None, part_path: Optional[Path] = None, full=None):
         self.file_id = file_id
         self.storage_path = storage_path
+        # Where the file is while it is written (app/core/part_files.py): it gets its name once it is whole.
+        self.part_path = part_path or part_files.beside(storage_path)
+        # Told of an error of the disk (app/core/free_space.py, is_full): raises the refusal of a file the volume has
+        # no room for, and returns for any other error.
+        self.full = full
         self.codec = codec
         # Asked before each chunk is written (app/core/free_space.py, WriteGuard): raises to stop the transfer
         # when the storage volume is down to the free space it keeps. The error removes the file (__exit__).
@@ -91,12 +97,20 @@ class StreamingUploadContext:
 
     def __enter__(self):
         """Open file for writing encrypted chunks and emit the format header."""
-        self.file_handle = open(self.storage_path, 'wb')
+        try:
+            self.file_handle = open(self.part_path, 'wb')
+        except OSError as error:            # a volume with no room for one more name
+            self._say_if_full(error)
+            raise
         self.write_out = durable_write.WriteOut(self.file_handle)
         header = self.codec.header()
         if header:
             self.file_handle.write(header)
         return self
+
+    def _say_if_full(self, error) -> None:
+        if self.full is not None:
+            self.full(error)
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         """Close the stream -- writing its terminal first, if the format has one -- and, on a clean
@@ -109,10 +123,10 @@ class StreamingUploadContext:
         best-effort.
 
         Every caller commits the file's row after this returns, and the database forces that commit
-        to the disk. So the file goes first: its content, synced before the close, and its name in
-        the directory, synced after it. A sync that fails fails the upload as a failed terminal write
-        does: the file is removed and the error raised, so no row is written for it. Nothing is synced
-        on the error path, where the file is removed.
+        to the disk. So the file goes first: its content, synced before the close, and then its name,
+        which it gets only here (app/core/part_files.py), synced after it. A step that fails fails the
+        upload as a failed terminal write does: the file is removed and the error raised, so no row is
+        written for it. Nothing is synced on the error path, where the file is removed.
         """
         failed = None
         # Taken once, so a second exit (an SFTP discard after a failed clean exit) finds nothing to
@@ -139,19 +153,21 @@ class StreamingUploadContext:
                     self.write_out.close()
             if exc_type is None and failed is None:
                 try:
-                    durable_write.sync_directory(self.storage_path.parent)
+                    part_files.into_place(self.part_path, self.storage_path)
                 except Exception as e:  # noqa: BLE001 - the file's name may not be on the disk
                     failed = e
 
-        # If there was an error, clean up the file
-        if (exc_type is not None or failed is not None) and self.storage_path.exists():
-            try:
-                self.storage_path.unlink()
-            except:
-                pass
+        # If there was an error, clean up the file, under whichever name it has by now
+        if exc_type is not None or failed is not None:
+            for path in (self.part_path, self.storage_path):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
 
         # An error the caller brings goes on as it is: what the close said after it adds nothing.
         if failed is not None and exc_type is None:
+            self._say_if_full(failed)
             raise failed
         return False
 
@@ -161,7 +177,11 @@ class StreamingUploadContext:
         For a caller that finishes the upload under a lock: the clean exit syncs again, and then only
         what was written since is left to go to the disk, so the lock is not held while a large file
         is written out."""
-        durable_write.sync_file(self.file_handle)
+        try:
+            durable_write.sync_file(self.file_handle)
+        except OSError as error:
+            self._say_if_full(error)
+            raise
 
     def write_chunk(self, chunk: bytes) -> int:
         """
@@ -186,8 +206,12 @@ class StreamingUploadContext:
         encrypted_chunk = self.codec.encrypt(chunk, self.chunks_written)
 
         # Write to file
-        self.file_handle.write(encrypted_chunk)
-        self.write_out.wrote(len(encrypted_chunk))
+        try:
+            self.file_handle.write(encrypted_chunk)
+            self.write_out.wrote(len(encrypted_chunk))
+        except OSError as error:
+            self._say_if_full(error)
+            raise
 
         # Update counters
         chunk_size = len(chunk)

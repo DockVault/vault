@@ -7,8 +7,9 @@ one statement), each transaction bounded by a statement timeout, and every pass 
 that deletes or clears something adds a ``retention_pruned`` audit row to itself, with the job, the table, how
 many rows went and the times of the oldest and newest of them. So a pass stopped part way (a crash, a
 restart) leaves a record of every batch it committed, and a batch whose record cannot be written deletes
-nothing. One job, the last, removes directories rather than rows: those deleted vaults left on the disk
-(app/core/deleted_vault_dirs.py), at most a fixed number a pass, each through the legal holds' gate.
+nothing. The last jobs remove from the disk rather than rows: files whose writing was cut off
+(app/core/part_files.py), and directories deleted vaults left (app/core/deleted_vault_dirs.py), at most a fixed
+number a pass, each through the legal holds' gate.
 
 Where it runs. run_forever() is started by the web process only, so a split deployment's SFTP container
 never runs a second pruner. Its passes run on a thread of their own (a single-thread executor), never on the
@@ -743,6 +744,13 @@ def send_tripwire_digest(p: Pass) -> JobResult:
     return JobResult()
 
 
+def sweep_part_files(p: Pass) -> JobResult:
+    """What a server ended while it wrote a stored file left of it, once nobody has written to it for 24 hours
+    (app/core/part_files.py). Not stopped by the hold switch, which is about records: no record names such a file."""
+    from app.core import part_files
+    return JobResult(deleted=part_files.sweep(p).files_removed)
+
+
 def sweep_deleted_vault_dirs(p: Pass) -> JobResult:
     """The directories deleted vaults left on the disk, an hour after the deletion, each through the gate that asks
     the legal holds first (app/core/deleted_vault_dirs.py), at most MAX_PER_PASS removed a pass. Not stopped by the
@@ -808,6 +816,8 @@ JOBS: list[Job] = [
         send_tripwire_digest),
     # Last: a large file or a directory can take a while to remove, and the jobs over records come first.
     Job("deleted_files", "Bytes of deleted files that a stop of the server left on the disk", remove_deleted_files),
+    Job("part_files", "Files whose writing a stop of the server cut off, 24 hours after the last write",
+        sweep_part_files),
     Job("deleted_vault_dirs", "Directories deleted vaults left on the disk, an hour after the deletion",
         sweep_deleted_vault_dirs),
 ]

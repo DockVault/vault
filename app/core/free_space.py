@@ -7,12 +7,15 @@ on most installs, and a database that cannot write its log stops.
 
 So every write of a file's bytes to the storage volume keeps at least ``floor_bytes`` of it free:
 
-- before a transfer starts, when its size is known (an upload's declared length, a chunked upload's declared size,
-  a chunk's, a copy's): refused when storing it would leave less than the floor;
+- before a transfer starts, when its size is known (an upload's declared length, a chunk's, a copy's): refused when
+  storing it would leave less than the floor. An upload in pieces is asked for all it needs until it is stored
+  (app/core/upload_room.py);
 - while its bytes are written (app/services/streaming_upload.py): every ``CHECK_EVERY_BYTES`` written, refused once
   less than the floor is left, so one transfer of unknown size cannot run the disk to the end;
 - as its row is written (VaultService._claim_room): refused when less than the floor is left with its bytes on
   the disk.
+
+A disk that is full all the same (is_full) refuses a file in the same way.
 
 A refused file is removed. The floor is MIN_FREE_SPACE_GB: by default (-1) the larger of 2 GB and 5% of the volume,
 but never more than half of it (on a volume of less than 4 GB, 2 GB would leave little or nothing to store) nor more
@@ -24,6 +27,7 @@ once.
 """
 from __future__ import annotations
 
+import errno
 import math
 import shutil
 import threading
@@ -118,6 +122,24 @@ def refusal_text(found: Room) -> str:
     return (f"The server's storage is nearly full: {_size(found.free)} is free, and it keeps at least "
             f"{_size(found.floor)} free so that the server and its database keep working. Free up space, or ask "
             f"an administrator to add space or change MIN_FREE_SPACE_GB.")
+
+
+# What the system answers a write a volume has no room for: no block or no name left, or a quota used up.
+_FULL = frozenset({errno.ENOSPC, errno.EDQUOT} if hasattr(errno, "EDQUOT") else {errno.ENOSPC})
+# PostgreSQL's disk_full: its own volume, which most installs share with the files.
+_DATABASE_FULL = "53100"
+
+
+def is_full(error) -> bool:
+    """Whether ``error`` is a full disk's: the storage volume's, or the database's own. It can come although the floor
+    was kept: with the floor off, on a volume that reports no size, under a quota, or with no names left."""
+    if isinstance(error, OSError):
+        return error.errno in _FULL
+    return getattr(getattr(error, "orig", None), "pgcode", None) == _DATABASE_FULL
+
+
+FULL_TEXT = ("The server's storage is full. Nothing was stored. Free up space, or ask an administrator to add space, "
+             "and try again.")
 
 
 class WriteGuard:

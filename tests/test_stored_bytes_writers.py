@@ -51,9 +51,11 @@ SYNCED = {
     ("app/core/upload_chunk_crypto.py", "seal_stream_to_file"): (["open"], "seal_stream_to_file", {"sync_file"}),
     # A chunk received as it is (its caller renames it into place and syncs the directory).
     ("app/services/streaming_upload.py", "receive_bounded"): (["open"], "receive_bounded", {"sync_file"}),
-    # Every stored file of a vault: opened here, synced (content, then its name) when the context closes.
+    # Every stored file of a vault: opened here under another name, synced when the context closes, then renamed into
+    # place and its name synced.
     ("app/services/streaming_upload.py", "StreamingUploadContext.__enter__"): (
-        ["open"], "StreamingUploadContext.__exit__", {"sync_file", "sync_directory"}),
+        ["open"], "StreamingUploadContext.__exit__", {"sync_file"}),
+    ("app/core/part_files.py", "into_place"): (["os.replace"], "into_place", {"sync_directory"}),
     # Overwrites of a stored blob before its unlink: the overwrite is on the disk before the name goes.
     ("app/services/encrypted_file_storage.py", "overwrite"): (["open"], "overwrite", {"sync_file"}),
     # The SFTP host key: its directory made, the key written to a temporary file and synced, linked into place

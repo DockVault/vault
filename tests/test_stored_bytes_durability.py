@@ -394,8 +394,8 @@ def _service(tmp_path, disk):
 
 
 def test_an_upload_through_the_service_is_on_the_disk_before_its_row(disk, tmp_path):
-    """New directories first (the vault's, then its file directory), then the file, then its name,
-    then the commit."""
+    """New directories first (the vault's, its file directory, the one files are written in), then the file, then its
+    name, then the commit."""
     svc, vault, committed = _service(tmp_path, disk)
     file_info, ctx = svc.upload_file_streaming(vault.id, "report.pdf", SimpleNamespace(id="u"))
     with ctx:
@@ -404,8 +404,8 @@ def test_an_upload_through_the_service_is_on_the_disk_before_its_row(disk, tmp_p
     blob = tmp_path / file_info["storage_path"]
     files_dir = blob.parent
     assert [(k, *rest[:1]) for k, *rest in disk.events] == [
-        e for e in (("dir", _ino(tmp_path)), ("dir", _ino(files_dir.parent)), ("file", _ino(blob)),
-                    ("dir", _ino(files_dir)), ("commit",)) if DIRS or e[0] != "dir"]
+        e for e in (("dir", _ino(tmp_path)), ("dir", _ino(files_dir.parent)), ("dir", _ino(tmp_path)),
+                    ("file", _ino(blob)), ("dir", _ino(files_dir)), ("commit",)) if DIRS or e[0] != "dir"]
 
 
 def _reader(chunks):
@@ -425,7 +425,7 @@ def test_a_copy_is_on_the_disk_before_its_row(disk, tmp_path, monkeypatch):
     svc._stream_copy_file_record(source, SimpleNamespace(id="u"), vault.id, None)
     (info,) = committed
     blob = tmp_path / info["storage_path"]
-    assert disk.kinds() == _expect("dir", "dir", "file", "dir", "commit")
+    assert disk.kinds() == _expect("dir", "dir", "dir", "file", "dir", "commit")
     (synced,) = [event for event in disk.events if event[0] == "file"]
     assert synced[1:] == (_ino(blob), blob.stat().st_size)
 
