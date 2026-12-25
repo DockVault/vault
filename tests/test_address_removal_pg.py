@@ -11,6 +11,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -252,20 +253,71 @@ def test_every_index_over_a_part_of_a_column_is_one_the_step_can_build_again(ful
     assert IP_INDEX in found and found <= built
 
 
-def test_a_table_somebody_reads_for_long_is_asked_again_and_nobody_waits_for_it(full, jobs, monkeypatch):
-    """Dropping a column's statistics needs the table for itself for a moment: it gives up after two seconds, and the
-    record says over only once it was done."""
+def _altered(engine):
+    """[table, ...] of each try to take a table for itself, from now on."""
+    from sqlalchemy import event
+    tried = []
+
+    def seen(_conn, _cursor, statement, *_rest):
+        if statement.startswith("ALTER TABLE"):
+            tried.append(statement.split()[2])
+    event.listen(engine, "before_cursor_execute", seen)
+    return tried, lambda: event.remove(engine, "before_cursor_execute", seen)
+
+
+def test_beside_a_backup_nobody_waits_long_and_the_next_pass_does_it(full, jobs):
+    """A backup reads every table and holds each until it ends. Dropping a sample needs the table for itself, and while
+    that is waited for, whoever asks for the table afterwards waits as well. Mutations: a wait of two seconds, and going
+    on to the next table after one that stays busy: caught."""
+    empty = ("sign_in_lockouts", "sign_in_phantoms", "rate_limit_records")
+    tried, off = _altered(full)
+    over, waits = threading.Event(), []
+
+    def people():
+        with full.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+            while not over.is_set():
+                for table in empty:
+                    began = time.monotonic()
+                    c.execute(text(f"SELECT 1 FROM {table} LIMIT 1"))
+                    waits.append(time.monotonic() - began)
+                time.sleep(0.005)
+    somebody = threading.Thread(target=people)
+    try:
+        with full.connect() as backup:
+            for table in {**gone._SAMPLED_STORED, **gone._SAMPLED_RECORDED}:
+                backup.execute(text(f"LOCK TABLE {table} IN ACCESS SHARE MODE"))
+            somebody.start()
+            jobs(gone.run_stored)
+            over.set()
+            somebody.join()
+            assert not jobs.record().get("stored")
+            assert tried == [empty[0]] * gone._LOCK_TRIES, "a few tries, and none at the tables after the busy one"
+            assert max(waits) < 1.0 and sum(w for w in waits if w > 0.05) < 2.0, (max(waits), len(waits))
+            assert set(_sampled(full)) >= {"sign_in_lockouts.source", "sign_in_phantoms.key", *RECORDED}
+            (said,) = [line for line in jobs.said if "statistics on" in line]
+            assert "sign_in_lockouts could not be made again (somebody uses the table for long" in said
+            assert not any("203.0.113." in line for line in jobs.said)
+            backup.rollback()
+        tried.clear()
+        jobs(gone.run_stored)
+    finally:
+        over.set()
+        off()
+    assert sorted(tried) == sorted(empty) and jobs.record()["stored"] is True and set(_sampled(full)) == RECORDED
+
+
+def test_a_reader_of_a_moment_is_waited_for_within_the_pass(full, jobs, monkeypatch):
+    """Mutation: one try only: caught."""
     with full.connect() as reader:
         reader.execute(text("SELECT 1 FROM sign_in_phantoms LIMIT 1"))
-        began = time.monotonic()
+        ended = threading.Timer(2.0, reader.rollback)
+        real = gone._sample_dropped
+        monkeypatch.setattr(gone, "_sample_dropped", lambda p, table, column: (
+            ended.start() if table == "sign_in_phantoms" else None, real(p, table, column))[1])
+        monkeypatch.setattr(gone, "_LOCK_PAUSE_SECONDS", 1.0)
         jobs(gone.run_stored)
-        assert time.monotonic() - began < 30
-        assert not jobs.record().get("stored") and set(_sampled(full)) & ALL == {"sign_in_phantoms.key", *RECORDED}
-        assert any("statistics on sign_in_phantoms could not be made again" in line for line in jobs.said)
-        assert not any("203.0.113." in line for line in jobs.said)
-        reader.rollback()
-    jobs(gone.run_stored)
-    assert jobs.record()["stored"] is True and "sign_in_phantoms.key" not in _sampled(full)
+        ended.join()
+    assert jobs.record()["stored"] is True and set(_sampled(full)) == RECORDED
 
 
 def test_a_persons_own_words_keep_their_sample_and_the_job_still_ends(full, jobs):

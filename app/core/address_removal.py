@@ -31,6 +31,7 @@ a container kept, a proxy, the host.
 """
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 from typing import List, Optional
 
@@ -311,7 +312,14 @@ _SAMPLED_STORED = {"active_sessions": {"ip_address": True}, "receiver_upload_ses
                    "notifications": {"body": False}, "sso_sessions": {"id_token_enc": False}}
 _SAMPLED_RECORDED = {"security_alerts": {"ip_address": True, "message": True}, "security_records": {"address": True},
                      "audit_logs": {"ip_address": True, "recorded": True}, "audit_archive_blocks": {"payload": False}}
-_ANALYZE_SECONDS, _LOCK_SECONDS = 300, 2
+_ANALYZE_SECONDS, _ANALYZE_LOCK_SECONDS = 300, 2
+# Dropping a column's sample needs the table for itself for a moment. While that is waited for, everybody who asks for
+# the table after it waits too, sign-ins included: so it waits this long only, and a few times with a pause between.
+_LOCK_MS, _LOCK_TRIES, _LOCK_PAUSE_SECONDS = 150, 4, 0.5
+
+
+def _lock_not_had(exc) -> bool:
+    return getattr(getattr(exc, "orig", None), "pgcode", None) == "55P03"          # lock_timeout ran out
 
 
 def _statistics(p, tables) -> bool:
@@ -319,7 +327,8 @@ def _statistics(p, tables) -> bool:
     again from the rows as they are now. It takes no sample of a table with no rows and keeps the one it had: there,
     and where one still names an address, the column's is dropped by giving the column the type it has, which writes no
     row. An index with a sample of its own that names one is built again (_indexes_made_again). False when it could not
-    be done now: the next pass tries again."""
+    be done now: the next pass tries again. It ends at the first table that stays busy: whoever holds it (a backup)
+    holds the others as well."""
     from sqlalchemy import text
     done = True
     for table, columns in tables.items():
@@ -328,21 +337,38 @@ def _statistics(p, tables) -> bool:
                 if db.get_bind().dialect.name != "postgresql":
                     return True
                 db.execute(text(f"SET LOCAL statement_timeout = {_ANALYZE_SECONDS * 1000}"))
-                db.execute(text(f"SET LOCAL lock_timeout = {_LOCK_SECONDS * 1000}"))
+                db.execute(text(f"SET LOCAL lock_timeout = {_ANALYZE_LOCK_SECONDS * 1000}"))
                 db.execute(text(f"ANALYZE {table}"))
             for column in _still_sampled(p, table, columns):
-                with p.transaction() as db:
-                    db.execute(text(f"SET LOCAL lock_timeout = {_LOCK_SECONDS * 1000}"))
-                    kind = db.execute(text("SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = "
-                                           "to_regclass(:t) AND attname = :c"), {"t": table, "c": column}).scalar_one()
-                    db.execute(text(f"ALTER TABLE {table} ALTER COLUMN {column} TYPE {kind}"))
+                _sample_dropped(p, table, column)
             done = _indexes_made_again(p, table) and done
         except Exception as exc:  # noqa: BLE001 -- asked again by the next pass
             from app.core import retention
+            busy = _lock_not_had(exc)
             retention._say(f"Warning: the database's statistics on {table} could not be made again "
-                           f"({type(exc).__name__}); the next pass tries again")
+                           f"({'somebody uses the table for long, a backup perhaps' if busy else type(exc).__name__}); "
+                           "the next pass tries again")
             done = False
+            if busy:
+                break
     return done
+
+
+def _sample_dropped(p, table, column) -> None:
+    """Drop PostgreSQL's sample of ``column``: the column is given the type it has. A table that stays busy raises."""
+    from sqlalchemy import text
+    for turn in range(1, _LOCK_TRIES + 1):
+        try:
+            with p.transaction() as db:
+                db.execute(text(f"SET LOCAL lock_timeout = {_LOCK_MS}"))
+                kind = db.execute(text("SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = "
+                                       "to_regclass(:t) AND attname = :c"), {"t": table, "c": column}).scalar_one()
+                db.execute(text(f"ALTER TABLE {table} ALTER COLUMN {column} TYPE {kind}"))
+            return
+        except Exception as exc:  # noqa: BLE001 -- raised again but for a lock that may be free in a moment
+            if turn == _LOCK_TRIES or not _lock_not_had(exc):
+                raise
+        time.sleep(_LOCK_PAUSE_SECONDS)
 
 
 def _still_sampled(p, table, columns) -> List[str]:
