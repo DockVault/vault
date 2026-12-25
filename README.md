@@ -1497,6 +1497,18 @@ when they have one.
   IP address serves it where the provider accepts one as a redirect address (Google does not). A passkey works only
   at the host name it was made at. `python dockvault.py status` says whether passkeys can be made at the address,
   and why not.
+- **The offer after a sign-in.** Somebody who signed in with a password, on a device that can check a fingerprint, a
+  face or a PIN, is offered a passkey on a quiet card, and one press makes it. A passkey made there signs its owner in
+  and is not asked for after the password, so a lost phone locks nobody out. It is therefore no second factor: where
+  the vault asks for one, a sign-in with the password alone still leads to setting one up. **Your account** has a
+  switch beside each passkey, **Also ask for a passkey after my password**. Turning it on needs the password, and
+  turning it off needs the same proof as removing the passkey. A person's own steps (an SSH key, an email address)
+  take one touch in place of the password where a passkey signs them in alone. Administrators, and people who hold the
+  auditor right, get no offer, and every passkey of theirs is asked for. A new vault makes the offer; a vault updated
+  from a release before 0.42.0 does so once an administrator turns on **Offer passkeys**.
+- **Going back below 0.42.0.** An older release counts a passkey from the offer as a second factor, as it counts them
+  all: it asks for that passkey after the password, and whoever does not have it at hand cannot sign in there with the
+  password. An administrator resets the account's second factor.
 - **Adding a provider.** **Add a provider** offers presets for Microsoft Entra ID, Google Workspace, Okta,
   Keycloak and Authentik, and takes any other OpenID Connect provider. Each provider's **Connection** page shows
   the addresses to give the provider's console: the redirect address
@@ -1540,8 +1552,8 @@ when they have one.
   sign in without it (see [Account changes from the host](#account-changes-from-the-host)).
 - **Zero-knowledge vaults** still open with their passphrase only: neither a passkey nor a provider opens one.
 - **Locking.** `SETTINGS_LOCKED_KEYS` with the group `sso` freezes the providers as they are. The passkey settings
-  take their `WEBAUTHN_*` values in `.env`, the defaults where none is set, and locking them (the group
-  `webauthn`) holds those values.
+  take their `WEBAUTHN_*` and `PASSKEY_OFFER` values in `.env`, the defaults where none is set, and locking them
+  (the group `webauthn`) holds those values.
 - **The desktop app.** DockVault Desktop 0.2.0-preview.4 carries the web app of 0.33.2, which knows neither
   passkeys nor single sign-on; the 0.36.0 release notes list the accounts it cannot sign in.
 

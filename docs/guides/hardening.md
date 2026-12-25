@@ -265,6 +265,11 @@ sign-on needs an `https` address, and an IP address serves it where the provider
 - **Roles a passkey signs in alone** (user and external by default): for these roles a passkey that verified the
   person, and that the device keeps with the account, is the whole sign-in. Administrators and holders of the
   auditor right always type their password too. Empty the list to keep the password for everyone.
+- **Offer passkeys** (on in a new vault, off after an update until you turn it on) offers a passkey after a sign-in
+  with a password. It replaces typed passwords with something that cannot be phished, and it is no second factor: a
+  passkey made there is not asked for after the password, so the password alone still opens the account. Where that is
+  not enough, require a second factor (Settings, Accounts & Access) or a passkey for the role: every passkey of a role
+  that must hold one is asked for, and so is every passkey of an administrator or a holder of the auditor right.
 - **Roles whose passkeys must be device-bound** refuses a synced passkey for those roles when one is added and in
   a compliance step-up. Without direct attestation the authenticator's own word is taken for whether a key is
   synced.
@@ -307,15 +312,20 @@ sign-on needs an `https` address, and an IP address serves it where the provider
 
 **Locking.** `SETTINGS_LOCKED_KEYS=sso` freezes the providers as they are: nothing is added, changed, turned on or
 off, or removed in the panel, while reading them and running a test sign-in stay open. The passkey settings take
-their `WEBAUTHN_*` values in `.env` (their defaults where none is set), and an administrator's change in the panel
-replaces those unless the setting is locked: locking them (the group `webauthn`, `*`, or one key) holds the `.env`
-value. Attestation and the allowed authenticator makes have no `.env` value: locked, they stay at none and any make.
+their `WEBAUTHN_*` and `PASSKEY_OFFER` values in `.env` (their defaults where none is set), and an administrator's
+change in the panel replaces those unless the setting is locked: locking them (the group `webauthn`, `*`, or one key)
+holds the `.env` value. Attestation and the allowed authenticator makes have no `.env` value: locked, they stay at
+none and any make.
 
 **Going back below 0.36.0** reopens what 0.36.0 closes. People a provider refused, or whose days ran out, get their
 password, SSH keys, temporary credentials and devices back. A passkey or a provider's second factor is no second
 factor there, and a role's passkey requirement is not asked for. First disable the accounts of people who left,
 and have each account whose second factor is a passkey or a provider's add an authenticator app. Each of the
 release's upgrade conditions gives a query that finds them.
+
+**Going back below 0.42.0** makes every passkey a second factor again: an account that took the offer after a sign-in
+is asked for its passkey after the password, and whoever does not have it at hand cannot sign in there with the
+password. An administrator resets the account's second factor.
 
 ## The administration on demand
 
