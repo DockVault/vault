@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import expect
 
 from conftest import unique
-from test_ui_a_change_goes_to_its_own_vault import ONE, OTHER, _open, two, watched  # noqa: F401 -- fixtures
+from test_ui_a_change_goes_to_its_own_vault import NEW, ONE, OTHER, SUBMIT, _open, two, watched  # noqa: F401
 from test_ui_e2e import _login
 from test_ui_zk_unlocked_names import _login as _login_as
 from test_ui_zk_unlocked_names import _answer_passphrase, person, zk_on  # noqa: F401 -- fixtures
@@ -25,6 +25,13 @@ HOLD = """([words, method]) => { const real = window.fetch; window.__held = [];
             await new Promise((go) => window.__held.push(go));
         }
         return real(url, how);
+    }; }"""
+# The answers to requests whose address holds these words, likewise: the vault has already answered them.
+ANSWERS_WAIT = """(words) => { const real = window.fetch; window.__held = [];
+    window.fetch = async (url, how) => {
+        const answer = await real(url, how);
+        if (String(url).includes(words)) await new Promise((go) => window.__held.push(go));
+        return answer;
     }; }"""
 HELD = "() => window.__held.length > 0"
 LET_GO = """() => { const all = window.__held; window.__held = { push: (go) => go(), length: 0 };
@@ -82,6 +89,38 @@ def test_the_rest_of_several_files_still_comes(page, admin, admin_creds, two, wa
     page.click("#files-bulk-download")
     page.wait_for_function(HELD)
     _leave(page, left, second)
+    page.evaluate(LET_GO)
+    _all_of(page, landed, want)
+    _no_error(page)
+
+
+@pytest.mark.parametrize("before", ["another password", "no password"])
+def test_the_rest_comes_when_the_password_is_changed_meanwhile(page, admin, admin_creds, two, watched,  # noqa: F811
+                                                               before):
+    """In the vault's settings, by the person whose files are on their way."""
+    first, _ = two
+    if before == "no password":
+        admin.put(f"/vaults/{first['id']}/password",
+                  json={"current_password": ONE, "new_password": None}).raise_for_status()
+        first["password"] = None
+    want = {f"{n}.txt": f"file {n} of the first".encode() for n in "abcd"}
+    for name, content in want.items():
+        _put(admin, first["id"], name, content, first["password"])
+    _login(page, admin_creds["username"], admin_creds["password"])
+    _open(page, first)
+    landed = _landed(page)
+    page.evaluate(ANSWERS_WAIT, "/download")
+    page.check("#files-select-all")
+    page.click("#files-bulk-download")
+    page.wait_for_function(HELD)
+    page.click('[data-vault-tab="settings"]')
+    page.click("#change-vault-password-btn")
+    if first["password"]:
+        page.fill("#current-vault-password", ONE)
+    page.fill("#new-vault-password", NEW)
+    page.fill("#confirm-new-vault-password", NEW)
+    page.evaluate(SUBMIT, "change-vault-password-form")
+    expect(page.locator(".toast-success").first).to_be_visible()
     page.evaluate(LET_GO)
     _all_of(page, landed, want)
     _no_error(page)

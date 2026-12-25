@@ -169,6 +169,26 @@ def test_several_files_stop_at_a_changed_password(left):
     assert got["asked"] == [["A", "f0", "of A"]] and got["saved"] == []
 
 
+CHANGED = {"changed": "true, 'of A'", "set for the first time": "false, null"}     # had one before, and which
+
+
+@pytest.mark.parametrize("before", CHANGED)
+@pytest.mark.parametrize("left", [None, *LEFT])
+def test_the_rest_still_comes_when_the_password_is_changed_on_this_page(left, before):
+    """By the person themselves, in the vault's settings, while files wait. Mutations: the password of the press before
+    the one held now: caught; the files end where none was held at the press: caught."""
+    got = _node(f"""
+    const [had, old] = [{CHANGED[before]}];
+    A.has_password = had; server[A.id] = old;
+    show(A, files(3)); state.selectedFileIds = new Set(['f0', 'f1', 'f2']);
+    at[1] = () => setTimeout(() => {{                               // once the first one was answered
+        server[A.id] = 'new'; A.has_password = true; state.setVaultPassword('new', A.id);
+        state.rememberVaultPassword(A.id, 'new', 15); {LEFT.get(left, "")}; }}, 0);
+    await bulkDownloadFiles(); out({{ old }});""")
+    assert got["asked"] == [["A", "f0", got["old"]], ["A", "f1", "new"], ["A", "f2", "new"]]
+    assert got["saved"] == ["f0", "f1", "f2"] and got["said"] == got["covered"] == []
+
+
 def test_signing_out_ends_the_files_that_are_left():
     got = _node("""
     show(A, files(3)); state.selectedFileIds = new Set(['f0', 'f1', 'f2']);
@@ -233,11 +253,22 @@ def test_a_download_that_goes_on_after_a_lost_connection_sends_its_own_vaults_pa
     assert got["asked"] == [["A", "f0", "of A"]]
 
 
-def test_a_download_that_goes_on_does_not_send_a_refused_password_again():
+def test_a_download_that_goes_on_sends_the_password_its_vault_has_now():
+    """Mutation: the one of the press first: caught."""
     got = _stream("""
+    const of = fileAsked('f0'); server[A.id] = 'new'; state.setVaultPassword('new', A.id);
+    broken = 1; await read(of); out();""")
+    assert got["asked"] == [["A", "f0", "new"]]
+
+
+@pytest.mark.parametrize("left", [None, *LEFT])
+def test_a_download_that_goes_on_does_not_send_a_refused_password_again(left):
+    """Nor the password of the vault that is open by then. Mutation: that one where the own one is gone: caught."""
+    got = _stream(f"""
     const of = fileAsked('f0');
     server[A.id] = 'new'; broken = 3;
     await keepingPasswords([of], () => read(of));                    // refused: the download ends
+    {LEFT.get(left, "")};
     broken = 1; await keepingPasswords([of], () => read(of));
     out();""")
     assert got["asked"] == [["A", "f0", "of A"], ["A", "f0", None]]

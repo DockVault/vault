@@ -18962,8 +18962,8 @@ async function bulkDownloadFiles() {
         for (const of of files) {
             await downloadFile(of.item.id, of.item.name, of);
             await new Promise(r => setTimeout(r, 300));
-            // Signed out, or the vault's password changed: nothing more is asked for.
-            if (_pageEnded || (of.vault.has_password && !of.password)) return;
+            // Signed out, or the vault's password was refused and no other is known: nothing more is asked for.
+            if (_pageEnded || (of.vault.has_password && !downloadHeaders(of)['X-Vault-Password'])) return;
         }
     });
 }
@@ -20947,9 +20947,10 @@ async function zkMaybeDecryptBlob(blob, vault, keyVersion = null, fileId = null)
 const ZK_RESUME_ATTEMPTS = 3;
 
 // What the requests of a download (`of`, see fileAsked) carry: the token of now, and the password of the download's own
-// vault, never the open one's. Where that one was refused meanwhile, the one given for the same vault since, if any.
+// vault, never the open one's: the one held for that vault now, as it may have been changed or set since the press, and
+// the one of the press where none is held any more.
 function downloadHeaders(of) {
-    const password = of.vault.has_password ? of.password || _vaultPasswordFor(of.vault.id) : null;
+    const password = of.vault.has_password ? _vaultPasswordFor(of.vault.id) || of.password : null;
     return { ...authHeaders(authToken), ...(password ? { 'X-Vault-Password': password } : {}) };
 }
 
