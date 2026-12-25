@@ -662,6 +662,205 @@ module.exports = async ({ ClientTasks, server }) => {
     assert (task["status"], task["lastErrorCode"]) == ("failed", "write.timeout")
 
 
+# The stand-in's answers to reads: every item reads back as written.
+READS = ("Object.fromEntries([0, 1, 2, 3].map((n) => "
+         "[`GET /test/items/${n}`, () => ({ status: 200, data: { form: 'new' } })]))")
+
+
+def test_asked_too_often_the_same_request_goes_again_after_the_wait_the_server_names(tmp_path):
+    """Nothing is counted a failure and nobody has to unlock again. A lock ends the wait at once, and the next unlock
+    goes on. Mutations: the refusal handed to the handler, the wait not kept to, the wait not ended by a lock: each
+    caught."""
+    out = _node(tmp_path, """
+module.exports = async ({ ClientTasks, server }) => {
+    const seen = {};
+    for (const [name, status, retryAfter, lockAt] of [['often', 429, 7, 0], ['unnamed', 429, null, 0],
+                                                      ['busy', 503, 3, 0], ['locked', 429, 30, 2000]]) {
+        let clock = 1000;
+        let unlocked = true;
+        let refuse = 3;
+        const waited = [];
+        const no = () => (refuse-- > 0 ? { status, data: null, retryAfter } : null);
+        const s = server({ tasks: [%s], progress: () => no(), routes: %s });
+        const runner = ClientTasks.createRunner({ handlers: [handler], now: () => clock, wait: async (ms) => {
+            waited.push(ms); clock += ms; if (lockAt && clock >= 1000 + lockAt) unlocked = false; } });
+        await runner.at('unlock', { request: s.request, unlocked: () => unlocked });
+        seen[name] = { waited: clock - 1000, longest: Math.max(...waited), status: runner.state().tasks[0].status,
+            reports: s.requests.filter(([, p]) => p.endsWith('/progress')).map(([, , b]) => b.state) };
+        if (lockAt) {
+            unlocked = true;
+            refuse = 0;
+            await runner.at('unlock', { request: s.request, unlocked: () => true });
+            seen.after = { status: runner.state().tasks[0].status,
+                leases: s.requests.filter(([, p]) => p.endsWith('/lease')).map(([, , b]) => b.lease) };
+        }
+    }
+    return seen;
+};
+""" % (_task(needs=["unlocked-key"]), READS))
+    seen = out["result"]
+    went = ["running"] * 7 + ["done"]                       # three of them the first one again
+    assert seen["often"] == {"waited": 21000, "longest": 1000, "status": "done", "reports": went}
+    assert seen["unnamed"]["waited"] == 30000 and seen["unnamed"]["status"] == "done"
+    assert seen["busy"] == {"waited": 9000, "longest": 1000, "status": "done", "reports": went}
+    assert seen["locked"] == {"waited": 2000, "longest": 1000, "status": "waiting", "reports": ["running"]}
+    assert seen["after"] == {"status": "done", "leases": [None, "L1"]}
+
+
+def test_a_server_that_is_busy_all_the_time_is_let_be(tmp_path):
+    out = _node(tmp_path, """
+module.exports = async ({ ClientTasks, server }) => {
+    let clock = 0;
+    const s = server({ tasks: [%s], lease: () => ({ status: 503, data: null, retryAfter: 2 }) });
+    const runner = ClientTasks.createRunner({ handlers: [handler], now: () => clock,
+        wait: async (ms) => { clock += ms; } });
+    await runner.at('unlock', { request: s.request });
+    return { clock, sent: s.requests.length, status: runner.state().tasks[0].status };
+};
+""" % _task())
+    assert out["result"] == {"clock": 10000, "sent": 7, "status": "stopped"}
+
+
+def test_a_run_leaves_the_person_a_part_of_what_the_account_may_ask(tmp_path):
+    """Of a hundred requests a minute forty stay theirs: with fewer left, a run sends one a second. Mutations: no
+    pause, a pause with enough left: each caught."""
+    out = _node(tmp_path, """
+module.exports = async ({ ClientTasks, server }) => {
+    const seen = [];
+    for (const remaining of [90, 40, 39, 0, null]) {
+        let clock = 0;
+        const s = server({ tasks: [%s], routes: %s });
+        const request = async (...args) => ({ ...await s.request(...args), limit: remaining === null ? null : 100,
+            remaining });
+        const runner = ClientTasks.createRunner({ handlers: [handler], now: () => clock,
+            wait: async (ms) => { clock += ms; } });
+        await runner.at('unlock', { request });
+        seen.push([clock, s.requests.length, runner.state().tasks[0].status]);
+    }
+    return seen;
+};
+""" % (_task(), READS))
+    # The list, the turn, four requests for each of four items, and the end.
+    assert out["result"] == [[0, 19, "done"], [0, 19, "done"], [17000, 19, "done"], [17000, 19, "done"],
+                             [0, 19, "done"]]
+
+
+def test_a_page_that_is_loaded_again_goes_on_with_its_turn(tmp_path):
+    """The turn is the server's for two minutes: without its id the person would be locked out of their own work.
+    Mutations: the id not kept, kept after the end or after a sign-out: each caught."""
+    out = _node(tmp_path, """
+module.exports = async ({ ClientTasks, server }) => {
+    const kept = new Map();
+    const storage = () => ({ getItem: (k) => (kept.has(k) ? kept.get(k) : null), setItem: (k, v) => kept.set(k, v),
+        removeItem: (k) => kept.delete(k) });
+    let broken = true;
+    let holder = null;
+    const s = server({ tasks: [%s], routes: %s,
+        lease: (id, body) => {
+            if (holder && body.lease !== holder) return { status: 409, data: { code: 'lease_held' } };
+            holder = holder || 'T1';
+            return { status: 200, data: { lease: holder } };
+        },
+        progress: () => (broken ? { status: 500, data: null } : null) });
+    const page = () => ClientTasks.createRunner({ handlers: [handler], storage });
+    const first = page();
+    await first.at('unlock', { request: s.request });
+    const between = [...kept.values()];
+    broken = false;
+    const second = page();
+    await second.at('unlock', { request: s.request });
+    const left = kept.size;
+    // Signed out in the middle, the turn is nobody's here.
+    holder = null;
+    broken = true;
+    const third = page();
+    await third.at('unlock', { request: s.request });
+    const had = kept.size;
+    third.clear();
+    // Storage that refuses: the page's own memory does.
+    const without = ClientTasks.createRunner({ handlers: [handler], storage: () => { throw new Error('refused'); } });
+    holder = null;
+    await without.at('unlock', { request: s.request });
+    broken = false;
+    await without.at('unlock', { request: s.request });
+    return { first: first.state().tasks[0].status, between, second: second.state().tasks[0].status, left, had,
+        cleared: kept.size, without: without.state().tasks[0].status };
+};
+""" % (_task(), READS))
+    assert out["result"] == {"first": "stopped", "between": ['{"u1":"T1"}'], "second": "done", "left": 0, "had": 1,
+                             "cleared": 0, "without": "done"}
+
+
+def test_a_copy_of_the_tab_leaves_the_unit_to_the_first_one(tmp_path):
+    """A copied tab has the turn's id too."""
+    out = _node(tmp_path, """
+module.exports = async ({ ClientTasks, server }) => {
+    const asked = [];
+    const s = server({ tasks: [%s] });
+    const runner = ClientTasks.createRunner({ handlers: [handler],
+        alone: async (id) => { asked.push(id); return undefined; } });
+    await runner.at('unlock', { request: s.request });
+    return { asked, sent: s.requests.length, status: runner.state().tasks[0].status };
+};
+""" % _task())
+    assert out["result"] == {"asked": ["u1"], "sent": 1, "status": "elsewhere"}
+
+
+def test_what_was_with_another_app_or_cut_off_is_looked_at_again(tmp_path):
+    """Without the person doing anything, less and less often where it is in vain, and never after the sign-out.
+    Mutations: nothing looked at again, always after the same time, the look not called off: each caught."""
+    out = _node(tmp_path, """
+module.exports = async ({ ClientTasks, server }) => {
+    const seen = {};
+    const held = { lease: () => ({ status: 409, data: { code: 'lease_held' } }) };
+    const cut = { progress: () => ({ status: 500, data: null }) };
+    const lost = { routes: { 'PUT /test/items/0': () => { throw new Error('Failed to fetch'); } } };
+    const refused = { progress: (id, body) => (body.state === 'failed'
+        ? { status: 200, data: { task: { state: 'failed', attempts: 1 } } } : null),
+        routes: { 'GET /test/items/0': () => ({ status: 200, data: { form: 'old' } }) } };
+    for (const [name, options, live] of [['held', held, true], ['cut', cut, true], ['lost', lost, true],
+        ['refused', refused, true], ['unlisted', { mine: { status: 503, data: null } }, true],
+        ['old', { mine: { status: 404, data: null } }, true], ['gone', cut, false]]) {
+        const s = server({ tasks: [%s], ...options });
+        let next = null;
+        const after = [];
+        let signedIn = true;
+        const runner = ClientTasks.createRunner({ handlers: [handler], later: (fn, ms) => {
+            after.push(ms); next = fn; return () => { next = null; }; } });
+        const request = async (...args) => { const got = await s.request(...args); signedIn = live; return got; };
+        await runner.at('unlock', { request, live: () => signedIn });
+        for (let i = 0; i < 5 && next; i++) {
+            const go = next;
+            next = null;
+            go();
+            await runner.at('again', { request, live: () => signedIn });    // the same run, waited for
+        }
+        seen[name] = after.map((ms) => ms / 1000);
+        runner.clear();
+        seen[name].push(next === null);
+    }
+    // What was cut off is done at the next look.
+    const s = server({ tasks: [%s], routes: %s, lease: (id, body, n) => (n === 1 ? held.lease() : null) });
+    let next = null;
+    const runner = ClientTasks.createRunner({ handlers: [handler], later: (fn) => { next = fn; return () => {}; } });
+    await runner.at('unlock', { request: s.request });
+    const before = runner.state().tasks[0].status;
+    const go = next;
+    next = null;
+    go();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return { ...seen, before, then: runner.state().tasks[0].status, more: next !== null };
+};
+""" % (_task(), _task(), READS))
+    r = out["result"]
+    assert r["held"][0] == 125 and set(r["held"][:-1]) == {125}
+    assert r["cut"][:4] == [125, 250, 500, 1000] and max(r["cut"][:-1]) == 1000
+    assert r["lost"][0] == r["unlisted"][0] == 125
+    assert r["refused"] == r["old"] == r["gone"] == [True]
+    assert all(r[name][-1] is True for name in ("held", "cut", "lost", "unlisted"))
+    assert (r["before"], r["then"], r["more"]) == ("elsewhere", "done", False)
+
+
 def test_a_person_who_cannot_unlock_tells_the_server_and_the_next_sign_in_does_not_hold_them(tmp_path):
     out = _node(tmp_path, """
 module.exports = async ({ ClientTasks, server }) => {

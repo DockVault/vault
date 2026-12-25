@@ -37,6 +37,13 @@
  * - stops quietly, with nothing reported, when the lease is lost or held by another app (409 lease_lost or
  *   lease_held), and when the vault's keys moved on (409 generation_old: its team generation or its key epoch, which
  *   every step on a vault carries back as listed): the next sign-in takes it again;
+ * - keeps the turn's id with the tab (sessionStorage), so that a page that is loaded again goes on with it. A second
+ *   tab that has the id too, being a copy of the first, leaves the unit to it while it runs there (navigator.locks);
+ * - sends the same request again after the wait the server names, when it says that the account asked too often (429)
+ *   or that it is busy for a moment (503 with Retry-After), and asks more slowly once the account has used more than
+ *   its share for such work (SHARE), so that the person's own requests are never the ones refused;
+ * - looks again by itself, while the session lasts, when a unit's turn was with another app, or when the server could
+ *   not be reached or did not take a report: after a turn's length, and then less and less often;
  * - reports "waiting" when the handler leaves what is left to the person's answer (ctx.leave): no failure, and the next
  *   run on this page goes on with the same turn;
  * - reports "done" when the handler returns; the server decides whether it is, and a "done" it does not bear out
@@ -60,6 +67,14 @@ const ClientTasks = (() => {
     const ROUTE = /^(GET|POST|PUT|PATCH|DELETE) (\/[A-Za-z0-9_./{}-]*)$/;
     const ERROR_CODE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
     const LEASE_SECONDS = 120;
+    // How a run keeps to what the server lets an account ask: of its requests a minute it uses this part, the rest is
+    // for what the person does meanwhile. Waits come in slices, so that a lock or a sign-out ends them.
+    const SHARE = 0.6;
+    const SLICE_MS = 1000;
+    const PAUSE_SECONDS = 10;       // after a refusal that names no wait
+    const BUSY_MOST = 5;            // times in a row that a server may say it is busy
+    // Stops after which the unit's turn is still this tab's.
+    const GOES_ON = ['stopped', 'waiting', 'left'];
     // What a field's name must not say it holds, read word by word ("wrapPassphrase", "private_key"): a word that
     // contains one of the first, or is one of the second, or a private key or key material in two words. A last word
     // that names a size or a count ("plaintext_size") names metadata, which may go.
@@ -227,9 +242,39 @@ const ClientTasks = (() => {
         return { says: line(t.says), why: line(t.why), meanwhile: line(t.meanwhile) };
     }
 
+    // The turns this tab was given, by unit id: in `storage` (a function that gives it), or in the page alone.
+    function turnsIn(storage) {
+        const KEPT = 'dv-client-task-turns';
+        let here = Object.create(null);
+        try {
+            const kept = storage && JSON.parse(storage().getItem(KEPT));
+            for (const [id, lease] of Object.entries(kept || {})) if (typeof lease === 'string') here[id] = lease;
+        } catch (_) { /* none, or refused: the page's own */ }
+        const keep = () => {
+            try {
+                if (storage && Object.keys(here).length) storage().setItem(KEPT, JSON.stringify(here));
+                else if (storage) storage().removeItem(KEPT);
+            } catch (_) { /* the page's own, then */ }
+        };
+        return {
+            get: (id) => here[id] || null,
+            set(id, lease) {
+                if (lease) here[id] = lease;
+                else delete here[id];
+                keep();
+            },
+            clear() { here = Object.create(null); keep(); },
+        };
+    }
+
     function createRunner(config) {
         const byIdent = index(config.handlers || []);
         const now = config.now || (() => Date.now());
+        const wait = config.wait || ((ms) => new Promise((resolve) => { setTimeout(resolve, ms); }));
+        // later(fn, ms) calls fn then and returns what calls it off. Without it nothing is looked at again by itself.
+        const later = config.later || null;
+        // alone(id, fn): fn() while no other tab of this browser is at the unit, or undefined.
+        const alone = config.alone || ((_, fn) => fn());
         const listeners = [];
         let views = [];
         let running = false;
@@ -241,8 +286,14 @@ const ClientTasks = (() => {
         let unmeetable = Object.create(null);
         // The units as the last list gave them, by id.
         let listedById = Object.create(null);
-        // The turns kept while a need is not met any more, by unit id: they are this page's own to go on with.
-        let kept = Object.create(null);
+        // The turns this page was given and that are not at an end, by unit id: its own to go on with.
+        const turns = turnsIn(config.storage);
+        // Not before this may the next request of a run go out (pace()).
+        let nextAt = 0;
+        // What looks again: what calls it off, how often it did in vain, and whether the list was not answered.
+        let callOff = null;
+        let inVain = 0;
+        let unanswered = false;
         // The last sign-in's or unlock's environment, for an answer or a retry on this page.
         let lastEnv = null;
 
@@ -341,37 +392,67 @@ const ClientTasks = (() => {
             const leaseBody = Object.assign({ lease: null }, fence);
             let stopped = null;
 
-            const mine = kept[task.id];
-            delete kept[task.id];
-            let taken = mine ? await env.request('POST', leasePath, Object.assign({ lease: mine }, fence)) : null;
-            if (!taken || taken.status !== 200) taken = await env.request('POST', leasePath, leaseBody);
-            if (!taken || taken.status !== 200 || !taken.data || typeof taken.data.lease !== 'string') {
-                update(view, { status: stopStatus(taken) });
-                return;
-            }
-            const leaseId = taken.data.lease;
-            const leaseSeconds = taken.data.lease_seconds || LEASE_SECONDS;
-            let takenAt = now();
-            update(view, { status: 'running', waitingFor: null });
-
+            // Told to stop, or that the unit is at its end: the turn is no more. Any other stop leaves it.
             function stop(status) {
                 stopped = stopped || status;
+                if (!GOES_ON.includes(stopped)) turns.set(task.id, null);
                 throw new Stopped(stopped);
             }
 
-            // Still this app's turn: the session the run began with, and the lease, renewed at half its time.
-            async function live() {
+            // Whether the run may go on: the session it began with, and what the task needs.
+            function mayGoOn() {
                 if (stopped) stop(stopped);
                 if (!env.live()) stop('stopped');
                 const need = unmetNeed(task, env);
                 if (need) {
-                    kept[task.id] = leaseId;
                     view.waitingFor = need;
                     stop('waiting');
                 }
+            }
+
+            // Waits, as long as the run may go on.
+            async function rest(ms) {
+                const until = now() + ms;
+                while (now() < until) {
+                    await wait(Math.min(until - now(), SLICE_MS));
+                    mayGoOn();
+                }
+            }
+
+            // One request. Asked too often, or told that the server is busy for a moment, the same one goes again after
+            // the wait the server names: it did nothing with this one.
+            async function send(method, path, body) {
+                for (let busy = 0; ;) {
+                    await rest(nextAt - now());
+                    const answer = await env.request(method, path, body);
+                    const status = answer ? answer.status : 0;
+                    if (answer) pace(answer);
+                    if (status !== 429 && !(status === 503 && answer.retryAfter && busy < BUSY_MOST)) return answer;
+                    if (status === 503) busy += 1;
+                    await rest((answer.retryAfter || PAUSE_SECONDS) * 1000);
+                }
+            }
+
+            const mine = turns.get(task.id);
+            let taken = mine ? await send('POST', leasePath, Object.assign({ lease: mine }, fence)) : null;
+            if (!taken || taken.status !== 200) taken = await send('POST', leasePath, leaseBody);
+            if (!taken || taken.status !== 200 || !taken.data || typeof taken.data.lease !== 'string') {
+                if (stopStatus(taken) !== 'stopped') turns.set(task.id, null);
+                update(view, { status: stopStatus(taken) });
+                return;
+            }
+            const leaseId = taken.data.lease;
+            if (env.live()) turns.set(task.id, leaseId);
+            const leaseSeconds = taken.data.lease_seconds || LEASE_SECONDS;
+            let takenAt = now();
+            update(view, { status: 'running', waitingFor: null });
+
+            // Still this app's turn: the run may go on, and the lease, renewed at half its time.
+            async function live() {
+                mayGoOn();
                 if (now() - takenAt < leaseSeconds * 500) return;
                 const body = Object.assign({ lease: leaseId }, fence);
-                const renewed = await env.request('POST', leasePath, body);
+                const renewed = await send('POST', leasePath, body);
                 if (!renewed || renewed.status !== 200) stop(stopStatus(renewed));
                 takenAt = now();
             }
@@ -382,8 +463,10 @@ const ClientTasks = (() => {
                     if (value !== undefined) body[name] = value;
                 }
                 Object.assign(body, fence);
-                const answer = await env.request('POST', progressPath, body);
+                const answer = await send('POST', progressPath, body);
                 if (!answer || answer.status !== 200 || !answer.data) stop(stopStatus(answer));
+                if (['done', 'failed'].includes(fields.state)) turns.set(task.id, null);
+                inVain = 0;
                 return answer.data;
             }
 
@@ -394,7 +477,13 @@ const ClientTasks = (() => {
                     (p) => p.method === method && p.path.test(path));
                 if (!allowed) throw codeError('route.undeclared');
                 if (body !== undefined && bodyProblem(body, 0)) throw codeError('body.refused');
-                const answer = await env.request(method, path, body);
+                let answer = null;
+                try {
+                    answer = await send(method, path, body);
+                } catch (error) {
+                    if (error instanceof Stopped) throw error;
+                    // Not reached, or the answer was lost.
+                }
                 if (!answer) throw codeError('network');
                 return answer;
             }
@@ -436,7 +525,6 @@ const ClientTasks = (() => {
                 async leave() {
                     await live();
                     await report({ state: 'waiting' });
-                    kept[task.id] = leaseId;
                     stop('left');
                 },
             });
@@ -480,11 +568,13 @@ const ClientTasks = (() => {
 
         async function runOnce(env) {
             let answer;
+            unanswered = true;
             try {
                 answer = await env.request('GET', '/client-tasks/mine');
             } catch (_) {
                 return;
             }
+            unanswered = !!answer && (answer.status === 429 || answer.status >= 500);
             if (!answer || answer.status !== 200 || !answer.data || !Array.isArray(answer.data.tasks)) return;
             const tasks = answer.data.tasks.filter((t) => t && typeof t.id === 'string');
             if (!tasks.length && !views.length) return;
@@ -515,9 +605,13 @@ const ClientTasks = (() => {
                     continue;
                 }
                 try {
-                    await runTask(env, task, handler, view);
-                } catch (_) {
-                    update(view, { status: 'stopped' });
+                    const ran = await alone(task.id, async () => {
+                        await runTask(env, task, handler, view);
+                        return true;
+                    });
+                    if (!ran) update(view, { status: 'elsewhere' });
+                } catch (error) {
+                    update(view, { status: error instanceof Stopped ? error.status : 'stopped' });
                 }
             }
         }
@@ -533,12 +627,37 @@ const ClientTasks = (() => {
             };
         }
 
+        // When the units are to be looked at again without the person doing anything, in milliseconds; 0: not at all.
+        function againIn(env) {
+            if (!env.live()) return 0;
+            const turn = (LEASE_SECONDS + 5) * 1000;
+            if (views.some((v) => v.status === 'elsewhere')) return turn;
+            const cut = views.some((v) => v.status === 'stopped'
+                || (v.status === 'failed' && v.lastErrorCode === 'network' && v.attempts < MAX_FAILURES));
+            return cut || unanswered ? turn * 2 ** Math.min(inVain, 3) : 0;
+        }
+
+        function forgetLook() {
+            if (callOff) callOff();
+            callOff = null;
+        }
+
+        // How many requests the account may still make now, where the server says so: below what is left to the person,
+        // the next of a run waits for its own share to come back.
+        function pace(answer) {
+            if (answer.limit > 0 && answer.remaining < answer.limit * (1 - SHARE)) {
+                nextAt = now() + 60000 / (answer.limit * SHARE);
+            }
+        }
+
         // Ask the server for this person's units and run them, at a sign-in or an unlock. Never rejects. Called
         // while a run is under way, it runs once more when that run ends (an unlock may meet a need).
         function at(moment, options) {
             const env = environment(options);
             if (typeof env.request !== 'function') return Promise.resolve();
             lastEnv = env;
+            forgetLook();
+            if (moment !== 'again') inVain = 0;
             if (current) {
                 again = env;
                 return current;
@@ -549,6 +668,12 @@ const ClientTasks = (() => {
                 while (next) {
                     again = null;
                     try { await runOnce(next); } catch (_) { /* nothing of the sign-in waits for this */ }
+                    const ms = again || !later ? 0 : againIn(next);
+                    if (ms) {
+                        const same = next;
+                        inVain += 1;
+                        callOff = later(() => { callOff = null; if (same.live()) at('again', same); }, ms);
+                    }
                     next = again;
                 }
             })().finally(() => {
@@ -589,9 +714,10 @@ const ClientTasks = (() => {
             if (!task) return;
             const fence = fenceOf(task);
             const base = `/client-tasks/${encodeURIComponent(view.id)}`;
-            const leaseBody = Object.assign({ lease: null }, fence);
+            const leaseBody = Object.assign({ lease: turns.get(view.id) }, fence);
             const taken = await env.request('POST', `${base}/lease`, leaseBody);
             if (!taken || taken.status !== 200 || !taken.data || typeof taken.data.lease !== 'string') return;
+            turns.set(view.id, null);
             const body = Object.assign({ lease: taken.data.lease, state: 'waiting',
                 error_code: `needs.${view.waitingFor}` }, fence);
             const answer = await env.request('POST', `${base}/progress`, body);
@@ -625,7 +751,9 @@ const ClientTasks = (() => {
             views = [];
             answers = Object.create(null);
             unmeetable = Object.create(null);
-            kept = Object.create(null);
+            turns.clear();
+            forgetLook();
+            inVain = 0;
             listedById = Object.create(null);
             lastEnv = null;
             if (had) notify();
@@ -658,11 +786,28 @@ const ClientTasks = (() => {
             const response = await fetch(`${base}${path}`, init);
             let data = null;
             try { data = await response.json(); } catch (_) { data = null; }
-            return { status: response.status, data };
+            const said = (name) => {
+                const n = parseInt(response.headers && response.headers.get(name), 10);
+                return n >= 0 ? n : null;
+            };
+            return { status: response.status, data, retryAfter: said('Retry-After'), limit: said('X-RateLimit-Limit'),
+                remaining: said('X-RateLimit-Remaining') };
         };
     }
 
-    const runner = createRunner({ handlers: HANDLERS });
+    const runner = createRunner({
+        handlers: HANDLERS,
+        storage: () => sessionStorage,
+        later: (fn, ms) => {
+            const timer = setTimeout(fn, ms);
+            if (timer && timer.unref) timer.unref();        // Node's: no process waits for it
+            return () => clearTimeout(timer);
+        },
+        alone: (id, fn) => (typeof navigator !== 'undefined' && navigator.locks
+            ? navigator.locks.request(`dv-client-task-${id}`, { ifAvailable: true },
+                (lock) => (lock ? fn() : undefined))
+            : fn()),
+    });
 
     // At a sign-in or an unlock: options {base, token, live, unlocked}; {request, ...} in the tests.
     function at(moment, options) {

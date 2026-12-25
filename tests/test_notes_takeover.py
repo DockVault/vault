@@ -283,12 +283,18 @@ def test_a_note_refused_once_is_named_until_the_next_run_took_it(w, ann, tmp_pat
     assert all_there(w, ann) == 4 and said["leftOut"] == [] and unit(w)[0] == "done"
 
 
-@pytest.mark.parametrize("status", [401, 429, 503])
+@pytest.mark.parametrize("status", [401, 503])
 def test_a_lost_session_or_a_busy_server_ends_the_run(w, ann, tmp_path, status):               # noqa: F811
     """Not that one note's fault: the others would only be refused too."""
     said, requests = page(w, ann, tmp_path, before=once("PUT", (status, None)))
     assert all_there(w, ann) == 0 and said["leftOut"] == []
     assert len([1 for method, path, _ in requests if method == "PUT" and "/beside" in path]) == 1
+
+
+@pytest.mark.parametrize("step", ["PUT", "GET", "POST"])
+def test_asked_too_often_it_waits_and_goes_on_by_itself(w, ann, tmp_path, step):               # noqa: F811
+    said, _ = page(w, ann, tmp_path, before=once(step, (429, None)))
+    assert all_there(w, ann) == 4 and unit(w) == ("done", 4, 0, None) and said["leftOut"] == []
 
 
 @pytest.mark.parametrize("field", ["title", "body"])
