@@ -16303,7 +16303,8 @@ async def remove_my_passkey(
                    {"passkey_id": passkey_id_text, "sessions_closed": ended})
     named = f"the passkey \"{label}\"" if label else "a passkey"
     _passkey_notice(db, current_user, "A passkey was removed from your account",
-                    f"You removed {named} from your account. Whoever was signed in with it is signed out.", removed=True)
+                    f"You removed {named} from your account. Whoever was signed in with it is signed out.",
+                    removed=True)
     return {"removed": True, "older_sign_ins_ended": older}
 
 

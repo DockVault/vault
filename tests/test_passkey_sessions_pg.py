@@ -1,9 +1,9 @@
 """A passkey removed while somebody signs in with it, on a real PostgreSQL in a throwaway container (docker;
 app/core/passkey_sessions.py, app/api/api_server.py remove_my_passkey, app/services/sign_in.py in_the_accounts_turn).
 
-Anna removes the passkey a stranger added. In the same moment the stranger's sign-in with it is about to be written. Both
-are judged in the account's turn at its sessions, so whichever comes first, no session made with the passkey is left. Each
-side runs in a thread with a connection of its own; the first is held in the turn until the second waits for it.
+Anna removes the passkey a stranger added. In the same moment the stranger's sign-in with it is about to be written.
+Both are judged in the account's turn at its sessions, so whichever comes first, no session made with the passkey is
+left. Each side runs in a thread with a connection of its own; the first is held in the turn until the second waits.
 """
 import uuid
 from datetime import datetime, timedelta
@@ -30,11 +30,11 @@ def anna(w, monkeypatch):  # noqa: F811
                                                                                 "state": "optional", "source": "none"})
     monkeypatch.setattr(api, "_login_second_factor_in_effect", lambda db, user: False)
     monkeypatch.setattr(auth_service, "is_session_denylisted", lambda stored: False)
-    # A sign-in takes the turn through the account's own module, as the removal does.
-    monkeypatch.setattr(api, "_current_session_token", lambda request: "her own")
+    own = f"her own {uuid.uuid4()}"
+    monkeypatch.setattr(api, "_current_session_token", lambda request: own)
     with w.engine.begin() as c:
         c.execute(m.ActiveSession.__table__.insert().values(
-            id=uuid.uuid4(), session_token=hash_session_token("her own"), user_id=w.cy, ip_address="203.0.113.7",
+            id=uuid.uuid4(), session_token=hash_session_token(own), user_id=w.cy, ip_address="203.0.113.7",
             passkey_id="none", channel="web", started_at=datetime.utcnow(), last_activity=datetime.utcnow(),
             expires_at=datetime.utcnow() + timedelta(days=1), is_active=True, revoked=False))
     return w
@@ -61,8 +61,8 @@ def _sign_in(w, key):  # noqa: F811
 
 def _standing(w):  # noqa: F811
     with w.engine.connect() as c:
-        return [row[0] for row in c.execute(text(
-            "SELECT passkey_id FROM active_sessions WHERE user_id = :u AND NOT revoked ORDER BY passkey_id"), {"u": w.cy})]
+        return [row[0] for row in c.execute(text("SELECT passkey_id FROM active_sessions WHERE user_id = :u AND NOT "
+                                                 "revoked ORDER BY passkey_id"), {"u": w.cy})]
 
 
 @pytest.mark.parametrize("first_is", ["the removal", "the sign-in"])
@@ -85,12 +85,12 @@ def test_a_passkey_removed_as_somebody_signs_in_with_it_leaves_no_session(anna, 
 
 def test_a_session_of_an_earlier_release_has_no_passkey_named_and_ends(anna):
     """Its insert does not know the column: the row says nothing, and that is no error and no "none"."""
-    key = _key(anna, False)
+    key, before = _key(anna, False), _standing(anna)
     with anna.engine.begin() as c:
-        c.execute(text("INSERT INTO active_sessions (id, session_token, user_id, ip_address, started_at, last_activity, "
-                       "expires_at, is_active, revoked) VALUES (:i, 'older', :u, '203.0.113.7', now(), now(), "
-                       "now() + interval '1 day', true, false)"), {"i": uuid.uuid4(), "u": anna.cy})
-    assert _standing(anna) == ["none", None]
+        c.execute(text("INSERT INTO active_sessions (id, session_token, user_id, ip_address, started_at, "
+                       "last_activity, expires_at, is_active, revoked) VALUES (:i, 'older', :u, '203.0.113.7', "
+                       "now(), now(), now() + interval '1 day', true, false)"), {"i": uuid.uuid4(), "u": anna.cy})
+    assert _standing(anna) == before + [None]
     side = _remove(anna, key)
     side.start()
     side.join(60)

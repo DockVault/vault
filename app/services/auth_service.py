@@ -29,8 +29,8 @@ from app.core.session_hash_utils import hash_session_token
 from app.core.database import redis_client, get_db_context
 from app.core.safe_log import safe_event
 from app.core.config import settings
-from app.core import (passkey_sessions, password_rehash, rate_limit_settings, sign_in_lockout, stand_in_hashes, surfaces,
-                      vault_attempt_throttle)
+from app.core import (passkey_sessions, password_rehash, rate_limit_settings, sign_in_lockout, stand_in_hashes,
+                      surfaces, vault_attempt_throttle)
 from app.core.temp_cred_slot import outstanding_conditions
 
 

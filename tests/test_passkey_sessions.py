@@ -60,8 +60,10 @@ def db(monkeypatch):
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'sessions.db'}")
         copies = sa.MetaData()
         for table in Base.metadata.sorted_tables:
-            sa.Table(table.name, copies, *[sa.Column(c.name, c.type if not isinstance(c.type, (ARRAY, JSONB)) else sa.JSON(),
-                                                     primary_key=c.primary_key) for c in table.columns])
+            sa.Table(table.name, copies, *[
+                sa.Column(c.name, sa.JSON() if isinstance(c.type, (ARRAY, JSONB)) else c.type,
+                          primary_key=c.primary_key)
+                for c in table.columns])
         copies.create_all(engine)
         session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
         session.cache = cache
@@ -120,8 +122,8 @@ def test_the_sign_ins_a_passkey_made_end_with_it_and_the_one_it_is_removed_in_st
     for name, passkey, more in (
             ("the stranger's", str(theirs.id), {}), ("with her own key", str(hers.id), {}),
             ("with the password", passkey_sessions.NO_PASSKEY, {}), ("from before", None, {}),
-            ("over SFTP from before", None, {"channel": "sftp"}), ("temporary from before", None, {"temporary": credential}),
-            ("her own", str(theirs.id), {})):
+            ("over SFTP from before", None, {"channel": "sftp"}),
+            ("temporary from before", None, {"temporary": credential}), ("her own", str(theirs.id), {})):
         _session(db, anna, name, passkey, **more)
     _session(db, ben, "ben's", None)
     counted = anna.sessions_ended
@@ -235,7 +237,8 @@ def test_a_sign_in_under_way_ends_with_the_passkey_it_began_with(db, monkeypatch
         named = "not an id"
     db.commit()
     _session(db, anna, "made by the password", passkey_sessions.NO_PASSKEY)
-    for step in (lambda r: sign_in.complete_sign_in(db, r), lambda r: sign_in.begin_pending(db, r, sign_in.STAGE_PASSWORD)):
+    for step in (lambda r: sign_in.complete_sign_in(db, r),
+                 lambda r: sign_in.begin_pending(db, r, sign_in.STAGE_PASSWORD)):
         with pytest.raises(HTTPException) as refused:
             step(sign_in.SignInResult(anna, ["swk", "pwd"], "203.0.113.7", passkey_id=named,
                                       session_token="made by the password"))

@@ -1347,7 +1347,8 @@ def complete_sign_in(db, result: SignInResult) -> SignedIn:
             user, None, result.client_ip, expires_at=datetime.now(timezone.utc) + SESSION_ROW_LIFETIME,
             channel=auth.WEB, commit=False, passkey=result.passkey_id or passkey_sessions.NO_PASSKEY)
     elif result.passkey_id:
-        passkey_sessions.write(db, session_token, result.passkey_id)     # the password's door made it, after the passkey
+        # The password's own door made the session, after the passkey was shown.
+        passkey_sessions.write(db, session_token, result.passkey_id)
     now = datetime.now(timezone.utc)
     user.last_login = now
     # With the session, in the one transaction: what turns the provider off, or logs the person out at the

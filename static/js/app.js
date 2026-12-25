@@ -11312,8 +11312,9 @@ async function renderAccountPasskeys() {
             if (!ok) return;
             try {
                 const r = await apiRequest('/users/me/passkeys/' + encodeURIComponent(key.id), { method: 'DELETE' });
+                const older = r && r.older_sign_ins_ended;
                 showSuccess('Passkey removed. Whoever was signed in with it is signed out.'
-                    + (r && r.older_sign_ins_ended ? ' So are your other sign-ins from before the vault\'s last update.' : ''));
+                    + (older ? ' So are your other sign-ins from before the vault\'s last update.' : ''));
                 if (keys.length === 1 || key.id === here) _setMyPasskeyHere(null);
             } catch (e) {
                 showError((e.unanswered ? AccountSaves.lost('The passkey may have been removed.', e) : e.message)

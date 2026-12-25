@@ -483,8 +483,8 @@ box.checked = false; box.dispatch('change');
 for (let i = 0; i < 20; i++) await tick();
 out({ confirms, removed, unticked: toasts.map((t) => t[1]) });
 """)
-    asked = ('Remove the passkey "%s"? It will no longer sign you in or confirm it is you. Whoever signed in with it is '
-             "signed out. You stay signed in here.")
+    asked = ('Remove the passkey "%s"? It will no longer sign you in or confirm it is you. Whoever signed in with it '
+             "is signed out. You stay signed in here.")
     assert got["confirms"] == [
         asked % "Phone" + " Your password will then sign you in alone, without a passkey.",
         asked % "Laptop" + " Your other sign-ins from before the vault's last update end too."]
