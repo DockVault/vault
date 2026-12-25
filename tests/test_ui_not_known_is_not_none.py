@@ -256,6 +256,34 @@ def test_a_vault_that_opened_while_public_links_were_not_known_offers_them_when_
         client.delete_vault(vault["id"])
 
 
+@pytest.mark.parametrize("first", ["failed", "still on its way"])
+def test_link_types_that_came_another_way_are_offered_at_the_next_opening(page: Page, in_a_vault, first):
+    """Opening a vault asks for them as well: nothing of the dialog's own lost question stays over that answer."""
+    d = DIALOGS["a public link"]
+    failed = {"status": 500, "headers": {"Content-Type": "application/json"}, "body": '{"detail": "It broke."}'}
+    held = []
+    page.route("**/public-link-policy", lambda route: held.append(route))
+    page.evaluate(d["open"])
+    dialog, types = page.locator(d["dialog"]), page.locator(d["place"])
+    expect(types).to_contain_text("Loading")
+    if first == "failed":
+        held[0].fulfill(**failed)
+        expect(dialog.locator(".list-not-loaded")).to_be_visible(timeout=15000)
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    page.evaluate("(known) => { keepPflPolicy(known); }", d["yes"])
+    page.evaluate(d["open"].replace("state._pflPolicy = null;", ""))
+    expect(types).to_contain_text(TAG["name"])
+    if first != "failed":
+        held[0].fulfill(**failed)
+        page.wait_for_timeout(500)
+    expect(types).to_have_value(TAG["id"])
+    expect(types).to_be_enabled()
+    expect(page.locator(d["button"])).to_be_enabled()
+    expect(dialog.locator(".list-not-loaded")).to_have_count(0)
+    assert len(held) == 1, "what is known was asked for again"
+
+
 # ------------------------------------------------------------------------------------- the copy of a link
 
 KEY = {"has_keypair": True, "public_key": "stand-in"}

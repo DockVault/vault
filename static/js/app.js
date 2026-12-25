@@ -178,8 +178,9 @@ async function listFor(place, path, text, again) {
 
 // What a dialog needs before it can go on, in ``place`` (the list to choose from, or a line of text): until it is known
 // ``button`` waits, and where it did not come the dialog says so under the place, with a way to ask again (``again``).
-// Answers what is known, or null; the caller fills the place and lets go of the button.
-async function knownFor(place, button, path, refused, text, again) {
+// Answers what is known, or null; the caller fills the place and lets go of the button. ``kept``: the answer, where the
+// page has it already. It is not asked for then, and what an earlier question left in the place goes all the same.
+async function knownFor(place, button, path, refused, text, again, kept = null) {
     const mine = askedFor(place);
     const say = (words) => {
         if (place.tagName !== 'SELECT' || !mine()) return;
@@ -193,7 +194,7 @@ async function knownFor(place, button, path, refused, text, again) {
     if (before) before.remove();
     if (button) button.disabled = true;
     say('Loading…');
-    const got = await askKnown(path, refused, { onBusy: () => say(LIST_STILL_COMING) });
+    const got = kept ? { known: kept } : await askKnown(path, refused, { onBusy: () => say(LIST_STILL_COMING) });
     if (!mine()) return null;
     if (!got.lost) {
         const next = place.tagName === 'SELECT' ? place : button;
@@ -29629,12 +29630,10 @@ async function openPublicFileLink(vaultId, targetType, targetId, targetName) {
 // The link types for ``target``, which the open dialog is for; Create waits for them.
 async function showPflTypes(target) {
     const sel = _pflEl('pfl-tag');
-    if (!state._pflPolicy) {
-        const policy = await knownFor(sel, _pflEl('pfl-create'), '/public-link-policy', PFL_OFF,
-            'The link types could not be loaded.', () => showPflTypes(target));
-        if (!policy) return;
-        keepPflPolicy(policy);
-    }
+    const policy = await knownFor(sel, _pflEl('pfl-create'), '/public-link-policy', PFL_OFF,
+        'The link types could not be loaded.', () => showPflTypes(target), state._pflPolicy);
+    if (!policy) return;
+    keepPflPolicy(policy);
     if (state._pflTarget !== target) return;
     sel.replaceChildren();
     const { targetType } = target;
