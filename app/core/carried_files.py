@@ -1,0 +1,106 @@
+"""A file copied or moved by the browser between two vaults of which at least one is zero-knowledge.
+
+The server cannot make such a copy: it cannot read what a zero-knowledge vault holds, nor write what one may hold. So
+the browser reads the file (the download route), opens or encrypts it, and stores it in the other vault as an upload
+(static/js/between-vaults.js). The server is asked twice about it:
+
+* before, POST /vaults/{vault_id}/files/{file_id}/carry: whether this may be done at all (carry_refusal), and how long
+  the file is, as stored and as a person knows it;
+* after, POST .../carried: the copy is stored. It is recorded, and for a move the original is removed, only while the
+  copy stands and only when the server itself finds the two equally long (lengths).
+
+The second one gives nobody a right they lack: removing the original asks for the same rights as deleting it. Its checks
+are there so that a page with a fault, or a copy that ended half way, never costs anyone the only whole file.
+
+What a person who downloads a file and uploads it by hand can do is not stopped here; the settings' own text says so.
+"""
+from __future__ import annotations
+
+from typing import NamedTuple, Optional
+
+from app.core.upload_attempt_header import V2_CONTENT_HEADER_BYTES, V2_CONTENT_PREFIX
+
+# What each piece of a version-2 zero-knowledge file has beside the plaintext: a 12-byte nonce and a 16-byte tag. The
+# older kind is one such piece without a header.
+SEAL_BYTES = 28
+CHUNK_LEAST, CHUNK_MOST = 4096, 8 * 1024 * 1024
+
+BOTH_ORDINARY = "Neither of these is a zero-knowledge vault. Copy or move the file the usual way."
+SAME_VAULT_MOVE = "The file is in this vault already. Move it to the other folder the usual way."
+OWN_PASSWORD = "This file has a password of its own, which a copy would lose. It was left where it is."
+NOT_ALLOWED = ("Files of a zero-knowledge vault may not be copied or moved to an ordinary vault. An administrator "
+               "decided this.")
+MUST_STAY = "You have to keep your files in zero-knowledge vaults, so this file cannot go to an ordinary one."
+UNREADABLE = "This file is damaged where it is now, so it was not copied."
+SIZES_DIFFER = ("The copy is not as long as the original, so nothing was removed. Both are still there: delete the "
+                "copy and try again.")
+CHANGED = "The original is not the file that was copied any more, so nothing was removed. Both are still there."
+NO_COPY = "The copy is not in the vault it went to any more, so nothing was removed. The file is still where it was."
+
+
+class Lengths(NamedTuple):
+    stored: int                 # as the server keeps and sends it
+    plain: int                  # as a person knows it
+
+
+def zero_knowledge(vault) -> bool:
+    return getattr(vault, "type", "standard") == "zero_knowledge"
+
+
+def plain_length(stored: int, head: bytes) -> Optional[int]:
+    """How long the plaintext of a zero-knowledge file is, from its stored length and its first 28 bytes, which nothing
+    seals and no key is needed for. None where no file of either format has that length."""
+    if head[:len(V2_CONTENT_PREFIX)] != V2_CONTENT_PREFIX:
+        return stored - SEAL_BYTES if stored >= SEAL_BYTES else None
+    if len(head) < V2_CONTENT_HEADER_BYTES:
+        return None
+    chunk = int.from_bytes(head[8:12], "big")
+    if not CHUNK_LEAST <= chunk <= CHUNK_MOST:
+        return None
+    body, each = stored - V2_CONTENT_HEADER_BYTES, chunk + SEAL_BYTES
+    if body < SEAL_BYTES:
+        return None
+    pieces = (body + each - 1) // each
+    if body - (pieces - 1) * each < SEAL_BYTES or (pieces > 1 and body - (pieces - 1) * each == SEAL_BYTES):
+        return None             # a last piece too short to be one, or an empty one after others
+    return body - pieces * SEAL_BYTES
+
+
+def lengths(file, vault, storage_root) -> Optional[Lengths]:
+    """Both lengths of a stored file; None where it cannot be told (damaged, or its bytes are missing)."""
+    stored = int(file.size_bytes or 0)
+    if not zero_knowledge(vault):
+        return Lengths(stored, stored)
+    try:
+        with open(storage_root / file.storage_path, "rb") as blob:
+            head = blob.read(V2_CONTENT_HEADER_BYTES)
+    except OSError:
+        return None
+    plain = plain_length(stored, head)
+    return None if plain is None else Lengths(stored, plain)
+
+
+def carry_refusal(db, user, source, dest, *, action: str, must_use_zero_knowledge) -> Optional[str]:
+    """Why ``user`` may not have a file carried from the vault ``source`` to ``dest``, or None. Asked before and after.
+    The rights on each vault are the caller's to ask; ``must_use_zero_knowledge()`` is asked only where it matters."""
+    from app.core import rooms, zero_knowledge_leaving_settings
+    if not zero_knowledge(source) and not zero_knowledge(dest):
+        return BOTH_ORDINARY
+    same = str(source.id) == str(dest.id)
+    if same and action == "move":
+        return SAME_VAULT_MOVE
+    # As for a copy the server makes (VaultService._stream_copy_file_record).
+    if source.room_id is not None and not same:
+        if dest.room_id != source.room_id:
+            return rooms.STAYS_IN_ROOM
+        why = rooms.copy_refusal(db, user, source, dest)
+        if why:
+            return why
+    if rooms.download_refused(db, user, source.id):
+        return rooms.PREVIEW_ONLY
+    if zero_knowledge(source) and not zero_knowledge(dest):
+        if must_use_zero_knowledge():
+            return MUST_STAY
+        if not zero_knowledge_leaving_settings.may_leave():
+            return NOT_ALLOWED
+    return None

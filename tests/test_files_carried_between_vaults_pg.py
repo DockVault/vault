@@ -1,0 +1,372 @@
+"""A file the browser copies or moves between vaults of which one is zero-knowledge, on a real PostgreSQL in a throwaway
+container (docker): the two routes the browser asks, POST /vaults/{id}/files/{id}/carry before it reads the file and
+.../carried once its copy is stored (app/core/carried_files.py).
+
+The server cannot compare what is in the two files. What it holds to instead: the original is removed only while the
+copy stands and only when both are equally long, decided by the server's own look at both, in the transaction that
+removes it. So whatever stops in between, the file is in one of the two vaults or in both, never in neither.
+"""
+import threading
+import uuid
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import text
+
+from _async_run import run_coroutine
+from test_a_hold_keeps_the_files_its_messages_point_at_pg import (  # noqa: F401
+    _approve, _held_commit, _kept, _live, _Run, _store, _waits, held, server, world)
+from test_chat_references import channel  # noqa: F401
+from test_host_accounts import _person
+from test_rooms_core import _me, _own_vault, deal, place  # noqa: F401
+from app.api import api_server as api
+from app.core import carried_files, endpoint_permissions, zero_knowledge_leaving_settings as leaving
+from app.core import models as m
+from app.core.authorization import PermissionDeniedError
+from app.services import vault_service as vs
+
+pytestmark = [pytest.mark.unit, pytest.mark.docker]
+
+CHUNK = 4096
+
+
+def _bare(route):
+    while hasattr(route, "__wrapped__"):
+        route = route.__wrapped__
+    return route
+
+
+def _request():
+    return SimpleNamespace(headers={}, client=None, state=SimpleNamespace(), scope={}, cookies={})
+
+
+def _sealed_vault(w, who, name="Sealed"):
+    vault = _own_vault(w, who, name)
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE vaults SET type = 'zero_knowledge' WHERE id = :v"), {"v": vault})
+    return vault
+
+
+def _sealed_bytes(plain, chunk=CHUNK):
+    """The bytes of a version-2 zero-knowledge file of ``plain`` bytes, as long as a browser makes them."""
+    pieces = max(1, -(-plain // chunk))
+    return b"DVZ2\x02\x04\0\0" + chunk.to_bytes(4, "big") + b"t" * 16 + b"s" * (plain + 28 * pieces)
+
+
+def _put(w, vault, who, content):
+    """A file whose stored bytes are ``content``: its id and where they are."""
+    fid = uuid.uuid4()
+    where = w.storage / str(vault) / str(fid)
+    where.parent.mkdir(exist_ok=True)
+    where.write_bytes(content)
+    with w.factory() as db:
+        db.add(m.File(id=fid, vault_id=vault, size_bytes=len(content), storage_path=f"{vault}/{fid}", uploaded_by=who,
+                      name_bi=uuid.uuid4().hex, encryption_metadata={"key_version": 3}))
+        db.commit()
+    return fid, where
+
+
+@pytest.fixture(autouse=True)
+def asked_of_the_role(monkeypatch):
+    """What a role may do is not seeded in this database: every one asked for is given, and noted."""
+    asked = []
+    monkeypatch.setattr(endpoint_permissions, "check_endpoint_permission",
+                        lambda db, user, group, context=None: asked.append(group) or True)
+    return asked
+
+
+@pytest.fixture
+def w(world):  # noqa: F811
+    """otto's ordinary vault with a file of 64 bytes, and his zero-knowledge vault with one of 10000."""
+    world.otto, world.uma = _person(world, "otto"), _person(world, "uma")
+    world.plain, world.sealed = _own_vault(world, world.otto), _sealed_vault(world, world.otto)
+    world.file, world.blob = _store(world, world.plain, world.otto, "contract.pdf")
+    world.secret, world.secret_blob = _put(world, world.sealed, world.otto, _sealed_bytes(10000))
+    return world
+
+
+def _ask(w, route, vault, fid, body, who=None, session=None):
+    """What the route answers, or (status, reason or sentence) of its refusal."""
+    def run(db):
+        try:
+            return run_coroutine(_bare(route)(vault_id=vault, file_id=fid, body=body, request=_request(),
+                                              current_user=_me(db, who or w.otto), db=db, x_vault_password=None,
+                                              x_dest_vault_password=None))
+        except HTTPException as refused:
+            more = getattr(refused, "more", {})
+            return refused.status_code, more.get("reason") or refused.detail
+        except PermissionDeniedError as refused:
+            return 403, str(refused)
+    if session is not None:
+        return run(session)
+    with w.factory() as db:
+        return run(db)
+
+
+def _carry(w, vault, fid, dest, action="copy", who=None):
+    return _ask(w, api.carry_file, vault, fid, api.CarriedFile(dest_vault_id=dest, action=action), who)
+
+
+def _carried(w, vault, fid, dest, new, size, action="move", who=None, session=None):
+    return _ask(w, api.file_was_carried, vault, fid,
+                api.CarriedOver(dest_vault_id=dest, new_file_id=new, size=size, action=action), who, session)
+
+
+def _actions(w, *names):
+    with w.engine.connect() as c:
+        rows = c.execute(text("SELECT action, status, details FROM audit_logs WHERE action = ANY(:n) "
+                              "ORDER BY timestamp"), {"n": list(names)}).all()
+    return [(row.action, row.status, row.details) for row in rows]
+
+
+ROWS = ("file_copy", "file_move", "file_leaving_zero_knowledge", "file_copied_to_ordinary", "file_moved_to_ordinary")
+
+
+# --------------------------------------------------------------------------- before the copy
+
+def test_what_the_browser_is_told_to_read_a_file(w):
+    assert _carry(w, w.sealed, w.secret, w.plain) == {
+        "size": 10000, "stored_size": 28 + 10000 + 3 * 28, "key_version": 3, "mime_type": None}
+    assert _carry(w, w.plain, w.file, w.sealed) == {
+        "size": 64, "stored_size": 64, "key_version": None, "mime_type": "application/pdf"}
+
+
+def test_leaving_for_an_ordinary_vault_is_in_the_activity_before_a_byte_is_read_and_the_rest_is_not(w):
+    """Mutation: the row written only once the copy is stored: a copy that never says it is done was seen by nobody."""
+    _carry(w, w.plain, w.file, w.sealed, "move")
+    other = _sealed_vault(w, w.otto, "Another")
+    _carry(w, w.sealed, w.secret, other, "move")
+    assert _actions(w, *ROWS) == []
+    _carry(w, w.sealed, w.secret, w.plain, "move")
+    ((action, status, details),) = _actions(w, *ROWS)
+    assert (action, status) == ("file_leaving_zero_knowledge", "authorized")
+    assert details["vault_id"] == str(w.sealed) and details["dest_vault_id"] == str(w.plain)
+
+
+def test_a_move_asks_for_the_right_to_delete_as_a_deletion_does(w, asked_of_the_role):
+    """The route's own mark asks for the right to download. Mutation: the other not asked for a move: caught."""
+    copy, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    _carry(w, w.plain, w.file, w.sealed)
+    _carried(w, w.plain, w.file, w.sealed, copy, 64, "copy")
+    assert asked_of_the_role == []
+    _carry(w, w.plain, w.file, w.sealed, "move")
+    _carried(w, w.plain, w.file, w.sealed, copy, 64)
+    assert asked_of_the_role == ["FILE_DELETE", "FILE_DELETE"]
+
+
+def test_a_file_that_is_gone_or_has_a_password_of_its_own_or_is_damaged_is_not_carried(w):
+    assert _carry(w, w.sealed, uuid.uuid4(), w.plain)[0] == 404
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE files SET password_hash = 'x' WHERE id = :f"), {"f": w.file})
+    assert _carry(w, w.plain, w.file, w.sealed) == (409, "file_password")
+    broken, _where = _put(w, w.sealed, w.otto, _sealed_bytes(10000)[:28 + CHUNK + 28 + 5])
+    assert _carry(w, w.sealed, broken, w.plain) == (409, "unreadable")
+    w.secret_blob.unlink()
+    assert _carry(w, w.sealed, w.secret, w.plain) == (409, "unreadable")
+
+
+def test_what_the_server_copies_itself_is_not_carried(w):
+    second = _own_vault(w, w.otto, "Second")
+    assert _carry(w, w.plain, w.file, second) == (403, carried_files.BOTH_ORDINARY)
+    assert _carry(w, w.sealed, w.secret, w.sealed, "move") == (403, carried_files.SAME_VAULT_MOVE)
+    assert _carry(w, w.sealed, w.secret, w.sealed, "copy")["size"] == 10000
+
+
+def test_nobody_takes_a_file_out_of_a_vault_they_cannot_read_or_into_one_they_cannot_write_to(w):
+    hers = _sealed_vault(w, w.uma, "Hers")
+    assert _carry(w, w.sealed, w.secret, hers, who=w.uma)[0] in (403, 404)
+    assert _carry(w, w.sealed, w.secret, hers)[0] in (403, 404)
+    # A reader of the vault may copy a file, not move it.
+    with w.factory() as db:
+        db.execute(m.vault_members.insert().values(vault_id=w.sealed, user_id=w.uma, read_permission=True))
+        db.commit()
+    assert _carry(w, w.sealed, w.secret, hers, who=w.uma)["size"] == 10000
+    assert _carry(w, w.sealed, w.secret, hers, "move", who=w.uma)[0] == 403
+    # And a reader of the destination puts nothing there.
+    with w.factory() as db:
+        db.execute(m.vault_members.insert().values(vault_id=hers, user_id=w.otto, read_permission=True))
+        db.commit()
+    assert _carry(w, w.sealed, w.secret, hers)[0] == 403
+
+
+@pytest.mark.parametrize("step", ["before", "after"])
+def test_files_leave_a_zero_knowledge_vault_only_where_the_deployment_allows_it(w, monkeypatch, step):
+    """Asked at both steps, by the server. Mutations: the setting not asked; the rule that zero-knowledge is required
+    not asked; either asked of a copy that stays among zero-knowledge vaults: caught."""
+    copy, _blob = _put(w, w.plain, w.otto, b"x" * 10000)
+    other = _sealed_vault(w, w.otto, "Another")
+    kept, _blob = _put(w, other, w.otto, _sealed_bytes(10000))
+
+    def out(dest=w.plain, new=copy):
+        return (_carry(w, w.sealed, w.secret, dest) if step == "before"
+                else _carried(w, w.sealed, w.secret, dest, new, 10000, "copy"))
+    assert isinstance(out(), dict)
+    monkeypatch.setattr(leaving, "may_leave", lambda: False)
+    assert out() == (403, carried_files.NOT_ALLOWED)
+    assert isinstance(out(other, kept), dict), "a copy that stays among zero-knowledge vaults is refused"
+    monkeypatch.setattr(leaving, "may_leave", lambda: True)
+    monkeypatch.setattr(api, "_user_must_use_zk", lambda db, user: True)
+    assert out() == (403, carried_files.MUST_STAY)
+    assert isinstance(out(other, kept), dict)
+
+
+# --------------------------------------------------------------------------- after the copy
+
+def test_a_move_removes_the_original_and_says_where_it_went(w):
+    copy, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    assert _carried(w, w.plain, w.file, w.sealed, copy, 64) == {"message": "File moved", "id": str(copy)}
+    assert (_live(w, w.file), _live(w, copy), w.blob.exists()) == (0, 1, False)
+    ((action, status, details),) = _actions(w, *ROWS)
+    assert (action, status, details["new_file_id"], details["via"]) == ("file_move", "success", str(copy), "browser")
+
+
+@pytest.mark.parametrize("action, row, stands", [("move", "file_moved_to_ordinary", 0),
+                                                 ("copy", "file_copied_to_ordinary", 1)])
+def test_out_to_an_ordinary_vault_the_activity_says_who_can_open_it(w, action, row, stands):
+    from app.core import audit_catalog
+    copy, _blob = _put(w, w.plain, w.otto, b"x" * 10000)
+    assert _carried(w, w.sealed, w.secret, w.plain, copy, 10000, action)["id"] == str(copy)
+    assert _live(w, w.secret) == stands
+    ((said, _status, details),) = _actions(w, *ROWS)
+    assert said == row and details["vault_id"] == str(w.sealed)
+    assert "where administrators can open it" in audit_catalog.label_for(row)
+
+
+@pytest.mark.parametrize("copied, read, reason", [
+    (63, 64, "sizes_differ"),                 # the copy ended early
+    (65, 64, "sizes_differ"),
+    (63, 63, "original_changed"),             # the page began with another length: not the file that stands there
+    (0, 64, "sizes_differ"),
+])
+def test_an_original_not_as_long_as_its_copy_stays(w, copied, read, reason):
+    """Mutations: only the page's word taken for the length; the stored lengths compared, which never agree: caught."""
+    copy, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(copied))
+    assert _carried(w, w.plain, w.file, w.sealed, copy, read) == (409, reason)
+    assert (_live(w, w.file), _live(w, copy)) == (1, 1) and w.blob.exists()
+    assert _actions(w, *ROWS) == []
+
+
+def test_only_this_persons_own_copy_in_that_vault_counts(w):
+    """Mutation: any file in the vault taken for the copy: an original is removed for a file somebody else stored."""
+    with w.factory() as db:
+        db.execute(m.vault_members.insert().values(vault_id=w.sealed, user_id=w.uma, read_permission=True,
+                                                   write_permission=True))
+        db.commit()
+    hers, _blob = _put(w, w.sealed, w.uma, _sealed_bytes(64))
+    elsewhere, _blob = _put(w, _sealed_vault(w, w.otto, "Another"), w.otto, _sealed_bytes(64))
+    for not_it in (hers, elsewhere, uuid.uuid4(), w.file):
+        assert _carried(w, w.plain, w.file, w.sealed, not_it, 64) == (409, "copy_gone")
+    assert _live(w, w.file) == 1
+
+
+def test_a_second_try_and_somebody_elses_move_find_the_original_gone(w):
+    first, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    second, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    assert "already_gone" not in _carried(w, w.plain, w.file, w.sealed, first, 64)
+    assert _carried(w, w.plain, w.file, w.sealed, first, 64)["already_gone"] is True
+    assert _carried(w, w.plain, w.file, w.sealed, second, 64)["already_gone"] is True
+    assert (_live(w, first), _live(w, second)) == (1, 1)
+    assert [row[0] for row in _actions(w, *ROWS)] == ["file_move"]
+
+
+# --------------------------------------------------------------------------- at once, and stopped in the middle
+
+def test_two_moves_of_one_file_at_once_leave_both_copies_and_remove_it_once(w):
+    """Mutation: the original looked for outside the lock only: the second deletes what is gone, an internal error."""
+    first, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    second, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    reached, go = threading.Event(), threading.Event()
+
+    def one():
+        with w.factory() as db:
+            adjust = vs.VaultService._adjust_vault_totals_by_id
+
+            def deletes(self, *args, **kwargs):
+                _held_commit(db, reached, go)
+                return adjust(self, *args, **kwargs)
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(vs.VaultService, "_adjust_vault_totals_by_id",
+                              lambda self, *a, **k: (deletes if self.db is db else adjust)(self, *a, **k))
+                answer = _carried(w, w.plain, w.file, w.sealed, first, 64, session=db)
+            return answer
+    a = _Run(one)
+    assert reached.wait(60)
+    b = _Run(lambda: _carried(w, w.plain, w.file, w.sealed, second, 64))
+    _waits(b)
+    go.set()
+    said = [a.done(), b.done()]
+    assert [("already_gone" in answer) for answer in said] == [False, True], said
+    assert (_live(w, w.file), _live(w, first), _live(w, second)) == (0, 1, 1)
+    assert len(_actions(w, "file_move")) == 1
+
+
+def test_a_copy_deleted_as_the_original_goes_keeps_the_original(w, monkeypatch):
+    """Between the server's look at the copy and the removal. Mutation: the removal not bound to the copy: in neither
+    vault, caught."""
+    copy, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    real = vs.VaultService.deletion_of_file
+
+    def meanwhile(self, *args, **kwargs):
+        with w.engine.begin() as c:
+            c.execute(text("DELETE FROM files WHERE id = :f"), {"f": copy})
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(vs.VaultService, "deletion_of_file", meanwhile)
+    assert _carried(w, w.plain, w.file, w.sealed, copy, 64) == (409, "copy_gone")
+    assert _live(w, w.file) == 1 and w.blob.exists()
+
+
+class _Killed(BaseException):
+    """The process ended here."""
+
+
+@pytest.mark.parametrize("moment", ["at the door", "before the removal", "with the row removed, not saved",
+                                    "saved, before the bytes go"])
+def test_a_server_killed_at_any_step_of_the_removal_leaves_the_file_somewhere(w, monkeypatch, moment):
+    copy, blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+
+    def dies(*_args, **_kwargs):
+        raise _Killed(moment)
+    owner, step = {"at the door": (carried_files, "lengths"),
+                   "before the removal": (vs.VaultService, "deletion_of_file"),
+                   "with the row removed, not saved": (vs.VaultService, "_adjust_vault_totals_by_id"),
+                   "saved, before the bytes go": (vs.VaultService, "_what_no_hold_keeps")}[moment]
+    with monkeypatch.context() as until_then:
+        until_then.setattr(owner, step, dies)
+        with pytest.raises(_Killed):
+            _carried(w, w.plain, w.file, w.sealed, copy, 64)
+    assert _live(w, copy) == 1 and blob.exists(), "the copy is there whatever happened"
+    saved = moment == "saved, before the bytes go"
+    assert _live(w, w.file) == (0 if saved else 1)
+    # Asked again, as the page does when no answer came: the move ends.
+    answer = _carried(w, w.plain, w.file, w.sealed, copy, 64)
+    assert answer.get("already_gone", False) is saved and _live(w, w.file) == 0
+
+
+def test_a_held_vault_keeps_the_original_of_a_move_and_says_that_it_was_moved(held):  # noqa: F811
+    """Mutation: the removal said to be an ordinary deletion: the case reads that somebody deleted it, caught."""
+    w = held
+    file, blob = _store(w, w.outside, w.otto, "contract.pdf")
+    sealed = _sealed_vault(w, w.otto)
+    copy, _blob = _put(w, sealed, w.otto, _sealed_bytes(64))
+    _approve(w, [], vaults=[w.outside])
+    assert _carried(w, w.outside, file, sealed, copy, 64)["message"] == "File moved"
+    assert (_live(w, file), _kept(w, file)) == (0, "moved") and blob.exists()
+
+
+# --------------------------------------------------------------------------- how long a sealed file is
+
+@pytest.mark.parametrize("plain", [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK, 3 * CHUNK + 17])
+def test_the_length_of_a_sealed_file_is_told_from_its_outside(plain):
+    stored = _sealed_bytes(plain)
+    assert carried_files.plain_length(len(stored), stored[:28]) == plain
+    assert carried_files.plain_length(plain + 28, b"\x07" * 28) == plain                 # the older kind
+
+
+def test_a_length_no_sealed_file_has_is_not_guessed_at():
+    head = _sealed_bytes(10)[:28]
+    for stored in (28, 55, 28 + CHUNK + 28 + 1, 28 + CHUNK + 28 + 28):
+        assert carried_files.plain_length(stored, head) is None, stored
+    assert carried_files.plain_length(1000, head[:20]) is None
+    assert carried_files.plain_length(1000, head[:8] + (12).to_bytes(4, "big") + head[12:]) is None
+    assert carried_files.plain_length(27, b"\x07" * 27) is None

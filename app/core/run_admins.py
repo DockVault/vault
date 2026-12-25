@@ -430,7 +430,7 @@ SETTINGS_OPEN = {
     "which kind of vault people make, and how their browsers treat its password": (
         "zero_knowledge_enabled", "force_zero_knowledge", "default_zero_knowledge_entitled",
         "standard_vault_allowed_groups", "zk_exempt_departments", "zk_idle_lock_minutes",
-        "force_no_remember_vault_password"),
+        "force_no_remember_vault_password", "zero_knowledge_files_may_leave"),
     "what a temporary credential may carry: only the person makes one, and only they are shown its password": (
         "temp_passcodes_enabled", "temp_passcode_one_time_default", "temp_passcode_single_vault_only",
         "temp_passcode_allow_custom", "temp_passcode_min_length", "temp_passcode_require_uppercase",

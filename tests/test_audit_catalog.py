@@ -79,6 +79,10 @@ COMPUTED = {
                                                                     "device_secret_reuse_suspend"),
     ("app/api/api_server.py", "pause_receiver",
      "'receiver_pause' if want else 'receiver_resume'"): ("receiver_pause", "receiver_resume"),
+    # A file that a browser copied or moved to another vault (POST .../carried).
+    ("app/api/api_server.py", "_record",
+     "('file_moved_to_ordinary' if leaves else 'file_move') if move else 'file_copied_to_ordinary' "
+     "if leaves else 'file_copy'"): ("file_moved_to_ordinary", "file_move", "file_copied_to_ordinary", "file_copy"),
     ("app/sftp/sftp_server.py", "rename",
      "'file_rename' if f is not None else 'folder_rename'"): ("file_rename", "folder_rename"),
     # The audit of a request on a link, made by _link_audit for the action it is given.

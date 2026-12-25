@@ -167,6 +167,21 @@ def test_a_fresh_volume_set_keeps_what_people_see_about_each_other_as_the_old_en
     assert list(env) == list(PEOPLE_ENV)
 
 
+def test_a_fresh_volume_set_keeps_whether_files_may_leave_zero_knowledge_vaults():
+    """app/core/zero_knowledge_leaving_settings.py. Mutation: the line not carried over: a refusal set in .env is lost
+    with the new volume set."""
+    assert dv.ZK_FILES_ENV_KEYS == ("ZERO_KNOWLEDGE_FILES_MAY_LEAVE",)
+    old = {"ZERO_KNOWLEDGE_FILES_MAY_LEAVE": "false"}
+    written = dv.parse_env("\n".join(_lines(dv.new_set_config(old, "prefix-1", "dep-1"))))
+    assert written.get("ZERO_KNOWLEDGE_FILES_MAY_LEAVE") == "false"
+    plain = _lines(dv.new_set_config({}, "prefix-1", "dep-1"))
+    assert not [line for line in plain if line.startswith("ZERO_KNOWLEDGE_FILES_MAY_LEAVE=")], plain
+    from app.core import settings_registry, zero_knowledge_leaving_settings as leaving
+    assert settings_registry.spec_for(leaving.KEY).default is True
+    assert re.findall(r"^#? ?ZERO_KNOWLEDGE_FILES_MAY_LEAVE=.*$", _example(), re.M) == [
+        "# ZERO_KNOWLEDGE_FILES_MAY_LEAVE=true"]
+
+
 def test_a_fresh_volume_set_keeps_the_deployment_profile_as_the_old_env_set_it():
     assert dv.PROFILE_ENV_KEYS == ("DEPLOYMENT_PROFILE",)
     old = {"DEPLOYMENT_PROFILE": "personal"}

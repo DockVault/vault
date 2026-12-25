@@ -18,8 +18,8 @@ A change that deletes data sooner waits before it applies, and any administrator
 (app/core/setting_changes.py); every administrator is told of every change. Changing a value asks for the fixed
 step-up the setting names (SettingSpec.step_up: ``admin.retention.write`` for each setting of the Records page but
 the detection modes, which name ``admin.detection.write``, and the crypto policy's, which name
-``admin.crypto_policy.write``; ``admin.chat.write`` for each setting of the Chat page; ``admin.people.write`` for the
-one of Accounts & Access), the password every time plus any second factor the account has enrolled,
+``admin.crypto_policy.write``; ``admin.chat.write`` for each setting of the Chat page; ``admin.people.write`` for those
+of Accounts & Access), the password every time plus any second factor the account has enrolled,
 which no setting of the step-up matrix weakens. A refused change is answered 400 with the reason; a module
 that keeps a record of the refusals of its own settings is handed it first
 (setting_changes.REFUSAL_RECORDERS: a detection mode asked to block, app/core/tripwire.py).

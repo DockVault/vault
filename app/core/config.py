@@ -327,6 +327,9 @@ class Settings(BaseSettings):
     # Whether people may give themselves a photo and see each other's (app/core/profile_photo_settings.py), the same
     # way; its group is people.
     profile_photos_enabled: bool = Field(default=True)
+    # Whether files may be copied and moved from zero-knowledge vaults to ordinary ones
+    # (app/core/zero_knowledge_leaving_settings.py), the same way; its group is zero_knowledge_files.
+    zero_knowledge_files_may_leave: bool = Field(default=True)
 
     # Security Configuration (loaded from credential_manager)
     encryption_key: str = Field(

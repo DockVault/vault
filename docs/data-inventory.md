@@ -1804,3 +1804,21 @@ write-ahead log and the output Docker keeps are out of its reach:
 [the hardening guide](guides/hardening.md#a-vault-that-keeps-no-addresses) says what to do about each.
 
 With `false`, the default, nothing of this applies.
+
+Files copied and moved between two vaults of which one is zero-knowledge:
+
+- The browser reads the file from the one vault, opens it there where that vault is zero-knowledge, encrypts it again
+  where the other one is, and uploads it. The file is in the page's memory a part at a time and nowhere else in the
+  browser: not in its storage, and a copy that was under way when the page is left is not taken up again.
+- The server never has the content, the name or a key of a zero-knowledge vault for it. It is told which file goes to
+  which vault and folder, and afterwards which file the copy is and how long the plaintext is. It keeps none of that
+  but the rows below.
+- **A file taken from a zero-knowledge vault to an ordinary one** is from then on a file of an ordinary vault: the
+  server can read it, and so can an administrator. The web app says so before each such copy or move. A copy of the
+  database or the files made earlier, such as a backup, holds what it held.
+- The activity log: `file_copy` or `file_move` for a file that was copied or moved between two such vaults, and
+  `file_copied_to_ordinary` or `file_moved_to_ordinary` where it left a zero-knowledge vault for an ordinary one. That
+  one has a row before its first byte is read, too: `file_leaving_zero_knowledge`. Each names who asked, the address,
+  the file and both vaults by id, and never the name of a file.
+- The setting `zero_knowledge_files_may_leave` (`ZERO_KNOWLEDGE_FILES_MAY_LEAVE`, on; Settings, Accounts & Access)
+  says whether that is allowed at all. It holds no personal data; a change of it is recorded with both values.

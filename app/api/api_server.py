@@ -23,7 +23,7 @@ if __name__ == "__main__":
     warnings.filterwarnings("ignore", category=DeprecationWarning, module="__main__")
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, NamedTuple, Optional, Union
+from typing import Any, Dict, List, Literal, NamedTuple, Optional, Union
 import asyncio
 import contextlib
 import dataclasses
@@ -78,6 +78,7 @@ from app.core import one_at_a_time
 from app.core.link_attempts import LOCKED_DETAIL, LinkAttempts
 from app.core.addresses import (address_for_record, current_address_for_record, is_bound_to, place_to_bind,
                                 throttle_subject, throttle_subjects)
+from app.core import zero_knowledge_leaving_settings
 from app.core import zero_knowledge_rules as zk_rules
 from app.core import redis_guard
 from app.core import removal_notes
@@ -104,6 +105,7 @@ from app.core import account_limits
 from app.core import key_notice
 from app.core import settings_store
 from app.core import rooms as rooms_core
+from app.core import carried_files
 from app.core import contacts
 from app.core import file_expiry
 from app.core import item_names
@@ -11090,16 +11092,25 @@ async def get_zk_enabled(
           zk-status read them.
       - encryption_key: whether the caller has their encryption key, still has to set it
           up, or is offered none (app/core/key_notice.py); left out for a temporary
-          credential."""
+          credential.
+      - files_may_leave_zero_knowledge: whether the caller may copy or move a file out of a
+          zero-knowledge vault into an ordinary one (app/core/carried_files.py), so the UI
+          offers it only then.
+      - run_as_a_service: whether this is a managing operator's deployment, where the people
+          who can open an ordinary vault's files are the operator's: the UI's words for it."""
     allowed = _allowed_vault_types()
     zk_allowed = "zero_knowledge" in allowed
     entitled = _zk_entitled(db, current_user)
     offered = _zk_enabled(db) and zk_allowed and entitled
+    from app.core import deployment_profile
     return {
         # Effective creatable state: ZK is offered only when both the plan/toggle enable
         # it AND the allowlist permits it, and to a caller whose account includes it.
         "zero_knowledge_enabled": offered,
         "must_use_zk": zk_allowed and entitled and _user_must_use_zk(db, current_user),
+        "files_may_leave_zero_knowledge": (zero_knowledge_leaving_settings.may_leave()
+                                           and not _user_must_use_zk(db, current_user)),
+        "run_as_a_service": deployment_profile.is_personal(),
         # The account's own extra: never to a temporary credential, which reads only whether it may make one
         # (zero_knowledge_enabled), not what its owner's account includes.
         **({} if account_limits.temporary(current_user) else {
@@ -35426,6 +35437,184 @@ async def move_file_endpoint(
     finally:
         if transfer_slot is not None:
             transfer_admission.release(transfer_slot)
+
+
+class CarriedFile(BaseModel):
+    """Where a file goes that the browser copies or moves itself, and which of the two it is."""
+    dest_vault_id: uuid.UUID
+    dest_folder_id: Optional[uuid.UUID] = None
+    action: Literal["copy", "move"]
+
+
+class CarriedOver(BaseModel):
+    """The copy the browser stored of a file, and how long the file was when it began, as a person knows it."""
+    dest_vault_id: uuid.UUID
+    new_file_id: uuid.UUID
+    size: int = Field(ge=0)
+    action: Literal["copy", "move"]
+
+
+def _may_carry(db, vault_service, user, vault_id, file_id, body, source_password, dest_password, *, folder=None):
+    """What both steps of a file the browser carries to another vault ask, in the order a copy's door asks it
+    (copy_file_endpoint): both vaults with their passwords, and for a move the right to delete, which removing the
+    original is; the file's scope before whether it is there. ``folder``: the destination's, asked before the copy
+    alone (after it the copy is stored, wherever it was put meanwhile). Returns (source, dest, file), file None where
+    it is gone."""
+    from app.core.endpoint_permissions import check_endpoint_permission
+    from app.core.temp_scope import require_cap
+    source = vault_service.get_vault(vault_id, user, source_password, require_password=True)
+    if body.action == "move":
+        check_endpoint_permission(db, user, "FILE_DELETE", {"vault_id": vault_id, "db": db})
+        require_cap(user, vault_id, "file.delete")
+        vault_service.permission_service.require_vault_permission(user, vault_id, VaultPermissionEnum.DELETE)
+    require_item_scope(db, user, vault_id, file_id)
+    dest = vault_service.get_vault(body.dest_vault_id, user, dest_password, require_password=True)
+    require_cap(user, body.dest_vault_id, "file.upload")
+    if folder is not None:
+        require_folder_scope(db, user, body.dest_vault_id, folder.dest_folder_id)
+        vault_service._dest_folder_or_raise(body.dest_vault_id, folder.dest_folder_id)
+        vault_service.permission_service.require_vault_permission(user, body.dest_vault_id, VaultPermissionEnum.WRITE)
+    why = carried_files.carry_refusal(db, user, source, dest, action=body.action,
+                                      must_use_zero_knowledge=lambda: _user_must_use_zk(db, user))
+    if why:
+        raise PermissionDeniedError(why)
+    file = db.query(File).filter(File.id == file_id, File.vault_id == vault_id, file_expiry.live_clause()).first()
+    return source, dest, file
+
+
+@app.post("/vaults/{vault_id}/files/{file_id}/carry")
+@require_endpoint_permission("FILE_DOWNLOAD")
+@require_vault_cap("file.download")
+async def carry_file(
+    vault_id: uuid.UUID,
+    file_id: uuid.UUID,
+    body: CarriedFile,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    x_vault_password: Optional[str] = Header(None),
+    x_dest_vault_password: Optional[str] = Header(None),
+):
+    """Whether the browser may copy or move this file to another vault itself, as it does where one of the two is
+    zero-knowledge (app/core/carried_files.py), and what it has to know to read it: how long the file is as a person
+    knows it and as it is stored, and under which of the vault's keys. The bytes are then read by the download route
+    and stored by an upload, each with its own checks. A file that leaves for an ordinary vault is recorded here,
+    before its first byte is read, so that the people of its vault see it whatever becomes of the copy."""
+    vault_service = VaultService(db, PermissionService(db))
+
+    def _admitted(user):
+        source, dest, file = _may_carry(db, vault_service, user, vault_id, file_id, body, x_vault_password,
+                                        x_dest_vault_password, folder=body)
+        if file is None:
+            raise HTTPException(status_code=404, detail="File not found in this vault")
+        if file.password_hash is not None:
+            raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.OWN_PASSWORD, {"reason": "file_password"})
+        long = carried_files.lengths(file, source, vault_service.storage_path)
+        if long is None:
+            raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.UNREADABLE, {"reason": "unreadable"})
+        meta = file.encryption_metadata if isinstance(file.encryption_metadata, dict) else {}
+        closed = carried_files.zero_knowledge(source)
+        answer = {"size": long.plain, "stored_size": long.stored,
+                  "key_version": (meta.get("key_version") or 1) if closed else None,
+                  "mime_type": None if closed else file.mime_type}
+        return answer, closed and not carried_files.zero_knowledge(dest)
+
+    answer, leaves = await _admitted_off_the_loop(db, _admitted, current_user)
+    if leaves:
+        AuditLogger(db).log_action(
+            action="file_leaving_zero_knowledge", status="authorized", user=current_user, resource_type="file",
+            resource_id=str(file_id),
+            details={"vault_id": str(vault_id), "source_vault_id": str(vault_id),
+                     "dest_vault_id": str(body.dest_vault_id), "action": body.action},
+            ip_address=get_client_ip(request))
+    return answer
+
+
+@app.post("/vaults/{vault_id}/files/{file_id}/carried")
+@require_endpoint_permission("FILE_DOWNLOAD")
+@require_vault_cap("file.download")
+async def file_was_carried(
+    vault_id: uuid.UUID,
+    file_id: uuid.UUID,
+    body: CarriedOver,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    x_vault_password: Optional[str] = Header(None),
+    x_dest_vault_password: Optional[str] = Header(None),
+):
+    """The browser stored its copy of this file in another vault (carry_file): it is recorded, and for a move the
+    original is removed, as any deletion removes a file (a legal hold keeps it, as moved).
+
+    Removed only while the copy stands, decided in the one transaction that deletes the original, and only when the
+    server finds the copy, the original and what the browser read all equally long. Otherwise nothing is removed and
+    the answer is a 409 that says so: ``sizes_differ``, ``original_changed`` or ``copy_gone``. An original that is
+    gone already (somebody else moved or deleted it, or this is the second try of a request whose answer was lost) is
+    said in the answer (``already_gone``)."""
+    vault_service = VaultService(db, PermissionService(db))
+    audit_logger = AuditLogger(db)
+    client_ip = get_client_ip(request)
+    move = body.action == "move"
+
+    def _admitted(user):
+        source, dest, file = _may_carry(db, vault_service, user, vault_id, file_id, body, x_vault_password,
+                                        x_dest_vault_password)
+        copy = db.query(File).filter(File.id == body.new_file_id, File.vault_id == dest.id,
+                                     file_expiry.live_clause()).first()
+        # Stored by the same account, or it is not this browser's copy: said as one that is not there.
+        if copy is None or str(copy.uploaded_by) != str(user.id) or copy.id == file_id:
+            raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.NO_COPY, {"reason": "copy_gone"})
+        require_item_scope(db, user, dest.id, copy.id)
+        if file is not None:
+            here = carried_files.lengths(file, source, vault_service.storage_path)
+            there = carried_files.lengths(copy, dest, vault_service.storage_path)
+            if here is None or here.plain != body.size:
+                raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.CHANGED, {"reason": "original_changed"})
+            if there is None or there.plain != here.plain:
+                raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.SIZES_DIFFER, {"reason": "sizes_differ"})
+        return file is not None, carried_files.zero_knowledge(source) and not carried_files.zero_knowledge(dest)
+
+    stands, leaves = await _admitted_off_the_loop(db, _admitted, current_user)
+    account = current_user.id
+
+    def _record():
+        audit_logger.log_action(
+            action=(("file_moved_to_ordinary" if leaves else "file_move") if move
+                    else ("file_copied_to_ordinary" if leaves else "file_copy")),
+            status="success", user=current_user, resource_type="file", resource_id=str(file_id),
+            details={"vault_id": str(vault_id), "source_vault_id": str(vault_id),
+                     "dest_vault_id": str(body.dest_vault_id), "new_file_id": str(body.new_file_id), "via": "browser"},
+            ip_address=client_ip)
+
+    if not move:
+        _record()
+        return {"message": "File copied", "id": str(body.new_file_id)}
+    if not stands:
+        return {"message": "The original was gone already", "id": str(body.new_file_id), "already_gone": True}
+
+    def _gone_now():
+        _record()
+        try:                                    # as a deletion is counted: monitoring never fails the move
+            from app.services.security_monitor import get_security_monitor
+            get_security_monitor(db).record_file_deletion(str(account), str(vault_id), file_count=1)
+        except Exception:  # noqa: BLE001
+            pass
+
+    try:
+        await _deleted_off_the_loop(db, vault_service.deletion_of_file(
+            file_id, current_user, reason="moved", while_stands=(body.dest_vault_id, body.new_file_id),
+            gone_now=_gone_now))
+    except FileNotFoundError:                   # between the look above and the deletion
+        db.rollback()
+        return {"message": "The original was gone already", "id": str(body.new_file_id), "already_gone": True}
+    except DestinationGoneError:
+        db.rollback()
+        raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.NO_COPY, {"reason": "copy_gone"}) from None
+    except removal_notes.ReadOnlyStorageError as e:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e))
+    return await _with_emptied_link_vault(db, {"message": "File moved", "id": str(body.new_file_id)}, vault_id,
+                                          current_user, request, key="source_vault_deleted")
 
 
 @app.post("/vaults/{vault_id}/folders/{folder_id}/move")

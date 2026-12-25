@@ -292,7 +292,8 @@
     // Then what the card with a person's details shows to other people (app/core/person_card_settings.py).
     const PEOPLE_GROUPS = [['people', null], ['person_card', 'What people see about each other', null,
         'A person\u2019s username and photo are always visible to whoever sees their name. Each person can hide the '
-        + 'rest from others under Who can find me.']];
+        + 'rest from others under Who can find me.'],
+        ['zero_knowledge_files', 'Files out of zero-knowledge vaults']];
 
     function renderGroups(box, groups) {
         if (!box || !S.data) return;

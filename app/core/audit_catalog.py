@@ -200,13 +200,21 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("temp_passcode_minted", "temp_credentials", "Vault passcode created", "notice"),
     AuditAction("temp_passcode_used", "temp_credentials", "Vault opened with a passcode", "info"),
     # Files and folders
+    # Out of a zero-knowledge vault into an ordinary one: asked for (before its first byte is read), and done.
+    AuditAction("file_copied_to_ordinary", "files",
+                "File copied to an ordinary vault, where administrators can open it",
+                "notice"),
     AuditAction("file_copy", "files", "File copied", "info"),
     AuditAction("file_delete", "files", "File deleted", "info", ("file_deleted",)),
     AuditAction("file_download", "files", "File download started", "info", ("file_downloaded",)),
     AuditAction("file_download_completed", "files", "File download finished", "info"),
     AuditAction("file_download_range", "files", "Part of a file downloaded", "info"),
     AuditAction("file_expired", "files", "File deleted at its expiry", "info", automatic=True),
+    AuditAction("file_leaving_zero_knowledge", "files",
+                "File going to an ordinary vault, where administrators can open it", "notice"),
     AuditAction("file_move", "files", "File moved", "info"),
+    AuditAction("file_moved_to_ordinary", "files", "File moved to an ordinary vault, where administrators can open it",
+                "notice"),
     # A preview: the file's content sent to the browser to be shown there (the preview, the text window). It
     # discloses the content as a download does and is gated and counted as one; the record says which it was.
     AuditAction("file_previewed", "files", "File sent to the browser for a preview", "info"),

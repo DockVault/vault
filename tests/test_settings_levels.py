@@ -69,10 +69,11 @@ def test_the_managed_settings_are_on_their_page_and_the_rate_limits_on_security(
     assert {spec.page for spec in reg.all_specs()} == {
         reg.MANAGED_PAGE, "signin", "security", "chat", "accounts"}
     # Accounts & Access holds what people may show of themselves: the switch for profile photos, and the four for the
-    # card with a person's details, written through the managed settings' route.
+    # card with a person's details, written through the managed settings' route; and whether files may leave
+    # zero-knowledge vaults.
     assert {spec.key for spec in reg.all_specs() if spec.page == "accounts"} == {
         "profile_photos_enabled", "people_see_full_name", "people_see_email", "people_see_phone",
-        "people_outside_see_details"}
+        "people_outside_see_details", "zero_knowledge_files_may_leave"}
     assert {spec.key for spec in reg.all_specs() if spec.page == "chat"} == {
         spec.key for spec in reg.all_specs() if spec.group in ("chat", "rooms")}
     assert reg.MANAGED_PAGE == "records"
