@@ -221,6 +221,8 @@
 
         // ---- whose key ----
 
+        const keyName = (id) => `key ${me} ${id}`;
+
         async function publicKeys(ids) {
             const found = {};
             if (!ids.length) return found;
@@ -233,10 +235,18 @@
             return found;
         }
 
-        // Whom a text is sealed for, each { id, point, sha384 } or, without a key, { id, sha384: null }. A key this
-        // event was not wrapped for before goes into `asks`, unless `said` has the answer. `list` is whom it was
-        // wrapped for, and `less`: whoever has no key could read it through the vault until now.
-        async function targets(people, { list, readers, less, quiet }, said, asks) {
+        /*
+         * Whom a text is sealed for, each { id, point, sha384 } or, without a key, { id, sha384: null }.
+         *
+         * Where the vault can open it too (`readers`), each gets it with the key the server names, and nothing is
+         * asked: a false key opens nothing there that the server cannot open anyway. Everywhere else a key goes into
+         * `asks` unless this person said yes to it: for this event before (`list` is whom it was wrapped for), for
+         * another one in this browser, or now (`said`). `less`: the vault could open it until now, so its list holds
+         * keys nobody was asked about, and whoever has none cannot read it any more. A key that was set up after
+         * somebody else changed the account is asked about for each event. A no counts for this event, until its people
+         * are let in (`anew`).
+         */
+        async function targets(people, { list, readers, less, quiet, anew }, said, asks) {
             const others = people.filter((id) => id !== me);
             const found = await publicKeys(others);
             const answers = said.keys || {};
@@ -246,13 +256,19 @@
                 const key = found[id] || null;
                 const its = key ? key.sha384 : null;
                 const had = list ? list[id] : undefined;
-                const answered = Object.hasOwn(answers, id) && (answers[id] === its || answers[id] === null);
-                const known = had === its && !(less && !key);
-                const gets = key && (known || (answered && answers[id] === its));
+                const kept = remember.get(keyName(id)) || {};       // { yes: a hash, or '' for "has none"; no: a hash }
+                const yes = Object.hasOwn(answers, id) && answers[id] === its;
+                const answered = yes || answers[id] === null;
+                const known = (had === its && !less)
+                    || (key ? kept.yes === its && !key.flagged : kept.yes === '' && !less);
+                const declined = Boolean(key) && had === null && kept.no === its && !anew;
+                const gets = key && (readers === 'server' || known || yes);
                 to.push(gets ? { id, point: key.point, sha384: its } : { id, sha384: null });
-                if (known || answered || quiet || (!key && readers === 'server')) continue;
+                if (yes) remember.set(keyName(id), { yes: its || '' });
+                else if (answered) remember.set(keyName(id), { ...kept, no: its });
+                if (readers === 'server' || known || answered || declined || quiet) continue;
                 const { fingerprint, set_up, flagged } = key || {};
-                const is = !key ? 'none' : had ? 'changed' : 'new';
+                const is = !key ? 'none' : (had || its) === its && (kept.yes || its) === its ? 'new' : 'changed';
                 open.push({ id, is, sha384: its, fingerprint, set_up, flagged });
             }
             const asked = asks.find((ask) => ask.what === 'keys');
@@ -346,11 +362,9 @@
                     return put(id, base, wish, plan, said, true);
                 }
                 if (error.status) throw error;
+                // It stays unsure where it is not there: it may still be on its way.
                 unsure.set(id, { sha384, wish });
-                if (!await stored(id, sha384)) {
-                    unsure.delete(id);
-                    throw error;
-                }
+                if (!await stored(id, sha384)) throw error;
             }
             return done(id, base ? base.event.revision + 1 : 1, sha384);
         }
@@ -398,6 +412,12 @@
             people: sheet.event.people.map((one) => one.id),
         });
 
+        // The first and the last month of `times`, as the server counts them.
+        function monthsOf(times) {
+            const month = (seconds) => Number(new Date(seconds * 1000).toISOString().slice(0, 7).replace('-', ''));
+            return [month(times[0][0]), month(Math.max(...times.map((time) => time[1])))];
+        }
+
         // The words of a draft, and which events of its series go. The times stay as they are saved while nobody
         // changed when it is.
         function written(draft, base, said, asks) {
@@ -416,7 +436,8 @@
             const part = base ? base.event
                 : { series: its ? its.sheet.event.id : null, replaces: its ? its.start : null };
             return { drops, words: {
-                title: draft.title, text: draft.text, place: draft.place, when, times, months: draft.months || null,
+                title: draft.title, text: draft.text, place: draft.place, when, times,
+                months: !draft.months ? null : untouched ? draft.months : monthsOf(times),
                 all_day: Boolean(when[0].allDay), people_visible: draft.people_visible, may_propose: draft.may_propose,
                 state: draft.state, vote_ends: draft.state === 'vote' ? draft.vote_ends : null,
                 series: part.series, replaces: part.replaces,
@@ -471,7 +492,7 @@
             if (sheet.by !== 'key' || !sheet.list) return save(draftOf(sheet), said);
             if (doubted(sheet, 'readers')) throw problem('readers');
             const asks = [];
-            const all = await targets(ids, { list: null, readers: 'nobody' }, said, asks);
+            const all = await targets(ids, { list: null, readers: event.readers, anew: true }, said, asks);
             if (asks.length) return { asks };
             const to = all.filter((one) => one.id !== me && one.sha384);
             if (!to.length) return { id: event.id };
@@ -534,10 +555,13 @@
                 if (!sheet.words) throw problem('unopened');
                 if (doubted(sheet, 'readers')) throw problem('readers');
                 const came = event.sender_key ? (await keys.look(event.sender_key)).sha384 : null;
-                const known = came === organiser.sha384 || (!came && !text && !proposes);
+                const known = event.readers === 'server' || came === organiser.sha384 || (!came && !text && !proposes)
+                    || ((remember.get(keyName(event.organiser)) || {}).yes === organiser.sha384
+                        && !organiser.flagged);
                 if (!known && said.organiser !== organiser.sha384) {
                     return { asks: [{ what: 'organiser', key: organiser }] };
                 }
+                if (!known) remember.set(keyName(event.organiser), { yes: organiser.sha384 });
                 const number = event.mine.answers + 1;
                 const made = await keys.seal('note', { answer: word, time, revision: event.revision, text, proposes }, {
                     owner: me, subject: event.id, number, copies: sheet.copies, savedAt: now(),
@@ -602,7 +626,8 @@
                 const had = sheet.list && person !== me ? sheet.list[person] : null;
                 const differs = !same([words.answer, words.time, words.revision, copies],
                     [word, time, note.revision, MARK[note.readers]])
-                    || Boolean(had && had !== (await keys.look(note.sender_key)).sha384);
+                    || Boolean(note.readers !== 'server' && had
+                        && had !== (await keys.look(note.sender_key)).sha384);
                 return { ...out, text: words.text, proposes: words.proposes, differs };
             } catch (error) {
                 if (!error.why) throw error;
@@ -622,6 +647,8 @@
             comeBack: tell('POST', 'come-back'),
             keepMine: tell('PUT', 'mine'),                              // { shows_as, reminder_minutes }
             left: async () => (await api('GET', '/calendar/left')).events,
+            book: () => api('GET', '/calendar/book'),
+            keepHabits: (habits) => api('PUT', '/calendar/habits', habits),
             busy: async ({ people, from, to, without = null }) => (
                 await api('POST', '/calendar/busy', { people, from, to, without })).people,
             newId: () => crypto.randomUUID(),

@@ -63,7 +63,7 @@ def test_somebody_without_a_key_reads_through_the_vault_where_the_vault_can_open
     people.w.rule("server")
     asked = []
     id_ = people.save("ada", people.new("ada", "bob", "eve", readers="server"), asked)
-    assert [one["id"] for one in asked[0]["people"]] == [people.id["bob"]], "nothing is lost for whoever has no key"
+    assert asked == [], "a false key opens nothing that the vault cannot open anyway"
     _requests(people)
     sheet = people.read("eve", id_)
     assert (sheet["by"], sheet["words"]["title"]) == ("vault", "Lunch")
@@ -176,6 +176,22 @@ def test_an_older_list_of_the_organisers_is_said(people):  # noqa: F811
         assert "list" in _doubts(people.read("ada", id_)), change
 
 
+def test_the_list_of_another_text_with_the_same_number_is_said(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.lose = "before"
+    assert _failed(people.run, "ada", "desk.save(a, {})", people.draft("ada", id_, title="One")).status is None
+    lost = people.page.evaluate("() => window.asked.filter(([, method]) => method === 'PUT').pop()[3].list")
+    people.save("ada", people.draft("ada", id_, title="Another"))
+    people.page.evaluate("() => window.kept.ada.clear()")
+
+    def lie(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            event["list"].update(text=lost["text"], key=lost["own_key"]["key"], number=lost["number"])
+        return answer
+    people.change = lie
+    assert "list" in _doubts(people.read("ada", id_))
+
+
 def test_another_text_with_the_number_of_the_one_seen_is_said_and_asked_about(people):  # noqa: F811
     id_ = people.save("ada", people.new("ada", "bob"))
     people.page.evaluate("([name, text]) => window.kept.ada.set(name, [1, text])",
@@ -275,6 +291,65 @@ def test_a_key_is_asked_about_once_and_again_when_it_is_another_one(people):  # 
     assert people.read("bob", id_)["words"]["title"] == "Dinner"
 
 
+def test_a_yes_to_a_key_counts_for_other_events_until_it_is_another_one(people):  # noqa: F811
+    def asked(*invited, **more):
+        got = []
+        people.save("ada", people.new("ada", *invited, **more), got)
+        return [(one["id"], one["is"]) for ask in got for one in ask["people"]]
+    bob, eve = people.id["bob"], people.id["eve"]
+    assert sorted(asked("bob", "eve")) == sorted([(bob, "new"), (eve, "none")])
+    assert asked("bob", "eve") == []
+    # Kept: whose key, and its hash. Nothing of the event.
+    kept = people.page.evaluate("() => [...window.kept.ada].filter(([name]) => name.startsWith('key '))")
+    assert sorted(kept) == sorted([
+        [f"key {people.id['ada']} {bob}", {"yes": kept[0][1]["yes"] or kept[1][1]["yes"]}],
+        [f"key {people.id['ada']} {eve}", {"yes": ""}]])
+    people.new_key("bob")
+    assert asked("bob") == [(bob, "changed")]
+    people.w.rule("choose_nobody")
+    people.new_key("bob")
+    assert asked("bob", readers="server") == [], "and what the vault can open asks nothing"
+    assert asked("bob") == [(bob, "changed")], "a key taken without a question is no known one"
+
+
+def test_a_key_set_up_after_somebody_else_changed_the_account_is_asked_about_each_time(people):  # noqa: F811
+    people.save("ada", people.new("ada", "bob"))
+
+    def flag(answer):
+        for one in answer.get("keys", []) if isinstance(answer, dict) else []:
+            if "public_key" in one:
+                one["registered_after_admin_change"] = True
+        return answer
+    people.change = flag
+    for _ in range(2):
+        [asked] = people.run("ada", "desk.save(a, {})", people.new("ada", "bob"))["asks"]
+        assert [(one["is"], one["flagged"]) for one in asked["people"]] == [("new", True)]
+
+
+def test_what_the_vault_could_open_is_asked_about_when_it_may_not_any_more(people):  # noqa: F811
+    people.w.rule("choose_nobody")
+    id_ = people.save("ada", people.new("ada", "bob", "eve", readers="server"))
+    people.save("ada", people.new("ada", "eve"))            # and a yes to "eve has no key" elsewhere is none here
+    asked = []
+    people.save("ada", people.draft("ada", id_, readers="nobody"), asked)
+    assert _whats(asked) == ["fewer", "keys"]
+    assert sorted((one["id"], one["is"]) for one in asked[1]["people"]) == sorted(
+        [(people.id["bob"], "new"), (people.id["eve"], "none")])
+    asked.clear()
+    people.save("ada", people.draft("ada", id_, title="Dinner"), asked)
+    assert asked == []
+
+
+def test_a_no_to_a_key_counts_for_this_event_until_they_are_let_in(people):  # noqa: F811
+    bob = people.id["bob"]
+    id_ = people.run("ada", "desk.save(a, { keys: { [b]: null } })", people.new("ada", "bob"), bob)["id"]
+    assert people.run("ada", "desk.save(a, {})", people.draft("ada", id_, title="Dinner")) == {"id": id_}
+    assert people.read("bob", id_)["why"] == "no_key"
+    assert _whats(people.run("ada", "desk.save(a, {})", people.new("ada", "bob"))["asks"]) == ["keys"]
+    assert _whats(people.run("ada", "desk.readOne(a).then((s) => desk.giveKeys(s, [b], {}))", id_, bob)["asks"]) == [
+        "keys"]
+
+
 def test_somebody_whose_key_is_refused_is_in_the_event_without_one(people):  # noqa: F811
     id_ = people.run("ada", "desk.save(a, { keys: { [b]: null } })", people.new("ada", "bob"), people.id["bob"])["id"]
     assert (people.read("bob", id_)["why"], people.read("ada", id_)["list"][people.id["bob"]]) == ("no_key", None)
@@ -292,7 +367,8 @@ def test_fewer_readers_and_hidden_people_are_asked_about(people):  # noqa: F811
     asked = []
     people.save("ada", people.draft("ada", id_, readers="nobody", people_visible=False), asked)
     assert sorted(_whats(asked)) == ["fewer", "hidden", "keys"]
-    assert [one["id"] for ask in asked if ask["what"] == "keys" for one in ask["people"]] == [people.id["eve"]]
+    assert sorted((one["id"], one["is"]) for ask in asked if ask["what"] == "keys" for one in ask["people"]) == sorted(
+        [(people.id["bob"], "new"), (people.id["eve"], "none")]), "nobody was asked about bob's key until now"
     sheet = people.read("bob", id_)
     assert (sheet["event"]["readers"], sheet["words"]["people"], sheet["doubts"]) == ("nobody", None, [])
     asked.clear()
@@ -308,7 +384,7 @@ def test_what_could_not_be_opened_is_only_written_over_by_a_yes(people):  # noqa
     draft = {**people.new("ada", "bob", title="New"), "id": id_}
     work = "desk.readOne(a.id).then((s) => desk.save({ ...a, base: s }, b))"
     got = people.run("ada", work, draft, {})
-    assert _whats(got["asks"]) == ["over", "keys"] and got["asks"][0]["why"] == "no_key"
+    assert _whats(got["asks"]) == ["over"] and got["asks"][0]["why"] == "no_key"
     people.do("ada", work, draft)
     assert people.read("bob", id_)["words"]["title"] == "New"
 
@@ -533,6 +609,28 @@ def test_a_key_is_given_later_without_a_new_state(people):  # noqa: F811
     assert (sheet["by"], sheet["event"]["revision"]) == ("key", 1)
     ours = people.read("ada", id_)
     assert ours["doubts"] == [] and ours["list"][people.id["bob"]]
+
+
+def test_an_organisers_other_key_is_no_question_where_the_vault_can_open_it_or_after_a_yes(people):  # noqa: F811
+    people.w.rule("choose_nobody")
+    work = "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes', text: 'Late' }, b))"
+    ids = [people.save("ada", people.new("ada", "bob", readers=readers)) for readers in ("server", "nobody", "nobody")]
+    people.new_key("ada")
+    asked = []
+    people.do("bob", work, ids[0], asked=asked)
+    assert asked == []
+    people.do("bob", work, ids[1], asked=asked)
+    people.do("bob", work, ids[2], asked=asked)
+    assert _whats(asked) == ["organiser"]
+
+
+def test_a_note_from_another_key_is_no_doubt_where_the_vault_can_open_it(people):  # noqa: F811
+    people.w.rule("server")
+    id_ = people.save("ada", people.new("ada", "bob", readers="server"))
+    people.new_key("bob")
+    people.do("bob", "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes' }, b))", id_)
+    [note] = people.run("ada", "desk.readOne(a).then((s) => desk.notes(s))", id_)
+    assert (note["why"], note["differs"]) == (None, False)
 
 
 def test_a_vote_keeps_its_end_and_turns_into_a_meeting(people):  # noqa: F811
