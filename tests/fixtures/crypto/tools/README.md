@@ -73,6 +73,12 @@ with the committed one, byte for byte.
 
       python tests/fixtures/crypto/tools/gen_note_copy.py
 
+- `gen_calendar.py` makes `calendar-v1/` whole from fixed inputs with `tests/calendar_reference.py`: the blocks of
+  the calendar's four texts at every edge of a size, the blocks a reader refuses and what it calls each, one sealed
+  text of each kind, and the wraps of their keys with their refusals.
+
+      python tests/fixtures/crypto/tools/gen_calendar.py
+
 `fixture_io.py` holds what they share: reading and writing a file in the vectors' layout and pinning
 the manifest. The cases a generator does not make, it copies from the committed file. These are test
 tools: the image's build context leaves `tests/` out.

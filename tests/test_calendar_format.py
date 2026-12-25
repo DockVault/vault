@@ -1,6 +1,7 @@
 """The calendar's encrypted texts (docs/design/vault-calendar-encryption-v1.md): what the page writes
 (static/js/calendar_text.js, run by Node) and what the server makes of it (app/core/calendar_format.py), each held to
-the other. The sealing between them is the content format's own reference (tests/crypto_reference_vectors.py)."""
+the other. Every edge of the format is in tests/test_calendar_vectors.py; here is what else the two do. The sealing
+between them is the content format's own reference (tests/crypto_reference_vectors.py)."""
 import base64
 import json
 import shutil
@@ -30,18 +31,18 @@ WORDS = {
     "title": "Lunch \u2028 \U0001F35C \u007f\t\"\\", "text": "line\nline", "place": "",
     "when": [{"day": "2027-03-01", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens",
               "rule": {"every": "week", "step": 1, "days": [1], "weekStart": 1, "count": 2}}],
-    "times": [[START, START + 3600, False], [START + 604800, START + 608400, True]], "months": None, "all_day": False,
-    "people_visible": True, "may_propose": True, "state": "planned", "people": [ADA, BOB], "series": None,
-    "replaces": None}
-NOTE = {"answer": "maybe", "time": -1, "revision": 3, "text": "I am late", "proposes": [START, START + 60]}
+    "times": [[START, START + 3600, 0], [START + 604800, START + 608400, 2]], "months": None, "all_day": False,
+    "people_visible": True, "may_propose": True, "state": "planned", "vote_ends": None, "people": [ADA, BOB],
+    "series": None, "replaces": None}
+NOTE = {"answer": "maybe", "time": START, "revision": 3, "text": "I am late", "proposes": [START, START + 60]}
 OWN = {"kinds": [{"id": "a", "name": "Home", "colour": "teal"}], "of": {EVENT: "a"}}
 BESIDE = {"organiser": uuid.UUID(ADA), "id": uuid.UUID(EVENT), "revision": 3, "readers": "server",
           "people": {uuid.UUID(BOB), uuid.UUID(ADA)}, "months": None, "all_day": False, "state": "planned",
-          "times": [(datetime(2027, 3, 1, 7), datetime(2027, 3, 1, 8), False),
-                    (datetime(2027, 3, 8, 7), datetime(2027, 3, 8, 8), True)],
+          "times": [(datetime(2027, 3, 1, 7), datetime(2027, 3, 1, 8), 0),
+                    (datetime(2027, 3, 8, 7), datetime(2027, 3, 8, 8), 2)], "vote_ends": None,
           "people_visible": True, "series": None, "replaces": None}
 BESIDE_NOTE = {"event": uuid.UUID(EVENT), "person": uuid.UUID(BOB), "number": 5, "revision": 3, "answer": "maybe",
-               "time_number": -1, "readers": "server"}
+               "time": START, "readers": "server"}
 
 
 def _node(calls):
@@ -107,12 +108,21 @@ def test_the_page_and_the_server_agree_on_every_byte():
 
 
 def test_a_series_a_vote_and_an_event_that_tells_only_its_months():
-    words = {**WORDS, "times": [], "months": [202703, 202704], "state": "vote", "all_day": True, "series": SERIES,
-             "replaces": 7, "people_visible": False, "people": None}
-    beside = {**BESIDE, "times": [], "months": (202703, 202704), "state": "vote", "all_day": True,
-              "series": uuid.UUID(SERIES), "replaces": 7, "people_visible": False}
-    (made,) = _node([("block", "event", words, 1, SAVED)])
-    assert _refused(base64.b64decode(made), beside) is None
+    day = {"day": "2027-03-01", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens"}
+    vote = {**WORDS, "when": [day, {**day, "day": "2027-03-08"}], "state": "vote", "vote_ends": START - 60,
+            "times": [[*time[:2], 0] for time in WORDS["times"]], "series": SERIES, "replaces": START + 5,
+            "people_visible": False, "people": None}
+    beside = {**BESIDE, "state": "vote", "vote_ends": datetime(2027, 3, 1, 6, 59), "series": uuid.UUID(SERIES),
+              "times": [(*time[:2], 0) for time in BESIDE["times"]], "replaces": datetime(2027, 3, 1, 7, 0, 5),
+              "people_visible": False}
+    # The server is told no times: the text says them, and the server has nothing to compare them with.
+    far = {**WORDS, "times": [WORDS["times"][0]], "months": [202703, 202704]}
+    made = _node([("block", "event", words, 1, SAVED) for words in (vote, far)])
+    assert _refused(base64.b64decode(made[0]), beside) is None
+    assert _refused(base64.b64decode(made[0]), {**beside, "vote_ends": None}) == "vote_ends"
+    assert _refused(base64.b64decode(made[0]), {**beside, "vote_ends": datetime(2027, 3, 1, 6)}) == "vote_ends"
+    assert _refused(base64.b64decode(made[1]), {**BESIDE, "times": [], "months": (202703, 202704)}) is None
+    assert _refused(base64.b64decode(made[1]), {**BESIDE, "times": [], "months": (202703, 202705)}) == "months"
 
 
 # --------------------------------------------------------------------------- the server's look from inside
@@ -132,14 +142,15 @@ def test_only_the_key_of_this_text_in_this_place_opens_it():
 
 @pytest.mark.parametrize("name, value", [
     ("times", BESIDE["times"][:1]), ("times", [BESIDE["times"][1], BESIDE["times"][0]]),
-    ("times", [BESIDE["times"][0], (*BESIDE["times"][1][:2], False)]), ("months", (202703, 202703)),
-    ("all_day", True), ("people_visible", False), ("state", "vote"), ("people", {uuid.UUID(ADA)}),
-    ("series", uuid.UUID(SERIES)), ("replaces", 0)])
+    ("times", [BESIDE["times"][0], (*BESIDE["times"][1][:2], 1)]), ("months", (202703, 202703)),
+    ("vote_ends", datetime(2027, 3, 1)), ("all_day", True), ("people_visible", False), ("state", "vote"),
+    ("state", "cancelled"), ("people", {uuid.UUID(ADA)}), ("series", uuid.UUID(SERIES)),
+    ("replaces", datetime(1970, 1, 1))])
 def test_an_event_that_says_something_else_than_what_was_sent_beside_it_is_refused(name, value):
     assert _refused(_block(WORDS), {**BESIDE, name: value}) == name
 
 
-@pytest.mark.parametrize("name, value, said", [("answer", "yes", "answer"), ("time_number", 0, "time"),
+@pytest.mark.parametrize("name, value, said", [("answer", "yes", "answer"), ("time", -1, "time"),
                                                ("revision", 2, "revision")])
 def test_a_note_that_says_something_else_than_the_answer_is_refused(name, value, said):
     assert _refused(_block(NOTE, b"DVA1"), {**BESIDE_NOTE, name: value}, cf.open_note, vault=BOB, epoch=5) == said
@@ -156,68 +167,19 @@ def test_whoever_is_invited_does_not_read_in_the_text_who_else_is_where_that_is_
         "CONTENT_INVALID"] * 2
 
 
-def test_a_one_is_not_a_yes():
-    times = [[*time[:2], int(time[2])] for time in WORDS["times"]]
-    assert _refused(_block({**WORDS, "times": times})) == "times"
+def test_everybody_in_the_list_whatever_order_they_were_sent_in():
+    people = {uuid.UUID(int=n << 100 | 7) for n in range(1, 60)}
+    words = {**WORDS, "people": sorted(map(str, people))}
+    assert _refused(_block(words), {**BESIDE, "people": people}) is None
+
+
+def test_a_no_is_not_a_nothing():
+    assert _refused(_block({**WORDS, "all_day": 0})) == "all_day"
+    assert _refused(_block({**WORDS, "times": [[*WORDS["times"][0][:2], False], WORDS["times"][1]]})) == "times"
 
 
 def test_a_text_that_says_nobody_has_a_copy_is_never_given_one():
     assert _refused(_block(WORDS, copies=0)) == "copies" and _refused(_block(WORDS, copies=2)) == "copies"
-
-
-# What no page writes: (the block, what the server says, what the page says of it).
-def _damaged():
-    raw = json.dumps(WORDS, ensure_ascii=False, separators=(",", ":")).encode()
-    good = _block(WORDS)
-    more = {**WORDS, "call": None}
-    full = _block({**WORDS, "title": WORDS["title"] + "x" * (len(good) - 45 - len(raw))}, length=len(good) - 40)
-    assert len(full) == len(good)
-    return {
-        "another feature's": (_block(WORDS, b"DVA1"), "block", "CONTENT_INVALID"),
-        "a later layout": (_block(WORDS, b"DVC2"), "block", "CONTENT_UNSUPPORTED"),
-        "a byte among the fixed ones": (good[:20] + b"\1" + good[21:], "block", "CONTENT_INVALID"),
-        "an unknown word about copies": (_block(WORDS, copies=2), "copies", "CONTENT_UNSUPPORTED"),
-        "saved after the end of time": (_block(WORDS, saved_at=cf.MOST_SAVED_AT + 1), "block", "CONTENT_INVALID"),
-        "a length past the end": (_block(WORDS, length=5000), "block", "CONTENT_INVALID"),
-        "a length past the end of a full one": (full, "block", "CONTENT_INVALID"),
-        "something after the words": (_block(WORDS, after=b"x"), "block", "CONTENT_INVALID"),
-        "a size there is not": (_block(WORDS, size=1536), "block", "CONTENT_INVALID"),
-        "larger than an event may be": (_block(WORDS, size=45056), "block", "CONTENT_INVALID"),
-        "a space": (_block(raw.replace(b":[", b": [", 1)), "words", "CONTENT_INVALID"),
-        "one name twice": (_block(raw[:-1] + b',"replaces":null}'), "words", "CONTENT_INVALID"),
-        "another order": (_block(dict(reversed(WORDS.items()))), "words", "CONTENT_INVALID"),
-        "another spelling of a letter": (_block(raw.replace(b"line", b"\\u006cine", 1)), "words", "CONTENT_INVALID"),
-        "half a pair": (_block(raw.replace(b"line", b"\\ud83c", 1)), "words", "CONTENT_INVALID"),
-        "bytes that are no text": (_block(raw.replace(b"line", b"\xff\xfe", 1)), "words", "CONTENT_INVALID"),
-        "a fraction": (_block(raw.replace(b"60,", b"60.5,", 1)), "words", "CONTENT_INVALID"),
-        "a whole fraction": (_block(raw.replace(b"60,", b"60.0,", 1)), "words", "CONTENT_INVALID"),
-        "no number": (_block(raw.replace(b"60,", b"NaN,", 1)), "words", "CONTENT_INVALID"),
-        "a number too large": (_block(raw.replace(b"60,", b"9007199254740992,", 1)), "words", "CONTENT_INVALID"),
-        "minus nothing": (_block(raw.replace(b"60,", b"-0,", 1)), "words", "CONTENT_INVALID"),
-        "no object": (_block(b"[]"), "words", "CONTENT_INVALID"),
-        "the names alone": (_block(json.dumps(list(WORDS), separators=(",", ":")).encode()), "words",
-                            "CONTENT_INVALID"),
-        "nothing": (_block(b""), "words", "CONTENT_INVALID"),
-        "one field less": (_block({k: v for k, v in WORDS.items() if k != "place"}), "words", "CONTENT_INVALID"),
-        "one field for another": (_block({k if k != "place" else "where": v for k, v in WORDS.items()}), "words",
-                                  "CONTENT_INVALID"),
-        "two fields for one": (_block({**{k: v for k, v in WORDS.items() if k != "place"}, "where": "", "call": None}),
-                               "words", "CONTENT_INVALID"),
-        "one field more": (_block(more), "words", "CONTENT_UNSUPPORTED"),
-    }
-
-
-def test_what_no_page_writes_is_refused_by_both():
-    cases = _damaged()
-    page = _node([("read", "event", base64.b64encode(block).decode()) for block, _server, _page in cases.values()])
-    for (name, (block, server, said)), got in zip(cases.items(), page):
-        assert (_refused(block), got) == (server, said), name
-    wrong = [("note", b"DVA1", {**NOTE, "answer": "perhaps"}, 0, "CONTENT_INVALID"),
-             ("own", b"DVB1", OWN, 1, "CONTENT_UNSUPPORTED"), ("own", b"DVB1", {**OWN, "of": {"x": "a"}}, 0,
-                                                               "CONTENT_INVALID")]
-    got = _node([("read", kind, base64.b64encode(_block(words, magic, copies)).decode())
-                 for kind, magic, words, copies, _said in wrong])
-    assert got == [said for *_rest, said in wrong]
 
 
 def test_lists_within_lists_without_end_are_damaged_and_no_crash():
@@ -236,11 +198,11 @@ def test_lists_within_lists_without_end_are_damaged_and_no_crash():
 
 
 @pytest.mark.parametrize("change", [
-    {"title": 5}, {"title": "\ud800"}, {"when": []}, {"times": [[START, START + 1]]}, {"times": [[START, 1.5, True]]},
-    {"times": [[START, START, 1]]}, {"times": [[START, START, True, 0]]},
-    {"months": [1]}, {"all_day": 1}, {"state": "cancelled"}, {"people": []}, {"people": [BOB, ADA]},
+    {"title": 5}, {"title": "\ud800"}, {"when": []}, {"times": [[START, START + 1]]}, {"times": [[START, 1.5, 1]]},
+    {"times": [[START, START, True]]}, {"times": [[START, START, 0, 0]]}, {"when": [{**WORDS["when"][0], "x": 1}]},
+    {"months": [1]}, {"all_day": 1}, {"state": "held"}, {"vote_ends": START}, {"people": []}, {"people": [BOB, ADA]},
     {"people": [ADA, ADA]}, {"people": [ADA.replace("0", "A")]}, {"series": "x"}, {"replaces": "1"}, {"call": None},
-    {"text": "x" * 40960}])
+    {"text": "x" * 40960}, {"text": "x" * 12000}, {"place": "\u0001" * 2000}])
 def test_the_page_writes_nothing_the_format_does_not_have(change):
     assert _node([("block", "event", {**WORDS, **change}, 0, SAVED)]) == ["INVALID_INPUT"]
 
@@ -267,10 +229,53 @@ def test_a_sealed_text_is_known_by_its_first_bytes_and_its_size():
             cf.check_text(cf.EVENT, wrong)
 
 
-def test_the_largest_event_fits():
-    """200 people, 400 times, and still as much text again."""
-    words = {**WORDS, "people": sorted(str(uuid.UUID(int=n << 90)) for n in range(1, 201)),
-             "times": [[START + n * 86400, START + n * 86400 + 3600, False] for n in range(400)],
-             "title": "t" * 200, "text": "\u03b1" * 4000}
-    (made,) = _node([("block", "event", words, 0, SAVED)])
-    assert len(base64.b64decode(made)) <= cf.MOST[cf.EVENT]
+def test_all_that_is_allowed_fits_and_no_more_is_written():
+    days = [f"{2027 + n // 336}-{n // 28 % 12 + 1:02}-{n % 28 + 1:02}" for n in range(400)]
+    ids = sorted(str(uuid.UUID(int=n << 90)) for n in range(1, 10002))
+    event = {**WORDS, "title": "\u0001" * 1000, "text": "\u03b1" * 2990, "place": "x" * 14,
+             "when": [{**WORDS["when"][0], "without": days[:399]}], "people": ids[:200],
+             "times": [[START + n * 86400, START + n * 86400 + 3600, 1] for n in range(400)]}
+    note = {**NOTE, "text": "\u0001" * 599 + "abcd"}
+    names = [chr(97 + n // 26) + chr(97 + n % 26) for n in range(31)]
+    own = {"kinds": [{"id": name * 2, "name": "\U0001f35c" * 40, "colour": "c" * 20} for name in names[:30]],
+           "of": {id_: "abab" for id_ in ids[:10000]}}
+    listed = {"revision": 2 ** 31 - 1, "text": "a" * 96, "people": [[id_, "f" * 96] for id_ in ids[:200]]}
+    fits = [("event", event), ("note", note), ("own", own), ("list", listed)]
+    kinds = {"event": cf.EVENT, "note": cf.NOTE, "own": cf.BOOK, "list": cf.LIST}
+    for (kind, _words), made in zip(fits, _node([("block", *one, 0, SAVED) for one in fits])):
+        assert len(base64.b64decode(made)) <= cf.MOST[kinds[kind]], kind
+    vote = {**WORDS, "state": "vote", "when": [{k: v for k, v in WORDS["when"][0].items() if k != "rule"}] * 11,
+            "times": [[START + n, START + n, 0] for n in range(11)]}
+    more = [("event", {**event, "place": event["place"] + "x"}), ("event", {**event, "people": ids[:201]}),
+            ("event", {**event, "times": [*event["times"], [START * 2, START * 2, 0]]}), ("event", vote),
+            ("note", {**note, "text": note["text"] + "x"}),
+            ("own", {**own, "of": {id_: "abab" for id_ in ids}}),
+            ("own", {**own, "kinds": [*own["kinds"], {"id": "b", "name": "", "colour": "c"}]}),
+            *(("own", {"kinds": [{"id": "a", "name": "", "colour": "red", **one}], "of": {}}) for one in (
+                {"id": "abcde"}, {"id": ""}, {"id": "A"}, {"name": "x" * 41}, {"colour": ""}, {"colour": "c" * 21},
+                {"colour": "#fff"})),
+            ("list", {**listed, "people": [[id_, None] for id_ in ids[:201]]})]
+    assert _node([("block", *one, 0, SAVED) for one in more]) == ["INVALID_INPUT"] * len(more)
+    vote["when"], vote["times"] = vote["when"][:10], vote["times"][:10]
+    assert len(base64.b64decode(_node([("block", "event", vote, 0, SAVED)])[0])) == 2048
+
+
+def test_the_page_reads_back_what_it_wrote_before_it_hands_it_over():
+    """What is written can be another thing than what was looked at: an object may say itself how it is spelled."""
+    script = """globalThis.window = globalThis;
+""" + SCRIPT.read_text(encoding="utf-8") + """
+const words = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const other = Object.assign([...words.times], { toJSON: () => [] });
+const hole = [words.times[0], , words.times[1]];
+const said = [];
+for (const one of [words, { ...words, times: other }, { ...words, times: hole }]) {
+    try {
+        said.push(CalendarText.block('event', one, { copies: 0, savedAt: 1 }).length);
+    } catch (e) {
+        said.push(e.code);
+    }
+}
+console.log(JSON.stringify(said));"""
+    done = subprocess.run([shutil.which("node"), "-e", script], input=json.dumps(WORDS), capture_output=True, text=True,
+                          encoding="utf-8", timeout=60)
+    assert json.loads(done.stdout) == [1024, "INVALID_INPUT", "INVALID_INPUT"], done.stderr

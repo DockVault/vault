@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
+import re
 import struct
 import uuid
 from datetime import datetime
@@ -26,16 +28,18 @@ READY = False
 EVENT = "event"
 NOTE = "answer"
 BOOK = "book"
+LIST = "list"                       # the organiser's own, of who is in their event
 
 # The largest block of each, in bytes, before it is sealed.
-MOST = {EVENT: 40 * 1024, NOTE: 4 * 1024, BOOK: 256 * 1024}
-MAGIC = {EVENT: b"DVC1", NOTE: b"DVA1", BOOK: b"DVB1"}
+MOST = {EVENT: 40 * 1024, NOTE: 4 * 1024, BOOK: 512 * 1024, LIST: 40 * 1024}
+MAGIC = {EVENT: b"DVC1", NOTE: b"DVA1", BOOK: b"DVB1", LIST: b"DVR1"}
 FIXED = 32
 BEFORE_THE_WORDS = FIXED + 1 + 8 + 4
 MOST_SAVED_AT = 8_640_000_000_000_000
 MOST_NUMBER = 2 ** 53 - 1
+DEEPEST = 8                         # lists and objects within each other, the words themselves the first
 EVENT_FIELDS = ("title", "text", "place", "when", "times", "months", "all_day", "people_visible", "may_propose",
-                "state", "people", "series", "replaces")
+                "state", "vote_ends", "people", "series", "replaces")
 NOTE_FIELDS = ("answer", "time", "revision", "text", "proposes")
 
 # The content format, version 2, with one chunk: its header, then a nonce, the block and a tag.
@@ -46,8 +50,9 @@ AROUND = HEADER_BYTES + NONCE_BYTES + TAG_BYTES
 SALT = b"dockvault-zk-envelope-v2-salt-01"
 INFO = b"dockvault-zk-content-v2"
 
-# A wrap of version 4, P-384: its header, a one-time public key, a nonce and the sealed key.
-WRAP = {kind: b"DVZ2" + bytes((4, purpose)) for kind, purpose in ((EVENT, 0x0A), (NOTE, 0x0B), (BOOK, 0x0C))}
+# A wrap of version 4, P-384: its header (purpose and suite), a one-time public key, a nonce and the sealed key.
+WRAP = {kind: b"DVZ2" + bytes((4, purpose)) + struct.pack(">H", suite) for kind, purpose, suite in (
+    (EVENT, 0x0A, 0x0281), (NOTE, 0x0B, 0x0291), (BOOK, 0x0C, 0x02A1), (LIST, 0x11, 0x02B1))}
 WRAP_BYTES = 8 + 97 + 12 + 48
 
 
@@ -95,6 +100,11 @@ def _strict(encoded: str) -> bytes:
     return raw
 
 
+def text_sha384(raw: bytes) -> str:
+    """What a page names a sealed text by, beside its number."""
+    return hashlib.sha384(raw).hexdigest()
+
+
 def _is_a_size(size: int, most: int) -> bool:
     return size in (512, 1024, 2048) or (0 < size <= most and size % 4096 == 0)
 
@@ -112,29 +122,33 @@ def open_event(key: bytes, text: bytes, beside: dict) -> None:
     _beside)."""
     words = _words(EVENT, _unseal(key, text, beside["organiser"], beside["id"], beside["revision"]),
                    beside["readers"], EVENT_FIELDS)
+    # Where only the months are told, the text says the times and the server was not told them.
     _same(words, {
-        "times": [[_seconds(start), _seconds(end), left_out] for start, end, left_out in beside["times"]],
+        **({"times": [[seconds(start), seconds(end), what] for start, end, what in beside["times"]]}
+           if beside["times"] else {}),
+        "vote_ends": seconds(beside["vote_ends"]) if beside["vote_ends"] else None,
         "months": list(beside["months"]) if beside["months"] else None,
         "all_day": beside["all_day"], "people_visible": beside["people_visible"], "state": beside["state"],
         # Everybody invited opens this text: the list is in it only where all may see who is invited.
         "people": sorted(str(person) for person in beside["people"]) if beside["people_visible"] else None,
-        "series": str(beside["series"]) if beside["series"] else None, "replaces": beside["replaces"]})
+        "series": str(beside["series"]) if beside["series"] else None,
+        "replaces": None if beside["replaces"] is None else seconds(beside["replaces"])})
 
 
 def open_note(key: bytes, text: bytes, beside: dict) -> None:
     """As ``open_event``, for the note to an answer."""
     words = _words(NOTE, _unseal(key, text, beside["person"], beside["event"], beside["number"]),
                    beside["readers"], NOTE_FIELDS)
-    _same(words, {"answer": beside["answer"], "time": beside["time_number"], "revision": beside["revision"]})
+    _same(words, {"answer": beside["answer"], "time": beside["time"], "revision": beside["revision"]})
 
 
-def _seconds(moment: datetime) -> int:
+def seconds(moment: datetime) -> int:
     return int((moment - datetime(1970, 1, 1)).total_seconds())
 
 
 def _same(words: dict, beside: dict) -> None:
     for name, value in beside.items():
-        # As JSON, where true and 1 are two things.
+        # As JSON, where false and 0 are two things.
         if json.dumps(words[name]) != json.dumps(value):
             raise DoesNotFit(name)
 
@@ -169,14 +183,38 @@ def _words(kind: str, block: bytes, readers: str, fields) -> dict:
     if saved_at > MOST_SAVED_AT or end > len(block) or block[end:].strip(b"\0"):
         raise DoesNotFit("block")
     raw = block[BEFORE_THE_WORDS:end]
+    if _depth(raw) > DEEPEST:
+        raise DoesNotFit("words")
     try:
-        words = json.loads(raw.decode("utf-8"), parse_float=_no_number, parse_constant=_no_number, parse_int=_whole)
+        words = json.loads(raw.decode("utf-8"), parse_float=_no_number, parse_constant=_no_number, parse_int=_whole,
+                           object_pairs_hook=_named)
         spelt = json.dumps(words, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    except (ValueError, RecursionError):
+    except ValueError:
         raise DoesNotFit("words") from None
     if spelt != raw or not isinstance(words, dict) or tuple(words) != fields:
         raise DoesNotFit("words")
     return words
+
+
+def _depth(raw: bytes) -> int:
+    """How many lists and objects stand within each other in ``raw``, before anything calls itself to read them."""
+    depth = most = 0
+    for sign in _BRACKETS.findall(_QUOTED.sub(b"", raw)):
+        depth += 1 if sign in b"[{" else -1
+        most = max(most, depth)
+    return most
+
+
+_QUOTED = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?$)', re.DOTALL)
+_BRACKETS = re.compile(rb"[][{}]")
+_NAME = re.compile("[A-Za-z]")
+
+
+def _named(pairs) -> dict:
+    """An object whose names begin with a letter: a page puts one that is a number before the others."""
+    if not all(_NAME.match(name) for name, _value in pairs):
+        raise ValueError("not a name")
+    return dict(pairs)
 
 
 def _no_number(_text):

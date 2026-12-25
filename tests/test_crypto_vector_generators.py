@@ -33,6 +33,7 @@ GENERATORS = {
     "gen_call.py": "call-v1",
     "gen_note.py": "note-v1",
     "gen_note_copy.py": "note-copy-v1",
+    "gen_calendar.py": "calendar-v1",
 }
 
 

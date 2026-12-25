@@ -1,0 +1,653 @@
+{
+  "schema": "dockvault-crypto-vector-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "calendar texts encrypted in the browser v1",
+  "spec": "docs/design/vault-calendar-encryption-v1.md",
+  "fixture_id": "calendar-v1",
+  "description": [
+    "Wraps of version 4 of the DVZ2 family for the calendar's keys, and what each is worked out from. The keys",
+    "of the two people are P-384 private scalars derived from their names. sealed_text is the text of that",
+    "name in calendar-v1.json. A refusal names what is asked for differently; it does not open."
+  ],
+  "keys": {
+    "ada": {
+      "id": "0000000a-0000-4000-8000-00000000000a",
+      "private_scalar": [
+        "f161b1b6459dd311c5fc6d733d043240c54e1efbdb533ecc96abf00da2a54af6",
+        "eadaeda5788316034fd5b9c3ec697652"
+      ],
+      "public_point": [
+        "04bd70f3d74710cdf4a088008c9b9ca996d9d9131ef973e7c398acc4796a5520",
+        "07579d061c823c0fa8c6e7b726b207f38cbbe1c3285b54ae464ac46fbccfab6d",
+        "c74f41758d0047d44f5ff92c3cde5dceee0dcae2b477d9c3d30e30d5dc876df4",
+        "0d"
+      ],
+      "sha384": "070bc4eb52f98b31ce5d3076875a8302157b93765415062e6d1d37a77a25eca9b9c12a7a5ab90602b6463595123dc875"
+    },
+    "bob": {
+      "id": "0000000b-0000-4000-8000-00000000000b",
+      "private_scalar": [
+        "af9e6efd7c6aa2a66b767ceab19957038d7ab91e27470e7daf69441988110061",
+        "e5b15a7a4f3f0aea0a8c77ecf8d96bf6"
+      ],
+      "public_point": [
+        "0460cdbd9253da43efc04568b72b51af58a20c2d543bf66ebfeb8d9058f18e60",
+        "2d8aa80589da05cb1b27e7ddec59dec99e40760f76602a764564c4d3a69bacd6",
+        "ef17c611075e4ee58b9e5a1d3f65c6f91ef7ed9d1642d2c0f12d136817ef69c9",
+        "ce"
+      ],
+      "sha384": "715888709901a011ba7ed52945bc0e180ec49a9e56e96a7268a7b06a09a5e6d26744e8a9e79cf6ff012aa819255ac7b1"
+    }
+  },
+  "suites": {
+    "wrap-event": {
+      "purpose": "0x0a",
+      "suite": "0x0281",
+      "name": "dv-wrap-event-p384-gcm-v4",
+      "label": "dockvault-zk-event-key-v4",
+      "header": "44565a32040a0281"
+    },
+    "wrap-answer": {
+      "purpose": "0x0b",
+      "suite": "0x0291",
+      "name": "dv-wrap-answer-p384-gcm-v4",
+      "label": "dockvault-zk-answer-key-v4",
+      "header": "44565a32040b0291"
+    },
+    "wrap-book": {
+      "purpose": "0x0c",
+      "suite": "0x02a1",
+      "name": "dv-wrap-book-p384-gcm-v4",
+      "label": "dockvault-zk-book-key-v4",
+      "header": "44565a32040c02a1"
+    },
+    "wrap-roster": {
+      "purpose": "0x11",
+      "suite": "0x02b1",
+      "name": "dv-wrap-roster-p384-gcm-v4",
+      "label": "dockvault-zk-roster-key-v4",
+      "header": "44565a32041102b1"
+    }
+  },
+  "cases": [
+    {
+      "name": "the organiser's own of an event",
+      "kind": "wrap-event",
+      "sealed_text": "event",
+      "subject_id": "00000011-0000-4000-8000-000000000011",
+      "recipient_id": "0000000a-0000-4000-8000-00000000000a",
+      "revision": 3,
+      "recipient": "ada",
+      "sender": "ada",
+      "key": "03f2cb2ed93eebe610a843db2706afc1c3a8e50562c4630844991e7235d8bd2d",
+      "one_time_scalar": [
+        "a7ffc15329b8b517ce9bf5621fbcfc99b3a8469d2604f5b7db6a8c5ad9066de2",
+        "6c64ed17b6b1f52850b5c3673e8b97f4"
+      ],
+      "nonce": "48cd164ecfefab73c31e9a34",
+      "header": "44565a32040a0281",
+      "context": [
+        "30303030303031312d303030302d343030302d383030302d3030303030303030",
+        "303031310030303030303030612d303030302d343030302d383030302d303030",
+        "3030303030303030610000000003"
+      ],
+      "one_time_point": [
+        "04abb515cf65dff99016671868c08a120859f3c1936c4052358e29662cb2013e",
+        "4d906c7813dc70ec6aac8534ca7e79c0e28c68065dc63b0901393cc8abc31dd4",
+        "34a14135da082a58fce0ae1f595d9109d438273ab5175460fe2b58361dd5bbdc",
+        "c2"
+      ],
+      "z": [
+        "3701505c159ed121890c0a35edc4956c9746cd175c0b0a6613633c02acd23b23",
+        "82ba34ca5afad0f7bf1b61752f6e32d8"
+      ],
+      "s": [
+        "9ce8f633ecf98ed314deb24dd0ae94039540a36a954ccc32687552e13471f46b",
+        "f4567be31f3cc2b00828c6bcc512e1ee"
+      ],
+      "info": [
+        "646f636b7661756c742d7a6b2d6576656e742d6b65792d763400303030303030",
+        "31312d303030302d343030302d383030302d3030303030303030303031310030",
+        "303030303030612d303030302d343030302d383030302d303030303030303030",
+        "303061000000000304abb515cf65dff99016671868c08a120859f3c1936c4052",
+        "358e29662cb2013e4d906c7813dc70ec6aac8534ca7e79c0e28c68065dc63b09",
+        "01393cc8abc31dd434a14135da082a58fce0ae1f595d9109d438273ab5175460",
+        "fe2b58361dd5bbdcc204bd70f3d74710cdf4a088008c9b9ca996d9d9131ef973",
+        "e7c398acc4796a552007579d061c823c0fa8c6e7b726b207f38cbbe1c3285b54",
+        "ae464ac46fbccfab6dc74f41758d0047d44f5ff92c3cde5dceee0dcae2b477d9",
+        "c3d30e30d5dc876df40d04bd70f3d74710cdf4a088008c9b9ca996d9d9131ef9",
+        "73e7c398acc4796a552007579d061c823c0fa8c6e7b726b207f38cbbe1c3285b",
+        "54ae464ac46fbccfab6dc74f41758d0047d44f5ff92c3cde5dceee0dcae2b477",
+        "d9c3d30e30d5dc876df40d2074a61bc26675a9e1e5a297f76a8d674f50d11491",
+        "e53a7e9f5f2694b911132b6538e410074cd76d1edaf982204e97e9"
+      ],
+      "wrap_key": "6143743ee3c6a381c5ca7b0424763b4acbcdf3bd976cacb56bbe69e659534a22",
+      "wrap": "RFZaMgQKAoEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo03D5hgvJ9XDw5VOtPVlS1g9wZs+jS8tSKTolI6s0dcygvbhB8x4txp8fn0EqqirFb"
+    },
+    {
+      "name": "an invited person's of an event",
+      "kind": "wrap-event",
+      "sealed_text": "event",
+      "subject_id": "00000011-0000-4000-8000-000000000011",
+      "recipient_id": "0000000b-0000-4000-8000-00000000000b",
+      "revision": 3,
+      "recipient": "bob",
+      "sender": "ada",
+      "key": "03f2cb2ed93eebe610a843db2706afc1c3a8e50562c4630844991e7235d8bd2d",
+      "one_time_scalar": [
+        "a83235b72216dcc6a92101f3e69801ed38994a4bfc1f788721442013f6e58efc",
+        "d803a21cc23802aa4910e8c4b5ed5d38"
+      ],
+      "nonce": "dddfe2de8d764615e10127dd",
+      "header": "44565a32040a0281",
+      "context": [
+        "30303030303031312d303030302d343030302d383030302d3030303030303030",
+        "303031310030303030303030622d303030302d343030302d383030302d303030",
+        "3030303030303030620000000003"
+      ],
+      "one_time_point": [
+        "049b67ebd494706a2d87b03ae308f1537c9060ac3ddbb27a6a7db44de1ac5861",
+        "50034a5b6e80fbb46bfa4cba245fcab815d4aa4a4f093de3f2fe80520c22aec1",
+        "44751a2815df5e0eddc73201ea57f7833b470888176ff26beac923aae26ed185",
+        "12"
+      ],
+      "z": [
+        "4b1f75fc3996476c3b64c9473023ea6b579b0ea31cb017472c141437a55b0068",
+        "11b9495e7ece5cfcd87b48cee20ac15c"
+      ],
+      "s": [
+        "b75853f080e2ac701ee7939b9b7645b0d815cec22907c1e340901eb9c1827fa0",
+        "b989ec5224f8852d44edf31e958ee99c"
+      ],
+      "info": [
+        "646f636b7661756c742d7a6b2d6576656e742d6b65792d763400303030303030",
+        "31312d303030302d343030302d383030302d3030303030303030303031310030",
+        "303030303030622d303030302d343030302d383030302d303030303030303030",
+        "3030620000000003049b67ebd494706a2d87b03ae308f1537c9060ac3ddbb27a",
+        "6a7db44de1ac586150034a5b6e80fbb46bfa4cba245fcab815d4aa4a4f093de3",
+        "f2fe80520c22aec144751a2815df5e0eddc73201ea57f7833b470888176ff26b",
+        "eac923aae26ed185120460cdbd9253da43efc04568b72b51af58a20c2d543bf6",
+        "6ebfeb8d9058f18e602d8aa80589da05cb1b27e7ddec59dec99e40760f76602a",
+        "764564c4d3a69bacd6ef17c611075e4ee58b9e5a1d3f65c6f91ef7ed9d1642d2",
+        "c0f12d136817ef69c9ce04bd70f3d74710cdf4a088008c9b9ca996d9d9131ef9",
+        "73e7c398acc4796a552007579d061c823c0fa8c6e7b726b207f38cbbe1c3285b",
+        "54ae464ac46fbccfab6dc74f41758d0047d44f5ff92c3cde5dceee0dcae2b477",
+        "d9c3d30e30d5dc876df40d2074a61bc26675a9e1e5a297f76a8d674f50d11491",
+        "e53a7e9f5f2694b911132b6538e410074cd76d1edaf982204e97e9"
+      ],
+      "wrap_key": "0ade612bca5b797235dd38f5f2ee6d0086ccf2a26b865678f5b7cfda2902c222",
+      "wrap": "RFZaMgQKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfd520g72Tbz6hwI6Bt8Eup4cPobsBWFzDcKlgowYXSJCUsWqfJ7VM32SU1LCr5r9Wh"
+    },
+    {
+      "name": "the organiser's of a note",
+      "kind": "wrap-answer",
+      "sealed_text": "note",
+      "subject_id": "00000011-0000-4000-8000-000000000011",
+      "recipient_id": "0000000a-0000-4000-8000-00000000000a",
+      "revision": 5,
+      "recipient": "ada",
+      "sender": "bob",
+      "key": "dac5e2145a4d78c51f0e1109400981c7d8cc9c6e55f5139133ee3ef400eaa947",
+      "one_time_scalar": [
+        "b5809d8f1fb9832375ee8bd5174570379d35c11684a7ddb1e5b305694c952fb7",
+        "d71133f717d5d3cd2ca2f71ab3ca7f9e"
+      ],
+      "nonce": "f5e4ddc98da69cb9c373d314",
+      "header": "44565a32040b0291",
+      "context": [
+        "30303030303031312d303030302d343030302d383030302d3030303030303030",
+        "303031310030303030303030612d303030302d343030302d383030302d303030",
+        "3030303030303030610000000005"
+      ],
+      "one_time_point": [
+        "0497f28cc4460ace70e7c2006f7c4cfcb70e9d880eee23732d4bf23e5278cb68",
+        "2f9bff2f512d691dc73e75c9f54193975ea91b841006e78caa7431bc9b17ff5a",
+        "700bef46775289bf7419c2f4a50fd2a4323a8860df5b1eb9c0959583b7c6c72f",
+        "a6"
+      ],
+      "z": [
+        "368f2d6a2154293bcd4d10bfcfa245bc572cdf1fcc436dbe1d90c7ccbe1b3f1d",
+        "16ad17f7d115e66e868a648aa718ec11"
+      ],
+      "s": [
+        "b75853f080e2ac701ee7939b9b7645b0d815cec22907c1e340901eb9c1827fa0",
+        "b989ec5224f8852d44edf31e958ee99c"
+      ],
+      "info": [
+        "646f636b7661756c742d7a6b2d616e737765722d6b65792d7634003030303030",
+        "3031312d303030302d343030302d383030302d30303030303030303030313100",
+        "30303030303030612d303030302d343030302d383030302d3030303030303030",
+        "3030306100000000050497f28cc4460ace70e7c2006f7c4cfcb70e9d880eee23",
+        "732d4bf23e5278cb682f9bff2f512d691dc73e75c9f54193975ea91b841006e7",
+        "8caa7431bc9b17ff5a700bef46775289bf7419c2f4a50fd2a4323a8860df5b1e",
+        "b9c0959583b7c6c72fa604bd70f3d74710cdf4a088008c9b9ca996d9d9131ef9",
+        "73e7c398acc4796a552007579d061c823c0fa8c6e7b726b207f38cbbe1c3285b",
+        "54ae464ac46fbccfab6dc74f41758d0047d44f5ff92c3cde5dceee0dcae2b477",
+        "d9c3d30e30d5dc876df40d0460cdbd9253da43efc04568b72b51af58a20c2d54",
+        "3bf66ebfeb8d9058f18e602d8aa80589da05cb1b27e7ddec59dec99e40760f76",
+        "602a764564c4d3a69bacd6ef17c611075e4ee58b9e5a1d3f65c6f91ef7ed9d16",
+        "42d2c0f12d136817ef69c9ce1ef6cbe65c8ae6159b93a838d00d7981e1ea4a50",
+        "f23d902dc53ceb9b1732872cb152f9d919bf7715fce70bca83ee1400"
+      ],
+      "wrap_key": "5cfffdcf0a62447456307411a90d79fb2c803380a4e8ee4f6d2c147d7507e92b",
+      "wrap": "RFZaMgQLApEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MUa0JVqviHqM9sfL8s3dgWV2ATzuvN5XyKyNImM6ek3Qu6CMMgc5cFtRUHZOHXGiqg"
+    },
+    {
+      "name": "the writer's own of a note",
+      "kind": "wrap-answer",
+      "sealed_text": "note",
+      "subject_id": "00000011-0000-4000-8000-000000000011",
+      "recipient_id": "0000000b-0000-4000-8000-00000000000b",
+      "revision": 5,
+      "recipient": "bob",
+      "sender": "bob",
+      "key": "dac5e2145a4d78c51f0e1109400981c7d8cc9c6e55f5139133ee3ef400eaa947",
+      "one_time_scalar": [
+        "c2a2a0956aad2d68d3028911323d8c8dc65e326e04d85991147610aba810b5ba",
+        "476fb308a680b87079816fecce31b689"
+      ],
+      "nonce": "87f8fcffff98417f7fa1ea45",
+      "header": "44565a32040b0291",
+      "context": [
+        "30303030303031312d303030302d343030302d383030302d3030303030303030",
+        "303031310030303030303030622d303030302d343030302d383030302d303030",
+        "3030303030303030620000000005"
+      ],
+      "one_time_point": [
+        "049426e57ac55544e9b1224048a499f584fd6cc91dac58492c2700f96aa5413d",
+        "eeb74087289e64f42ba6b69f7f1b0800d37417ad753c97099477be8eaddc6972",
+        "65558f56703ffe46008f8aa034c228658e038e77ae86146d15dab0fe545cfa08",
+        "17"
+      ],
+      "z": [
+        "9d55cb53cc547b5ba43ca337c38f151286b4bf19eb7592b0e166de1d55700ad1",
+        "51be503c70f3e16e2cfbdc93da421411"
+      ],
+      "s": [
+        "931aeb5b0848c34d37bb8b531fa163e561bf7c67b992f8791971c29b95fe9e37",
+        "daba43bb1fb345bef25b3301a49d0306"
+      ],
+      "info": [
+        "646f636b7661756c742d7a6b2d616e737765722d6b65792d7634003030303030",
+        "3031312d303030302d343030302d383030302d30303030303030303030313100",
+        "30303030303030622d303030302d343030302d383030302d3030303030303030",
+        "303030620000000005049426e57ac55544e9b1224048a499f584fd6cc91dac58",
+        "492c2700f96aa5413deeb74087289e64f42ba6b69f7f1b0800d37417ad753c97",
+        "099477be8eaddc697265558f56703ffe46008f8aa034c228658e038e77ae8614",
+        "6d15dab0fe545cfa08170460cdbd9253da43efc04568b72b51af58a20c2d543b",
+        "f66ebfeb8d9058f18e602d8aa80589da05cb1b27e7ddec59dec99e40760f7660",
+        "2a764564c4d3a69bacd6ef17c611075e4ee58b9e5a1d3f65c6f91ef7ed9d1642",
+        "d2c0f12d136817ef69c9ce0460cdbd9253da43efc04568b72b51af58a20c2d54",
+        "3bf66ebfeb8d9058f18e602d8aa80589da05cb1b27e7ddec59dec99e40760f76",
+        "602a764564c4d3a69bacd6ef17c611075e4ee58b9e5a1d3f65c6f91ef7ed9d16",
+        "42d2c0f12d136817ef69c9ce1ef6cbe65c8ae6159b93a838d00d7981e1ea4a50",
+        "f23d902dc53ceb9b1732872cb152f9d919bf7715fce70bca83ee1400"
+      ],
+      "wrap_key": "df2c39817ca388dde3cf56a9bda81a5d0cca19fb116ef8dccbc45c00686b85ff",
+      "wrap": "RFZaMgQLApEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFlLG3nxZJGIzib3sD9UXe1mnjMNWbkqA0y3DJNpAqOH/FQFYt90m46qtaAjlej2nj"
+    },
+    {
+      "name": "a person's of their own calendar",
+      "kind": "wrap-book",
+      "sealed_text": "own",
+      "subject_id": "0000000a-0000-4000-8000-00000000000a",
+      "recipient_id": "0000000a-0000-4000-8000-00000000000a",
+      "revision": 7,
+      "recipient": "ada",
+      "sender": "ada",
+      "key": "e70f5f563451a7fec3146219bc3babf7836ed2b5f3d57dbb487dab8b7afcf6e0",
+      "one_time_scalar": [
+        "fa32b90a06b98e1c4a088ff205141fea0b4f4984ef660cec0a84fc9c41a75bea",
+        "c0f01b4935bc7e5c31a47a66ab1fbf63"
+      ],
+      "nonce": "2916d38fd968005198df86a6",
+      "header": "44565a32040c02a1",
+      "context": [
+        "30303030303030612d303030302d343030302d383030302d3030303030303030",
+        "303030610030303030303030612d303030302d343030302d383030302d303030",
+        "3030303030303030610000000007"
+      ],
+      "one_time_point": [
+        "0480dfb49fdc5d440d74cf9d16b0348ef4d2cee0ecc856a37e7ae84ef2a88dc5",
+        "04e9d12cf039c3e6f5349d342b00f2b0f79ccd9c9c838bf68a60d6a5b1255ea7",
+        "27c3917c63068af566600de40a0531047159418cdd0f733be88a8a0f074f61ba",
+        "a3"
+      ],
+      "z": [
+        "d24581e10f61c432f01ddba3a8c4d1171aef6dad0c7bc474058d16351d3d8a48",
+        "b9f7e1cfec25385ed49dadb0839329c3"
+      ],
+      "s": [
+        "9ce8f633ecf98ed314deb24dd0ae94039540a36a954ccc32687552e13471f46b",
+        "f4567be31f3cc2b00828c6bcc512e1ee"
+      ],
+      "info": [
+        "646f636b7661756c742d7a6b2d626f6f6b2d6b65792d76340030303030303030",
+        "612d303030302d343030302d383030302d303030303030303030303061003030",
+        "3030303030612d303030302d343030302d383030302d30303030303030303030",
+        "306100000000070480dfb49fdc5d440d74cf9d16b0348ef4d2cee0ecc856a37e",
+        "7ae84ef2a88dc504e9d12cf039c3e6f5349d342b00f2b0f79ccd9c9c838bf68a",
+        "60d6a5b1255ea727c3917c63068af566600de40a0531047159418cdd0f733be8",
+        "8a8a0f074f61baa304bd70f3d74710cdf4a088008c9b9ca996d9d9131ef973e7",
+        "c398acc4796a552007579d061c823c0fa8c6e7b726b207f38cbbe1c3285b54ae",
+        "464ac46fbccfab6dc74f41758d0047d44f5ff92c3cde5dceee0dcae2b477d9c3",
+        "d30e30d5dc876df40d04bd70f3d74710cdf4a088008c9b9ca996d9d9131ef973",
+        "e7c398acc4796a552007579d061c823c0fa8c6e7b726b207f38cbbe1c3285b54",
+        "ae464ac46fbccfab6dc74f41758d0047d44f5ff92c3cde5dceee0dcae2b477d9",
+        "c3d30e30d5dc876df40d54f2beaafef0c5e03b01ea895842d253214068e851f3",
+        "965429fc92f65e1c83b967ded113ab839db64c3f37a1c93ea278"
+      ],
+      "wrap_key": "1565bbfa8ab3dde3870f79f89b00e9df76f41950736159566b7aa9eaaff78d98",
+      "wrap": "RFZaMgQMAqEEgN+0n9xdRA10z50WsDSO9NLO4OzIVqN+euhO8qiNxQTp0SzwOcPm9TSdNCsA8rD3nM2cnIOL9opg1qWxJV6nJ8ORfGMGivVmYA3kCgUxBHFZQYzdD3M76IqKDwdPYbqjKRbTj9loAFGY34amPDmif+Xl//9tTyh5lrEgUBHlU0seT8c8u6V7ijbXuFrvsF66WjLMwxMCZb2azAFn"
+    },
+    {
+      "name": "the organiser's of their list",
+      "kind": "wrap-roster",
+      "sealed_text": "list",
+      "subject_id": "00000011-0000-4000-8000-000000000011",
+      "recipient_id": "0000000a-0000-4000-8000-00000000000a",
+      "revision": 4,
+      "recipient": "ada",
+      "sender": "ada",
+      "key": "fa6d2b55ce9e6493be42aed48f3ad3bfc6c2bb0f3229a5a0c7f3c65d6524d651",
+      "one_time_scalar": [
+        "be4840845834334bfdb9506af6f37a4ea5a969c36c0a1ee82f168d0c642c2d65",
+        "9734085e84e00270a086c03659793fad"
+      ],
+      "nonce": "5b4945a1dc6aa585e8f5be13",
+      "header": "44565a32041102b1",
+      "context": [
+        "30303030303031312d303030302d343030302d383030302d3030303030303030",
+        "303031310030303030303030612d303030302d343030302d383030302d303030",
+        "3030303030303030610000000004"
+      ],
+      "one_time_point": [
+        "041c4918ed9212c5939f75678218bdc0590cadc9544e113b8f4caab0ae882046",
+        "7e30a5d2e3a6c92ced05612ed86f553e4c9125ab16fdbd752de1ea531a6c883f",
+        "81bf10fbf9b1b0601712b434769a60357f78cc0783880b083bd3f2f4c382ae37",
+        "61"
+      ],
+      "z": [
+        "6cb4f8d142085bd5d8936edb81119cd66970bda5a62a09a335bf2cd085c5e641",
+        "5df1fe57943a59a0ef32f306502afd69"
+      ],
+      "s": [
+        "9ce8f633ecf98ed314deb24dd0ae94039540a36a954ccc32687552e13471f46b",
+        "f4567be31f3cc2b00828c6bcc512e1ee"
+      ],
+      "info": [
+        "646f636b7661756c742d7a6b2d726f737465722d6b65792d7634003030303030",
+        "3031312d303030302d343030302d383030302d30303030303030303030313100",
+        "30303030303030612d303030302d343030302d383030302d3030303030303030",
+        "303030610000000004041c4918ed9212c5939f75678218bdc0590cadc9544e11",
+        "3b8f4caab0ae8820467e30a5d2e3a6c92ced05612ed86f553e4c9125ab16fdbd",
+        "752de1ea531a6c883f81bf10fbf9b1b0601712b434769a60357f78cc0783880b",
+        "083bd3f2f4c382ae376104bd70f3d74710cdf4a088008c9b9ca996d9d9131ef9",
+        "73e7c398acc4796a552007579d061c823c0fa8c6e7b726b207f38cbbe1c3285b",
+        "54ae464ac46fbccfab6dc74f41758d0047d44f5ff92c3cde5dceee0dcae2b477",
+        "d9c3d30e30d5dc876df40d04bd70f3d74710cdf4a088008c9b9ca996d9d9131e",
+        "f973e7c398acc4796a552007579d061c823c0fa8c6e7b726b207f38cbbe1c328",
+        "5b54ae464ac46fbccfab6dc74f41758d0047d44f5ff92c3cde5dceee0dcae2b4",
+        "77d9c3d30e30d5dc876df40d7c291bb3a1c289912d63968443175548c861dde6",
+        "f4544bae14fb0bccc3416f861a7acdf3d064c472d9f1ba9f4c1a73a4"
+      ],
+      "wrap_key": "d117f0c9f18cfb8ecaf3783d7bd97a419650b4f52ae3c42dcb94809209dd99a5",
+      "wrap": "RFZaMgQRArEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TW225QgAYg17zYk1/tUCLt/RdhzJ17dDqtoA4EaspQPq9R/6qXp46E6Ip5fMojNoq"
+    }
+  ],
+  "refusals": [
+    {
+      "name": "the organiser's own of an event: another suite",
+      "case": "the organiser's own of an event",
+      "wrap": "RFZaMgQKAoIEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo03D5hgvJ9XDw5VOtPVlS1g9wZs+jS8tSKTolI6s0dcygvbhB8x4txp8fn0EqqirFb"
+    },
+    {
+      "name": "the organiser's own of an event: a note's purpose and suite",
+      "case": "the organiser's own of an event",
+      "wrap": "RFZaMgQIAmEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo03D5hgvJ9XDw5VOtPVlS1g9wZs+jS8tSKTolI6s0dcygvbhB8x4txp8fn0EqqirFb"
+    },
+    {
+      "name": "the organiser's own of an event: another text",
+      "case": "the organiser's own of an event",
+      "sealed_text": "note"
+    },
+    {
+      "name": "the organiser's own of an event: another revision",
+      "case": "the organiser's own of an event",
+      "revision": 4
+    },
+    {
+      "name": "the organiser's own of an event: another subject",
+      "case": "the organiser's own of an event",
+      "subject_id": "00000012-0000-4000-8000-000000000012"
+    },
+    {
+      "name": "the organiser's own of an event: from somebody else",
+      "case": "the organiser's own of an event",
+      "sender": "bob"
+    },
+    {
+      "name": "the organiser's own of an event: for somebody else",
+      "case": "the organiser's own of an event",
+      "recipient_id": "0000000c-0000-4000-8000-00000000000c"
+    },
+    {
+      "name": "the organiser's own of an event: the last bit",
+      "case": "the organiser's own of an event",
+      "wrap": "RFZaMgQKAoEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo03D5hgvJ9XDw5VOtPVlS1g9wZs+jS8tSKTolI6s0dcygvbhB8x4txp8fn0EqqirFa"
+    },
+    {
+      "name": "an invited person's of an event: another suite",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoIEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfd520g72Tbz6hwI6Bt8Eup4cPobsBWFzDcKlgowYXSJCUsWqfJ7VM32SU1LCr5r9Wh"
+    },
+    {
+      "name": "an invited person's of an event: a note's purpose and suite",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQIAmEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfd520g72Tbz6hwI6Bt8Eup4cPobsBWFzDcKlgowYXSJCUsWqfJ7VM32SU1LCr5r9Wh"
+    },
+    {
+      "name": "an invited person's of an event: another text",
+      "case": "an invited person's of an event",
+      "sealed_text": "note"
+    },
+    {
+      "name": "an invited person's of an event: another revision",
+      "case": "an invited person's of an event",
+      "revision": 4
+    },
+    {
+      "name": "an invited person's of an event: another subject",
+      "case": "an invited person's of an event",
+      "subject_id": "00000012-0000-4000-8000-000000000012"
+    },
+    {
+      "name": "an invited person's of an event: from somebody else",
+      "case": "an invited person's of an event",
+      "sender": "bob"
+    },
+    {
+      "name": "an invited person's of an event: for somebody else",
+      "case": "an invited person's of an event",
+      "recipient_id": "0000000c-0000-4000-8000-00000000000c"
+    },
+    {
+      "name": "an invited person's of an event: the last bit",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfd520g72Tbz6hwI6Bt8Eup4cPobsBWFzDcKlgowYXSJCUsWqfJ7VM32SU1LCr5r9Wg"
+    },
+    {
+      "name": "the organiser's of a note: another suite",
+      "case": "the organiser's of a note",
+      "wrap": "RFZaMgQLAoIEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MUa0JVqviHqM9sfL8s3dgWV2ATzuvN5XyKyNImM6ek3Qu6CMMgc5cFtRUHZOHXGiqg"
+    },
+    {
+      "name": "the organiser's of a note: a note's purpose and suite",
+      "case": "the organiser's of a note",
+      "wrap": "RFZaMgQIAmEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MUa0JVqviHqM9sfL8s3dgWV2ATzuvN5XyKyNImM6ek3Qu6CMMgc5cFtRUHZOHXGiqg"
+    },
+    {
+      "name": "the organiser's of a note: another text",
+      "case": "the organiser's of a note",
+      "sealed_text": "event"
+    },
+    {
+      "name": "the organiser's of a note: another revision",
+      "case": "the organiser's of a note",
+      "revision": 6
+    },
+    {
+      "name": "the organiser's of a note: another subject",
+      "case": "the organiser's of a note",
+      "subject_id": "00000012-0000-4000-8000-000000000012"
+    },
+    {
+      "name": "the organiser's of a note: from somebody else",
+      "case": "the organiser's of a note",
+      "sender": "ada"
+    },
+    {
+      "name": "the organiser's of a note: for somebody else",
+      "case": "the organiser's of a note",
+      "recipient_id": "0000000c-0000-4000-8000-00000000000c"
+    },
+    {
+      "name": "the organiser's of a note: the last bit",
+      "case": "the organiser's of a note",
+      "wrap": "RFZaMgQLApEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MUa0JVqviHqM9sfL8s3dgWV2ATzuvN5XyKyNImM6ek3Qu6CMMgc5cFtRUHZOHXGiqh"
+    },
+    {
+      "name": "the organiser's of a note: the other one of the two",
+      "case": "the organiser's of a note",
+      "recipient": "bob",
+      "recipient_id": "0000000b-0000-4000-8000-00000000000b"
+    },
+    {
+      "name": "the writer's own of a note: another suite",
+      "case": "the writer's own of a note",
+      "wrap": "RFZaMgQLAoIElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFlLG3nxZJGIzib3sD9UXe1mnjMNWbkqA0y3DJNpAqOH/FQFYt90m46qtaAjlej2nj"
+    },
+    {
+      "name": "the writer's own of a note: a note's purpose and suite",
+      "case": "the writer's own of a note",
+      "wrap": "RFZaMgQIAmEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFlLG3nxZJGIzib3sD9UXe1mnjMNWbkqA0y3DJNpAqOH/FQFYt90m46qtaAjlej2nj"
+    },
+    {
+      "name": "the writer's own of a note: another text",
+      "case": "the writer's own of a note",
+      "sealed_text": "event"
+    },
+    {
+      "name": "the writer's own of a note: another revision",
+      "case": "the writer's own of a note",
+      "revision": 6
+    },
+    {
+      "name": "the writer's own of a note: another subject",
+      "case": "the writer's own of a note",
+      "subject_id": "00000012-0000-4000-8000-000000000012"
+    },
+    {
+      "name": "the writer's own of a note: from somebody else",
+      "case": "the writer's own of a note",
+      "sender": "ada"
+    },
+    {
+      "name": "the writer's own of a note: for somebody else",
+      "case": "the writer's own of a note",
+      "recipient_id": "0000000c-0000-4000-8000-00000000000c"
+    },
+    {
+      "name": "the writer's own of a note: the last bit",
+      "case": "the writer's own of a note",
+      "wrap": "RFZaMgQLApEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFlLG3nxZJGIzib3sD9UXe1mnjMNWbkqA0y3DJNpAqOH/FQFYt90m46qtaAjlej2ni"
+    },
+    {
+      "name": "the writer's own of a note: the other one of the two",
+      "case": "the writer's own of a note",
+      "recipient": "ada",
+      "recipient_id": "0000000a-0000-4000-8000-00000000000a"
+    },
+    {
+      "name": "a person's of their own calendar: another suite",
+      "case": "a person's of their own calendar",
+      "wrap": "RFZaMgQMAoIEgN+0n9xdRA10z50WsDSO9NLO4OzIVqN+euhO8qiNxQTp0SzwOcPm9TSdNCsA8rD3nM2cnIOL9opg1qWxJV6nJ8ORfGMGivVmYA3kCgUxBHFZQYzdD3M76IqKDwdPYbqjKRbTj9loAFGY34amPDmif+Xl//9tTyh5lrEgUBHlU0seT8c8u6V7ijbXuFrvsF66WjLMwxMCZb2azAFn"
+    },
+    {
+      "name": "a person's of their own calendar: a note's purpose and suite",
+      "case": "a person's of their own calendar",
+      "wrap": "RFZaMgQIAmEEgN+0n9xdRA10z50WsDSO9NLO4OzIVqN+euhO8qiNxQTp0SzwOcPm9TSdNCsA8rD3nM2cnIOL9opg1qWxJV6nJ8ORfGMGivVmYA3kCgUxBHFZQYzdD3M76IqKDwdPYbqjKRbTj9loAFGY34amPDmif+Xl//9tTyh5lrEgUBHlU0seT8c8u6V7ijbXuFrvsF66WjLMwxMCZb2azAFn"
+    },
+    {
+      "name": "a person's of their own calendar: another text",
+      "case": "a person's of their own calendar",
+      "sealed_text": "event"
+    },
+    {
+      "name": "a person's of their own calendar: another revision",
+      "case": "a person's of their own calendar",
+      "revision": 8
+    },
+    {
+      "name": "a person's of their own calendar: another subject",
+      "case": "a person's of their own calendar",
+      "subject_id": "00000012-0000-4000-8000-000000000012"
+    },
+    {
+      "name": "a person's of their own calendar: from somebody else",
+      "case": "a person's of their own calendar",
+      "sender": "bob"
+    },
+    {
+      "name": "a person's of their own calendar: for somebody else",
+      "case": "a person's of their own calendar",
+      "recipient_id": "0000000c-0000-4000-8000-00000000000c"
+    },
+    {
+      "name": "a person's of their own calendar: the last bit",
+      "case": "a person's of their own calendar",
+      "wrap": "RFZaMgQMAqEEgN+0n9xdRA10z50WsDSO9NLO4OzIVqN+euhO8qiNxQTp0SzwOcPm9TSdNCsA8rD3nM2cnIOL9opg1qWxJV6nJ8ORfGMGivVmYA3kCgUxBHFZQYzdD3M76IqKDwdPYbqjKRbTj9loAFGY34amPDmif+Xl//9tTyh5lrEgUBHlU0seT8c8u6V7ijbXuFrvsF66WjLMwxMCZb2azAFm"
+    },
+    {
+      "name": "the organiser's of their list: another suite",
+      "case": "the organiser's of their list",
+      "wrap": "RFZaMgQRAoIEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TW225QgAYg17zYk1/tUCLt/RdhzJ17dDqtoA4EaspQPq9R/6qXp46E6Ip5fMojNoq"
+    },
+    {
+      "name": "the organiser's of their list: a note's purpose and suite",
+      "case": "the organiser's of their list",
+      "wrap": "RFZaMgQIAmEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TW225QgAYg17zYk1/tUCLt/RdhzJ17dDqtoA4EaspQPq9R/6qXp46E6Ip5fMojNoq"
+    },
+    {
+      "name": "the organiser's of their list: another text",
+      "case": "the organiser's of their list",
+      "sealed_text": "event"
+    },
+    {
+      "name": "the organiser's of their list: another revision",
+      "case": "the organiser's of their list",
+      "revision": 5
+    },
+    {
+      "name": "the organiser's of their list: another subject",
+      "case": "the organiser's of their list",
+      "subject_id": "00000012-0000-4000-8000-000000000012"
+    },
+    {
+      "name": "the organiser's of their list: from somebody else",
+      "case": "the organiser's of their list",
+      "sender": "bob"
+    },
+    {
+      "name": "the organiser's of their list: for somebody else",
+      "case": "the organiser's of their list",
+      "recipient_id": "0000000c-0000-4000-8000-00000000000c"
+    },
+    {
+      "name": "the organiser's of their list: the last bit",
+      "case": "the organiser's of their list",
+      "wrap": "RFZaMgQRArEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TW225QgAYg17zYk1/tUCLt/RdhzJ17dDqtoA4EaspQPq9R/6qXp46E6Ip5fMojNor"
+    }
+  ]
+}

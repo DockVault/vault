@@ -1,0 +1,20 @@
+{
+  "schema": "dockvault-crypto-manifest-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "calendar texts encrypted in the browser v1",
+  "vectors": [
+    {
+      "path": "calendar-v1.json",
+      "sha256": "766d97b0f0614e501cf3853baa1eb8ae42b65448ae996ce22606696726e041ba"
+    },
+    {
+      "path": "calendar-v1-refusals.json",
+      "sha256": "94a5b9eb05c5e20466bd1cf6e9de6feb278a264361baec2c98da813a8b21eb0e"
+    },
+    {
+      "path": "calendar-v1-wraps.json",
+      "sha256": "f2c1c1760d9f762e22bc133d8d5c5e20c4392f1feeeaaa5846c3905dfb095716"
+    }
+  ]
+}

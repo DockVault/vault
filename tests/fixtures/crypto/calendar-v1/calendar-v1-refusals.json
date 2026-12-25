@@ -1,0 +1,1277 @@
+{
+  "schema": "dockvault-crypto-vector-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "calendar texts encrypted in the browser v1",
+  "spec": "docs/design/vault-calendar-encryption-v1.md",
+  "fixture_id": "calendar-v1",
+  "description": [
+    "Blocks no page writes, in the layout of calendar-v1.json, and what a reader calls each: unsupported or",
+    "damaged. Two parts are more: `length` where the block says another one than its words have, and `after`,",
+    "bytes after the words. `words_hex` stands for `words` that are no text."
+  ],
+  "cases": [
+    {
+      "name": "a later layout",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "first": "4456433200000000000000000000000000000000000000000000000000000000",
+      "sha256": "bab74df6bd69c1fc8ab72cc120c0579b9b1891df1554c6e9711be894ec12e17b",
+      "answer": "unsupported"
+    },
+    {
+      "name": "a later layout that is damaged as well",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "after": "78",
+      "first": "4456433001010101010101010101010101010101010101010101010101010101",
+      "sha256": "e36e4610c702ca7b005e28be2b0cc25ad43ba0868de61a67151e40683224ecd2",
+      "answer": "unsupported"
+    },
+    {
+      "name": "a note as an event",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "first": "4456413100000000000000000000000000000000000000000000000000000000",
+      "sha256": "dfa21617b6c7dbde19e72cee5371fb0843fbc49a56733a3551bed85831d9bde4",
+      "answer": "damaged"
+    },
+    {
+      "name": "a byte among the 28 zeros",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "first": "4456433100000000000000000000000000000000000000000000000000000001",
+      "sha256": "d0f9367e590d7e26459c5cab5b6177fb7e017b436c5b58832d4490c6da83d8a9",
+      "answer": "damaged"
+    },
+    {
+      "name": "a size there is not",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 3072,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "cc6a0cccf0434d0f279297f9622d341f8a1deccf3fc58afd5828577e4f8370df",
+      "answer": "damaged"
+    },
+    {
+      "name": "larger than a writer may take",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 45056,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "247cec5234fc91bad784b169a6fa037f057d910847887835f67e0887b4ac588e",
+      "answer": "unsupported"
+    },
+    {
+      "name": "a note larger than a writer may take",
+      "kind": "note",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 8192,
+      "words": [
+        "{\"answer\":\"maybe\",\"time\":1803884400,\"revision\":3,\"text\":\"I am late\",\"proposes\":[1803884400,1803884460]}"
+      ],
+      "sha256": "d7616acafa904d9d8727e5c511ebf4de4949f5e49441f6a8d9ed7d0cab7f44b2",
+      "answer": "unsupported"
+    },
+    {
+      "name": "an own calendar larger than a writer may take",
+      "kind": "own",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 528384,
+      "words": [
+        "{\"kinds\":[{\"id\":\"a\",\"name\":\"Home\",\"colour\":\"teal\"},{\"id\":\"b\",\"name\":\"\",\"colour\":\"red\"}],\"of\":{\"00000011-0000-4000-8000-000000000011\":\"a\",\"00000012-0000-4000-8000-000000000012\":\"b\"}}"
+      ],
+      "sha256": "827932ed7bacf3c8c798e83be8df9cd7b6afbe1309fe756e1dfbb7326c1904ea",
+      "answer": "unsupported"
+    },
+    {
+      "name": "copies it does not know",
+      "kind": "event",
+      "copies": 2,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "d75b33c05f4d292c0e365b3f6c8aade1541747969f54bedf3462ab3d41b2dd39",
+      "answer": "unsupported"
+    },
+    {
+      "name": "copies it does not know, and a time out of bounds",
+      "kind": "event",
+      "copies": 2,
+      "saved_at": 8640000000000001,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "569e02bb6d19655dcfbc3dbf1bb82aef28dd3dccbc5b5b48f17811f68cd67d60",
+      "answer": "unsupported"
+    },
+    {
+      "name": "an own calendar with a copy",
+      "kind": "own",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"kinds\":[{\"id\":\"a\",\"name\":\"Home\",\"colour\":\"teal\"},{\"id\":\"b\",\"name\":\"\",\"colour\":\"red\"}],\"of\":{\"00000011-0000-4000-8000-000000000011\":\"a\",\"00000012-0000-4000-8000-000000000012\":\"b\"}}"
+      ],
+      "sha256": "31838b719e403d42ba48a96ddcb2ee45830023712ded30a3a43f97a1c4582c1e",
+      "answer": "unsupported"
+    },
+    {
+      "name": "a list with a copy",
+      "kind": "list",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"revision\":3,\"text\":\"c887ff3b8389ff297a6382468ee2f9fa3cbc3a753607a4f520dbf2ea67565ad6517bb425c04bcf84a836f4dab2f23da9\",\"people\":[[\"0000000a-0000-4000-8000-00000000000a\",\"4cdccad14499052025251be97f02d80a45e86e42e911743fdfe5ee04b24e5bdc76b180fcb221d18be36a691138d8efad\"],[\"0000000b-0000-4000-8000-00000000000b\",null]]}"
+      ],
+      "sha256": "099f8cb94ee699ee96465bd472d0a91a0acc4a89df79bd25e9492dd3f9397d49",
+      "answer": "unsupported"
+    },
+    {
+      "name": "saved after the end of time",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 8640000000000001,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "598f1bd076ea59779004f35e40641b6f76cb111304b7ba67100fed6ac4fff25c",
+      "answer": "damaged"
+    },
+    {
+      "name": "saved at 2^63",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 9223372036854775808,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "cd40a55287d7135bdf1b24a1051cf31433b79bffa7ff3f4df915c9228e76a807",
+      "answer": "damaged"
+    },
+    {
+      "name": "a length one past the end",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 2048,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"",
+        [
+          "x",
+          1485
+        ],
+        "\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "length": 2004,
+      "sha256": "b635390d730cffa079e91d6f78c1d458fe80923bda9ef753ecae9083ad1a546e",
+      "answer": "damaged"
+    },
+    {
+      "name": "a length one short",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "length": 527,
+      "sha256": "80b58d236d6688122cc8bfde8e1c8948444a8f1162d6941cb3b2e4939b22a132",
+      "answer": "damaged"
+    },
+    {
+      "name": "a byte after the words",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "after": "0078",
+      "sha256": "f1a3dc44d570c81de29b1cc2304ecb246c4d2c937caf0c8f8530bdb93966358b",
+      "answer": "damaged"
+    },
+    {
+      "name": "no words",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        ""
+      ],
+      "sha256": "e2cf0621f840ee06400dae93c70fa1e5fce200230a2bec6467bc708a6c4e613d",
+      "answer": "damaged"
+    },
+    {
+      "name": "a byte order mark",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "\ufeff{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "1970b940d9b7d0f24005e1d7cc00616082f3ad5b56cbeb7e3c5ff498d1a8924d",
+      "answer": "damaged"
+    },
+    {
+      "name": "bytes that are no text",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words_hex": [
+        "7b227469746c65223a224c756e636820e280a820f09f8d9c207f5c745c225c5c",
+        "222c2274657874223a22fffe5c6e6c696e65222c22706c616365223a22222c22",
+        "7768656e223a5b7b22646179223a22323032372d30332d3031222c22636c6f63",
+        "6b223a2230393a3030222c226d696e75746573223a36302c227a6f6e65223a22",
+        "4575726f70652f417468656e73222c2272756c65223a7b226576657279223a22",
+        "7765656b222c2273746570223a312c2264617973223a5b315d2c227765656b53",
+        "74617274223a312c22636f756e74223a337d7d5d2c2274696d6573223a5b5b31",
+        "3830333838343430302c313830333838383030302c305d2c5b31383034343839",
+        "3230302c313830343439323830302c315d2c5b313830353039343030302c3138",
+        "30353039373630302c325d5d2c226d6f6e746873223a6e756c6c2c22616c6c5f",
+        "646179223a66616c73652c2270656f706c655f76697369626c65223a74727565",
+        "2c226d61795f70726f706f7365223a747275652c227374617465223a22706c61",
+        "6e6e6564222c22766f74655f656e6473223a6e756c6c2c2270656f706c65223a",
+        "5b2230303030303030612d303030302d343030302d383030302d303030303030",
+        "303030303061222c2230303030303030622d303030302d343030302d38303030",
+        "2d303030303030303030303062225d2c22736572696573223a6e756c6c2c2272",
+        "65706c61636573223a6e756c6c7d"
+      ],
+      "sha256": "a24db9e7d091eff2038b32d5b32ebe64456af565141377a177a79cc5610e1cbe",
+      "answer": "damaged"
+    },
+    {
+      "name": "a space",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\": [{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "67e4a398cbb09c83c2580a833c51020421763ade41e09618baabe68660705c9e",
+      "answer": "damaged"
+    },
+    {
+      "name": "a line at the end",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}\n"
+      ],
+      "sha256": "98bfe8ef4bdf41799d58d9a9d6122d985600e1bb7aa1b7f49081ca22f0004597",
+      "answer": "damaged"
+    },
+    {
+      "name": "one name twice",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null,\"replaces\":null}"
+      ],
+      "sha256": "80750ab81b1ef3d2391aa1ae877b67c74b72e448781cf7391a5475f8a1f2b3ec",
+      "answer": "damaged"
+    },
+    {
+      "name": "a letter in another spelling",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"\\u006cine\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "8283ab1ccd95a19503198945a2f5a0dece0dfa1dd7dcd49d0896681959c03d94",
+      "answer": "damaged"
+    },
+    {
+      "name": "half a surrogate pair",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"\\ud83c\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "7923a6c0b8a88e584bde4c0e8598e245cecdccc127363973dc8f0616b59c8a63",
+      "answer": "damaged"
+    },
+    {
+      "name": "a fraction",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60.5,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "b7f893a25976455eb31d44249c4db23dc5f880fcb42447fd3a33a228704681c5",
+      "answer": "damaged"
+    },
+    {
+      "name": "a whole number with a point",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60.0,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "8d3c7b24794380a2c3f314daa0cc496b419716c00958663abbef64bcd0a7b47d",
+      "answer": "damaged"
+    },
+    {
+      "name": "an exponent",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":6e1,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "e128d9a6223c29ab6318d88a664cec82585c23cf4c5190cf0fa46bc320f72301",
+      "answer": "damaged"
+    },
+    {
+      "name": "minus nothing",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":-0,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "7e7473f8f42d5bb3306e264c16d619971a3e722fee92efc5066b436550f9379b",
+      "answer": "damaged"
+    },
+    {
+      "name": "2^53",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":9007199254740992,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "471cab464b8e91ac9b7593bda8a59b8a740311e0eab83a7657629a468ac28163",
+      "answer": "damaged"
+    },
+    {
+      "name": "NaN",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":NaN,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "3fd595bae086b53cac825bcf659849d09f0c3043ee67639b1407a244f85d2db7",
+      "answer": "damaged"
+    },
+    {
+      "name": "a name that is a number",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"1\":2,\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "5289bb5ac0ca94b31a4728bb91b532d397288f36f23a522b058916c8af576d88",
+      "answer": "damaged"
+    },
+    {
+      "name": "a name that is a number, after the others",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3,\"1\":2}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "561374ace86f2f4e2ea5a408b2f9cc13a7edc22e7a4f4b6daf38b1144fe25100",
+      "answer": "damaged"
+    },
+    {
+      "name": "one field more whose name is a number",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null,\"1\":2}"
+      ],
+      "sha256": "79ae9fad7a6df3c2d1d64646fd043338ce2760314d0ee63217d8328e99c03470",
+      "answer": "damaged"
+    },
+    {
+      "name": "ids as names elsewhere than in an own calendar",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null,\"of\":{\"00000011-0000-4000-8000-000000000011\":\"a\"}}"
+      ],
+      "sha256": "0d7fed3ab17c25d0fc693631ef3b1ed173a4c3a48f219d00bb0e4b14ab905b92",
+      "answer": "damaged"
+    },
+    {
+      "name": "nine lists within each other, in one field more",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null,\"call\":[[[[[[[[]]]]]]]]}"
+      ],
+      "sha256": "6e6add98109d2547ddc953e2a9a327069f02622e30755cc4025cd6801fe636ce",
+      "answer": "damaged"
+    },
+    {
+      "name": "lists without end",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 32768,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[",
+        [
+          "[",
+          15000
+        ],
+        [
+          "]",
+          15000
+        ],
+        "]}"
+      ],
+      "sha256": "ddb746b532d9d1db5e28895933210b6a784af976ed2e13b3fb5914bcda040b33",
+      "answer": "damaged"
+    },
+    {
+      "name": "a list and no object",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "[]"
+      ],
+      "sha256": "6178532000fc99d2fd8c203a9cb33fab920cbe8f8559d36bf814125dab6e6468",
+      "answer": "damaged"
+    },
+    {
+      "name": "eight lists within each other, in one field more",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null,\"call\":[[[[[[[]]]]]]]}"
+      ],
+      "sha256": "402757662375c6c7011d64e9a01ade845f1b911b2b26f1fc63fd4ce7df5fc0a9",
+      "answer": "unsupported"
+    },
+    {
+      "name": "one field more",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null,\"call\":null}"
+      ],
+      "sha256": "2fe7ef224d80f07131ca6a7b6bbee4991b57242dd9b83165707b70861825e6d8",
+      "answer": "unsupported"
+    },
+    {
+      "name": "one field more, first, and the others damaged",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"call\":1,\"title\":5,\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "298227239346f68adad6496222cd282a7655b3cd47edeb006b05ff2dbfc1fffa",
+      "answer": "unsupported"
+    },
+    {
+      "name": "one field less",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "2753ace307d977a38b037ee3b09c4bfe15fc63e619b080bfbeb6c757cbda4175",
+      "answer": "damaged"
+    },
+    {
+      "name": "one field for another",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"where\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "d99a94b47ed09bfd45d76397ab5dfcd2e3ad623804bbde8f02f412f52321187b",
+      "answer": "damaged"
+    },
+    {
+      "name": "another order",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"replaces\":null,\"series\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"vote_ends\":null,\"state\":\"planned\",\"may_propose\":true,\"people_visible\":true,\"all_day\":false,\"months\":null,\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"place\":\"\",\"text\":\"line\\nline\",\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\"}"
+      ],
+      "sha256": "1e4b53f2061b6142e868d0ff5c9791f646247ea6ad2b205e457d37d8d00c49e6",
+      "answer": "damaged"
+    },
+    {
+      "name": "a word for the state it does not know",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"held\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "6a32bcc28e0920e2c6abb00b48b9d4f1328c5fab79ba49493d286464d9b952f4",
+      "answer": "unsupported"
+    },
+    {
+      "name": "a name in when it does not know",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3},\"room\":1}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "debe5f104635a31a63705cf32ce8dfc8507da2ef58b8bd89dbd306b19f6c0742",
+      "answer": "unsupported"
+    },
+    {
+      "name": "a name in a rule it does not know",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3,\"but\":[\"2027-08\"]}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "6091bf840db4f8159cef36eef20d0177832a6e8de16a3c9a4daf8ee44e6fb1fb",
+      "answer": "unsupported"
+    },
+    {
+      "name": "a rule it does not know",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"quarter\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "16437e4b70889ea1678c191ea9a848b22e2fcd832e714c7bfff2aa111818172b",
+      "answer": "unsupported"
+    },
+    {
+      "name": "a state that is no text",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":1,\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "c944818157ea41c41988446f7c4d003bbd2aab521ec37e04832fc73e15b7bbe0",
+      "answer": "damaged"
+    },
+    {
+      "name": "a title that is a number",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":5,\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "06e45edd50574a3d17b7ff0bea02a98380d0223b23bdc88344d5cba705b92948",
+      "answer": "damaged"
+    },
+    {
+      "name": "nothing in when",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "1ed94e1d808c38378285a7a1178faa45be4d1e4d65663a88b14762a25e55042b",
+      "answer": "damaged"
+    },
+    {
+      "name": "an empty entry in when",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "4cb03a3b23f575e3a0588684d60fc3563c0e93164a180602b2b7f371c488161f",
+      "answer": "damaged"
+    },
+    {
+      "name": "an entry that is no object",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[5],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "da72098d4d511581f375b64f682c0b6e69fddece9ea290acb348305912281053",
+      "answer": "damaged"
+    },
+    {
+      "name": "an entry in another order",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3},\"zone\":\"Europe/Athens\",\"minutes\":60,\"clock\":\"09:00\",\"day\":\"2027-03-01\"}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "971c8510441ce85b92ac8ba4035ddc78fdf9fef4f67343ae59cff31f67440663",
+      "answer": "damaged"
+    },
+    {
+      "name": "a clock there is not",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"24:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "1530b0e7c6ebd7da4f2d5abecd6ea248490e3fde9e74076ebf73a3385a34e618",
+      "answer": "damaged"
+    },
+    {
+      "name": "an entry of whole days in an event of hours",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"days\":1,\"allDay\":true}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "53e0a348af54ce9c1c8287aecda6a3f13cdd33854d919aa2eb0c9a30258eb3e3",
+      "answer": "damaged"
+    },
+    {
+      "name": "a rule without an end",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "3c42ef96032c5332f6071e8156e6fb3aae948b8cecbe2525038406d4674fda4a",
+      "answer": "damaged"
+    },
+    {
+      "name": "a rule with two ends",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3,\"until\":\"2027-04-01\"}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "a2d2d493bdc78e4f3aed84d8044322178da7257f4199b9d1a285104c9f07d54d",
+      "answer": "damaged"
+    },
+    {
+      "name": "a fifth Monday",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"month\",\"step\":1,\"nth\":5,\"weekday\":1,\"count\":2}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "82a3fbafc01eb07e17b6ac13724c0926c56eca8471039ef4dc3d9595e508d88c",
+      "answer": "damaged"
+    },
+    {
+      "name": "two entries in a planned event",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}},{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "2bce20683d3742d418565f331023e63357be7d8aeba98e09d3a32db2fd034e9c",
+      "answer": "damaged"
+    },
+    {
+      "name": "no times",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "f274363e5f2cce3cc55e1e5b6ddd37b61e7518c8c7475325af7f08dab6248a63",
+      "answer": "damaged"
+    },
+    {
+      "name": "two times that begin together",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "d99f633f374dec3b77ee8c137eb8af0938f6ab4dad949719ba62c715826f17cb",
+      "answer": "damaged"
+    },
+    {
+      "name": "times in another order",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1805094000,1805097600,2],[1804489200,1804492800,1],[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "730b8c7062d516d267ce495973b9e731876dc3917d984a11c6610bf4e7c92d20",
+      "answer": "damaged"
+    },
+    {
+      "name": "a time that ends before it begins",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803884399,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "6cebd8575cd37fc73290a68c739a51c32d1a949af1546784a1a25f40edeae462",
+      "answer": "damaged"
+    },
+    {
+      "name": "a time before 1970",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[-1,1803884400,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "8b2f955eafd33998f27c9c30b052c12b3b76e871711616bf1a2ee4263807e4bd",
+      "answer": "damaged"
+    },
+    {
+      "name": "a fourth thing a time can be",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803884400,3]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "32b4f2fa55be21215f38030e40cbb5837002ea3b772e2b710acd1a1b05332f49",
+      "answer": "damaged"
+    },
+    {
+      "name": "a time left out that says true",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803884400,true]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "a8aa13504aab526a56fc1f5c535395fb5c3257ac2bbf2c24b801a3f57fd86c23",
+      "answer": "damaged"
+    },
+    {
+      "name": "a time without its third value",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803884400]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "98f7a680ca3c18af5d8a8c15074afde60c675707c981d7e91f9c0de1df7198f7",
+      "answer": "damaged"
+    },
+    {
+      "name": "a thirteenth month",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":[202713,202801],\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "92f94a5cd9d5228b458b78386798250a92c986a5172ddf268e28186252cb86f0",
+      "answer": "damaged"
+    },
+    {
+      "name": "months in another order",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":[202704,202703],\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "c73c22d1cc684abc41a27215033b025ac8aca2e359e11b3762e9e2c95f5a72f8",
+      "answer": "damaged"
+    },
+    {
+      "name": "one month",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":[202703],\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "5215a8255d4e568e546e68d311d0035a4f1bca853217a268c4df6208d913f1e5",
+      "answer": "damaged"
+    },
+    {
+      "name": "an own event where only the months are told",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":[202703,202703],\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "d881f2642b052fdcd9b84deffa4882d1788657013fe20aa9748021caf3a61098",
+      "answer": "damaged"
+    },
+    {
+      "name": "a one for a yes",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":1,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "06d476c16cc96f19f30b66ccbd746cf41f75a8e807d6f6a5bbde1fb6d7df2dd4",
+      "answer": "damaged"
+    },
+    {
+      "name": "an end of a vote where there is none",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":1803884400,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "c53a79f4b6e97e1425eb60d82f90d8d20002bd686de2f48b69f54f0c1ed5da79",
+      "answer": "damaged"
+    },
+    {
+      "name": "a vote with one entry too many",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"},{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"vote\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "0f6a1edbc7b38055c2ebd3ed6643c6d7e8e0efd846188576e9678772dcb21661",
+      "answer": "damaged"
+    },
+    {
+      "name": "a vote whose time is left out",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803884400,1]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"vote\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "0a23b31d923cb756a6b1513bbe797bf10a0c42456679c9a29d3f0e01b88a9868",
+      "answer": "damaged"
+    },
+    {
+      "name": "a vote that repeats",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"vote\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "17e7d916a9b2a231946be03ffcc238dac0cf0f2b9b323d65627266d8cd9850d7",
+      "answer": "damaged"
+    },
+    {
+      "name": "a vote that tells only its months",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":[202703,202703],\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"vote\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "72686ff4ffceb9bbf2ac73cd5c646006026f5a229e24699a72177d3c6e92d05b",
+      "answer": "damaged"
+    },
+    {
+      "name": "people who are hidden, in the text",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":false,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "8627b857012e609d053782b63665e6c4f023f896857f42a7ab5ab63c70b0a155",
+      "answer": "damaged"
+    },
+    {
+      "name": "people who are shown, not in the text",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":null,\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "60350cd56b86bf2d1737ecb762adc2fe4b68ece9883bda20da37f7dc98f6bb24",
+      "answer": "damaged"
+    },
+    {
+      "name": "nobody",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "1a0dea11f3a5fd0e94fd27d3c407d8f1854242292286295fe420518c3ab1ac27",
+      "answer": "damaged"
+    },
+    {
+      "name": "people in another order",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000b-0000-4000-8000-00000000000b\",\"0000000a-0000-4000-8000-00000000000a\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "a1a792c573155807347b92912e12c329fe5fae9f4a68e97dbd759c12bd661f7b",
+      "answer": "damaged"
+    },
+    {
+      "name": "one person twice",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000a-0000-4000-8000-00000000000a\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "a1ac610e0700bf1af00b9f3155b4632be66518da24c39f3d76fb16092de0a589",
+      "answer": "damaged"
+    },
+    {
+      "name": "an id in capitals",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000A-0000-4000-8000-00000000000A\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "cd03a9a31ed71c57f43af18d96c6d93de5d4b081c0de5b5e56de645d640cd45a",
+      "answer": "damaged"
+    },
+    {
+      "name": "an id and a letter",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000aa\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "9f6a1ed179433791e791fadc8491c039b0a751de761526d7b39c90cf26a946d4",
+      "answer": "damaged"
+    },
+    {
+      "name": "a series without its time",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":null}"
+      ],
+      "sha256": "80ead08dab8e4dfe1f32742da9f200bad08a87fed1b3a3881dc7ac9361b55ee7",
+      "answer": "damaged"
+    },
+    {
+      "name": "a time without its series",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":1803884400}"
+      ],
+      "sha256": "a0f6a8122779053d60dc2518a1e9d3d7a15cf476020f04d2920698dbc0d12ef4",
+      "answer": "damaged"
+    },
+    {
+      "name": "an answer it does not know",
+      "kind": "note",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"answer\":\"follow\",\"time\":1803884400,\"revision\":3,\"text\":\"I am late\",\"proposes\":[1803884400,1803884460]}"
+      ],
+      "sha256": "c1cc4eac90c5186b1256584897aa6f45050c947d5908ca43256bdf107207aa0e",
+      "answer": "unsupported"
+    },
+    {
+      "name": "an answer that is no text",
+      "kind": "note",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"answer\":null,\"time\":1803884400,\"revision\":3,\"text\":\"I am late\",\"proposes\":[1803884400,1803884460]}"
+      ],
+      "sha256": "e99c16e30ac12810614e9bde36b54b09cd027ebcebe9a62a3e3ed6a6b691f199",
+      "answer": "damaged"
+    },
+    {
+      "name": "a time before -1",
+      "kind": "note",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"answer\":\"maybe\",\"time\":-2,\"revision\":3,\"text\":\"I am late\",\"proposes\":[1803884400,1803884460]}"
+      ],
+      "sha256": "28ced426be80d72c6474ff11152027e5fcc56f83abce158821805d83a7fbabc0",
+      "answer": "damaged"
+    },
+    {
+      "name": "a revision of 0",
+      "kind": "note",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"answer\":\"maybe\",\"time\":1803884400,\"revision\":0,\"text\":\"I am late\",\"proposes\":[1803884400,1803884460]}"
+      ],
+      "sha256": "8775181f425d74fdba67d570821aa78b2c71d6ee4a6a669c697eb743bf337a5b",
+      "answer": "damaged"
+    },
+    {
+      "name": "a proposal that ends before it begins",
+      "kind": "note",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"answer\":\"maybe\",\"time\":1803884400,\"revision\":3,\"text\":\"I am late\",\"proposes\":[1803884400,1803884399]}"
+      ],
+      "sha256": "9cebe2a8bd0b90ed1b7667ddecb925e1c7c3d656203b261ebcf24408f2c7aabd",
+      "answer": "damaged"
+    },
+    {
+      "name": "two kinds with one id",
+      "kind": "own",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"kinds\":[{\"id\":\"a\",\"name\":\"Home\",\"colour\":\"teal\"},{\"id\":\"a\",\"name\":\"\",\"colour\":\"red\"}],\"of\":{\"00000011-0000-4000-8000-000000000011\":\"a\",\"00000012-0000-4000-8000-000000000012\":\"b\"}}"
+      ],
+      "sha256": "3eaec38c6b18716e47b8e16557a0d7a685dd3c7b710f0ea333a89cef80b6737b",
+      "answer": "damaged"
+    },
+    {
+      "name": "a kind there is not",
+      "kind": "own",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"kinds\":[{\"id\":\"a\",\"name\":\"Home\",\"colour\":\"teal\"},{\"id\":\"b\",\"name\":\"\",\"colour\":\"red\"}],\"of\":{\"00000011-0000-4000-8000-000000000011\":\"c\"}}"
+      ],
+      "sha256": "ecf7b76745c98b6ff49f5cb220cc098433268d70de6e0ef790f68e903241857b",
+      "answer": "damaged"
+    },
+    {
+      "name": "a kind with a field more",
+      "kind": "own",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"kinds\":[{\"id\":\"a\",\"name\":\"Home\",\"colour\":\"teal\",\"icon\":\"x\"},{\"id\":\"b\",\"name\":\"\",\"colour\":\"red\"}],\"of\":{\"00000011-0000-4000-8000-000000000011\":\"a\",\"00000012-0000-4000-8000-000000000012\":\"b\"}}"
+      ],
+      "sha256": "cf078dbba20eb7f0de6d7a1eac406eec9f1b42f9e8fda5256dbc48b07f602849",
+      "answer": "damaged"
+    },
+    {
+      "name": "an event that is no id",
+      "kind": "own",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"kinds\":[{\"id\":\"a\",\"name\":\"Home\",\"colour\":\"teal\"},{\"id\":\"b\",\"name\":\"\",\"colour\":\"red\"}],\"of\":{\"x\":\"a\"}}"
+      ],
+      "sha256": "880b6a73db94a7a2939c31acbc3c5033ed135df36282cef063c65798ec2e4a84",
+      "answer": "damaged"
+    },
+    {
+      "name": "events in another order",
+      "kind": "own",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"kinds\":[{\"id\":\"a\",\"name\":\"Home\",\"colour\":\"teal\"},{\"id\":\"b\",\"name\":\"\",\"colour\":\"red\"}],\"of\":{\"00000012-0000-4000-8000-000000000012\":\"b\",\"00000011-0000-4000-8000-000000000011\":\"a\"}}"
+      ],
+      "sha256": "7cfad64b04caf2f342fb06c70242728414a7ee308d8b224625ed2f53fe0e0391",
+      "answer": "damaged"
+    },
+    {
+      "name": "a list of nobody",
+      "kind": "list",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"revision\":3,\"text\":\"c887ff3b8389ff297a6382468ee2f9fa3cbc3a753607a4f520dbf2ea67565ad6517bb425c04bcf84a836f4dab2f23da9\",\"people\":[]}"
+      ],
+      "sha256": "bb1115df5eb193549ef4966483dc8cc75899673cd24483ebab6675e2cdfa9ddb",
+      "answer": "damaged"
+    },
+    {
+      "name": "a list in another order",
+      "kind": "list",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"revision\":3,\"text\":\"c887ff3b8389ff297a6382468ee2f9fa3cbc3a753607a4f520dbf2ea67565ad6517bb425c04bcf84a836f4dab2f23da9\",\"people\":[[\"0000000b-0000-4000-8000-00000000000b\",null],[\"0000000a-0000-4000-8000-00000000000a\",\"4cdccad14499052025251be97f02d80a45e86e42e911743fdfe5ee04b24e5bdc76b180fcb221d18be36a691138d8efad\"]]}"
+      ],
+      "sha256": "fecfd63fc4023664b673d28aee38cc103afee041b3bcc5145cbbbc446006c1fb",
+      "answer": "damaged"
+    },
+    {
+      "name": "a key's hash one digit short",
+      "kind": "list",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"revision\":3,\"text\":\"c887ff3b8389ff297a6382468ee2f9fa3cbc3a753607a4f520dbf2ea67565ad6517bb425c04bcf84a836f4dab2f23da9\",\"people\":[[\"0000000a-0000-4000-8000-00000000000a\",\"c887ff3b8389ff297a6382468ee2f9fa3cbc3a753607a4f520dbf2ea67565ad6517bb425c04bcf84a836f4dab2f23da\"]]}"
+      ],
+      "sha256": "18836f5a24c19ae3f0018d0e0560e89d6fbff15364c509676f49f495f1bc3de9",
+      "answer": "damaged"
+    },
+    {
+      "name": "a text's hash in capitals",
+      "kind": "list",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"revision\":3,\"text\":\"C887FF3B8389FF297A6382468EE2F9FA3CBC3A753607A4F520DBF2EA67565AD6517BB425C04BCF84A836F4DAB2F23DA9\",\"people\":[[\"0000000a-0000-4000-8000-00000000000a\",\"4cdccad14499052025251be97f02d80a45e86e42e911743fdfe5ee04b24e5bdc76b180fcb221d18be36a691138d8efad\"],[\"0000000b-0000-4000-8000-00000000000b\",null]]}"
+      ],
+      "sha256": "84cb64d0380eb0b99ae3b0e054ff60ce7dccd0999a3a372238eeb729426fd632",
+      "answer": "damaged"
+    },
+    {
+      "name": "a list of revision 0",
+      "kind": "list",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"revision\":0,\"text\":\"c887ff3b8389ff297a6382468ee2f9fa3cbc3a753607a4f520dbf2ea67565ad6517bb425c04bcf84a836f4dab2f23da9\",\"people\":[[\"0000000a-0000-4000-8000-00000000000a\",\"4cdccad14499052025251be97f02d80a45e86e42e911743fdfe5ee04b24e5bdc76b180fcb221d18be36a691138d8efad\"],[\"0000000b-0000-4000-8000-00000000000b\",null]]}"
+      ],
+      "sha256": "58af4e659db99bd9779f52ed3d0ede1f536c9b0bc99190d816f27e1c1bc8c49c",
+      "answer": "damaged"
+    }
+  ]
+}

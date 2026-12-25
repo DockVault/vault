@@ -1,0 +1,269 @@
+"""The calendar's encrypted texts: the frozen vectors, the reference, the document, the page's code and the server's
+agree.
+
+``docs/design/vault-calendar-encryption-v1.md`` defines them. The reference (tests/calendar_reference.py) was written
+from it and imports nothing of the application; the vectors in tests/fixtures/crypto/calendar-v1/ are made with it and
+pinned by hash.
+"""
+import base64
+import functools
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+import calendar_reference as ref  # noqa: E402
+import crypto_reference_vectors as vectors  # noqa: E402
+from app.core import calendar_format as cf  # noqa: E402
+
+pytestmark = [pytest.mark.unit, pytest.mark.crypto_compatibility]
+
+ROOT = Path(__file__).resolve().parents[1]
+FOLDER = ROOT / "tests" / "fixtures" / "crypto" / "calendar-v1"
+DOCUMENT = (ROOT / "docs" / "design" / "vault-calendar-encryption-v1.md").read_text(encoding="utf-8")
+PAGE = ROOT / "static" / "js" / "calendar_text.js"
+
+
+@functools.cache
+def _load(name):
+    return vectors.load_unreleased_vector(FOLDER / f"calendar-v1{name}.json")
+
+
+GOOD, REFUSED, WRAPS = _load("")["cases"], _load("-refusals")["cases"], _load("-wraps")
+SEALED = {entry["kind"]: entry for entry in _load("")["sealed"]}
+
+
+def _hex(value) -> bytes:
+    return bytes.fromhex("".join(value) if isinstance(value, list) else value)
+
+
+def _raw(case) -> bytes:
+    if "words_hex" in case:
+        return _hex(case["words_hex"])
+    return "".join(p if isinstance(p, str) else p[0] * p[1] for p in case["words"]).encode("utf-8")
+
+
+def _block(case) -> bytes:
+    """The bytes a case describes, put together here a second time."""
+    raw = _raw(case)
+    first = _hex(case["first"]) if "first" in case else ref.TEXTS[case["kind"]].magic + bytes(28)
+    block = (first + bytes([case["copies"]]) + case["saved_at"].to_bytes(8, "big")
+             + case.get("length", len(raw)).to_bytes(4, "big") + raw + _hex(case.get("after", "")))
+    block = block.ljust(case["size"], b"\0")
+    assert len(block) == case["size"] and hashlib.sha256(block).hexdigest() == case["sha256"], case["name"]
+    return block
+
+
+def _in_the_page(work: str, given):
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    script = ("globalThis.window = globalThis;\n" + PAGE.read_text(encoding="utf-8")
+              + "\nconst given = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n"
+              + f"const work = {work};\n"
+              + "const out = given.map((one) => { try { return work(one); } catch (e) { return e.code; } });\n"
+              + "console.log(JSON.stringify(out));")
+    done = subprocess.run([node, "-e", script], input=json.dumps(given), capture_output=True, text=True,
+                          encoding="utf-8", timeout=100)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+# The text as part of a larger buffer, as an opened one is.
+READ = """({ kind, block }) => {
+    const bytes = Buffer.from(block, 'base64');
+    const larger = new Uint8Array(bytes.length + 20).fill(7);
+    larger.set(bytes, 9);
+    const got = CalendarText.read(kind, larger.subarray(9, 9 + bytes.length));
+    return [JSON.stringify(got.words), got.copies, got.savedAt];
+}"""
+
+
+def _read_by_the_page(cases):
+    return _in_the_page(READ, [{"kind": c["kind"], "block": base64.b64encode(_block(c)).decode()} for c in cases])
+
+
+# --------------------------------------------------------------------------- the files
+
+def test_the_vectors_are_the_ones_that_were_frozen():
+    manifest = json.loads((FOLDER / "manifest.json").read_text(encoding="utf-8"))
+    assert {entry["path"] for entry in manifest["vectors"]} == {p.name for p in FOLDER.iterdir()} - {"manifest.json"}
+    for entry in manifest["vectors"]:
+        assert hashlib.sha256((FOLDER / entry["path"]).read_bytes()).hexdigest() == entry["sha256"], entry["path"]
+    names = [case["name"] for case in (*GOOD, *REFUSED, *WRAPS["cases"], *WRAPS["refusals"])]
+    assert len(set(names)) == len(names)
+
+
+def test_the_reference_reads_what_the_vectors_say():
+    for case in GOOD:
+        read = ref.read_block(case["kind"], _block(case))
+        assert (ref.spell(read["words"]), read["copies"], read["saved_at"]) == (
+            _raw(case), case["copies"], case["saved_at"]), case["name"]
+    for case in REFUSED:
+        with pytest.raises(ref.Unsupported if case["answer"] == "unsupported" else ref.Damaged):
+            ref.read_block(case["kind"], _block(case))
+
+
+# --------------------------------------------------------------------------- the page
+
+def test_the_page_opens_every_good_text():
+    for case, got in zip(GOOD, _read_by_the_page(GOOD), strict=True):
+        assert got == [_raw(case).decode("utf-8"), case["copies"], case["saved_at"]], case["name"]
+
+
+def test_the_page_says_of_every_other_one_what_the_document_says():
+    codes = {"unsupported": "CONTENT_UNSUPPORTED", "damaged": "CONTENT_INVALID"}
+    for case, got in zip(REFUSED, _read_by_the_page(REFUSED), strict=True):
+        assert got == codes[case["answer"]], case["name"]
+
+
+def test_the_page_writes_the_same_bytes_and_no_block_larger_than_it_needs():
+    written = [case for case in GOOD if not case.get("reader_only")]
+    work = """({ kind, words, copies, savedAt }) => Buffer.from(
+        CalendarText.block(kind, words, { copies, savedAt })).toString('base64')"""
+    given = [{"kind": c["kind"], "words": dict(reversed(json.loads(_raw(c)).items())), "copies": c["copies"],
+              "savedAt": c["saved_at"]} for c in written]
+    for case, got in zip(written, _in_the_page(work, given), strict=True):
+        assert got == base64.b64encode(_block(case)).decode(), case["name"]
+    assert {case["size"] for case in written} == {512, 1024, 2048, 4096, 8192, 12288}
+
+
+# --------------------------------------------------------------------------- the server
+
+def _beside(kind, words, case):
+    """What was sent beside a text that says ``words``."""
+    entry = SEALED[kind]
+    if kind == "note":
+        return {"event": uuid.UUID(entry["object_id"]), "person": uuid.UUID(entry["vault_id"]),
+                "number": entry["epoch"], "revision": words["revision"], "answer": words["answer"],
+                "time": words["time"], "readers": "server" if case["copies"] else "nobody"}
+    start = datetime(1970, 1, 1)
+    return {"organiser": uuid.UUID(entry["vault_id"]), "id": uuid.UUID(entry["object_id"]), "revision": entry["epoch"],
+            "readers": "server" if case["copies"] else "nobody",
+            "people": {uuid.UUID(one) for one in reversed(words["people"] or [])}, "all_day": words["all_day"],
+            "times": [] if words["months"] else [
+                (start + timedelta(seconds=a), start + timedelta(seconds=b), what) for a, b, what in words["times"]],
+            "months": words["months"] and tuple(words["months"]), "state": words["state"],
+            "vote_ends": words["vote_ends"] and start + timedelta(seconds=words["vote_ends"]),
+            "people_visible": words["people_visible"], "series": words["series"] and uuid.UUID(words["series"]),
+            "replaces": None if words["replaces"] is None else start + timedelta(seconds=words["replaces"])}
+
+
+def _refused_by_the_server(case, beside):
+    kind, entry = case["kind"], SEALED[case["kind"]]
+    key = _hex(entry["key"])
+    sealed = ref.seal_text(key, _block(case), entry["vault_id"], entry["object_id"], entry["epoch"],
+                           blob_id=_hex(entry["blob_id"]), nonce=_hex(entry["nonce"]))
+    try:
+        (cf.open_event if kind == "event" else cf.open_note)(key, sealed, beside)
+    except cf.DoesNotFit as why:
+        return str(why)
+    return None
+
+
+def test_the_server_opens_every_good_text_and_finds_what_was_sent_beside_it():
+    far = "the first moment and the largest number"             # beyond any date the server can hold
+    for case in GOOD:
+        if case["kind"] in ("event", "note") and case["name"] != far:
+            assert _refused_by_the_server(case, _beside(case["kind"], json.loads(_raw(case)), case)) is None, case[
+                "name"]
+
+
+# What the server was not told it does not look at: a page's reader refuses these, and a page reads back what it wrote.
+NOT_LOOKED_AT = {
+    "a name in when it does not know", "a name in a rule it does not know", "a rule it does not know",
+    "a title that is a number", "nothing in when", "an empty entry in when", "an entry that is no object",
+    "an entry in another order", "a clock there is not", "an entry of whole days in an event of hours",
+    "a rule without an end", "a rule with two ends", "a fifth Monday", "two entries in a planned event",
+    "a proposal that ends before it begins"}
+
+
+def test_the_server_refuses_every_other_one_but_for_what_it_was_never_told():
+    seen = set()
+    for case in REFUSED:
+        if case["kind"] not in ("event", "note"):
+            continue
+        beside = _beside(case["kind"], json.loads(SEALED[case["kind"]]["words"][0]), {"copies": 1})
+        why = _refused_by_the_server(case, beside)
+        seen |= {case["name"]} if why is None else set()
+    assert seen == NOT_LOOKED_AT
+
+
+def test_the_sealed_texts_are_the_content_format_with_the_documents_slots():
+    slots = {"event": 3, "note": 5, "own": 7, "list": 4}
+    kinds = {"event": cf.EVENT, "note": cf.NOTE, "own": cf.BOOK, "list": cf.LIST}
+    for kind, entry in SEALED.items():
+        sealed, block = _hex(entry["sealed"]), None
+        assert hashlib.sha384(sealed).digest() == _hex(entry["sha384"]) and entry["epoch"] == slots[kind]
+        assert cf.text_sha384(sealed) == _hex(entry["sha384"]).hex()
+        block = ref.open_text(_hex(entry["key"]), sealed, entry["vault_id"], entry["object_id"], entry["epoch"])
+        assert ref.read_block(kind, block)["words"] == json.loads(_raw(entry)) and len(sealed) == len(block) + 56
+        cf.check_text(kinds[kind], sealed)
+
+
+# --------------------------------------------------------------------------- the wraps
+
+def test_the_wraps_open_as_the_document_says_and_no_other_way():
+    keys, cases = WRAPS["keys"], {case["name"]: case for case in WRAPS["cases"]}
+
+    def opened(case):
+        return ref.open_wrap(case["kind"], case["wrap"], _hex(SEALED[case["sealed_text"]]["sealed"]),
+                             subject=case["subject_id"], recipient_id=case["recipient_id"], number=case["revision"],
+                             own=_hex(keys[case["recipient"]]["private_scalar"]),
+                             sender=_hex(keys[case["sender"]]["public_point"]))
+    for case in cases.values():
+        assert opened(case) == _hex(case["key"]) == _hex(SEALED[case["sealed_text"]]["key"]), case["name"]
+    for other in WRAPS["refusals"]:
+        with pytest.raises(ValueError):
+            opened({**cases[other["case"]], **{k: v for k, v in other.items() if k not in ("name", "case")}})
+    swapped = [other["name"] for other in WRAPS["refusals"] if other["name"].endswith("the other one of the two")]
+    assert len(swapped) == 2
+
+
+def test_the_server_knows_a_wrap_by_its_eight_bytes_and_its_length():
+    kinds = {"wrap-event": cf.EVENT, "wrap-answer": cf.NOTE, "wrap-book": cf.BOOK, "wrap-roster": cf.LIST}
+    headers = {"wrap-event": "44565a32040a0281", "wrap-answer": "44565a32040b0291", "wrap-book": "44565a32040c02a1",
+               "wrap-roster": "44565a32041102b1"}
+    for case in WRAPS["cases"]:
+        raw = base64.b64decode(case["wrap"])
+        assert raw[:8].hex() == headers[case["kind"]] == WRAPS["suites"][case["kind"]]["header"] and len(raw) == 165
+        for kind, of_the_server in kinds.items():
+            if kind == case["kind"]:
+                assert cf.wrap_of(of_the_server, case["wrap"]) == case["wrap"]
+            else:
+                with pytest.raises(cf.ShapeError):
+                    cf.wrap_of(of_the_server, case["wrap"])
+        for at in range(9):
+            with pytest.raises(cf.ShapeError):
+                cf.wrap_of(kinds[case["kind"]], base64.b64encode(
+                    raw[:at] + bytes([raw[at] ^ 1]) + raw[at + 1:]).decode())
+        for wrong in (raw[:-1], raw + b"\0", b""):
+            with pytest.raises(cf.ShapeError):
+                cf.wrap_of(kinds[case["kind"]], base64.b64encode(wrong).decode())
+        with pytest.raises(cf.ShapeError):
+            cf.wrap_of(kinds[case["kind"]], case["wrap"] + "\n")
+
+
+# --------------------------------------------------------------------------- the document
+
+def test_the_document_names_the_same_numbers_labels_fields_and_sizes():
+    for kind, wrap in ref.WRAPS.items():
+        assert (f"| `{kind}` | `0x{wrap.purpose:02x}` | `0x{wrap.suite:04x}` `{wrap.name}` | "
+                f"`{wrap.label.decode()}` |") in DOCUMENT
+    for kind, text in ref.TEXTS.items():
+        assert f"`{text.magic.decode()}`" in DOCUMENT and f"{text.most:,}" in DOCUMENT
+        section = DOCUMENT.split({"event": "### 3.1", "note": "### 3.2", "own": "### 3.3", "list": "### 3.4"}[kind])[1]
+        section = section.split("\n### ")[0]
+        table = section.split("|---|---|---|\n")[1].split("\n\n")[0]
+        named = [name for line in table.splitlines() for name in re.findall(r"`([a-z_]+)`", line.split("|")[1])]
+        assert tuple(named) == text.fields, kind
+    assert (cf.EVENT_FIELDS, cf.NOTE_FIELDS) == (ref.TEXTS["event"].fields, ref.TEXTS["note"].fields)
+    assert {cf.MAGIC[k]: cf.MOST[k] for k in cf.MOST} == {t.magic: t.most for t in ref.TEXTS.values()}
