@@ -429,35 +429,10 @@ def revoke_endpoint_permission(
     return groups
 
 
-def get_user_permissions(user_id: str, db: Session) -> List[dict]:
-    """Return endpoint details for the user's grantable permission rows."""
-    permissions = db.query(UserEndpointPermission).filter(
+def granted_groups(user_id: str, db: Session) -> List[str]:
+    """The names of the grantable groups the user holds, in order."""
+    held = db.query(UserEndpointPermission.endpoint_group).filter(
         UserEndpointPermission.user_id == uuid_module.UUID(user_id),
         UserEndpointPermission.endpoint_group.in_(GRANTABLE_API_CATALOG),
-    ).all()
-
-    results = []
-    for permission in permissions:
-        endpoint_group = permission.endpoint_group
-        group = GRANTABLE_API_CATALOG.get(endpoint_group)
-        if not group:
-            continue
-        for endpoint in group.endpoints:
-            results.append({
-                "endpoint_group": endpoint_group,
-                "endpoint_pattern": endpoint.path,
-                "method": endpoint.method,
-                "is_allowed": True,
-                "granted_at": (
-                    permission.granted_at.isoformat()
-                    if permission.granted_at is not None
-                    else None
-                ),
-                "granted_by": (
-                    str(permission.granted_by)
-                    if permission.granted_by is not None
-                    else None
-                ),
-            })
-
-    return results
+    )
+    return sorted({group for (group,) in held})

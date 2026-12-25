@@ -211,8 +211,9 @@
 
     async function loadConfig() {
         if (G.config && Date.now() - G.config._at < 5 * 60 * 1000) return G.config;
-        const cfg = await api('/chat/calls/config');
-        cfg._at = Date.now();
+        const C = window.Calls;
+        const read = await (C && C.configJustRead ? C.configJustRead() : api('/chat/calls/config'));
+        const cfg = { ...read, _at: Date.now() };
         G.config = cfg;
         return cfg;
     }

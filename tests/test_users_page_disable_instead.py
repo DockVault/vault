@@ -224,7 +224,7 @@ for (const body of [
                            e.heldByCase === undefined ? null : e.heldByCase]); }
 }
 out(seen);
-""", functions=("authHeaders", "_listKept", "_apiRequestNow"), prelude=REQUEST)
+""", functions=("authHeaders", "_listKept", "_consoleAddress", "_apiRequestNow"), prelude=REQUEST)
     assert got == [["Refused.", 409, "held_by_case", {"may_disable": True}],
                    ["Refused.", 409, "held_by_case", {"may_disable": False}],
                    ["Refused.", 409, None, None]]
@@ -280,7 +280,8 @@ def _served(body) -> str:
             "await deleteUser('u-bea', 'bea');\n" + SEEN)
 
 
-CHAINED = ("authHeaders", "_listKept", "apiRequest", "_apiRequestNow", "failedTo", "deleteUser", "offerDisableInstead")
+CHAINED = ("authHeaders", "_listKept", "_consoleAddress", "apiRequest", "_apiRequestNow",
+           "failedTo", "deleteUser", "offerDisableInstead")
 
 
 @pytest.mark.parametrize("cases", [True, False], ids=["reader", "concerned"])

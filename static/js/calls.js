@@ -173,6 +173,22 @@
         return takeConfig(await ask('/chat/calls/config'));
     }
 
+    // The settings at a sign-in and once the live connection is there, a moment later: one answer does for both, and
+    // for the calls of groups (static/js/group_calls.js). A call asks again itself (settingsNow), and so does whatever
+    // failed (catchUp).
+    const JUST_READ_MS = 10 * 1000;
+    let readingConfig = null;
+    function configJustRead() {
+        if (C.config && Date.now() - C.config._at < JUST_READ_MS) return Promise.resolve(C.config);
+        if (!readingConfig || readingConfig.gen !== C.gen) {
+            const asked = { gen: C.gen, answer: loadConfig(true) };
+            const over = () => { if (readingConfig === asked) readingConfig = null; };
+            asked.answer.then(over, over);
+            readingConfig = asked;
+        }
+        return readingConfig.answer;
+    }
+
     function takeConfig(cfg) {
         cfg._at = Date.now();
         C.config = cfg;
@@ -1938,11 +1954,11 @@
     // they could not be read now: a call that rings is shown for the vault's word on the calls, not for theirs.
     // Of two asked close together the later one's answer stands: the other can be older, and would show a card for a
     // call answered since. A card it has made goes by the later one's word.
-    async function catchUp() {
+    async function catchUp(atSignIn) {
         C.asks += 1;
         const n = C.asks;
         try {
-            await loadConfig(true).catch((e) => { if (refused(e) || !C.config) throw e; });
+            await (atSignIn ? configJustRead() : loadConfig(true)).catch((e) => { if (refused(e) || !C.config) throw e; });
             if (!C.config.available) return true;
             const shown = Array.from(C.incoming.keys());
             const out = await ask('/chat/calls/live');
@@ -1997,12 +2013,12 @@
         };
     }
 
-    window.addEventListener('dockvault:signed-in', () => { catchUp(); });
+    window.addEventListener('dockvault:signed-in', () => { catchUp(true); });
     // A ring sent between the sign-in and the socket's subscription would be lost: once the socket opens (and has
     // had a moment to subscribe), the calls ringing now are asked again. Not on a line that was only late.
     window.addEventListener('dockvault:socket', (e) => {
         if (!e.detail || e.detail.state !== 'open' || e.detail.kept) return;
-        setTimeout(() => { if (me()) catchUp(); }, 1500 + (e.detail.spread || 0));
+        setTimeout(() => { if (me()) catchUp(true); }, 1500 + (e.detail.spread || 0));
     });
     window.addEventListener('dockvault:catch-up', () => { catchUp(); });
 
@@ -2025,6 +2041,7 @@
     }
 
     window.Calls = {
+        configJustRead,
         start,
         reset,
         askFirst,

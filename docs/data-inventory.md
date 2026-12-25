@@ -1702,3 +1702,16 @@ provider, off as shipped):
   for each note, under its hash (`sso_quiet_note:`).
 - A sign-in that came of it is recorded as any other. A provider that says no, or that answers for somebody else, leaves
   no row in the audit log and changes nothing in anybody's account.
+
+What the browser keeps of the person signed in:
+
+- The account's basic details in the browser's storage no longer hold the person's email address and the time of their
+  last sign-in (their full name and phone number were left out before). A copy an earlier release wrote loses them the
+  next time the vault is opened there.
+- The web app no longer writes the account's name, the name of an opened vault, what somebody searched for or the answer
+  to a refused request to the browser's console.
+
+What the server's answers no longer hold:
+
+- `GET /permissions/users/{id}` names what the person may do, and no longer who gave each right and when.
+- The Activity page asks who is online only while their list is open; its panel reads the numbers alone.

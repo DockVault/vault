@@ -362,6 +362,12 @@
         return !!here && here.classList.contains('active') && here.getAttribute('aria-busy') === 'true';
     }
 
+    // Whether the vault gives this person the rooms alone. Not known (no answer) counts as no.
+    async function alone() {
+        if (R.loading || !R.config) await start();
+        return !!(R.config && R.config.guest_shell);
+    }
+
     function reset() {
         if (window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
         R.generation += 1;
@@ -2930,7 +2936,7 @@
     }
 
     window.addEventListener('dockvault:signed-in', () => { start(); });
-    window.Rooms = { start, openPage, reset, initInviteFlow, titleRestored, channelRead, lookAgain };
+    window.Rooms = { start, alone, openPage, reset, initInviteFlow, titleRestored, channelRead, lookAgain };
 
     // A room asked for from outside its page (the search box, static/js/search.js; a line about something new): the
     // Rooms page, opened next, opens it on that channel. Whether the room is one of the person's is the server's to

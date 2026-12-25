@@ -362,20 +362,22 @@ def test_a_line_that_was_only_late_makes_the_page_ask_for_nothing(page: Page, pe
 
     def opened(wait, **more):
         asked.clear()
-        # Group calls, with none going on, read their settings again only when those they have are a few minutes old.
+        # Both read the settings of calls again only when those they have are not just read, and one answer does for both.
         page.evaluate("""(more) => {
-            GroupCalls._state.config = null;
+            Calls._state.config = GroupCalls._state.config = null;
             window.dispatchEvent(new CustomEvent('dockvault:socket', { detail: { state: 'open', ...more } }));
         }""", more)
         page.wait_for_timeout(wait)
         return sorted(path for path in asked if path.startswith(("/chat/", "/rooms/")))
+    have = "() => [!!Calls._state.config, !!GroupCalls._state.config]"
     after = opened(3000)
-    assert after.count("/chat/calls/config") == 2, after                    # calls, and group calls
+    assert after.count("/chat/calls/config") == 1 and page.evaluate(have) == [True, True], after
     assert {"/chat/conversations", "/rooms/unread"} <= set(after), after
-    assert opened(3500, kept=True) == []
-    assert opened(3200, spread=2500) == []
+    assert opened(3500, kept=True) == [] and page.evaluate(have) == [False, False]
+    assert opened(3200, spread=2500) == [] and page.evaluate(have) == [False, False]
     page.wait_for_timeout(2000)
-    assert asked.count("/chat/calls/config") == 2 and {"/chat/conversations", "/rooms/unread"} <= set(asked), asked
+    assert asked.count("/chat/calls/config") == 1 and page.evaluate(have) == [True, True]
+    assert {"/chat/conversations", "/rooms/unread"} <= set(asked), asked
     assert errors == []
 
 

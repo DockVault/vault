@@ -10,6 +10,7 @@ only by an interactive administrator. These run on a throwaway SQLite database, 
 """
 import dataclasses
 import inspect
+import json
 import re
 import tempfile
 import uuid
@@ -20,6 +21,7 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy as sa
 from fastapi import HTTPException
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy.orm import sessionmaker
 
 from _bare_api_env import set_bare_api_env
@@ -297,6 +299,21 @@ def test_get_describes_every_managed_setting_and_the_changes_waiting(env, db):
     assert (waiting["key"], waiting["label"], waiting["old"], waiting["new"], waiting["status"],
             waiting["requested_by"]) == ("keep_days", "Keep for", 30, 10, "pending", "alice")
     assert waiting["effective_at"].endswith("Z")
+
+
+def test_the_settings_are_sent_again_only_when_something_in_them_changed(env, db):
+    user = _admin(db)
+
+    def asked(tag=None):
+        return routes.get_managed_settings(
+            current_user=user, db=db, request=SimpleNamespace(headers={"If-None-Match": tag} if tag else {}))
+    first = asked()
+    assert json.loads(first.body) == jsonable_encoder(routes.get_managed_settings(current_user=user, db=db))
+    again = asked(first.headers["ETag"])
+    assert (first.status_code, again.status_code, again.body) == (200, 304, b"")
+    _put(db, user, "keep_days", 10)
+    changed = asked(first.headers["ETag"])
+    assert changed.status_code == 200 and json.loads(changed.body)["pending"][0]["key"] == "keep_days"
 
 
 # --------------------------------------------------------------------------- changing

@@ -44,6 +44,7 @@ import uuid
 from typing import Any, Optional
 
 from fastapi import Depends, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -59,6 +60,7 @@ from app.core import setting_changes
 from app.core import settings_registry as registry
 from app.core.database import get_db
 from app.core.models import User
+from app.core.response_hash_utils import handle_conditional_response
 from app.core.safe_log import log_failure
 
 router = api_router(tags=["Managed settings"])
@@ -107,20 +109,21 @@ def change_dict(change) -> Optional[dict]:
 
 @router.get("/settings/managed")
 def get_managed_settings(current_user: User = Depends(require_interactive_admin),
-                         db: Session = Depends(get_db)):
+                         db: Session = Depends(get_db), request: Request = None):
     """Every managed setting, from this process's copy, the changes waiting as the audit log's integrity chain
     holds them (app/core/audit_chain_pending.py: the database's rows neither add to that list nor hide an entry),
     and when the audit archive starts and what it holds. The chain is read first when this process has not read it
     through (audit_integrity.read_view): until it has, the rows, the list and the archive say so (``chain_read``,
     ``pending_chain.read``, ``archive.read``), and ``pending_chain.stopped`` says why when the chain does not check
-    out."""
+    out. With an ETag: three pages of the administration ask for it, and are told 304 where nothing in it changed."""
     limit_statements(db)
     audit_integrity.read_view(db.get_bind())
     from app.core import audit_archive, audit_chain_pending
     pending, pending_chain = audit_chain_pending.listed(db)
-    return {"settings": with_chain(listed_specs()), "locked": sorted(registry.locked_tokens()),
-            "reduction_delay_days": registry.resolve(setting_changes.DELAY_KEY),
-            "pending": pending, "pending_chain": pending_chain, "archive": audit_archive.summary()}
+    answer = {"settings": with_chain(listed_specs()), "locked": sorted(registry.locked_tokens()),
+              "reduction_delay_days": registry.resolve(setting_changes.DELAY_KEY),
+              "pending": pending, "pending_chain": pending_chain, "archive": audit_archive.summary()}
+    return answer if request is None else handle_conditional_response(request, jsonable_encoder(answer))
 
 
 # Pages whose settings have a route of their own, with guards these routes know nothing of: the Sign-in page's

@@ -217,14 +217,15 @@ el('edit-user-phone').value = ''; out([untouched, one, D.editChanges(), el('edit
     assert got == [{}, {"full_name": "Countess"}, {"full_name": "Countess", "phone": None}, False]
 
 
-def test_the_browser_stores_neither_value():
+def test_the_browser_stores_neither_value_nor_the_address_and_the_last_sign_in():
     app = (JS / "app.js").read_text(encoding="utf-8")
     kept = re.findall(r"storage\.setItem\('currentUser', (.*)\);", app)
     assert len(kept) == 4 and all(what.startswith("_accountToKeep(") for what in kept), kept
     body = app[app.index("function _accountToKeep(user) {"):]
     body = body[:body.index("\n}\n") + 2]
     done = subprocess.run([shutil.which("node"), "-e", body + "console.log(_accountToKeep({username: 'ada', full_name: "
-                           "'A', full_name_from: 'person', phone: '142', phone_from: 'person'}));"],
+                           "'A', full_name_from: 'person', phone: '142', phone_from: 'person', email: 'ada@example.org', last_login: "
+                           "'2026-12-04T11:59:00'}));"],
                           capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert json.loads(done.stdout) == {"username": "ada"}
 

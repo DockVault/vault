@@ -2395,7 +2395,6 @@ class UserPermissionsResponse(BaseModel):
     email: Optional[str] = None
     role: str
     granted_groups: List[str]
-    permissions: List[dict]
 
 
 class GrantPermissionRequest(BaseModel):
@@ -4275,14 +4274,16 @@ def _activity_transfers() -> dict:
 
 
 @app.get("/activity/now")
-def activity_now(current_user: User = Depends(require_interactive_admin),
+def activity_now(people: bool = True, current_user: User = Depends(require_interactive_admin),
                  db: Session = Depends(get_db)):
     """Who is signed in now, for the Activity page's "Now" panel and its list (admin only): the counts
     of the summary's "now", and the people and temporary credentials behind the sessions, most
-    recently active first (see activity_summary.who_is_online). Not affected by any filter."""
+    recently active first (see activity_summary.who_is_online). Not affected by any filter. With ``people=false``
+    the counts alone: the panel reads them every few seconds, the list only while somebody looks at it."""
     from app.services import activity_summary as summary
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    return {**summary.now_panel(db, now, _activity_transfers()), **summary.who_is_online(db, now)}
+    counts = summary.now_panel(db, now, _activity_transfers())
+    return {**counts, **summary.who_is_online(db, now)} if people else counts
 
 
 @app.get("/activity/temp-credentials")
@@ -35808,7 +35809,7 @@ async def get_user_permissions(
     """Return grantable permissions for the current user or an admin-selected user. A temporary credential's answer
     leaves out its owner's email address (null); the web app draws its buttons from the rest."""
     from app.core.api_catalog import GRANTABLE_API_CATALOG
-    from app.core.endpoint_permissions import get_user_permissions as get_perms
+    from app.core import endpoint_permissions
 
     is_interactive_admin = acts_as_interactive_admin(current_user)
     if not is_interactive_admin and current_user.id != user_id:
@@ -35824,11 +35825,7 @@ async def get_user_permissions(
             detail=f"User {user_id} not found",
         )
 
-    permissions = get_perms(str(user_id), db)
-    granted_groups = sorted({
-        permission["endpoint_group"]
-        for permission in permissions
-    })
+    granted_groups = endpoint_permissions.granted_groups(str(user_id), db)
     if acts_as_admin(target_user):
         granted_groups = list(GRANTABLE_API_CATALOG)
     elif holds_admin_role(target_user):
@@ -35842,7 +35839,6 @@ async def get_user_permissions(
         email=None if getattr(current_user, "_is_temp_session", False) else target_user.email,
         role=str(target_user.role),
         granted_groups=granted_groups,
-        permissions=permissions,
     )
 
 

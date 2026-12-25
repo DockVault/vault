@@ -212,6 +212,10 @@ def test_who_is_online_lists_people_and_credentials_in_use(admin, temp_user):
         assert now["sessions"] >= 2 and now["temporary_credentials"] >= 1
         # Nothing about the credential beyond its name: not its note.
         assert set(cred) == {"name", "owner", "last_active"}
+        # The panel alone: the same counts, and nobody by name.
+        counts = admin.get("/activity/now", params={"people": "false"}).json()
+        assert set(now) - set(counts) == {"surfaces_split", "online_total", "online_people", "temp_in_use"}
+        assert set(counts) < set(now) and counts["sessions"] >= 2
     finally:
         person.post(f"/temp-creds/{tc['temp_username']}/delete")
 

@@ -51,8 +51,9 @@ def test_get_user_permissions(admin, temp_user):
     assert response.status_code == 200
     body = response.json()
     assert body["user_id"] == temp_user["id"]
-    assert "granted_groups" in body
-    assert "permissions" in body
+    # The names of what the person may do, and neither the addresses behind each nor who gave it.
+    assert set(body) == {"user_id", "username", "email", "role", "granted_groups"}
+    assert "VAULT_VIEW" in body["granted_groups"]
 
 
 def test_grant_adds_transitive_dependencies_and_revoke_cascades(admin, temp_user):

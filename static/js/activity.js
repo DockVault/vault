@@ -2686,7 +2686,8 @@
         if (S.blocked || !S.active || S.paused || document.hidden) return;
         const seq = ++S.nowSeq;
         try {
-            const data = await get('/activity/now');
+            // Who they are is asked for only while their list is open.
+            const data = await get('/activity/now' + (onlinePop ? '' : '?people=false'));
             if (seq !== S.nowSeq) return;
             S.now = data;
             S.nowError = false;
@@ -2752,7 +2753,12 @@
         const head = el('div', 'act-pop-head');
         head.append(el('div', 'act-pop-title', 'Online now'), el('div', 'act-pop-sub', 'Active in the last hour'));
         onlinePop.appendChild(head);
-        const people = n.online_people || [];
+        if (!n.online_people) {
+            onlinePop.appendChild(el('p', 'act-pop-empty', S.nowError ? 'Could not be loaded.' : 'Loading…'));
+            refocus(onlinePop, key);
+            return;
+        }
+        const people = n.online_people;
         const list = el('ul', 'act-pop-list');
         people.forEach((p) => {
             const li = el('li', 'act-pop-row');

@@ -75,7 +75,7 @@ def test_answers_for_the_person_who_signed_out_are_drawn_for_nobody(page: Page, 
         held.append((route, route.fetch()))
 
     page.route(lambda url: "/activity/events?" in url or "/activity/summary?" in url
-               or url.endswith("/activity/now"), hold)
+               or "/activity/now" in url, hold)
     login(page, ada)
     page.click('.sidebar-item[data-section="activity"]')
     expect(page.locator("#activity-section")).to_be_visible(timeout=10000)

@@ -34,11 +34,11 @@ const storage = {
     }
 };
 
-// The account as this browser keeps it between pages: without the person's full name and phone number, which the page
-// asks for when it shows them (static/js/person-details.js).
+// The account as this browser keeps it between pages: without the person's full name, phone number and email address and
+// the time of their last sign-in. A page has them from the server's own answer, before it shows anything.
 function _accountToKeep(user) {
     const kept = Object.assign({}, user);
-    ['full_name', 'full_name_from', 'phone', 'phone_from'].forEach(key => { delete kept[key]; });
+    ['full_name', 'full_name_from', 'phone', 'phone_from', 'email', 'last_login'].forEach(key => { delete kept[key]; });
     return JSON.stringify(kept);
 }
 
@@ -526,7 +526,7 @@ async function loadUserPermissions(late = false) {
     }
     
     try {
-        console.log('Loading permissions for user:', currentUser.id);
+        console.log('Loading permissions');
         const response = await fetch(`${API_BASE}/permissions/users/${currentUser.id}`, {
             headers: {
                 ...authHeaders(authToken)
@@ -1675,10 +1675,11 @@ function listFailedWords(e, what) {
     return `${what} ${serverWords(e) || 'Try again in a moment.'}`;
 }
 
-// The lists that many pages ask for, at the sign-in, at every page and at each return to the tab: their last answer is
-// kept in this page's memory with its mark, and the next question asks only whether there is anything new since. Kept as
-// it came, so that what one page does to its list is in no other's.
-const LISTS_ASKED_AGAIN = ['/vaults', '/chat/conversations'];
+// The lists that many pages ask for, at the sign-in, at every page and at each return to the tab, and the settings that
+// three pages of the administration ask for: their last answer is kept in this page's memory with its mark, and the next
+// question asks only whether there is anything new since. Kept as it came, so that what one page does to its list is in
+// no other's.
+const LISTS_ASKED_AGAIN = ['/vaults', '/chat/conversations', '/settings/managed'];
 // In characters: a longer list is asked for whole each time.
 const LIST_KEPT_MOST = 4 * 1024 * 1024;
 const _listsKept = new Map();
@@ -1695,6 +1696,10 @@ function _keepList(endpoint, ended, response, text) {
     const tag = response.headers.get('ETag');
     if (tag && ended === _sessionsEnded && text.length <= LIST_KEPT_MOST) _listsKept.set(endpoint, { ended, tag, text });
 }
+
+// What the console says of a request: its address without what follows the question mark, which can hold a name that
+// somebody looked for.
+function _consoleAddress(endpoint) { return endpoint.split('?')[0]; }
 
 function apiRequest(endpoint, options = {}) {
     const asked = _sessionsEnded;
@@ -1752,7 +1757,7 @@ async function _apiRequestNow(endpoint, options = {}) {
             : fetch(`${API_BASE}${endpoint}`, sent));
         
         if (!silent || response.ok) {
-            console.log(`API Request: ${options.method || 'GET'} ${endpoint}`, response.status);
+            console.log(`API Request: ${options.method || 'GET'} ${_consoleAddress(endpoint)}`, response.status);
         }
         
         if (response.status === 304 && kept && kept.tag) return JSON.parse(kept.text);
@@ -1949,7 +1954,7 @@ async function _apiRequestNow(endpoint, options = {}) {
             const errorMsg = (detail && typeof detail === 'object' && typeof detail.message === 'string')
                 ? detail.message : (detail || `Request failed with status ${response.status}`);
             if (!silent) {
-                console.error(`API Error: ${endpoint}`, data);
+                console.error(`API Error: ${_consoleAddress(endpoint)}`, errorKind(response));
             }
             const err = new Error(errorMsg);
             err.status = response.status;  // let callers branch on e.g. 409 conflict
@@ -1980,7 +1985,7 @@ async function _apiRequestNow(endpoint, options = {}) {
         return data || response;
     } catch (error) {
         if (!silent && !(options.list && options.list.gone)) {
-            console.error(`API Error: ${endpoint}`, errorKind(error));
+            console.error(`API Error: ${_consoleAddress(endpoint)}`, errorKind(error));
         }
         if (!answered && error && typeof error === 'object') error.unanswered = true;
         throw error;
@@ -3076,7 +3081,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
         // On a page that has ended a session the app is not there to show: a new page opens the session just stored.
         if (_pageEnded) { _replaceAfterSignIn(); return; }
 
-        console.log('Login successful:', currentUser);
+        console.log('Signed in');
 
         // Load user permissions
         await loadUserPermissions();
@@ -5915,6 +5920,12 @@ async function loadDashboardStats() {
     // The dashboard's lists, given up when it is drawn again or left (listQuestion).
     const q = listQuestion('dashboard', 'dashboard');
     try {
+        // Somebody from outside who has the rooms alone is taken to them (static/js/rooms.js): no dashboard is drawn,
+        // and nothing is asked for one.
+        if (currentUser && currentUser.role === 'external' && window.Rooms) {
+            const roomsAlone = await window.Rooms.alone();
+            if (roomsAlone || _dashboardSessionGone(who) || q.gone) return;
+        }
         // Load vaults count (silent: the dashboard polls endpoints a non-admin
         // can't reach — surface nothing, just leave those tiles blank).
         // An account from outside that holds no vault outside its rooms asks for none: the answer is a refusal.
@@ -17566,7 +17577,7 @@ async function openVault(vaultId, options) {
         startVaultFileWatch();
         saveNavState();
 
-        console.log('✓ Opened vault:', vault.name);
+        console.log('✓ Opened vault');
 
     } catch (error) {
         if (opening !== vaultOpenings) return;          // another vault is open, or opening: that one's state stays
@@ -31926,7 +31937,7 @@ async function enterAuthedSession() {
         return 'unanswered';
     }
 
-    console.log('Restoring session for:', currentUser.username);
+    console.log('Restoring the session');
 
     // Apply this account's server-saved UI preferences (may reload once if the saved
     // skin differs) BEFORE revealing, so the look is settled when the dashboard shows.

@@ -108,8 +108,7 @@ def test_the_owners_address_is_left_out_for_a_temporary_credential(db, monkeypat
     permissions' the web app asks for at its start: caught."""
     from app.core import endpoint_permissions
     ada = _person(db)
-    monkeypatch.setattr(endpoint_permissions, "get_user_permissions", lambda user_id, db: [
-        {"endpoint_group": "VAULT_VIEW"}])
+    monkeypatch.setattr(endpoint_permissions, "granted_groups", lambda user_id, db: ["VAULT_VIEW"])
     own = run_coroutine(api.get_current_user_info(current_user=ada, db=db))
     assert own.email == "ada@example.com"
     assert run_coroutine(api.get_user_permissions(ada.id, current_user=ada, db=db)).email == "ada@example.com"
