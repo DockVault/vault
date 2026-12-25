@@ -60,7 +60,7 @@ class Challenge:
     purpose: str
     user_id: Optional[str] = None        # the account the ceremony is bound to, when one is
     allow_ids: List[str] = field(default_factory=list)   # the credential ids offered, base64url
-    from_offer: bool = False             # a registration begun with the offer's ticket (app/core/passkey_offer.py)
+    alone: bool = False                  # a registration of a passkey that is not asked for after the password
     created_at: int = field(default_factory=lambda: int(time.time()))
 
     @property
@@ -85,7 +85,7 @@ class Challenge:
             return None
         if not isinstance(challenge.allow_ids, list) or not all(isinstance(i, str) for i in challenge.allow_ids):
             return None
-        if not isinstance(challenge.from_offer, bool):
+        if not isinstance(challenge.alone, bool):
             return None
         return challenge
 
@@ -99,14 +99,14 @@ def run(function: str, op):
         raise Unavailable("the challenge store cannot be reached") from exc
 
 
-def issue(purpose: str, *, user_id: Optional[str] = None, allow_ids=(), from_offer: bool = False, redis=None,
+def issue(purpose: str, *, user_id: Optional[str] = None, allow_ids=(), alone: bool = False, redis=None,
           ttl_seconds: int = TTL_SECONDS) -> Challenge:
     """A fresh challenge for ``purpose``, written to the store under a fresh id."""
     if purpose not in PURPOSES:
         raise ValueError(f"not a ceremony purpose: {purpose!r}")
     challenge = Challenge(id=secrets.token_hex(16), challenge=_b64(secrets.token_bytes(32)), purpose=purpose,
                           user_id=str(user_id) if user_id is not None else None, allow_ids=list(allow_ids),
-                          from_offer=bool(from_offer))
+                          alone=bool(alone))
     try:
         payload = json.dumps(asdict(challenge), separators=(",", ":"))
         written = _run(redis, "webauthn_challenges.issue",

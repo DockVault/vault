@@ -334,6 +334,79 @@ def test_with_the_ticket_over_the_password_is_asked_and_the_passkey_is_the_one_t
     assert o.factors().owed_after_password is False
 
 
+def test_under_your_account_the_person_says_whether_it_is_asked_for(monkeypatch):
+    """The same passkey as the card's, made with the password: used, not asked for, on this device or, unless the page
+    asks for this one, on any (a phone, a security key). It signs its owner in alone, so it must check them."""
+    o = Offered(monkeypatch)
+    began = lambda **body: _call_h(o.S, "POST", OPTIONS, body, o.token())                    # noqa: E731
+    assert began(asked_after_password=False)[0] == 400                                       # the password first
+    assert began(asked_after_password=False, current_password="not it")[0] == 400
+    for this_device in (False, True):
+        status, started = began(asked_after_password=False, current_password="pw", this_device=this_device)
+        assert status == 200, started
+        how = started["options"]["publicKey"]["authenticatorSelection"]
+        assert (how["residentKey"], how["userVerification"]) == ("required", "required")
+        assert how.get("authenticatorAttachment") == ("platform" if this_device else None)
+        status, shown = o.finish(started)
+        assert status == 201 and shown["asked_after_password"] is False and o.h.rows()[-1].asked_after_password is False
+    assert o.factors().owed_after_password is False
+    # Ticked, it is the passkey every one was: asked for from then on.
+    status, started = began(asked_after_password=True, current_password="pw", this_device=True)
+    assert started["options"]["publicKey"]["authenticatorSelection"].get("authenticatorAttachment") is None
+    status, shown = o.finish(started)
+    assert status == 201 and shown["asked_after_password"] is True and o.factors().owed_after_password is True
+
+
+def test_it_is_not_for_whoever_is_asked_for_a_passkey_whatever_they_choose(monkeypatch):
+    from app.core.models import RoleEnum
+    o = Offered(monkeypatch)
+    o.person.role = RoleEnum("admin")
+    status, refused = _call_h(o.S, "POST", OPTIONS, {"asked_after_password": False, "current_password": "pw"}, o.token())
+    assert status == 409 and "Your role" in refused["detail"], refused
+
+
+def test_of_two_devices_of_a_kind_the_second_has_a_number(monkeypatch):
+    """The page names it by the kind of device, and somebody who lost one has to tell which it is. A name of the
+    person's own, given to a passkey that is asked for, stays as they typed it."""
+    o = Offered(monkeypatch)
+    names = []
+    for label in ("Windows computer", "Windows computer", "windows computer", "Mac", None, None):
+        status, started = _call_h(o.S, "POST", OPTIONS, {"asked_after_password": False, "current_password": "pw"},
+                                  o.token())
+        assert status == 200, started
+        credential = SoftAuthenticator().make_credential(started["options"], ORIGIN)
+        status, shown = _call_h(o.S, "POST", VERIFY, {"challenge_id": started["challenge_id"],
+                                                      "credential": credential, "label": label}, o.token())
+        assert status == 201, shown
+        names.append(shown["label"])
+    assert names == ["Windows computer", "Windows computer 2", "windows computer 3", "Mac", "", ""]
+    status, started = _call_h(o.S, "POST", OPTIONS, {"current_password": "pw"}, o.token())
+    credential = SoftAuthenticator().make_credential(started["options"], ORIGIN)
+    shown = _call_h(o.S, "POST", VERIFY, {"challenge_id": started["challenge_id"], "credential": credential,
+                                          "label": "Mac"}, o.token())[1]
+    assert shown["label"] == "Mac"
+    long = "x" * o.S.PASSKEY_LABEL_MAX
+    apart = o.S._passkey_label_apart(long, [types.SimpleNamespace(label=long)])
+    assert len(apart) == o.S.PASSKEY_LABEL_MAX and apart.endswith("x 2")
+
+
+def test_your_account_is_told_whether_there_is_a_choice_and_whether_one_press_does_it(monkeypatch):
+    from app.core.models import RoleEnum, WebAuthnCredential
+    o = Offered(monkeypatch)
+    told = lambda: tuple(_call_h(o.S, "GET", "/users/me/passkeys", None, o.token())[1][k]                # noqa: E731
+                         for k in ("asked_choice", "one_touch"))
+    assert told() == (True, True)
+    row = o.take_it()
+    assert told() == (True, True)                            # another device may have one too
+    row.asked_after_password = None
+    assert told() == (False, False)                          # a factor is owed: proved with that, and no choice left
+    row.asked_after_password = False
+    o.person.role = RoleEnum("admin")
+    assert told() == (False, False)
+    o.h.db.rows_of(WebAuthnCredential).clear()               # their first is asked for whatever they would say
+    assert told() == (False, False)
+
+
 def test_an_authenticator_set_up_since_is_asked_for(monkeypatch):
     from app.core.models import SecondFactorEnrollment
     o = Offered(monkeypatch)

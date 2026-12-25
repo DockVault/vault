@@ -1155,7 +1155,7 @@ def _own_factor_change(w, monkeypatch, how):
         else:
             monkeypatch.setattr(api, "_passkeys_enabled", lambda db: True)
             monkeypatch.setattr(webauthn_challenges, "take", lambda challenge_id, purpose: SimpleNamespace(
-                challenge_bytes=b"challenge", user_id=str(w.bob), from_offer=False))
+                challenge_bytes=b"challenge", user_id=str(w.bob), alone=False))
             monkeypatch.setattr(api, "_passkey_relying_party", lambda db: SimpleNamespace(rp_id="vault.test"))
             monkeypatch.setattr(api, "_passkey_policy", lambda db: SimpleNamespace(attestation="none"))
             monkeypatch.setattr(ws, "verify_registration", lambda rp, policy, **k: SimpleNamespace(
