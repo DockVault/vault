@@ -291,6 +291,31 @@ def test_what_somebody_left_is_shown_as_it_was_then(w):  # noqa: F811
     assert _left_by(w, w.bob) == then
 
 
+def test_what_somebody_left_is_shown_by_its_beginning(w):  # noqa: F811
+    """A series by its first time, and an event known by its months alone by the first of them. Mutations: the last
+    time, the last month: caught."""
+    series = _create(w, w.ada, w.bob, times=WEEKLY).id
+    months = _create(w, w.ada, w.bob, times=(), months=(202705, 202707)).id
+    for id_ in (series, months):
+        _leave(w, w.bob, id_)
+    shown = {one["id"]: (one["starts_at"], one["month"]) for one in _left_by(w, w.bob)["events"]}
+    assert shown == {str(series): (cf.seconds(WEEKLY[0][0]), cal.month_of(WEEKLY[0][0])), str(months): (None, 202705)}
+
+
+@pytest.mark.parametrize("who, shown", [("ada", True), ("bob", False)])
+def test_what_somebody_left_is_shown_while_its_organiser_may_reach_them(w, who, shown):  # noqa: F811
+    """It is the choice of the one who left, not the organiser's; and the way back is open just where it is shown.
+    Mutation: whether they reach the organiser: caught."""
+    id_ = _create(w, w.ada, w.bob).id
+    _leave(w, w.bob, id_)
+    _set(getattr(w, who), w, reachable_by="contacts")
+    assert bool(_left_by(w, w.bob)["events"]) is shown
+    if shown:
+        assert _come_back(w, w.bob, id_)
+    else:
+        assert _refused(_come_back, w, w.bob, id_)
+
+
 def test_what_one_cannot_come_back_to_is_not_in_the_list(w):  # noqa: F811
     adas, cyds = _create(w, w.ada, w.bob).id, _create(w, w.cyd, w.bob).id
     for id_ in (adas, cyds):
