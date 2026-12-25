@@ -783,8 +783,10 @@
         if (o.now) reloadSoon.now(); else reloadSoon();
     }
 
-    // Everything that shows the state without being read from the server.
+    // Everything that shows the state without being read from the server. A field of the filters that is left takes
+    // what it holds at once, and what was pressed to leave it must still be there when the press ends.
     function renderControls() {
+        if (Follow.hold($('activity-section'), renderControls)) return;
         renderRange();
         renderChips();
         renderFilterButton();
@@ -2543,7 +2545,7 @@
 
     function renderBand() {
         const band = $('act-band');
-        if (!band || S.blocked) return;
+        if (!band || S.blocked || Follow.hold(band, renderBand)) return;
         band.classList.toggle('show-more', storeGet('activity.moreCharts') === '1');
         renderNowPanel();
         renderTimePanel();
@@ -2616,6 +2618,7 @@
 
     function renderNowPanel() {
         const panel = $('act-p-now');
+        if (Follow.hold(panel, renderNowPanel)) return;         // read again every few seconds; who is online too
         const key = focusKeyIn(panel);
         // The Online now popover stays where it is (and keeps its focus) while the counts are redrawn.
         Array.from(panel.children).forEach((c) => { if (c !== onlinePop) c.remove(); });
@@ -2878,7 +2881,7 @@
     function renderTimeHead() {
         const panel = $('act-p-time');
         const old = panel && panel.querySelector('.act-ptitle');
-        if (!old) return;
+        if (!old || Follow.hold(old, renderTimeHead)) return;
         old.replaceWith(timeHead());
         fitTimeKeys(panel);
     }
@@ -3671,8 +3674,8 @@
         const n = S.held.length + S.heldExtra;
         pill.hidden = !n;
         if (!n) return;
-        if (S.pageSize !== 'all' && S.page > 1) pill.textContent = `${nf(n)} new ${n === 1 ? 'event' : 'events'} · Go to newest`;
-        else pill.textContent = n === 1 ? '↑ 1 new event' : `↑ ${nf(n)} new events`;
+        if (S.pageSize !== 'all' && S.page > 1) Follow.words(pill, `${nf(n)} new ${n === 1 ? 'event' : 'events'} · Go to newest`);
+        else Follow.words(pill, n === 1 ? '↑ 1 new event' : `↑ ${nf(n)} new events`);
     }
 
     // The pill: go to page 1 (or the top of "All"), put the held rows in and highlight them. The detail
@@ -4346,7 +4349,7 @@
 
     // Draw the panel's controls from the state (or, on a phone, the staged draft).
     function renderPanelState() {
-        if (!P.built || !P.open) return;
+        if (!P.built || !P.open || Follow.hold($('act-fp-content'), renderPanelState)) return;
         const { range, f } = panelState();
         const counts = {};
         ((S.band && S.band.categories) || []).forEach((c) => { counts[c.key] = c.count; });
@@ -4472,10 +4475,10 @@
             const data = await get('/activity/events?' + p.toString());
             if (seq !== P.countSeq || !P.open) return;
             const n = data.count || 0;
-            done.textContent = n === 0 ? 'Show no events' : n === 1 ? 'Show 1 event' : `Show ${nf(n)} events`;
+            Follow.words(done, n === 0 ? 'Show no events' : n === 1 ? 'Show 1 event' : `Show ${nf(n)} events`);
             done.disabled = n === 0;
         } catch (_) {
-            if (seq === P.countSeq) { done.textContent = 'Show events'; done.disabled = false; }
+            if (seq === P.countSeq) { Follow.words(done, 'Show events'); done.disabled = false; }
         }
     }, 400);
 

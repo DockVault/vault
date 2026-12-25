@@ -21,6 +21,8 @@
 //   Follow.equal(id, was, now)   a `same` for a list whose rows say all there is to them: they look the same
 //   Follow.again(all, at)        remembers which of some controls has the keyboard, to find it among those drawn anew
 //   Follow.hold(box, draw)       true while someone is pressing something in the box: it is drawn as the press ends
+//   Follow.words(node, said)     writes what a button (or a part of one) says: not again where it says so already, and
+//                                not under a press, but as that ends
 //   Follow.requests(kind, shown, mine)   the Users page drew its requests (what it drew them from, how many of them
 //                                wait for this administrator): the number on the menu's Users
 //   Follow.reset()               signed out: nothing read for the account that left stays
@@ -101,17 +103,25 @@
     // came) asks first: `if (Follow.hold(box, draw)) return;`. While something in the box is pressed, by a finger, a
     // mouse or the space bar, the answer is true, and `draw` is called as soon as the press is over. What the press
     // itself does is drawn at once. Enter presses a button as the key goes down, so it needs none of this.
+    // A field that is left by that very press ("change", "blur") is one more such reason. In Safari it is enough that
+    // the words under the pointer are written again, the same ones too: they are another text then, and no click comes.
+    const PRESSED = 'button, a[href], label, summary, [role="button"], .exp-row';
     const PRESS_AT_MOST_MS = 4000;       // one whose end never came (the window was left meanwhile) is given up
     const TAP_CLICKS_WITHIN_MS = 400;    // the click of a tap comes a moment after the finger left
     let pressed = null;
     let pressEnds = 0;
-    const held = new Map();
+    const held = new Map();              // what is drawn -> where it is, and how
 
-    function hold(box, draw) {
-        held.delete(box);                // drawn now, or waiting with this drawing
+    function hold(box, draw, what = box) {
+        held.delete(what);               // drawn now, or waiting with this drawing
         if (!pressed || !box.contains(pressed)) return false;
-        held.set(box, draw);
+        held.set(what, { box, draw });
         return true;
+    }
+
+    function words(node, said) {
+        const write = () => { if (node.textContent !== said) node.textContent = said; };
+        if (!hold(node.closest(PRESSED) || node, write, node)) write();
     }
 
     function pressBegins(e) {
@@ -134,9 +144,9 @@
         clearTimeout(pressEnds);
         // After the click has done its work.
         setTimeout(() => {
-            const all = Array.from(held);
+            const all = Array.from(held.values());
             held.clear();
-            all.forEach(([box, draw]) => { if (box.isConnected) draw(); });
+            all.forEach(({ box, draw }) => { if (box.isConnected) draw(); });
         }, 0);
     }
 
@@ -477,5 +487,5 @@
         held.clear();
     }
 
-    window.Follow = { notice, signedIn, all, bell, redraw, equal, again, hold, requests, reset, LATER };
+    window.Follow = { notice, signedIn, all, bell, redraw, equal, again, hold, words, requests, reset, LATER };
 })();

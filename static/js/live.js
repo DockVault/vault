@@ -22,7 +22,7 @@
         const at = document.getElementById(`nav-${section}-count`);
         if (at) {
             at.hidden = !count;
-            at.textContent = count ? written(count) : '';
+            write(at, count ? written(count) : '');
             at.title = count && title ? title : '';
         }
         drawTotal();
@@ -30,6 +30,11 @@
     }
 
     function total() { return Object.values(counts).reduce((sum, n) => sum + n, 0); }
+
+    // What stands in something that is pressed is not written anew under the press (static/js/follow.js, words).
+    function write(node, said) {
+        if (window.Follow) window.Follow.words(node, said); else if (node.textContent !== said) node.textContent = said;
+    }
 
     // Where the menu does not show its numbers: a dot on each button that opens it or leads back to it (.menu-dot),
     // whose spoken name says the sum (named), and the sum before the tab's title.
@@ -104,7 +109,7 @@
     function badge(host, n, cls) {
         const there = host.querySelector(`:scope > .${cls}`);
         if (!n) { if (there) there.remove(); return; }
-        if (there) { if (there.textContent !== written(n)) there.textContent = written(n); return; }
+        if (there) { write(there, written(n)); return; }
         const made = document.createElement('span');
         made.className = cls;
         made.textContent = written(n);
@@ -279,8 +284,8 @@
             box.appendChild(line.node);
             if (lines.size > NEWS_MOST) drop(lines.keys().next().value);
         }
-        line.title.textContent = title;
-        line.text.textContent = text;
+        write(line.title, title);
+        write(line.text, text);
         line.open = open;
         line.left = NEWS_MS;
         if (!ticking) ticking = setInterval(tick, NEWS_TICK_MS);

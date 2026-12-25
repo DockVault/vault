@@ -9518,13 +9518,14 @@ function startCountdownTimer(username, expiresAt) {
     const countdownEl = document.getElementById(`countdown-${username}`);
     if (!countdownEl) return;
     
+    // The time is in a row that opens when it is pressed: it is not written anew under the press.
     const updateCountdown = () => {
         const now = new Date();
         const expires = parseServerTime(expiresAt);
         const timeLeft = expires - now;
         
         if (timeLeft <= 0) {
-            countdownEl.textContent = 'Expired';
+            Follow.words(countdownEl, 'Expired');
             countdownEl.style.color = 'var(--error)';
             if (tempCredTimers[username]) {
                 clearInterval(tempCredTimers[username]);
@@ -9540,11 +9541,11 @@ function startCountdownTimer(username, expiresAt) {
         const seconds = Math.floor((timeLeft % (1000 * 60)) / 1000);
         
         if (hours > 0) {
-            countdownEl.textContent = `${hours}h ${minutes}m ${seconds}s left`;
+            Follow.words(countdownEl, `${hours}h ${minutes}m ${seconds}s left`);
         } else if (minutes > 0) {
-            countdownEl.textContent = `${minutes}m ${seconds}s left`;
+            Follow.words(countdownEl, `${minutes}m ${seconds}s left`);
         } else {
-            countdownEl.textContent = `${seconds}s left`;
+            Follow.words(countdownEl, `${seconds}s left`);
             countdownEl.style.color = 'var(--warning)';
         }
     };

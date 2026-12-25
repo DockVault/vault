@@ -201,7 +201,10 @@
     function drawTab() {
         const info = D.info;
         const p = D.tab.parts;
-        const set = (n, text) => { if (n.textContent !== text) n.textContent = text; };
+        // The time goes on under a finger too: it waits for the end of the press (static/js/follow.js, words).
+        const set = (n, text) => {
+            if (window.Follow) window.Follow.words(n, text); else if (n.textContent !== text) n.textContent = text;
+        };
         set(p.who, info.initials);
         p.muted.hidden = !info.muted;
         p.spin.hidden = !info.lost;

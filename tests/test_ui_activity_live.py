@@ -12,6 +12,7 @@ from playwright.sync_api import Page, expect
 
 from _activity_ui import (PANELS_READ, activity_admin, failed_sign_in, filter_by_person, login,  # noqa: F401
                           open_activity, rows)
+from _press import press
 from conftest import unique
 
 pytestmark = pytest.mark.ui
@@ -112,6 +113,26 @@ def test_with_the_detail_open_new_events_wait_behind_the_pill(page: Page, anon, 
     expect(rows(page).nth(1)).to_have_attribute("aria-current", "true")   # the selection stayed on its event
     expect(pane.locator(".act-d-pos")).to_have_text("2 of 2")
     expect(pane).to_be_visible()
+
+
+def test_the_pill_pressed_as_one_more_event_comes_shows_both(page: Page, anon, activity_admin):
+    """Its number goes on after the press: in Safari a press on words that were written anew is none. Mutation: the
+    words written without asking (renderPill): caught."""
+    name = failed_sign_in(anon)
+    _open_on(page, activity_admin, name)
+    rows(page).first.click()
+    _panels_fail(page)
+    pill = page.locator("#act-new-pill")
+    with page.expect_response(_ids_read, timeout=10000):
+        failed_sign_in(anon, name)
+    expect(pill).to_have_text("↑ 1 new event", timeout=5000)
+
+    def one_more():
+        with page.expect_response(_ids_read, timeout=10000):
+            failed_sign_in(anon, name)
+    assert press(page, pill, one_more)
+    expect(pill).to_be_hidden()
+    expect(rows(page)).to_have_count(3)
 
 
 def test_a_row_committed_late_goes_in_by_its_time(page: Page, anon, activity_admin):

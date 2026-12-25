@@ -2523,6 +2523,7 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_activity_integrity_strip.py": "Activity",
     "tests/test_ui_activity_list.py": "Activity",
     "tests/test_ui_activity_live.py": "Activity",
+    "tests/test_ui_activity_press.py": "Activity",
     "tests/test_ui_activity_saved.py": "Activity",
     "tests/test_ui_activity_sign_out.py": "Activity",
     "tests/test_ui_activity_states.py": "Activity",
