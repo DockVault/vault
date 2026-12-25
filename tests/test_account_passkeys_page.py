@@ -25,7 +25,7 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 # Your account's passkeys, as shipped; a name that is not in app.js is left out (and its test fails on what the page
 # does, not on a missing name).
 _SHIPPED = ("_el", "parseServerTime", "_passkeyWhen", "_passkeyStateText", "_addressFixable", "renderAccountPasskeys",
-            "_addPasskey", "_account2FAPasskeys", "renderAccount2FA", "_accountFactorsChanged")
+            "_addPasskey", "_account2FAPasskeys", "renderAccount2FA", "_accountFactorsChanged", "_passkeyAskedSwitch")
 
 
 def _function(js, name):
@@ -56,7 +56,8 @@ global.apiRequest = async (path, options) => {
 const showSuccess = (m) => toasts.push(['success', m]);
 const showError = (m) => toasts.push(['error', m]);
 let promptAnswer = null;
-const showPrompt = async () => promptAnswer;
+const prompts = [];
+const showPrompt = async (message) => { prompts.push(message); return promptAnswer; };
 const showConfirm = async () => true;
 const storage = { getItem: () => null, setItem() {}, removeItem() {} };
 const PASSKEY_USED_HERE = 'passkeyUsedHere';
@@ -260,6 +261,59 @@ out(seen);
     assert got["removed"]["asked"].index("DELETE /users/me/passkeys/new") < got["removed"]["asked"].index(
         "GET /users/me/second-factor")
     assert got["removed"]["said"].startswith("Two-factor authentication is off."), got["removed"]
+
+
+def test_the_switch_beside_each_key_says_and_changes_whether_the_password_asks_for_it():
+    """"Also ask for a passkey after my password": off for a key from the offer, on for any other. Turning it on
+    sends the password that was asked for, turning it off goes to the step-up the server names, and the box shows what
+    the vault holds until the vault has said yes. Where the server would refuse, its reason stands there."""
+    got = account_node(r"""
+const boxes = () => body.querySelectorAll('.passkey-asked').map((box) => {
+    const input = box.querySelector('input');
+    return { on: !!input.checked, off: !!input.disabled, name: input.getAttribute('aria-label'),
+             why: box.children.slice(1).map((c) => c.textContent) }; });
+const turn = async (n, on) => { const input = body.querySelectorAll('.passkey-asked')[n].querySelector('input');
+    input.checked = on; input.dispatch('change');
+    const meanwhile = !!input.checked; for (let i = 0; i < 20; i++) await tick(); return meanwhile; };
+const SWITCH = { asked_switch: true, asked_stays_because: null };
+answers['GET /users/me/passkeys'] = LIST([KEY('offered', Object.assign({ asked_after_password: false }, SWITCH)),
+    KEY('older', Object.assign({ asked_after_password: true }, SWITCH)),
+    KEY('last', { asked_switch: true, asked_after_password: true, asked_stays_because: 'You must hold one.' }),
+    KEY('administrator', { asked_switch: false, asked_after_password: true }), KEY('of an older server')]);
+await renderAccountPasskeys();
+const seen = { boxes: boxes() };
+// Turned on: the password is asked for; left there, nothing is sent.
+asked.length = 0;
+seen.left = [await turn(0, true), asked.length, boxes()[0].on, boxes()[0].off];
+promptAnswer = 'pw';
+answers['POST /users/me/passkeys/offered/asked-after-password'] = {};
+seen.meanwhile = await turn(0, true);
+seen.on = { sent: asked[0], again: asked.slice(1).map((a) => a.path), prompt: prompts[1], toast: toasts.pop() };
+// Turned off: no password; refused, it stays and the reason is shown.
+asked.length = 0;
+answers['POST /users/me/passkeys/older/asked-after-password'] = new Error('Not now.');
+await turn(1, false);
+seen.refused = { sent: asked[0], toast: toasts.pop(), prompts: prompts.length };
+answers['POST /users/me/passkeys/older/asked-after-password'] = {};
+await turn(1, false);
+seen.off = toasts.pop();
+out(seen);
+""")
+    words = "Also ask for a passkey after my password: "
+    assert got["boxes"] == [
+        {"on": False, "off": False, "name": words + "offered", "why": []},
+        {"on": True, "off": False, "name": words + "older", "why": []},
+        {"on": True, "off": True, "name": words + "last", "why": ["You must hold one."]}]
+    assert got["left"] == [False, 0, False, False] and got["meanwhile"] is False
+    path = "/users/me/passkeys/%s/asked-after-password"
+    assert got["on"]["sent"] == {"path": path % "offered", "method": "POST",
+                                 "body": '{"asked":true,"current_password":"pw"}'}
+    assert "/users/me/second-factor" in got["on"]["again"] or "/users/me/passkeys" in got["on"]["again"]
+    assert "asks for a passkey as well" in got["on"]["prompt"]
+    assert got["on"]["toast"] == ["success", "A sign-in with your password now asks for a passkey as well."]
+    assert got["refused"] == {"sent": {"path": path % "older", "method": "POST", "body": '{"asked":false}'},
+                              "toast": ["error", "Not now."], "prompts": 2}
+    assert got["off"] == ["success", "This passkey is no longer asked for after your password."]
 
 
 def test_a_key_that_must_stay_says_why_and_offers_no_remove():

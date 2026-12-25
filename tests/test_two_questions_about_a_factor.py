@@ -105,6 +105,7 @@ PLACES = {
     (API, "admin_list_passkeys"): ONLY_SHOWS,
     (API, "list_users"): ONLY_SHOWS,
     (API, "_passkey_tally"): ONLY_SHOWS,
+    (API, "_passkeys_only_used"): OWED,                 # On or Off beside each person: does the password go alone?
     (API, "_passkeys_held"): ONLY_SHOWS,
     ("app/core/run_admins.py", "listing"): THE_CODE,    # a temporary administrator holds an app and nothing else
     ("app/core/host_operator.py", "_describe"): ONLY_SHOWS,

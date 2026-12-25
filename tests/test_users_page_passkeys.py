@@ -139,7 +139,9 @@ renderUserPasskeys('u-carol', [
       provisional: false, provisional_until: null, usable: true, user_verified: false },
     { id: 'k-4', label: 'old', created_at: '2026-03-02T10:00:00Z', last_used_at: null, synced: false,
       provisional: false, provisional_until: null, usable: false, not_usable_because: 'passkeys_without_verification',
-      user_verified: false }]);
+      user_verified: false },
+    { id: 'k-5', label: 'phone', created_at: '2026-03-02T10:00:00Z', last_used_at: null, synced: false,
+      provisional: false, provisional_until: null, usable: true, user_verified: true, asked_after_password: false }]);
 const meta = host.querySelectorAll('.user-passkey-item').map((item) => item.querySelector('.ssh-key-meta').textContent);
 out({ listed, none, failed, asked: asked.map((a) => a.path), days, meta });
 """)
@@ -154,7 +156,8 @@ out({ listed, none, failed, asked: asked.map((a) => a.path), days, meta });
     assert got["asked"] == ["/users/u-carol/passkeys"] * 3
     assert got["meta"] == [f"tabletadded {added} · never used · bound to one device · has not checked the person with "
                            "a PIN, fingerprint or face yet",
-                           f"oldadded {added} · never used · bound to one device"]
+                           f"oldadded {added} · never used · bound to one device",
+                           f"phoneadded {added} · never used · bound to one device · not asked for after the password"]
 
 
 def test_a_removal_says_what_it_does_before_it_is_sent_and_the_list_is_read_again():
@@ -314,11 +317,16 @@ const row = (extra) => Object.assign({ id: 'u-dave', username: 'dave', role: 'us
 const seen = (u) => { const html = renderUserRow(u);
     return { on: html.includes(' On</span>'), off: html.includes('Off</span>'),
              reset: html.includes('reset-second-factor-btn') }; };
-out({ passkey: seen(row({ passkey_count: 1 })), app: seen(row({ second_factor_enabled: true })),
+out({ offered: seen(row({ passkey_count: 1, passkey_asked: false })),
+      both: seen(row({ passkey_count: 1, passkey_asked: false, second_factor_enabled: true })),
+      asked: seen(row({ passkey_count: 2, passkey_asked: true })),
+      passkey: seen(row({ passkey_count: 1 })), app: seen(row({ second_factor_enabled: true })),
       unusable: seen(row({ passkey_unusable_count: 1 })), none: seen(row({})),
       own: seen(row({ id: 'me', username: 'alice', role: 'admin', passkey_count: 2 })) });
 """, _RESET)
-    assert got["passkey"] == {"on": True, "off": False, "reset": True}
+    assert got["passkey"] == got["asked"] == got["both"] == {"on": True, "off": False, "reset": True}
+    # Only a passkey from the offer after a sign-in: the password goes alone, so the column says Off.
+    assert got["offered"] == {"on": False, "off": True, "reset": True}
     assert got["app"] == {"on": True, "off": False, "reset": True}
     # A key that is no factor now is not a way in, yet the reset retires it: the button is offered.
     assert got["unusable"] == {"on": False, "off": True, "reset": True}

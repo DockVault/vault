@@ -153,6 +153,24 @@ out(seen);
         assert got[name] == {"said": [off], "buttons": ["Set up two-factor"]}, got[name]
 
 
+def test_an_account_whose_passkeys_are_never_asked_for_reads_that_two_factor_authentication_is_off():
+    """A passkey from the offer after a sign-in is no second factor: the password signs in alone. The section says
+    both, and offers the set-up as to any account without one."""
+    got = page_node(r"""
+answers['GET /users/me/second-factor'] = STATE({ passkeys: 1, owed_after_password: false });
+await renderAccount2FA();
+const offered = { said: said(), buttons: buttons() };
+answers['GET /users/me/second-factor'] = STATE({ passkeys: 2, owed_after_password: true });
+await renderAccount2FA();
+out({ offered, asked: said() });
+""")
+    assert got["offered"] == {
+        "said": ["Your passkey signs you in by itself. A sign-in with your password does not ask for it.",
+                 "Two-factor authentication is off. Add an authenticator app for a second sign-in factor."],
+        "buttons": ["Set up two-factor"]}, got["offered"]
+    assert got["asked"][0].startswith("Two-factor authentication is on (passkey)."), got["asked"]
+
+
 def test_an_account_with_an_authenticator_app_and_passkeys_reads_both():
     got = page_node(r"""
 const seen = {};

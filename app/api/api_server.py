@@ -1830,6 +1830,9 @@ class UserResponse(BaseModel):
     # the vault asks for that). Retired ones are in neither; with passkeys turned off both are 0.
     passkey_count: int = 0
     passkey_unusable_count: int = 0
+    # Whether a sign-in with the password asks for one of them. False for an account whose passkeys all come from the
+    # offer after a sign-in: its password signs in alone. Filled in by the admin users list.
+    passkey_asked: bool = True
     # Every passkey the account holds that is not retired, usable or not and whether passkeys are on or off: the
     # ones a reset of its second factor retires for good. Filled in by the admin users list.
     passkey_held_count: int = 0
@@ -13836,6 +13839,7 @@ async def list_users(
     _load_groups_of(db, users)
     # The passkeys each account can use and the ones it cannot, in one query (the list's sign-in methods column).
     passkey_tally = _passkey_tally(db, [u.id for u in users])
+    only_used = _passkeys_only_used(db, [i for i, (usable, _not) in passkey_tally.items() if usable])
     # And every passkey each holds, whatever the switch: what a reset of the second factor retires.
     passkeys_held = _passkeys_held(db, [u.id for u in users])
     # The providers each account is linked to, in one query (the same column).
@@ -13889,6 +13893,7 @@ async def list_users(
         item.password_to_type = sign_in.has_a_password_it_can_type(user)
         item.second_factor_reset_pending = user.second_factor_reset_at is not None
         item.passkey_count, item.passkey_unusable_count = passkey_tally.get(user.id, (0, 0))
+        item.passkey_asked = user.id not in only_used
         item.passkey_held_count = passkeys_held.get(user.id, 0)
         item.email_confirmed = email_confirmation.confirmed(user)
         item.email_confirm_wanted = user.id in confirm_wanted
@@ -15460,6 +15465,23 @@ def _passkey_tally(db, user_ids) -> dict:
             not_usable += 1
         tally[key.user_id] = (usable, not_usable)
     return tally
+
+
+def _passkeys_only_used(db, user_ids) -> set:
+    """Of ``user_ids`` (accounts with a passkey they can use), the ones whose password signs in without one: all their
+    passkeys come from the offer after a sign-in. One query where no account holds such a passkey."""
+    from app.core import webauthn_settings
+    from app.core.models import WebAuthnCredential
+    held = db.query(WebAuthnCredential).filter(WebAuthnCredential.retired_at.is_(None))
+    offered = {key.user_id for key in (held.filter(WebAuthnCredential.user_id.in_(list(user_ids)),
+                                                   WebAuthnCredential.asked_after_password.is_(False)).all()
+                                       if user_ids else ())}
+    if not offered:
+        return set()
+    now, here, accepted = datetime.utcnow(), webauthn_settings.address_now(), {}
+    usable = [key for key in held.filter(WebAuthnCredential.user_id.in_(offered)).all()
+              if webauthn_settings.why_a_key_is_no_factor(db, key, now=now, here=here, accepted=accepted) is None]
+    return offered - {key.user_id for key in webauthn_settings.asked_after_the_password(db, usable)}
 
 
 def _passkeys_held(db, user_ids) -> dict:

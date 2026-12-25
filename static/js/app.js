@@ -10136,10 +10136,11 @@ function _passkeysHeld(u) {
     return Math.max(_passkeysCounted(u), Number(u && u.passkey_held_count) || 0);
 }
 
-// Whether the account has a second factor it can use now: an authenticator app, or a passkey it signs in with
-// (passkey_count counts only those).
+// Whether a sign-in with the account's password asks for more: an authenticator app, or a passkey it can use
+// (passkey_count counts only those) that is asked for. One taken from the offer after a sign-in is not.
 function _holdsAFactor(u) {
-    return !!(u && u.second_factor_enabled) || (Number(u && u.passkey_count) || 0) > 0;
+    return !!(u && u.second_factor_enabled)
+        || ((Number(u && u.passkey_count) || 0) > 0 && u.passkey_asked !== false);
 }
 
 // What a reset ends, as the confirmation says it: "Their authenticator app and its recovery codes stop working."
@@ -10836,6 +10837,7 @@ function renderUserPasskeys(userId, keys, root = document) {
             bits.push('has not checked the person with a PIN, fingerprint or face yet');
         }
         if (key.provisional && day(key.provisional_until)) bits.push('provisional until ' + day(key.provisional_until));
+        if (key.asked_after_password === false) bits.push('not asked for after the password');
         meta.appendChild(_el('span', 'ssh-key-by text-tertiary text-xs', bits.join(' · ')));
         // The key's name and dates, and under them why it signs nobody in now, or until when its algorithm counts.
         const text = _el('div', 'flex-1 min-w-0');
@@ -11037,6 +11039,7 @@ async function renderAccountPasskeys() {
         }
         // Removed it would be refused, after a code was asked for: said here instead, with no button.
         if (key.stays_because) text.appendChild(_el('div', 'text-secondary text-xs passkey-stays', key.stays_because));
+        if (key.asked_switch) text.appendChild(_passkeyAskedSwitch(key));
         row.appendChild(text);
         if (confirmable) {
             const confirm = _el('button', 'btn btn-secondary btn-sm', 'Confirm');
@@ -11136,6 +11139,50 @@ async function renderAccountPasskeys() {
     if (confirmed) {
         try { add.scrollIntoView({ block: 'center' }); add.focus(); } catch (_) {}
     }
+}
+
+// "Also ask for a passkey after my password", beside each of the person's own passkeys. A passkey taken from the offer
+// after a sign-in (static/js/passkey-offer.js) starts with it off, any other with it on. Turning it on asks for the
+// password, turning it off for what removing the passkey asks. Where the server would refuse, it says why instead.
+function _passkeyAskedSwitch(key) {
+    const name = key.label || 'Passkey';
+    const box = _el('div', 'passkey-asked text-sm');
+    const label = _el('label', 'checkbox-label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = key.asked_after_password !== false;
+    label.appendChild(input);
+    label.appendChild(_el('span', '', 'Also ask for a passkey after my password'));
+    box.appendChild(label);
+    if (key.asked_stays_because) {
+        input.disabled = true;
+        const why = _el('div', 'text-secondary text-xs passkey-asked-stays', key.asked_stays_because);
+        why.id = 'passkey-asked-stays-' + key.id;
+        input.setAttribute('aria-describedby', why.id);
+        box.appendChild(why);
+    }
+    input.setAttribute('aria-label', 'Also ask for a passkey after my password: ' + name);
+    input.addEventListener('change', async () => {
+        const asked = input.checked;
+        input.checked = !asked;                     // as it is, until the vault has said yes
+        input.disabled = true;
+        const body = { asked };
+        try {
+            if (asked) {
+                body.current_password = await showPrompt('Enter your account password. From then on, a sign-in with '
+                    + 'your password asks for a passkey as well.', 'Confirm it is you', { password: true });
+                if (!body.current_password) { input.disabled = false; return; }
+            }
+            await apiRequest('/users/me/passkeys/' + encodeURIComponent(key.id) + '/asked-after-password',
+                { method: 'POST', silent: true, body: JSON.stringify(body) });
+            showSuccess(asked ? 'A sign-in with your password now asks for a passkey as well.'
+                : 'This passkey is no longer asked for after your password.');
+        } catch (e) {
+            showError((e.unanswered ? AccountSaves.lost('This may have been changed.') : e.message) || 'Nothing was changed.');
+        }
+        _accountFactorsChanged();                   // the two-factor section says what a sign-in asks for
+    });
+    return box;
 }
 
 let _passkeyFirstProof = null;     // how this account proves adding a passkey, from the last list read
@@ -11244,7 +11291,7 @@ async function renderAccount2FA() {
             row.appendChild(off);
             off.addEventListener('click', () => account2FADisable(msg, st, buttons()));
         }
-    } else if (passkeys > 0) {
+    } else if (passkeys > 0 && st.owed_after_password !== false) {
         // A passkey is the account's second factor: the sign-in asks for it. An authenticator app is added beside it
         // where the account has a password to confirm the set-up with; under Your account the server refuses it
         // to one that has none, so such an account is offered nothing here.
@@ -11280,6 +11327,13 @@ async function renderAccount2FA() {
         on.addEventListener('click', () => account2FAFinish(msg, [on, again]));
         again.addEventListener('click', () => account2FASetup(body));
     } else {
+        if (passkeys > 0) {
+            // Taken from the offer after a sign-in: it signs the person in, and the password goes on doing so alone.
+            const alone = _el('p', 'text-secondary text-sm mb-sm', 'Your passkey signs you in by itself. A sign-in with '
+                + 'your password does not ask for it.');
+            alone.id = 'us-2fa-passkey-alone';
+            body.appendChild(alone);
+        }
         body.appendChild(_el('p', 'text-secondary text-sm mb-sm', st && st.required
             ? 'Two-factor authentication is off, and your account must have it. Without it you cannot finish your next '
               + 'sign-in.'

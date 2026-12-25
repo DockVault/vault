@@ -379,6 +379,31 @@ def test_a_key_that_is_no_factor_now_is_not_counted_as_a_way_to_sign_in(S, db, m
     assert S._passkey_counts(db, [here.id, moved.id]) == {}
 
 
+def test_an_account_whose_passkeys_all_come_from_the_offer_is_told_apart(S, db, monkeypatch):
+    """The page writes On beside a person whose password sign-in asks for more. A passkey from the offer after a
+    sign-in is never asked for, so an account that holds only such keys is told apart from one with any other key it
+    can use. One that became an administrator is asked for every key it holds."""
+    from app.core.models import AuditorGrant, RoleEnum
+    AuditorGrant.__table__.create(db.get_bind())       # an auditor's keys are all asked for, as an administrator's
+    _the_rules(monkeypatch)
+    offered, both, older, stranded, administrator = (
+        _user(db, n) for n in ("offered", "both", "older", "stranded", "administrator"))
+    _key(db, offered, asked_after_password=False)
+    _key(db, offered, asked_after_password=None, retired_at=datetime(2026, 11, 1))
+    _key(db, both, asked_after_password=False)
+    _key(db, both, asked_after_password=True)
+    _key(db, older)
+    _key(db, stranded, asked_after_password=False)
+    _key(db, stranded, rp_id=ELSEWHERE)                # asked for, and no factor at this address
+    _key(db, administrator, asked_after_password=False)
+    administrator.role = RoleEnum.ADMIN
+    db.commit()
+    everyone = [u.id for u in (offered, both, older, stranded, administrator)]
+    assert S._passkeys_only_used(db, everyone) == {offered.id, stranded.id}
+    assert S._passkeys_only_used(db, [older.id, both.id]) == set() and S._passkeys_only_used(db, []) == set()
+    assert S.UserResponse.model_fields["passkey_asked"].default is True
+
+
 def test_the_users_list_gives_both_numbers_to_the_page(S):
     """The answer's row carries the number the page writes as the ways to sign in, and the number held in name
     only beside it; an account with no passkey has 0 and 0."""
