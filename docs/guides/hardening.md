@@ -502,8 +502,9 @@ waits:
   do;
 - for an event dated ahead, because the server's clock was wrong when it was written, until its time has come. Settings
   say how many there are and name the latest time. Some hours or days need nothing but patience. Where the time is far
-  off, or an event has no time at all, only its deletion by hand ends the wait: make a backup, look at these events,
-  and delete each by its id.
+  off, or an event has no time at all, only its deletion by hand ends the wait. First see that the server's clock is
+  right now: by one that is slow, good events are dated ahead. Then make a backup, look at these events, and delete
+  each by its id.
 
   ```bash
   docker exec vault-db psql -U sftp_user -d sftp_db -c "SELECT id, timestamp, action, username FROM audit_logs WHERE timestamp IS NULL OR timestamp > now() + interval '1 day'"
