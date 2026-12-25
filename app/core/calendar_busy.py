@@ -90,30 +90,23 @@ class _Steps:
 
 
 def _taken(db, people, first: int, last: int, without) -> Dict[uuid.UUID, dict]:
-    from sqlalchemy import and_, func, or_
-    from sqlalchemy.orm import aliased
-    from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, CalendarTime
+    from sqlalchemy import and_, or_
+    from app.core.models import CalendarEvent, CalendarPerson, CalendarTime
     # Whole days begin up to fourteen hours earlier, and end up to twelve later, than those of UTC.
     days = (first // DAY - 1) * DAY, -(-last // DAY) * DAY + DAY
     steps = {id_: {"busy": _Steps(first, last, STEP), "maybe": _Steps(first, last, STEP),
                    "busy_days": _Steps(*days, DAY), "maybe_days": _Steps(*days, DAY)} for id_ in people}
     begin, end = (cal.EPOCH + timedelta(seconds=moment) for moment in days)
-    to_this, to_all = aliased(CalendarAnswer), aliased(CalendarAnswer)
-
-    def said(one, time_at):
-        return and_(one.event_id == CalendarPerson.event_id, one.user_id == CalendarPerson.user_id,
-                    one.time_at == time_at, one.revision >= CalendarEvent.asked_revision)
-    word = func.coalesce(to_this.answer, to_all.answer, "")
+    word, with_answers = cal.answers()
     comes = or_(CalendarEvent.organiser_id == CalendarPerson.user_id, word == "yes")
-    rows = db.query(CalendarPerson.user_id, CalendarEvent.all_day, CalendarTime.starts_at, CalendarTime.ends_at,
-                    and_(comes, CalendarEvent.state == cal.PLANNED)).select_from(
+    rows = with_answers(db.query(
+        CalendarPerson.user_id, CalendarEvent.all_day, CalendarTime.starts_at, CalendarTime.ends_at,
+        and_(comes, CalendarEvent.state == cal.PLANNED)).select_from(
         CalendarPerson).join(CalendarEvent, CalendarEvent.id == CalendarPerson.event_id).join(
-        CalendarTime, CalendarTime.event_id == CalendarEvent.id).outerjoin(
-        to_this, said(to_this, CalendarTime.starts_at)).outerjoin(to_all, said(to_all, cal.ALL_TIMES)).filter(
+        CalendarTime, CalendarTime.event_id == CalendarEvent.id)).filter(
         CalendarPerson.user_id.in_(people), CalendarPerson.shows_as == "busy",
         or_(CalendarEvent.state == cal.PLANNED, and_(CalendarEvent.state == cal.VOTE, comes)),
-        CalendarTime.what == cal.TAKES_PLACE, word != "no",
-        or_(CalendarEvent.cancelled_from.is_(None), CalendarTime.starts_at <= CalendarEvent.cancelled_from),
+        cal.takes_place(), word != "no",
         CalendarTime.starts_at < end, CalendarTime.ends_at > begin,
         CalendarTime.starts_at > begin - timedelta(days=cal.MOST_DAYS_LONG + 1))
     if without is not None:

@@ -1,0 +1,536 @@
+"""The reminders of events (app/core/calendar_reminders.py), offline on a real database: who is told, when, once, and
+what goes to their devices (app/core/push_notices.py) and to their open pages. The minute's look is run by the test,
+with a clock of its own. tests/test_calendar_pg.py: two processes at once, and what the database reads for a look.
+"""
+import json
+import re
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_calendar_core import DAY, NINE, WEEKLY, _answer, _change, _create, _me, _move, _row, _times, w  # noqa: F401
+from test_host_accounts import _rows, world  # noqa: F401
+from test_push_notices import FakeRedis, _at, _device, _sign_in, _to, _turned_on_through_the_route
+
+from app.core import calendar as cal
+from app.core import calendar_format as cf
+from app.core import calendar_reminders as rem
+from app.core import calendar_settings, push_settings
+from app.core import models as m
+from app.core import push_notices as pn
+from app.core import web_push as wp
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+AT = NINE[0]
+WHOLE = ((DAY, DAY + timedelta(days=1), 0),)
+
+
+def before(minutes, seconds=0):
+    return AT - timedelta(minutes=minutes, seconds=-seconds)
+
+
+@pytest.fixture
+def told(w, monkeypatch):  # noqa: F811
+    """``w`` with the clock at a quarter to nine of the event's day: ``told.look(now)`` is one look, and gives who was
+    told, and in which words; ``told.frames`` what went to open pages, ``told.jobs`` to the devices."""
+    w.redis, w.on, w.sent, w.jobs, w.frames, w.answer = FakeRedis(), True, [], [], [], {}
+    from app.core import rate_limiter, redis_guard
+    monkeypatch.setattr(redis_guard, "_guard_open_until", 0.0)
+    monkeypatch.setattr(rate_limiter, "_cb_is_open", lambda now: False)
+    monkeypatch.setattr(pn, "_redis", lambda: w.redis)
+    monkeypatch.setattr(push_settings, "enabled", lambda: w.on)
+    monkeypatch.setattr(wp, "extra_hosts", lambda: ("push.test",))
+    monkeypatch.setattr(pn, "_brand_name", lambda db: "Team Vault")
+    monkeypatch.setattr(pn, "_backoff", {})
+    monkeypatch.setattr(pn, "later", w.jobs.append)
+    monkeypatch.setattr(cal, "publish", lambda frames: w.frames.extend(frames))
+    w.pauses = []
+
+    def send(sub, notice, *, ttl, urgency="normal", private_key=None, timeout=8, answer=None):
+        w.sent.append((sub.endpoint, json.loads(notice.decode("utf-8")), ttl, urgency))
+        return w.answer.get(sub.endpoint, wp.SENT)
+    w.send = send
+
+    def look(now, since=None):
+        w.frames.clear()
+        monkeypatch.setattr(pn.time, "time", lambda: now.replace(tzinfo=timezone.utc).timestamp())
+        w.count = rem.sweep_once(now, since, wait=w.pauses.append)
+        w.now = now
+        names = {str(getattr(w, name)): name for name in ("ada", "bob", "cyd", "dan", "eve")}
+        return sorted((names[frame["owner_user_id"]], frame["says"]) for frame in w.frames)
+    w.look = look
+
+    def deliver(now=None):
+        jobs = list(w.jobs)
+        w.jobs.clear()
+        for job in jobs:
+            pn.deliver(job, send=w.send, now=now or w.now)
+        return w.sent
+    w.deliver = deliver
+    return w
+
+
+def _event(w, *people, times=(NINE,), saved=None, **more):  # noqa: F811
+    """An event of ada's, saved an hour or more before anybody is told of it."""
+    id_ = _create(w, w.ada, *people, times=times, **more).id
+    return _saved(w, id_, saved or datetime(2027, 1, 1))
+
+
+def _saved(w, id_, at, people=True):  # noqa: F811
+    with w.factory() as db:
+        db.query(m.CalendarEvent).filter_by(id=id_).update({"changed_at": at})
+        if people:
+            db.query(m.CalendarPerson).filter_by(event_id=id_).update({"added_at": at})
+        db.commit()
+    return id_
+
+
+def _mine(w, who, id_, minutes):  # noqa: F811
+    with w.factory() as db:
+        cal.keep_mine(db, _me(db, who), id_, shows_as="busy", reminder_minutes=minutes)
+
+
+def _book(w, who, **habits):  # noqa: F811
+    has = {"working_days": 31, "work_from": 540, "work_to": 1020, "zone": None, "pause_minutes": 5,
+           "reminder_minutes": 10, "busy_shown": True, **habits}
+    with w.factory() as db:
+        cal.keep_habits(db, _me(db, who), cal.Habits(**has))
+
+
+def _phone(w, who, *, kept=30, lives=False):  # noqa: F811
+    """A device of ``who`` whose sign-in ended yesterday (``lives``: ends tomorrow), and which is reminded for ``kept``
+    days more."""
+    end = DAY + timedelta(days=1 if lives else -1)
+    browser, _, _ = _device(w, who, session=_sign_in(w, who), kept_until=end, until=end)
+    with w.factory() as db:
+        db.query(m.PushSubscription).filter_by(endpoint=browser.endpoint).update(
+            {"reminders_until": None if kept is None else DAY + timedelta(days=kept)})
+        db.commit()
+    return browser
+
+
+@pytest.fixture(autouse=True)
+def _browsers_host(monkeypatch):
+    from _fake_push_service import HOST
+    monkeypatch.setattr(wp, "extra_hosts", lambda: (HOST,))
+
+
+# --------------------------------------------------------------------------- who, and when
+
+def test_everybody_who_did_not_say_no_is_told_ten_minutes_before_unless_they_said_otherwise(told):
+    id_ = _event(told, told.bob, told.cyd, told.dan)
+    _answer(told, told.cyd, id_, 1, "no")
+    _answer(told, told.dan, id_, 1, "yes")
+    assert told.look(before(11)) == []
+    assert told.look(before(10)) == [("ada", "in 10 minutes"), ("bob", "in 10 minutes"), ("dan", "in 10 minutes")]
+    assert told.frames[0] == {"event_id": str(id_), "starts_at": cf.seconds(AT), "says": "in 10 minutes",
+                              "owner_user_id": told.frames[0]["owner_user_id"]}
+
+
+def test_a_person_is_told_when_they_said_for_the_event_else_as_their_calendar_says_or_not_at_all(told):
+    id_ = _event(told, told.bob, told.cyd, told.dan)
+    _mine(told, told.ada, id_, -1)
+    _mine(told, told.bob, id_, 60)
+    _book(told, told.bob, reminder_minutes=30)
+    _book(told, told.cyd, reminder_minutes=1440)
+    _book(told, told.dan, reminder_minutes=-1)
+    heard = {minutes: told.look(before(minutes)) for minutes in (10080, 1440, 60, 30, 15, 10, 5, 0)}
+    assert {minutes: said for minutes, said in heard.items() if said} == {
+        1440: [("cyd", "tomorrow")], 60: [("bob", "in 1 hour")]}
+
+
+@pytest.mark.parametrize("ahead, says", [(0, "now"), (5, "in 5 minutes"), (15, "in 15 minutes"), (30, "in 30 minutes"),
+                                        (60, "in 1 hour"), (1440, "tomorrow"), (10080, "in a week")])
+def test_every_choice_of_the_page_is_told_at_its_moment_and_in_its_words(told, ahead, says):
+    id_ = _event(told)
+    _mine(told, told.ada, id_, ahead)
+    assert told.look(before(ahead, -1)) == []
+    assert told.look(before(ahead)) == [("ada", says)]
+
+
+def test_the_page_offers_exactly_what_the_server_tells():
+    form = (ROOT / "static/js/calendar_form.js").read_text(encoding="utf-8")
+    offered = re.findall(r"\['(-?\d*)', '", form[form.index("const REMIND = ["):form.index("function remindOptions")])
+    assert offered == ["", "-1", *map(str, rem.AHEAD)]
+
+
+def test_no_to_one_time_of_a_series_is_no_to_that_time_and_an_old_no_is_none(told):
+    id_ = _event(told, told.bob, told.cyd, times=WEEKLY)
+    _answer(told, told.bob, id_, 1, "no", time_at=WEEKLY[1][0])
+    _answer(told, told.cyd, id_, 1, "no")
+    week = timedelta(weeks=1)
+    assert told.look(before(10)) == [("ada", "in 10 minutes"), ("bob", "in 10 minutes")]
+    assert told.look(before(10) + week) == [("ada", "in 10 minutes")]
+    # Another time makes the answers old ones: cyd did not say no to what it is now.
+    later = tuple((start + timedelta(hours=1), end + timedelta(hours=1), what) for start, end, what in WEEKLY)
+    _change(told, told.ada, id_, 1, told.bob, told.cyd, times=later, before="nobody")
+    _saved(told, id_, datetime(2027, 1, 1))
+    assert told.look(before(10) + 2 * week + timedelta(hours=1)) == [
+        ("ada", "in 10 minutes"), ("bob", "in 10 minutes"), ("cyd", "in 10 minutes")]
+
+
+def test_a_time_left_out_a_vote_and_something_cancelled_remind_nobody(told):
+    _event(told, told.bob, times=((*NINE[:2], 1), WEEKLY[1]))
+    _event(told, told.bob, state="vote")
+    gone_ = _event(told, told.bob)
+    with told.factory() as db:
+        cal.cancel(db, _me(db, told.ada), gone_)
+    _saved(told, gone_, datetime(2027, 1, 1))
+    left = _event(told, told.bob)
+    with told.factory() as db:
+        db.query(m.CalendarEvent).filter_by(id=left).update({"cancelled_from": AT - timedelta(seconds=1)})
+        db.commit()
+    assert told.look(before(10)) == []
+
+
+def test_a_time_with_an_event_of_its_own_is_told_once_and_to_those_in_that_event(told):
+    series = _event(told, told.bob, times=WEEKLY)
+    moved = _move(told, told.ada, series, 0, told.cyd, in_series=(told.bob,)).id
+    for id_ in (series, moved):
+        _saved(told, id_, datetime(2027, 1, 1))
+    assert told.look(before(10)) == [("ada", "in 10 minutes"), ("cyd", "in 10 minutes")]
+    assert {frame["event_id"] for frame in told.frames} == {str(moved)}
+
+
+@pytest.mark.parametrize("change", [{"is_active": False}, {"role": m.RoleEnum.EXTERNAL}])
+def test_an_account_without_a_calendar_is_not_reminded(told, change):
+    _event(told, told.bob)
+    with told.factory() as db:
+        db.query(m.User).filter_by(id=told.bob).update(change)
+        db.commit()
+    assert told.look(before(10)) == [("ada", "in 10 minutes")]
+
+
+@pytest.mark.parametrize("off", ["the calendar", "saving"])
+def test_nobody_is_reminded_while_there_is_no_calendar(told, monkeypatch, off):
+    _event(told, told.bob)
+    if off == "saving":
+        monkeypatch.setattr(cf, "READY", False)
+    else:
+        monkeypatch.setattr(calendar_settings, "enabled", lambda: False)
+    assert told.look(before(10)) == []
+    assert _rows(told, "notice_ledger") == []
+
+
+# --------------------------------------------------------------------------- whole days
+
+def test_a_whole_day_is_counted_from_when_the_person_begins_to_work_where_they_are(told):
+    id_ = _event(told, told.bob, told.cyd, told.dan, times=WHOLE, all_day=True)
+    _mine(told, told.ada, id_, 0)
+    _book(told, told.ada, zone="Europe/Athens", work_from=600)              # 10:00 there is 8:00 in UTC
+    _book(told, told.bob, zone="America/New_York", work_from=540)           # 9:00 there is 14:00
+    _book(told, told.cyd, zone="Pacific/Auckland", work_from=540, reminder_minutes=1440)     # 20:00 the day before
+    _book(told, told.dan)                                                   # told the server no zone
+    heard = {}
+    for quarter in range(-60 * 4, 24 * 4):
+        now = DAY + timedelta(minutes=15 * quarter)
+        for one in told.look(now, now - timedelta(minutes=13)) + told.look(now + timedelta(minutes=5), now):
+            heard[one] = heard.get(one, []) + [quarter / 4]
+    assert heard == {("ada", "today"): [8], ("bob", "today"): [13.75], ("cyd", "tomorrow"): [-28]}
+
+
+def test_a_whole_day_missed_for_an_hour_is_not_told_and_a_zone_nobody_knows_holds_up_no_other(told):
+    _event(told, told.bob, times=WHOLE, all_day=True)
+    _book(told, told.ada, zone="UTC", work_from=540)
+    _book(told, told.bob, zone="UTC", work_from=540)
+    with told.factory() as db:                  # a list of zones that is older than the one it was chosen from
+        db.query(m.CalendarBook).filter_by(user_id=told.ada).update({"zone": "Nowhere/Atall"})
+        db.commit()
+    assert told.look(DAY + timedelta(hours=9, minutes=50)) == []
+    assert told.look(DAY + timedelta(hours=9, minutes=49)) == [("bob", "today")]
+
+
+# --------------------------------------------------------------------------- once, and not late
+
+def test_nobody_is_told_twice_whatever_was_looked_at_last(told):
+    _event(told, told.bob)
+    assert len(told.look(before(10))) == 2
+    assert told.look(before(9)) == told.look(before(10)) == told.look(before(2), before(10)) == []
+    assert {row["dedup_key"].split(":")[0] for row in _rows(told, "notice_ledger")} == {"calendar"}
+
+
+def test_two_wishes_for_one_event_are_two_words(told):
+    id_ = _event(told)
+    _mine(told, told.ada, id_, 60)
+    assert told.look(before(60)) == [("ada", "in 1 hour")]
+    _mine(told, told.ada, id_, 5)
+    assert told.look(before(5)) == [("ada", "in 5 minutes")]
+
+
+def test_what_was_missed_is_told_as_it_is_now_until_five_minutes_after_it_began(told):
+    ids = [_event(told) for _ in range(4)]
+    for id_ in ids[1:]:
+        _mine(told, told.ada, id_, -1)
+    assert told.look(before(3)) == [("ada", "in 3 minutes")]
+    _mine(told, told.ada, ids[1], 10)
+    assert told.look(before(-4)) == [("ada", "now")]
+    _mine(told, told.ada, ids[2], 10)
+    assert told.look(before(-5)) == []
+    # Last night's are not told in the morning: a day before, an hour late at most.
+    _mine(told, told.ada, ids[3], 1440)
+    assert told.look(before(1440 - 60)) == []
+    assert told.look(before(1440 - 59)) == [("ada", "in 23 hours")]
+
+
+def test_an_event_made_or_moved_after_its_moment_is_not_told_and_one_saved_just_then_is(told):
+    id_ = _event(told, told.bob, saved=before(7))
+    assert told.look(before(6)) == []
+    _saved(told, id_, before(8))
+    with told.factory() as db:              # bob came in later than that
+        db.query(m.CalendarPerson).filter_by(event_id=id_, user_id=told.bob).update({"added_at": before(7)})
+        db.commit()
+    assert told.look(before(6)) == [("ada", "in 6 minutes")]
+
+
+def test_a_look_goes_back_an_hour_or_to_a_little_before_the_last_one(told):
+    first = _event(told)
+    assert told.look(before(4), before(5)) == []            # looked at five minutes ago: that was told then
+    assert told.look(before(4), before(9)) == [("ada", "in 4 minutes")]
+    assert told.look(before(3)) == []
+    assert _row(told, first) is not None
+
+
+def test_what_is_told_is_saved_first_so_an_end_in_between_tells_nobody_twice(told, monkeypatch):
+    _event(told, told.bob)
+
+    def broken(_some):
+        assert len(_rows(told, "notice_ledger")) == 2       # another connection reads it already
+        raise RuntimeError("the process ends")
+    monkeypatch.setattr(rem, "_tell", broken)
+    with pytest.raises(RuntimeError):
+        told.look(before(10))
+    monkeypatch.undo()
+    assert len(_rows(told, "notice_ledger")) == 2
+
+
+def test_many_are_read_in_handfuls_with_a_pause_between_and_each_is_told_once(told, monkeypatch):
+    monkeypatch.setattr(rem, "HANDFUL", 2)
+    for _ in range(3):
+        _event(told, told.bob, told.cyd)
+    assert len(told.look(before(10))) == told.count == 9
+    assert [len(job.about) for job in told.jobs] == [2, 2, 2, 2, 1] and told.pauses == [rem.SPREAD] * 4
+
+
+# --------------------------------------------------------------------------- the notice
+
+def test_a_device_is_told_that_something_begins_and_nothing_of_it(told):
+    id_ = _event(told, told.bob, words="Divorce lawyer")
+    signed_in = _phone(told, told.bob, lives=True)
+    ended = _phone(told, told.bob)
+    told.look(before(10))
+    told.deliver()
+    made = int(before(10).replace(tzinfo=timezone.utc).timestamp()) * 1000
+    said = {"v": 1, "kind": "calendar_soon", "title": "Team Vault", "body": "You have an event in 10 minutes",
+            "tag": "calendar-soon", "ring": False, "at": made}
+    assert _to(told, signed_in) == [{**said, "url": "/#calendar"}]
+    assert _to(told, ended) == [{**said, "url": "/"}]
+    assert {(ttl, urgency) for _e, _n, ttl, urgency in told.sent} == {(900, "high")}
+    everything = json.dumps([notice for _e, notice, _t, _u in told.sent])
+    for private in ("ada", "bob", "Divorce", str(id_), str(id_)[:8], str(cf.seconds(AT))):
+        assert private not in everything
+
+
+def test_two_events_at_one_moment_are_one_notice(told):
+    _event(told, told.bob)
+    _event(told, told.bob)
+    phone = _phone(told, told.bob)
+    assert len(told.look(before(10))) == 4
+    told.deliver()
+    assert len(_to(told, phone)) == 1
+
+
+def test_a_device_is_reminded_for_as_long_as_it_says_and_no_message_goes_there(told):
+    _event(told, told.bob)
+    kept, over, never = (_phone(told, told.bob, kept=days) for days in (1, -1, None))
+    told.look(before(10))
+    told.deliver()
+    assert [len(_to(told, phone)) for phone in (kept, over, never)] == [1, 0, 0]
+    with told.factory() as db:
+        assert pn._devices(db, [told.bob], before(10), second_factor_only=False) == []
+
+
+def test_no_device_is_told_while_a_page_is_in_front_of_the_person(told):
+    _event(told, told.bob)
+    phones = [_phone(told, who) for who in (told.ada, told.bob)]
+    told.look(before(10))
+    pn.mark_here(told.bob, "a" * 16, True)
+    told.deliver()
+    assert [len(_to(told, phone)) for phone in phones] == [1, 0]
+
+
+@pytest.mark.parametrize("what", ["left", "said no", "cancelled", "moved", "suspended", "the calendar is off",
+                                  "notices are off", "begun"])
+def test_who_is_not_to_be_told_any_more_when_it_is_sent_is_not_told(told, monkeypatch, what):
+    id_ = _event(told, told.bob)
+    phone = _phone(told, told.bob)
+    told.look(before(10))
+    now = before(10)
+    with told.factory() as db:
+        if what == "left":
+            cal.leave(db, _me(db, told.bob), id_)
+        elif what == "cancelled":
+            cal.cancel(db, _me(db, told.ada), id_)
+        elif what == "suspended":
+            db.query(m.User).filter_by(id=told.bob).update({"is_active": False})
+            db.commit()
+    if what == "said no":
+        _answer(told, told.bob, id_, 1, "no")
+    elif what == "moved":
+        _change(told, told.ada, id_, 1, told.bob, times=(WEEKLY[1],), before="nobody")
+    elif what == "the calendar is off":
+        monkeypatch.setattr(calendar_settings, "enabled", lambda: False)
+    elif what == "notices are off":
+        told.on = False
+    elif what == "begun":
+        now = before(-5)
+        monkeypatch.setattr(pn.time, "time", lambda: now.replace(tzinfo=timezone.utc).timestamp())
+    told.deliver(now)
+    assert _to(told, phone) == []
+
+
+def test_somebody_taken_out_while_many_are_being_told_is_not_told(told, monkeypatch):
+    id_ = _event(told, told.bob, told.cyd)
+    phones = {who: _phone(told, who) for who in (told.ada, told.bob, told.cyd)}
+    monkeypatch.setattr(pn, "RECHECK_SENDS", 1)
+    send, out = told.send, []
+
+    def and_then(sub, *args, **kwargs):
+        first = next(who for who, phone in phones.items() if phone.endpoint == sub.endpoint)
+        if not out:
+            out.extend(who for who in (told.bob, told.cyd) if who != first)
+            with told.factory() as db:
+                cal.leave(db, _me(db, out[0]), id_)
+        return send(sub, *args, **kwargs)
+    told.send = and_then
+    told.look(before(10))
+    told.deliver()
+    assert _to(told, phones[out[0]]) == []
+
+
+def test_reminders_have_a_lane_of_their_own(told, monkeypatch):
+    assert {kind: pn._lane_of(kind) for kind in (pn.EVENT_SOON, pn.MESSAGE, pn.RING, pn.MISSED)} == {
+        pn.EVENT_SOON: "events", pn.MESSAGE: "messages", pn.RING: "rings", pn.MISSED: "calls"}
+    assert pn._lane_size("events") == (pn.EVENT_QUEUE_SIZE, pn.EVENT_WORKERS)
+
+
+# --------------------------------------------------------------------------- how long a device is reminded
+
+def test_a_sign_in_on_a_device_keeps_its_reminders_for_thirty_days_and_a_renewal_does_not_move_that(told, monkeypatch):
+    from app.services import auth_service, sign_in
+    monkeypatch.setattr(auth_service, "denylist_token", lambda token, ttl: None)
+    monkeypatch.setattr(auth_service, "_best_effort_cache", lambda *a, **k: None, raising=False)
+    browser, claims, row = _turned_on_through_the_route(told, monkeypatch)
+    signed_in = _at(claims["auth_time"])
+    assert row["reminders_until"] == signed_in + timedelta(days=30) > row["kept_until"]
+    with told.factory() as db:
+        db.query(m.PushSubscription).update({"reminders_until": None})      # as a device from before the column
+        db.commit()
+        sign_in.renew(db, _me(db, told.bob), dict(claims), client_ip="127.0.0.1",
+                      now=datetime.fromtimestamp(claims["exp"] - 30, tz=timezone.utc))
+    (row,) = _rows(told, "push_subscriptions", user_id=told.bob)
+    assert row["reminders_until"] == signed_in + timedelta(days=30)
+    # A longer renewal limit is the longer one for reminders too.
+    assert pn.reminded_until(signed_in, signed_in + timedelta(days=90)) == signed_in + timedelta(days=90)
+
+
+@pytest.mark.parametrize("calendar_on", [True, False])
+def test_a_device_is_deleted_at_the_end_of_its_reminders_and_without_a_calendar_at_its_limit(told, monkeypatch,
+                                                                                            calendar_on):
+    from app.core import retention
+    monkeypatch.setattr(calendar_settings, "enabled", lambda: calendar_on)
+    kept, over, never = (_phone(told, told.bob, kept=days) for days in (1, -1, None))
+    lives = _device(told, told.bob, kept_until=DAY + timedelta(days=1))[0]
+    conditions = []
+    p = SimpleNamespace(now=DAY, delete_in_batches=lambda model, which, order: conditions.append(which))
+    monkeypatch.setattr(retention, "deletable", lambda model, now, *which: which)
+    retention.prune_push_devices(p)
+    with told.factory() as db:
+        gone = {row.endpoint for row in db.query(m.PushSubscription).filter(*conditions[0])}
+    assert gone == {over.endpoint, never.endpoint} | (set() if calendar_on else {kept.endpoint})
+    assert lives.endpoint not in gone
+
+
+def test_the_dialog_says_how_long_reminders_come_only_where_there_is_a_calendar(told, monkeypatch):
+    from app.api import push_router
+    with told.factory() as db:
+        ada = _me(db, told.ada)
+        assert push_router._reminders_for(ada) == "30 days"
+        monkeypatch.setattr(cf, "READY", False)
+        assert push_router._reminders_for(ada) is None
+
+
+def test_the_page_says_it_and_opens_the_calendar_from_a_notice_of_its_own_account_only():
+    """The dialog's sentence (static/js/push.js) and the address of a notice (static/js/app.js), run as they are."""
+    import subprocess
+    from test_rooms_page_source import _function
+    push, app = ((ROOT / "static/js" / name).read_text(encoding="utf-8") for name in ("push.js", "app.js"))
+    script = "function lasts(keptFor, remindersFor) " + _function(push, "lasts") + """
+    function openPageFromHash() """ + _function(app, "openPageFromHash") + """
+    let currentUser, isScopedTemp, sessionAccess = null;
+    const window = { Rooms: {}, Calendar: {} }, history = { replaceState: () => { location.hash = ''; } };
+    const location = { pathname: '/', search: '' }, went = [];
+    const navigateToSection = (name) => went.push(name);
+    const open = (hash, who = {}, temporary = false) => {
+        [location.hash, currentUser, isScopedTemp] = [hash, who, temporary];
+        return [openPageFromHash(), location.hash];
+    };
+    console.log(JSON.stringify([lasts('24 hours', '30 days'), lasts('24 hours', null),
+        [open('#calendar'), open('#rooms'), open('#calendar', null), open('#calendar', {}, true), open('#users')], went]));
+    """
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert done.returncode == 0, done.stderr
+    with_it, without, answers, went = json.loads(done.stdout)
+    assert with_it == without + (" Only reminders of your events reach it for 30 days: they say that something begins "
+                                 "soon, and never what.")
+    assert answers == [[True, ""], [True, ""], [False, ""], [False, ""], [False, "#users"]]
+    assert went == ["calendar", "rooms"]
+
+
+# --------------------------------------------------------------------------- the loop
+
+def test_the_loop_looks_at_every_full_minute_and_goes_on_after_an_error(monkeypatch):
+    import asyncio
+    from _async_run import run_coroutine
+    slept, looked = [], []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 4:
+            raise asyncio.CancelledError
+    monkeypatch.setattr(rem.asyncio, "sleep", sleep)
+    monkeypatch.setattr(rem.time, "time", lambda: 1_000_000_060.5)
+
+    def look():
+        looked.append(1)
+        if len(looked) == 2:
+            raise RuntimeError("one bad minute")
+    monkeypatch.setattr(rem, "_minute", look)
+    with pytest.raises(asyncio.CancelledError):
+        run_coroutine(rem.run_forever())
+    assert len(looked) == 3 and slept[0] == pytest.approx(19.7)
+
+
+def test_a_minute_takes_its_turn_and_remembers_only_a_look_that_went_well(told, monkeypatch):
+    from app.core import one_at_a_time
+    turns, since = [], []
+    monkeypatch.setattr(one_at_a_time, "run_alone", lambda lock, fn: turns.append(lock) or fn())
+    monkeypatch.setattr(rem, "_looked", None)
+
+    def sweep(now, last):
+        since.append(last)
+        if len(since) == 2:
+            raise RuntimeError
+    monkeypatch.setattr(rem, "sweep_once", sweep)
+    rem._minute()
+    first = rem._looked
+    with pytest.raises(RuntimeError):
+        rem._minute()
+    assert rem._looked == first and since == [None, first]
+    assert turns == [one_at_a_time.CALENDAR_REMINDERS] * 2
+    monkeypatch.setattr(cf, "READY", False)
+    rem._minute()
+    assert len(turns) == 2

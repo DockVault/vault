@@ -79,54 +79,55 @@ Microsoft's for Edge on Windows).
 
 ## 3. How it works
 
-**The subscription** (`push_subscriptions`, app/core/models.py). The browser's push address (`endpoint`), its public
-key (`p256dh`, a P-256 point) and the 16-byte secret it shares only with this server (`auth`) are kept for the
-person, tied to the
-sign-in they were given in (`session_id`, a foreign key with ON DELETE CASCADE, as is `user_id`), with two times, and
-whether the sign-in had a second factor. `until` is the end of that sign-in's token: each renewal ("Stay signed in",
+**The subscription** (`push_subscriptions`, app/core/models.py). The browser's push address (`endpoint`), its public key
+(`p256dh`, a P-256 point) and the 16-byte secret it shares only with this server (`auth`) are kept for the person, tied
+to the sign-in they were given in (`session_id`, a foreign key with ON DELETE CASCADE, as is `user_id`), with its
+times, and whether the sign-in had a second factor. `until` is the end of that sign-in's token: each renewal ("Stay signed in",
 the session warning's button) moves it to the new token's end. `kept_until` is the sign-in's renewal limit: when the
 person signed in plus the **Stay signed in for at most** limit (24 hours by default, up to 30 days), which a renewal
 keeps (counted from the same sign-in, it changes only if the administrator changed the limit). Until `until` the
 device's notices follow the person's choice of names. After it the sign-in has ended (it cannot be resumed without
-signing in again) and, until `kept_until`, every notice to the device names nobody: the vault's name as its title and the
-fewest words, "New message", "Incoming call", "Missed call", "Missed group call", "Group call started" (no group, no
-room, no kind of call), and it opens the vault's front page, which asks to sign in. The words are chosen on the
-server; the worker shows what arrives. After `kept_until` nothing is sent and the pruner deletes the row. A sign-out
-the page makes without being asked (its session ran out, or a request was refused) ends the session as any sign-out
-does, and says so in its body (`{"notices": "keep"}`): the device's `until` is cut to that moment and it is marked
+signing in again) and, until `kept_until`, every notice to the device names nobody: the vault's name as its title and
+the fewest words, "New message", "Incoming call", "Missed call", "Missed group call", "Group call started" (no group, no
+room, no kind of call), and it opens the vault's front page, which asks to sign in. The words are chosen on the server;
+the worker shows what arrives. After `kept_until` nothing is sent and the pruner deletes the row, but for reminders of
+events where there is a calendar: they go to the device until `reminders_until`, 30 days after the sign-in (or
+`kept_until`, where that is later), and the row stays as long. Such a notice says "You have an event in 10 minutes" and
+nothing of the event, so it tells no more to whoever finds the phone than that it is somebody's. A sign-out the page
+makes without being asked (its session ran out, or a request was refused) ends the session as any sign-out does, and
+says so in its body (`{"notices": "keep"}`): the device's `until` is cut to that moment and it is marked
 `ended_unasked`, so it keeps getting those notices until `kept_until`. Only that body does: anything else sent there
-within the body limit (64 KiB, app/core/body_limit.py: none, another word, a body that is not JSON or
-not an object) is a sign-out the person asked for, never a refusal that ends nothing. A larger body is refused (413)
-before the sign-out runs, and so is a call over its rate limit (429): neither ends the session, and the page sends
-neither (it sends that body or none, and sends again after a 429). At most 10 per person (the oldest goes). An address held by another account is refused (409): one person
-cannot take another's notices away, nor receive them. The page subscribes again at each sign-in, which moves the row
-to the session in force; a renewal of a session carries its rows to the new session row.
+within the body limit (64 KiB, app/core/body_limit.py: none, another word, a body that is not JSON or not an object) is
+a sign-out the person asked for, never a refusal that ends nothing. A larger body is refused (413) before the sign-out
+runs, and so is a call over its rate limit (429): neither ends the session, and the page sends neither (it sends that
+body or none, and sends again after a 429). At most 10 per person (the oldest goes). An address held by another account
+is refused (409): one person cannot take another's notices away, nor receive them. The page subscribes again at each
+sign-in, which moves the row to the session in force; a renewal of a session carries its rows to the new session row.
 
 **The send** (app/core/push_notices.py). Each event (a message posted, a call rung, a call ended, a group call started
-or ended) hands a small job to one of three lanes, each a bounded queue served by two threads of the process: one
-for an incoming call's notice and the answer or decline that replaces it (200 jobs; one person each, urgent), one
-for missed calls and group calls' notices (200; a group's fan-out can be long), one for messages (1000). The route
-returns at once. An incoming call's notice never waits behind a fan-out, a call's notice never waits behind a
-message's, and a full lane drops its own new job only, so a burst of messages never costs a call's notice (a notice
-is a hint: the page shows everything when opened). A job reads, in one short database session: the
-conversation, the recipients (the people the event's live frames go to, minus the actor, minus those who muted the
-conversation for a message), the devices of each (account active, `kept_until` not passed, session not revoked or
-ended by a sign-out nobody asked for; for a room that asks for a second factor, only devices whose sign-in had one, as
-the room's frames), which of them still have a sign-in (session standing, `until` more than a second away: a token
-that ends before the next read counts as ended), each person's choice of
-names, and then for each person the "in front" mark and the once-a-minute and once-a-call marks in the cache. That
-session is closed before the first send: no database transaction is held while a push service is called. Before each
-send the administrator's switch is read again, and an incoming call's notice (or a group call's start) goes only
-while it is younger than its time to live and its call still rings (or still goes on). A long fan-out reads its
-devices again once a second has passed since the last read (or 20 sends): a device signed out or revoked meanwhile
-is not sent to, and one whose sign-in ended meanwhile gets the notice without names. A push service that answers
-429 for a device is left alone for that device for the wait it asks for (Retry-After), or else for a wait that
+or ended) hands a small job to one of three lanes, each a bounded queue served by two threads of the process: one for an
+incoming call's notice and the answer or decline that replaces it (200 jobs; one person each, urgent), one for missed
+calls and group calls' notices (200; a group's fan-out can be long), one for messages (1000). The route returns at once.
+An incoming call's notice never waits behind a fan-out, a call's notice never waits behind a message's, and a full lane
+drops its own new job only. Reminders of events have a fourth lane of the same kind (200 jobs, two threads), because at
+nine o'clock there are many at once, so a burst of messages never costs a call's notice (a notice is a hint: the page
+shows everything when opened). A job reads, in one short database session: the conversation, the recipients (the people
+the event's live frames go to, minus the actor, minus those who muted the conversation for a message), the devices of
+each (account active, `kept_until` not passed, session not revoked or ended by a sign-out nobody asked for; for a room
+that asks for a second factor, only devices whose sign-in had one, as the room's frames), which of them still have a
+sign-in (session standing, `until` more than a second away: a token that ends before the next read counts as ended),
+each person's choice of names, and then for each person the "in front" mark and the once-a-minute and once-a-call marks
+in the cache. That session is closed before the first send: no database transaction is held while a push service is
+called. Before each send the administrator's switch is read again, and an incoming call's notice (or a group call's
+start) goes only while it is younger than its time to live and its call still rings (or still goes on). A long fan-out
+reads its devices again once a second has passed since the last read (or 20 sends): a device signed out or revoked
+meanwhile is not sent to, and one whose sign-in ended meanwhile gets the notice without names. A push service that
+answers 429 for a device is left alone for that device for the wait it asks for (Retry-After), or else for a wait that
 doubles from 30 seconds; either way for at most 10 minutes, so a service that asks for more cannot hold a call for
-longer. The service's other devices are still sent to: one device's limit holds back no one else's ring. Only when
-the same service answers 429 for three different devices within a minute is it left alone for every device, for the
-longest of those waits (again at most 10 minutes). Notices meanwhile are not sent. A device whose service answers 404
-or 410 is deleted
-afterwards, in a second short session, and so is one whose address the rule refuses at send time.
+longer. The service's other devices are still sent to: one device's limit holds back no one else's ring. Only when the
+same service answers 429 for three different devices within a minute is it left alone for every device, for the longest
+of those waits (again at most 10 minutes). Notices meanwhile are not sent. A device whose service answers 404 or 410 is
+deleted afterwards, in a second short session, and so is one whose address the rule refuses at send time.
 
 **Read elsewhere** (from 0.41.0, `after_read`). Reading a conversation hands a `read` job to the messages' lane. It is
 put aside for 20 seconds for each person and sign-in, so that what is read in a row goes in one push, and a second

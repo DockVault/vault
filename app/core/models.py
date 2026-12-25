@@ -1809,8 +1809,8 @@ class PushSubscription(Base):
     Two times: ``until``, the end of the sign-in's token, moved to the new token's end at each renewal ("Stay
     signed in"); and ``kept_until``, the sign-in's renewal limit (when the person signed in, plus the limit the
     administrator set), which a renewal keeps. Until ``until`` the notices follow the person's choice of names;
-    after it, the sign-in has ended and they name nobody, until ``kept_until``, after which nothing is sent and
-    the pruner deletes the row. ``ended_unasked``: the sign-in was ended by a sign-out nobody asked for (the page
+    after it, the sign-in has ended and they name nobody, until ``kept_until``, after which nothing is sent but
+    reminders of events, which name nobody ever (``reminders_until``), and then the pruner deletes the row. ``ended_unasked``: the sign-in was ended by a sign-out nobody asked for (the page
     found its session run out or refused), which revokes the session but keeps its devices on those terms.
 
     A whole new table, so create_all builds it on fresh and upgraded databases alike. Both foreign keys
@@ -1832,6 +1832,9 @@ class PushSubscription(Base):
     until = Column(DateTime, nullable=False)
     kept_until = Column(DateTime, nullable=False)
     ended_unasked = Column(Boolean, nullable=False, default=False, server_default='false')
+    # Until when this device is reminded of events of the calendar (push_notices.reminded_until). Empty: it is not, as
+    # for a device whose person has not signed in on it since the column came.
+    reminders_until = Column(DateTime, nullable=True)
     # When notices were turned on there (or given again at a sign-in). When a notice was last sent is not kept.
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 

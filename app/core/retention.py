@@ -563,11 +563,15 @@ def prune_notifications(p: Pass) -> JobResult:
 
 def prune_push_devices(p: Pass) -> JobResult:
     """Devices' permissions for notices of calls and messages (app/core/push_notices.py) past their sign-in's renewal
-    limit; every one while the administrator's switch for them is off."""
-    from app.core import push_settings
+    limit and, while there is a calendar, past the end its reminders have there; every one while the administrator's
+    switch for them is off."""
+    from sqlalchemy import or_
+    from app.core import calendar_reminders, push_settings
     from app.core.models import PushSubscription
     model = PushSubscription
     conditions = [model.kept_until <= p.now] if push_settings.enabled() else []
+    if conditions and calendar_reminders.on():
+        conditions.append(or_(model.reminders_until.is_(None), model.reminders_until <= p.now))
     return p.delete_in_batches(model, deletable(model, p.now, *conditions), model.created_at)
 
 

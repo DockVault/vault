@@ -10,7 +10,8 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -109,8 +110,9 @@ def _renewal_limit(db):
 
 
 def _session_and_until(db, request, user):
-    """The session row of this request's token, the end of that token, and the sign-in's renewal limit (when the
-    person signed in, ``auth_time``, plus the limit the administrator set). Until the token's end the device's notices
+    """The session row of this request's token, the end of that token, the sign-in's renewal limit (when the
+    person signed in, ``auth_time``, plus the limit the administrator set), and until when the device is reminded of
+    events (push_notices.reminded_until). Until the token's end the device's notices
     may name people (a renewal moves it to the new token's end: push_notices.carry); after it the sign-in has ended,
     and they name nobody until the renewal limit; after that, nothing is sent."""
     payload = _token_payload(request)
@@ -122,9 +124,17 @@ def _session_and_until(db, request, user):
         signed_in = int(payload.get("auth_time") or payload.get("iat"))
     except (TypeError, ValueError):
         raise HTTPException(status_code=401, detail="This session has ended.") from None
-    limit = datetime.fromtimestamp(signed_in, tz=timezone.utc) + _renewal_limit(db)
+    began = datetime.fromtimestamp(signed_in, tz=timezone.utc)
+    limit = began + _renewal_limit(db)
     return (row, datetime.fromtimestamp(ends, tz=timezone.utc).replace(tzinfo=None),
-            limit.replace(tzinfo=None))
+            limit.replace(tzinfo=None), push_notices.reminded_until(began, limit))
+
+
+def _reminders_for(user) -> Optional[str]:
+    from app.core import calendar, calendar_reminders
+    if not calendar_reminders.on() or calendar.refusal(user) is not None:
+        return None
+    return push_notices.kept_words(timedelta(days=push_notices.REMINDER_DAYS))
 
 
 @router.get("/push/config")
@@ -135,6 +145,8 @@ def push_config(request: Request, current_user: User = Depends(get_current_user)
         out["key"] = web_push.application_server_key()
         # How long after a sign-in its devices get notices, for the dialog to say (the renewal limit).
         out["kept_for"] = push_notices.kept_words(_renewal_limit(db))
+        # Whether they are reminded of events there too, and how long after a sign-in.
+        out["reminders_for"] = _reminders_for(current_user)
         # "This device": the browser of this sign-in, whose push address the page never has to send to be known.
         row = _session_row(db, current_user, _token_payload(request))
         session_id = row.id if row is not None else None
@@ -150,7 +162,7 @@ def push_subscribe(body: SubscriptionIn, request: Request, current_user: User = 
                    db: Session = Depends(get_db)):
     _refused(current_user)
     _charge(current_user, push_notices.CHANGE_LIMIT)
-    row, until, kept_until = _session_and_until(db, request, current_user)
+    row, until, kept_until, reminders_until = _session_and_until(db, request, current_user)
     from app.core.models import ActiveSession, PushSubscription
     if row is not None:
         # Read again under its lock, as a renewal reads it (app/services/sign_in.py): a renewal, or a revocation, that
@@ -164,7 +176,7 @@ def push_subscribe(body: SubscriptionIn, request: Request, current_user: User = 
         device = push_notices.subscribe(db, current_user, row, endpoint=body.endpoint, p256dh=body.keys.p256dh,
                                         auth=body.keys.auth,
                                         second_factor=bool(getattr(current_user, "_mfa_at", None)), until=until,
-                                        kept_until=kept_until)
+                                        kept_until=kept_until, reminders_until=reminders_until)
     except push_notices.PushError as exc:
         db.rollback()
         raise HTTPException(status_code=exc.status, detail=exc.detail)

@@ -18,7 +18,9 @@ conversation the chat nudges, the people a call rings), and never to the person 
   rung (whatever the mute, as the ring), and a group call that ended, to the members who never joined it and have not
   muted the group; as urgent as the ring, whose notice it replaces, with a sound;
 - a new message, to the conversation's members who have not muted it, while none of their pages is in front of them,
-  at most one per conversation per person in RATE_SECONDS; the notice replaces the one before it on the device.
+  at most one per conversation per person in RATE_SECONDS; the notice replaces the one before it on the device;
+- an event of theirs that begins soon (app/core/calendar_reminders.py), to each person who is to be told, while none of
+  their pages is in front of them (an open page says it itself): how soon, and nothing else, not even whose event it is.
 
 What a notice says: who wrote or called (their username) and what happened ("New message", "Missed call"), never what
 was written, and nothing at all of a secure room ("New message in a secure room", "Missed call in a secure room"; no
@@ -29,17 +31,18 @@ it opens the vault's front page, which asks to sign in. A secure room that asks 
 sends its notices only to a device whose sign-in had one, as its live frames.
 
 Which devices. A device the person turned notices on for (app/core/models.py PushSubscription), up to its sign-in's
-renewal limit (``kept_until``: when the person signed in, plus the limit the administrator set; 24 hours by
-default). While the sign-in lives (``until``, the end of its token, moved forward at each renewal, "Stay signed in")
-its notices follow the person's choice of names; once it has ended without a sign-out the person asked for (its token
-ran out, or the page found it refused and signed out on its own: end_unasked), they name nobody, until the limit,
-after which nothing is sent and the pruner deletes the row. A sign-out the person asked for deletes the session's
-devices, and so does every revocation of the account's sessions (a sign-out everywhere, by the person or an
-administrator, a password change, a lock, a deactivation, a provider's logout), the account's deletion and the
-administrator's switch. A second factor of the person's own changed (forget_ended) deletes the devices of their
-sign-ins that have ended and keeps those that live. At most MOST_PER_PERSON per person (the oldest goes). A device whose push service answers 404
-or 410 is deleted. While the administrator's switch (app/core/push_settings.py) is off nothing is sent and every
-device is deleted.
+renewal limit (``kept_until``: when the person signed in, plus the limit the administrator set; 24 hours by default).
+Reminders of events go on for REMINDER_DAYS after the sign-in (``reminders_until``): they tell nobody anything of the
+event, and a phone that is not opened every day is what they are for. While the sign-in lives (``until``, the end of its
+token, moved forward at each renewal, "Stay signed in") its notices follow the person's choice of names; once it has
+ended without a sign-out the person asked for (its token ran out, or the page found it refused and signed out on its
+own: end_unasked), they name nobody, until the limit, after which nothing is sent and the pruner deletes the row. A
+sign-out the person asked for deletes the session's devices, and so does every revocation of the account's sessions (a
+sign-out everywhere, by the person or an administrator, a password change, a lock, a deactivation, a provider's logout),
+the account's deletion and the administrator's switch. A second factor of the person's own changed (forget_ended)
+deletes the devices of their sign-ins that have ended and keeps those that live. At most MOST_PER_PERSON per person (the
+oldest goes). A device whose push service answers 404 or 410 is deleted. While the administrator's switch
+(app/core/push_settings.py) is off nothing is sent and every device is deleted.
 
 "In front of them": a page that is visible, has the focus and was used in the last three minutes (a key, a click, a
 touch), or has a call, says so every HERE_EVERY seconds (POST /push/here), and says when it stops (the same, with here
@@ -123,6 +126,8 @@ QUEUE_SIZE = 1000
 WORKERS = 2
 CALL_QUEUE_SIZE = 200
 CALL_WORKERS = 2
+EVENT_QUEUE_SIZE = 200
+EVENT_WORKERS = 2
 RING_QUEUE_SIZE = 200
 RING_WORKERS = 2
 # The limit on the routes a page calls (per account): subscribing and its settings, and the "in front" heartbeat.
@@ -140,6 +145,12 @@ GROUP_MISSED = "group_missed"
 ANSWERED = "answered"
 DECLINED = "declined"
 KINDS = (MESSAGE, RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWERED, DECLINED)
+# An event begins soon: every such notice has one tag, so two at the same moment are one line on the screen, and the
+# page, once open, says which events.
+EVENT_SOON = "calendar_soon"
+EVENT_KINDS = (EVENT_SOON,)
+EVENT_TAGS = {EVENT_SOON: "calendar-soon"}
+REMINDER_DAYS = 30
 # Read on another device: shows nothing, and closes what was read (static/js/download-sw.js).
 READ = "read"
 # The notices such a push closes: messages alone (the module's text above).
@@ -220,9 +231,11 @@ def _present(db) -> bool:
 
 
 def subscribe(db, user, session_row, *, endpoint: str, p256dh: str, auth: str, second_factor: bool = False,
-              until: datetime, kept_until: datetime, now: Optional[datetime] = None):
+              until: datetime, kept_until: datetime, reminders_until: Optional[datetime] = None,
+              now: Optional[datetime] = None):
     """Keep this browser's permission for ``user`` in this sign-in (``session_row``): with names (as the person
-    chooses) until its token ends (``until``), without them until its renewal limit (``kept_until``), both naive UTC.
+    chooses) until its token ends (``until``), without them until its renewal limit (``kept_until``), and reminders of
+    events until ``reminders_until``, all naive UTC.
     Refuses an endpoint the rule refuses, keys that are not keys, and an endpoint another account holds (409). The
     same endpoint again (a page that subscribes once more) is updated in place and moves to this sign-in. The person's
     oldest devices beyond MOST_PER_PERSON go. Does not commit."""
@@ -251,6 +264,7 @@ def subscribe(db, user, session_row, *, endpoint: str, p256dh: str, auth: str, s
     row.second_factor = bool(second_factor)
     row.until = min(until, kept_until)
     row.kept_until = kept_until
+    row.reminders_until = reminders_until
     row.ended_unasked = False
     db.flush()
     mine = (db.query(PS.id).filter(PS.user_id == user.id).order_by(PS.created_at.desc(), PS.id.desc()).all())
@@ -337,8 +351,8 @@ def forget_ended(db, user_id, now: Optional[datetime] = None) -> int:
     """The person changed a second factor of their own (an authenticator app set up, replaced or turned off, the
     recovery codes made again, a passkey added, confirmed or removed): the devices of their sign-ins that have ended
     are deleted, those signed out (asked or not) and those whose token ran out, so a lost phone whose sign-in had
-    ended learns of no call or message any more. A sign-in that still lives keeps its devices. The devices are read first (at most MOST_PER_PERSON), then
-    their sessions. In the change's transaction; does not commit."""
+    ended learns of no call or message any more. A sign-in that still lives keeps its devices. The devices are read
+    first (at most MOST_PER_PERSON), then their sessions. In the change's transaction; does not commit."""
     from app.core.models import ActiveSession
     if user_id is None or not _present(db):
         return 0
@@ -372,8 +386,14 @@ def _naive(when: datetime) -> datetime:
     return when.astimezone(timezone.utc).replace(tzinfo=None) if when.tzinfo else when
 
 
+def reminded_until(signed_in: datetime, kept_until: datetime) -> datetime:
+    """Until when a device is reminded of events whose person signed in at ``signed_in``: REMINDER_DAYS, or as long as
+    it is told of anything."""
+    return max(_naive(signed_in) + timedelta(days=REMINDER_DAYS), _naive(kept_until))
+
+
 def carry(db, old_session_id, new_session_id, *, until: Optional[datetime] = None,
-          kept_until: Optional[datetime] = None) -> int:
+          kept_until: Optional[datetime] = None, signed_in: Optional[datetime] = None) -> int:
     """A renewed sign-in keeps its devices: their permissions move to the new session, with names until its new token
     ends (``until``, naive UTC or aware). Their renewal limit is the sign-in's (``kept_until``): counted from the same
     sign-in, it is the one they had, unless the administrator has changed the limit since. In the renewal's
@@ -386,6 +406,8 @@ def carry(db, old_session_id, new_session_id, *, until: Optional[datetime] = Non
         values[PS.until] = _naive(until)
     if kept_until is not None:
         values[PS.kept_until] = _naive(kept_until)
+        if signed_in is not None:
+            values[PS.reminders_until] = reminded_until(signed_in, kept_until)
     return db.query(PS).filter(PS.session_id == old_session_id).update(values, synchronize_session=False)
 
 
@@ -659,6 +681,9 @@ class Job(NamedTuple):
     skip_session: Optional[str] = None   # the sign-in that answered, declined, joined or read: its devices know it
     counted: bool = False        # an incoming call's notice counted as on its way when it was handed over
     wait_until: float = 0.0      # put aside until then (_hold, _read_aside; time.monotonic()); 0: never
+    says: str = ""               # how soon an event begins, in words
+    until: float = 0.0           # of no use from then on (time.time()); 0: no such moment
+    about: tuple = ()            # for each recipient the event and which time of it: (person, event, seconds)
 
 
 def _brand_name(db) -> str:
@@ -801,15 +826,16 @@ def _muted(db, conversation_id, user_ids) -> set:
     return {str(r[0]) for r in rows}
 
 
-def _reachable(db, query, now: datetime):
+def _reachable(db, query, now: datetime, *, reminder: bool = False):
     """``query`` (of push_subscriptions, joined to nothing yet) narrowed to the devices that get a notice now, with
-    their session's ``revoked``: only an active account's, before the renewal limit, and of a session nobody revoked,
-    or one a sign-out nobody asked for ended."""
+    their session's ``revoked``: only an active account's, before the renewal limit (for the ``reminder`` of an event,
+    before the end that such reminders have there), and of a session nobody revoked, or one a sign-out nobody asked for
+    ended."""
     from sqlalchemy import or_
     from app.core.models import ActiveSession, User
     PS = _model()
     return (query.join(ActiveSession, ActiveSession.id == PS.session_id).join(User, User.id == PS.user_id)
-            .filter(User.is_active.is_(True), PS.kept_until > now,
+            .filter(User.is_active.is_(True), (PS.reminders_until if reminder else PS.kept_until) > now,
                     or_(ActiveSession.revoked.is_(False), PS.ended_unasked.is_(True))))
 
 
@@ -822,27 +848,31 @@ def _lives(revoked, ended_unasked, until, now: datetime) -> bool:
             and until > now + timedelta(seconds=RECHECK_SECONDS))
 
 
-def _devices(db, user_ids, now: datetime, *, second_factor_only: bool) -> list:
+def _devices(db, user_ids, now: datetime, *, second_factor_only: bool, reminder: bool = False) -> list:
     """The devices of ``user_ids`` that get a notice now (_reachable), each with whether its sign-in still lives
     (_lives): (device, alive)."""
     from app.core.models import ActiveSession
     PS = _model()
     ids = [i for i in (_uuid(u) for u in user_ids) if i is not None]
-    q = _reachable(db, db.query(PS, ActiveSession.revoked), now).filter(PS.user_id.in_(ids))
+    q = _reachable(db, db.query(PS, ActiveSession.revoked), now, reminder=reminder).filter(PS.user_id.in_(ids))
     if second_factor_only:
         q = q.filter(PS.second_factor.is_(True))
     return [(d, _lives(revoked, d.ended_unasked, d.until, now)) for d, revoked in q.all()]
 
 
-def _still_reachable(device_ids, now: datetime) -> dict:
+def _still_reachable(device_ids, now: datetime, about: tuple = ()) -> dict:
     """Of ``device_ids``, those that still get a notice now, read again in a short session of its own: device id ->
-    whether its sign-in still lives (_lives). A device whose session was signed out, revoked or deleted since is not in it."""
-    from app.core import database
+    whether its sign-in still lives (_lives). A device whose session was signed out, revoked or deleted since is not in
+    it, nor, with ``about`` (a reminder's), that of a person who is not to be told of the event any more."""
+    from app.core import calendar_reminders, database
     from app.core.models import ActiveSession
     PS = _model()
     with database.get_db_context() as db:
-        rows = (_reachable(db, db.query(PS.id, PS.until, PS.ended_unasked, ActiveSession.revoked), now)
-                .filter(PS.id.in_(list(device_ids))).all())
+        rows = (_reachable(db, db.query(PS.id, PS.until, PS.ended_unasked, ActiveSession.revoked), now,
+                           reminder=bool(about)).filter(PS.id.in_(list(device_ids))))
+        if about:
+            rows = rows.filter(PS.user_id.in_([_uuid(u) for u in calendar_reminders.still_wanted(db, about)]))
+        rows = rows.all()
     return {i: _lives(revoked, ended, until, now) for i, until, ended, revoked in rows}
 
 
@@ -917,6 +947,8 @@ def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
     names), the time to live and the urgency. None when nobody gets a notice."""
     if job.kind == READ:
         return _plan_read(db, job, now)
+    if job.kind in EVENT_KINDS:
+        return _plan_event(db, job, now)
     if job.kind not in KINDS:
         return None
     if not push_settings.enabled():
@@ -959,6 +991,24 @@ def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
         for key in allowances.values():
             _give_back(key)
         raise
+
+
+def _plan_event(db, job: Job, now: datetime) -> Optional[_Plan]:
+    """_plan for the notice of an event: the devices of those who are to be told now and have no page in front of
+    them. The same words for every device: they name nobody and nothing."""
+    from app.core import calendar_reminders
+    if not push_settings.enabled() or not _present(db):
+        return None
+    people = calendar_reminders.still_wanted(db, job.about)
+    devices = _devices(db, people, now, second_factor_only=False, reminder=True)
+    away = {uid for uid in {str(d.user_id) for d, _alive in devices} if not someone_here(uid)}
+    said = {"v": 1, "kind": job.kind, "title": _brand_name(db), "body": f"You have an event {job.says}",
+            "tag": EVENT_TAGS[job.kind], "ring": False, "at": _millis(now)}
+    named, ended = (web_push.notice_bytes({**said, "url": url}) for url in ("/#calendar", "/"))
+    sends = [_Send(str(d.user_id), d.id, _host(d.endpoint), web_push.Subscription(d.endpoint, d.p256dh, d.auth),
+                   named if alive else ended, ended) for d, alive in devices if str(d.user_id) in away]
+    left = int(job.until - time.time())
+    return _Plan(sends, left, "high") if sends and left > 0 else None
 
 
 def _planned(db, job: Job, conv, room: bool, devices: list, allowances: dict, now: datetime) -> Optional[_Plan]:
@@ -1044,7 +1094,7 @@ def _in_the_call(job: Job, uid: str) -> bool:
 def _still_worth_sending(job: Job) -> bool:
     """Checked before each send: the administrator's switch is still on, and a notice that matters only while its
     call rings (an incoming call, a group call's start) is younger than its time to live and its call still goes on."""
-    if not push_settings.enabled():
+    if not push_settings.enabled() or (job.until and time.time() >= job.until):
         return False
     if job.kind in (RING, GROUP_STARTED):
         ttl, _ = _ttl_and_urgency(job.kind)
@@ -1315,7 +1365,7 @@ def _send_all(job: Job, plan: _Plan, key, send, counts: dict, gone: list, reache
         if since_check >= RECHECK_SENDS or _monotonic() - checked >= RECHECK_SECONDS:
             try:
                 alive = _still_reachable({i.device_id for i in plan.sends},
-                                         now + timedelta(seconds=_monotonic() - started))
+                                         now + timedelta(seconds=_monotonic() - started), job.about)
             except Exception:  # noqa: BLE001 -- devices that cannot be read again are not sent to
                 break
             checked, since_check = _monotonic(), 0
@@ -1370,7 +1420,8 @@ def _sent(job: Job, item: _Send) -> None:
 # Three lanes, each a bounded queue with its own threads, and a lane that is full drops its own new jobs: an incoming
 # call's notice, and the answer or decline that replaces it (one person each, urgent, worth sending for 45 seconds),
 # never wait behind a fan-out; a missed call's and a group call's notices (a group's fan-out can be long) never wait
-# behind a message's; a burst of messages never costs a call's notice.
+# behind a message's; a burst of messages never costs a call's notice. Reminders of events, which come for many people
+# in the same minute, have a lane of their own: nobody's message or call waits for them.
 RING_KINDS = frozenset({RING, ANSWERED, DECLINED})
 CALL_KINDS = frozenset({MISSED, GROUP_STARTED, GROUP_MISSED})
 _lanes: dict = {}
@@ -1381,6 +1432,8 @@ STOP_WAIT_SECONDS = 20
 
 
 def _lane_of(kind: str) -> str:
+    if kind in EVENT_KINDS:
+        return "events"
     return "rings" if kind in RING_KINDS else "calls" if kind in CALL_KINDS else "messages"
 
 
@@ -1390,6 +1443,8 @@ def _lane_size(name: str) -> tuple:
         return RING_QUEUE_SIZE, RING_WORKERS
     if name == "calls":
         return CALL_QUEUE_SIZE, CALL_WORKERS
+    if name == "events":
+        return EVENT_QUEUE_SIZE, EVENT_WORKERS
     return QUEUE_SIZE, WORKERS
 
 
@@ -1518,6 +1573,14 @@ def after_read(conversation_id, user_id, session_id=None) -> None:
 def after_message(conversation_id, actor_id, recipients) -> None:
     """A message was written in ``conversation_id`` (and committed); ``recipients``: the people its nudge went to."""
     later(Job(MESSAGE, str(conversation_id), str(actor_id), _ids(recipients)))
+
+
+def after_event_soon(says: str, until: datetime, about) -> None:
+    """Events begin ``says`` ("in 10 minutes"); ``about``: who is told, of which event and which time of it. Of no use
+    from ``until`` (naive UTC) on."""
+    about = tuple(about)
+    later(Job(EVENT_SOON, "", None, _ids(dict.fromkeys(person for person, _event, _starts in about)), says=says,
+              until=until.replace(tzinfo=timezone.utc).timestamp(), about=about))
 
 
 def after_ring(call, others) -> None:

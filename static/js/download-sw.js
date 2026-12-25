@@ -165,7 +165,7 @@ self.addEventListener('fetch', event => {
 });
 
 /*
- * Notices of calls and messages (app/core/push_notices.py), pushed through the browser's push service once the
+ * Notices of calls, messages and events that begin soon (app/core/push_notices.py), pushed through the browser's push service once the
  * person turned them on for this device (static/js/push.js). The same worker as the download sink above, so the
  * origin keeps one worker for its one scope.
  *
@@ -182,9 +182,10 @@ self.addEventListener('fetch', event => {
  * said that it can (the page asks: dv-notices-close; app/core/push_notices.py after_read).
  */
 const NOTICE_ICON = '/static/assets/logo-small.png?h=3a6f13f3ee1dc5e1';
-const NOTICE_KINDS = new Set(['message', 'ring', 'missed', 'group_started', 'group_missed', 'answered', 'declined']);
-const NOTICE_TAG = /^(?:(?:chat|call)-[0-9a-f-]{36}|room-(?:message|call)|ended-chat|ended-call-[0-9a-f]{16})$/;
-const NOTICE_URL = /^\/(?:#chat=[0-9a-f-]{36}|#rooms)?$/;
+const NOTICE_KINDS = new Set(['message', 'ring', 'missed', 'group_started', 'group_missed', 'answered', 'declined',
+    'calendar_soon']);
+const NOTICE_TAG = /^(?:(?:chat|call)-[0-9a-f-]{36}|room-(?:message|call)|ended-chat|ended-call-[0-9a-f]{16}|calendar-soon)$/;
+const NOTICE_URL = /^\/(?:#chat=[0-9a-f-]{36}|#rooms|#calendar)?$/;
 const READ_TAG = /^(?:chat-[0-9a-f-]{36}|room-message)$/;
 
 function noticeText(value, most) {
@@ -195,7 +196,7 @@ function noticeText(value, most) {
 
 function readNotice(data) {
     const shown = { title: 'New notice', body: 'Open the vault to see it.', tag: 'notice', url: '/', ring: false,
-        two: false, missed: false, quiet: false };
+        two: false, missed: false, quiet: false, event: false };
     if (!data || typeof data !== 'object' || data.v !== 1 || !NOTICE_KINDS.has(data.kind)) return shown;
     const title = noticeText(data.title, 80);
     const body = noticeText(data.body, 120);
@@ -209,6 +210,7 @@ function readNotice(data) {
     shown.ring = data.kind === 'ring' || data.kind === 'group_started';
     shown.two = data.kind === 'ring';
     shown.missed = data.kind === 'missed' || data.kind === 'group_missed';
+    shown.event = data.kind === 'calendar_soon';
     // A ring answered or declined on another device: its notice is replaced without a sound.
     shown.quiet = data.kind === 'answered' || data.kind === 'declined';
     return shown;
@@ -311,8 +313,9 @@ self.addEventListener('push', event => {
         data: { url: notice.url, ring: notice.ring, two: notice.two, at: notice.at, seq: notice.seq,
             missed: notice.missed },
         // A call rings again under the same tag, and once more when it was missed: the ring's notice is replaced by one
-        // that says so, which nobody would notice without a sound. A message replaces the one before it quietly.
-        renotify: notice.ring || notice.missed,
+        // that says so, which nobody would notice without a sound. So is the word that an event begins soon, whose
+        // tag is every event's. A message replaces the one before it quietly.
+        renotify: notice.ring || notice.missed || notice.event,
         requireInteraction: notice.ring,
         silent: notice.quiet,
     };

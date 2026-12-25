@@ -3087,7 +3087,7 @@ function _dropAHashThisPageDidNotWrite() {
             try { history.replaceState(dvHistoryState(st), '', location.href); } catch (_) {}
             // A conversation's link followed or pasted into this signed-in tab opens it now (at sign-in and on a
             // reload the link is read where the page starts). A step back or forward never reopens one.
-            if (/^#(chat=|rooms$)/i.test(location.hash)) openChatFromHash() || openRoomsFromHash();
+            if (/^#(chat=|rooms$|calendar$)/i.test(location.hash)) openChatFromHash() || openPageFromHash();
             return;
         }
         _hashForSignIn = location.hash;
@@ -3267,7 +3267,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
 
         // A copied link to an Activity search, opened before signing in, opens it now; a link to Your
         // account opens that dialog. Only a link this page was loaded with (_hashForSignIn).
-        openActivityFromHash() || openAccountFromHash() || openChatFromHash() || openRoomsFromHash();
+        openActivityFromHash() || openAccountFromHash() || openChatFromHash() || openPageFromHash();
 
         // Prompt a keyless user who's been invited to a ZK vault to set up a key.
         zkMaybePromptPendingInvites();
@@ -13639,9 +13639,10 @@ function handleSocketFrame(data) {
     const ev = data.event;
     if (!ev || typeof ev !== 'object') return;   // control frames (connected, pong, error)
 
-    // An event of the person's calendar is another one: its id, nothing of it (static/js/calendar.js reads it).
+    // An event of the person's calendar is another one, or begins soon: its id, nothing of it (static/js/calendar.js
+    // reads it).
     if (ev.type === 'calendar') {
-        if (window.Calendar && currentUser && String(ev.owner_user_id) === String(currentUser.id)) Calendar.onEvent();
+        if (window.Calendar && currentUser && String(ev.owner_user_id) === String(currentUser.id)) Calendar.onEvent(ev);
         return;
     }
     // A chat nudge: what changed in which conversation, no text (static/js/chat.js fetches it).
@@ -13873,6 +13874,7 @@ let notifShown = 0;         // the last question that was asked before what the 
 const _NOTIF_TARGET_SECTION = {
     '#chats': 'chats', '#shared': 'shared', '#temp-creds': 'temp-creds', '#vaults': 'vaults', '#notes': 'notes',
     '#users': 'users', '#uploadlinks': 'uploadlinks', '#settings': 'settings', '#rooms': 'rooms',
+    '#calendar': 'calendar',
 };
 // (the expiry reminders use these targets too: #shared, #vaults, #notes, #uploadlinks; the administrators'
 // notices about settings and single sign-on providers use #settings)
@@ -20370,6 +20372,7 @@ function zkLockAndHide() {
 function zkKeyIsOpen() {
     zkArmIdleLock();
     notesKeyOpened();
+    if (window.Calendar) window.Calendar.keyChanged();
     try { zkNamesOutsideTheVault(); } catch (_) { /* a list drawn again */ }
     _ciNamesAgain().catch(() => {});
     if (state.vaultCovered === 'key') uncoverSealedVault().catch(() => {});
@@ -20386,7 +20389,6 @@ function zkResetIdleLock() { try { zkArmIdleLock(); } catch (_) {} }
 // (Re)arm the idle timer. No-op unless the policy is on AND a key is unlocked, or a password or link is shown
 // to be copied.
 function zkArmIdleLock() {
-    if (window.Calendar) window.Calendar.keyChanged();      // whoever puts a key into memory calls this next
     if (_zkIdleTimer) { clearTimeout(_zkIdleTimer); _zkIdleTimer = null; }
     if (_zkIdleLockMinutes > 0 && (zkState.privateKey || _shownToCopy)) {
         _zkLastActive = Date.now();
@@ -24880,14 +24882,15 @@ function openChatFromHash() {
     return true;
 }
 
-// The address of a notice about a secure room (#rooms): the Rooms page, for the person signed in with their own
-// account. It names no room. Returns true if it opened the page.
-function openRoomsFromHash() {
-    if (location.hash !== '#rooms') return false;
+// The address of a notice about a secure room (#rooms) or an event (#calendar): that page, for the person signed in
+// with their own account. It names no room and no event. Returns true if it opened the page.
+function openPageFromHash() {
+    const name = location.hash.slice(1);
+    if (name !== 'rooms' && name !== 'calendar') return false;
     try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
     const temporary = isScopedTemp || !!(sessionAccess && sessionAccess.is_temp_session);
-    if (!currentUser || temporary || !window.Rooms) return false;
-    navigateToSection('rooms');
+    if (!currentUser || temporary || !(name === 'rooms' ? window.Rooms : window.Calendar)) return false;
+    navigateToSection(name);
     return true;
 }
 
@@ -33821,7 +33824,7 @@ async function enterAuthedSession() {
     // Restore the section/vault/folder the user was on before a refresh.
     let restored = false;
     try {
-        restored = openActivityFromHash() || openChatFromHash() || openRoomsFromHash() || await restoreLastView();
+        restored = openActivityFromHash() || openChatFromHash() || openPageFromHash() || await restoreLastView();
     } catch (e) { console.error('Restore failed:', errorKind(e)); }
     if (!restored) loadDashboardStats();
 

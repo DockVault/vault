@@ -30,6 +30,16 @@ APP = """([name, id]) => {
         window.Calendar.keyChanged();
     };
     window.showError = (text) => window.said.push(text);
+    window.showToast = (text, type, stays) => {
+        const box = document.createElement('div');
+        box.className = `toast toast-${type}`;
+        box.dataset.stays = stays;
+        box.innerHTML = '<div class="toast-content"><div class="toast-message"></div></div>';
+        box.querySelector('.toast-message').textContent = text;
+        document.body.append(box);
+        return box;
+    };
+    window.navigateToSection = (where) => window.said.push(`to ${where}`);
     window.lock = () => { window.zkState.privateKey = null; window.Calendar.keyChanged(); };
 }"""
 MARCH = {"when": [{"day": "2027-03-03", "clock": "14:00", "minutes": 90, "zone": "Europe/Athens"}]}
@@ -319,6 +329,78 @@ def test_an_event_of_one_s_own_alone_is_moved_at_once(people):  # noqa: F811
     expect(page.window).to_have_count(0)
     expect(page.event("Lunch")).to_be_focused()
     assert people.read("ada", id_)["words"]["times"][0][0] * 1000 == at("2027-03-02", "09:00")
+
+
+def _corner(page, text):
+    """The word in the corner of the page, whole."""
+    toast = page.page.locator(".toast")
+    expect(toast.locator(".toast-message")).to_have_text(text)
+    assert int(toast.get_attribute("data-stays")) >= 10000
+    return toast
+
+
+# ---- something begins soon ----
+
+def _reminds(page, id_, says="in 10 minutes", start=at("2027-03-01", "09:00") // 1000):
+    page.page.evaluate("(frame) => Calendar.onEvent(frame)", {
+        "type": "calendar", "event_id": id_, "starts_at": start, "says": says, "owner_user_id": people_id(page)})
+
+
+def people_id(page):
+    return page.people.id[page.name]
+
+
+@pytest.mark.parametrize("opened", [True, False], ids=["on the calendar", "elsewhere"])
+def test_what_begins_soon_is_said_with_its_title_wherever_the_person_is(people, opened):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob")
+    if opened:
+        page.open()
+    _reminds(page, id_)
+    toast = _corner(page, "Lunch, in 10 minutes")
+    toast.get_by_role("button", name="Open", exact=True).click()
+    page.titled("Lunch")
+    expect(toast).to_have_count(0)
+    assert people.page.evaluate("() => window.said") == ["to calendar"]
+
+
+def test_with_the_key_locked_what_begins_soon_is_said_without_a_title(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob")
+    people.page.evaluate("() => window.lock()")
+    _reminds(page, id_, says="tomorrow")
+    _corner(page, "You have an event tomorrow")
+
+
+def test_a_page_nobody_looks_at_says_nothing(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob")
+    people.page.evaluate("""() => Object.defineProperty(document, 'visibilityState',
+        { configurable: true, get: () => window.away ? 'hidden' : 'visible' })""")
+    people.page.evaluate("() => { window.away = true; }")
+    _reminds(page, id_, says="in 1 hour")
+    page.page.wait_for_timeout(300)
+    people.page.evaluate("() => { window.away = false; }")
+    _reminds(page, id_)
+    _corner(page, "Lunch, in 10 minutes")
+
+
+def test_somebody_who_signed_out_meanwhile_is_told_nothing_of_the_one_before(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob")
+    people.page.evaluate("""() => {
+        const { api } = window.parts.bob;
+        window.parts.bob.api = async (...what) => {
+            const got = await api(...what);
+            await new Promise((done) => { window.goOn = done; });
+            return got;
+        };
+    }""")
+    _reminds(page, id_)
+    people.page.wait_for_function("() => window.goOn")
+    people.page.evaluate("() => { Calendar.reset(); window.goOn(); }")
+    people.page.wait_for_timeout(300)
+    expect(page.page.locator(".toast")).to_have_count(0)
 
 
 def test_a_moved_event_does_not_go_back_for_a_moment_while_the_page_asks(people):  # noqa: F811

@@ -24,7 +24,9 @@ The socket carries these frames, and nothing else:
   app/core/call_keys.py, app/core/call_list.py), each rebuilt by the server; never a secret, which only the browsers
   can open;
 - a calendar nudge, to each person of an event that changed (app/core/calendar.py), carrying the event's id and
-  nothing else: the page fetches the event itself.
+  nothing else: the page fetches the event itself;
+- a calendar reminder (app/core/calendar_reminders.py): the event's id, which time of it is meant and how soon that is
+  in words ("in 10 minutes"), never what the event is.
 
 Besides these, a socket that stayed open while its process's subscription was down is sent one CATCH_UP frame
 when the subscription stands again (app/core/live_feed.py): it carries nothing, and the page fetches again
@@ -83,7 +85,7 @@ _KEYS = {
              "to_device", "signal", "answered_at", "now", "about_keys", "owner_user_id"),
     "group_call": ("type", "call_event", "call_id", "conversation_id", "kind", "state", "actor_id", "device",
                    "to_device", "signal", "count", "waits", "about_keys", "owner_user_id"),
-    "calendar": ("type", "event_id", "owner_user_id"),
+    "calendar": ("type", "event_id", "starts_at", "says", "owner_user_id"),
 }
 
 

@@ -781,6 +781,31 @@ def answer(db, user, event_id, seen: Seen, word: str, *, time_at: datetime = ALL
     return Done(event.id, _told(db, event, user) if others else {str(event.organiser_id), str(user.id)})
 
 
+def answers():
+    """What each person of an event said to each of its times, for a query over the three tables (CalendarPerson,
+    CalendarEvent, CalendarTime): their word ("" for none), and what joins it to the query. An answer to the time comes
+    before one to all of the event; one from before the times it has now is none."""
+    from sqlalchemy import and_, func
+    from sqlalchemy.orm import aliased
+    from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, CalendarTime
+    to_this, to_all = aliased(CalendarAnswer), aliased(CalendarAnswer)
+
+    def said(one, time_at):
+        return and_(one.event_id == CalendarPerson.event_id, one.user_id == CalendarPerson.user_id,
+                    one.time_at == time_at, one.revision >= CalendarEvent.asked_revision)
+    return func.coalesce(to_this.answer, to_all.answer, ""), lambda rows: rows.outerjoin(
+        to_this, said(to_this, CalendarTime.starts_at)).outerjoin(to_all, said(to_all, ALL_TIMES))
+
+
+def takes_place():
+    """The times at which an event takes place, for a query over it and its times: not one left out, nor one that has an
+    event of its own, nor one cancelled when the organiser's account went."""
+    from sqlalchemy import and_, or_
+    from app.core.models import CalendarEvent, CalendarTime
+    return and_(CalendarTime.what == TAKES_PLACE, or_(
+        CalendarEvent.cancelled_from.is_(None), CalendarTime.starts_at <= CalendarEvent.cancelled_from))
+
+
 def _keep_note(db, user, event, row, note: Optional[Note]) -> Tuple[bytes, Optional[bytes]]:
     """``note`` becomes the note of the answer ``row``, or it has none: its sealed text and its key for the server."""
     if note is None:
@@ -935,12 +960,16 @@ def keep_book(db, user, seen: Seen, text: str, wrap: Wrapped) -> int:
 def nudge(user_ids: Iterable[str], event_id=None) -> None:
     """The open pages of ``user_ids`` are told that ``event_id`` is another one, or, without one, that several are: its
     id, nothing else. Best-effort: a page that hears nothing asks again when it is opened."""
+    publish({"event_id": str(event_id) if event_id else None, "owner_user_id": uid} for uid in sorted(user_ids))
+
+
+def publish(frames: Iterable[dict]) -> None:
+    """Calendar frames for the open pages of their owners, in one round trip. Best-effort."""
     import json
     from app.core import socket_frames
     try:
         from app.api.api_server import _guarded_publish_many
-        frames = [{"type": "calendar", "event_id": str(event_id) if event_id else None, "owner_user_id": uid}
-                  for uid in sorted(user_ids)]
+        frames = [{"type": "calendar", **frame} for frame in frames]
         _guarded_publish_many(socket_frames.EVENTS_CHANNEL, [json.dumps(frame) for frame in frames])
     except Exception as exc:  # noqa: BLE001 -- what was done stands
         print(f"⚠ calendar nudge not published: {type(exc).__name__}")

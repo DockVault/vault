@@ -568,10 +568,11 @@
 
     // How long a device gets notices: up to its sign-in's renewal limit, which the server words (``kept_for``), and
     // without names once the sign-in has ended (app/core/push_notices.py).
-    function lasts(keptFor) {
+    function lasts(keptFor, remindersFor) {
         return 'Notices reach this device for up to ' + (keptFor || 'the time your administrator set') + ' after you '
             + 'sign in on it, also while the vault is closed, and without names once your sign-in has ended. Signing '
-            + 'out stops them at once.';
+            + 'out stops them at once.' + (remindersFor ? ' Only reminders of your events reach it for ' + remindersFor
+            + ': they say that something begins soon, and never what.' : '');
     }
 
     function switchRow(label, checked, onChange) {
@@ -693,7 +694,7 @@
         // The person's choice, for every device, also before the first.
         parts.push(names.row);
         parts.push(el('p', 'text-muted', PRIVACY));
-        parts.push(el('p', 'text-muted', lasts(config.kept_for)));
+        parts.push(el('p', 'text-muted', lasts(config.kept_for, config.reminders_for)));
         rest(...parts);
         return device.box.disabled ? names.box : device.box;
     }
@@ -714,8 +715,8 @@
             if (typeof window.keepNoticeForSignIn === 'function') window.keepNoticeForSignIn(url);
             return;
         }
-        if (url === '/#rooms') {
-            if (typeof navigateToSection === 'function') navigateToSection('rooms');
+        if (url === '/#rooms' || url === '/#calendar') {
+            if (typeof navigateToSection === 'function') navigateToSection(url.slice(2));
             return;
         }
         const m = String(url || '').match(CHAT_LINK);

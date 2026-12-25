@@ -902,6 +902,42 @@ def test_the_settings_are_kept_and_come_back(win, people):
     expect(win.box.get_by_label("From", exact=True)).to_be_focused()
 
 
+NO_ZONE = "You are not reminded of whole days"
+
+
+def test_the_zone_is_told_to_the_vault_with_one_press_that_says_what_for(win, people):
+    win.settings("ada")
+    win.says(NO_ZONE)
+    win.box.get_by_role("button", name="Use Europe/Athens", exact=True).click()
+    expect(win.box.get_by_label("Time zone")).to_have_value("Europe/Athens")
+    expect(win.box.get_by_label("Time zone")).to_be_focused()
+    expect(win.box.get_by_text(NO_ZONE)).to_have_count(0)
+    expect(win.box.get_by_role("button", name="Use Europe/Athens")).to_be_hidden()
+    assert people.run("ada", "desk.book()")["zone"] is None         # not before it is saved
+    win.press("Save")
+    expect(win.box).to_have_count(0)
+    assert people.run("ada", "desk.book()")["zone"] == "Europe/Athens"
+    win.settings("ada")
+    expect(win.box.get_by_text(NO_ZONE)).to_have_count(0)
+    win.box.get_by_label("Time zone").select_option("")
+    win.says(NO_ZONE)
+
+
+@pytest.mark.parametrize("told", [True, False])
+def test_an_event_of_whole_days_says_when_nobody_reminds_of_it(win, people, told):
+    win.habits = {"told": told}
+    win.open("ada")
+    win.box.get_by_label("Title").fill("Fair")
+    expect(win.box.get_by_text(NO_ZONE)).to_be_hidden()
+    win.box.get_by_label("Whole days").check()
+    expect(win.box.get_by_text(NO_ZONE)).to_be_visible(visible=not told)
+    win.press("Save")
+    win.closed()
+    win.open("ada", win.page.evaluate("() => window.saved")[-1], at(DAY, "00:00", "UTC") // 1000)
+    win.title("Fair")
+    expect(win.box.get_by_text(NO_ZONE)).to_be_visible(visible=not told)
+
+
 def test_an_event_somebody_left_is_found_in_the_settings(win, people):
     id_ = people.save("ada", people.new("ada", "bob"))
     win.settings("bob")

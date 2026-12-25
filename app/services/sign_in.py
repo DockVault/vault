@@ -1596,7 +1596,8 @@ def renew(db, user, old: dict, *, client_ip: Optional[str], now: Optional[dateti
                    .filter(ActiveSession.session_token == hash_session_token(new_session)).first())
         push_notices.carry(db, old_row.id, new_row[0] if new_row else None, until=expires_at,
                            kept_until=datetime.fromtimestamp(auth_time, tz=timezone.utc)
-                           + api._session_renewal_limit(db))
+                           + api._session_renewal_limit(db),
+                           signed_in=datetime.fromtimestamp(auth_time, tz=timezone.utc))
         old_row.renewed_as = hash_session_token(new_session)
         # Ends the old session and commits: the new session and the old one's end become visible together.
         _row, ended = api._end_web_session(db, old_session, user_id=user_id)

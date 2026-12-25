@@ -18,14 +18,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Dict, List, Literal, Optional, Tuple
 
 from fastapi import Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 from sqlalchemy.orm import Session
 
 from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import calendar as cal
 from app.core import calendar_format as cf
-from app.core import calendar_busy, calendar_gone, calendar_lists, calendar_read, calendar_settings, off_loop, readers
+from app.core import (calendar_busy, calendar_gone, calendar_lists, calendar_read, calendar_reminders,
+                      calendar_settings, off_loop, readers)
 from app.core.database import get_db
 from app.core.models import User
 
@@ -46,6 +47,15 @@ Number = Annotated[StrictInt, Field(ge=1, le=2 ** 31 - 1)]
 What = Annotated[StrictInt, Field(ge=0, le=2)]
 Sha384 = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{96}$")]
 Wrap = Annotated[StrictStr, Field(max_length=(cf.WRAP_BYTES + 2) // 3 * 4)]
+
+
+def _one_that_is_told(minutes: int) -> int:
+    if minutes != calendar_reminders.NOT_AT_ALL and minutes not in calendar_reminders.AHEAD:
+        raise ValueError("Nobody is reminded so long before an event.")
+    return minutes
+
+
+RemindAt = Annotated[StrictInt, AfterValidator(_one_that_is_told)]
 
 
 class Body(BaseModel):
@@ -157,7 +167,7 @@ class Answer(Body):
 
 class Mine(Body):
     shows_as: Literal["busy", "free"]
-    reminder_minutes: Optional[Annotated[StrictInt, Field(ge=-1, le=40320)]]
+    reminder_minutes: Optional[RemindAt]
 
 
 class SealedBook(Body):
@@ -173,7 +183,7 @@ class MyHabits(Body):
     work_to: Annotated[StrictInt, Field(ge=1, le=1440)]
     zone: Optional[StrictStr] = Field(max_length=64)
     pause_minutes: Annotated[StrictInt, Field(ge=0, le=30)]
-    reminder_minutes: Annotated[StrictInt, Field(ge=-1, le=40320)]
+    reminder_minutes: RemindAt
     busy_shown: StrictBool
 
 

@@ -15,6 +15,8 @@
   * a reading while a change is saved between two of its statements: text, key, times and people of one revision;
   * an event made, changed or answered while its organiser's account goes: none stays planned without an organiser;
   * when somebody is busy, read in several parts from more times than one part holds, as offline;
+  * two processes look for reminders at once: each person is told once; an account deleted meanwhile is left out, and
+    the others with it are told; and a look reads the times of its moment through their index, not every event;
   * the server's copies of keys go with an event, and with a note, that the database itself deletes with an account.
 
 A write that is to come second is started only when the first has written and not committed, and the first commits only
@@ -31,7 +33,7 @@ import uuid
 from datetime import datetime, timedelta
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 
 from _bare_api_env import set_bare_api_env
@@ -45,6 +47,7 @@ from app.core import calendar as cal  # noqa: E402
 from app.core import calendar_busy as busy  # noqa: E402
 from app.core import calendar_format as cf  # noqa: E402
 from app.core import calendar_gone, calendar_read  # noqa: E402
+from app.core import calendar_reminders as rem  # noqa: E402
 from app.core import models as m, settings_registry  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -395,3 +398,94 @@ def test_the_copies_go_with_what_the_database_deletes(w):
         _account_goes(w, w.bob)(db)
     assert before - w.count(ids) == 3, "the event's, and the two notes'"
     assert w.count("SELECT count(*) FROM item_key_copies WHERE item_id = :e", e=of_cyd) == 1
+
+
+def _to_be_told(w, now):
+    with w.factory() as db:
+        ours = {w.ada, w.bob, w.cyd}
+        return [one for some in rem.due(db, now - timedelta(minutes=2), now) for one in some if one.user_id in ours]
+
+
+def _claims(some, now):
+    def work(db):
+        mine = rem._claim(db, some, now)
+        db.commit()
+        return {one.user_id for one in mine}
+    return work
+
+
+def _long_ago(w, id_):
+    with w.engine.begin() as c:
+        for change in ("calendar_events SET changed_at = :at WHERE id = :e",
+                       "calendar_people SET added_at = :at WHERE event_id = :e"):
+            c.execute(text("UPDATE " + change), {"at": core.DAY - timedelta(days=30), "e": id_})
+    return id_
+
+
+def test_two_processes_tell_each_person_once(w):
+    _long_ago(w, core._create(w, w.ada, w.bob).id)
+    now = core.NINE[0] - timedelta(minutes=10)
+    some = _to_be_told(w, now)
+    assert {one.user_id for one in some} == {w.ada, w.bob}
+    assert _second_waits_for_first(w, _claims(some, now), _claims(some[::-1], now)) == ({w.ada, w.bob}, set())
+
+
+def test_an_account_deleted_while_it_is_told_leaves_the_others_told(w):
+    _long_ago(w, core._create(w, w.ada, w.bob).id)
+    now = core.NINE[0] - timedelta(minutes=10)
+    some = _to_be_told(w, now)
+    assert _second_waits_for_first(w, _account_goes(w, w.bob), _claims(some, now)) == ("gone", {w.ada})
+    assert w.count("SELECT count(*) FROM notice_ledger WHERE user_id = :u", u=w.bob) == 0
+
+
+def _copies(c, id_, table, n, **other):
+    """``n`` more rows like those of the event ``id_`` in ``table``, with ``other`` columns of their own."""
+    names = c.execute(text("SELECT column_name FROM information_schema.columns WHERE table_name = :t"),
+                      {"t": table}).scalars().all()
+    its = "id" if "id" in names else "event_id"
+    c.execute(text(f"INSERT INTO {table} ({', '.join(names)}) SELECT "
+                   + ", ".join(other.get(name, f"t.{name}") for name in names)
+                   + f" FROM {table} t, generate_series(1, {n}) n WHERE t.{its} = :e"), {"e": id_})
+
+
+def test_a_look_for_reminders_reads_the_times_of_its_moment(w):
+    """20,000 events, one an hour, and their people: a look at one minute reads a handful of times."""
+    with w.engine.begin() as c:
+        c.execute(text("DELETE FROM calendar_events"))
+    id_ = _long_ago(w, core._create(w, w.ada, w.bob).id)
+    its = "md5('reminded' || n)::uuid"
+    with w.engine.begin() as c:
+        _copies(c, id_, "calendar_events", 20000, id=its)
+        _copies(c, id_, "calendar_times", 20000, event_id=its, starts_at="t.starts_at + n * interval '1 hour'",
+                ends_at="t.ends_at + n * interval '1 hour'")
+        _copies(c, id_, "calendar_people", 20000, event_id=its)
+    with w.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+        c.execute(text("ANALYZE"))
+    asked = []
+
+    def keep(conn, cursor, statement, parameters, context, many):
+        if "calendar_times" in statement:
+            asked.append((statement, parameters))
+    event.listen(w.engine, "before_cursor_execute", keep)
+    try:
+        assert len(_to_be_told(w, core.NINE[0] + timedelta(hours=5000, minutes=-10))) == 2
+    finally:
+        event.remove(w.engine, "before_cursor_execute", keep)
+    assert len(asked) >= len(rem.AHEAD)
+
+    def parts(node):
+        yield node
+        for one in node.get("Plans", ()):
+            yield from parts(one)
+    raw = w.engine.raw_connection()
+    try:
+        for statement, parameters in asked:
+            cursor = raw.cursor()
+            cursor.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + statement, parameters)
+            plan = list(parts(cursor.fetchone()[0][0]["Plan"]))
+            (times,) = [node for node in plan if node.get("Relation Name") == "calendar_times"]
+            assert times.get("Index Name") == "idx_calendar_time_start", plan
+            read = [node for node in plan if node.get("Relation Name", "").startswith("calendar_")]
+            assert max(node["Actual Rows"] * node["Actual Loops"] for node in read) < 100, plan
+    finally:
+        raw.close()

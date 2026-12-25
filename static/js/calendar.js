@@ -146,6 +146,7 @@
             zone: book.zone && T.zoneKnown(book.zone) ? book.zone : deviceZone(),
             workdays: [1, 2, 3, 4, 5, 6, 7].filter((n) => book.working_days & (1 << (n - 1))),
             from: book.work_from, to: book.work_to, pause: book.pause_minutes,
+            told: Boolean(book.zone),               // the server knows the zone, and so when their day begins
         };
     }
 
@@ -181,18 +182,13 @@
     }
 
     function build(root, habits) {
-        const me = C.config.me;
         C.habits = habits;
         C.sheets = new Map();                       // id -> { tag, sheet }, the last ones used last
         C.shown = [];                               // the ids in the days asked for
         C.range = null;
         C.turn = 0;
         C.open = Boolean(zkState.privateKey);
-        C.memory = memory(me);
-        const keys = window.CalendarKeys.make({
-            lib: eccLib(), me, privateKey: () => zkState.privateKey, fingerprint: zkKeyFingerprint,
-        });
-        C.desk = D.make({ api, keys, me, remember: C.memory });
+        sitDown();
         C.side = el('div', 'cal-beside');
         const place = el('div');
         root.replaceChildren(place);
@@ -212,6 +208,16 @@
         load();                                     // the views named their days while they were being made
         C.timer = setInterval(() => { if (inFront()) load(); }, LOOK_AGAIN);
     }
+    // What reads and writes the events: from the first time it is needed until the sign-out.
+    function sitDown() {
+        if (C.desk) return;
+        const { me } = C.config;
+        C.memory = memory(me);
+        const keys = window.CalendarKeys.make({
+            lib: eccLib(), me, privateKey: () => zkState.privateKey, fingerprint: zkKeyFingerprint,
+        });
+        C.desk = D.make({ api, keys, me, remember: C.memory });
+    }
     const viewHabits = () => ({
         zone: C.habits.zone, workdays: C.habits.workdays, from: C.habits.from, to: C.habits.to,
     });
@@ -222,7 +228,7 @@
         desk: C.desk, me: { id: C.config.me, name: currentUser.username }, zone: C.habits.zone,
         readers: C.config.readers,
         habits: { minutes: 60, pause: C.habits.pause, from: C.habits.from, to: C.habits.to,
-            working: C.habits.workdays.length > 0 },
+            working: C.habits.workdays.length > 0, told: C.habits.told },
         search: async (text) => (await api('GET', `/chat/people?q=${encodeURIComponent(text)}`)).people
             .map((one) => ({ id: one.id, name: one.username })),
         unlock, saved: () => { C.loaded = load(); },
@@ -324,12 +330,46 @@
         C.kinds = sheet;
         draw();
     }
-    // The server says that an event is another one: which, and nothing of it.
-    function onEvent() {
+    // The server says that an event is another one, or that one begins soon (``says``): which, and nothing of it.
+    function onEvent(frame) {
+        if (frame && frame.says) {
+            remind(frame);
+            return;
+        }
         clearTimeout(C.soon);
         C.soon = setTimeout(look, 300);
     }
 
+    // ---- a word in the corner ----
+
+    // With one thing to press, which takes the word away. It stays about ten seconds, and longer under the pointer.
+    function offer(text, type, label, act) {
+        const toast = showToast(text, type, 10000);
+        if (!toast) return;
+        const b = el('button', 'btn btn-secondary btn-sm toast-action', label);
+        b.type = 'button';
+        b.addEventListener('click', () => { toast.remove(); act(); });
+        toast.querySelector('.toast-content').append(b);
+    }
+    // Something begins soon. This page knows what, where it can open it; a page nobody looks at says nothing: whoever
+    // is away from every page gets the notice on their devices.
+    async function remind({ event_id: id, starts_at: begins, says }) {
+        if (document.visibilityState !== 'visible') return;
+        if (!C.config) await start();
+        if (!offered()) return;
+        const { generation } = C;
+        sitDown();
+        const has = C.sheets && C.sheets.get(id);
+        const sheet = has ? has.sheet : await C.desk.readOne(id).catch(() => null);
+        if (generation !== C.generation) return;
+        const title = sheet && sheet.words && sheet.words.title;
+        offer(title ? `${title}, ${says}` : `You have an event ${says}`, 'info', 'Open', async () => {
+            navigateToSection('calendar');
+            await openPage();
+            if (C.events) await show(() => C.events.look(id, begins), id);
+        });
+        if (window.Live) window.Live.chime();
+    }
     // The key was opened or locked. Locked, no word of an event that needed it stays on the page, but for one that is
     // being written.
     function keyChanged() {

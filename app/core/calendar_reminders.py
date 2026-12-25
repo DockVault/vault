@@ -1,0 +1,291 @@
+"""Reminders of events: a word to each person before an event of theirs begins.
+
+Every full minute one process of the deployment (app/core/one_at_a_time.py) asks which times begin so long from now as
+somebody wants to be told before. The server knows when an event is and who is in it, and nothing of what it is: a
+reminder says "in 10 minutes", and the person's page, which can open the event, shows what (static/js/calendar.js).
+Where an event gave the server only its months nobody is reminded.
+
+- Who: everybody in the event, its organiser too, but those who said no to that time or to all of it; asked again when
+  the notice is sent (still_wanted). Nobody of a vote or of something cancelled, and nobody whose account has no
+  calendar (calendar.refusal).
+- When: as the person set it for the event, else as their calendar says, always one of AHEAD. A whole day has no
+  moment: it is counted from when the person begins to work (CalendarBook), in the time zone they gave, and without one
+  the server cannot know their day and does not remind them of it.
+- Once: what is told is written down first (the notice ledger, one row for each person, time and choice) and sent after
+  that is saved. Two processes, a restart or a slow minute never tell anybody twice; a process that ends between the
+  two loses the word.
+- Not late: after a pause what was missed is told while it is of use: at most LATE after its moment, and not later than
+  AFTER_BEGIN after the event began. An event made or moved after its moment is not told: those in it learn that it
+  was.
+- Many at once: they are read in handfuls of HANDFUL, with a pause of SPREAD seconds between two while the minute lasts.
+
+What was looked at last is remembered only to look at less; it decides nothing.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
+from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
+from zoneinfo import ZoneInfo
+
+from app.core import calendar as cal
+from app.core import calendar_format as cf
+from app.core import calendar_settings as cs
+
+EVERY = 60
+# How long before an event somebody may be told, in minutes: what the page offers (static/js/calendar_form.js REMIND).
+AHEAD = (0, 5, 10, 15, 30, 60, 1440, 10080)
+NOT_AT_ALL = -1
+UNLESS_SAID = 10
+LATE = timedelta(minutes=60)
+AFTER_BEGIN = timedelta(minutes=5)
+# An event saved this long after a reminder's moment is still told: the look at that moment may not have come yet.
+JUST_SAVED = timedelta(minutes=2)
+OVERLAP = timedelta(minutes=2)
+HANDFUL = 50
+SPREAD = 2.0
+SPREAD_MOST = 45.0
+KEY = "calendar"
+A_DAY = timedelta(days=1)
+# "Tomorrow" is wrong once it is: how long a browser's push service may keep such a word at most.
+KEPT = timedelta(hours=6)
+
+
+class Due(NamedTuple):
+    """One reminder: to whom, of which time of which event, how long before they wanted it, and how soon that is."""
+    user_id: uuid.UUID
+    event_id: uuid.UUID
+    starts_at: datetime
+    ahead: int
+    says: str
+    until: datetime                  # from then on it is of no use
+
+    @property
+    def key(self) -> str:
+        return f"{KEY}:{self.event_id}:{cf.seconds(self.starts_at)}:{self.ahead}"
+
+
+def on() -> bool:
+    """Whether anybody is reminded here: there is a calendar, and it saves events."""
+    return cf.READY and cs.enabled()
+
+
+# --------------------------------------------------------------------------- how soon
+
+def soon(left: timedelta, ahead: int, late: timedelta) -> str:
+    """How soon something with a time of the clock begins, in words. Told in time it is what the person asked for."""
+    minutes = ahead if late < JUST_SAVED else round(left.total_seconds() / 60)
+    if minutes <= 0:
+        return "now"
+    if minutes < 60:
+        return "in 1 minute" if minutes == 1 else f"in {minutes} minutes"
+    hours = round(minutes / 60)
+    if hours < 24:
+        return "in 1 hour" if hours == 1 else f"in {hours} hours"
+    return in_days(round(hours / 24))
+
+
+def in_days(days: int) -> str:
+    return {0: "today", 1: "tomorrow", 7: "in a week"}.get(days, f"in {days} days")
+
+
+def work_begins(day: date, minute: int, zone: ZoneInfo) -> datetime:
+    """When somebody who begins to work at ``minute`` of the day does so on ``day``, in UTC."""
+    local = datetime(day.year, day.month, day.day, minute // 60, minute % 60, tzinfo=zone)
+    return local.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+# --------------------------------------------------------------------------- what is due
+
+def _those(db, *more):
+    """The times at which events take place with each person of them who did not say no, and what is asked of them."""
+    from sqlalchemy import func
+    from app.core.models import CalendarBook, CalendarEvent, CalendarPerson, CalendarTime
+    word, with_answers = cal.answers()
+    ahead = func.coalesce(CalendarPerson.reminder_minutes, CalendarBook.reminder_minutes, UNLESS_SAID)
+    rows = with_answers(db.query(
+        CalendarTime.starts_at, CalendarPerson.event_id, CalendarPerson.user_id, CalendarPerson.added_at,
+        CalendarEvent.changed_at).select_from(CalendarTime).join(
+        CalendarEvent, CalendarEvent.id == CalendarTime.event_id).join(
+        CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).outerjoin(
+        CalendarBook, CalendarBook.user_id == CalendarPerson.user_id))
+    return rows.filter(CalendarEvent.state == cal.PLANNED, cal.takes_place(), word != "no", *more), ahead
+
+
+def _in_handfuls(rows) -> Iterable[list]:
+    """``rows`` of _those in order, HANDFUL at a time, each handful asked for when the one before it is done."""
+    from sqlalchemy import tuple_
+    from app.core.models import CalendarPerson, CalendarTime
+    order = CalendarTime.starts_at, CalendarPerson.event_id, CalendarPerson.user_id
+    after = None
+    while True:
+        some = (rows if after is None else rows.filter(tuple_(*order) > tuple_(*after))).order_by(*order).limit(
+            HANDFUL).all()
+        if some:
+            yield some
+        if len(some) < HANDFUL:
+            return
+        after = some[-1].starts_at, some[-1].event_id, some[-1].user_id
+
+
+def due(db, first: datetime, now: datetime) -> Iterable[List[Due]]:
+    """What is due after ``first`` and up to ``now``, the soonest events first, in handfuls."""
+    from app.core.models import CalendarEvent, CalendarTime
+    days = _their_days(db)
+    for ahead in AHEAD:
+        before = timedelta(minutes=ahead)
+        kept = KEPT if before >= A_DAY else LATE + A_DAY
+        rows, wanted = _those(db)
+        for some in _in_handfuls(rows.filter(
+                wanted == ahead, CalendarEvent.all_day.is_(False), CalendarTime.starts_at > first + before,
+                CalendarTime.starts_at <= now + before, CalendarTime.starts_at > now - AFTER_BEGIN)):
+            yield [Due(row.user_id, row.event_id, row.starts_at, ahead,
+                       soon(row.starts_at - now, ahead, now - (row.starts_at - before)),
+                       min(row.starts_at + AFTER_BEGIN, now + kept))
+                   for row in some if _there_in_time(row, row.starts_at - before)]
+        yield from _whole_days(db, days, ahead, first, now)
+
+
+def _there_in_time(row, moment: datetime) -> bool:
+    return max(row.added_at, row.changed_at) <= moment + JUST_SAVED
+
+
+def _their_days(db) -> List[Tuple[str, ZoneInfo, int]]:
+    """Every time zone with every minute of the day at which somebody in it begins to work."""
+    from app.core.models import CalendarBook
+    found = []
+    for name, minute in db.query(CalendarBook.zone, CalendarBook.work_from).filter(
+            CalendarBook.zone.isnot(None)).distinct().order_by(CalendarBook.zone, CalendarBook.work_from):
+        try:
+            found.append((name, ZoneInfo(name), minute))
+        except (KeyError, ValueError, OSError):         # one that this server's list of zones does not have
+            continue
+    return found
+
+
+def _whole_days(db, days, ahead: int, first: datetime, now: datetime) -> Iterable[List[Due]]:
+    from app.core.models import CalendarBook, CalendarEvent, CalendarTime
+    before = timedelta(minutes=ahead)
+    for name, zone, minute in days:
+        day = (now + before).replace(tzinfo=timezone.utc).astimezone(zone).date()
+        if work_begins(day, minute, zone) - before > now:
+            day -= A_DAY
+        moment = work_begins(day, minute, zone) - before
+        if moment <= first:
+            continue
+        today = now.replace(tzinfo=timezone.utc).astimezone(zone).date()
+        rows, wanted = _those(db)
+        for some in _in_handfuls(rows.filter(
+                wanted == ahead, CalendarEvent.all_day.is_(True), CalendarBook.zone == name,
+                CalendarBook.work_from == minute, CalendarTime.starts_at == datetime(day.year, day.month, day.day))):
+            yield [Due(row.user_id, row.event_id, row.starts_at, ahead, in_days((day - today).days),
+                       work_begins(today + A_DAY, 0, zone))
+                   for row in some if _there_in_time(row, moment)]
+
+
+def still_wanted(db, about: Iterable[Tuple[str, str, int]]) -> Set[str]:
+    """Of the people in ``about`` (person, event, which time of it), those who are to be told at this moment: in the
+    event, not with a no, at a time at which it still takes place, and with a calendar."""
+    from app.core.models import CalendarPerson, User
+    about = {(person, event, starts) for person, event, starts in about}
+    if not about or not on():
+        return set()
+    rows, _wanted = _those(db, CalendarPerson.event_id.in_({uuid.UUID(event) for _p, event, _s in about}),
+                           CalendarPerson.user_id.in_({uuid.UUID(person) for person, _e, _s in about}))
+    there = {(str(row.user_id), str(row.event_id), cf.seconds(row.starts_at)) for row in rows}
+    people = {uuid.UUID(person) for person, _event, _starts in about & there}
+    return {str(user.id) for user in db.query(User).filter(User.id.in_(people)) if cal.refusal(user) is None}
+
+
+# --------------------------------------------------------------------------- telling
+
+def _claim(db, some: List[Due], now: datetime) -> List[Due]:
+    """Of ``some``, those nobody was told of yet, written down as told. The accounts are held so that one deleted
+    meanwhile is left out and takes nobody else's word with it."""
+    from app.core.models import NoticeLedger, User
+    people = {user.id for user in db.query(User).filter(User.id.in_({one.user_id for one in some})).order_by(
+        User.id).with_for_update(read=True, key_share=True) if cal.refusal(user) is None}
+    some = [one for one in some if one.user_id in people]
+    if not some:
+        return []
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+    new = db.execute(insert(NoticeLedger).values([
+        {"id": uuid.uuid4(), "user_id": one.user_id, "dedup_key": one.key, "created_at": now} for one in some]
+    ).on_conflict_do_nothing().returning(NoticeLedger.user_id, NoticeLedger.dedup_key)).all()
+    new = {(cal.as_id(user_id), key) for user_id, key in new}
+    return [one for one in some if (one.user_id, one.key) in new]
+
+
+def _tell(some: List[Due]) -> None:
+    from app.core import push_notices
+    cal.publish({"event_id": str(one.event_id), "starts_at": cf.seconds(one.starts_at), "says": one.says,
+                 "owner_user_id": str(one.user_id)} for one in some)
+    alike: Dict[tuple, List[Due]] = {}
+    for one in some:
+        alike.setdefault((one.says, one.until), []).append(one)
+    for (says, until), ones in alike.items():
+        push_notices.after_event_soon(says, until, [(str(one.user_id), str(one.event_id), cf.seconds(one.starts_at))
+                                                    for one in ones])
+
+
+def sweep_once(now: Optional[datetime] = None, since: Optional[datetime] = None, *, wait=time.sleep) -> int:
+    """Tell everybody whose moment came since ``since`` (at most LATE ago). Returns how many were told."""
+    from app.core.database import get_db_context
+    if not on():
+        return 0
+    now = now or datetime.utcnow()
+    first = max(now - LATE, since - OVERLAP) if since is not None else now - LATE
+    told, began = 0, time.monotonic()
+    with get_db_context() as db:
+        for some in due(db, first, now):
+            mine = _claim(db, some, now)
+            db.commit()                       # written down before anybody is told
+            if mine:
+                _tell(mine)
+                told += len(mine)
+                # Not between the two above: who is written down is told at once.
+                if len(some) == HANDFUL and time.monotonic() - began < SPREAD_MOST:
+                    wait(SPREAD)
+    return told
+
+
+# --------------------------------------------------------------------------- the loop
+
+_executor: Optional[ThreadPoolExecutor] = None
+_looked: Optional[datetime] = None
+
+
+def _look() -> None:
+    global _looked
+    now = datetime.utcnow()
+    sweep_once(now, _looked)
+    _looked = now
+
+
+def _minute() -> None:
+    from app.core import one_at_a_time
+    if on():
+        one_at_a_time.run_alone(one_at_a_time.CALENDAR_REMINDERS, _look)
+
+
+async def run_forever() -> None:
+    """The web process's loop: a look at every full minute, on a thread of its own. Survives any error."""
+    global _executor
+    from app.core.safe_log import safe_event
+    if _executor is None:
+        _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="calendar-reminders")
+    loop = asyncio.get_running_loop()
+    while True:
+        await asyncio.sleep(EVERY - time.time() % EVERY + 0.2)
+        try:
+            await loop.run_in_executor(_executor, _minute)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            safe_event("calendar-reminders.loop.failed", e)

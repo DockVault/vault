@@ -8,7 +8,8 @@
  *     events.create({ day, clock, minutes, allDay })
  *     events.settings()                   the person's own calendar settings
  *
- * `me`: { id, name }; `habits`: { minutes, pause, from, to, working }; `readers`: that part of GET /calendar/config;
+ * `me`: { id, name }; `habits`: { minutes, pause, from, to, working, told }, where `told` says that the server knows the
+ * person's time zone; `readers`: that part of GET /calendar/config;
  * `search(text)` gives people, each { id, name }; `unlock()` asks for the key and answers whether it is open;
  * `saved(id)` is told of what was saved, `kept(habits)` of other settings. `kinds`: { now(), kept(sheet) }, the
  * person's own kinds of events as the page has them (a sheet of desk.kinds(), or null), and what is told of others.
@@ -396,7 +397,8 @@
                     el('small', null, 'Opened by the vault for you, not with a key of your own.') : null));
 
             // For this person alone.
-            const mine = F.mineFields(event.mine);
+            const mine = F.mineFields(event.mine, O.habits.told);
+            mine.wholeDay(event.all_day);
             const kept = el('small');
             kept.setAttribute('aria-live', 'polite');
             for (const node of [mine.remind, mine.shows]) {

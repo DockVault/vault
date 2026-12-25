@@ -319,6 +319,16 @@ def test_a_flood_and_a_limiter_that_is_away(r):
     assert _rows(r, "calendar_events") == []
 
 
+def test_a_reminder_is_asked_for_only_at_a_time_the_server_looks_at(r):
+    id_ = _made(r, r.bob)
+    habits = {"working_days": 31, "work_from": 480, "work_to": 960, "zone": None, "pause_minutes": 0,
+              "busy_shown": True}
+    for minutes, answer in ((-1, 200), (0, 200), (10080, 200), (7, 422), (-2, 422), (20160, 422), (True, 422)):
+        assert r.ask(r.bob, "PUT", f"/calendar/events/{id_}/mine",
+                     {"shows_as": "busy", "reminder_minutes": minutes})[0] == answer, minutes
+        assert r.ask(r.bob, "PUT", "/calendar/habits", {**habits, "reminder_minutes": minutes})[0] == answer, minutes
+
+
 def test_ones_own_calendar_through_its_routes(r):
     mine = {"working_days": 31, "work_from": 480, "work_to": 960, "zone": "Europe/Athens", "pause_minutes": 0,
             "reminder_minutes": 15, "busy_shown": False}

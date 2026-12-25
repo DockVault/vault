@@ -105,7 +105,7 @@ def test_the_rooms_item_waits_for_the_server():
     assert 'id="rooms-section"' in html and 'id="rooms-root"' in html
     assert html.index("/static/js/chat.js") < html.index("/static/js/rooms.js")
     app = _read("static", "js", "app.js")
-    deciding = re.search(r"navBeginDeciding\(user\.role === 'admin' \? (\[[^\]]*\]) : (\[[^\]]*\])\)", app)
+    deciding = re.search(r"navBeginDeciding\(user\.role === 'admin' \? (\[[^\]]*\])\s+: (\[[^\]]*\])\)", app)
     assert deciding and all("'rooms'" in g for g in deciding.groups())
     assert "navDecided('rooms')" in _function(_read("static", "js", "rooms.js"), "start")
     opened = app[app.index("} else if (section === 'rooms') {"):]

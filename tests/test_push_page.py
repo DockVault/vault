@@ -397,7 +397,8 @@ const out = {};
     }
 
     p = page({});
-    for (const url of ['/#chat=' + CID, '/#chat=../../x', 'https://evil.example/#chat=' + CID, '/']) p.Push.opened(url);
+    for (const url of ['/#chat=' + CID, '/#chat=../../x', 'https://evil.example/#chat=' + CID, '/', '/#rooms', '/#calendar',
+                       '/#users']) p.Push.opened(url);
     out.opened = p.log.filter((e) => e[0] === 'want' || e[0] === 'section');
 
     // A tapped notice handed on by the worker, with the port it waits on: the answer goes first, then the page acts;
@@ -805,7 +806,7 @@ def test_turning_notices_off_turns_the_subscription_off_and_tells_the_server(see
 
 
 def test_a_click_on_a_notice_opens_only_a_conversation_of_the_vault(seen):
-    assert seen["opened"] == [["want", CID], ["section", "chats"]]
+    assert seen["opened"] == [["want", CID], ["section", "chats"], ["section", "rooms"], ["section", "calendar"]]
 
 
 def test_a_tapped_notice_is_answered_before_the_page_acts_on_it(seen):

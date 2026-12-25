@@ -39875,6 +39875,8 @@ END $$;""",
             "ALTER TABLE notes ADD COLUMN IF NOT EXISTS revision INTEGER NOT NULL DEFAULT 1",
             # A case's export may carry conversations (app/core/case_export.py).
             "ALTER TABLE compliance_exports ADD COLUMN IF NOT EXISTS chat_ids JSON",
+            # Until when a device is reminded of events (app/core/push_notices.py). Empty: it is not.
+            "ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS reminders_until TIMESTAMP",
             *PQ_KEY_WRAPS_DDL,
             *NOTE_SEALED_DDL,
             *NOTE_LINK_SEALED_DDL,
@@ -41052,6 +41054,10 @@ async def lifespan(app: FastAPI):
     # Only this process runs them. See app/core/expiry_reminders.py.
     from app.core import expiry_reminders
     reminders_task = asyncio.create_task(expiry_reminders.run_forever(_tell_about_expiry))
+
+    # Reminders of events of the calendar, every minute, on a thread of their own. See app/core/calendar_reminders.py.
+    from app.core import calendar_reminders
+    calendar_reminders_task = asyncio.create_task(calendar_reminders.run_forever())
 
     # The sender of the email notices that tell vaults' owners about compliance access to their vaults: written
     # in the step's own transaction, sent from an outbox on a thread of its own, one process at a time, with

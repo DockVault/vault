@@ -140,13 +140,18 @@
         const has = value === null || value === undefined || REMIND.some(([key]) => key === String(value));
         return has ? REMIND : [...REMIND, [String(value), `${value} minutes before`]];
     }
-    // The two things that are for this person alone.
-    function mineFields(mine) {
+    // The two things that are for this person alone. `told`: the server knows this person's time zone, without which it
+    // cannot say when a whole day begins for them.
+    function mineFields(mine, told = true) {
         const now = mine || { shows_as: 'busy', reminder_minutes: null };
         const remind = select(remindOptions(now.reminder_minutes), now.reminder_minutes ?? '');
         const shows = select([['busy', 'Busy'], ['free', 'Free']], now.shows_as);
+        const noDay = el('small', null, 'You are not reminded of whole days: the vault does not know your time zone. '
+            + 'You can tell it in the calendar settings.');
+        noDay.hidden = true;
         return {
-            nodes: [field('Remind me', remind), field('Others see me as', shows)], remind, shows,
+            nodes: [field('Remind me', remind, noDay), field('Others see me as', shows)], remind, shows,
+            wholeDay: (whole) => { noDay.hidden = told || !whole; },
             value: () => ({ shows_as: shows.value,
                 reminder_minutes: remind.value === '' ? null : Number(remind.value) }),
         };
@@ -287,7 +292,7 @@
         const text = el('textarea');
         text.rows = 3;
         text.value = S.text || '';
-        const mine = mineFields(O.mine);
+        const mine = mineFields(O.mine, O.habits.told);
         const visible = input('checkbox', '');
         visible.checked = S.people_visible !== false;
         const propose = input('checkbox', '');
@@ -398,6 +403,7 @@
             repeat.hidden = Boolean(votes) || O.single;
             clocks.hidden = whole.checked;
             until.hidden = !whole.checked && !longer;
+            mine.wholeDay(whole.checked);
             const length = (span() || {}).minutes;
             earlyLabel.hidden = !pause || whole.checked || !(early.checked || length > pause);
             if (votes) {

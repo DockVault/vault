@@ -54,6 +54,19 @@
         const early = select(withValue(EARLY, H.pause_minutes, `${H.pause_minutes} minutes`), H.pause_minutes);
         const remind = select(withValue(REMIND.slice(1), H.reminder_minutes, `${H.reminder_minutes} minutes before`),
             H.reminder_minutes);
+        // Without a zone the server cannot tell when a whole day begins for them, and it is not told one unasked.
+        const dayNote = el('small', 'cal-below');
+        const useIt = button('btn btn-secondary btn-sm', () => {
+            zone.value = O.zone;
+            zone.focus();
+            changed();
+        }, `Use ${spoken(O.zone)}`);
+        function sayDays() {
+            dayNote.replaceChildren(zone.value ? 'Whole days are counted from when you begin to work.'
+                : 'You are not reminded of whole days, because the vault does not know your time zone. Whoever looks for '
+                    + 'a time with you sees it too.');
+            useIt.hidden = Boolean(zone.value);
+        }
         const shown = input('checkbox', '');
         shown.checked = H.busy_shown;
 
@@ -84,12 +97,16 @@
             el('div', null,
                 field('My events end early', early, el('small', null,
                     'So there is a break before the next one. You can turn it off for each event.')),
-                field('Remind me', remind, el('small', null, 'Each event can have its own.')),
+                field('Remind me', remind, el('small', null, 'Each event can have its own.')), dayNote, useIt,
                 O.kinds ? group('Your kinds of events', O.kinds, el('small', null,
                     'Only you see them, and they are encrypted.')) : null,
                 rows.length ? group('Events you left', el('ul', 'cal-people', ...rows), el('small', null,
                     'What they are about stands only in the event itself.')) : null));
-        const changed = () => { if (O.edited) O.edited(); };
+        const changed = () => {
+            sayDays();
+            if (O.edited) O.edited();
+        };
+        sayDays();
         box.addEventListener('input', changed);
         box.addEventListener('change', changed);
         root.replaceChildren(box);

@@ -136,6 +136,14 @@ const out = {};
     }
     out.ended_message = await push({ v: 1, kind: 'message', title: 'Team Vault', body: 'New message',
                                      tag: 'ended-chat', url: '/', ring: false });
+    const soon = { v: 1, kind: 'calendar_soon', title: 'Team Vault', body: 'You have an event in 10 minutes',
+                   tag: 'calendar-soon', url: '/#calendar', ring: false };
+    out.soon = await push(soon);
+    out.soon_shapes = [];
+    for (const other of [{ tag: 'calendar-' + CID }, { tag: 'calendar-soon2' }, { url: '/#calendar=' + CID }]) {
+        const { options } = await push({ ...soon, ...other });
+        out.soon_shapes.push([options.tag, options.data.url]);
+    }
     out.empty = await push(undefined);
     out.not_json = await push({}, true);
     out.unknown_kind = await push({ v: 1, kind: 'tell-me', title: 'x', body: 'y' });
@@ -350,6 +358,15 @@ def test_a_secure_rooms_notice_names_nothing_and_opens_the_front_page(seen):
                                       "data": {"url": "/", "ring": False, "two": False, "missed": True},
                                       "renotify": True, "requireInteraction": False,
                                       "silent": False}
+
+
+def test_the_word_that_an_event_begins_soon_is_heard_each_time_and_opens_the_calendar(seen):
+    assert seen["soon"]["title"] == "Team Vault"
+    assert _options(seen["soon"]) == {"body": "You have an event in 10 minutes", "tag": "calendar-soon",
+                                      "data": {"url": "/#calendar", "ring": False, "two": False, "missed": False},
+                                      "renotify": True, "requireInteraction": False, "silent": False}
+    # It says of no event which it is.
+    assert seen["soon_shapes"] == [["notice", "/#calendar"], ["notice", "/#calendar"], ["calendar-soon", "/"]]
 
 
 RINGS = ["ring", True, True, False, False]

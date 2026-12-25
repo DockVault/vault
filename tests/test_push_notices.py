@@ -363,8 +363,8 @@ def test_the_worker_opens_the_pages_a_notice_may_name_and_no_other():
     worker = (pathlib.Path(__file__).resolve().parents[1] / "static/js/download-sw.js").read_text(encoding="utf-8")
     rule = re.compile(re.search(r"const NOTICE_URL = /(.+)/;", worker).group(1).replace(r"\/", "/"))
     chat = "/#chat=12345678-1234-1234-1234-123456789abc"
-    assert all(rule.match(url) for url in ("/", "/#rooms", chat))
-    assert not any(rule.match(url) for url in ("/#users", "/#rooms/x", "//evil.example", "https://evil.example/", ""))
+    assert all(rule.match(url) for url in ("/", "/#rooms", "/#calendar", chat))
+    assert not any(rule.match(url) for url in ("/#users", "/#rooms/x", "/#calendar/x", "//evil.example", "https://evil.example/", ""))
 
 
 def test_a_secure_rooms_notice_names_nothing_and_its_calls_ring_nobody(push):
@@ -919,7 +919,7 @@ def test_nothing_records_when_a_device_was_sent_a_notice(push):
     (after,) = _rows(w, "push_subscriptions", endpoint=browser.endpoint)
     assert after == before
     assert set(after) == {"id", "user_id", "session_id", "endpoint", "p256dh", "auth", "second_factor", "until",
-                          "kept_until", "ended_unasked", "created_at"}
+                          "kept_until", "reminders_until", "ended_unasked", "created_at"}
 
 
 class _Sent:
