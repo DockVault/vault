@@ -21036,6 +21036,10 @@ class PublicLinkRedeem(BaseModel):
     # WITHOUT consuming a use or minting a download grant — a visit is not a download. The actual
     # download click re-redeems with peek=false, which is where the single use is spent.
     peek: bool = False
+    # Only false itself leaves the list out: anything else, which was ignored before there was this field, still is.
+    listing: Any = Field(default=None, json_schema_extra={"type": "boolean"}, description=(
+        "false: answer a folder's link without its list (entries is empty), as a download needs none. All else, the "
+        "checks and the use it spends, is the same."))
 
 
 @app.get("/p/{token}")
@@ -21232,7 +21236,7 @@ async def redeem_public_link(
     and the live vault/owner state are enforced; a missing or unusable link returns the SAME uniform
     404 (no oracle). On success one use is atomically consumed and a short-lived, single-use download
     GRANT bound to (link, client IP) is returned. Returns file metadata (file link) or the one-level
-    listing (folder link)."""
+    listing (folder link), which ``listing: false`` leaves out."""
     opened = await _publiclink_open(token, payload.secret if payload else None, request, db)
     link, vault, peek = opened.link, opened.vault, bool(getattr(payload, "peek", False))
 
@@ -21242,12 +21246,12 @@ async def redeem_public_link(
         meta = {"kind": "file", "name": f.name or "download", "size": f.size_bytes or 0,
                 "file_id": str(f.id)}
     else:
-        folder = opened.target
-        if not long_lists.goes_at_once(db, *_listed_texts(db, vault.id, folder.id)):
+        folder, listing = opened.target, getattr(payload, "listing", None) is not False
+        if listing and not long_lists.goes_at_once(db, *_listed_texts(db, vault.id, folder.id)):
             who = long_lists.Visitor(f"{link.id} {source_of(opened.client_ip)}")
             db.close()
             return _publiclink_long_folder(token, who, peek, opened.client_ip)
-        folders, files = (query.all() for query in _rows_in(db, vault.id, folder.id))
+        folders, files = (query.all() if listing else [] for query in _rows_in(db, vault.id, folder.id))
         meta = {"kind": "folder", "name": folder.name or "", "entries": _publiclink_entries(folders, files)}
     return {**meta, **_publiclink_redeemed(db, opened, peek)}
 

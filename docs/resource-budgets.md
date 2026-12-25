@@ -632,7 +632,8 @@ the 16 MB, one answer above 4 MB at a time (beside one of somebody signed in whe
 place of one account in the lines, so whoever is signed in waits for one of them at most. Their longest list is half as
 long as that of somebody signed in; a longer one is answered 413 with the reason `too_long`. The use of the link is
 spent once the whole list is there, before its first byte: an answer "busy" or "too long" and a visitor who leaves
-meanwhile cost the link nothing.
+meanwhile cost the link nothing. A download needs no list, and the link's page asks for it without one
+(`"listing": false`).
 
 The page does not ask for the open folder again while its last question waits, and after an answer that took long it
 leaves the same folder alone for ten times as long.

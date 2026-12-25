@@ -48,8 +48,9 @@
   function redeem(peek) {
     var body = {};
     if (secret != null) { body.secret = secret; }
-    // A peek renders the landing page WITHOUT spending a use; the download click redeems for real.
-    if (peek) { body.peek = true; }
+    // A peek renders the landing page WITHOUT spending a use; the download click redeems for real, and has no need
+    // of the folder's list.
+    if (peek) { body.peek = true; } else { body.listing = false; }
     return fetch("/public-links/" + encodeURIComponent(token) + "/redeem", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

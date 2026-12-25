@@ -4,6 +4,7 @@ offline on a real database.
   * a long folder is answered from a thread with the same bytes, headers and audit rows as a short one;
   * the use is spent last of all: a vault that is busy, a folder too long to be shown, a visitor who leaves and a link
     that ends while the list is made cost the link nothing, and hand out no grant;
+  * ``listing: false`` leaves out the list and nothing else: the same use, the same refusals, the same audit;
   * the visitors of all links together have half of the room and one account's place in the lines, so somebody who is
     signed in waits for one of them at most;
   * the page asks again by itself while the vault is busy, and says in plain words when a folder is too large.
@@ -16,6 +17,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -262,6 +264,62 @@ def test_what_leaves_the_folder_meanwhile_is_not_in_the_list(link, long, monkeyp
     assert [e["name"] for e in json.loads(body)["entries"]] == ["2026", "f5.txt"]
 
 
+# ------------------------------------------------------------------------------------------- without the list
+
+def test_only_false_itself_leaves_the_list_out(link):
+    for body in ({}, *({"listing": v} for v in (None, True, 0, "", "false", [], {"a": 1}))):
+        assert len(json.loads(_ask(link, peek=True, **body)[0][2])["entries"]) == 4, body
+    assert json.loads(_ask(link, peek=True, listing=False)[0][2])["entries"] == []
+
+
+@pytest.mark.parametrize("peek", (True, False))
+def test_without_the_list_all_else_is_the_same_and_no_file_is_read(link, long, monkeypatch, peek):
+    w, got = link, []
+    for listing in (None, False):
+        before, _ = _uses(w), w.issued.clear()
+        (status, _, body), made_long = _ask(w, peek=peek, listing=listing)
+        got.append((status, {**json.loads(body), "entries": []}, _uses(w) - before, len(w.issued), _log(w)[-1]))
+        assert made_long == (listing is None)
+        monkeypatch.setattr(api, "_rows_in", lambda *a: (SimpleNamespace(),) * 2)       # the second reads no row
+    assert got[0] == got[1] and got[0][2] == (0 if peek else 1)
+
+
+def test_every_refusal_is_the_same_without_the_list(link, long, redis):  # noqa: F811
+    """Also after five wrong guesses: what is counted and what is locked does not depend on it."""
+    w, said = link, {}
+    for listing in (None, False):
+        redis.hashes.clear()
+        found = said.setdefault(listing, [])
+
+        def ask(**body):
+            logged = len(_log(w))
+            try:
+                found.append((_ask(w, peek=False, listing=listing, **body)[0][0], _log(w)[logged:]))
+            except HTTPException as refused:
+                found.append((refused.status_code, refused.detail, refused.headers, _log(w)[logged:],
+                              [list(h.values()) for h in redis.hashes.values()], _uses(w)))
+        _set(w, "public_links", w.link, secret_kind="pin", password_hash="x")
+        for guess in (None, "", "a-wrong-one", RIGHT, *["a-wrong-one"] * 6, RIGHT):
+            ask(secret=guess)
+        _set(w, "public_links", w.link, secret_kind="none", password_hash=None, use_count=1)
+        for change, back in ((dict(revoked=True), dict(revoked=False)), (dict(use_count=3), dict(use_count=1)),
+                             (dict(expires_at=datetime(2020, 1, 1)), dict(expires_at=None))):
+            _set(w, "public_links", w.link, **change)
+            ask()
+            _set(w, "public_links", w.link, **back)
+        _set(w, "folders", w.top, password_hash="x")
+        ask()
+        _set(w, "folders", w.top, password_hash=None)
+        _set(w, "vaults", w.V, password_hash="x")
+        ask()
+        _set(w, "vaults", w.V, password_hash=None)
+        w.settings["public_file_links_enabled"] = False
+        ask()
+        w.settings["public_file_links_enabled"] = True
+    assert said[None] == said[False]
+    assert [one[0] for one in said[False]] == [401, 401, 401, 200, 401, 401, 401, 401, 429, 429, 429] + [404] * 6
+
+
 # --------------------------------------------------------------------------------- the visitors' part of the room
 
 def _visitor(i):
@@ -436,9 +494,9 @@ def test_it_does_not_ask_for_ever_nor_where_it_is_not_told_when(busy, times):
     assert shown["at_last"] == "notice: The service is temporarily unavailable. Please try again shortly."
 
 
-def test_a_download_waits_for_a_busy_vault():
+def test_a_download_asks_for_no_list_and_waits_for_a_busy_vault():
     shown = _open([200, A_FILE], BUSY, [200, {**A_FILE, "grant": "g"}], press=True)
-    assert shown["asked"] == ['{"peek":true}', '{}', '{}']
+    assert shown["asked"] == ['{"peek":true}', '{"listing":false}', '{"listing":false}']
     assert shown["said"][0] == "content | Waiting\u2026 (off)"
     assert shown["at_last"].startswith("content | Download")
 
