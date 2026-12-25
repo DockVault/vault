@@ -238,11 +238,12 @@ const NotesPage = (() => {
         const closed = still.filter((n) => why.get(n.id) === 'unreadable').length;
         const names = still.filter((n) => why.get(n.id) !== 'unreadable')
             .map((n) => `\u201c${n.title || 'Untitled note'}\u201d`);
-        const more = names.length > 5 ? ` and ${names.length - 5} more` : '';
-        return [!names.length ? '' : `${count(names.length, '1 note', `${names.length} notes`)} could not be encrypted, `
-            + `so the server can still read ${count(names.length, 'it', 'them')}: ${names.slice(0, 5).join(', ')}${more}.`,
+        const which = names.slice(0, 5).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : '');
+        return [!names.length ? '' : `${count(names.length, '1 note', `${names.length} notes`)} could not be `
+            + `encrypted, so the server can still read ${count(names.length, 'it', 'them')}: ${which}.`,
         !closed ? '' : `${count(closed, '1 note was left as it is', `${closed} notes were left as they are`)}: the `
-            + `server cannot open ${count(closed, 'it', 'them')} itself. Tell your administrator.`].filter(Boolean).join(' ');
+            + `server cannot open ${count(closed, 'it', 'them')} itself. Tell your administrator.`,
+        ].filter(Boolean).join(' ');
     }
 
     const cardOf = (id) => document.querySelector(`#notes-section [data-note-id="${CSS.escape(id)}"]`);
