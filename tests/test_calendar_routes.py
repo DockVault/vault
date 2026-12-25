@@ -97,8 +97,8 @@ def test_a_day_of_the_calendar_through_its_routes(r):
     assert (got["tag"], got["text"], got["key"]) == (one["tag"], Toy.seal("Lunch"), wrap_for(r.bob))
     assert got["times"] == [[START, START + 3600, False]]
     note = {"text": Toy.seal("late"), "number": 1, "copies": {"shown": "nobody"},
-            "organiser_key": {"key": wrap_for(r.ada), "key_sha384": r.key[r.ada]},
-            "own_key": {"key": wrap_for(r.bob), "key_sha384": r.key[r.bob]}}
+            "organiser_key": {"key": wrap_for(r.ada, kind=cf.NOTE), "key_sha384": r.key[r.ada]},
+            "own_key": {"key": wrap_for(r.bob, kind=cf.NOTE), "key_sha384": r.key[r.bob]}}
     said = {"revision": 1, "answer": "yes", "note": note}
     assert r.ask(r.bob, "PUT", f"/calendar/events/{id_}/answer", said)[0] == 200
     assert r.ask(r.bob, "PUT", f"/calendar/events/{id_}/mine", {"shows_as": "free", "reminder_minutes": None})[0] == 200
@@ -253,8 +253,10 @@ def test_without_a_calendar_every_route_refuses(r):
              ("PUT", "/calendar/habits", {"working_days": 1, "work_from": 0, "work_to": 1, "zone": None,
                                           "pause_minutes": 0, "reminder_minutes": 0, "busy_shown": True})]
     named = {f"{method} {path.partition('?')[0].replace(id_, '{event_id}')}" for method, path, _body in tried}
-    assert named == {f"{method} {route.path}" for route in calendar_router.router.routes for method in route.methods
-                     } - {"GET /calendar/config", "GET /calendar/of/{user_id}"}, "a route of the calendar this test does not try"
+    there = [f"{method} {route.path}" for route in calendar_router.router.routes for method in route.methods]
+    assert len(there) == len(set(there)), "a route stands there twice"
+    others = {"GET /calendar/config", "GET /calendar/of/{user_id}"}
+    assert named == set(there) - others, "a route this test does not try"
     r.counted.clear()
     for method, path, body in tried:
         assert r.ask(r.ada, method, path, body)[0] == 403, (method, path)
@@ -278,7 +280,7 @@ def test_ones_own_calendar_through_its_routes(r):
             "reminder_minutes": 15, "busy_shown": False}
     assert r.ask(r.ada, "PUT", "/calendar/habits", mine) == (200, {"status": "saved"})
     assert r.ask(r.ada, "PUT", "/calendar/habits", {**mine, "work_from": 960})[0] == 422
-    own = {"key": wrap_for(r.ada), "key_sha384": r.key[r.ada]}
+    own = {"key": wrap_for(r.ada, kind=cf.BOOK), "key_sha384": r.key[r.ada]}
     assert r.ask(r.ada, "PUT", "/calendar/book", {"revision": 0, "text": Toy.seal("red"), "own_key": own}) == (
         200, {"revision": 1})
     status, got = r.ask(r.ada, "GET", "/calendar/book")

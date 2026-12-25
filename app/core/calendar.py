@@ -220,7 +220,7 @@ def _sender(db, user, named: str) -> str:
     return base64.b64encode(point).decode("ascii")
 
 
-def _check_keys(db, wrapped: Mapping[uuid.UUID, Optional[Tuple[str, str]]]) -> None:
+def _check_keys(db, kind: str, wrapped: Mapping[uuid.UUID, Optional[Tuple[str, str]]]) -> None:
     """Every key is wrapped for the encryption key its person has now, and nobody who has one goes without: an event
     they could not open would look damaged to them."""
     keys = _keys_of(db, list(wrapped))
@@ -229,7 +229,7 @@ def _check_keys(db, wrapped: Mapping[uuid.UUID, Optional[Tuple[str, str]]]) -> N
         raise CalendarError(409, KEYS_CHANGED, "keys_changed", people=wrong)
     for wrap in wrapped.values():
         if wrap:
-            cf.wrap_of(wrap[0])
+            cf.wrap_of(kind, wrap[0])
 
 
 def _check_invited(db, user, new: Iterable[uuid.UUID], scope: str) -> None:
@@ -323,7 +323,7 @@ def _write(db, user, event, save: Save, *, scope: str) -> Done:
     new = [id_ for id_ in save.people if id_ not in standing]
     gone = [id_ for id_ in standing if id_ not in save.people]
     _check_invited(db, user, new, scope)
-    _check_keys(db, save.people)
+    _check_keys(db, cf.EVENT, save.people)
     sender = _sender(db, user, save.sender_key)
     text = cf.text_of(cf.EVENT, save.text)
     before = [(t.starts_at, t.ends_at, t.left_out) for t in db.query(CalendarTime).filter(
@@ -431,7 +431,7 @@ def add_people(db, user, event_id, revision: int, shown: Shown, people: Mapping[
     if len(standing) + len(new) > MOST_PEOPLE:
         raise CalendarError(422, f"An event can have at most {MOST_PEOPLE} people.", "too_many_people")
     _check_invited(db, user, new, scope)
-    _check_keys(db, people)
+    _check_keys(db, cf.EVENT, people)
     for id_, wrap in people.items():
         _wrap(standing.get(id_) or _place(db, event.id, id_), wrap, event.revision)
     event.change_no += 1
@@ -625,7 +625,7 @@ def answer(db, user, event_id, revision: int, word: str, *, time_number: int = A
         readers.check_beside(note.shown.readers, standing=event.readers)
         if note.number != mine.answer_no:
             raise CalendarError(409, CHANGED, "changed")
-        _check_keys(db, {event.organiser_id: note.organiser_key, user.id: note.own_key})
+        _check_keys(db, cf.NOTE, {event.organiser_id: note.organiser_key, user.id: note.own_key})
         sender = _sender(db, user, note.own_key[1])
         text, who, key = cf.text_of(cf.NOTE, note.text), event.readers, note.shown.key
     row.sealed_note, row.readers, row.sender_key = text, who, sender
@@ -708,7 +708,7 @@ def keep_book(db, user, began_from: int, text: str, wrap: Tuple[str, str]) -> in
     row = _book(db, user)
     if row.revision != began_from:
         raise CalendarError(409, "Your calendar was changed meanwhile. Nothing was saved.", "changed")
-    _check_keys(db, {user.id: wrap})
+    _check_keys(db, cf.BOOK, {user.id: wrap})
     row.sealed_text = cf.text_of(cf.BOOK, text)
     row.sealed_key, row.key_sha384 = wrap
     row.revision += 1

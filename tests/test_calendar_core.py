@@ -66,8 +66,10 @@ PAIRS = [_pair() for _ in range(6)]
 POINT = {sha: base64.b64encode(zk_key_proof.public_point(pem)).decode() for pem, sha in PAIRS}
 
 
-def wrap_for(person, words="a key"):
-    return base64.b64encode(b"DVZ2" + f"{words} for {person}".encode().ljust(80, b".")).decode()
+def wrap_for(person, words="a key", kind=cf.EVENT):
+    head = cf.WRAP[kind] + b"\0\0\4"
+    said = f"{words[:40]} for {person}".encode()
+    return base64.b64encode(head + said.ljust(cf.WRAP_BYTES - len(head), b".")).decode()
 
 
 @pytest.fixture
@@ -404,15 +406,10 @@ def test_a_write_names_what_the_page_showed_and_fewer_readers_take_the_copy_away
 
 def test_nothing_is_stored_while_the_format_is_not_settled(w, monkeypatch):
     monkeypatch.undo()
-    assert cf.READY is False, "the calendar's own look at a text is there: these tests must use it"
+    assert cf.READY is False
     for kind in cf.MOST:
         with pytest.raises(cf.NotReady):
             cf.text_of(kind, Toy.seal("x"))
-        with pytest.raises(cf.NotReady):
-            cf.check_text(kind, b"x")
-    for look in (cf.open_event, cf.open_note):
-        with pytest.raises(cf.NotReady):
-            look(KEY, b"x", {})
 
 
 def test_a_text_or_a_wrap_no_page_writes_is_refused(w):
@@ -425,8 +422,11 @@ def test_a_text_or_a_wrap_no_page_writes_is_refused(w):
         with w.factory() as db:
             assert _refused(cal.create, db, _me(db, w.ada), uuid.uuid4(), cal.Save(**{**save.__dict__, "text": wrong}),
                             scope=SCOPE) == (422, "not_sealed"), wrong
-    for wrong in ("", "x", base64.b64encode(b"DVZ1" + b"." * 80).decode(), base64.b64encode(b"DVZ2").decode(),
-                  base64.b64encode(b"DVZ2" + b"." * 1800).decode()):
+    good = base64.b64decode(wrap_for(w.ada))
+    for wrong in ("", "x", wrap_for(w.ada, kind=cf.NOTE), wrap_for(w.ada, kind=cf.BOOK), *(
+            base64.b64encode(raw).decode() for raw in (
+                good[:-1], good + b".", b"DVZ1" + good[4:], good[:4] + b"\3" + good[5:], good[:8] + b"\2" + good[9:],
+                b"DVZ2" + b"." * 1717))):
         people = {w.ada: (wrong, w.key[w.ada])}
         with w.factory() as db:
             assert _refused(cal.create, db, _me(db, w.ada), uuid.uuid4(),
@@ -613,8 +613,8 @@ def test_an_event_that_stands_for_one_time_of_a_series(w):
 # --------------------------------------------------------------------------- answering
 
 def _note(w, who, organiser, number, words="I am late", readers_="nobody", key=None, inside=None):
-    return cal.Note(Toy.seal(words, **(inside or {})), number, (wrap_for(organiser, words), w.key[organiser]),
-                    (wrap_for(who, words), w.key[who]), cal.Shown(readers_, None, key))
+    return cal.Note(Toy.seal(words, **(inside or {})), number, (wrap_for(organiser, words, cf.NOTE), w.key[organiser]),
+                    (wrap_for(who, words, cf.NOTE), w.key[who]), cal.Shown(readers_, None, key))
 
 
 def test_an_answer_and_its_note_are_read_by_the_organiser_and_the_writer_only(w):
@@ -624,7 +624,7 @@ def test_an_answer_and_its_note_are_read_by_the_organiser_and_the_writer_only(w)
 
     def bobs(who):
         return next(p for p in _one(w, who, done.id)["people"] if p["name"] == "bob")["answers"]
-    for who, key in ((w.ada, wrap_for(w.ada, "I am late")), (w.bob, wrap_for(w.bob, "I am late"))):
+    for who, key in ((w.ada, wrap_for(w.ada, "I am late", cf.NOTE)), (w.bob, wrap_for(w.bob, "I am late", cf.NOTE))):
         (one,) = bobs(who)
         assert (one["answer"], one["time"], one["number"], one["revision"]) == ("maybe", -1, 1, 1)
         assert one["note"] == {"text": Toy.seal("I am late"), "readers": "nobody", "key": key,
@@ -829,15 +829,15 @@ def test_ones_own_calendar_starts_with_what_the_table_says_and_keeps_what_one_sa
 
 
 def test_the_sealed_part_of_ones_calendar_is_saved_from_the_revision_it_began_from(w):
-    def keep(began_from, words, wrap=(wrap_for(w.ada), w.key[w.ada])):
+    def keep(began_from, words, wrap=(wrap_for(w.ada, kind=cf.BOOK), w.key[w.ada])):
         with w.factory() as db:
             return cal.keep_book(db, _me(db, w.ada), began_from, Toy.seal(words), wrap)
     assert keep(0, "red: work") == 1 and keep(1, "red: home") == 2
     assert _refused(keep, 1, "blue") == (409, "changed")
-    assert _refused(keep, 2, "blue", (wrap_for(w.bob), w.key[w.bob])) == (409, "keys_changed")
+    assert _refused(keep, 2, "blue", (wrap_for(w.bob, kind=cf.BOOK), w.key[w.bob])) == (409, "keys_changed")
     got = _book(w, w.ada)
     assert (got["revision"], got["text"], got["key"], got["key_sha384"]) == (
-        2, Toy.seal("red: home"), wrap_for(w.ada), w.key[w.ada])
+        2, Toy.seal("red: home"), wrap_for(w.ada, kind=cf.BOOK), w.key[w.ada])
     assert {k: got[k] for k in STARTS} == STARTS and _copies(w) == []
     settings_registry._cache.rows = {"calendar_enabled": (False, 1)}
     with w.factory() as db:

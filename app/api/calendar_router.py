@@ -36,7 +36,7 @@ Seconds = Annotated[StrictInt, Field(ge=0, le=4102444800)]          # to 2100
 Month = Annotated[StrictInt, Field(ge=200001, le=209912)]
 Number = Annotated[StrictInt, Field(ge=1, le=2 ** 31 - 1)]
 Sha384 = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{96}$")]
-Wrap = Annotated[StrictStr, Field(max_length=(cf.MOST_WRAP + 2) // 3 * 4)]
+Wrap = Annotated[StrictStr, Field(max_length=(cf.WRAP_BYTES + 2) // 3 * 4)]
 
 
 class Body(BaseModel):
@@ -67,7 +67,7 @@ People = Annotated[List[Person], Field(min_length=1, max_length=cal.MOST_PEOPLE)
 
 
 class Event(Body):
-    text: StrictStr = Field(max_length=cf.MOST[cf.EVENT] // 3 * 4 + 4)
+    text: StrictStr = Field(max_length=(cf.MOST[cf.EVENT] + cf.AROUND + 2) // 3 * 4)
     sender_key_sha384: Sha384
     copies: Copies = Copies()
     people: People
@@ -101,7 +101,7 @@ class MorePeople(Body):
 
 
 class AnswerNote(Body):
-    text: StrictStr = Field(max_length=cf.MOST[cf.NOTE] // 3 * 4 + 4)
+    text: StrictStr = Field(max_length=(cf.MOST[cf.NOTE] + cf.AROUND + 2) // 3 * 4)
     number: Number
     organiser_key: Key
     own_key: Key
@@ -122,7 +122,7 @@ class Mine(Body):
 
 class SealedBook(Body):
     revision: Annotated[StrictInt, Field(ge=0, le=2 ** 31 - 2)]
-    text: StrictStr = Field(max_length=cf.MOST[cf.BOOK] // 3 * 4 + 4)
+    text: StrictStr = Field(max_length=(cf.MOST[cf.BOOK] + cf.AROUND + 2) // 3 * 4)
     own_key: Key
 
 
@@ -274,15 +274,6 @@ def cancel_event(event_id: uuid.UUID, current_user: User = Depends(get_current_u
 def delete_event(event_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The event is gone, for everybody in it."""
     return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.delete(db, current_user, event_id)))
-
-
-@router.get("/calendar/of/{user_id}")
-def coming_events_of(user_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """For whoever is about to switch an account off or delete it: how many coming events with others it organises. A
-    number, and nothing of the events."""
-    from app.api.api_server import _admin_or_403
-    _admin_or_403(db, current_user, interactive=True)
-    return {"coming_with_others": cal.coming_with_others(db, user_id)}
 
 
 @router.get("/calendar/of/{user_id}")
