@@ -12456,6 +12456,14 @@ class DockVault:
                             "the first of them within minutes of the start. If they are to stay, take the line out and "
                             "restart at once." % prefix, "yellow"))
             pinned = release_image_version(restored_env.get("DOCKVAULT_IMAGE"))
+            # An image that is no published release is built from this folder, whose VERSION says which release it is.
+            known = pinned or ("" if uses_release_image(restored_env) else read_version_file(self.root))
+            if not pinned and not (parse_semver(known) and compare_semver(known, NO_ADDRESSES_SINCE) >= 0):
+                print(pal.paint("  The restored .env starts the image %s, whose release this tool cannot tell. If this "
+                                "image is older than %s, it does not know that setting and writes addresses down until "
+                                "the vault runs %s or newer (python dockvault.py update)."
+                                % ((restored_env.get("DOCKVAULT_IMAGE") or "").strip() or LOCAL_IMAGE,
+                                   NO_ADDRESSES_SINCE, NO_ADDRESSES_SINCE), "red"))
             if is_downgrade(NO_ADDRESSES_SINCE, pinned):
                 print(pal.paint("  The restored .env starts vault %s, which does not know that setting: it writes addresses "
                                 "down until the vault runs %s or newer (python dockvault.py update)."

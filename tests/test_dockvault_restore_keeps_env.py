@@ -783,6 +783,7 @@ def test_a_restore_of_a_backup_from_before_keeps_no_addresses_all_the_same(tmp_p
     theirs = (ours + b"".join(b"%s=%s\n" % (k.encode(), v.encode()) for k, v in theirs_said.items())).replace(b"\n", ends)
     current = ours + b"KEEP_NO_ADDRESSES=true\n"
     (tmp_path / ".env").write_bytes(current)
+    (tmp_path / "VERSION").write_text(dv.NO_ADDRESSES_SINCE + "\n", encoding="utf-8")     # what this folder builds
     _restore(_tool(tmp_path, monkeypatch, []), _bundle(tmp_path, theirs))
 
     assert (tmp_path / ".env").read_bytes() == ours.replace(b"\n", ends) + b"KEEP_NO_ADDRESSES=true" + ends
@@ -898,6 +899,26 @@ def test_an_older_release_in_the_restored_env_is_told_of(tmp_path, monkeypatch, 
     (tmp_path / ".env").write_bytes(ours + b"KEEP_NO_ADDRESSES=yes\n")
     _restore(_tool(tmp_path, monkeypatch, []), _bundle(tmp_path, pinned))
     assert "The restored .env starts vault 0.40.0, which does not know that setting" in _said(capsys)
+
+
+@pytest.mark.parametrize("image, built, told", [
+    (dv.GHCR_IMAGE + ":v0.40", None, True), (dv.GHCR_IMAGE + ":latest", "0.42.0", True),
+    (dv.release_image_ref("0.40.0") + "@sha256:" + "a" * 64, None, True), (dv.LOCAL_IMAGE, "0.41.0", True),
+    (dv.LOCAL_IMAGE, None, True), (dv.LOCAL_IMAGE, "0.42.0", False), ("registry.example/vault:7", None, True),
+    (dv.release_image_ref("0.42.0"), None, False),
+], ids=["two numbers", "latest", "a digest", "an older folder", "no VERSION", "this folder", "another registry",
+        "the release"])
+def test_an_image_whose_release_cannot_be_told_is_warned_of_with_an_if(tmp_path, monkeypatch, capsys, image, built, told):
+    ours = _env_bytes(HERE) + b"DOCKVAULT_IMAGE=%s\n" % image.encode()
+    if built:
+        (tmp_path / "VERSION").write_text(built + "\n", encoding="utf-8")
+    assert dv.parse_env(ours.decode())["DOCKVAULT_IMAGE"] == image
+    (tmp_path / ".env").write_bytes(ours + b"KEEP_NO_ADDRESSES=true\n")
+    _restore(_tool(tmp_path, monkeypatch, []), _bundle(tmp_path, ours))
+    said = _said(capsys)
+    assert ("starts the image %s, whose release this tool cannot tell. If this image is older than 0.42.0" % image
+            in said) is told
+    assert ("writes addresses down" in said) is told
 
 
 @pytest.mark.parametrize("ours,theirs", [(b"", b""), (b"", b"KEEP_NO_ADDRESSES=true\n"),
