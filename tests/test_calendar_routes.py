@@ -536,6 +536,7 @@ def test_events_are_brought_in_one_request_at_a_time_beside_the_event_loop(r, mo
         now.remove(user.id)
         return cal.Brought([id_ for id_, _save, _as in events], True)
     monkeypatch.setattr(cal, "bring_in", slow)
+    monkeypatch.setattr(calendar_lists.ANSWERS, "turn", lambda _account: pytest.fail("waited with those who look"))
     sessions = [r.factory() for _ in range(4)]
 
     async def scene():
