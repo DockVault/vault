@@ -24,6 +24,7 @@ from datetime import datetime, timedelta
 
 import pytest
 from redis.exceptions import NoPermissionError, ResponseError
+from sqlalchemy.exc import OperationalError
 
 from _audit_chain_env import T0, failures
 from _erase_env import add_tables
@@ -810,6 +811,26 @@ def test_an_event_dated_some_hours_ahead_goes_once_its_time_has_come(env):
     assert "1 events of the activity log dated ahead" in status(env)["waits"][0] and len(_requests(env)) == 1
     _said_gone_once_it_is(env)
     assert len(_requests(env)) == 2 and failures(env.verify()) == []
+
+
+@pytest.mark.parametrize("code, named", [("57014", True), ("53200", False)], ids=["out-of-time", "another-error"])
+def test_a_look_that_does_not_end_in_its_time_is_said_and_tried_again(env, monkeypatch, code, named):
+    """PostgreSQL ends it (tests/test_address_removal_pg.py). Mutation: what the pass before waited for left standing
+    in Settings: caught."""
+    real, tried = vr.address_left, []
+
+    def ended(*args):
+        tried.append(1)
+        raise OperationalError("SELECT", {}, type("Ended", (Exception,), {"pgcode": code})())
+    monkeypatch.setattr(vr, "address_left", ended)
+    _asked(env)
+    env.passes(6, step=1)
+    assert len(tried) >= 3 and status(env)["cleared_at"] is None
+    warned = f"Warning: KEEP_NO_ADDRESSES: {gone.LOOK_NOT_ENDED}"
+    assert (status(env)["waits"] == [gone.LOOK_NOT_ENDED]) is named and (warned in env.said) is named
+    monkeypatch.setattr(vr, "address_left", real)
+    _said_gone_once_it_is(env)
+    assert len(_requests(env)) == 1
 
 
 def test_the_switch_leaves_the_chains_inputs_as_they_were_while_it_is_off(monkeypatch):

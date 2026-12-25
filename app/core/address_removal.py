@@ -63,6 +63,7 @@ DATED_AHEAD = ("{rows} events of the activity log dated ahead, the latest {lates
                "come, and the hardening guide says what to do where that is far off")
 UNDATED = "{rows} events of the activity log with no time: the hardening guide says what to do"
 AUDIT_WAITS = "the audit log's addresses are being taken out"
+LOOK_NOT_ENDED = "the last look through the activity log for one left did not end in its time, and is tried again"
 STORED_WAITS = "sessions, counts and notices are being gone through"
 STATISTICS_WAIT = "the database's statistics on the values that were taken out are being made again"
 CACHE_AWAY = "the cache cannot be reached"
@@ -521,8 +522,12 @@ _ANALYZE_SECONDS, _ANALYZE_LOCK_SECONDS = 300, 2
 _LOCK_MS, _LOCK_TRIES, _LOCK_PAUSE_SECONDS = 150, 4, 0.5
 
 
+def _pgcode(exc) -> Optional[str]:
+    return getattr(getattr(exc, "orig", None), "pgcode", None)
+
+
 def _lock_not_had(exc) -> bool:
-    return getattr(getattr(exc, "orig", None), "pgcode", None) == "55P03"          # lock_timeout ran out
+    return _pgcode(exc) == "55P03"                                                 # lock_timeout ran out
 
 
 def _statistics(p, tables) -> bool:
@@ -788,17 +793,25 @@ def _audit_rows_left(p) -> List[str]:
     """Look, once nothing else is waited for, whether a row of the audit log holds an address all the same, and ask for
     a new removal when it does. What is waited for, in words."""
     from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
     from app.core import audit_integrity as ai
     from app.core import audit_value_removal as removal
+    from app.core import retention
     from app.core.audit_rewrite import removal_scope
     st = ai.state()
-    with p.transaction() as db:
-        seq = removal.asked_for_no_addresses(st.view, (recorded(db) or {}).get("asked"))
-        if seq is None:
-            return [AUDIT_WAITS]
-        if db.get_bind().dialect.name == "postgresql":
-            db.execute(text(f"SET LOCAL statement_timeout = {_LOOK_SECONDS * 1000}"))
-        left = removal.address_left(db, st.view, p.now, removal_scope(st.view.requests[seq])[1])
+    try:
+        with p.transaction() as db:
+            seq = removal.asked_for_no_addresses(st.view, (recorded(db) or {}).get("asked"))
+            if seq is None:
+                return [AUDIT_WAITS]
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text(f"SET LOCAL statement_timeout = {_LOOK_SECONDS * 1000}"))
+            left = removal.address_left(db, st.view, p.now, removal_scope(st.view.requests[seq])[1])
+    except DBAPIError as exc:
+        if _pgcode(exc) != "57014":                                                # statement_timeout ran out
+            raise
+        retention._say(f"Warning: KEEP_NO_ADDRESSES: {LOOK_NOT_ENDED}")
+        return [LOOK_NOT_ENDED]
     return [_ask_for_a_removal(p, st)] if left.at is not None else _unreached(left)
 
 

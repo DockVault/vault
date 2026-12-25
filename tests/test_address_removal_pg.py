@@ -241,6 +241,25 @@ def test_the_guides_own_lines_list_and_delete_the_events_no_removal_reaches(full
     assert jobs.asked == [] and jobs.record()["cleared_at"]
 
 
+def test_the_look_ends_in_its_time_and_the_job_says_so(full, jobs, monkeypatch):
+    """A log that is very large, on a slow disk. Mutations: a look with no limit, and its end left to break the job
+    off: caught."""
+    from app.core import audit_rewrite
+    monkeypatch.setattr(gone, "_LOOK_SECONDS", 1)
+    real = audit_rewrite.prefilter
+    monkeypatch.setattr(audit_rewrite, "prefilter", lambda *a: [text("(SELECT pg_sleep(9)) IS NOT NULL")])
+    jobs(gone.run_stored)
+    _removed_from_the_audit_log(full)
+    begun = time.monotonic()
+    jobs(gone.run_recorded)
+    assert time.monotonic() - begun < 8, "it slept its nine seconds out"
+    assert jobs.record()["waits"] == [gone.LOOK_NOT_ENDED] and not jobs.record().get("cleared_at")
+    assert jobs.said[-1] == f"Warning: KEEP_NO_ADDRESSES: {gone.LOOK_NOT_ENDED}" and jobs.asked == []
+    monkeypatch.setattr(audit_rewrite, "prefilter", real)
+    jobs(gone.run_recorded)
+    assert jobs.record()["cleared_at"]
+
+
 def test_the_index_over_the_shortened_addresses_is_built_again_only_where_its_sample_names_one(full, jobs):
     """No row belongs to it any more, so PostgreSQL makes no new sample of it and keeps the old one, through a VACUUM
     FULL too. Mutation: only the table's own name asked for in pg_stats, as before: caught."""
