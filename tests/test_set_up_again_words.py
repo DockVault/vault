@@ -124,7 +124,7 @@ def _verify_card(methods, supported=True):
 global.Passkeys = { supported: () => SUPPORTED };
 window.Passkeys = global.Passkeys;
 renderVerifyCard(box, { preAuthToken: 'held-1', methods: METHODS });
-out({ lines: box.querySelectorAll('p').map((p) => p.textContent),
+out({ lines: box.children.filter((c) => c.tagName === 'P' || c.id === 'sf-passkey-lost').map((c) => c.textContent),
       buttons: box.querySelectorAll('button').map((b) => b.textContent),
       order: box.children.map((c) => c.id || c.tagName.toLowerCase()) });
 """.replace("SUPPORTED", json.dumps(supported)).replace("METHODS", json.dumps(methods))
