@@ -326,13 +326,14 @@ def _enclosing(code: str, at: int):
 
 def test_no_script_waits_and_sends_again_on_a_busy_answer():
     """Every comparison of a status with 429 or 503 in the page's scripts, and the function it is in. The ones that
-    wait and send again by themselves are four: a paste, which waits for the person's own earlier copy or move on a
+    wait and send again by themselves are five: a paste, which waits for the person's own earlier copy or move on a
     429 only; the sign-out, which must reach the server and is owed until it does (it waits on a 429 or any server
     error); the sign-in form, on the one 429 that says many sign-ins come from the network (_whenSignInsAreTaken); and
     _fetchWhenFree, for an upload's requests and the reads of a vault with a password alone. The steps of an account's
     keys wait too, all in one place (afterTheWait), and so does what the page asks as it opens, on a 429 or a busy
-    answer, and what it asks once after a sign-in, on a busy answer alone (askAgainWhenTold and askAgainForSession;
-    brand.js, ask, for the vault's name and colours), ten times at most. The page of a link (public-link.js,
+    answer, and what it asks once after a sign-in, on a busy answer alone, but for the person's own choices, which are
+    asked for again whatever kept them away (askAgainWhenTold, the fifth, and askAgainForSession; brand.js, ask, for
+    the vault's name and colours), ten times at most. The page of a link (public-link.js,
     redeemWhenFree) asks again too, five times at most and after no wait over 30 seconds, and the page of a note's link
     (note-link.js) does three times at most: a busy answer there has spent no use of the link, and whoever opened it has
     no account and no other page to go to. The page of an upload link sends a part of a file again (upload-link.js,
@@ -361,7 +362,7 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
                 if sends:
                     assert "showConfirm(" in after[:min(sends)], (path.name, name, after[:400])
     assert resends == {("app.js", "_pasteOne"), ("app.js", "_sendSignOut"), ("app.js", "_fetchWhenFree"),
-                       ("app.js", "_whenSignInsAreTaken"), ("brand.js", "ask"),
+                       ("app.js", "_whenSignInsAreTaken"), ("app.js", "askAgainWhenTold"), ("brand.js", "ask"),
                        ("public-link.js", "redeemWhenFree"), ("note-link.js", "redeemWhenFree"),
                        ("upload-link.js", "putChunk")}, resends
     assert [s for s in seen if s[1] == "_whenSignInsAreTaken"] == [("app.js", "_whenSignInsAreTaken", "429")]

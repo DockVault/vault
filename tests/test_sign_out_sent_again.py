@@ -44,7 +44,7 @@ SHIPPED = "".join(_line(f"const {name} =") for name in (
     "SIGN_OUT_WAIT_MS", "SIGN_OUT_PREFERENCES_MS", "SIGN_OUT_RETRY_FIRST_MS", "SIGN_OUT_RETRY_MOST_MS", "_preferenceSaves",
     "_signOutsOwed", "_signOutsOver", "SIGN_OUT_REPLACE_CAP_MS", "SIGN_IN_WAIT_MS", "_signOutCalls",
 )) + "".join(_fn(name) for name in (
-    "_endServerSession", "_sendSignOut", "_signOutAgain", "_retryAfterMs", "_tokenClaims", "_signOutOver",
+    "_endServerSession", "_sendSignOut", "_signOutAgain", "_retryAfterMs", "_tokenClaims", "_signOutOver", "_sayStillOwed",
     "authHeaders", "_callSignOut",
 )) + "let _signInsSending = 0;\nasync " + _fn("_signInFetch", "async ") + _block(
     "window.addEventListener('online',")
@@ -58,6 +58,8 @@ const setTimeout = (fn, ms) => { const t = { at: now + ms, fn }; timers.push(t);
 const clearTimeout = (t) => { timers = timers.filter((x) => x !== t); };
 const listeners = {};
 const window = { addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); } };
+const line = { hidden: true };             // the sentence on the sign-in screen
+const document = { getElementById: (id) => (id === 'login-owed' ? line : null) };
 const API_BASE = '';
 const _tellOtherTabsSignedOut = () => {};
 let waitingSentAt = [];
@@ -100,6 +102,7 @@ async function advance(ms) {
 }
 const online = async () => { (listeners.online || []).forEach((fn) => fn()); await settle(); };
 const report = () => ({ sent: sent.map((s) => s.at), owed: _signOutsOwed.size, timers: timers.length });
+const said = () => !line.hidden;
 """
 
 
@@ -120,17 +123,19 @@ def test_a_sign_out_sent_while_offline_is_sent_again_when_the_browser_is_back_on
 answers = ['offline', { status: 200 }];
 _endServerSession(token);
 await settle();
-const first = report();
+const first = report(), told = [said()];
 await advance(4000);
 await online();
 const after = report();
+told.push(said());
 await advance(600000);
-console.log(JSON.stringify({ first, after, end: report(), auth: sent.map((s) => s.auth), kept: sent.every((s) => s.keepalive) }));
+console.log(JSON.stringify({ first, after, told, end: report(), auth: sent.map((s) => s.auth), kept: sent.every((s) => s.keepalive) }));
 """)
     # The timers: the retry, and the latest the page waits for the sign-out before it is replaced (the cap).
     assert out["first"] == {"sent": [0], "owed": 1, "timers": 2}
     assert out["after"] == {"sent": [0, 4000], "owed": 0, "timers": 1}
     assert out["end"]["sent"] == [0, 4000]
+    assert out["told"] == [True, False], "the sign-in screen says so until the vault has heard of it"
     assert out["kept"] is True and set(out["auth"]) == {out["auth"][0]} and out["auth"][0].startswith("Bearer ")
 
 

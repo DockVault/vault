@@ -68,9 +68,9 @@ function showWarning(m) { said.push(m); }
 function showInfo() {} function showSuccess() {} function showPermissionDenied() {}
 // The page waits before it asks a second time whether the vault is gone: here it only notes for how long.
 const waited = [];
-// A remembered password's own time, minutes long, does not pass here.
+// A remembered password's own time does not pass here; the page looks at it every minute.
 globalThis.setTimeout = (fn, ms) => {
-    if (ms > 60000) return 0;
+    if (ms >= 60000) return 0;
     waited.push(ms); Promise.resolve().then(fn); return waited.length;
 };
 function isZkVault() { return false; }
