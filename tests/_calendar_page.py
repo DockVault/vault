@@ -65,14 +65,13 @@ def _page(skin: str, theme: str) -> str:
     text = text.replace('id="dashboard-screen" class="screen"', 'id="dashboard-screen" class="screen active"')
     text = text.replace('id="dashboard-section" class="content-section active"',
                         'id="dashboard-section" class="content-section"')
-    place = '<div id="calendar-section" class="content-section active"><div id="calendar-root"></div></div>'
-    text, n = re.subn(r'(<main class="main-content"[^>]*>)', r"\1" + place, text, count=1)
-    assert n == 1, "index.html has no main-content any more"
+    shut = 'id="calendar-section" class="content-section"'
+    assert text.count(shut) == 1, "index.html has no calendar section any more"
+    text = text.replace(shut, 'id="calendar-section" class="content-section active"')
     look = f'data-theme="{theme}"' + (' data-ui="v2"' if skin == "v2" else "")
     text = text.replace('<html lang="en">', f'<html lang="en" {look}>', 1)
     if skin == "v1":
         text = text.replace('id="skin-v1" disabled', 'id="skin-v1"').replace('id="skin-v2"', 'id="skin-v2" disabled')
-    text = text.replace("</head>", '<link rel="stylesheet" href="/static/css/calendar.css"></head>', 1)
     return text.replace("</body>", "".join(f'<script src="/static/js/{s}"></script>' for s in SCRIPTS) + "</body>", 1)
 
 

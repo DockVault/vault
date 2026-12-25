@@ -42,6 +42,7 @@
     <!-- The changes the browser makes to the person's stored data (static/js/client_task_views.js). -->
     <link rel="stylesheet" href="/static/css/client-tasks.css?h=fae246395fdf9281" integrity="sha384-+uJGOV/fkoG/knM67FS4qVvdguEBe/WdhZaG2JiWb+m249Id47/EuKujjs/CPwjL">
     <link rel="stylesheet" href="/static/css/chat.css?h=bc59bf93e3d0c817" integrity="sha384-vFm/k+PQyBeIHtdwjxyOYs0qVyxp2lheulsh/rIyiZISj9yF59E4QKBIeJ/LmlEr">
+    <link rel="stylesheet" href="/static/css/calendar.css?h=77dc9eadbfe90a98" integrity="sha384-d9yerb/pCpigXhXa0yq3DurhBjTF6RryOXGVpHOzN9cETQO4nU813j42qN4onmUW">
     <link rel="stylesheet" href="/static/css/rooms.css?h=0a68378b4a925ee8" integrity="sha384-Cmg3i0qSXuiE18XfDEQ3KExn0hEEhZ7hN/ymbQibhp9md8b4bFt9OP+VJ+BSOKqZ">
     <link rel="stylesheet" href="/static/css/calls.css?h=0de9c332ac62a95a" integrity="sha384-DenDMqxiqVq9atk6dyY8VbaOTkLRFqrltI0vBIQCb+ZM324/arzOz5qJTScVnWB9">
     <link rel="stylesheet" href="/static/css/group_calls.css?h=dcf5f0d9ecd342b4" integrity="sha384-3PXw2ezTQrRE11KBVzEzhqHbBmmUPDcQeF69gIJc5jTDEeodgWbkWCc39pQeUeVt">
@@ -582,6 +583,11 @@
                         <span class="sidebar-text">Rooms</span>
                         <span class="sidebar-count" id="nav-rooms-count" hidden></span>
                     </a>
+                    <!-- Shown once the server says this account has a calendar (static/js/calendar.js). -->
+                    <a href="#" class="sidebar-item" data-section="calendar" id="nav-calendar" style="display:none;">
+                        <span class="sidebar-icon"><svg class="icon"><use href="#i-calendar"/></svg></span>
+                        <span class="sidebar-text">Calendar</span>
+                    </a>
                     <a href="#" class="sidebar-item" data-section="temp-creds">
                         <span class="sidebar-icon"><svg class="icon"><use href="#i-clock"/></svg></span>
                         <span class="sidebar-text">Temp Credentials</span>
@@ -880,6 +886,11 @@
                 <!-- Secure rooms (static/js/rooms.js): the list, and a room's channels, people, files and settings. -->
                 <div id="rooms-section" class="content-section">
                     <div id="rooms-root" class="rooms-root"></div>
+                </div>
+
+                <!-- The calendar (static/js/calendar.js): the views, and the event window over them. -->
+                <div id="calendar-section" class="content-section">
+                    <div id="calendar-root"></div>
                 </div>
 
                 <!-- Shared with me (recipient tab) -->
@@ -5051,7 +5062,7 @@
     <script src="/static/js/vault-receipts.js?h=e3d8bedf53152431" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
     <script src="/static/js/long-folder.js?h=aa0f1f6ff86e4819" integrity="sha384-qg8fb/huSBkjzmJgSQBtEZagH42J9sbtJaGnHq5tudDF/msuwt5Sibqdy55IY+LT"></script>
     <script src="/static/js/side-menu.js?h=204c48499fe279e4" integrity="sha384-IExISZ/ieeRPAOJDOFSxnbj1kFoKyBHmL5a4xVjbyUsfXHwctr6Gs2XRf/2zLSLp"></script>
-    <script src="/static/js/app.js?h=f6f55ab3f6d463b5" integrity="sha384-9vVas/bUY7UjGpUxb4QYkZUrqflpDxjw0Mj8JeHzGH54orONE/jBQxPCHgNxknqX"></script>
+    <script src="/static/js/app.js?h=ec11ab4920fddd7a" integrity="sha384-7BGrSSD93Xqr+sr8l/oliYp2/dVyIcysSvVGgzyvQHOmvoA54GPLLFtPM0dfsMn6"></script>
     <script src="/static/js/between-vaults.js?h=646989e55487c019" integrity="sha384-ZGmJ5VSHwBkOWm3kEsqYqqzOEtdMp77oNPrs30LD7jX9ONvVm7//aT3lRoJHvwZw"></script>
     <script src="/static/js/follow.js?h=fa40d31a599d1a40" integrity="sha384-+kDTGlmdGkDTeVJDfe2z+n2PDXw3f8tSJP53zNQyHsjVV/2Muh8OGSI2Y9vQNzoi"></script>
     <script src="/static/js/dashboard-actions.js?h=cd1a46578e44c210" integrity="sha384-zRpGV45EwhBWKa1iUNjXUhE7s2gmyJXmlq4hSrpw5RjGMPXkE2fX81Q112WEO4AF"></script>
@@ -5110,6 +5121,19 @@
     <script src="/static/js/group_call_sign.js?h=fa5cedcf86290593" integrity="sha384-+lztz4YpBZOHOwFtnVpEwT49PQ8Dv3DgA5QuzXOHEguTT0XkBuadJXtONAH61/H+"></script>
     <script src="/static/js/call_waiting.js?h=f571e6457cb2fdcc" integrity="sha384-9XHmRXyy/cxgTglktr20l6DgQ007eH4DqrObBlFly5Lkr3QqTHS/3cDNV6sVR1iN"></script>
     <script src="/static/js/group_calls.js?h=84e7fd6ef242c21d" integrity="sha384-hOf9bvJCwh2mlizPR0jvXFrGDHT6RIZs4fw0rMsmQE+UFXjo6FijrK6U8kOhq96q"></script>
+    <!-- The calendar: its times, its sealed texts, its views and windows, and the page. -->
+    <script src="/static/js/calendar_time.js?h=fdd5e5d4a9e534d2" integrity="sha384-/dXl1KnlNNIR4Bf6roHiiOriQioHR+b1T5xvMgPGypEj3K5OuP55rD5Osp8g+vCS"></script>
+    <script src="/static/js/calendar_text.js?h=999afd105a7e0541" integrity="sha384-mZr9EFp+BUF7x65x+0SJc5yQX7PqDP3yztjdekanlCtJav9d7xjcuAvGDtwOCvgc"></script>
+    <script src="/static/js/calendar_keys.js?h=1244678a6b330d70" integrity="sha384-EkRnimszDXCoDoLrEoeWt20S4HoN2+rP64XG4d4g4xkiww5iLOLyao0oAY6zWsZb"></script>
+    <script src="/static/js/calendar_desk.js?h=4281af9874bd1dcf" integrity="sha384-QoGvmHS9Hc+SGVj5sKAFjfQiVeWDS7ldX1giV05AkoxAfI0zMLqmzkC53X0qGGpU"></script>
+    <script src="/static/js/calendar_views.js?h=296a2cbe1648e512" integrity="sha384-KWosvhZI5RJTuIwa/Bg2PdlWTaNAf89ETweNfmm7kxl4vAfHxduELRZYDCbFpSKr"></script>
+    <script src="/static/js/calendar_find.js?h=e7e0994943e532cb" integrity="sha384-5+CZSUPlMstC83cq7LdxivLJssMMLskyh3x91BQgzlAXsf9CgQ7+d/zr078XzBtH"></script>
+    <script src="/static/js/calendar_vote.js?h=d0cb32c5a4076a79" integrity="sha384-0MsyxaQHannCcWVgRQ16JIww2F98hchJom3M++MdDm2BsVptDxZQYDqXsBs3kfNt"></script>
+    <script src="/static/js/calendar_form.js?h=f04cc551d9636ce4" integrity="sha384-8EzFUdljbORdN6wek0sG0ILvksSUjFYET6zt5nlu1ayx8CixBIcwxT9ermtfoXXo"></script>
+    <script src="/static/js/calendar_kinds.js?h=e84b6bba9583a1a1" integrity="sha384-6EtrupWDoaHHK60des3LmDjESW5ZNZ5n7X++XQ7Jk4Ke6+6cnokkwyqj3o/Kc4/k"></script>
+    <script src="/static/js/calendar_habits.js?h=e580ce20df39c59f" integrity="sha384-5YDOIN85xZ/yFGcxIKiQKPMo+ZGrbLm34ep0DPBnhqxh72ZsmNGGCFyQkT65UGYy"></script>
+    <script src="/static/js/calendar_window.js?h=7d9f5bdb4d110bc3" integrity="sha384-fZ9b200RC8NQGF9ag39sMSvBx2lxlV9nN0WhUbMnMvHl1ea9Q6TDPRdQ5nqm1gEt"></script>
+    <script src="/static/js/calendar.js?h=e1e63dd502151773" integrity="sha384-4eY91QIVF3Px94zrAw8cMFaFK4pa3bAt83GXMHCG4PYTetleallH67onl/jgvkdH"></script>
     <script src="/static/js/search.js?h=7864a92d298e47a6" integrity="sha384-eGSpLSmOR6beTIM+0gGg61L+ivGyaJDPHlhYDQdeesRTv5I1P15BE+81qvOZSod2"></script>
     <script src="/static/js/push.js?h=b203dc6f2e1c6fee" integrity="sha384-sgPcby4cb+7JD/u1BaUXNZtWk6jQ+Xl3OY+bpAQxUjjDui/Ix5gTkssi0bq1a57X"></script>
     <script src="/static/js/whats-new.js?h=d3aff85a094a81ef" integrity="sha384-06/4WglKge/On0RMr59VgKgbIPBgRT1kNP783AEg9O+nBhLDI6Ww4ws/AGpbVjQ8"></script>

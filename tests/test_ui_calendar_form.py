@@ -88,6 +88,15 @@ def test_an_event_over_several_days_keeps_its_length_and_ends_after_it_begins(fo
     assert form.draft() == {"says": "It ends before it begins."}
 
 
+def test_ending_early_is_offered_for_hours_and_not_for_whole_days(form):
+    page = form({"when": [{"day": "2027-03-01", "clock": "09:00"}]}, habits={"minutes": 60, "pause": 5})
+    assert form.draft()["when"][0]["minutes"] == 55, "as long as they like it, less the end"
+    early = page.get_by_label("End 5 minutes early")
+    assert early.is_visible() and early.is_checked()
+    page.get_by_label("Whole days", exact=True).check()
+    assert not early.is_visible()
+
+
 def test_the_times_of_a_vote_are_in_order_and_one_can_be_taken_out(form):
     page = form()
     times = [at("2027-03-0" + day, "09:00") for day in "312"]
@@ -157,3 +166,10 @@ def test_an_answer_about_an_earlier_time_is_not_shown_for_this_one(form):
     page.evaluate("() => window.waiting[0][1]([{ id: 'b-bob', shown: false }])")
     page.evaluate("() => new Promise((done) => setTimeout(done))")
     assert state.inner_text() == "Free"
+
+
+def test_the_people_stand_by_name_whatever_order_they_came_in(form):
+    for people in ([BOB, "c-cyd"], ["c-cyd", BOB]):
+        page = form({"people": people})
+        assert [one.split()[0] for one in page.locator(".cal-person > span:nth-child(2)").all_inner_texts()
+                if one.split()[0] in ("bob", "cyd")] == ["bob", "cyd"]

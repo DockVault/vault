@@ -2054,6 +2054,8 @@ async function _apiRequestNow(endpoint, options = {}) {
             // reason): an answer that says nothing of what was done (static/js/account-saves.js looks), whose sentence
             // is said all the same. It is no busy answer, and nothing sends it again by itself.
             if (err.reason === 'database-unsure') err.unanswered = err.unsure = true;
+            // The calendar's refusal of people names them, by their ids.
+            if (data && Array.isArray(data.people)) err.people = data.people;
             // A form's refusal of one value names it: the caller draws the sentence under that field.
             if (detail && typeof detail === 'object' && typeof detail.field === 'string') err.field = detail.field;
             // A deletion a compliance case refuses: what the administrator may do instead (offerDisableInstead).
@@ -2266,7 +2268,8 @@ function updateProfileUI(user) {
     setAdminNavVisible(user.role === 'admin');
 
     // The items an answer still on its way decides (see navDeciding): hidden now, not refused yet.
-    navBeginDeciding(user.role === 'admin' ? ['compliance', 'uploadlinks', 'chats', 'rooms'] : ['compliance', 'activity', 'uploadlinks', 'chats', 'rooms']);
+    navBeginDeciding(user.role === 'admin' ? ['compliance', 'uploadlinks', 'chats', 'rooms', 'calendar']
+        : ['compliance', 'activity', 'uploadlinks', 'chats', 'rooms', 'calendar']);
     if (isScopedTemp) navBeginDeciding(['session']);
     else refreshReceiverAvailability().catch(() => {});
     if (tempCredsOfferedOpen() && (user.role === 'admin' || hasPermission('TEMP_CREDS_VIEW'))) {
@@ -5959,6 +5962,7 @@ function logout(how, reason) {
     // What was read last in a chat is told as it goes, and waited for in the same way.
     if (window.Chat && typeof window.Chat.reset === 'function') { try { callsEnding.push(window.Chat.reset()); } catch (_) {} }
     if (window.Rooms && typeof window.Rooms.reset === 'function') { try { window.Rooms.reset(); } catch (_) {} }
+    if (window.Calendar) { try { window.Calendar.reset(); } catch (_) {} }
     if (window.Live) window.Live.reset();
     // Notices on this device (static/js/push.js): a sign-out the person asked for turns them off in this browser too,
     // so the next person on it never sees this one's; a session that ran out keeps them for the same person's next
@@ -13635,6 +13639,11 @@ function handleSocketFrame(data) {
     const ev = data.event;
     if (!ev || typeof ev !== 'object') return;   // control frames (connected, pong, error)
 
+    // An event of the person's calendar is another one: its id, nothing of it (static/js/calendar.js reads it).
+    if (ev.type === 'calendar') {
+        if (window.Calendar && currentUser && String(ev.owner_user_id) === String(currentUser.id)) Calendar.onEvent();
+        return;
+    }
     // A chat nudge: what changed in which conversation, no text (static/js/chat.js fetches it).
     if (ev.type === 'chat') {
         if (currentUser && String(ev.owner_user_id) === String(currentUser.id) && !isScopedTemp) {
@@ -20315,7 +20324,7 @@ function loadPqLibrary() {
 // teamKeyMatches: vaultId -> { [team_epoch]: {pem, matches} } whether the unwrapped team key is the pair of
 // the vault's team public key, compared while it was unwrapped (true, false, or null: it could not be compared)
 const zkState = { privateKey: null, vaultDeks: {}, teamKeys: {}, pinnedHier: {}, vaultIndexKeys: {}, keyProofKeys: {}, keyChecks: {}, teamKeyMatches: {} };
-function zkResetKeys() { zkState.privateKey = null; zkState.vaultDeks = {}; zkState.teamKeys = {}; zkState.pinnedHier = {}; zkState.vaultIndexKeys = {}; zkState.keyProofKeys = {}; zkState.keyChecks = {}; zkState.teamKeyMatches = {}; if (typeof zkHybridForget === 'function') zkHybridForget(); if (typeof KeySetUp !== 'undefined') KeySetUp.locked(); if (typeof NotesPage !== 'undefined') NotesPage.keyLocked(); }
+function zkResetKeys() { zkState.privateKey = null; zkState.vaultDeks = {}; zkState.teamKeys = {}; zkState.pinnedHier = {}; zkState.vaultIndexKeys = {}; zkState.keyProofKeys = {}; zkState.keyChecks = {}; zkState.teamKeyMatches = {}; if (typeof zkHybridForget === 'function') zkHybridForget(); if (typeof KeySetUp !== 'undefined') KeySetUp.locked(); if (typeof NotesPage !== 'undefined') NotesPage.keyLocked(); if (window.Calendar) window.Calendar.keyChanged(); }
 
 // --- ZK idle auto-lock -------------------------------------------------------------------------
 // Optional org policy (zk_idle_lock_minutes, from /zk-enabled): drop the in-memory ZK key after N
@@ -20377,6 +20386,7 @@ function zkResetIdleLock() { try { zkArmIdleLock(); } catch (_) {} }
 // (Re)arm the idle timer. No-op unless the policy is on AND a key is unlocked, or a password or link is shown
 // to be copied.
 function zkArmIdleLock() {
+    if (window.Calendar) window.Calendar.keyChanged();      // whoever puts a key into memory calls this next
     if (_zkIdleTimer) { clearTimeout(_zkIdleTimer); _zkIdleTimer = null; }
     if (_zkIdleLockMinutes > 0 && (zkState.privateKey || _shownToCopy)) {
         _zkLastActive = Date.now();
@@ -34418,6 +34428,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (window.Chat) window.Chat.openPage();
                 } else if (section === 'rooms') {
                     if (window.Rooms) window.Rooms.openPage();
+                } else if (section === 'calendar') {
+                    if (window.Calendar) window.Calendar.openPage();
                 } else if (section === 'shared') {
                     loadShared().catch(err => console.error('Failed to load shared items:', errorKind(err)));
                 } else if (section === 'notes') {

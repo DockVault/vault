@@ -1,0 +1,531 @@
+"""The Calendar page as a whole (static/js/calendar.js): the views, the event window and the desk against the calendar's
+real routes, as one person's page. What the app gives the page (its requests, the key, who is signed in) is stood in for
+here; everything else is the page's own.
+"""
+import json
+import re
+
+import pytest
+from _calendar_page import _answer as page_files
+from _calendar_page import at
+from _calendar_people import ROOT, People, at_desks, plain, r, w, world  # noqa: F401
+from playwright.sync_api import expect
+from test_ui_calendar_window import ANSWER, MORE, _names, _series
+
+from app.core import calendar_format as cf
+
+APP = """([name, id]) => {
+    window.said = [];
+    window.currentUser = { id, username: name };
+    window.zkState = { privateKey: window.has[name] || null };
+    window.apiRequest = (path, { method = 'GET', body, silent } = {}) => {
+        if (!silent) throw new Error('The page says itself what failed.');
+        return window.parts[name].api(method, path, body && JSON.parse(body));
+    };
+    window.eccLib = () => window.lib;
+    window.zkKeyFingerprint = async () => 'AAAA BBBB';
+    window.zkEnsureUnlocked = async () => {
+        if (window.refused) throw new Error(window.refused);
+        window.zkState.privateKey = window.has[name];
+        window.Calendar.keyChanged();
+    };
+    window.showError = (text) => window.said.push(text);
+    window.lock = () => { window.zkState.privateKey = null; window.Calendar.keyChanged(); };
+}"""
+MARCH = {"when": [{"day": "2027-03-03", "clock": "14:00", "minutes": 90, "zone": "Europe/Athens"}]}
+
+
+@pytest.fixture
+def browser_context_args(browser_context_args):
+    return {**browser_context_args, "timezone_id": "Europe/Athens", "locale": "en-GB"}
+
+
+class Page:
+    """The page of ``name``, on Monday 1 March 2027 at eight."""
+
+    def __init__(self, people, name):
+        self.people, self.page, self.name = people, people.page, name
+        self.root = self.page.locator("#calendar-root")
+        self.window = self.page.locator(".cal-window")
+        self.beside = self.page.locator(".cal-beside")
+        self.page.evaluate(APP, [name, people.id[name]])
+        self.page.evaluate("() => Calendar.start()")
+
+    def open(self):
+        self.page.evaluate("() => Calendar.openPage()")
+        expect(self.root.locator(".cal")).to_be_visible()
+        return self.settled()
+
+    def again(self):
+        """Looks again, as the page does each minute and when it comes to the front."""
+        self.page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
+        return self.settled()
+
+    def settled(self):
+        self.page.wait_for_function("() => !document.querySelector('.cal[aria-busy=\"true\"], .cal .is-loading')")
+        self.page.wait_for_load_state("networkidle")
+        return self
+
+    def event(self, title):
+        return self.root.locator(":is(.cal-ev, .cal-band):not(.cal-held)").filter(has_text=title)
+
+    def titled(self, text):
+        expect(self.window.locator(".modal-header h3")).to_have_text(text)
+
+    def shut(self):
+        self.page.keyboard.press("Escape")
+        expect(self.window).to_have_count(0)
+
+    def asked(self, start):
+        """How often the page asked for what begins so, since the last call of this."""
+        got = self.page.evaluate("() => window.asked.splice(0)")
+        return [(path, body) for name, _, path, body in got if name == self.name and path.startswith(start)]
+
+
+@pytest.fixture
+def people(r, page):  # noqa: F811
+    _names(r)
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.clock.set_fixed_time(at("2027-03-01", "08:00") / 1000)
+    page.set_default_timeout(6000)
+    here = at_desks(People(r, page), "https://calendar.test/", page_files)
+    for script in (*MORE, "static/js/calendar.js"):
+        page.add_script_tag(path=str(ROOT / script))
+    return here
+
+
+# ---- whether there is one ----
+
+@pytest.mark.parametrize("ready", [True, False], ids=["saves events", "does not yet"])
+def test_the_menu_names_the_calendar_only_where_events_are_saved(people, monkeypatch, ready):  # noqa: F811
+    monkeypatch.setattr(cf, "READY", ready)
+    Page(people, "ada")
+    assert people.page.evaluate("() => document.getElementById('nav-calendar').style.display") == (
+        "flex" if ready else "none")
+    people.page.evaluate("() => Calendar.openPage()")
+    if ready:
+        expect(people.page.locator("#calendar-root .cal")).to_be_visible()
+    else:
+        expect(people.page.locator("#calendar-root")).to_have_text("There is no calendar here.")
+
+
+def test_an_account_without_a_calendar_is_told_why(people):  # noqa: F811
+    people.change = lambda answer: {"available": False, "reason": "Your organisation has no calendar."}
+    page = Page(people, "ada")
+    people.page.evaluate("() => Calendar.openPage()")
+    expect(page.root).to_have_text("Your organisation has no calendar.")
+    assert people.page.evaluate("() => document.getElementById('nav-calendar').style.display") == "none"
+
+
+def test_a_calendar_that_cannot_be_read_is_tried_again(people):  # noqa: F811
+    page = Page(people, "ada")
+    people.lose = "next"
+    people.page.evaluate("() => Calendar.openPage()")
+    page.root.get_by_role("button", name="Try again").click()
+    expect(page.root.locator(".cal")).to_be_visible()
+
+
+# ---- what is shown ----
+
+def test_an_event_is_shown_opened_and_shown_as_it_is_after(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob").open()
+    expect(page.event("Lunch")).to_have_attribute("aria-label", re.compile("09:00 to 10:00.*not answered yet"))
+    page.event("Lunch").click()
+    page.titled("Lunch")
+    page.window.get_by_role("button", name="Yes", exact=True).click()
+    page.settled()
+    expect(page.event("Lunch")).not_to_have_attribute("aria-label", re.compile("not answered"))
+    page.shut()
+    expect(page.event("Lunch")).to_be_focused()
+    assert people.read("bob", id_)["event"]["people"]
+
+
+def test_only_what_is_new_is_read_again(people):  # noqa: F811
+    one = people.save("ada", people.new("ada"))
+    two = people.save("ada", people.new("ada", title="Dinner", **MARCH))
+    page = Page(people, "ada").open()
+    assert [sorted(body["ids"]) for _, body in page.asked("/calendar/read")] == [sorted([one, two])]
+    page.again()
+    assert page.asked("/calendar/read") == []
+    people.save("ada", people.draft("ada", two, title="Supper"))
+    page.asked("")
+    page.again()
+    assert [body["ids"] for _, body in page.asked("/calendar/read")] == [[two]]
+    expect(page.event("Supper")).to_be_visible()
+    people.do("ada", "desk.readOne(a).then((s) => desk.remove(s, b))", two)
+    page.again()
+    expect(page.event("Supper")).to_have_count(0)
+    expect(page.event("Lunch")).to_be_visible()
+
+
+@pytest.mark.parametrize("answer, says", [("no", "you said no"), ("maybe", "maybe"), ("yes", None)])
+def test_an_answer_is_seen_in_the_week(people, answer, says):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.do("bob", ANSWER, id_, {"answer": answer})
+    page = Page(people, "bob").open()
+    label = page.event("Lunch").get_attribute("aria-label")
+    assert label.endswith(f", {says}") if says else label.endswith("10:00")
+    expect(page.event("Lunch")).to_have_class(re.compile(f"is-{answer}") if says else re.compile("^(?!.*is-no)"))
+
+
+def test_a_cancelled_event_and_a_vote_are_seen_as_such(people):  # noqa: F811
+    gone = people.save("ada", people.new("ada", "bob"))
+    people.do("ada", "desk.readOne(a).then((s) => desk.cancel(s, b))", gone)
+    people.save("ada", people.new("ada", "bob", title="Which", state="vote", when=[
+        {**MARCH["when"][0], "day": day} for day in ("2027-03-02", "2027-03-03")]))
+    page = Page(people, "ada").open()
+    expect(page.event("Lunch")).to_have_attribute("aria-label", re.compile("cancelled"))
+    expect(page.event("Which")).to_have_count(2)
+    for one in page.event("Which").all():
+        expect(one).to_have_attribute("aria-label", re.compile("maybe"))
+    page.event("Which").first.focus()
+    people.page.keyboard.press("m")
+    expect(page.root.locator(".cal-held")).to_have_count(0)            # its times are asked for, not moved
+
+
+def test_whole_days_stand_on_their_days_in_every_zone(people):  # noqa: F811
+    people.save("ada", people.new("ada", title="Away", when=[{"day": "2027-03-02", "days": 2, "allDay": True}]))
+    page = Page(people, "ada").open()
+    expect(page.event("Away")).to_have_attribute("aria-label", re.compile("2 March.* to .*3 March.*all day"))
+
+
+def test_what_cannot_be_opened_says_so(people):  # noqa: F811
+    people.save("ada", people.new("ada", "bob"))
+    people.new_key("bob")
+    page = Page(people, "bob").open()
+    expect(page.event("Cannot be opened")).to_be_visible()
+    page.event("Cannot be opened").click()
+    expect(page.window).to_be_visible()
+
+
+def test_a_list_that_did_not_come_leaves_what_there_was_and_says_so(people):  # noqa: F811
+    people.save("ada", people.new("ada"))
+    page = Page(people, "ada").open()
+    people.lose = "next"
+    page.again()
+    expect(page.event("Lunch")).to_be_visible()
+    page.beside.get_by_role("button", name="Try again").click()
+    expect(page.beside).to_be_empty()
+
+
+def test_an_answer_that_comes_after_a_later_one_changes_nothing(people):  # noqa: F811
+    people.save("ada", people.new("ada"))
+    people.save("ada", people.new("ada", title="Next week", when=[
+        {"day": "2027-03-10", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens"}]))
+    page = Page(people, "ada").open()
+    people.page.evaluate("""() => {
+        const { api } = window.parts.ada;
+        let first = true;
+        window.parts.ada.api = async (...what) => {
+            const late = first && what[1].startsWith('/calendar?');
+            if (late) first = false;
+            const got = await api(...what);
+            if (late) { await new Promise((done) => { window.go = done; }); return { events: [] }; }
+            return got;
+        };
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    people.page.wait_for_function("() => window.go")
+    page.again()
+    people.page.evaluate("() => window.go()")
+    page.settled()
+    expect(page.event("Lunch")).to_be_visible()
+
+
+# ---- the key ----
+
+def test_while_the_key_is_locked_nothing_of_an_event_is_on_the_page(people):  # noqa: F811
+    people.save("ada", people.new("ada", text="The marked word", place="Pier 4"))
+    page = Page(people, "ada").open()
+    expect(page.event("Lunch")).to_be_visible()
+    page.event("Lunch").click()
+    page.titled("Lunch")
+    people.page.evaluate("() => window.lock()")
+    page.settled()
+    expect(page.window).to_have_count(0)
+    expect(page.event("Busy")).to_be_visible()
+    whole = people.page.content()
+    assert not [word for word in ("Lunch", "The marked word", "Pier 4") if word in whole]
+    page.beside.get_by_role("button", name="Unlock").click()
+    expect(page.event("Lunch")).to_be_visible()
+    expect(page.beside).to_be_empty()
+
+
+def test_a_key_that_stays_as_it_is_asks_for_nothing(people):  # noqa: F811
+    """The app says it at every press of a key or the mouse."""
+    page = Page(people, "ada").open()
+    page.asked("")
+    people.page.evaluate("() => { for (let n = 0; n < 5; n += 1) Calendar.keyChanged(); }")
+    page.settled()
+    assert page.asked("") == []
+
+
+def test_a_key_that_is_locked_while_one_writes_does_not_take_the_words(people):  # noqa: F811
+    page = Page(people, "ada").open()
+    page.root.get_by_role("button", name="New event").click()
+    page.window.get_by_label("Title").fill("Half written")
+    people.page.evaluate("() => window.lock()")
+    expect(page.window.get_by_label("Title")).to_have_value("Half written")
+
+
+def test_the_key_is_asked_for_before_one_writes_and_a_refusal_is_said(people):  # noqa: F811
+    page = Page(people, "ada")
+    people.page.evaluate("() => { window.lock(); window.refused = 'Wrong passphrase.'; }")
+    page.open()
+    page.root.get_by_role("button", name="New event").click()
+    people.page.wait_for_function("() => window.said.length")
+    assert people.page.evaluate("() => window.said") == ["Wrong passphrase."]
+    expect(page.window).to_have_count(0)
+    people.page.evaluate("() => { window.refused = null; }")
+    page.root.get_by_role("button", name="New event").click()
+    expect(page.window).to_be_visible()
+
+
+def test_an_event_that_tells_only_its_months_is_named_beside_while_it_cannot_be_read(people):  # noqa: F811
+    people.save("ada", people.new("ada", months=[202703, 202703]))
+    page = Page(people, "ada").open()
+    expect(page.event("Lunch")).to_be_visible()
+    people.page.evaluate("() => window.lock()")
+    page.settled()
+    expect(page.beside).to_contain_text("One event is not shown here")
+    expect(page.root.locator(".cal-ev")).to_have_count(0)
+
+
+# ---- writing ----
+
+def test_a_new_event_begins_where_it_was_pressed(people):  # noqa: F811
+    page = Page(people, "ada").open()
+    page.root.get_by_role("button", name="New event").click()
+    expect(page.window.get_by_label("Day", exact=True)).to_have_value("2027-03-01")
+    expect(page.window.get_by_label("From", exact=True)).to_have_value("09:00")
+    page.window.get_by_label("Title").fill("Written here")
+    page.window.get_by_role("button", name="Save", exact=True).click()
+    expect(page.event("Written here")).to_be_visible()
+    expect(page.window).to_have_count(0)
+
+
+def _by_a_day(page, title):
+    page.event(title).first.focus()
+    for key in ("m", "ArrowRight", "Enter"):
+        page.page.keyboard.press(key)
+
+
+def test_an_event_of_one_s_own_alone_is_moved_at_once(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada"))
+    page = Page(people, "ada").open()
+    _by_a_day(page, "Lunch")
+    expect(page.event("Lunch")).to_have_attribute("aria-label", re.compile("Tuesday 2 March, 09:00 to 10:00"))
+    expect(page.window).to_have_count(0)
+    expect(page.event("Lunch")).to_be_focused()
+    assert people.read("ada", id_)["words"]["times"][0][0] * 1000 == at("2027-03-02", "09:00")
+
+
+def test_a_moved_event_does_not_go_back_for_a_moment_while_the_page_asks(people):  # noqa: F811
+    people.save("ada", people.new("ada"))
+    page = Page(people, "ada").open()
+    people.page.evaluate("""() => {
+        const { api } = window.parts.ada;
+        window.parts.ada.api = async (...what) => {
+            const got = await api(...what);
+            if (what[1].startsWith('/calendar?')) await new Promise((done) => setTimeout(done, 400));
+            return got;
+        };
+    }""")
+    _by_a_day(page, "Lunch")
+    at_the_end = people.page.evaluate("""async () => {
+        while (document.querySelector('.cal-held')) await new Promise(requestAnimationFrame);
+        return document.querySelector('.cal-ev').getAttribute('aria-label');
+    }""")
+    assert "Tuesday 2 March" in at_the_end
+
+
+def test_a_move_keeps_the_event_s_own_zone(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", when=[
+        {"day": "2027-03-01", "clock": "10:00", "minutes": 60, "zone": "Europe/Berlin"}]))
+    page = Page(people, "ada").open()
+    _by_a_day(page, "Lunch")
+    expect(page.event("Lunch")).to_have_attribute("aria-label", re.compile("2 March, 11:00 to 12:00"))
+    [when] = people.read("ada", id_)["words"]["when"]
+    assert (when["day"], when["clock"], when["zone"]) == ("2027-03-02", "10:00", "Europe/Berlin")
+
+
+def test_whole_days_are_moved_as_whole_days(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", title="Away", when=[{"day": "2027-03-02", "days": 2, "allDay": True}]))
+    page = Page(people, "ada").open()
+    _by_a_day(page, "Away")
+    expect(page.event("Away").first).to_have_attribute("aria-label", re.compile("3 March.* to .*4 March"))
+    assert people.read("ada", id_)["words"]["when"] == [{"day": "2027-03-03", "days": 2, "allDay": True}]
+
+
+@pytest.mark.parametrize("series", [False, True], ids=["with somebody", "one of a series"])
+def test_a_move_that_others_or_a_series_are_in_is_seen_before_it_is_saved(people, series):  # noqa: F811
+    id_ = _series(people) if series else people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "ada").open()
+    before = people.read("ada", id_)["event"]["revision"]
+    _by_a_day(page, "Every week" if series else "Lunch")
+    expect(page.window).to_be_visible()
+    expect(page.window.get_by_label("Day", exact=True).first).to_have_value("2027-03-02")
+    assert people.read("ada", id_)["event"]["revision"] == before
+    page.window.get_by_role("button", name="Save", exact=True).click()
+    page.settled()
+    now = people.read("ada", id_)["event"]
+    assert now["revision"] > before
+    expect(page.event("Every week" if series else "Lunch")).to_have_attribute(
+        "aria-label", re.compile("Tuesday 2 March"))
+
+
+def test_a_move_the_server_did_not_take_is_said_in_the_window(people):  # noqa: F811
+    people.save("ada", people.new("ada"))
+    page = Page(people, "ada").open()
+    people.lose = "before"
+    _by_a_day(page, "Lunch")
+    expect(page.window).to_be_visible()
+    expect(page.window.locator("[role=alert], .cal-error").first).not_to_be_empty()
+    page.shut()
+    expect(page.event("Lunch")).to_have_attribute("aria-label", re.compile("Monday 1 March"))
+
+
+def test_another_s_event_is_not_picked_up(people):  # noqa: F811
+    people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob").open()
+    page.event("Lunch").focus()
+    people.page.keyboard.press("m")
+    expect(page.root.locator(".cal-held")).to_have_count(0)
+    _by_a_day(page, "Lunch")
+    expect(page.event("Lunch")).to_have_attribute("aria-label", re.compile("Monday 1 March"))
+
+
+def test_the_settings_change_the_page_at_once(people):  # noqa: F811
+    people.save("ada", people.new("ada"))
+    page = Page(people, "ada").open()
+    page.root.get_by_role("button", name="Calendar settings").click()
+    page.window.get_by_label("Time zone").select_option("Europe/London")
+    page.window.get_by_role("button", name="Save", exact=True).click()
+    expect(page.event("Lunch")).to_have_attribute("aria-label", re.compile("07:00 to 08:00"))
+
+
+def test_what_the_server_says_changed_is_read(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob").open()
+    people.save("ada", people.draft("ada", id_, title="Dinner"))
+    people.page.evaluate("() => { Calendar.onEvent(); Calendar.onEvent(); }")
+    expect(page.event("Dinner")).to_be_visible()
+
+
+# ---- what is remembered, and signing out ----
+
+def test_signing_out_leaves_nothing_on_the_page_and_no_word_in_the_browser(people):  # noqa: F811
+    people.save("ada", people.new("ada", "bob", text="The marked word"))
+    page = Page(people, "ada").open()
+    page.event("Lunch").click()
+    page.titled("Lunch")
+    people.page.evaluate("() => Calendar.reset()")
+    expect(page.window).to_have_count(0)
+    expect(page.root).to_be_empty()
+    assert people.page.evaluate("() => document.getElementById('nav-calendar').style.display") == "none"
+    assert "The marked word" not in people.page.content() and "Lunch" not in people.page.content()
+    kept = people.page.evaluate("() => ({ ...localStorage })")
+    assert list(kept) == [f"dv-calendar-seen:{people.id['ada']}"]
+    uuid, mark = r"[0-9a-f-]{36}", "[0-9a-f]{32}"
+    rows = json.loads(*kept.values())
+    assert rows
+    for name, value in rows:
+        assert re.fullmatch(f"(event|list) {uuid}( {uuid})*|key {uuid} {uuid}|own {uuid}", name), name
+        assert value == [value[0], value[1]] and re.fullmatch(mark, value[1]) if isinstance(value, list) \
+            else all(re.fullmatch("[0-9a-f]{96}|", one) for one in value.values()), value
+
+
+def test_a_later_sign_in_still_knows_whose_key_was_taken(people):  # noqa: F811
+    people.w.rule("nobody")
+    page = Page(people, "ada").open()
+
+    def write(title):
+        page.root.get_by_role("button", name="New event").click()
+        page.window.get_by_label("Title").fill(title)
+        page.window.get_by_label("Invite", exact=True).fill("bob")
+        page.window.locator(".cal-found-one", has_text="bob").click()
+        page.window.get_by_role("button", name="Send invitations").click()
+    write("First")
+    page.titled("Whose key is this?")
+    page.window.get_by_role("button", name="Save", exact=True).click()
+    expect(page.event("First")).to_be_visible()
+    expect(page.window).to_have_count(0)
+    people.page.evaluate("() => Calendar.reset()")
+    page = Page(people, "ada").open()
+    write("Second")
+    expect(page.event("Second")).to_be_visible()                        # and nothing was asked again
+
+
+def test_two_pages_of_one_person_do_not_take_back_what_the_other_saw(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada"))
+    page = Page(people, "ada").open()
+    people.page.evaluate("() => Calendar.reset()")
+    place = f"dv-calendar-seen:{people.id['ada']}"
+    rows = dict(people.page.evaluate("(place) => JSON.parse(localStorage.getItem(place))", place))
+    [name] = [name for name in rows if name.startswith("event") and id_ in name]
+    page = Page(people, "ada").open()
+    # The other page has seen the ninth state of it, and somebody's key.
+    rows[name], rows["key a b"] = [9, "f" * 32], {"yes": ""}
+    people.page.evaluate("([place, rows]) => localStorage.setItem(place, JSON.stringify(rows))",
+                         [place, [list(one) for one in rows.items()]])
+    people.save("ada", people.draft("ada", id_, title="Dinner"))
+    page.again()
+    expect(page.event("Dinner")).to_be_visible()
+    people.page.evaluate("() => Calendar.reset()")
+    after = dict(people.page.evaluate("(place) => JSON.parse(localStorage.getItem(place))", place))
+    assert (after[name], after["key a b"]) == ([9, "f" * 32], {"yes": ""})
+    Page(people, "ada").open().event("Dinner").click()
+    expect(people.page.locator(".cal-window")).to_contain_text("older")
+
+
+def test_what_was_just_seen_is_kept_and_the_oldest_goes(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada"))
+    place = f"dv-calendar-seen:{people.id['ada']}"
+    people.page.evaluate("""([place]) => localStorage.setItem(place, JSON.stringify(
+        Array.from({ length: 4000 }, (_, n) => [`event a ${n}`, [1, 'f'.repeat(32)]])))""", [place])
+    Page(people, "ada")
+    rows = people.page.evaluate("""async (place) => {
+        Calendar.openPage();
+        while (!document.querySelector('.cal-ev')) await new Promise(requestAnimationFrame);
+        Calendar.reset();                                       // at once: nothing waits for a timer
+        return JSON.parse(localStorage.getItem(place)).map(([name]) => name);
+    }""", place)
+    assert len(rows) == 4000 and any(id_ in name for name in rows[-3:])
+    assert "event a 0" not in rows and "event a 3999" in rows
+
+
+def test_where_the_browser_keeps_nothing_the_page_works(people):  # noqa: F811
+    people.save("ada", people.new("ada"))
+    people.page.evaluate("""() => {
+        const no = () => { throw new Error('No storage here.'); };
+        Object.defineProperty(window, 'localStorage', { value: { getItem: no, setItem: no } });
+    }""")
+    page = Page(people, "ada").open()
+    expect(page.event("Lunch")).to_be_visible()
+    people.page.evaluate("() => Calendar.reset()")
+    expect(page.root).to_be_empty()
+
+
+@pytest.mark.parametrize("what", ["Calendar.start", "Calendar.openPage"])
+def test_an_answer_that_comes_after_signing_out_draws_nothing(people, what):  # noqa: F811
+    wrong = []
+    people.page.on("pageerror", lambda error: wrong.append(str(error)))
+    Page(people, "ada")
+    if what == "Calendar.start":
+        people.page.evaluate("() => Calendar.reset()")
+    people.page.evaluate("""() => {
+        const { api } = window.parts.ada;
+        window.parts.ada.api = async (...what) => {
+            const got = await api(...what);
+            await new Promise((done) => { window.go = done; });
+            return got;
+        };
+    }""")
+    people.page.evaluate(f"() => {{ {what}(); }}")
+    people.page.wait_for_function("() => window.go")
+    people.page.evaluate("() => { Calendar.reset(); window.go(); }")
+    people.page.wait_for_timeout(100)
+    expect(people.page.locator("#calendar-root")).to_be_empty()
+    assert people.page.evaluate("() => document.getElementById('nav-calendar').style.display") == "none"
+    assert wrong == []

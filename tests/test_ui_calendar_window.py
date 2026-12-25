@@ -15,7 +15,8 @@ from playwright.sync_api import expect
 from app.core import calendar_settings, readers
 
 MORE = ("static/js/dialogs.js", "static/js/calendar_views.js", "static/js/calendar_find.js",
-        "static/js/calendar_vote.js", "static/js/calendar_form.js", "static/js/calendar_habits.js",
+        "static/js/calendar_vote.js", "static/js/calendar_form.js", "static/js/calendar_kinds.js",
+        "static/js/calendar_habits.js",
         "static/js/calendar_window.js")
 OPEN = """async ([name, id, who, what, readers, now, habits]) => {
     window.saved = [];
@@ -890,6 +891,11 @@ def test_the_settings_are_kept_and_come_back(win, people):
     win.settings("ada")
     expect(win.box.get_by_label("To", exact=True)).to_have_value("00:00")
     expect(win.box.get_by_label("Time zone")).to_have_value("America/New_York")
+    win.box.get_by_label("From", exact=True).fill("17:00")
+    win.box.get_by_label("To", exact=True).fill("09:00")
+    win.press("Save")
+    win.says("Working hours end after they begin.")
+    expect(win.box.get_by_label("To", exact=True)).to_be_focused()
     win.box.get_by_label("From", exact=True).fill("")
     win.press("Save")
     win.says("Working hours end after they begin.")
@@ -905,6 +911,7 @@ def test_an_event_somebody_left_is_found_in_the_settings(win, people):
     win.says("Event of ada, March 1, 2027")
     win.box.get_by_role("button", name="Come back to Event of ada").click()
     win.says("You are in it again")
+    expect(win.box.get_by_role("button", name="Come back to Event of ada")).to_have_count(0)
     assert people.read("bob", id_)["words"]["title"] == "Lunch"
 
 

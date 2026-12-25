@@ -711,6 +711,15 @@ sign-in page. Any other sign-in removes it. That any passkey was used in the bro
 kept as before (`passkeyUsedHere`, which names nobody either): the browser offers a passkey at the username field there.
 It goes with the last entry of `passkeysHere`.
 
+**New in 0.43.0:** the Calendar page keeps in `dv-calendar-seen:` and the account's id, in local storage, what it needs
+to notice that the server shows an older state or another key than before: for each event the number of the last state
+seen here and the first 32 hex digits of its text's hash, by the event's and the organiser's id; the same for the list
+of whom an event was encrypted for and for the person's own calendar; and for each person whose key they said yes to,
+that person's id and the key's hash. At most 4,000 of them, those not used for longest go first. It holds no title, no
+time, no name and nothing else of an event. Signing out leaves it: what the server could have emptied by ending the
+sign-in would notice nothing. The opened events themselves are in the page's memory only, and go when the key is locked
+and at sign-out.
+
 **New in 0.41.0:** a message half written in a chat or in a room is kept while the page is open, with the files chosen
 for it, so that it is there again when the person comes back to the conversation; so is a change begun to a message
 sent before. It is kept in the page's memory only, never in the browser's storage and never on the server. A browser

@@ -261,7 +261,8 @@ differ, no note is written.
   every other change. A page therefore reads an event again after a backup was restored, also when the numbers are the
   same.
 - **A page remembers** for each event, by organiser and event together, for its own calendar and for each list the last
-  number it saw and which text, and shows a lower number, or the same with another text, as such.
+  number it saw and which text, and shows a lower number, or the same with another text, as such. It keeps this in the
+  browser, also over a sign-out, by the id; an id that is not in the one spelling it has here is refused.
 - **A save whose answer was lost** may have been stored: a page asks what the server has, number and text, before it
   saves again.
 - **An event that stands for a time of a series** begins with the series' setting of who can open it.
