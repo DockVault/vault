@@ -1,0 +1,616 @@
+/*
+ * What the calendar's page does with events: it opens what the server hands out, compares what is written in an event
+ * with what the server says of it, and saves, answers and cancels (docs/design/vault-calendar-encryption-v1.md,
+ * sections 1 and 6). Nothing here draws anything.
+ *
+ *     const desk = CalendarDesk.make({ api, keys, me, remember, now, changed });
+ *
+ *     await desk.read(ids)                    sheets of the events among `ids`; open(events) of an answer's
+ *     await desk.save(draft, said)            { id } or { asks }
+ *     await desk.answer(sheet, answer, said)  the same
+ *     await desk.notes(sheet)                 what was written to the answers
+ *
+ * A **sheet** is an event as this page knows it: { event, words, copies, by, why, doubts, list }. `event` is what the
+ * server says, `words` what is written in it, or null with the reason in `why`: 'locked' (the reader's key is not
+ * open), 'no_key' (nobody wrapped it for a key they have), 'later', 'damaged' or 'vault' (the vault's copy cannot be
+ * opened). `by` is 'key', or 'vault' for a text the server's copy opened, which says nothing of who wrote it. `doubts`
+ * is a list of { what, people } where the two do not agree. `list` is whom the organiser's page wrapped it for.
+ *
+ * **Asking first.** save() and answer() do nothing while there is something to ask: they answer { asks }, each with
+ * `what`. Whoever draws them puts what was said yes to into `said` and calls again:
+ *
+ *     over      the text could not be opened, or is older than one seen before: what is there is lost   said.over
+ *     fewer     the server could read it until now                                                      said.fewer
+ *     shown, hidden   everybody will see who is invited, or no longer                                   said.seen
+ *     times     this browser works out other times than the ones saved                                  said.times
+ *     back      times with an event of their own go back into their series (`count`)                    said.back
+ *     keys      people whose key was not used for this event before: `people`, each { id, is: 'new',
+ *               'changed' or 'none', fingerprint, sha384, set_up, flagged }                   said.keys[id] = sha384
+ *               (null: they are in the event and get no key)
+ *     out, left people who cannot be invited any more, or have left (`people`)               said.out = [id, ...]
+ *     organiser the organiser has another key than the one the event came with: `key`         said.organiser = sha384
+ *
+ * `api(method, path, body)` gives the server's answer or fails with an Error that has its `status`, `reason` and
+ * `people`; without a `status` no answer came. `remember` ({ get, set }) keeps the last state seen of each text on this
+ * device, and `changed(id)` is told of every event this page changed.
+ *
+ * What fails is an Error with the server's sentence, or with a `why` of this page: 'locked', 'readers' (who can open it
+ * is not what the event itself says), 'unopened', 'strange' (this page cannot work with when it is), 'unknown' (no
+ * answer came: it may be saved or not).
+ */
+(function () {
+    'use strict';
+
+    const T = window.CalendarTime;
+    const [TAKES_PLACE, LEFT_OUT, ON_ITS_OWN] = [0, 1, 2];
+    const ALL = -1;
+    const MARK = { nobody: 0, server: 1 };
+    const AT_ONCE = 50;
+
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const seconds = (ms) => Math.round(ms / 1000);
+    function problem(why, cause) {
+        const error = new Error(why, { cause });
+        error.why = why;
+        return error;
+    }
+
+    // ---- when it is ----
+
+    // What was entered, with its names in the order the format has and nothing else in it.
+    function spelt(entered) {
+        const { day, clock, minutes, zone, days, rule, without } = entered;
+        const out = entered.allDay ? { day, days, allDay: true } : { day, clock, minutes, zone };
+        if (rule) {
+            const names = ['every', 'step', 'month', 'days', 'weekStart', 'on', 'nth', 'weekday', 'until', 'count'];
+            out.rule = Object.fromEntries(names.filter((name) => rule[name] !== undefined).map((n) => [n, rule[n]]));
+        }
+        if (rule && without && without.length) out.without = [...new Set(without)].sort();
+        return out;
+    }
+    // The times of what was entered, as the event names them: [start, end, what]. `own`: the starts of those that have
+    // an event of their own.
+    function timesOf(when, own = new Set()) {
+        const list = when.flatMap((entered) => {
+            const left = new Set(entered.without || []);
+            return T.times({ ...entered, without: undefined }).map((time) => {
+                const [start, end] = entered.allDay
+                    ? [Date.parse(`${time.day}T00:00Z`), Date.parse(`${T.addDays(time.last, 1)}T00:00Z`)]
+                    : [time.from, time.to];
+                const at = seconds(start);
+                return [at, seconds(end), own.has(at) ? ON_ITS_OWN : left.has(time.day) ? LEFT_OUT : TAKES_PLACE];
+            });
+        });
+        return list.sort((a, b) => a[0] - b[0]);
+    }
+
+    // Whether this page can work with what was entered. Where not (a zone it does not know, the 30th of February), the
+    // event is shown from its times, and when it is cannot be changed.
+    const workable = (words) => words.when.every((entered) => !T.problem(entered));
+    // Whether this browser works out the times an event has. Where not, the data of its time zones are other ones.
+    function agrees(words) {
+        try {
+            const own = words.times.filter((time) => time[2] === ON_ITS_OWN).map((time) => time[0]);
+            return same(timesOf(words.when, new Set(own)), words.times);
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function make({ api, keys, me, remember, now = () => Date.now(), changed = () => {} }) {
+        const unsure = new Map();               // event -> what a save without an answer was: { sha384, wish }
+
+        async function ownKey() {
+            const own = await keys.own();
+            if (!own) throw problem('locked');
+            return own;
+        }
+
+        // ---- opening ----
+
+        async function read(ids) {
+            const events = [];
+            let left = [...new Set(ids)];
+            while (left.length) {
+                const got = await api('POST', '/calendar/read', { ids: left.slice(0, AT_ONCE) });
+                events.push(...got.events);
+                left = [...got.more, ...left.slice(AT_ONCE)];
+            }
+            return open(events);
+        }
+        async function readOne(id) {
+            const [sheet] = await read([id]);
+            if (!sheet) throw problem('gone');
+            return sheet;
+        }
+
+        // The vault is asked for its copies once for all of them, and only of those this person has no key for: each
+        // time it writes down that they asked.
+        async function open(events) {
+            const own = await keys.own();
+            const hasKey = (event) => event.key && (!own || event.key_sha384 === own.sha384);
+            const ids = events.filter((event) => event.readers === 'server' && !hasKey(event)).map((event) => event.id);
+            const copies = new Map();
+            for (let i = 0; i < ids.length; i += AT_ONCE) {
+                const got = await api('POST', '/calendar/keys', { ids: ids.slice(i, i + AT_ONCE) });
+                for (const copy of got.keys) copies.set(copy.id, copy);
+            }
+            return Promise.all(events.map((event) => openOne(event, own, copies.get(event.id))));
+        }
+
+        async function openOne(event, own, copy) {
+            const sheet = {
+                event, words: null, copies: null, sha384: null, by: null, why: null, doubts: [], list: null,
+            };
+            const { text, key, sender_key: sender } = event;
+            const place = placeOf(event);
+            try {
+                let got = null;
+                if (key && own && event.key_sha384 === own.sha384) {
+                    sheet.by = 'key';
+                    got = await keys.open('event', { text, key, sender }, place);
+                } else if (copy && copy.key && copy.revision === event.revision) {
+                    sheet.by = 'vault';
+                    got = await keys.open('event', { text, copy: copy.key }, place);
+                } else {
+                    sheet.why = copy ? 'vault' : key && !own ? 'locked' : 'no_key';
+                }
+                if (got) Object.assign(sheet, { words: got.words, copies: got.copies, sha384: got.sha384 });
+            } catch (error) {
+                if (!error.why) throw error;
+                sheet.why = error.why;
+            }
+            if (event.own) await openList(sheet, own);
+            compare(sheet);
+            return sheet;
+        }
+        const placeOf = (event) => ({ owner: event.organiser, subject: event.id, number: event.revision });
+
+        // The organiser's own list of whom the event's key was wrapped for: { id: the hash of their key, or null }.
+        async function openList(sheet, own) {
+            const { event } = sheet;
+            const { list } = event;
+            if (!own || list.key_sha384 !== own.sha384) return;
+            try {
+                const { words, sha384 } = await keys.open('list', { text: list.text, key: list.key },
+                    { ...placeOf(event), number: list.number });
+                sheet.list = Object.fromEntries(words.people);
+                if (words.revision !== event.revision || (sheet.sha384 && words.text !== sheet.sha384)) {
+                    sheet.doubts.push({ what: 'list' });
+                }
+                look(sheet, `list ${event.organiser} ${event.id}`, list.number, sha384);
+            } catch (error) {
+                if (!error.why) throw error;
+                sheet.doubts.push({ what: 'list' });
+            }
+        }
+
+        // A lower number than the last one seen here, or the same with another text, is an older state.
+        function look(sheet, name, number, sha384) {
+            const [last, text] = remember.get(name) || [0, null];
+            const older = number < last || (number === last && text !== sha384);
+            if (number > last) remember.set(name, [number, sha384]);
+            else if (older && !doubted(sheet, 'older')) sheet.doubts.push({ what: 'older' });
+        }
+        const doubted = (sheet, what) => sheet.doubts.some((one) => one.what === what);
+
+        function compare(sheet) {
+            const { event: e, words: w } = sheet;
+            const doubt = (what, people) => sheet.doubts.push(people ? { what, people } : { what });
+            const there = e.people.map((person) => person.id);
+            const added = sheet.list ? there.filter((id) => !Object.hasOwn(sheet.list, id)) : [];
+            if (added.length) doubt('unlisted', added);
+            if (!w) return;
+            look(sheet, `event ${e.organiser} ${e.id}`, e.revision, sheet.sha384);
+            if (MARK[e.readers] !== sheet.copies) doubt('readers');
+            const cancelled = e.state === 'cancelled' && w.state !== 'cancelled';
+            if (cancelled) doubt('cancelled');
+            else if (e.state !== w.state) doubt('state');
+            // Where only the months are told, the server has no times to show.
+            const agree = w.months ? !e.times.length && same(w.months, e.months) : same(w.times, e.times);
+            if (!agree || w.all_day !== e.all_day || (!cancelled && w.vote_ends !== e.vote_ends)) doubt('times');
+            if (w.people_visible !== e.people_visible) doubt('seen');
+            if (w.series !== e.series || w.replaces !== e.replaces) doubt('series');
+            const later = w.people && !e.own ? there.filter((id) => !w.people.includes(id)) : [];
+            if (later.length) doubt('later', later);
+            const left = (e.left || []).map((person) => person.id);
+            const gone = (sheet.list ? Object.keys(sheet.list) : w.people || []).filter(
+                (id) => !there.includes(id) && !left.includes(id));
+            if (gone.length) doubt('gone', gone);
+        }
+
+        // ---- whose key ----
+
+        async function publicKeys(ids) {
+            const found = {};
+            if (!ids.length) return found;
+            for (const one of (await api('POST', '/calendar/public-keys', { people: ids })).keys) {
+                found[one.id] = one.public_key ? {
+                    ...await keys.look(one.public_key), set_up: one.registered_at,
+                    flagged: one.registered_after_admin_change === true,
+                } : null;
+            }
+            return found;
+        }
+
+        // Whom a text is sealed for, each { id, point, sha384 } or, without a key, { id, sha384: null }. A key this
+        // event was not wrapped for before goes into `asks`, unless `said` has the answer. `list` is whom it was
+        // wrapped for, and `less`: whoever has no key could read it through the vault until now.
+        async function targets(people, { list, readers, less, quiet }, said, asks) {
+            const others = people.filter((id) => id !== me);
+            const found = await publicKeys(others);
+            const answers = said.keys || {};
+            const to = [{ id: me, sha384: (await ownKey()).sha384 }];
+            const open = [];
+            for (const id of others) {
+                const key = found[id] || null;
+                const its = key ? key.sha384 : null;
+                const had = list ? list[id] : undefined;
+                const answered = Object.hasOwn(answers, id) && (answers[id] === its || answers[id] === null);
+                const known = had === its && !(less && !key);
+                const gets = key && (known || (answered && answers[id] === its));
+                to.push(gets ? { id, point: key.point, sha384: its } : { id, sha384: null });
+                if (known || answered || quiet || (!key && readers === 'server')) continue;
+                const { fingerprint, set_up, flagged } = key || {};
+                const is = !key ? 'none' : had ? 'changed' : 'new';
+                open.push({ id, is, sha384: its, fingerprint, set_up, flagged });
+            }
+            const asked = asks.find((ask) => ask.what === 'keys');
+            if (asked) asked.people.push(...open.filter(({ id }) => !asked.people.some((one) => one.id === id)));
+            else if (open.length) asks.push({ what: 'keys', people: open });
+            return to.sort((a, b) => (a.id < b.id ? -1 : 1));
+        }
+
+        // ---- saving ----
+
+        // An event as it is to be: { id, base, words, people, readers, quiet }. Asks what there is to ask of it, and
+        // gives what seals it: the text and the organiser's list, as the server takes them.
+        async function ready({ id, base, words, people, readers, quiet }, said, asks) {
+            const event = base && base.event;
+            if (base) judge(base, readers, words, said, asks);
+            const less = Boolean(event) && event.readers === 'server' && readers === 'nobody';
+            const to = await targets([...new Set([me, ...people])].filter((one) => !(said.out || []).includes(one)),
+                { list: base && base.list, readers, less, quiet }, said, asks);
+            return async () => {
+                const number = event ? event.revision + 1 : 1;
+                const savedAt = now();
+                const all = to.map((person) => person.id);
+                const text = await keys.seal('event', { ...words, people: words.people_visible ? all : null }, {
+                    owner: me, subject: id, number, copies: MARK[readers], savedAt,
+                    people: to.filter((one) => one.sha384),
+                });
+                return { sha384: text.sha384, body: {
+                    text: text.text, sender_key_sha384: text.keys[me].key_sha384,
+                    copies: { shown: readers, before: event ? event.readers : null, key: text.key },
+                    people: all.map((one) => ({ id: one, ...(text.keys[one] || {}) })),
+                    list: await listOf(event, { id, number, sha384: text.sha384, savedAt }, to),
+                    times: words.months ? [] : words.times, months: words.months, state: words.state,
+                    vote_ends: words.vote_ends, all_day: words.all_day, people_visible: words.people_visible,
+                    ...(event ? { revision: event.revision, text_sha384: event.text_sha384 } : {}),
+                } };
+            };
+        }
+        async function listOf(event, { id, number, sha384, savedAt }, to) {
+            const its = event ? event.list.number + 1 : 1;
+            const words = { revision: number, text: sha384, people: to.map((one) => [one.id, one.sha384]) };
+            const { text, keys: { [me]: ownWrap } } = await keys.seal('list', words, {
+                owner: me, subject: id, number: its, copies: 0, savedAt, people: [{ id: me }],
+            });
+            return { text, number: its, own_key: ownWrap, before: event ? event.list.text_sha384 : null };
+        }
+
+        // What has to be asked of a change of `base`, whoever is in it.
+        function judge(base, readers, words, said, asks) {
+            if (doubted(base, 'readers')) throw problem('readers');
+            if (base.why === 'locked') throw problem('locked');
+            const { event } = base;
+            const lost = !base.words || doubted(base, 'older');
+            if (lost && !said.over) asks.push({ what: 'over', why: base.why || 'older' });
+            if (event.readers === 'server' && readers === 'nobody' && !said.fewer) asks.push({ what: 'fewer' });
+            if (event.people.length > 1 && event.people_visible !== words.people_visible && !said.seen) {
+                asks.push({ what: words.people_visible ? 'shown' : 'hidden' });
+            }
+        }
+
+        /*
+         * One save. `plan(base, said, asks)` gives the event as it is to be, as ready() takes it, with the events that
+         * go with the save (`drops`) and its series as that is to be (`series`). `wish` says what is wanted, so that a
+         * save whose answer was lost is known again: is it there, it is not sent twice, and what was changed since is
+         * saved over it.
+         */
+        async function put(id, base, wish, plan, said, again = false) {
+            await ownKey();
+            const lost = unsure.get(id);
+            if (lost) {
+                const there = await stored(id, lost.sha384);
+                if (there && lost.wish === wish) return done(id, there.revision, lost.sha384);
+                if (there) [base] = await open([there]);
+                unsure.delete(id);
+            }
+            const asks = [];
+            const to = plan(base, said, asks);
+            const seal = await ready({ id, base, ...to }, said, asks);
+            const sealSeries = to.series && !base ? await ready(to.series, said, asks) : null;
+            if (asks.length) return { asks };
+            const { body, sha384 } = await seal();
+            if (sealSeries) Object.assign(body, {
+                series: { id: to.series.id, ...(await sealSeries()).body }, replaces: to.words.replaces,
+            });
+            try {
+                if (base) await api('PUT', `/calendar/events/${id}`, { ...body, drops: to.drops || [] });
+                else await api('POST', '/calendar/events', { ...body, id });
+            } catch (error) {
+                const asked = refused(error, said);
+                if (asked) return asked;
+                if (error.reason === 'keys_changed' && !(error.people || []).includes(me) && !again) {
+                    return put(id, base, wish, plan, said, true);
+                }
+                if (error.status) throw error;
+                unsure.set(id, { sha384, wish });
+                if (!await stored(id, sha384)) {
+                    unsure.delete(id);
+                    throw error;
+                }
+            }
+            return done(id, base ? base.event.revision + 1 : 1, sha384);
+        }
+        // The event, where the server has the text of a save that got no answer.
+        async function stored(id, sha384) {
+            let got;
+            try {
+                got = await api('POST', '/calendar/read', { ids: [id] });
+            } catch (error) {
+                throw problem('unknown', error);
+            }
+            return got.events.find((event) => event.text_sha384 === sha384);
+        }
+        function done(id, revision, sha384) {
+            unsure.delete(id);
+            remember.set(`event ${me} ${id}`, [revision, sha384]);
+            changed(id);
+            return { id };
+        }
+        // Who cannot be in the event any more comes back as a question.
+        function refused(error, said) {
+            const what = { not_invited: 'out', has_left: 'left' }[error.reason];
+            const people = (error.people || []).filter((id) => !(said.out || []).includes(id));
+            return what && people.length ? { asks: [{ what, people }] } : null;
+        }
+
+        /*
+         * `draft`: { id, base, title, text, place, when, state, vote_ends, people_visible, may_propose, people,
+         * readers, months, series, quiet }. `base` is the sheet it changes; `series` is { sheet, start } for an event
+         * that is to stand for one time of a series. `quiet` asks nothing about keys, and gives none where there is a
+         * question.
+         */
+        function save(draft, said = {}) {
+            const { id, base = null, people, readers, quiet, series } = draft;
+            const wish = JSON.stringify({ ...draft, base: null, series: series ? series.start : null });
+            return put(id, base, wish, (now_, answers, asks) => ({
+                ...written(draft, now_, answers, asks), people, readers, quiet,
+                series: series && {
+                    ...asIs(series.sheet), words: withTime(series.sheet.words, series.start, ON_ITS_OWN),
+                },
+            }), said);
+        }
+        const asIs = (sheet) => ({
+            id: sheet.event.id, base: sheet, readers: sheet.event.readers,
+            people: sheet.event.people.map((one) => one.id),
+        });
+
+        // The words of a draft, and which events of its series go. The times stay as they are saved while nobody
+        // changed when it is.
+        function written(draft, base, said, asks) {
+            const had = base && base.words;
+            const moved = new Map((base && base.event.moved) || []);
+            const untouched = had && same(draft.when, had.when)
+                && (draft.state === had.state || draft.state === 'cancelled');
+            const when = untouched ? had.when : draft.when.map(spelt);
+            if (draft.state === 'vote' && !untouched) when.sort((a, b) => timesOf([a])[0][0] - timesOf([b])[0][0]);
+            const times = untouched ? had.times : timesOf(when, new Set(moved.keys()));
+            if (had && !untouched && !said.times && !agrees(had)) asks.push({ what: 'times' });
+            const kept = new Set(times.filter((time) => time[2] === ON_ITS_OWN).map((time) => time[0]));
+            const drops = [...moved].filter(([start]) => !kept.has(start)).map(([, event]) => event);
+            if (drops.length && !said.back) asks.push({ what: 'back', count: drops.length });
+            const its = draft.series;
+            const part = base ? base.event
+                : { series: its ? its.sheet.event.id : null, replaces: its ? its.start : null };
+            return { drops, words: {
+                title: draft.title, text: draft.text, place: draft.place, when, times, months: draft.months || null,
+                all_day: Boolean(when[0].allDay), people_visible: draft.people_visible, may_propose: draft.may_propose,
+                state: draft.state, vote_ends: draft.state === 'vote' ? draft.vote_ends : null,
+                series: part.series, replaces: part.replaces,
+            } };
+        }
+
+        // The draft that saves a sheet as it is, with `changes`.
+        function draftOf(sheet, changes = {}) {
+            const { words } = sheet;
+            if (!words) throw problem(sheet.why === 'locked' ? 'locked' : 'unopened');
+            const { title, text, place, when, state, vote_ends, people_visible, may_propose, months } = words;
+            return { ...asIs(sheet), title, text, place, when, state, vote_ends, people_visible, may_propose, months,
+                ...changes };
+        }
+
+        // The words of a series whose time `start` is left out, has an event of its own, or takes place again.
+        function withTime(words, start, what) {
+            if (!words || !words.times.some((time) => time[0] === start)) throw problem('unopened');
+            if (!workable(words)) throw problem('strange');
+            const [entered] = words.when;
+            const day = entered.allDay ? new Date(start * 1000).toISOString().slice(0, 10)
+                : T.local(start * 1000, entered.zone).day;
+            const without = (entered.without || []).filter((one) => one !== day);
+            return { ...words, when: [spelt({ ...entered, without: what === LEFT_OUT ? [...without, day] : without })],
+                times: words.times.map((time) => (time[0] === start ? [time[0], time[1], what] : time)) };
+        }
+        // One time of a series does not take place, whether it had an event of its own or not; or it does again.
+        const setTime = (sheet, start, what, said = {}) => put(sheet.event.id, sheet, JSON.stringify([start, what]),
+            (base) => ({ ...asIs(base), words: withTime(base.words, start, what),
+                drops: (base.event.moved || []).filter((one) => one[0] === start).map((one) => one[1]) }), said);
+
+        // The event's key for people in it who have none that opens it, over the text this page has opened. Nothing but
+        // the organiser's list is sealed anew.
+        async function giveKeys(sheet, ids, said = {}) {
+            const { event } = sheet;
+            if (sheet.by !== 'key' || !sheet.list) return save(draftOf(sheet), said);
+            if (doubted(sheet, 'readers')) throw problem('readers');
+            const asks = [];
+            const all = await targets(ids, { list: null, readers: 'nobody' }, said, asks);
+            if (asks.length) return { asks };
+            const to = all.filter((one) => one.id !== me && one.sha384);
+            if (!to.length) return { id: event.id };
+            const wraps = await keys.again('event', { text: event.text, key: event.key, sender: event.sender_key },
+                placeOf(event), to);
+            const hashes = { ...sheet.list, ...Object.fromEntries(to.map((one) => [one.id, one.sha384])) };
+            const listed = event.people.map(({ id }) => ({ id, sha384: hashes[id] || null }))
+                .sort((a, b) => (a.id < b.id ? -1 : 1));
+            await api('POST', `/calendar/events/${event.id}/people`, {
+                revision: event.revision, text_sha384: event.text_sha384, sender_key_sha384: (await ownKey()).sha384,
+                copies: { shown: event.readers }, people: to.map(({ id }) => ({ id, ...wraps[id] })),
+                list: await listOf(event, {
+                    id: event.id, number: event.revision, sha384: sheet.sha384, savedAt: now(),
+                }, listed),
+            });
+            changed(event.id);
+            return { id: event.id };
+        }
+
+        // Cancelled for everybody at once, by the vault; then in the organiser's own words where they can be sealed. A
+        // series takes along the events that stand for its times.
+        async function cancel(sheet, said = {}) {
+            const { event, words } = sheet;
+            if (event.state !== 'cancelled') {
+                await api('POST', `/calendar/events/${event.id}/cancel`);
+                changed(event.id);
+            }
+            for (const [, id] of event.moved || []) {
+                const got = await cancel(await readOne(id), said);
+                if (got.asks) return got;
+            }
+            if (!words || doubted(sheet, 'readers') || !await keys.own()) return { id: event.id, by: 'vault' };
+            if (words.state === 'cancelled') return { id: event.id };
+            return save(draftOf(sheet, { state: 'cancelled', vote_ends: null, quiet: true }), { ...said, over: true });
+        }
+
+        // Gone for everybody. One that stands for a time of a series goes with a save of the series, which leaves that
+        // time out.
+        async function remove(sheet, said = {}) {
+            const { event } = sheet;
+            if (event.series) return setTime(await readOne(event.series), event.replaces, LEFT_OUT, said);
+            await api('DELETE', `/calendar/events/${event.id}`);
+            changed(event.id);
+            return { id: event.id };
+        }
+
+        // ---- the invited ----
+
+        /*
+         * `answer`: { answer, time, text, proposes }. Whoever has a key writes a sealed note with it, also an empty
+         * one, so that the answer is theirs. Who can open the note is what the event's own text says.
+         */
+        async function answer(sheet, { answer: word, time = ALL, text = '', proposes = null }, said = {}) {
+            const { event } = sheet;
+            if (sheet.why === 'locked') throw problem('locked');
+            const own = await keys.own();
+            const organiser = own && (await publicKeys([event.organiser]))[event.organiser];
+            let note = null;
+            if (organiser) {
+                if (!sheet.words) throw problem('unopened');
+                if (doubted(sheet, 'readers')) throw problem('readers');
+                const came = event.sender_key ? (await keys.look(event.sender_key)).sha384 : null;
+                const known = came === organiser.sha384 || (!came && !text && !proposes);
+                if (!known && said.organiser !== organiser.sha384) {
+                    return { asks: [{ what: 'organiser', key: organiser }] };
+                }
+                const number = event.mine.answers + 1;
+                const made = await keys.seal('note', { answer: word, time, revision: event.revision, text, proposes }, {
+                    owner: me, subject: event.id, number, copies: sheet.copies, savedAt: now(),
+                    people: [{ id: event.organiser, point: organiser.point }, { id: me }],
+                });
+                note = {
+                    text: made.text, number, organiser_key: made.keys[event.organiser], own_key: made.keys[me],
+                    copies: { shown: event.readers, key: made.key },
+                };
+            } else if (text || proposes) {
+                throw problem('no_note');
+            }
+            try {
+                await api('PUT', `/calendar/events/${event.id}/answer`, {
+                    revision: event.revision, text_sha384: sheet.sha384 || event.text_sha384, answer: word, time, note,
+                });
+            } catch (error) {
+                // They have a key by now, and this page does not have it open.
+                if (error.reason === 'note_needed' && !own) throw problem('locked', error);
+                if (error.status || !await arrived(event, word, time)) throw error;
+            }
+            changed(event.id);
+            return { id: event.id };
+        }
+        // Whether the server has an answer to which none came.
+        async function arrived(event, word, time) {
+            let got;
+            try {
+                got = await api('POST', '/calendar/read', { ids: [event.id] });
+            } catch (error) {
+                throw problem('unknown', error);
+            }
+            const mine = got.events.flatMap((one) => one.people).find((person) => person.id === me);
+            return Boolean(mine) && mine.answers.some((one) => one.answer === word && one.time === time
+                && one.number > event.mine.answers);
+        }
+
+        /*
+         * What was written to the answers, for the organiser all of it, for anybody else their own: { person, time,
+         * answer, text, proposes, why, differs }. `differs`: the note says something else than the vault does, or was
+         * written with another key than the event was wrapped for.
+         */
+        async function notes(sheet) {
+            const path = `/calendar/events/${sheet.event.id}/notes`;
+            const found = [];
+            for (let after = null, first = true; first || after; first = false) {
+                const got = await api('GET', after ? `${path}?after=${after}` : path);
+                found.push(...got.notes);
+                after = got.more;
+            }
+            const own = await keys.own();
+            return Promise.all(found.map((note) => openNote(sheet, note, own)));
+        }
+        async function openNote(sheet, note, own) {
+            const { person, time, answer: word } = note;
+            const out = { person, time, answer: word, text: null, proposes: null, why: null, differs: false };
+            if (!own || note.key_sha384 !== own.sha384) return { ...out, why: own ? 'no_key' : 'locked' };
+            try {
+                const { text, key, sender_key: sender } = note;
+                const { words, copies } = await keys.open('note', { text, key, sender },
+                    { owner: person, subject: sheet.event.id, number: note.number });
+                const had = sheet.list && person !== me ? sheet.list[person] : null;
+                const differs = !same([words.answer, words.time, words.revision, copies],
+                    [word, time, note.revision, MARK[note.readers]])
+                    || Boolean(had && had !== (await keys.look(note.sender_key)).sha384);
+                return { ...out, text: words.text, proposes: words.proposes, differs };
+            } catch (error) {
+                if (!error.why) throw error;
+                return { ...out, why: error.why };
+            }
+        }
+
+        const tell = (method, what) => async (id, body) => {
+            await api(method, `/calendar/events/${id}/${what}`, body);
+            changed(id);
+            return { id };
+        };
+
+        return Object.freeze({
+            read, readOne, open, save, draftOf, setTime, giveKeys, cancel, remove, answer, notes,
+            leave: tell('POST', 'leave'),
+            comeBack: tell('POST', 'come-back'),
+            keepMine: tell('PUT', 'mine'),                              // { shows_as, reminder_minutes }
+            left: async () => (await api('GET', '/calendar/left')).events,
+            busy: async ({ people, from, to, without = null }) => (
+                await api('POST', '/calendar/busy', { people, from, to, without })).people,
+            newId: () => crypto.randomUUID(),
+        });
+    }
+
+    window.CalendarDesk = Object.freeze({ make, timesOf, spelt, agrees, workable, TAKES_PLACE, LEFT_OUT, ON_ITS_OWN });
+}());

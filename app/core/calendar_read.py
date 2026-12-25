@@ -148,7 +148,7 @@ def _whole(db, user, ids, scope: str) -> List[dict]:
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPastPerson, CalendarPerson, CalendarTime, User
     events = {e.id: e for e in db.query(CalendarEvent).filter(CalendarEvent.id.in_(ids))}
     own = [id_ for id_, event in events.items() if event.organiser_id == user.id]
-    people, times, answers, left = ({id_: [] for id_ in ids} for _ in range(4))
+    people, times, answers, left, moved = ({id_: [] for id_ in ids} for _ in range(5))
     # Only the reader's own key is read: those of 200 people are many.
     mine = {p.event_id: p for p in db.query(CalendarPerson).filter(
         CalendarPerson.event_id.in_(ids), CalendarPerson.user_id == user.id)}
@@ -166,6 +166,9 @@ def _whole(db, user, ids, scope: str) -> List[dict]:
             CalendarPastPerson.event_id.in_(own), CalendarPastPerson.left_with.isnot(None)).order_by(
             CalendarPastPerson.since, CalendarPastPerson.user_id):
         left[row.event_id].append(row)
+    for row in db.query(CalendarEvent.series_id, CalendarEvent.replaces, CalendarEvent.id).filter(
+            CalendarEvent.series_id.in_(own)).order_by(CalendarEvent.replaces):
+        moved[row.series_id].append([cf.seconds(row.replaces), str(row.id)])
     listed = {row.user_id for rows in (*people.values(), *left.values()) for row in rows}
     named = contacts.names_shown(db, user, [str(i) for i in listed], contacts.policy(db), scope=scope)
     names = {id_: name if named is None or str(id_) in named or id_ == user.id else None
@@ -175,15 +178,15 @@ def _whole(db, user, ids, scope: str) -> List[dict]:
     new = {row.user_id for id_ in own for row in people[id_] if keys.get(row.user_id) not in (None, row.key_sha384)}
     may = cal.in_reach(db, user, new, scope, in_it=True)
     keys = {id_: key for id_, key in keys.items() if id_ not in new or id_ == user.id or str(id_) in may}
-    return [_event(user, events[id_], mine[id_], people[id_], times[id_], answers[id_], left[id_], names, keys)
-            for id_ in ids]
+    return [_event(user, events[id_], mine[id_], people[id_], times[id_], answers[id_], left[id_], moved[id_], names,
+                   keys) for id_ in ids]
 
 
-def _event(user, event, mine, people, times, answers, left, names, keys) -> dict:
+def _event(user, event, mine, people, times, answers, left, moved, names, keys) -> dict:
     """One event as ``user`` sees it. The others in it and what they answered: the organiser always, the invited where
     the organiser lets them, but for answers from before that. The organiser alone is told how many there are where
-    they are hidden, who left, and who has no key that opens the event (``stale``: they have an encryption key, and the
-    event was not wrapped for that one)."""
+    they are hidden, who left, who has no key that opens the event (``stale``: they have an encryption key, and the
+    event was not wrapped for that one), and which events stand for times of it (``moved``)."""
     own = event.organiser_id == user.id
     seen = {row.user_id for row in people} if own or event.people_visible else {user.id, event.made_by}
     said: Dict[uuid.UUID, list] = {}
@@ -209,7 +212,7 @@ def _event(user, event, mine, people, times, answers, left, names, keys) -> dict
                    for row in people if row.user_id in seen],
         "invited": sum(row.user_id != event.made_by for row in people) if own or event.people_visible else None,
         "mine": {"shows_as": mine.shows_as, "reminder_minutes": mine.reminder_minutes, "answers": mine.answer_no},
-        **({"left": [{"id": str(row.user_id), "name": names.get(row.user_id)} for row in left],
+        **({"left": [{"id": str(row.user_id), "name": names.get(row.user_id)} for row in left], "moved": moved,
             "list": {"number": event.list_number, "text": _b64(event.list_text), "text_sha384": event.list_sha384,
                      "key": event.list_key, "key_sha384": event.list_key_sha384,
                      "sender_key": event.list_sender_key}} if own else {}),

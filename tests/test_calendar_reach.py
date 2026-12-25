@@ -471,6 +471,13 @@ def test_one_time_of_a_series_that_was_cancelled_is_not_moved(w):  # noqa: F811
     assert _refused(_move, w, w.ada, series, 1, in_series=[w.bob]) == (409, "cancelled")
 
 
+def test_only_the_organiser_is_told_which_events_stand_for_times_of_a_series(w):  # noqa: F811
+    series = _create(w, w.ada, w.bob, times=WEEKLY).id
+    alone = _move(w, w.ada, series, 1, w.bob, in_series=[w.bob]).id
+    assert _one(w, w.ada, series)["moved"] == [[cf.seconds(WEEKLY[1][0]), str(alone)]]
+    assert _one(w, w.ada, alone)["moved"] == [] and "moved" not in _one(w, w.bob, series)
+
+
 def test_an_event_says_when_it_was_changed_last(w):  # noqa: F811
     done = _create(w, w.ada, w.bob)
     for change in (lambda: _change(w, w.ada, done.id, 1, w.bob), lambda: _cancelled(w, done.id)):

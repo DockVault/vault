@@ -101,14 +101,13 @@
         async function seal(kind, words, place) {
             await opened();
             const block = window.CalendarText.block(kind, words, place);
+            const meant = JSON.stringify(window.CalendarText.read(kind, block).words);
             const raw = crypto.getRandomValues(new Uint8Array(KEY_BYTES));
             try {
                 const sealed = (await lib.encryptFileV2(block, await contentKey(raw), slots(place))).bytes;
                 const keys = await wrapped(kind, raw, sealed, place, place.people);
                 const again = await open(kind, { text: base64(sealed), key: keys[me].key }, place);
-                if (JSON.stringify(again.words) !== JSON.stringify(words) || again.copies !== place.copies) {
-                    throw problem('damaged');
-                }
+                if (JSON.stringify(again.words) !== meant || again.copies !== place.copies) throw problem('damaged');
                 return {
                     text: base64(sealed), sha384: again.sha384, keys, key: place.copies === 1 ? base64(raw) : null,
                 };
