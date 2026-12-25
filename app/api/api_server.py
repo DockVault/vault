@@ -37998,8 +37998,8 @@ def _record_whether_addresses_are_kept(bootstrap_status):
 
 def _drop_the_places_of_an_earlier_start():
     """In a vault that keeps no addresses, or did before: the counts and locks by place an earlier start left, which the
-    keys of this one can no longer meet (app/core/sign_in_lockout.py drop_places). Never stops the start: the pruner
-    drops them within a day."""
+    keys of this one can no longer meet (app/core/sign_in_lockout.py drop_places). Never stops the start: the pass that
+    runs every five minutes drops them too (prune_stale)."""
     from app.core import address_removal
     from app.core.database import get_db_context
     from app.core.sign_in_lockout import drop_places
@@ -38609,7 +38609,10 @@ async def lifespan(app: FastAPI):
         from app.sftp.host_key import ensure_host_key
         ensure_host_key(settings.sftp_host_key_path)
         # In a vault that keeps no addresses: the keys of the stand-ins its counts by place use, made here, in memory
-        # only, and given to the SFTP server and the administration on demand (app/core/addresses.py).
+        # only, and given to the SFTP server and the administration on demand (app/core/addresses.py). What an earlier
+        # start counted by place goes first: an SFTP server that runs already counts under the new key from here on.
+        if not _boot_done:
+            _drop_the_places_of_an_earlier_start()
         addresses.serve()
         _verify_encryption_key_canary()     # refuse to boot under a mismatched ENCRYPTION_KEY, BEFORE any seal migration
         if _boot_done:
@@ -38670,7 +38673,6 @@ async def lifespan(app: FastAPI):
             # Whether this vault keeps client addresses is recorded, and a change of it said in Activity
             # (app/core/address_removal.py).
             _record_whether_addresses_are_kept(_admin_bootstrap_status)
-            _drop_the_places_of_an_earlier_start()
             # A run of the administration on demand another start left open is closed (app/core/admin_run.py).
             _close_an_administration_left_open()
             # While this release holds state an earlier one would open again (the records just written, .env, the

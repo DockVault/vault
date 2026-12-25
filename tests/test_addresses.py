@@ -301,6 +301,28 @@ def test_an_answer_whose_time_ends_on_its_way_is_asked_for_again(on, clock, monk
     assert addresses.throttle_subject(V4) == addresses._stand_in(keys[1].current, V4) and answers == []
 
 
+def _called_in(path, function):
+    """The calls ``function`` makes by name, in the order they stand in the source."""
+    tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
+    (it,) = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == function]
+    calls = sorted((n for n in ast.walk(it) if isinstance(n, ast.Call)), key=lambda n: (n.lineno, n.col_offset))
+    return [ast.unparse(n.func) for n in calls]
+
+
+@pytest.mark.parametrize("path, function, in_this_order", [
+    ("app/api/api_server.py", "lifespan", ["initialize_runtime", "init_db", "_drop_the_places_of_an_earlier_start",
+                                           "addresses.serve", "_record_whether_addresses_are_kept"]),
+    ("app/api/api_server.py", "_on_demand_administration_lifespan", ["initialize_runtime", "addresses.follow"]),
+    ("app/sftp/sftp_server.py", "start_sftp_server", ["initialize_runtime", "addresses.follow"]),
+], ids=["the web process", "the administration on demand", "the SFTP server"])
+def test_each_process_makes_or_follows_the_keys_as_it_starts(path, function, in_this_order):
+    """Without these calls nothing else would fail: a quiet process would keep a key for longer than its day, and the
+    Users page would show locks by place of an earlier start. The web process drops those before it gives a new key
+    out, or it would drop what an SFTP server counted under that one meanwhile."""
+    called = [name for name in _called_in(path, function) if name in in_this_order]
+    assert called == in_this_order
+
+
 def test_nothing_starts_where_addresses_are_kept(off):
     before = threading.active_count()
     addresses.follow()
