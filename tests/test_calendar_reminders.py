@@ -376,6 +376,17 @@ def test_a_device_is_reminded_for_as_long_as_it_says_and_no_message_goes_there(t
         assert pn._devices(db, [told.bob], before(10), second_factor_only=False) == []
 
 
+def test_nothing_is_sent_that_has_less_than_a_second_left(told, monkeypatch):
+    """The push service would keep a notice with no time left for whoever is connected at that moment only."""
+    _phone(told, told.bob)
+    id_ = _event(told, told.bob)
+    _mine(told, told.ada, id_, -1)
+    told.look(before(10))
+    (job,) = told.jobs
+    monkeypatch.setattr(pn.time, "time", lambda: job.until - 0.5)
+    assert told.deliver(before(-5)) == []
+
+
 def test_no_device_is_told_while_a_page_is_in_front_of_the_person(told):
     _event(told, told.bob)
     phones = [_phone(told, who) for who in (told.ada, told.bob)]

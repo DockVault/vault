@@ -53,13 +53,14 @@ def browser_context_args(browser_context_args):
 class Page:
     """The page of ``name``, on Monday 1 March 2027 at eight."""
 
-    def __init__(self, people, name):
+    def __init__(self, people, name, started=True):
         self.people, self.page, self.name = people, people.page, name
         self.root = self.page.locator("#calendar-root")
         self.window = self.page.locator(".cal-window")
         self.beside = self.page.locator(".cal-beside")
         self.page.evaluate(APP, [name, people.id[name]])
-        self.page.evaluate("() => Calendar.start()")
+        if started:
+            self.page.evaluate("() => Calendar.start()")
 
     def open(self):
         self.page.evaluate("() => Calendar.openPage()")
@@ -404,6 +405,13 @@ def test_what_begins_soon_is_said_with_its_title_wherever_the_person_is(people, 
     page.titled("Lunch")
     expect(toast).to_have_count(0)
     assert people.page.evaluate("() => window.said") == ["to calendar"]
+
+
+def test_what_begins_soon_may_come_before_the_page_knows_there_is_a_calendar(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob", started=False)
+    _reminds(page, id_)
+    _corner(page, "Lunch, in 10 minutes")
 
 
 def test_with_the_key_locked_what_begins_soon_is_said_without_a_title(people):  # noqa: F811
