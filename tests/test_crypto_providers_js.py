@@ -66,6 +66,7 @@ UNLISTED = {
     # A note's wrap is bound to the hash of the text its key opens.
     "wrap.note": {"hash": "SHA-384"},
     "wrap.notelink": {"hash": "SHA-384"},
+    "wrap.notecopy": {"hash": "SHA-384"},
 }
 
 # A use whose suite the registry still reserves: the code is here, and nothing reaches it until the registry says so.
@@ -685,7 +686,7 @@ def test_the_client_names_a_use_at_every_call_and_every_use_is_named(seen):
     # So do the wraps of notes, one use for each key type.
     (table,) = re.findall(r"V4_WRAPS = Object\.freeze\(\{(.*?)\n        \}\)", source, flags=re.S)
     wraps = re.findall(r"\[(0x[0-9a-f]{4}), '([^']*)', (?:'([^']*)'|this\.(\w+))\]", table)
-    assert len(wraps) == 4 == table.count("0x"), table
+    assert len(wraps) == 5 == table.count("0x"), table
     for number, name, label, constant in wraps:
         suite = crypto_suites.REGISTRY.by_name(seen["selection"]["table"][name]["suite"])
         label = label or re.search(rf"this\.{constant} = '([^']*)';", source).group(1)

@@ -125,7 +125,8 @@ level before it in the list; the order is the list's, never the names'.
 
 Every wrap that names a `key_suite`, in use or reserved, is ranked in one level. The shipped levels
 are `p384-v1` (version-1 wraps, read and never written), `p384-v2` (the wraps this build writes for a vault),
-`note-p384-v4` (those it writes for a note), `mlkem1024-p384-v3` (a vault's hybrid wraps, read and not yet written)
+`note-p384-v4` (those it writes for a note), `note-copy-p384-v4` (a copy of a note for somebody else, read and not yet
+written), `mlkem1024-p384-v3` (a vault's hybrid wraps, read and not yet written)
 and `note-mlkem1024-p384-v4` (a note's). A new level is added where it ranks. The settings of the crypto policy name
 the levels of a vault's keys alone (section 8).
 
@@ -324,8 +325,10 @@ key, and any new column that stores one, also needs its entry in `app/core/crypt
 **The purposes of the `DVZ2` family.** A payload that begins with `DVZ2` says in its sixth byte what it is for. This is the
 one list of those bytes. A number has one meaning in every version and is never given again; a new one takes the next
 free line here and comes with a new version of its header (`vault-client-crypto-errors-v1.md`, the amendment of
-2026-11-25). `tests/test_crypto_suites_drift.py` holds the list to the registry. A number of the second list is held:
-nothing writes it, no suite has it and there are no vectors for it, so a reader that meets one refuses it.
+2026-11-25). The numbers `0x0a` to `0x11` are given out by the second list, in any order, and stay in version 4: a
+reader states the kind it expects, so a release without that kind has no place it would read one of them from.
+`tests/test_crypto_suites_drift.py` holds the list to the registry. A number of the second list is held: nothing writes
+it, no suite has it and there are no vectors for it, so a reader that meets one refuses it.
 
 | Purpose | Kind | Versions |
 |---|---|---|
@@ -338,6 +341,7 @@ nothing writes it, no suite has it and there are no vectors for it, so a reader 
 | `0x07` | `wrap-proofkey` | 2 |
 | `0x08` | `wrap-note` | 4 |
 | `0x09` | `wrap-notelink` | 4 |
+| `0x0f` | `wrap-notecopy` | 4 |
 
 | Held | For | Subject, recipient and number | Text it opens |
 |---|---|---|---|
@@ -346,7 +350,6 @@ nothing writes it, no suite has it and there are no vectors for it, so a reader 
 | `0x0c` | A person's own calendar: the names of their kinds of event, and which event has which. | the person; the person; the revision | `DVB1` |
 | `0x0d` | A copy of a key for the vault itself. | | |
 | `0x0e` | A copy of a key for a key the organisation holds outside the vault. | | |
-| `0x0f` | A copy of a note sent to another person. | | `DVN1` |
 | `0x10` | A share of a key that is released in a compliance case. | | |
 | `0x11` | Who is in an event, and for which key each of them was wrapped, for its organiser alone. | the event; its organiser; the list's own number | `DVR1` |
 

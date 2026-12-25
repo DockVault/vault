@@ -1,0 +1,918 @@
+{
+  "schema": "dockvault-crypto-vector-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "a copy of a note encrypted for somebody else v1",
+  "spec": "docs/design/vault-note-encryption-v1.md",
+  "fixture_id": "note-copy-v1",
+  "source_paths": [
+    "tests/note_reference.py"
+  ],
+  "description": [
+    "Keys of copies of notes, each wrapped by a sender for a recipient. inputs holds what the recipient's caller",
+    "states and is served: suite, the copy's id, the recipient's id, the revision, the recipient's key by its name in",
+    "keys, the sender's public key by its name, or as the bytes themselves, the wrap in base64 and the sealed text in",
+    "hex. drawn holds what the sender drew; a real one draws it fresh. K is what the wrap gives. refusals are what the",
+    "reader answers when the inputs named there take the place of the first case's own, and the step that answers."
+  ],
+  "keys": [
+    {
+      "name": "owner P-384",
+      "type": "p384",
+      "scalar": [
+        "67d8ae37c788352567d2d2daf27334ae9a6753b9c8f59b0b27ab8f8f68c35bedd52832ed17c4899909d99eafcfab",
+        "205a"
+      ],
+      "pkcs8": [
+        "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b020101043067d8ae37c788352567d2d2",
+        "daf27334ae9a6753b9c8f59b0b27ab8f8f68c35bedd52832ed17c4899909d99eafcfab205aa16403620004bf2f6b",
+        "892207d1f5776b219ef474d7a632e10fdbb0172ec27300c525b31698dc8cace0343eea95c63d84c85ffa9df8d03f",
+        "e5e007884e034dde275762175fd7ed6e9d15d05a945b2ce302d9934d19530bf3d6b831c65e7dbfe016b3903da130",
+        "90"
+      ],
+      "public_key": [
+        "04bf2f6b892207d1f5776b219ef474d7a632e10fdbb0172ec27300c525b31698dc8cace0343eea95c63d84c85ffa",
+        "9df8d03fe5e007884e034dde275762175fd7ed6e9d15d05a945b2ce302d9934d19530bf3d6b831c65e7dbfe016b3",
+        "903da13090"
+      ]
+    },
+    {
+      "name": "another person P-384",
+      "type": "p384",
+      "scalar": [
+        "abed1de192cc4f7017d6018974f090604d0d30777aa4135e03ced6d83a208161b32ea903c44ce8b9116398e443b6",
+        "1872"
+      ],
+      "pkcs8": [
+        "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b0201010430abed1de192cc4f7017d601",
+        "8974f090604d0d30777aa4135e03ced6d83a208161b32ea903c44ce8b9116398e443b61872a164036200045fc94f",
+        "9a573502c3894a71acc4a2e6737b11ed50a5f5d09f26f8a35a631b38f23d32e6ab779e11b51ea8594441febdd1b1",
+        "b296370acbf327b6e05f83e444397a4d161d537eedf71adcf1f60854e9a86040b43398657abc0eddfc22fa189c92",
+        "f9"
+      ],
+      "public_key": [
+        "045fc94f9a573502c3894a71acc4a2e6737b11ed50a5f5d09f26f8a35a631b38f23d32e6ab779e11b51ea8594441",
+        "febdd1b1b296370acbf327b6e05f83e444397a4d161d537eedf71adcf1f60854e9a86040b43398657abc0eddfc22",
+        "fa189c92f9"
+      ]
+    },
+    {
+      "name": "a stranger P-384",
+      "type": "p384",
+      "scalar": [
+        "484b7eb180736a8eed1840ca34be2cbc9da74cc3e9ecbdf71c03ff49d3db1a3b9d5d93d99b69bbeac7e47fc439e9",
+        "d16e"
+      ],
+      "pkcs8": [
+        "3081b6020100301006072a8648ce3d020106052b8104002204819e30819b0201010430484b7eb180736a8eed1840",
+        "ca34be2cbc9da74cc3e9ecbdf71c03ff49d3db1a3b9d5d93d99b69bbeac7e47fc439e9d16ea16403620004df79ae",
+        "1c8f657f1e2640793f6f0502325bf66a410db781a19934f878429b6784fb4af4a1ce09ec6f5cafc085b2c13c54a3",
+        "ae5aef92aec9b52b528b77b50754c755342fbd9c7fc85336facb5916e9f97ff19b3b53a6d7985cee2012a942647a",
+        "95"
+      ],
+      "public_key": [
+        "04df79ae1c8f657f1e2640793f6f0502325bf66a410db781a19934f878429b6784fb4af4a1ce09ec6f5cafc085b2",
+        "c13c54a3ae5aef92aec9b52b528b77b50754c755342fbd9c7fc85336facb5916e9f97ff19b3b53a6d7985cee2012",
+        "a942647a95"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "a copy for another person",
+      "about": "From one person to another.",
+      "sender": "owner P-384",
+      "K": "f459b36d04ea16f5463271a29501ca18aea7019b5e475e5bbb0b2b80f5992ba7",
+      "drawn": {
+        "one_time_scalar": [
+          "5d843d7eafc411eed246cb105cc8737b6aa02c34132290938a4e379fdd8cb41e89c1591e473774d83fb7e3f1f981",
+          "3df6"
+        ],
+        "wrap_nonce": "a5e3b088e2fca90e42f8738c"
+      },
+      "inputs": {
+        "suite": "0x02c1",
+        "subject_id": "6c586ddd-14eb-40c9-882a-298aa0246cdd",
+        "recipient_id": "0d793432-52c6-4e5d-b675-8ae9552faf5a",
+        "revision": 1,
+        "recipient_key": "another person P-384",
+        "sender_key": "owner P-384",
+        "wrap": [
+          "RFZaMgQPAsEE2QDA925QXaqItPEYUfgULARhHcs9MK6Pcep4H1HMF/l0c47QPWmkGiJm+cfveLmcLMb/m3r5N3YutB9V",
+          "+IiXA04U+HVfG0d/RFN8Q4lF48emEgICyUSaopLSNbH4OHCapeOwiOL8qQ5C+HOMGKRlsEuD+hWmEvGIay2BdfVl98L+",
+          "o1A4acpxRZ7g5Vbng2cuZg5MpMGHjMHbkYr9"
+        ],
+        "sealed": [
+          "44565a3202040000001000001d1f1a1e8aedd5ecd869c0f799eb6b0ee3dd29bd4046a24fdcd0014bd03af179d68b",
+          "d2d804d53f7c7628896813d5c3083ed57f1f15d4b8d767255b4ca8886bd4aeec1e15ddc24e70eb01aa750cc34a7f",
+          "d7560e119054a613a426a17730b1c4abe5918ac008b2f298cad4837fde3c6dadef118db7764936f53b99b5f7660e",
+          "1536b2a12158db75251fc190b573a1fa8309395187831d45a6c58bcf3625a06a5327e74656e5973521c23705be5f",
+          "aac006a9a3fc8740ec2897209f4ec4699dabc4dee2abc74763bdd14bc3c59219fbe58423c32dca9f45acfbe43180",
+          "8243a430866f0a586b3e13fe611cdd3c2ccbad67c3a26fc0b484ee61c9b9ad5973920b192add79731b158fcd087f",
+          "58cc69609c9f05a529a523c9f517a9fc11a1ca3757fe926da8192df8bbd487c8f4a043eca35b080de2eb6078da28",
+          "bab296bd7c9f5a921ec1e455233c0d0fae40c837e5a86e4b201fedc076691d07eb1326b7d606cdf125016ee14cc5",
+          "37ce9131b04a43faea4112a9fc09a318f9ed7e97d694f5ae2cad368f75e0da8701818ab1e9d806769881e75b37f1",
+          "d8c79c4bed169ed53dad136a52db22fc9209425176f262e68539c3855b73785c0402f2b9b5be025e8c83dbb6d274",
+          "cf3b5be88f49c64a2a197fed7df50f3bb42ed9456f0f173d86e6eff9d46e8d785021b7a6977331e71d407065dc11",
+          "02e93cda5ad9c98c6a7693d7f6f6eeb2d7041b0393eebb27f722ade5dde0d2c801a5328f3d628e5836b5577e4c29",
+          "617f54c2a4f54ce116d7cb7314d13d36"
+        ]
+      },
+      "wrap_steps": {
+        "header": "44565a32040f02c1",
+        "context": [
+          "36633538366464642d313465622d343063392d383832612d3239386161303234366364640030643739333433322d",
+          "353263362d346535642d623637352d3861653935353266616635610000000001"
+        ],
+        "one_time_point": [
+          "04d900c0f76e505daa88b4f11851f8142c04611dcb3d30ae8f71ea781f51cc17f974738ed03d69a41a2266f9c7ef",
+          "78b99c2cc6ff9b7af937762eb41f55f88897034e14f8755f1b477f44537c438945e3c7a6120202c9449aa292d235",
+          "b1f838709a"
+        ],
+        "recipient": [
+          "045fc94f9a573502c3894a71acc4a2e6737b11ed50a5f5d09f26f8a35a631b38f23d32e6ab779e11b51ea8594441",
+          "febdd1b1b296370acbf327b6e05f83e444397a4d161d537eedf71adcf1f60854e9a86040b43398657abc0eddfc22",
+          "fa189c92f9"
+        ],
+        "text_sha384": [
+          "e52a555333d993f7bb7d5f4a84ab1e69dbbd9de9dfa4a5f74d3e62b5a498164bf43707089712a3e92f5d6c5d294c",
+          "3c90"
+        ],
+        "info": [
+          "646f636b7661756c742d7a6b2d6e6f74652d636f70792d6b65792d76340036633538366464642d313465622d3430",
+          "63392d383832612d3239386161303234366364640030643739333433322d353263362d346535642d623637352d38",
+          "6165393535326661663561000000000104d900c0f76e505daa88b4f11851f8142c04611dcb3d30ae8f71ea781f51",
+          "cc17f974738ed03d69a41a2266f9c7ef78b99c2cc6ff9b7af937762eb41f55f88897034e14f8755f1b477f44537c",
+          "438945e3c7a6120202c9449aa292d235b1f838709a045fc94f9a573502c3894a71acc4a2e6737b11ed50a5f5d09f",
+          "26f8a35a631b38f23d32e6ab779e11b51ea8594441febdd1b1b296370acbf327b6e05f83e444397a4d161d537eed",
+          "f71adcf1f60854e9a86040b43398657abc0eddfc22fa189c92f904bf2f6b892207d1f5776b219ef474d7a632e10f",
+          "dbb0172ec27300c525b31698dc8cace0343eea95c63d84c85ffa9df8d03fe5e007884e034dde275762175fd7ed6e",
+          "9d15d05a945b2ce302d9934d19530bf3d6b831c65e7dbfe016b3903da13090e52a555333d993f7bb7d5f4a84ab1e",
+          "69dbbd9de9dfa4a5f74d3e62b5a498164bf43707089712a3e92f5d6c5d294c3c90"
+        ],
+        "aad": [
+          "44565a32040f02c136633538366464642d313465622d343063392d383832612d3239386161303234366364640030",
+          "643739333433322d353263362d346535642d623637352d3861653935353266616635610000000001"
+        ],
+        "z": [
+          "be68fd8e9fa97d33246cbb4bcebc2f80474596124d4de92cf2e8d611d4a9f99294b476792ffc7de7074a5c003600",
+          "6b7c"
+        ],
+        "s": [
+          "aa3385f9bd1cc8d5acdc59e641615dc63bc0fe960318a75b4400488a8b93ad771c722a78be04b6a4dce244cfbc00",
+          "0800"
+        ],
+        "wrap_key": "ab36a873399a75c38dae68a3aab7e97b16b284d4541400d27c01bc05b47d10d5",
+        "sealed_key": [
+          "18a465b04b83fa15a612f1886b2d8175f565f7c2fea3503869ca71459ee0e556e783672e660e4ca4c1878cc1db91",
+          "8afd"
+        ]
+      }
+    },
+    {
+      "name": "the same two, the other way",
+      "about": "The recipient writes back.",
+      "sender": "another person P-384",
+      "K": "60211a756efa2acc3f1eb0eb57007827599bef55d5376be98cded3f0cf2daf06",
+      "drawn": {
+        "one_time_scalar": [
+          "e9eba7f27a89b8f61ecaef3b158afac4c6c28f75b421e43aac9c33fc8d2f18f939ce9d97918ccee8c26b3d98b360",
+          "b63c"
+        ],
+        "wrap_nonce": "044652b2e741b1ee17912179"
+      },
+      "inputs": {
+        "suite": "0x02c1",
+        "subject_id": "6c586ddd-14eb-40c9-882a-298aa0246cdd",
+        "recipient_id": "4dcb2c5d-fcaf-44de-986f-e2b3ddffc90a",
+        "revision": 1,
+        "recipient_key": "owner P-384",
+        "sender_key": "another person P-384",
+        "wrap": [
+          "RFZaMgQPAsEEohh89ftXvUAWACswYzrQrFVm3maFFwWxJ8ozPBvKZAgsRWapW3wSQRKMG9t+3huz0biiMFQePVu0qQLt",
+          "sws5Pry1egIYNK8oWmSgpJ0s0TWz4zhgXCOTvhU772WwARJ7BEZSsudBse4XkSF53TADz9ZoKc8SMxyeG0A7dNbibqY+",
+          "f7CDlIGTr8t2g4A9jY7IzJnCDcr+V3b0Duu/"
+        ],
+        "sealed": [
+          "44565a3202040000001000005b1c394e0c3829c07ee7e80c9b048aa38324cee647292e4d9fd5f9443c40ab17bcde",
+          "d50747f61b46bb177901e27f77ceebec79306fd2beeea6761e8a2e1bbe89d99fd335f6645e8f8eb590481678fdbc",
+          "8f3acc333fc5e403a22952730d5302ba923d5da2e0a44a506639283671cca5478499fdbc0c19117d221de3ca2511",
+          "f7957d895f17d5193d9ef5a316036e77993edb5d1585cedf2d3adb5fc5953428adada381fb3f413c31d381206c45",
+          "1047e24d143e1d284dbc49dac884f01da2160f1eead989e0b0ba90a15b0b1b708bfcc1a227ed9f18f93be80f834b",
+          "58d83dfae89e0179f148e2b800faacacddb082cf78222bd2f52ec5a586d5c13d0ef43e8bfb408f3216014aba23cd",
+          "5666e1b51d6138058d9d2b20a99ed72355464579e29c9df4c5d3d2d76d66aecc313b7714684dc1799bcf13f066b9",
+          "12f0b09193f9bc886c2ceed348616946282fb2646a54070a0b42a620aac5278a0eef2fa9aedde454129242f4d257",
+          "0be0adbacbe30a2347ebae585317041ff8d1786c422874d244b0890a4bb04cfb1bc0ffe138f5128f5742f32d72c9",
+          "cf2fbca550ccefa3d1844b94e93d7b04af585fac68f5f33aa89d719694a2ce635ff5ae20f01abf47933c82bb94b6",
+          "d15800daa1ad23833047b9130008b0c7f4f3e50c3f2494e5ca33bbd23ac545502e8003c24c759a8b863140f2b599",
+          "e1ca7b7b484198fc7dd22ac5ace46465ca52e2329b786890efb0fb35984268198dbc81ea527d16022643bb1e6279",
+          "7c7741b29e3f357337e694f08ac0cf47"
+        ]
+      },
+      "wrap_steps": {
+        "header": "44565a32040f02c1",
+        "context": [
+          "36633538366464642d313465622d343063392d383832612d3239386161303234366364640034646362326335642d",
+          "666361662d343464652d393836662d6532623364646666633930610000000001"
+        ],
+        "one_time_point": [
+          "04a2187cf5fb57bd4016002b30633ad0ac5566de66851705b127ca333c1bca64082c4566a95b7c1241128c1bdb7e",
+          "de1bb3d1b8a230541e3d5bb4a902edb30b393ebcb57a021834af285a64a0a49d2cd135b3e338605c2393be153bef",
+          "65b001127b"
+        ],
+        "recipient": [
+          "04bf2f6b892207d1f5776b219ef474d7a632e10fdbb0172ec27300c525b31698dc8cace0343eea95c63d84c85ffa",
+          "9df8d03fe5e007884e034dde275762175fd7ed6e9d15d05a945b2ce302d9934d19530bf3d6b831c65e7dbfe016b3",
+          "903da13090"
+        ],
+        "text_sha384": [
+          "95e7d3ebb9b50a99a83f3965c6f048483a9e18ff4dec2bfa814ec3f1d0cd6d69b3444b4c0ac54111a718dd05d4fb",
+          "717d"
+        ],
+        "info": [
+          "646f636b7661756c742d7a6b2d6e6f74652d636f70792d6b65792d76340036633538366464642d313465622d3430",
+          "63392d383832612d3239386161303234366364640034646362326335642d666361662d343464652d393836662d65",
+          "3262336464666663393061000000000104a2187cf5fb57bd4016002b30633ad0ac5566de66851705b127ca333c1b",
+          "ca64082c4566a95b7c1241128c1bdb7ede1bb3d1b8a230541e3d5bb4a902edb30b393ebcb57a021834af285a64a0",
+          "a49d2cd135b3e338605c2393be153bef65b001127b04bf2f6b892207d1f5776b219ef474d7a632e10fdbb0172ec2",
+          "7300c525b31698dc8cace0343eea95c63d84c85ffa9df8d03fe5e007884e034dde275762175fd7ed6e9d15d05a94",
+          "5b2ce302d9934d19530bf3d6b831c65e7dbfe016b3903da13090045fc94f9a573502c3894a71acc4a2e6737b11ed",
+          "50a5f5d09f26f8a35a631b38f23d32e6ab779e11b51ea8594441febdd1b1b296370acbf327b6e05f83e444397a4d",
+          "161d537eedf71adcf1f60854e9a86040b43398657abc0eddfc22fa189c92f995e7d3ebb9b50a99a83f3965c6f048",
+          "483a9e18ff4dec2bfa814ec3f1d0cd6d69b3444b4c0ac54111a718dd05d4fb717d"
+        ],
+        "aad": [
+          "44565a32040f02c136633538366464642d313465622d343063392d383832612d3239386161303234366364640034",
+          "646362326335642d666361662d343464652d393836662d6532623364646666633930610000000001"
+        ],
+        "z": [
+          "5a26407c97484e57cfe8b1676cef0d3bde30dca7f5d79c203ce411803231daf9c2eeea1659e4241cd9c595b90fa3",
+          "6313"
+        ],
+        "s": [
+          "aa3385f9bd1cc8d5acdc59e641615dc63bc0fe960318a75b4400488a8b93ad771c722a78be04b6a4dce244cfbc00",
+          "0800"
+        ],
+        "wrap_key": "add0b1a4a6570d601f7ecbbde10cdcd1e2ad2931ce340c376ea15a486ed72ec8",
+        "sealed_key": [
+          "dd3003cfd66829cf12331c9e1b403b74d6e26ea63e7fb083948193afcb7683803d8d8ec8cc99c20dcafe5776f40e",
+          "ebbf"
+        ]
+      }
+    },
+    {
+      "name": "a copy for oneself",
+      "about": "The sender is the recipient.",
+      "sender": "owner P-384",
+      "K": "26a08a664242f9634a7540e8e8b8791b69f22c3604ca37b2d91d339ccbfe10b1",
+      "drawn": {
+        "one_time_scalar": [
+          "fa1226ba5e1b2a41f3b8ae7b7423124e74e2226eb8829189c2cfc13c4148e273d722cd9a12fc1fccc49bbdb0b843",
+          "a5d4"
+        ],
+        "wrap_nonce": "eac43221b46adadb9aff5f3f"
+      },
+      "inputs": {
+        "suite": "0x02c1",
+        "subject_id": "6c586ddd-14eb-40c9-882a-298aa0246cdd",
+        "recipient_id": "4dcb2c5d-fcaf-44de-986f-e2b3ddffc90a",
+        "revision": 1,
+        "recipient_key": "owner P-384",
+        "sender_key": "owner P-384",
+        "wrap": [
+          "RFZaMgQPAsEEU7IhPFBPfGuHCJJsACZg3znYHuxOsHMOVKxoSXHAp8zaj6PhtJICdB5EwOvWxVAsa0VmwM1AzlNFARpv",
+          "Xin3gkNkx2OI8I23Zi8zaZfdgC+X2+I7Kdd4cwMpWmlLO8NZ6sQyIbRq2tua/18/ghBoOeydfx8nd4WY9BR7+PoSlsI8",
+          "k19yzSuGp4gPOrrSxUPnQoDB+bDiVVAwiW1V"
+        ],
+        "sealed": [
+          "44565a320204000000100000a7f8d0ea5024cd1d0bbb1276a5d8972e706a16a056ab60e2eb2a15298b8a4319d342",
+          "431867ded59c28908870b870c3672e9f906c1ff5ce5bd1370fe4a1132960039313bbcfe99bbbc4b9031d2180caf0",
+          "3025ec8817c786f3e35b7b8eba45bfc7c41dcf5ae83379becde4db87d143351e2ff906cade5876a99046fba493a6",
+          "1fa96cf096ea0f82190f3ab15ffa2c15d0aa183e3ca612dd9e77d266b2bbb312ea6a8337bc52981907894183aeb1",
+          "e642a03871ea6438cb251da2243a51b027b34e037830763380f87557c7445493de29c73087ba68a62b6ef5b33899",
+          "9e06e8023c895b117f5ac1a05c40b75e95ed51f0311cfc07560fe08d302f52b7336627051344c2a2aa9ac2385d73",
+          "91e6f861459b9743699260ac75c6591a89d5b4ac3627ff8f8911d68122ffdca9789095cb8ea96b48b339b04b27a9",
+          "cb854f7f9773dea3b243ff22e70c251f1f1f215c83c56818602c8bbbbd69ac59fe1a504ce7f1f6f003f215e1c66d",
+          "245b9fa77142392cbc2e0016ea5478c6f6cc04840cc316d79924633fb76a9e6dbf046ccb6788482cdd8f5c6c0e66",
+          "d9cd3177c9c0e65c621e6ead7b249d4cf63aea7b7f6c818dbdc707277593ff590612383997d364a3ce85aa3dd447",
+          "901b33e84d7ddcadbbc344fc459b94e1bb592b43a02c78d7aa95fadc980adfee23efae747707a5f1df109db0e06b",
+          "f2bbe3d819c544a5a197351c29c3cc01181fc9e13b6947497a0919b3b08482e95c8f252b561e9dc9e117f36eb388",
+          "65b9a46e0632ef57e80263150fd069bd"
+        ]
+      },
+      "wrap_steps": {
+        "header": "44565a32040f02c1",
+        "context": [
+          "36633538366464642d313465622d343063392d383832612d3239386161303234366364640034646362326335642d",
+          "666361662d343464652d393836662d6532623364646666633930610000000001"
+        ],
+        "one_time_point": [
+          "0453b2213c504f7c6b8708926c002660df39d81eec4eb0730e54ac684971c0a7ccda8fa3e1b49202741e44c0ebd6",
+          "c5502c6b4566c0cd40ce5345011a6f5e29f7824364c76388f08db7662f336997dd802f97dbe23b29d7787303295a",
+          "694b3bc359"
+        ],
+        "recipient": [
+          "04bf2f6b892207d1f5776b219ef474d7a632e10fdbb0172ec27300c525b31698dc8cace0343eea95c63d84c85ffa",
+          "9df8d03fe5e007884e034dde275762175fd7ed6e9d15d05a945b2ce302d9934d19530bf3d6b831c65e7dbfe016b3",
+          "903da13090"
+        ],
+        "text_sha384": [
+          "312ee7e758a0df38d32a9d0c5ef3d994bc5c46c66443557b1405f6e2c8566a243110439b0061a28bc0410a9a0dd8",
+          "0a1b"
+        ],
+        "info": [
+          "646f636b7661756c742d7a6b2d6e6f74652d636f70792d6b65792d76340036633538366464642d313465622d3430",
+          "63392d383832612d3239386161303234366364640034646362326335642d666361662d343464652d393836662d65",
+          "326233646466666339306100000000010453b2213c504f7c6b8708926c002660df39d81eec4eb0730e54ac684971",
+          "c0a7ccda8fa3e1b49202741e44c0ebd6c5502c6b4566c0cd40ce5345011a6f5e29f7824364c76388f08db7662f33",
+          "6997dd802f97dbe23b29d7787303295a694b3bc35904bf2f6b892207d1f5776b219ef474d7a632e10fdbb0172ec2",
+          "7300c525b31698dc8cace0343eea95c63d84c85ffa9df8d03fe5e007884e034dde275762175fd7ed6e9d15d05a94",
+          "5b2ce302d9934d19530bf3d6b831c65e7dbfe016b3903da1309004bf2f6b892207d1f5776b219ef474d7a632e10f",
+          "dbb0172ec27300c525b31698dc8cace0343eea95c63d84c85ffa9df8d03fe5e007884e034dde275762175fd7ed6e",
+          "9d15d05a945b2ce302d9934d19530bf3d6b831c65e7dbfe016b3903da13090312ee7e758a0df38d32a9d0c5ef3d9",
+          "94bc5c46c66443557b1405f6e2c8566a243110439b0061a28bc0410a9a0dd80a1b"
+        ],
+        "aad": [
+          "44565a32040f02c136633538366464642d313465622d343063392d383832612d3239386161303234366364640034",
+          "646362326335642d666361662d343464652d393836662d6532623364646666633930610000000001"
+        ],
+        "z": [
+          "7a0320e4c089a11bb5b6fdbe6115aefe52fac2a847fc9ea7759929d661cd480422114af6d65339b7778634e9b22c",
+          "d330"
+        ],
+        "s": [
+          "d1d1996c39787a1f377c0ac600487c10027516e1e641b3eb186cb81ee7fa672d5438595d873ac4795a79c2f15407",
+          "e8ce"
+        ],
+        "wrap_key": "e27b37af4fdf5c8fafdaf2d03028a66d4077dfe307a74f14a917a5c95e4fe46a",
+        "sealed_key": [
+          "82106839ec9d7f1f27778598f4147bf8fa1296c23c935f72cd2b86a7880f3abad2c543e74280c1f9b0e255503089",
+          "6d55"
+        ]
+      }
+    },
+    {
+      "name": "the last revision, ids in uppercase",
+      "about": "They are put into lowercase.",
+      "sender": "owner P-384",
+      "K": "6e76571577bf72022d6f9181f6c12960df9b23cf4ea7e7b5ccfe6193abc9462a",
+      "drawn": {
+        "one_time_scalar": [
+          "ec38b11f519dd6c01fb3e06489b03f930ed1c83c07638e0ad4e4376bf37bed5274924b8b52496bb8cabb05f9d77b",
+          "4a6d"
+        ],
+        "wrap_nonce": "c6f6066e51e9b95a20545bce"
+      },
+      "inputs": {
+        "suite": "0x02c1",
+        "subject_id": "6C586DDD-14EB-40C9-882A-298AA0246CDD",
+        "recipient_id": "DC7B8A03-1358-461A-9480-422A01331B7C",
+        "revision": 2147483647,
+        "recipient_key": "a stranger P-384",
+        "sender_key": "owner P-384",
+        "wrap": [
+          "RFZaMgQPAsEEIDezoYBCwdiAqKuHTIPrR8TmepFpW8JZB2VwSZXmkIkxP/Q4Hn2mDwoLpxY4e1UnHi8KPIVrwKexqwTh",
+          "Yg5CujszdYA7XRmGAdfUqeRW1lClklTnD5cFf+KbhPhvaX8ExvYGblHpuVogVFvOT0S6eu5//eUqZrIvfycJ3V0931Ei",
+          "+gTyau4Q4vQXEnEScmCqpchaInmqOkeoxxZ0"
+        ],
+        "sealed": [
+          "44565a320204000000100000a8f84bce1c235bc74f5a80975617fba8b56d97118be30f139253fd6108fb53e54320",
+          "972d37b17f9a07ba010e1c9a0951234834ba093ff72f16b51fab5e9fc4e6ce108a88c95629b03e4741dbce2ffdc0",
+          "67a62718013a16edb318ecfe5a9f2efc1f6940b3560410cd2825262a526f91a7a84c319a1df9ac04c16e181d3ebd",
+          "f28c0e30c1ba8718596f95e0da5e1a161f70cfcbabf341f9665f7b08006ebb54c8263409d00cc088a1785b0d779b",
+          "6ca060208c6f37946f0afe9a2b43091fad3f51f213f49c63dd10967a96ea2dc1e0049c3aa62c054f59975f515a4c",
+          "2ad4410b24c390b364865835fe2cc0fa79cf8482dc7512193105d888862079ee725ebdd1b5ddc12c76a1e6f77903",
+          "ca22ddaf94290bab0a2e6071899de098f0c2684880f166b969209fc4bddfad1a9bd91d7f193c5b55315a096e0208",
+          "c5a010a40e7b3ab6f37e5f82dbae1fddd4df874b08e06a247851d4a6d61066092669a9d0f90c7f76bf943ee66bd5",
+          "cea708e97fccf6f6ef293531a3d819c21f854124f8d61ef3a690ea2c8b6d9e60e15a25173020a1dee53a598928cf",
+          "4ed274b30b1d92cdab66620e63617452191cdc883d32fdf2a0b02c5bd3de0f7b872c5179fbd2545c48a49243b3ac",
+          "b2b73263e6efcbc20a87d58f580cfb42531c0def6a051a9abcb8c0afeb0d729db7115678dcb95be0666513a98cb5",
+          "67b665c60c294f462fa6f868d5c14ee2ba8e6c5b8f2062aa99ed5c898441a5b1fee106162e9e07d7e238341bc58a",
+          "ecb22e7c91bc7f4a15e7a4f0d1c34302"
+        ]
+      },
+      "wrap_steps": {
+        "header": "44565a32040f02c1",
+        "context": [
+          "36633538366464642d313465622d343063392d383832612d3239386161303234366364640064633762386130332d",
+          "313335382d343631612d393438302d343232613031333331623763007fffffff"
+        ],
+        "one_time_point": [
+          "042037b3a18042c1d880a8ab874c83eb47c4e67a91695bc2590765704995e69089313ff4381e7da60f0a0ba71638",
+          "7b55271e2f0a3c856bc0a7b1ab04e1620e42ba3b3375803b5d198601d7d4a9e456d650a59254e70f97057fe29b84",
+          "f86f697f04"
+        ],
+        "recipient": [
+          "04df79ae1c8f657f1e2640793f6f0502325bf66a410db781a19934f878429b6784fb4af4a1ce09ec6f5cafc085b2",
+          "c13c54a3ae5aef92aec9b52b528b77b50754c755342fbd9c7fc85336facb5916e9f97ff19b3b53a6d7985cee2012",
+          "a942647a95"
+        ],
+        "text_sha384": [
+          "9eaa6f503f3e49e2ff5e13a6324c59999ac9abcfe51d77dd6f29074f7059e78a720422711bb045236bb6727b3c3c",
+          "b63b"
+        ],
+        "info": [
+          "646f636b7661756c742d7a6b2d6e6f74652d636f70792d6b65792d76340036633538366464642d313465622d3430",
+          "63392d383832612d3239386161303234366364640064633762386130332d313335382d343631612d393438302d34",
+          "3232613031333331623763007fffffff042037b3a18042c1d880a8ab874c83eb47c4e67a91695bc2590765704995",
+          "e69089313ff4381e7da60f0a0ba716387b55271e2f0a3c856bc0a7b1ab04e1620e42ba3b3375803b5d198601d7d4",
+          "a9e456d650a59254e70f97057fe29b84f86f697f0404df79ae1c8f657f1e2640793f6f0502325bf66a410db781a1",
+          "9934f878429b6784fb4af4a1ce09ec6f5cafc085b2c13c54a3ae5aef92aec9b52b528b77b50754c755342fbd9c7f",
+          "c85336facb5916e9f97ff19b3b53a6d7985cee2012a942647a9504bf2f6b892207d1f5776b219ef474d7a632e10f",
+          "dbb0172ec27300c525b31698dc8cace0343eea95c63d84c85ffa9df8d03fe5e007884e034dde275762175fd7ed6e",
+          "9d15d05a945b2ce302d9934d19530bf3d6b831c65e7dbfe016b3903da130909eaa6f503f3e49e2ff5e13a6324c59",
+          "999ac9abcfe51d77dd6f29074f7059e78a720422711bb045236bb6727b3c3cb63b"
+        ],
+        "aad": [
+          "44565a32040f02c136633538366464642d313465622d343063392d383832612d3239386161303234366364640064",
+          "633762386130332d313335382d343631612d393438302d343232613031333331623763007fffffff"
+        ],
+        "z": [
+          "98d1ae4fbcfeadcadf0a37eabb856cc539c64ff2556cadf29892e9fd1df42865792b4f412082faf942ab7b0aafb3",
+          "b77f"
+        ],
+        "s": [
+          "31ed08e3d4a437e01fc6c692ed9a626a0c84502795e5be006e8982336392e904ac454353972852191dd89c4e5df7",
+          "a9a4"
+        ],
+        "wrap_key": "30d3fca958e1b5a4dfcb4f0d887eda49b43c3bf3862c03f45184728c3dbef6d3",
+        "sealed_key": [
+          "4f44ba7aee7ffde52a66b22f7f2709dd5d3ddf5122fa04f26aee10e2f4171271127260aaa5c85a2279aa3a47a8c7",
+          "1674"
+        ]
+      }
+    }
+  ],
+  "refusals": [
+    {
+      "name": "another sender stated",
+      "wrong": "a stranger's key",
+      "answer": "WRAP_FAILED",
+      "step": "seal",
+      "inputs": {
+        "sender_key": "a stranger P-384"
+      }
+    },
+    {
+      "name": "the reader stated as the sender",
+      "wrong": "as for a wrap to oneself",
+      "answer": "WRAP_FAILED",
+      "step": "seal",
+      "inputs": {
+        "sender_key": "another person P-384"
+      }
+    },
+    {
+      "name": "the two in each other's place",
+      "wrong": "the sender reads it, and states the recipient",
+      "answer": "WRAP_FAILED",
+      "step": "seal",
+      "inputs": {
+        "recipient_key": "owner P-384",
+        "sender_key": "another person P-384"
+      }
+    },
+    {
+      "name": "a stranger's wrap in the sender's name",
+      "wrong": "S from the stranger's key, the sender's key named",
+      "answer": "WRAP_FAILED",
+      "step": "seal",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQPAsEE4muDDkJ1VeouK8IaBFvT8VQEuJ47astFoiuscDsOMiPd18hVvwLv84vAJ7n0ORX2jbp0P2SugxTDNNUZ",
+          "73A2QzT5ocbIxQnUQGvFMJYHLh6TfJlZAWHaGCz6AUokwLG5F7vPYiYRZt87oUia1oHtzyRYZlUQsEkV+p/KQMtJ73vC",
+          "zQP6I19w3ncmhEFgwddwFnxPLvzTMR/v4ESB"
+        ]
+      }
+    },
+    {
+      "name": "a stranger's wrap as it is",
+      "wrong": "the sender is stated, a stranger made it",
+      "answer": "WRAP_FAILED",
+      "step": "seal",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQPAsEEI7dzL5V0X4feGVw4+eQhqqhoOaxCmZQGroTkr4J1HGO7Ka2w8zz3HAQ8tntiyXsCKXKuz8LojYkdljJe",
+          "rW1VeJL4vlGSy1GSt43GXSMVkJR21fvauNMKD2/KTmTQSX2b4cfClYAkSMjUt1Am7A9GoR1bs4C2KFzQT4WT800/BneN",
+          "E5v3J+SdVgCVfPofN5y2L6ZpcXc4tlRwzmgm"
+        ]
+      }
+    },
+    {
+      "name": "a wrap with no secret of the sender",
+      "wrong": "48 zero bytes in the place of S",
+      "answer": "WRAP_FAILED",
+      "step": "seal",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQPAsEEwlOl/hkv86f9IHkSZH2hxTBdN0kFpPnmd+gny6z/1BL92sdA87963yvlL82FcelfL9SxWnonQPZqieCI",
+          "kSfrv82npSJIIyRDVfHymxmjZXtf9nh+qoO/FcGnvVBMRjcgyYoF/2uEyA/CAZ/yZYsOm8hjp2N/VWrHzHOMUtNEcdSm",
+          "6N02RfdAKQzd8Y8zJEzyyVzIvDKy4Dco1z0D"
+        ]
+      }
+    },
+    {
+      "name": "another copy",
+      "wrong": "another id",
+      "answer": "WRAP_FAILED",
+      "step": "seal",
+      "inputs": {
+        "subject_id": "db9e2c77-b1fb-4710-b263-f9e443a00e02"
+      }
+    },
+    {
+      "name": "another recipient",
+      "wrong": "the sender's id",
+      "answer": "WRAP_FAILED",
+      "step": "seal",
+      "inputs": {
+        "recipient_id": "4dcb2c5d-fcaf-44de-986f-e2b3ddffc90a"
+      }
+    },
+    {
+      "name": "another revision",
+      "wrong": "2 where it was 1",
+      "answer": "WRAP_FAILED",
+      "step": "seal",
+      "inputs": {
+        "revision": 2
+      }
+    },
+    {
+      "name": "a text that was changed",
+      "wrong": "its last bit",
+      "answer": "WRAP_FAILED",
+      "step": "seal",
+      "inputs": {
+        "sealed": [
+          "44565a3202040000001000001d1f1a1e8aedd5ecd869c0f799eb6b0ee3dd29bd4046a24fdcd0014bd03af179d68b",
+          "d2d804d53f7c7628896813d5c3083ed57f1f15d4b8d767255b4ca8886bd4aeec1e15ddc24e70eb01aa750cc34a7f",
+          "d7560e119054a613a426a17730b1c4abe5918ac008b2f298cad4837fde3c6dadef118db7764936f53b99b5f7660e",
+          "1536b2a12158db75251fc190b573a1fa8309395187831d45a6c58bcf3625a06a5327e74656e5973521c23705be5f",
+          "aac006a9a3fc8740ec2897209f4ec4699dabc4dee2abc74763bdd14bc3c59219fbe58423c32dca9f45acfbe43180",
+          "8243a430866f0a586b3e13fe611cdd3c2ccbad67c3a26fc0b484ee61c9b9ad5973920b192add79731b158fcd087f",
+          "58cc69609c9f05a529a523c9f517a9fc11a1ca3757fe926da8192df8bbd487c8f4a043eca35b080de2eb6078da28",
+          "bab296bd7c9f5a921ec1e455233c0d0fae40c837e5a86e4b201fedc076691d07eb1326b7d606cdf125016ee14cc5",
+          "37ce9131b04a43faea4112a9fc09a318f9ed7e97d694f5ae2cad368f75e0da8701818ab1e9d806769881e75b37f1",
+          "d8c79c4bed169ed53dad136a52db22fc9209425176f262e68539c3855b73785c0402f2b9b5be025e8c83dbb6d274",
+          "cf3b5be88f49c64a2a197fed7df50f3bb42ed9456f0f173d86e6eff9d46e8d785021b7a6977331e71d407065dc11",
+          "02e93cda5ad9c98c6a7693d7f6f6eeb2d7041b0393eebb27f722ade5dde0d2c801a5328f3d628e5836b5577e4c29",
+          "617f54c2a4f54ce116d7cb7314d13d37"
+        ]
+      }
+    },
+    {
+      "name": "another text under the same key",
+      "wrong": "sealed by whoever has K",
+      "answer": "WRAP_FAILED",
+      "step": "seal",
+      "inputs": {
+        "sealed": [
+          "44565a320204000000100000b0d5efc19f7090e904d4ddac2003bd47d0787c645f2c0c4d0693781927322613b080",
+          "2f9170eb691ceff64b0af32eae93bb846080f533b5a6731c40397d360e3e530deb38f431424775e79fe7a5d69d42",
+          "a3f4d049a882e7a0e9687a29a82ae28ddfd8c5fd712ad6b884fead530ea861e344989e156bead711456e02ab3b44",
+          "a130a53c156d9fecc540858fb736318f219b095d758a03acd771d8188f87713ec680f43c8e632f81941386722c86",
+          "92164c11d4874815efb7ba281c5463724a69c6185d2f224a8fb4267ebc5d969fbef898386b4a984c6aa687e7cff8",
+          "969c4c8b2ee34ff901b5dcda20ccf6dccfa75078ebb3158986232a44a0a21b314e0a92343f1924f1ccd80589bc3c",
+          "05337d0aa2e19446109998ce776ac37348ad6c2015d9c2b87b1393e230cad0af5733c3f049611f4b0c1a1c3c2020",
+          "74b4258c380602b968c1adba02568904accc1d792481990188a1ea8c6b2964d548ed95a7631f9099649bc4d228fd",
+          "daa89ee65c4fcdcb713c568e9f46df1f9d2d6d7e5130690a330a56108d44e27d8c79d792fbdda21cd4e76d251630",
+          "ed2f11e65b16baafaee278d1493a3fe8db8e8a97145e160424e44112a731eb9f4f8521d2a9dba7debae5501ce502",
+          "a765953707e8114e3399579be90cc917e8826552e9080d15fdd5c836d09a93cab8851152b7d3972e8ac5c56b8e3c",
+          "255c86d3d2b05b55bcc3e470008b1194c731c4a15983d21760b21868f1485fefb2cb3957e3edf64207f739f75578",
+          "6c3766976484fe176913f99cf24d4635"
+        ]
+      }
+    },
+    {
+      "name": "a wrap that was changed",
+      "wrong": "the last bit of its tag",
+      "answer": "WRAP_FAILED",
+      "step": "seal",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQPAsEE2QDA925QXaqItPEYUfgULARhHcs9MK6Pcep4H1HMF/l0c47QPWmkGiJm+cfveLmcLMb/m3r5N3YutB9V",
+          "+IiXA04U+HVfG0d/RFN8Q4lF48emEgICyUSaopLSNbH4OHCapeOwiOL8qQ5C+HOMGKRlsEuD+hWmEvGIay2BdfVl98L+",
+          "o1A4acpxRZ7g5Vbng2cuZg5MpMGHjMHbkYr8"
+        ]
+      }
+    },
+    {
+      "name": "a note's own wrap",
+      "wrong": "purpose 08",
+      "answer": "WRAP_INVALID",
+      "step": "purpose",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQIAmEE4ot97j0kjwOpHIRDKiXLhEvJgnPlSPKnxRGAJwNJTmH23UcNO9/uLFbxkb5Wp/MsJOPSOuwBUb+98Jw9",
+          "+LPhEcwVwKpKeU3drx28qsHHEbi7kJgQ4v7nBUO/wf4BYuEcyZI0rawFj7VXFQdOF+qKRRmJQnmEntAqbImq37X54CbB",
+          "JGoyc0iQzwl/trNg1CTYBXiR0TF4hUcWXs1U"
+        ],
+        "sender_key": "another person P-384"
+      }
+    },
+    {
+      "name": "a note's own wrap, relabelled",
+      "wrong": "the header of a copy",
+      "answer": "WRAP_FAILED",
+      "step": "seal",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQPAsEE4ot97j0kjwOpHIRDKiXLhEvJgnPlSPKnxRGAJwNJTmH23UcNO9/uLFbxkb5Wp/MsJOPSOuwBUb+98Jw9",
+          "+LPhEcwVwKpKeU3drx28qsHHEbi7kJgQ4v7nBUO/wf4BYuEcyZI0rawFj7VXFQdOF+qKRRmJQnmEntAqbImq37X54CbB",
+          "JGoyc0iQzwl/trNg1CTYBXiR0TF4hUcWXs1U"
+        ],
+        "sender_key": "another person P-384"
+      }
+    },
+    {
+      "name": "version 5",
+      "wrong": "a later version",
+      "answer": "WRAP_UNSUPPORTED",
+      "step": "version",
+      "inputs": {
+        "wrap": [
+          "RFZaMgUPAsEE2QDA925QXaqItPEYUfgULARhHcs9MK6Pcep4H1HMF/l0c47QPWmkGiJm+cfveLmcLMb/m3r5N3YutB9V",
+          "+IiXA04U+HVfG0d/RFN8Q4lF48emEgICyUSaopLSNbH4OHCapeOwiOL8qQ5C+HOMGKRlsEuD+hWmEvGIay2BdfVl98L+",
+          "o1A4acpxRZ7g5Vbng2cuZg5MpMGHjMHbkYr9"
+        ]
+      }
+    },
+    {
+      "name": "version 3",
+      "wrong": "an earlier version",
+      "answer": "WRAP_INVALID",
+      "step": "version",
+      "inputs": {
+        "wrap": [
+          "RFZaMgMPAsEE2QDA925QXaqItPEYUfgULARhHcs9MK6Pcep4H1HMF/l0c47QPWmkGiJm+cfveLmcLMb/m3r5N3YutB9V",
+          "+IiXA04U+HVfG0d/RFN8Q4lF48emEgICyUSaopLSNbH4OHCapeOwiOL8qQ5C+HOMGKRlsEuD+hWmEvGIay2BdfVl98L+",
+          "o1A4acpxRZ7g5Vbng2cuZg5MpMGHjMHbkYr9"
+        ]
+      }
+    },
+    {
+      "name": "no wrap",
+      "wrong": "an empty text",
+      "answer": "WRAP_INVALID",
+      "step": "version",
+      "inputs": {
+        "wrap": ""
+      }
+    },
+    {
+      "name": "a suite of no kind in both",
+      "wrong": "02c2, as a hybrid form would have",
+      "answer": "WRAP_UNSUPPORTED",
+      "step": "suite",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQPAsIE2QDA925QXaqItPEYUfgULARhHcs9MK6Pcep4H1HMF/l0c47QPWmkGiJm+cfveLmcLMb/m3r5N3YutB9V",
+          "+IiXA04U+HVfG0d/RFN8Q4lF48emEgICyUSaopLSNbH4OHCapeOwiOL8qQ5C+HOMGKRlsEuD+hWmEvGIay2BdfVl98L+",
+          "o1A4acpxRZ7g5Vbng2cuZg5MpMGHjMHbkYr9"
+        ],
+        "suite": "0x02c2"
+      }
+    },
+    {
+      "name": "the suite 0261 in both",
+      "wrong": "this build has it, for another kind",
+      "answer": "WRAP_INVALID",
+      "step": "suite",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQPAmEE2QDA925QXaqItPEYUfgULARhHcs9MK6Pcep4H1HMF/l0c47QPWmkGiJm+cfveLmcLMb/m3r5N3YutB9V",
+          "+IiXA04U+HVfG0d/RFN8Q4lF48emEgICyUSaopLSNbH4OHCapeOwiOL8qQ5C+HOMGKRlsEuD+hWmEvGIay2BdfVl98L+",
+          "o1A4acpxRZ7g5Vbng2cuZg5MpMGHjMHbkYr9"
+        ],
+        "suite": "0x0261"
+      }
+    },
+    {
+      "name": "the suite 0262 in both",
+      "wrong": "this build has it, for another kind",
+      "answer": "WRAP_INVALID",
+      "step": "suite",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQPAmIE2QDA925QXaqItPEYUfgULARhHcs9MK6Pcep4H1HMF/l0c47QPWmkGiJm+cfveLmcLMb/m3r5N3YutB9V",
+          "+IiXA04U+HVfG0d/RFN8Q4lF48emEgICyUSaopLSNbH4OHCapeOwiOL8qQ5C+HOMGKRlsEuD+hWmEvGIay2BdfVl98L+",
+          "o1A4acpxRZ7g5Vbng2cuZg5MpMGHjMHbkYr9"
+        ],
+        "suite": "0x0262"
+      }
+    },
+    {
+      "name": "the suite 0272 in both",
+      "wrong": "this build has it, for another kind",
+      "answer": "WRAP_INVALID",
+      "step": "suite",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQPAnIE2QDA925QXaqItPEYUfgULARhHcs9MK6Pcep4H1HMF/l0c47QPWmkGiJm+cfveLmcLMb/m3r5N3YutB9V",
+          "+IiXA04U+HVfG0d/RFN8Q4lF48emEgICyUSaopLSNbH4OHCapeOwiOL8qQ5C+HOMGKRlsEuD+hWmEvGIay2BdfVl98L+",
+          "o1A4acpxRZ7g5Vbng2cuZg5MpMGHjMHbkYr9"
+        ],
+        "suite": "0x0272"
+      }
+    },
+    {
+      "name": "the suite 0204 in both",
+      "wrong": "this build has it, for another kind",
+      "answer": "WRAP_INVALID",
+      "step": "suite",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQPAgQE2QDA925QXaqItPEYUfgULARhHcs9MK6Pcep4H1HMF/l0c47QPWmkGiJm+cfveLmcLMb/m3r5N3YutB9V",
+          "+IiXA04U+HVfG0d/RFN8Q4lF48emEgICyUSaopLSNbH4OHCapeOwiOL8qQ5C+HOMGKRlsEuD+hWmEvGIay2BdfVl98L+",
+          "o1A4acpxRZ7g5Vbng2cuZg5MpMGHjMHbkYr9"
+        ],
+        "suite": "0x0204"
+      }
+    },
+    {
+      "name": "another suite in the header alone",
+      "wrong": "0261",
+      "answer": "WRAP_INVALID",
+      "step": "suite",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQPAmEE2QDA925QXaqItPEYUfgULARhHcs9MK6Pcep4H1HMF/l0c47QPWmkGiJm+cfveLmcLMb/m3r5N3YutB9V",
+          "+IiXA04U+HVfG0d/RFN8Q4lF48emEgICyUSaopLSNbH4OHCapeOwiOL8qQ5C+HOMGKRlsEuD+hWmEvGIay2BdfVl98L+",
+          "o1A4acpxRZ7g5Vbng2cuZg5MpMGHjMHbkYr9"
+        ]
+      }
+    },
+    {
+      "name": "one byte short",
+      "wrong": "164 bytes",
+      "answer": "WRAP_INVALID",
+      "step": "length and spelling",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQPAsEE2QDA925QXaqItPEYUfgULARhHcs9MK6Pcep4H1HMF/l0c47QPWmkGiJm+cfveLmcLMb/m3r5N3YutB9V",
+          "+IiXA04U+HVfG0d/RFN8Q4lF48emEgICyUSaopLSNbH4OHCapeOwiOL8qQ5C+HOMGKRlsEuD+hWmEvGIay2BdfVl98L+",
+          "o1A4acpxRZ7g5Vbng2cuZg5MpMGHjMHbkYo="
+        ]
+      }
+    },
+    {
+      "name": "a line end after it",
+      "wrong": "a second spelling",
+      "answer": "WRAP_INVALID",
+      "step": "length and spelling",
+      "inputs": {
+        "wrap": "RFZaMgQPAsEE2QDA925QXaqItPEYUfgULARhHcs9MK6Pcep4H1HMF/l0c47QPWmkGiJm+cfveLmcLMb/m3r5N3YutB9V+IiXA04U+HVfG0d/RFN8Q4lF48emEgICyUSaopLSNbH4OHCapeOwiOL8qQ5C+HOMGKRlsEuD+hWmEvGIay2BdfVl98L+o1A4acpxRZ7g5Vbng2cuZg5MpMGHjMHbkYr9\n"
+      }
+    },
+    {
+      "name": "the point begins 02",
+      "wrong": "97 bytes that name a compressed point",
+      "answer": "WRAP_INVALID",
+      "step": "point",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQPAsEC2QDA925QXaqItPEYUfgULARhHcs9MK6Pcep4H1HMF/l0c47QPWmkGiJm+cfveLmcLMb/m3r5N3YutB9V",
+          "+IiXA04U+HVfG0d/RFN8Q4lF48emEgICyUSaopLSNbH4OHCapeOwiOL8qQ5C+HOMGKRlsEuD+hWmEvGIay2BdfVl98L+",
+          "o1A4acpxRZ7g5Vbng2cuZg5MpMGHjMHbkYr9"
+        ]
+      }
+    },
+    {
+      "name": "the point off the curve",
+      "wrong": "the last bit of y",
+      "answer": "WRAP_INVALID",
+      "step": "point",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQPAsEE2QDA925QXaqItPEYUfgULARhHcs9MK6Pcep4H1HMF/l0c47QPWmkGiJm+cfveLmcLMb/m3r5N3YutB9V",
+          "+IiXA04U+HVfG0d/RFN8Q4lF48emEgICyUSaopLSNbH4OHCbpeOwiOL8qQ5C+HOMGKRlsEuD+hWmEvGIay2BdfVl98L+",
+          "o1A4acpxRZ7g5Vbng2cuZg5MpMGHjMHbkYr9"
+        ]
+      }
+    },
+    {
+      "name": "an id that is none",
+      "wrong": "no UUID",
+      "answer": "WRAP_INVALID",
+      "step": "context",
+      "inputs": {
+        "subject_id": "copy-1"
+      }
+    },
+    {
+      "name": "revision 0",
+      "wrong": "below the least",
+      "answer": "WRAP_INVALID",
+      "step": "context",
+      "inputs": {
+        "revision": 0
+      }
+    },
+    {
+      "name": "no sender stated",
+      "wrong": "left out",
+      "answer": "WRAP_INVALID",
+      "step": "sender",
+      "inputs": {
+        "sender_key": null
+      }
+    },
+    {
+      "name": "the sender's point compressed",
+      "wrong": "49 bytes",
+      "answer": "WRAP_INVALID",
+      "step": "sender",
+      "inputs": {
+        "sender_key": [
+          "02bf2f6b892207d1f5776b219ef474d7a632e10fdbb0172ec27300c525b31698dc8cace0343eea95c63d84c85ffa",
+          "9df8d0"
+        ]
+      }
+    },
+    {
+      "name": "the sender's point in its hybrid form",
+      "wrong": "06 or 07 first",
+      "answer": "WRAP_INVALID",
+      "step": "sender",
+      "inputs": {
+        "sender_key": [
+          "06bf2f6b892207d1f5776b219ef474d7a632e10fdbb0172ec27300c525b31698dc8cace0343eea95c63d84c85ffa",
+          "9df8d03fe5e007884e034dde275762175fd7ed6e9d15d05a945b2ce302d9934d19530bf3d6b831c65e7dbfe016b3",
+          "903da13090"
+        ]
+      }
+    },
+    {
+      "name": "the sender's point off the curve",
+      "wrong": "the last bit of y",
+      "answer": "WRAP_INVALID",
+      "step": "sender",
+      "inputs": {
+        "sender_key": [
+          "04bf2f6b892207d1f5776b219ef474d7a632e10fdbb0172ec27300c525b31698dc8cace0343eea95c63d84c85ffa",
+          "9df8d03fe5e007884e034dde275762175fd7ed6e9d15d05a945b2ce302d9934d19530bf3d6b831c65e7dbfe016b3",
+          "903da13091"
+        ]
+      }
+    },
+    {
+      "name": "the sender's point one byte long",
+      "wrong": "98 bytes",
+      "answer": "WRAP_INVALID",
+      "step": "sender",
+      "inputs": {
+        "sender_key": [
+          "04bf2f6b892207d1f5776b219ef474d7a632e10fdbb0172ec27300c525b31698dc8cace0343eea95c63d84c85ffa",
+          "9df8d03fe5e007884e034dde275762175fd7ed6e9d15d05a945b2ce302d9934d19530bf3d6b831c65e7dbfe016b3",
+          "903da1309000"
+        ]
+      }
+    },
+    {
+      "name": "the sender's point with the other y",
+      "wrong": "it gives the same S",
+      "answer": "WRAP_FAILED",
+      "step": "seal",
+      "inputs": {
+        "sender_key": [
+          "04bf2f6b892207d1f5776b219ef474d7a632e10fdbb0172ec27300c525b31698dc8cace0343eea95c63d84c85ffa",
+          "9df8d0c01a1ff877b1fcb221d8a89de8a028129162ea2fa56ba4d31cfd266cb2e6acf30c2947cd39a182401fe94c",
+          "70c25ecf6f"
+        ]
+      }
+    },
+    {
+      "name": "no key",
+      "wrong": "the reader has none, as after a lock",
+      "answer": "KEY_UNUSABLE",
+      "step": "own key",
+      "inputs": {
+        "recipient_key": null
+      }
+    },
+    {
+      "name": "a later version of the text",
+      "wrong": "03",
+      "answer": "CONTENT_UNSUPPORTED",
+      "step": "text version",
+      "inputs": {
+        "sealed": [
+          "44565a3203040000001000001d1f1a1e8aedd5ecd869c0f799eb6b0ee3dd29bd4046a24fdcd0014bd03af179d68b",
+          "d2d804d53f7c7628896813d5c3083ed57f1f15d4b8d767255b4ca8886bd4aeec1e15ddc24e70eb01aa750cc34a7f",
+          "d7560e119054a613a426a17730b1c4abe5918ac008b2f298cad4837fde3c6dadef118db7764936f53b99b5f7660e",
+          "1536b2a12158db75251fc190b573a1fa8309395187831d45a6c58bcf3625a06a5327e74656e5973521c23705be5f",
+          "aac006a9a3fc8740ec2897209f4ec4699dabc4dee2abc74763bdd14bc3c59219fbe58423c32dca9f45acfbe43180",
+          "8243a430866f0a586b3e13fe611cdd3c2ccbad67c3a26fc0b484ee61c9b9ad5973920b192add79731b158fcd087f",
+          "58cc69609c9f05a529a523c9f517a9fc11a1ca3757fe926da8192df8bbd487c8f4a043eca35b080de2eb6078da28",
+          "bab296bd7c9f5a921ec1e455233c0d0fae40c837e5a86e4b201fedc076691d07eb1326b7d606cdf125016ee14cc5",
+          "37ce9131b04a43faea4112a9fc09a318f9ed7e97d694f5ae2cad368f75e0da8701818ab1e9d806769881e75b37f1",
+          "d8c79c4bed169ed53dad136a52db22fc9209425176f262e68539c3855b73785c0402f2b9b5be025e8c83dbb6d274",
+          "cf3b5be88f49c64a2a197fed7df50f3bb42ed9456f0f173d86e6eff9d46e8d785021b7a6977331e71d407065dc11",
+          "02e93cda5ad9c98c6a7693d7f6f6eeb2d7041b0393eebb27f722ade5dde0d2c801a5328f3d628e5836b5577e4c29",
+          "617f54c2a4f54ce116d7cb7314d13d36"
+        ]
+      }
+    }
+  ]
+}

@@ -171,10 +171,10 @@ class Part:
     purpose: int
     p384_suite: int
     p384_name: str
-    hybrid_suite: int
-    hybrid_name: str
+    hybrid_suite: int | None
+    hybrid_name: str | None
     info_label: bytes
-    hybrid_label: str
+    hybrid_label: str | None
     subject_type: int
     max_revision: int
 
@@ -185,6 +185,13 @@ PARTS = {
     "link": Part("wrap-notelink", 0x09, 0x0271, "dv-wrap-notelink-p384-gcm-v4", 0x0272,
                  "dv-wrap-notelink-mlkem1024-p384-v4", b"dockvault-zk-note-link-key-v4", "dv-w4-link", 0x02, 1),
 }
+# Section 4.4: a copy sent to a person. Its text is a note's, with the recipient as the owner. It has no hybrid form.
+COPY = Part("wrap-notecopy", 0x0F, 0x02C1, "dv-wrap-notecopy-p384-gcm-v4", None, None,
+            b"dockvault-zk-note-copy-key-v4", None, 0x06, MAX_REVISION)
+
+
+def _part(name: str) -> Part:
+    return COPY if name == "copy" else PARTS[name]
 
 
 def header(suite: int, purpose: int) -> bytes:
@@ -269,11 +276,13 @@ def p384_wrap_key(z: bytes, s: bytes, info: bytes) -> bytes:
 def seal_p384(part_name: str, key: bytes, own_key: bytes, subject_id: str, recipient_id: str, revision: int,
               sealed_hash: bytes, *, one_time_scalar: bytes, nonce: bytes, recipient_key: bytes | None = None,
               agreed: bytes | None = None, named_sender: bytes | None = None) -> dict:
-    """The P-384 wrap of section 4.1 and every value on the way to it. The sender is the recipient.
+    """The P-384 wrap of section 4.1 and every value on the way to it. The sender is the recipient, but for a copy: that
+    one is for the holder of ``recipient_key``.
 
-    The last three arguments make what no honest writer does, for the refusals: a wrap to ``recipient_key`` by
-    somebody else, one with another ``agreed`` in the place of S, or one that names another sender."""
-    part = PARTS[part_name]
+    The last three arguments make for a note or a link what no honest writer does, for the refusals: a wrap to
+    ``recipient_key`` by somebody else, one with another ``agreed`` in the place of S, or one that names another
+    sender. The last two do so for a copy too."""
+    part = _part(part_name)
     if len(nonce) != NONCE_BYTES:
         raise ValueError("a nonce is 12 bytes")
     head = header(part.p384_suite, part.purpose)
@@ -396,14 +405,16 @@ def _of_a_later_page(part: Part, suite: int, own_key) -> bool:
 
 
 def open_wrap(part_name: str, suite: int, text: str, subject_id: str, recipient_id: str, revision: int, own_key,
-              hash_of_text, *, generation: int | None = None, stored_public_key: bytes | None = None) -> bytes:
+              hash_of_text, *, generation: int | None = None, stored_public_key: bytes | None = None,
+              sender_key: bytes | None = None) -> bytes:
     """K, from a wrap in its stored spelling, in the order of section 7.
 
     ``part_name``, ``suite`` and the three bound values are the caller's own. ``own_key`` is the reader's private
     key: the 48-byte P-384 scalar for the P-384 suites, an ``OwnHybrid`` with its ``generation`` for the hybrid ones.
     ``hash_of_text`` gives the SHA-384 of the sealed text; it is called once the wrap's header and length are right,
-    and may refuse the text itself."""
-    part = PARTS[part_name]
+    and may refuse the text itself. ``sender_key`` is the public key of who made a copy's wrap, and is stated for a
+    copy alone."""
+    part = _part(part_name)
     _check_own_key(part, suite, own_key, stored_public_key)
     head = _first_bytes(text)
     # A payload shorter than the header is no member of the family, so it has no version to be later.
@@ -446,6 +457,11 @@ def open_wrap(part_name: str, suite: int, text: str, subject_id: str, recipient_
             context = p384_context(part, subject_id, recipient_id, revision)
     except ValueError as exc:
         raise Refused(WRAP_INVALID, "context", str(exc)) from exc
+    if part is COPY:
+        try:
+            sender = v3.check_point(sender_key)
+        except (TypeError, ValueError) as exc:
+            raise Refused(WRAP_INVALID, "sender", "not an uncompressed point on P-384") from exc
     try:
         if hybrid:
             kem = v3.decapsulate(own_key.key, body[:v3.ENC_BYTES])
@@ -453,8 +469,10 @@ def open_wrap(part_name: str, suite: int, text: str, subject_id: str, recipient_
             return AESGCM(schedule["key"]).decrypt(schedule["base_nonce"], body[v3.ENC_BYTES:], b"")
         private = v3.p384_private(own_key)
         own = v3.p384_point(private.public_key())
-        wrap_key = p384_wrap_key(private.exchange(ec.ECDH(), one_time), own_agreement(own_key),
-                                 p384_info(part, context, point, own, own, sealed_hash))
+        agreed = private.exchange(ec.ECDH(), sender) if part is COPY else own_agreement(own_key)
+        wrap_key = p384_wrap_key(private.exchange(ec.ECDH(), one_time), agreed,
+                                 p384_info(part, context, point, own, sender_key if part is COPY else own,
+                                           sealed_hash))
         nonce, sealed = body[len(point):len(point) + NONCE_BYTES], body[len(point) + NONCE_BYTES:]
         return AESGCM(wrap_key).decrypt(nonce, sealed, header(suite, part.purpose) + context)
     except InvalidTag as exc:
@@ -471,7 +489,7 @@ MAX_SEALED = 8_389_000
 
 def text_slots(part_name: str, subject_id: str, recipient_id: str | None, revision: int) -> dict:
     """What stands in the content format's three slots: a link's own id is in two of them."""
-    revision_bytes(PARTS[part_name], revision)
+    revision_bytes(_part(part_name), revision)
     first = subject_id if part_name == "link" else recipient_id
     return {"vault_id": v3.uuid_text(first).decode("ascii"), "object_id": v3.uuid_text(subject_id).decode("ascii"),
             "dek_epoch": revision}
@@ -575,6 +593,14 @@ def open_note(suite: int, wrap: str, sealed: bytes, note_id: str, owner_id: str,
                     lambda: text_hash(check_sealed(sealed)), generation=generation,
                     stored_public_key=stored_public_key)
     return open_text("note", key, sealed, note_id, owner_id, revision)
+
+
+def open_copy_key(suite: int, wrap: str, sealed: bytes, copy_id: str, recipient_id: str, revision: int, own_key,
+                  sender_key: bytes) -> bytes:
+    """K of a copy that somebody sent (section 4.4): the wrap, over the hash of the bytes that came."""
+    _check_bytes(sealed)
+    return open_wrap("copy", suite, wrap, copy_id, recipient_id, revision, own_key,
+                     lambda: text_hash(check_sealed(sealed)), sender_key=sender_key)
 
 
 def open_link(address: str, sealed: bytes, link_id: str) -> dict:

@@ -243,14 +243,18 @@ class ECCCryptoLibrary {
         // and the key of a public link to a note, wrapped by its owner for themselves. Each has a suite to a P-384 key
         // (its id, use and info string) and one to a hybrid key (its id, use and label), whose body is version 3's in
         // HPKE's mode with a pre-shared key: one only the holder of the hybrid key can work out.
+        // `keyOnly` is a kind whose key is wrapped by itself, by wrapKeyFor and unwrapKeyFrom: 'anybody' for one that
+        // goes to other people too, 'oneself' for one that never does. There is no hybrid suite to somebody else.
         this.V4_VERSION = 0x04;
         this.V4_INFO_NOTE = 'dockvault-zk-note-key-v4';
         this.V4_INFO_NOTE_LINK = 'dockvault-zk-note-link-key-v4';
+        this.V4_INFO_NOTE_COPY = 'dockvault-zk-note-copy-key-v4';
         this.V4_WRAPS = Object.freeze({
             note: Object.freeze({ subject: 'note', p384: [0x0261, 'wrap.note', this.V4_INFO_NOTE],
                 hybrid: [0x0262, 'wrap.note.hybrid', 'dv-w4-note'] }),
             notelink: Object.freeze({ subject: 'note-link', p384: [0x0271, 'wrap.notelink', this.V4_INFO_NOTE_LINK],
                 hybrid: [0x0272, 'wrap.notelink.hybrid', 'dv-w4-link'] }),
+            notecopy: Object.freeze({ keyOnly: 'anybody', p384: [0x02c1, 'wrap.notecopy', this.V4_INFO_NOTE_COPY] }),
         });
         this.V4_SUBJECT_TYPES = Object.freeze({ note: 6, 'note-link': 2 });
         this.V4_PSK_INFO = 'dockvault-zk-self-psk-v4';
@@ -2201,10 +2205,10 @@ class ECCCryptoLibrary {
         }
         const known = this.V4_WRAPS[kind];
         const named = table => '0x' + table[0].toString(16).padStart(4, '0');
-        const { suiteId = named(known.p384), subjectId, recipientId, revision, ownKey } = options || {};
+        const { suiteId = named(known.p384), subjectId, recipientId, revision, ownKey, peer } = options || {};
         const { privateKey, publicKey, recipientGeneration, storedPublicKey } = ownKey || {};
         return {
-            kind, known, suiteId, code, where, hybrid: suiteId === named(known.hybrid),
+            kind, known, suiteId, code, where, hybrid: !!known.hybrid && suiteId === named(known.hybrid), peer,
             p384: suiteId === named(known.p384),
             own: { privateKey, publicKey, recipientGeneration, storedPublicKey: this._ownBytes(storedPublicKey) },
             subjectId, recipientId, revision: kind === 'notelink' ? 1 : revision,
@@ -2244,22 +2248,49 @@ class ECCCryptoLibrary {
         return { privateKey, publicKey: own };
     }
 
+    /** A point of the curve in its one spelling, as a key, or `code` at `where`. @private */
+    async _v4Point(point, where, code) {
+        try {
+            // Not every engine refuses the point's other spellings, 06 and 07 first.
+            if (!(point instanceof Uint8Array) || point.length !== 97 || point[0] !== 0x04) this._fail(code, where);
+            return await this._importRawPublicKey(new Uint8Array(point).buffer);
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            return this._fail(code, where, error);
+        }
+    }
+
     /**
-     * The AES key of a wrap to one's own P-384 key. Two secrets go in: `agreed`, which the one-time key gives, and
-     * what one's own pair agrees on with itself, which nobody else can work out. The info names everything the wrap
-     * is bound to: the context, the one-time point, the recipient, the sender, and the text the key opens.
+     * The key of whoever stands at the other end of a wrap: the one the caller states, or one's own in a kind that has
+     * no other end. A kind for oneself takes no other. @private
+     */
+    async _v4Peer({ known, peer }, pair, where, code) {
+        if (!known.keyOnly) return pair.publicKey;
+        const key = await this._v4Point(peer, where, code);
+        const own = new Uint8Array(await this._crypto().kem('key').publicToRaw(pair.publicKey));
+        if (this._sameBytes(own, peer)) return pair.publicKey;
+        if (known.keyOnly !== 'anybody') this._fail(code, where);
+        return key;
+    }
+
+    /**
+     * The AES key of a wrap to a P-384 key. Two secrets go in: `agreed`, which the one-time key gives, and what the
+     * sender's and the recipient's pairs agree on, which nobody but those two can work out; where they are one person,
+     * nobody else can. The info names everything the wrap is bound to: the context, the one-time point, the recipient,
+     * the sender, and the text the key opens. `people` is { recipient, sender }, one of them `own.publicKey`.
      * `agreed` is overwritten, and so is every other secret made here.
      * @private
      */
-    async _v4WrapKey(wrap, context, agreed, oneTimePoint, own, textHash) {
+    async _v4WrapKey(wrap, context, agreed, oneTimePoint, own, textHash, { recipient, sender }) {
         const kem = this._crypto().kem(wrap.use);
         const secrets = [new Uint8Array(agreed)];
         try {
-            secrets.push(new Uint8Array(await kem.decapsulate(own.privateKey, own.publicKey)));
+            const other = recipient === own.publicKey ? sender : recipient;
+            secrets.push(new Uint8Array(await kem.decapsulate(own.privateKey, other)));
             secrets.push(this._concatBytes(secrets));
-            const point = new Uint8Array(await kem.publicToRaw(own.publicKey));
             const info = this._concatBytes([new TextEncoder().encode(wrap.label), new Uint8Array([0]), context,
-                oneTimePoint, point, point, textHash]);
+                oneTimePoint, new Uint8Array(await kem.publicToRaw(recipient)),
+                new Uint8Array(await kem.publicToRaw(sender)), textHash]);
             return await this._deriveV2WrappingKey(wrap.use, secrets[2], info);
         } finally {
             for (const secret of secrets) secret.fill(0);
@@ -2268,8 +2299,8 @@ class ECCCryptoLibrary {
 
     /**
      * Wrap a key of 32 bytes for a note's or a link's owner, who makes the wrap: to their P-384 key, or to their hybrid
-     * key where `suiteId` names that suite. It takes the sealed text and no hash of it: a hash somebody else gives
-     * may be another text's, and this wrap would vouch for it.
+     * key where `suiteId` names that suite. With `peer`, the point of another person, it is for them. It takes the
+     * sealed text and no hash of it: a hash somebody else gives may be another text's, and this wrap would vouch for it.
      * @private
      */
     async _sealWrapV4(kind, raw, options, sealedText, W) {
@@ -2294,9 +2325,11 @@ class ECCCryptoLibrary {
         const pair = this._ownPair(own, W, E.INVALID_INPUT);
         const context = this._v4Context(given);
         const textHash = await this._textHash(wrap.use, sealedText);
-        const { kemOutput, shared } = await this._crypto().kem(wrap.use).encapsulate(pair.publicKey);
+        const recipient = await this._v4Peer(given, pair, W + '.recipient', E.INVALID_INPUT);
+        const { kemOutput, shared } = await this._crypto().kem(wrap.use).encapsulate(recipient);
         const point = new Uint8Array(kemOutput);
-        const key = await this._v4WrapKey(wrap, context, shared, point, pair, textHash);
+        const key = await this._v4WrapKey(wrap, context, shared, point, pair, textHash,
+            { recipient, sender: pair.publicKey });
         const nonce = this._randomBytes(12);
         const sealed = await this._crypto().aead(wrap.use).seal(key, nonce, raw,
             this._concatBytes([wrap.header, context]));
@@ -2324,24 +2357,18 @@ class ECCCryptoLibrary {
             }, W);
             return plain;     // 32 bytes: the wrap's one length leaves no other
         }
-        const wrap = { ...this._suiteWrap(kind, this.V4_VERSION, known.p384, W), later: known.hybrid[0] };
+        const wrap = { ...this._suiteWrap(kind, this.V4_VERSION, known.p384, W), later: (known.hybrid || [])[0] };
         // A suite this kind does not have asks for no type of key: _wrapBytes refuses it.
         const pair = given.p384 ? this._ownPair(own, W, E.KEY_UNUSABLE) : null;
         const bytes = this._wrapBytes(wrap, wrapped, suiteId, W);
         const textHash = await hashOfText(wrap.use);
         const point = bytes.slice(8, 105);
-        let oneTimeKey;
-        try {
-            // Not every engine refuses the point's other spellings, 06 and 07 first.
-            if (point[0] !== 0x04) this._fail(E.WRAP_INVALID, W + '.point');
-            oneTimeKey = await this._importRawPublicKey(point.buffer);
-        } catch (error) {
-            if (_isUnavailable(error)) throw error;
-            this._fail(E.WRAP_INVALID, W + '.point', error);
-        }
+        const oneTimeKey = await this._v4Point(point, W + '.point', E.WRAP_INVALID);
         const context = this._v4Context(given);
+        const sender = await this._v4Peer(given, pair, W + '.sender', E.WRAP_INVALID);
         const agreed = await this._crypto().kem(wrap.use).decapsulate(pair.privateKey, oneTimeKey);
-        const key = await this._v4WrapKey(wrap, context, agreed, point, pair, textHash);
+        const key = await this._v4WrapKey(wrap, context, agreed, point, pair, textHash,
+            { recipient: pair.publicKey, sender });
         try {
             return new Uint8Array(await this._crypto().aead(wrap.use).open(
                 key, bytes.slice(105, 117), bytes.slice(117), this._concatBytes([wrap.header, context])));
@@ -2626,6 +2653,69 @@ class ECCCryptoLibrary {
         } finally {
             raw.fill(0);
         }
+    }
+
+    /**
+     * Wrap the key of a sealed text for one of the people it is for (docs/design/vault-note-encryption-v1.md, section
+     * 4.4). `raw` and `sealedText` are what the caller has itself sealed, or opened: whoever has the key can seal
+     * another text under it, and this wrap vouches for the text it is given. Both are copied before anything else.
+     *
+     * @param {string} kind a kind whose key is wrapped by itself, such as 'notecopy'
+     * @param {Uint8Array} raw the key, 32 bytes; the caller overwrites it
+     * @param {Uint8Array} sealedText a sealed text of the version this build reads, of at most the size it reads
+     * @param {{subjectId: string, recipientId: string, revision: number}} context `recipientId` and `recipientPoint`
+     *   belong to one person, which nothing here can check: take both from one look at that person
+     * @param {{privateKey: CryptoKey}} ownKey the sender's P-384 key, from importPrivateKeyPEM(pem, false)
+     * @param {Uint8Array} recipientPoint the recipient's public key, 97 bytes; for oneself one's own, never left out:
+     *   a key that was not found must not become one's own
+     * @returns {Promise<string>} the wrap, in base64
+     */
+    async wrapKeyFor(kind, raw, sealedText, context, ownKey, recipientPoint) {
+        const W = 'wrapKeyFor';
+        const given = this._keyOnlyGiven(kind, context, ownKey, recipientPoint, W);
+        const bytes = this._sealedTextBytes(sealedText, W);
+        // What a reader would refuse is not wrapped.
+        if (bytes.length < this.V2_CONTENT_HEADER_BYTES || bytes.length > this.NOTE_MAX_SEALED
+            || !this._sameBytes(bytes.subarray(0, 4), this.V2_MAGIC) || bytes[4] !== this.V2_VERSION) {
+            this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.sealedText');
+        }
+        if (!(raw instanceof Uint8Array) || raw.length !== 32) {
+            this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.key');
+        }
+        const key = this._ownBytes(raw);     // no slice(): that of a Node Buffer is the same memory
+        try {
+            return await this._sealWrapV4(kind, key, given, this._ownBytes(bytes), W);
+        } finally {
+            key.fill(0);
+        }
+    }
+
+    /**
+     * The key a wrap of wrapKeyFor holds, 32 bytes, which the caller overwrites. `senderPoint` is the public key of
+     * whoever made it, one's own where that is oneself. That the wrap opens says that the holder of that key made it,
+     * or somebody who has the reader's own key, and nothing of whose key it is: the wrap names no sender's id. Take the
+     * key from one's own look at the person who is shown as the sender, never from beside the wrap.
+     *
+     * @param {{privateKey: CryptoKey, suiteId: (string|undefined)}} ownKey `suiteId`, what noteWrapSuite says of the
+     *   wrap: a later page's is then told as such, not as damaged
+     */
+    async unwrapKeyFrom(kind, wrapped, sealedText, context, ownKey, senderPoint) {
+        const W = 'unwrapKeyFrom';
+        const given = this._keyOnlyGiven(kind, context, ownKey, senderPoint, W);
+        const bytes = this._sealedTextBytes(sealedText, W);
+        return this._openWrapV4(kind, wrapped, { ...given, suiteId: (ownKey || {}).suiteId }, async (use) => {
+            this._checkSealedText(bytes, W);
+            return this._textHash(use, bytes);
+        }, W);
+    }
+
+    /** What the caller of the two above states, copied; a kind they are not for is refused. @private */
+    _keyOnlyGiven(kind, context, ownKey, peer, W) {
+        if (!Object.prototype.hasOwnProperty.call(this.V4_WRAPS, kind) || !this.V4_WRAPS[kind].keyOnly) {
+            this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.kind');
+        }
+        const { subjectId, recipientId, revision } = context || {};
+        return { subjectId, recipientId, revision, ownKey: this._p384Reader(ownKey), peer: this._ownBytes(peer) };
     }
 
     /** The SHA-384 of a sealed text, 48 bytes. */
@@ -5941,6 +6031,8 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
     sealNoteLink: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     openNoteLink: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     openNoteLinkKey: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    wrapKeyFor: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    unwrapKeyFrom: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     // Answers of their own, and no failure: listed so the table stays the whole public surface.
     noteTextHash: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     ownPublicKey: CRYPTO_ERROR_CODES.KEY_UNUSABLE,

@@ -11,6 +11,7 @@
     {"name": "wrap-proofkey", "single_writer": true, "summary": "A direct vault epoch's proof key sealed under that epoch's data key."},
     {"name": "wrap-note", "single_writer": true, "summary": "A note's key wrapped to the note's owner."},
     {"name": "wrap-notelink", "single_writer": true, "summary": "The key of a public link to a note wrapped to the link's owner."},
+    {"name": "wrap-notecopy", "single_writer": true, "summary": "The key of a copy of a note wrapped to the person it was sent to."},
     {"name": "content-zk", "single_writer": true, "summary": "File content of a zero-knowledge vault, encrypted in the browser."},
     {"name": "content-server", "single_writer": true, "summary": "File content of a Standard vault, encrypted by the server."},
     {"name": "content-staging", "single_writer": true, "summary": "A resumable upload's chunk, sealed while it waits on disk."},
@@ -266,6 +267,14 @@
       "key_suite": "dv-key-mlkem1024-p384-cg", "body": "hpke",
       "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"version": 4, "purpose": 9, "info_label": "dv-w4-link", "psk_id": "dv-w4-self", "psk_info": "dockvault-zk-self-psk-v4", "length": 1721},
+      "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x02c1", "name": "dv-wrap-notecopy-p384-gcm-v4", "kind": "wrap-notecopy", "status": "allowed",
+      "summary": "The key of a copy of a note wrapped by the person who sends it to the person who gets it: built as a note's own, with the sender's key pair and the recipient's public key for the second ECDH secret. Read by the web app's library; no page writes one yet.",
+      "key_suite": "dv-key-p384", "body": "kem-dem",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 4, "purpose": 15, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-note-copy-key-v4", "length": 165},
       "source": ["static/js/ecc_crypto.js"]
     },
     {
@@ -857,6 +866,13 @@
       "suites": [
         "dv-wrap-note-p384-gcm-v4",
         "dv-wrap-notelink-p384-gcm-v4"
+      ]
+    },
+    {
+      "name": "note-copy-p384-v4", "post_quantum": false,
+      "summary": "Version-4 wraps of a copy of a note to another person's P-384 key, by whoever sends it. Read, not yet written. No setting of a vault names it.",
+      "suites": [
+        "dv-wrap-notecopy-p384-gcm-v4"
       ]
     },
     {

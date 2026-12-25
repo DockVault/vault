@@ -68,6 +68,11 @@ with the committed one, byte for byte.
 
       python tests/fixtures/crypto/tools/gen_note.py
 
+- `gen_note_copy.py` makes `note-copy-v1/` whole from the keys of `gen_note.py`: the wrap of a note's
+  copy from one person to another, with every value on the way, and what its reader refuses.
+
+      python tests/fixtures/crypto/tools/gen_note_copy.py
+
 `fixture_io.py` holds what they share: reading and writing a file in the vectors' layout and pinning
 the manifest. The cases a generator does not make, it copies from the committed file. These are test
 tools: the image's build context leaves `tests/` out.

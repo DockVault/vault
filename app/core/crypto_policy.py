@@ -88,8 +88,11 @@ NO_WRITER = frozenset(suite.name for suite in uses.NOT_WRITTEN)
 # The wraps of a person's notes, which have levels of their own in the registry. These settings say how a vault's keys
 # are wrapped and name none of those levels, so what a vault may ask for never waits for a note's writer or moves it.
 # No page writes a note's hybrid wrap yet: the constant below says when one does, and WRAP_V3_WRITER says nothing of it.
-NOTE_KINDS = ("wrap-note", "wrap-notelink")
+NOTE_KINDS = ("wrap-note", "wrap-notelink", "wrap-notecopy")
 NOTE_HYBRID_WRITER = False
+# Nor does any page send a copy of an encrypted note to somebody else.
+NOTE_COPY_KIND = "wrap-notecopy"
+NOTE_COPY_WRITER = False
 
 # Whether anything reads these settings to choose what to write. Not in this release.
 IN_EFFECT = False
@@ -160,6 +163,8 @@ def _not_written(suite) -> Optional[str]:
         return "is a key type this release does not make"
     if suite.name in NO_WRITER or (suite.kind == ENVELOPE_KIND and suite.status != "preferred" and not made):
         return "is a format this release does not write"
+    if suite.kind == NOTE_COPY_KIND and not NOTE_COPY_WRITER:
+        return "is a wrap this release reads and does not write"
     written = NOTE_HYBRID_WRITER if suite.kind in NOTE_KINDS else WRAP_V3_WRITER
     if not written and any(suite.name in level.suites for level in _registry().wrap_order if level.post_quantum):
         return "is a wrap this release reads and does not write"

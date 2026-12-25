@@ -73,6 +73,7 @@ def _crypto_problems():
 READ_AND_NOT_WRITTEN = {"dv-envelope-v1",
                         "dv-sealed-secret-aes256gcm-v1", "dv-fingerprint-sha384", "dv-wrap-direct-none-label",
                         "dv-wrap-teampriv-none-label", "dv-wrap-index-none-label",
+                        *crypto_suites.REGISTRY.wrap_level("note-copy-p384-v4").suites,
                         *crypto_suites.REGISTRY.wrap_level("mlkem1024-p384-v3").suites,
                         *crypto_suites.REGISTRY.wrap_level("note-mlkem1024-p384-v4").suites}
 
@@ -397,7 +398,7 @@ def test_what_the_web_app_only_reads_is_offered_to_no_writer_until_a_build_write
 def test_the_wraps_of_notes_are_no_vaults_level_and_wait_for_a_writer_of_their_own(env, monkeypatch):
     """Turning on the vaults' hybrid writer says nothing of a note's, and a note's unwritten wraps never keep a vault
     from a post-quantum level. Mutations: the notes' suites in a vault's level, or one constant for both writers."""
-    levels = ("note-p384-v4", "note-mlkem1024-p384-v4")
+    levels = ("note-p384-v4", "note-mlkem1024-p384-v4", "note-copy-p384-v4")
     hybrid = set(crypto_suites.REGISTRY.wrap_level(levels[1]).suites)
     assert cp.wrap_levels() == ("p384-v1", "p384-v2", "mlkem1024-p384-v3")
     for name in levels:
@@ -407,6 +408,10 @@ def test_the_wraps_of_notes_are_no_vaults_level_and_wait_for_a_writer_of_their_o
     assert not hybrid & set(cp.default_allowed())
     monkeypatch.setattr(cp, "NOTE_HYBRID_WRITER", True)
     assert hybrid <= set(cp.default_allowed())
+    copy = "dv-wrap-notecopy-p384-gcm-v4"
+    assert copy not in cp.default_allowed()
+    monkeypatch.setattr(cp, "NOTE_COPY_WRITER", True)
+    assert copy in cp.default_allowed()
     monkeypatch.setattr(cp, "WRAP_V3_WRITER", False)
     assert not cp.pq_level_usable()
 

@@ -17,6 +17,9 @@ make one that opens as the owner's. Bytes moved within the database do not open:
 another owner, not under another revision number, not as a link. A text changed or exchanged under the same key does
 not open either, whoever did it: the owner's wrap names the one text it was made for, and so does a link's address.
 
+A copy for somebody else (section 4.4) is encrypted to the key the server states as theirs. A server that states a key of
+its own instead can read that copy, until people compare each other's keys. The note it was made from stays closed.
+
 What stays open:
 
 - **The page.** The server delivers the code that does all this. A page that was changed can read every note opened
@@ -45,8 +48,8 @@ What stays open:
   one, the operator needs the whole address, the part after the `#` included, from whoever has it. When it says it was
   saved is the writer's claim. A page shows its text as plain text and never as markup.
 
-Nothing here protects against a quantum computer until a wrap of section 4.2 is written. No text of the product may say
-otherwise.
+Nothing here protects against a quantum computer until a wrap of section 4.2 is written, and a copy for somebody else is
+not protected then either: it has no such form (section 4.4). No text of the product may say otherwise.
 
 ## 2. The parts
 
@@ -63,7 +66,8 @@ wrap of a key the server knows, and everything written under it afterwards would
 
 A writer makes the sealed text first and then its wrap, which is bound to it. Before it hands anything over it MUST read
 back what it made, in the way of a reader, and compare title, text, message and time with what it was given. Where that
-fails, nothing is sent, and the words stay where the person typed them.
+fails, nothing is sent, and the words stay where the person typed them. A wrap for somebody else opens for nobody but
+them: there a writer reads back the sealed text, under the `K` it wrapped.
 
 ## 3. The block
 
@@ -128,6 +132,7 @@ held for later).
 |---|---|---|---|
 | `wrap-note`: a note's key for its owner | `0x08` | `0x0261` `dv-wrap-note-p384-gcm-v4` | `0x0262` `dv-wrap-note-mlkem1024-p384-v4` |
 | `wrap-notelink`: a link's key for its owner | `0x09` | `0x0271` `dv-wrap-notelink-p384-gcm-v4` | `0x0272` `dv-wrap-notelink-mlkem1024-p384-v4` |
+| `wrap-notecopy`: the key of a copy sent to a person | `0x0f` | `0x02c1` `dv-wrap-notecopy-p384-gcm-v4` | none (section 4.4) |
 
 Header, eight bytes: `44 56 5a 32 | 04 | purpose | suite (u16, big-endian)`.
 
@@ -137,6 +142,7 @@ What a wrap is bound to:
 |---|---|---|---|---|
 | `wrap-note` | the note | the note's owner | the note's revision, 1 to 2,147,483,647 | the SHA-384 of the whole sealed text |
 | `wrap-notelink` | the link | the link's owner | 1, always: a link never changes | the same |
+| `wrap-notecopy` | the copy, a note of its own | the person it was sent to, who owns the copy | the copy's revision | the same |
 
 The caller states kind, suite, both ids and the revision from what it asked for, and for a hybrid wrap the generation
 and the public key of the reader's own key. A reader MUST compare the header with them and MUST NOT take any of them
@@ -146,8 +152,8 @@ what it states. The SHA-384 is of the exact bytes the reader received and goes o
 Both are stored as base64 in one spelling: the standard alphabet, padded, no whitespace, and the bits the last character
 has to spare are zero.
 
-Every wrap of version 4 is made by somebody, its **sender**, and is bound to the sender's key. For the two kinds here
-the sender is the recipient: the owner wraps for themselves.
+Every wrap of version 4 is made by somebody, its **sender**, and is bound to the sender's key. For the first two kinds
+the sender is the recipient: the owner wraps for themselves. The third is for somebody else (section 4.4).
 
 ### 4.1 P-384
 
@@ -161,14 +167,15 @@ Z         ECDH(one-time private key, recipient's P-384 public key)    48 bytes, 
 S         ECDH(sender's private key, recipient's P-384 public key)    48 bytes, the x coordinate
 info      "dockvault-zk-note-key-v4" 00 context E R P H               purpose 08
           "dockvault-zk-note-link-key-v4" 00 context E R P H          purpose 09
+          "dockvault-zk-note-copy-key-v4" 00 context E R P H          purpose 0f
           R: the recipient's public key, P: the sender's              97 bytes each, uncompressed
           H: SHA-384 of the sealed text                               48 bytes
 key       HKDF-SHA384(ikm Z | S, salt "dockvault-zk-envelope-v2-salt-01", info, 32 bytes)
 sealed    AES-256-GCM(key, nonce, K, AAD = header | context)          32 + 16 bytes
 ```
 
-A reader works out `Z` from its private key and `E`, and `S` from its private key and the sender's public key. For the
-two kinds here `R` and `P` are both the owner's public key, and `S` is the ECDH of the owner's key pair with itself: a
+A reader works out `Z` from its private key and `E`, and `S` from its private key and the sender's public key. For a
+wrap to oneself `R` and `P` are both the owner's public key, and `S` is the ECDH of the owner's key pair with itself: a
 value nobody without the private key can work out, so nobody else can make the wrap.
 
 The recipient's key is the P-384 key of their account, the one their vaults' keys are wrapped to. Every part of `info`
@@ -236,8 +243,21 @@ a wrap and never a new text. It takes nothing back from whoever had the old key 
 
 ### 4.4 A wrap for somebody else
 
-None is written in this version. When one is (a copy of a note sent to a person, an event, an answer), these hold:
+The construction is section 4.1's, with two people in it: `P` is the sender's public key, `R` the recipient's, and `S`
+what their pairs agree on. The browser's library makes and opens one (`wrapKeyFor`, `unwrapKeyFrom`). **No page writes
+one in this version, and the server takes none.** `wrap-notecopy` is the first kind that has it, for a copy of a note
+sent to a person: the sender makes the copy's id and a new `K`, seals the text as the recipient's note (section 5, with
+the recipient as its owner), and wraps `K` for the recipient. Other features have kinds of their own
+(`vault-crypto-suite-registry.md`, section 9). These hold for all of them:
 
+- **Both keys are always stated.** The recipient's to a writer and the sender's to a reader are arguments nobody may
+  leave out, for oneself too: a key that was not found would else become one's own, and the wrap open for nobody.
+- **A recipient's id and key come from one look at that person.** Both are in the wrap, and nothing in it says that they
+  belong together. With another's key the wrap opens for that other person, whatever id it names.
+- **The sender's id is not in the wrap, only their key.** A reader's page MUST take the sender's key from its own look at
+  the person it shows as the sender, never from what stands beside the wrap: a server that calls the item Carol's and
+  hands out Bob's key would else have Bob's words shown as Carol's. Where the item itself does not say who made it (an
+  answer to an invitation), the sealed text names them, and the page compares.
 - The sender's private key and the recipient's public key give `S`, and both keys stand in `info`.
 - **A wrap made later MUST be over the text its writer has opened.** Everybody who was given `K` can seal another text
   under it. A writer that took the hash of a text from the server would vouch for whatever text that is. So it opens
@@ -330,7 +350,8 @@ For a note:
 7. the sealed text: its framing (*text framing*) and seal (*text seal*);
 8. the *block*, in the order of section 3.
 
-For the owner's copy of a link's key the same without 4, 7 and 8. For a link: the input, the *address*, the link's id,
+For a wrap for somebody else (section 4.4) 1 to 6, with the *sender*'s key between the context and the seal. For the
+owner's copy of a link's key the same as for a note without 4, 7 and 8. For a link: the input, the *address*, the link's id,
 then 4, the *text hash* (the 16 bytes of the address), 7 and 8.
 
 The version of a wrap is read from the first 11 characters alone, which hold the header's eight bytes: each of them
@@ -354,6 +375,7 @@ page again, not that their note is damaged.
 | version | a wrap that is no text | `WRAP_INVALID` |
 | version, purpose, suite, length and spelling, point | anything else wrong with it | `WRAP_INVALID` |
 | context | a stated id that is no UUID, a stated revision or generation outside 1 to 2,147,483,647 | `WRAP_INVALID` |
+| sender | the sender's key, as the server states it, is no point of P-384 in its one spelling | `WRAP_INVALID` |
 | seal | the wrap does not open | `WRAP_FAILED` |
 | text version | a later version of the content format | `CONTENT_UNSUPPORTED` |
 | text hash | a link's text is not the one its address names | `CONTENT_AUTH_FAILED` |
@@ -475,7 +497,7 @@ they changed their mind or that it no longer offers it.
 ### 8.5 In memory
 
 The library overwrites `K`, `Z`, `S`, the pre-shared key, what goes into a derivation, and the block, when a call
-ends, well or not. The words themselves, and copies the browser makes of its own, no page can overwrite.
+ends, well or not. `unwrapKeyFrom` hands `K` to its caller, who overwrites it. The words themselves, and copies the browser makes of its own, no page can overwrite.
 
 ## 9. Vectors
 
@@ -484,3 +506,7 @@ which was written from this document and not from the browser's code. They hold 
 intermediate value, both suites, the sizes at each edge, and refusals, each with the answer it must get. Among them:
 another text under the same `K`, place and revision; another byte for *copies*; a wrap from the public key alone, from
 somebody else's key and in the owner's name; and one sealed text that authenticates under two keys.
+
+`tests/fixtures/crypto/note-copy-v1/`, made by `gen_note_copy.py` from the same reference, holds the wraps for somebody
+else: from one person to another, to oneself, and refusals, among them the sender and the recipient in each other's
+place, and a wrap that names a sender who did not make it.

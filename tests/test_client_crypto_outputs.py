@@ -72,6 +72,7 @@ HELD_BY_VECTORS = {
     "zk_content_v2_open.js": {"openContentV2"},
     "note_format.js": {"sealNote", "openNote", "sealNoteLink", "openNoteLink", "openNoteLinkKey", "isNoteLinkKey",
                        "noteWrapSuite", "noteTextHash", "ownPublicKey"},
+    "wrap_for_others.js": {"wrapKeyFor", "unwrapKeyFrom"},
 }
 
 # The harness's fixed inputs, restated here so the frozen answers can be checked against them.

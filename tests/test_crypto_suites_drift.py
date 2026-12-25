@@ -73,6 +73,7 @@ PINNED = {
     "0x0262": ("dv-wrap-note-mlkem1024-p384-v4", "wrap-note", None),
     "0x0271": ("dv-wrap-notelink-p384-gcm-v4", "wrap-notelink", None),
     "0x0272": ("dv-wrap-notelink-mlkem1024-p384-v4", "wrap-notelink", None),
+    "0x02c1": ("dv-wrap-notecopy-p384-gcm-v4", "wrap-notecopy", None),
     "0x0301": ("dv-content-zk-gcm-legacy", "content-zk", None),
     "0x0302": ("dv-content-zk-gcm-v2", "content-zk", None),
     "0x0311": ("dv-content-server-fernet-stream", "content-server", None),
@@ -253,6 +254,9 @@ IN_USE = {
     "0x0272": ("dv-key-mlkem1024-p384-cg", (("kem", "MLKEM1024-P384"), ("kdf", "HKDF-SHA384"), ("aead", "AES-256-GCM")),
                {"version": 4, "purpose": 9, "info_label": "dv-w4-link", "length": 1721,
                 "psk_id": "dv-w4-self", "psk_info": "dockvault-zk-self-psk-v4"}),
+    "0x02c1": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA384"), ("aead", "AES-256-GCM")),
+               {"version": 4, "purpose": 15, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
+                "hkdf_info": "dockvault-zk-note-copy-key-v4", "length": 165}),
     "0x0301": (None, (("aead", "AES-256-GCM"),), {}),
     "0x0302": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
                {"version": 2, "purpose": 4, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
@@ -410,6 +414,7 @@ BODIES = {
     "0x0262": "hpke",
     "0x0271": "kem-dem",
     "0x0272": "hpke",
+    "0x02c1": "kem-dem",
     # Half of the secret two browsers in a call share, sealed to the key the other made for the call: not a wrap
     # (the registry's HPKE_CALL_HALF).
     "0x02d1": "hpke",
@@ -434,6 +439,7 @@ WRAP_ORDER = {
     "p384-v2": (False, ("dv-wrap-direct-p384-gcm-v2", "dv-wrap-team-p384-gcm-v2", "dv-wrap-teampriv-p384-gcm-v2",
                         "dv-wrap-index-p384-gcm-v2", "dv-wrap-linktoken-p384-gcm-v2")),
     "note-p384-v4": (False, ("dv-wrap-note-p384-gcm-v4", "dv-wrap-notelink-p384-gcm-v4")),
+    "note-copy-p384-v4": (False, ("dv-wrap-notecopy-p384-gcm-v4",)),
     "mlkem1024-p384-v3": (True, ("dv-wrap-direct-mlkem1024-p384-v3", "dv-wrap-team-mlkem1024-p384-v3",
                                 "dv-wrap-teampriv-mlkem1024-p384-v3", "dv-wrap-index-mlkem1024-p384-v3",
                                 "dv-wrap-linktoken-mlkem1024-p384-v3")),
@@ -781,7 +787,7 @@ def test_every_wrap_to_a_key_is_ranked_in_one_level():
 def test_the_levels_this_build_writes_hold_exactly_the_preferred_wraps_to_a_key():
     """One level for a vault's keys and one for a note's, and no level that holds both."""
     r = crypto_suites.REGISTRY
-    notes = ("wrap-note", "wrap-notelink")
+    notes = ("wrap-note", "wrap-notelink", "wrap-notecopy")
     assert all(len({r.by_name(n).kind in notes for n in level.suites}) == 1 for level in r.wrap_order)
     for of_notes, name, hybrid in ((False, "p384-v2", "mlkem1024-p384-v3"),
                                    (True, "note-p384-v4", "note-mlkem1024-p384-v4")):
@@ -805,7 +811,7 @@ def test_the_list_of_purposes_is_the_registrys():
             used.setdefault((suite.params["purpose"], suite.kind), set()).add(suite.params["version"])
     assert listed == {key: sorted(versions) for key, versions in used.items()}
     numbers = [number for number, _ in listed]
-    assert numbers == list(range(1, len(numbers) + 1)) and len(numbers) == len(rows)
-    # The numbers held for later follow them, and no suite has one.
     held = [int(number, 16) for number in re.findall(r"^\| `0x([0-9a-f]{2})` \| [A-Z]", text, re.M)]
-    assert held == list(range(len(numbers) + 1, 0x12))
+    assert numbers == sorted(numbers) and held == sorted(held) and len(numbers) == len(rows)
+    # Every number has one line, in one of the two lists: no suite has a number that is held for later.
+    assert sorted(numbers + held) == list(range(1, 0x12))

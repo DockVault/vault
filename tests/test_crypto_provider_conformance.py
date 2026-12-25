@@ -442,8 +442,8 @@ def test_the_server_grid_runs_every_provider_and_every_claim(files):
     assert unreached == {("wrap", name) for name in owed_bodies}
     assert {(family, suite, item) for family, _, suite, item in unrun} == {
         ("wrap", name, KEM_DEM_BODY) for name in owed_bodies}
-    # No provider of the server makes or opens a note's wrap: only its owner's browser can.
-    notes = {s.name for s in REG.suites if s.kind in ("wrap-note", "wrap-notelink")}
+    # No provider of the server makes or opens a note's wrap: only the browsers of those it is for can.
+    notes = {s.name for s in REG.suites if s.kind in ("wrap-note", "wrap-notelink", "wrap-notecopy")}
     assert notes and not {claim for p in families["wrap"] for claim in _claims("wrap", p)} & notes
 
 

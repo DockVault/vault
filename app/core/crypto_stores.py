@@ -24,7 +24,7 @@ names every column that looks like a store and is not one, with the kind of what
 
 ``tests/test_crypto_stores.py`` holds the list whole: every column a written rule over the models marks as
 wrapped material is a store, a store's label column, or in ``NOT_STORES``; every kind named is a registry kind;
-every wrap kind and the envelope kind has a store; every label the code writes into a store is a registry label
+every wrap kind and the envelope kind has a store, but for the kinds no page writes yet; every label the code writes into a store is a registry label
 of one of its kinds; and every purpose byte is the one the registry gives the store's kind.
 
 Only the standard library is imported here, as in the registry reader, so anything can read the list.

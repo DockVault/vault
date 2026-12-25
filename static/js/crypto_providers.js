@@ -105,6 +105,8 @@ const CryptoProviders = (() => {
         'wrap.notelink': { suite: 'dv-wrap-notelink-p384-gcm-v4', unlisted: { hash: 'SHA-384' } },
         'wrap.note.hybrid': { suite: 'dv-wrap-note-mlkem1024-p384-v4', unlisted: HPKE_PARTS },
         'wrap.notelink.hybrid': { suite: 'dv-wrap-notelink-mlkem1024-p384-v4', unlisted: HPKE_PARTS },
+        // The key of a copy of a note, from the person who sends it to the person who gets it.
+        'wrap.notecopy': { suite: 'dv-wrap-notecopy-p384-gcm-v4', unlisted: { hash: 'SHA-384' } },
         // The sealed proof key binds a digest of its public point.
         'wrap.proofkey': { suite: 'dv-wrap-proofkey-gcm-v2', unlisted: { hash: 'SHA-256' } },
         'content.legacy': { suite: 'dv-content-zk-gcm-legacy' },
