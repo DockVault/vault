@@ -1423,6 +1423,7 @@ def case_file_content(case_id: uuid.UUID, file_id: uuid.UUID, request: Request,
     """A file's bytes, to be shown (never a download of its own: copies leave only through an export). A byte
     range adds no record; the first view of the file in ten minutes is recorded before the first byte."""
     from fastapi.responses import StreamingResponse
+    from starlette.background import BackgroundTask
     from app.api.api_server import _RANGE_WINDOW, _bearer_credentials
     from app.core import live_session
     from app.services.download_stream import UNSATISFIABLE, ChecksumMismatch, parse_byte_range
@@ -1458,6 +1459,9 @@ def case_file_content(case_id: uuid.UUID, file_id: uuid.UUID, request: Request,
 
     # Shown for as long as the auditor is signed in: asked again while the bytes go out (app/core/live_session.py).
     viewing = live_session.DownloadSession(_bearer_credentials(request).credentials)
+    # A client that goes half way leaves the pieces below where they are, and their ``finally`` would close the file
+    # only once they are collected: it is closed as soon as the answer has ended, however it did.
+    ended = BackgroundTask(download.close)
 
     if wanted is not None:
         span = wanted
@@ -1473,7 +1477,7 @@ def case_file_content(case_id: uuid.UUID, file_id: uuid.UUID, request: Request,
                     at += len(piece)
             finally:
                 download.close()
-        return StreamingResponse(ranged(), status_code=206, media_type=media,
+        return StreamingResponse(ranged(), status_code=206, media_type=media, background=ended,
                                  headers={**headers, "Content-Length": str(span.length),
                                           "Content-Range": span.content_range()})
 
@@ -1485,7 +1489,7 @@ def case_file_content(case_id: uuid.UUID, file_id: uuid.UUID, request: Request,
                 yield piece
         finally:
             download.close()
-    return StreamingResponse(whole(), media_type=media,
+    return StreamingResponse(whole(), media_type=media, background=ended,
                              headers={**headers, "Content-Length": str(download.total_length)})
 
 

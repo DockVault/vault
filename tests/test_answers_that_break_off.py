@@ -4,11 +4,14 @@ Offline, on the app's own middlewares: the connection ends without the answer's 
 never sent. Starlette's BaseHTTPMiddleware sent it, and an export cut half way was saved as a complete file.
 
 And a client that leaves is no failure: a request it left before the answer began writes no error into the log, at
-whatever moment it went, while an application that answers nothing to a client still there does.
+whatever moment it went, while an application that answers nothing to a client still there does. A case's file that was
+being shown is closed when its reader goes.
 """
 import asyncio
+import gc
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from starlette.applications import Starlette
@@ -20,7 +23,8 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from _async_run import run_coroutine  # noqa: E402
-from app.api import api_server as api  # noqa: E402
+from app.api import api_server as api, compliance_router  # noqa: E402
+from app.core import live_session  # noqa: E402
 from app.core.body_limit import BodyLimitMiddleware  # noqa: E402
 from app.core.response_tripwire import ResponseTripwireMiddleware  # noqa: E402
 from app.core.true_end import TrueEndMiddleware  # noqa: E402
@@ -207,3 +211,39 @@ def test_a_failure_is_an_error_though_its_client_has_left(capsys):
         _left(fails, 5)
     assert _left(_Ends(), 5, layers=(api.SecurityHeadersMiddleware, _FailsAfter)) == [500]
     assert "Unhandled exception" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("wanted", [None, "bytes=1000-90000"])
+def test_a_case_file_is_closed_when_its_reader_goes(monkeypatch, wanted):
+    """Not whenever the pieces are collected: the file stayed open until then. Mutation: no background task."""
+    closed, begun, at_the_end = [], [], []
+
+    def pieces():
+        for _ in range(1000):
+            begun.append(1)
+            yield b"x" * 100
+    monkeypatch.setattr(compliance_router, "limit_statements", lambda db: None)
+    monkeypatch.setattr(live_session, "DownloadSession", lambda token: SimpleNamespace(ended=lambda: False))
+    monkeypatch.setattr(api, "_bearer_credentials", lambda request: SimpleNamespace(credentials="t"))
+    monkeypatch.setattr(api, "_RANGE_WINDOW", 100)
+    found = SimpleNamespace(item=SimpleNamespace(original_name="minutes.txt", name="minutes.txt"))
+
+    def answer(request):
+        download = SimpleNamespace(close=lambda: closed.append(1), chunks=pieces, total_length=100_000, content_mac="m",
+                                   mime_type="text/plain", read_range=lambda at, much: begun.append(1) or b"x" * much)
+        monkeypatch.setattr(compliance_router, "_open", lambda *_, **__: (None, found, download))
+        return compliance_router.case_file_content(None, None, request, None, None, None)
+    if wanted:
+        given = answer
+        answer = lambda request: given(SimpleNamespace(headers={"range": wanted}))  # noqa: E731
+    gc.disable()
+    try:
+        cut = 0
+        for after in range(0, 400, 7):
+            closed.clear(), begun.clear(), at_the_end.clear()
+            assert _left(answer, after, then=lambda: at_the_end.append(bool(closed))) in ([200], [206])
+            assert at_the_end == [True]
+            cut += 0 < len(begun) < 800
+    finally:
+        gc.enable()
+    assert cut, "no client left half way"
