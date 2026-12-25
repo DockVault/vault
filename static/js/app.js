@@ -27986,6 +27986,11 @@ async function saveVaultStorage(vault) {
         // (which owns the bar) rather than only the contribution controls.
         try {
             const now = await apiRequest(`/vaults/${vault.id}`, { silent: true });
+            // Of a zero-knowledge vault the answer has the label and the sealed name: opened here, as openVault does.
+            if (isZkVault(now) && now.enc_name) {
+                now._zkLabel = now.name || null;
+                await zkDecryptOpenVaultMeta(now);
+            }
             if (isOpenVault(vault)) state.currentVault = now;
         } catch (_) { /* the card reload below still shows the authoritative numbers */ }
         if (isOpenVault(vault)) await loadVaultInfo();
@@ -28206,7 +28211,9 @@ async function handleEditVaultInfo(e) {
         for (const copy of copiesOfVault(vault)) {
             copy.name = isZk ? name : updatedVault.name;
             copy.description = isZk ? (description || null) : updatedVault.description;
-            if (isZk) copy.name_key_version = zkEpoch;   // keep local read epoch in lockstep with the re-seal
+            // What a lock and an unlock read the name from again: the label, and the new seal with its key version.
+            if (isZk) Object.assign(copy, { enc_name: body.enc_name, enc_description: body.enc_description,
+                name_key_version: zkEpoch, _zkLabel: updatedVault.name || null });
         }
 
         // Update UI (show the real, edited values)

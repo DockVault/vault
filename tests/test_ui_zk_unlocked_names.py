@@ -157,3 +157,54 @@ def test_the_dashboard_lanes_show_labels_while_locked_and_real_names_once_unlock
     page.click('.sidebar-item[data-section="dashboard"]')
     expect(lanes.filter(has_text=bare["name"])).to_have_count(1, timeout=15000)
     expect(page.locator("#confirm-modal.active")).to_have_count(0)
+
+
+def _open_labelled(page: Page, vault):
+    page.click('.sidebar-item[data-section="vaults"]')
+    card = page.locator(".vault-card", has_text=vault["label"])
+    expect(card).to_be_visible(timeout=10000)
+    card.locator(".vault-open").click()
+    _answer_passphrase(page)
+    expect(page.locator(TITLE)).to_have_text(vault["name"], timeout=15000)
+
+
+def _locked_and_unlocked(page: Page, label, name, description):
+    page.evaluate("() => zkLockAllVaults()")
+    expect(page.locator(TITLE)).to_have_text(label)
+    page.evaluate("() => { zkUnlockAllVaults(); }")
+    _answer_passphrase(page)
+    expect(page.locator(TITLE)).to_have_text(name, timeout=15000)
+    expect(page.locator("#vault-view-description")).to_have_text(description)
+
+
+def test_a_change_of_its_storage_leaves_the_open_vault_its_real_name(page: Page, two_vaults):
+    """The answer that brings the new numbers has the label only, and "Edit" would have saved that as the name.
+    Mutation: the answer kept as it comes: caught."""
+    labelled, _, _ = two_vaults
+    _open_labelled(page, labelled)
+    page.click('[data-vault-tab="info"]')
+    expect(page.locator("#vault-storage-editor")).to_be_visible(timeout=10000)
+    page.fill("#vault-storage-input", "1")
+    page.click("#vault-storage-save-btn")
+    expect(page.locator("#info-storage-text")).to_contain_text("of 1 GB", timeout=10000)
+    expect(page.locator("#info-vault-name")).to_have_text(labelled["name"])
+    expect(page.locator("#info-vault-description")).to_have_text(labelled["desc"])
+    page.click('[data-vault-tab="settings"]')
+    page.click("#edit-vault-info-btn")
+    expect(page.locator("#edit-vault-name")).to_have_value(labelled["name"])
+    expect(page.locator("#edit-vault-description")).to_have_value(labelled["desc"])
+    page.evaluate("() => closeModal()")
+    _locked_and_unlocked(page, labelled["label"], labelled["name"], labelled["desc"])
+
+
+def test_a_new_name_is_still_there_after_a_lock_and_an_unlock(page: Page, two_vaults):
+    """Mutation: the seal the vault was opened with kept beside its new name: caught."""
+    labelled, _, _ = two_vaults
+    _open_labelled(page, labelled)
+    page.click('[data-vault-tab="settings"]')
+    page.click("#edit-vault-info-btn")
+    page.fill("#edit-vault-name", "Another name")
+    page.fill("#edit-vault-description", "Another description")
+    page.evaluate("() => document.getElementById('edit-vault-info-form').requestSubmit()")
+    expect(page.locator(TITLE)).to_have_text("Another name", timeout=10000)
+    _locked_and_unlocked(page, labelled["label"], "Another name", "Another description")
