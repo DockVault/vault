@@ -2230,7 +2230,7 @@
         const type = (resp.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
         const ext = String(f.name || '').split('.').pop().toLowerCase();
         let blob;
-        try { blob = await resp.blob(); } catch (e) { if (WS && seq === WS.seq && e.name !== 'AbortError') stage.replaceChildren(el('div', 'alert alert-error', 'The file could not be read.')); return; }
+        try { blob = await previewInMemory(resp); } catch (e) { if (WS && seq === WS.seq && e.name !== 'AbortError') stage.replaceChildren(el('div', 'alert alert-error', 'The file could not be read.')); return; }
         if (!WS || seq !== WS.seq) return;
         stage.replaceChildren();
         const isPdf = type === 'application/pdf' || ext === 'pdf';

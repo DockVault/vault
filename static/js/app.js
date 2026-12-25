@@ -22862,6 +22862,33 @@ function _previewKinds(type, ext) {
     };
 }
 
+// How much of a preview a phone holds in memory; a computer holds all a preview may load.
+const PREVIEW_IN_MEMORY_ON_A_PHONE = 40 * 1024 * 1024;
+
+// The bytes of an answer that is looked at, held in memory. Asked for them in one piece (Response.blob), a browser
+// writes a large answer to its own files, where it can stay for a while after the window is closed. Read a piece at a
+// time, each handed over before the next, so a file is never there twice. What is too large for a phone's memory, or
+// does not say how large it is there, is still left to the browser. `wanted`: false once nobody waits for it any more;
+// the rest is not fetched then, and the answer is null.
+async function previewInMemory(response, wanted = () => true) {
+    const phone = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    const room = phone ? PREVIEW_IN_MEMORY_ON_A_PHONE : MEDIA_PREVIEW_MAX_BYTES;
+    const size = Number(response.headers.get('Content-Length'));
+    if (!response.body || !response.body.getReader || size > room || (phone && !size)) return response.blob();
+    const reader = response.body.getReader();
+    const parts = [];
+    for (let piece = [], held = 0; ;) {
+        const { done, value } = await reader.read();
+        if (!wanted()) {
+            reader.cancel().catch(() => {});
+            return null;
+        }
+        if (value) { piece.push(value); held += value.length; }
+        if (held >= 1024 * 1024 || (done && held)) { parts.push(new Blob(piece)); piece = []; held = 0; }
+        if (done) return new Blob(parts, { type: response.headers.get('Content-Type') || '' });
+    }
+}
+
 // A file the preview can show as text and in no other way: above the text cap, nothing of it is shown.
 function _previewTextAlone(k) {
     return k.isText && !(k.isImg || k.isPdf || k.isVideo || k.isAudio);
@@ -23160,7 +23187,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
         // exactly the size where that matters.
         let blob = isZkVault(pv)
             ? await zkMaybeDecryptResponse(resp, pv, of.keyVersion, fileId)
-            : await resp.blob();
+            : await previewInMemory(resp, shown);
         if (!shown()) return;
 
         if (_previewUrl) { URL.revokeObjectURL(_previewUrl); _previewUrl = null; }

@@ -132,6 +132,9 @@ LIFTED = "\n".join([
     _block("function _previewKinds(type, ext) {", "\n}\n"),
     _block("function _previewTextAlone(k) {", "\n}\n"),
     _block("function _previewRoom(type, ext) {", "\n}\n"),
+    # How the answer's bytes are read (the stand-in below gives them in one piece only).
+    _block("const PREVIEW_IN_MEMORY_ON_A_PHONE", ";"),
+    _block("async function previewInMemory(response,", "\n}\n"),
     _block("function zkPlainSize(stored) {", "\n}\n"),
     _block("function _renderNoInlinePreview(bodyEl) {", "\n}\n"),
     # The headers the preview sends its request with.
@@ -166,6 +169,7 @@ global.FileReader = class { readAsDataURL(b) { b.arrayBuffer().then((buf) => {
 URL.createObjectURL = (b) => { minted.push(b.type); return 'blob:https://vault/' + minted.length; };
 URL.revokeObjectURL = () => {};
 global.navigator = { pdfViewerEnabled: true };
+global.window = {};
 const API_BASE = 'https://vault', authToken = 't';
 const state = { currentVault: { id: 'v1', has_password: false, type: 'standard' }, currentFiles: [] };
 const isZkVault = (v) => v && v.type === 'zero_knowledge';
