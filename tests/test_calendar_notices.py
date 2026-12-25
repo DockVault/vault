@@ -98,7 +98,12 @@ def test_of_what_is_over_nobody_is_told(told):
     assert _news(told, _add(told, done.id, told.cyd)) == []
     longer = (LONG_AGO[0], LONG_AGO[1] + timedelta(hours=1), 0)
     assert _news(told, _change(told, told.ada, done.id, 1, told.bob, told.cyd, times=(longer,))) == []
-    assert _cancel(told, done.id).news == []
+    whole = (LONG_AGO[0].replace(hour=0), LONG_AGO[0].replace(hour=0) + timedelta(days=1), 0)
+    how = {"times": (whole,), "all_day": True}
+    assert _news(told, _change(told, told.ada, done.id, 2, told.bob, told.cyd, **how)) == []
+    assert _change(told, told.ada, done.id, 3, told.bob, told.cyd, state="cancelled", **how).news == []
+    also = _create(told, told.ada, told.bob, times=(LONG_AGO,)).id
+    assert _cancel(told, also).news == []
     # The past of a series that goes on is no news either.
     series = _create(told, told.ada, told.bob, times=(LONG_AGO, NINE)).id
     assert _news(told, _change(told, told.ada, series, 1, told.bob, times=(longer, NINE))) == []
@@ -114,6 +119,9 @@ def test_an_event_that_tells_only_its_months(told):
     assert _news(told, _change(told, told.ada, done.id, 1, told.bob, **months)) == []
     later = {**months, "months": (202703, 202704)}
     assert _news(told, _change(told, told.ada, done.id, 2, told.bob, **later)) == [("changed", done.id, {"bob"})]
+    # Its last month has ended: nothing of it is to come, so nobody is told that it does not take place.
+    over = _create(told, told.ada, told.bob, times=(), months=(202001, 202002))
+    assert _news(told, over) == [] == _news(told, _cancel(told, over.id))
 
 
 def test_a_cancellation_is_told_once_by_whichever_way_it_comes(told):
@@ -190,7 +198,9 @@ def test_who_has_no_calendar_is_not_told_and_a_failure_undoes_nothing(told, monk
     def broken():
         raise RuntimeError("a secret word")
     monkeypatch.setattr(database, "get_db_context", broken)
+    told.jobs.clear()
     calendar_notices.send(done.news, SimpleNamespace(id=told.ada, username="ada"))
+    assert not any(job.recipients for job in told.jobs)                  # whoever could not be asked for is not told
     said = capsys.readouterr().out
     assert "RuntimeError" in said and "secret" not in said
 
@@ -260,8 +270,9 @@ def test_a_device_that_only_reminders_still_reach_gets_nothing_else(told):
     assert _to(told, phone) == []
 
 
-@pytest.mark.parametrize("what", ["taken out", "deleted", "cancelled", "calendar off", "account off", "no calendar"])
-def test_who_is_not_concerned_any_more_when_it_goes_out_gets_none(told, what):
+@pytest.mark.parametrize("what", ["taken out", "deleted", "cancelled", "calendar off", "not saving", "account off",
+                                  "no calendar"])
+def test_who_is_not_concerned_any_more_when_it_goes_out_gets_none(told, monkeypatch, what):
     phone = _phone(told, told.bob, lives=True)
     done = _send(told, _create(told, told.ada, told.bob, told.cyd))
     if what == "taken out":
@@ -272,6 +283,8 @@ def test_who_is_not_concerned_any_more_when_it_goes_out_gets_none(told, what):
         _cancel(told, done.id)
     elif what == "calendar off":
         settings_registry._cache.rows = {"calendar_enabled": (False, 1)}
+    elif what == "not saving":
+        monkeypatch.setattr(rem.cf, "READY", False)
     else:
         with told.factory() as db:
             _me(db, told.bob, **({"is_active": False} if what == "account off" else {"role": m.RoleEnum.EXTERNAL}))
@@ -356,6 +369,11 @@ def test_who_has_not_voted_is_told_a_day_before_the_end_once(told):
     assert _voters(told, moment) == (1, {"dan"})                         # nor the organiser
     assert _bell(told, told.dan) == [("calendar_vote", "A vote about the time of an event of ada ends soon")]
     assert _voters(told, moment + timedelta(minutes=1)) == (0, {"dan"})
+    # Told by one process, it comes to nobody's phone from another one either, and to who is asked for later it does.
+    calendar_notices.tell_of_vote(id_, int(ENDS.timestamp()), [str(told.dan), str(told.eve)], told.ada, "ada")
+    calendar_notices.tell_of_vote(id_, int(ENDS.timestamp()), [str(told.dan), str(told.eve)], told.ada, "ada")
+    assert [job.recipients for job in told.jobs] == [(str(told.dan),), (str(told.eve),)]
+    del told.jobs[1:]
     # Put away, it does not come again.
     with told.factory() as db:
         db.query(m.Notification).delete()
