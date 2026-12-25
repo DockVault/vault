@@ -83,13 +83,13 @@ def test_a_tab_behind_the_one_worked_in_asks_nothing_and_follows(page: Page, per
 
 
 def _with_the_limit_in(page: Page, seconds: int):
-    """The page's own marker, saying that its sign-in is of an hour ago, may be kept going until then and no longer, and
-    ends there."""
+    """The page's own marker, saying that its sign-in and its token are of an hour ago, may be kept going until then and no
+    longer, and end there."""
     page.evaluate("""(seconds) => {
         const [head, body, sid] = authToken.split('.');
         const claims = JSON.parse(atob(body.replace(/-/g, '+').replace(/_/g, '/')));
         const now = Math.floor(Date.now() / 1000);
-        Object.assign(claims, { iat: now, auth_time: now - 3600, exp: now + seconds, stay_until: now + seconds });
+        Object.assign(claims, { iat: now - 3600, auth_time: now - 3600, exp: now + seconds, stay_until: now + seconds });
         const text = btoa(JSON.stringify(claims)).replace(/=+$/, '').replace(/\\+/g, '-').replace(/\\//g, '_');
         authToken = [head, text, sid].join('.');
         storage.setItem('authToken', authToken);

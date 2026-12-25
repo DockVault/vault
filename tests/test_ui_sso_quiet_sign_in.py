@@ -345,14 +345,14 @@ def test_a_provider_that_does_not_answer_leaves_the_page_with_its_form(page: Pag
     _the_next_day(page)
     company.answers = False
     page.goto("about:blank")
-    tab = page.context.new_page()
-    tab.goto("/")
-    expect(tab.locator("html[data-sign-in-hold]")).to_have_count(1)
-    expect(tab.locator("#login-form")).to_be_visible(timeout=20000)
-    expect(tab.locator("html[data-sign-in-hold]")).to_have_count(0)
+    page.goto("/", wait_until="commit")
+    expect(page.locator("html[data-sign-in-hold]")).to_have_count(1)
+    expect(page.locator("#login-form")).to_be_hidden()
+    expect(page.locator("#login-form")).to_be_visible(timeout=20000)
+    expect(page.locator("html[data-sign-in-hold]")).to_have_count(0)
     company.answers = True
-    _press_again(tab)
-    assert len(company.tries) == 1
+    _press_again(page)
+    assert len(company.tries) == 1 and len(company.starts) == 2
 
 
 # --------------------------------------------------------------------------- tabs, links and history
