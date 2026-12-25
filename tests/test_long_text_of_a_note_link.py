@@ -132,7 +132,7 @@ def test_a_long_text_is_the_short_one_to_the_byte(link, monkeypatch, what, secre
     assert got[0] == got[1]
     (status, _, body), spent, logged = got[0]
     said = json.loads(body)
-    assert list(said) == ["title", "body", "secret_kind", "message", "brand"]
+    assert list(said) == ["title", "body", "encrypted", "secret_kind", "message", "brand"]
     assert (status, spent, said["title"], said["body"]) == (200, 1, "A \"title\"\n", TEXTS[what])
     assert said["message"].startswith("From olga") and logged == ("note_link_redeem", "success", None)
 
@@ -445,7 +445,7 @@ const see = () => ['loading', 'notice', 'reveal', 'content', 'secret-form'].filt
         return id + ': ' + get(btn).textContent + (get(btn).disabled ? ' (off)' : '')
             + (btn !== id && !get(err).classList.contains('hidden') ? ', ' + get(err).textContent : ''); }).join(' | ');
 const document = { readyState: 'complete', getElementById: get, querySelector: () => null, addEventListener() {} };
-const window = { location: { pathname: '/l/tok' } };
+const window = { location: { pathname: '/l/tok', search: '', hash: '' }, addEventListener() {} };
 const fetch = async (url, init) => { asked.push(init.body); const [status, body, after] = answers.shift();
     return { status, headers: { get: (n) => n === 'Retry-After' ? after || null : null }, json: async () => body }; };
 const wait = (fn, ms) => { waits.push(ms); said.push(see()); setTimeout(fn, 0); };
