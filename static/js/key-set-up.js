@@ -53,7 +53,7 @@
             looks: 0,
             tries: [],              // the key pairs of the first step, see zkRegisterNewKeypair()
             parts: { key: 'later', file: 'later' },
-            offer: null,            // of a post-quantum key: 'choice', 'make', 'finish', or null for none now
+            offer: null,            // of a post-quantum key: 'choice', 'make', 'finish', 'unsure', or null for none now
             holdsIt: false,         // the file given here holds the post-quantum key in use
             from: null,
             at: null,
@@ -186,11 +186,14 @@
     /** No answer at all, or one that is not the vault's own. A server that is busy says so itself. */
     const unanswered = e => !!e && !e.isCryptoError && !e.problem && !e.reason
         && (e.name === 'TypeError' || (e.status >= 500 && e.status !== 503));
+    /** The flows' own word for a write that could not be looked at afterwards. Their advice is for another flow. */
+    const unseen = e => !!e && e.problem === 'unconfirmed';
     /** The passphrase does not open the key. In the flows of the post-quantum key that is the cause of what failed. */
     const wrongPassphrase = e => !!e && (e.code === 'AUTH_FAILED' || (!!e.cause && e.cause.code === 'AUTH_FAILED'));
 
     function reason(e, flow) {
         if (unanswered(e)) return 'The vault did not answer.';
+        if (unseen(e)) return 'DockVault could not check what was saved.';
         if (typeof zkHybridSaid === 'function') return zkHybridSaid(e, flow);
         return isCodedCryptoError(e) ? safeMessageForCode(e.code, flow) : ((e && e.message) || 'Try again later.');
     }
@@ -199,7 +202,15 @@
     function failure(r, what, e, flow) {
         const why = reason(e, flow);
         if (!r.shown) return { kind: 'warning', text: `${what} ${why}` };
-        return { kind: 'error', text: unanswered(e) ? `${why} Nothing is lost: press the button again.` : why };
+        return { kind: 'error', text: unanswered(e) ? `${why} Nothing is lost: press the button again.`
+            : unseen(e) ? `${why} Press the button again: it looks first. Your passphrase stays the same.` : why };
+    }
+
+    /** The vault gave no answer, and none to the question what it has done either: ``what`` may be so or not. */
+    function notKnown(r, what) {
+        return { kind: 'warning', text: `The vault did not answer, so DockVault does not know yet whether ${what}. `
+            + (r.shown ? 'Press the button again: it looks first.'
+                : 'Look in the account menu at the top right, under Encryption key.') };
     }
 
     // ---- the post-quantum key: whether there is one, or can be ------------------------------------------------------
@@ -210,6 +221,7 @@
      * What the server says of it now, for as long as a person waits for a step. Where it does not answer, what was
      * known before stays; at the first look that is nothing, and then the step is not in the list: a later unlock makes
      * the key. An answer that comes later still counts, until the next look or until more is known here (known).
+     * true where it answered in time.
      */
     function look(r) {
         if (!hybridLoaded()) return undefined;
@@ -223,22 +235,23 @@
         let mayChoose, active, wait;
         try {
             mayChoose = keyed && await zkHybrid(true).mayChooseEarly();
-            if (run !== r) return;
+            if (run !== r) return false;
             // Asked after that: the first look at the stored key is what the days of the wait are counted from.
             ({ active, wait } = await zkHybrid(true).status());
         } catch (e) {
             zkHybridNote('look', e);
-            if (e && e.problem === 'cannotMake' && r.looks === mine) cannot(r, e);
-            return;
+            const says = !!e && e.problem === 'cannotMake' && r.looks === mine;
+            if (says) cannot(r, e);
+            return says;
         }
-        if (run !== r || r.looks !== mine) return;
+        if (run !== r || r.looks !== mine) return false;
         r.offer = null;
         delete parts['post-quantum'];
         if (active) {
             there(r, active.kit_acknowledged_at);
             return true;
         }
-        if (!wait) return;
+        if (!wait) return true;
         r.from = wait.wait_ends_at ? zkHybridDay(wait.wait_ends_at) : null;
         if (wait.state === 'converted') r.offer = 'finish';
         else if (wait.state === 'ready') r.offer = 'make';
@@ -254,6 +267,13 @@
         parts['post-quantum'] = 'done';
         if (savedAt) parts.file = 'done';
         else if (!r.holdsIt && (parts.file === 'done' || parts.file === 'given')) parts.file = 'old';
+    }
+
+    /** Neither the work nor the look after it got an answer. What was known before may be so no longer. */
+    function unsure(r) {
+        r.offer = 'unsure';
+        r.from = null;
+        r.parts['post-quantum'] = 'unsure';
     }
 
     /** A look that is still on its way was asked before this, and must not undo it. */
@@ -317,7 +337,8 @@
                     if (r.passphraseMayStay && !old) r.passphrase = theirs;
                 } catch (e) {
                     if (!e || !e.anotherKey) {
-                        says = failure(r, 'Your encryption key was not set up.', e);
+                        says = e && e.notKnown ? notKnown(r, 'your encryption key was set up')
+                            : failure(r, 'Your encryption key was not set up.', e);
                         continue;
                     }
                     r.says = { kind: 'info', text: 'Your encryption key was set up in another tab, with the '
@@ -339,6 +360,15 @@
             let early = false;
             let failed = false;     // then the form shows what stands all the same
             let { says } = r;
+            // Not known whether it is there: nothing is asked for and nothing is made before the vault has said so.
+            let looksFirst = false;
+            const isUnsure = () => {
+                unsure(r);
+                looksFirst = failed = true;
+                form = 'again';
+                says = notKnown(r, 'your post-quantum key was added');
+            };
+            if (r.offer === 'unsure') isUnsure();
             let errors = null;
             r.says = null;
             for (;;) {
@@ -349,11 +379,28 @@
                     says = errors = null;
                     const got = await pressed(r);
                     if (got.press === 'locked') {
-                        says = form === 'choice' ? LOCKED_CHOICE : LOCKED;
-                        if (form !== 'choice') form = asking(r);
+                        says = looksFirst ? r.drawn.says : form === 'choice' ? LOCKED_CHOICE : LOCKED;
+                        if (form !== 'choice' && !looksFirst) form = asking(r);
                         continue;
                     }
                     if (got.press === 'other' || got.choice === 'later') return leave(r);
+                    if (looksFirst) {
+                        show(r, { form, busy: 'One moment…' });
+                        if (!await work(r, () => look(r))) {
+                            isUnsure();
+                            continue;
+                        }
+                        looksFirst = false;
+                        if (!r.offer) return undefined;     // it is there, or none is made now
+                        early = early && r.offer === 'choice';
+                        if (r.offer === 'choice' && !early) form = 'choice';
+                        else if (r.passphrase === null) form = asking(r);
+                        if (form !== 'again') {
+                            failed = false;
+                            continue;
+                        }
+                        passphrase = r.passphrase;
+                    }
                     if (form === 'choice') {
                         if (!got.choice) {
                             errors = { choice: 'Choose one of the two.' };
@@ -399,7 +446,10 @@
                         return undefined;
                     }
                     // Whatever was answered: how far it came is what the server says now.
-                    await work(r, () => look(r));
+                    if (!await work(r, () => look(r))) {
+                        isUnsure();
+                        continue;
+                    }
                     if (r.parts['post-quantum'] === 'done') return undefined;
                     says = failure(r, r.offer === 'finish' ? NOT_FINISHED : NOT_ADDED, e);
                     if (!r.offer) {
@@ -538,8 +588,10 @@
                 try {
                     await work(r, saved);
                 } catch (e) {
-                    says = { kind: 'warning', text: 'Your recovery file is good, but DockVault could not note that '
-                        + `you saved it. ${reason(e)}` };
+                    says = { kind: 'warning', text: unanswered(e) ? 'Your recovery file is good. The vault did not '
+                        + 'answer, so DockVault does not know yet whether it was noted that you saved it. You can '
+                        + 'press the button again.'
+                        : `Your recovery file is good, but DockVault could not note that you saved it. ${reason(e)}` };
                     continue;
                 }
             }

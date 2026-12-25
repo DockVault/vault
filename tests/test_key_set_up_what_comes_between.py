@@ -214,11 +214,13 @@ keys.open(); await settle();
 flows.setUp = async () => { tries += 1; if (tries === 1) throw new TypeError('no answer'); return SECOND(); };
 await press({ press: 'main', current: 'secret' });
 await patienceEnds();
+const unsure = last();
+await press({ press: 'main' });
 await press({ press: 'main', current: 'secret' });
 const before = last().parts['post-quantum'];
 old.yes(begun); await settle();
 await press({ press: 'other' });
-console.log(JSON.stringify({ before, looks, tries, end: last() }));
+console.log(JSON.stringify({ unsure, before, looks, tries, end: last() }));
 """
 
 
@@ -227,13 +229,32 @@ console.log(JSON.stringify({ before, looks, tries, end: last() }));
     ("() => { throw Object.assign(new Error('not here'), { problem: 'cannotMake' }); }", "cannot"),
 ], ids=["made", "cannot be made here"])
 def test_an_answer_from_before_does_not_undo_what_the_window_has_seen(second, part):
-    """The first try got no answer, and neither did the look after it, in time. The second try went through; then the
-    old answer came, and the last step said "begun" beside a button to finish what was there. (mutation: a look on its
-    way still counts afterwards -> red.)"""
+    """The first try got no answer, and neither did the look after it, in time. At the next press the window looked
+    again, and the second try went through; then the old answer came, and the last step said "begun" beside a button to
+    finish what was there. (mutation: a look on its way still counts afterwards -> red.)"""
     out = _node(f"const SECOND = {second};" + SECOND_TRY)
-    assert (out["looks"], out["tries"]) == (2, 2)
+    assert (out["unsure"]["form"], out["unsure"]["parts"]["post-quantum"]) == ("again", "unsure")
+    assert (out["looks"], out["tries"]) == (3, 2)
     assert out["before"] == part
     assert (out["end"]["at"], out["end"]["parts"]["post-quantum"]) == ("done", part)
+
+
+def test_an_answer_that_comes_while_the_window_says_not_known_does_not_go_on_without_a_passphrase():
+    """It says that the key was begun. The press still looks first, and then the passphrase is asked for.
+    (mutation: go by what is known at the press -> red.)"""
+    out = _node("""
+let looks = 0;
+const old = later(), given = [];
+flows.status = () => { looks += 1; return looks === 2 ? old.promise : Promise.resolve(begun); };
+flows.setUp = async (passphrase) => { given.push(passphrase); throw new TypeError('no answer'); };
+keys.open(); await settle();
+await press({ press: 'main', current: 'secret' });
+await patienceEnds();
+old.yes(begun); await settle();
+await press({ press: 'main' });
+console.log(JSON.stringify([looks, given, last().form]));
+""")
+    assert out == [3, ["secret"], "finish"]
 
 
 NO_FILE = (" There is no recovery file yet. You can save one in the account menu at the top right, under Encryption "

@@ -141,6 +141,8 @@ def test_the_console_is_told_why_a_key_was_not_made(page, name, noted):
 
 
 NO_ANSWER = "The vault did not answer. Nothing is lost: press the button again."
+NOT_KNOWN = "The vault did not answer, so DockVault does not know yet whether your {} key was {}."
+LOOKS_FIRST = " Press the button again: it looks first."
 
 
 @pytest.mark.parametrize("name, steps, told, sent, opens", [
@@ -149,27 +151,77 @@ NO_ANSWER = "The vault did not answer. Nothing is lost: press the button again."
     # It has nothing: the same passphrase sends the same key again, so that a late arrival is no other one.
     ("the account key does not arrive", [FIRST, FIRST], [NO_ANSWER], [2, 1], "old"),
     ("it had not, and another passphrase is entered", [FIRST, FIRST], [NO_ANSWER], [2, 2], "new"),
-    # It has the first one, which could not be seen at once: that one stands, and the person is told.
+    # It has the first one, which could not be seen at once: the page looks before it sends another, that one stands,
+    # and the person is told.
     ("it had arrived, and another passphrase is entered", [FIRST, FIRST],
-     [NO_ANSWER, "Your encryption key was made with the passphrase you entered before this one, so that is the one to "
-                 f"use. You can change it {PLACE}."], [2, 2], "old"),
+     [NOT_KNOWN.format("encryption", "set up") + LOOKS_FIRST,
+      "Your encryption key was made with the passphrase you entered before this one, so that is the one to "
+      f"use. You can change it {PLACE}."], [1, 1], "old"),
     # A page that something in between sent, such as a proxy's sign-in, is no answer, whatever its status says.
     ("a page in place of the account key", [FIRST, FIRST], [NO_ANSWER], [2, 1], "old"),
     ("the account key stored, and a page for an answer", [FIRST], [], [1, 1], "old"),
 ])
 def test_an_answer_that_never_comes_makes_no_second_key_and_no_wrong_passphrase(page, name, steps, told, sent, opens):
-    """(mutations: make a new pair at each try, or keep the passphrase that was typed last -> red.)"""
+    """(mutations: make a new pair at each try, keep the passphrase that was typed last, send before the look at the
+    next press, or take any answer for the vault's -> red.)"""
     got = page["setUp"][name]
     assert (got["got"], got["unlocked"], got["steps"], got["told"]) == ("done", True, [*steps, *LATER], told)
     assert got["opensWith"] == [opens] and got["sent"] == sent
 
 
-def test_a_file_from_before_a_key_the_window_did_not_see_come_is_an_old_one(page):
+NOT_KNOWN_ADDED = NOT_KNOWN.format("post-quantum", "added") + LOOKS_FIRST
+
+
+@pytest.mark.parametrize("name, tries, proofs", [
+    ("no answer at all, then one", 1, 1), ("no answer at all, twice, then one", 2, 1),
+    ("no answer at all, locked there", 2, 1), ("no answer at all, begun and not finished", 1, 2),
+])
+def test_what_the_vault_did_not_say_is_not_said_either(page, name, tries, proofs):
+    """Neither the last answer about the post-quantum key came nor one to the question after it: the window says that
+    this is not known, lists nothing from before, and looks at the next press before it does anything. (mutations: keep
+    what was known before, say "not added", or make it anew at the press without a look -> red.)"""
+    got = page["setUp"][name]
+    assert (got["got"], got["steps"][:1 + tries]) == ("done", [FIRST, *[AGAIN] * tries])
+    assert got["told"][:tries] == [NOT_KNOWN_ADDED] * tries and len(got["told"]) == tries
+    assert [one["post-quantum"] for one in got["stands"]] == ["unsure"] * tries and set(got["days"]) == {None}
+    assert (got["proofs"], got["rows"], got["parts"]["post-quantum"]) == (proofs, ["1 active"], "done")
+
+
+def test_whoever_goes_on_meanwhile_finds_it_as_not_known_in_the_list(page):
+    got = page["setUp"]["no answer at all, then later"]
+    assert (got["steps"], got["parts"]["post-quantum"]) == ([FIRST, AGAIN, *LATER], "unsure")
+
+
+@pytest.mark.parametrize("name", ["no answer at all, after the file", "added on another device after the file"])
+def test_a_file_from_before_a_key_the_window_did_not_see_come_is_an_old_one(page, name):
     """The list said "Everything is ready" for a file without the post-quantum key. (mutation: only a key made here
     makes it old -> red.)"""
-    got = page["setUp"]["added on another device after the file"]
+    got = page["setUp"][name]
     assert (got["got"], len(got["files"]), got["rows"]) == ("done", 1, ["1 active"])
     assert (got["parts"]["post-quantum"], got["parts"]["file"]) == ("done", "old")
+
+
+def test_a_file_made_with_the_key_before_the_window_knew_of_it_holds_it(page):
+    """(mutation: every file that nobody has confirmed is an old one -> red.)"""
+    got = page["setUp"]["no answer at all, the file after it"]
+    assert (got["steps"], got["kit"]) == ([FIRST, AGAIN, "file new", "file saved", "done", "done"], 2)
+    assert (got["parts"]["post-quantum"], got["parts"]["file"]) == ("done", "given")
+
+
+def test_a_change_nobody_could_look_at_is_told_in_words_for_the_set_up(page):
+    """The flows' own sentence speaks of a changed passphrase and of recovery files, and there is neither yet."""
+    got = page["setUp"]["the change cannot be looked at"]
+    assert got["told"] == ["DockVault could not check what was saved. Press the button again: it looks first. Your "
+                           "passphrase stays the same."]
+    assert (got["got"], got["steps"][:2], got["rows"], got["parts"]["file"]) == (
+        "done", [FIRST, AGAIN], ["1 active"], "done")
+
+
+def test_a_key_that_another_tab_set_up_meanwhile_stands(page):
+    got = page["setUp"]["another tab made one"]
+    assert (got["got"], got["unlocked"], got["steps"]) == ("done", False, [FIRST, EXPORT, "done"])
+    assert got["told"] == ["Your encryption key was set up in another tab, with the passphrase you chose there."]
+    assert got["parts"]["file"] == "unknown", "whether that tab saved a file"
 
 
 def test_a_saved_file_whose_note_is_lost_is_still_good(page):
@@ -178,7 +230,8 @@ def test_a_saved_file_whose_note_is_lost_is_still_good(page):
                         ("a page in place of the note of the file", True)):
         got = page["setUp"][name]
         assert (got["got"], got["steps"]) == ("done", [FIRST, "file new", "file saved", "file saved", "done"])
-        assert [t.split(",")[0] for t in got["told"]] == ["Your recovery file is good"]
+        assert got["told"] == ["Your recovery file is good. The vault did not answer, so DockVault does not know yet "
+                               "whether it was noted that you saved it. You can press the button again."]
         assert (got["acknowledged"], len(got["files"]), got["parts"]["file"]) == (noted, 1, "done")
 
 

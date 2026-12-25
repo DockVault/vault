@@ -18984,7 +18984,8 @@ async function _zkUnlockOnce() {
 // to one of them may have been lost on the way, so the same passphrase sends the same key pair again, and after any
 // failure what the server holds decides: a key of this set-up is this person's own. The answer is the passphrase the
 // registered key has, which is an earlier one where that try had come through after all. An error with `anotherKey`
-// says that the account has a key which this set-up did not make.
+// says that the account has a key which this set-up did not make, one with `notKnown` that a try may have come through
+// and the server did not answer the question. The next call asks it again, and sends nothing before it has the answer.
 async function zkRegisterNewKeypair(pass, tries = []) {
     // A sign-out meanwhile ends the setup at its next step: the key is never registered with the next person's session,
     // nor kept (see _zkSignOuts). Its derivation takes from a fraction of a second to several seconds.
@@ -18992,6 +18993,30 @@ async function zkRegisterNewKeypair(pass, tries = []) {
     const lib = eccLib();
     const passProblem = zkPassphraseProblem(pass);
     if (passProblem) throw new Error(passProblem);
+    // The try whose key the account has, or null where it has none. `why`: what is thrown where that is not known.
+    const cameThrough = async (why) => {
+        const stored = await step(() => apiRequest('/ecc/keys/public', { silent: true }).catch(() => null));
+        if (!stored || typeof stored.has_keypair !== 'boolean') {
+            const refused = why.isCryptoError || why.status === 503
+                || (why.status >= 400 && why.status < 500 && ![408, 409].includes(why.status));
+            throw refused ? why : Object.assign(why, { notKnown: true });
+        }
+        if (!stored.has_keypair) return null;
+        for (const one of tries) {
+            const its = await step(() => lib.privateKeyMatchesRegisteredPublicKey(one.privatePem, stored.public_key));
+            if (its) return one;
+        }
+        throw Object.assign(why, { anotherKey: true });
+    };
+    // Hold a NON-extractable runtime copy (the generated key was extractable only so we could export and
+    // password-encrypt it).
+    const hold = async (one) => {
+        zkState.privateKey = await step(() => lib.importPrivateKeyPEM(one.privatePem, false));
+        zkArmIdleLock();
+        return one.pass;
+    };
+    const before = tries.length ? await cameThrough(new TypeError('no answer')) : null;
+    if (before) return hold(before);
     let mine = tries.find(one => one.pass === pass);
     if (!mine) {
         const kp = await step(() => lib.generateKeypair());
@@ -19034,19 +19059,10 @@ async function zkRegisterNewKeypair(pass, tries = []) {
             }
         }
     } catch (e) {
-        const stored = await step(() => apiRequest('/ecc/keys/public', { silent: true }).catch(() => null));
-        if (!stored || !stored.has_keypair) throw e;
-        mine = null;
-        for (const one of tries) {
-            if (await step(() => lib.privateKeyMatchesRegisteredPublicKey(one.privatePem, stored.public_key))) mine = one;
-        }
-        if (!mine) throw Object.assign(e, { anotherKey: true });
+        mine = await cameThrough(e);
+        if (!mine) throw e;
     }
-    // Hold a NON-extractable runtime copy (the generated key was extractable only
-    // so we could export + password-encrypt it above).
-    zkState.privateKey = await step(() => lib.importPrivateKeyPEM(mine.privatePem, false));
-    zkArmIdleLock();
-    return mine.pass;
+    return hold(mine);
 }
 
 // Change the encryption passphrase: unlock the private key with the CURRENT passphrase,

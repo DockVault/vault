@@ -20,8 +20,9 @@
  *   form      of 'post-quantum': 'choice', 'working', 'again' after a try that failed, or 'unlock' and 'finish',
  *             which ask for the passphrase; of 'file': 'new', 'saved', or 'export', which asks for it too
  *   parts     what became of { key, 'post-quantum', file }: 'done' or 'later'; of the post-quantum key also 'begun',
- *             and 'cannot', whose reason is ``why``; of the file also 'given' to the browser and not yet said to be
- *             in a safe place, 'old', saved before the post-quantum key was made, and 'unknown'
+ *             'cannot', whose reason is ``why``, and 'unsure', where the server did not answer; of the file also
+ *             'given' to the browser and not yet said to be in a safe place, 'old', saved before the post-quantum key
+ *             was made, and 'unknown'
  *   from      the first day on which the server takes a post-quantum key without being asked, where it has named one
  *   says      { kind, text }: what is about none of the fields
  *   failed    true after a try that failed: what is stored all the same is listed under it (#key-window-stands)
@@ -203,6 +204,7 @@
                 later: ['Post-quantum key', `Not added yet. DockVault adds it ${byItself(view)}`, 'Add it now'],
                 begun: ['Post-quantum key', 'Not finished yet. DockVault finishes it the next time you unlock your '
                     + 'key.', 'Finish it now'],
+                unsure: ['Post-quantum key', 'DockVault does not know yet whether it was added.', 'Look again'],
                 cannot: ['Post-quantum key', view.why] },
             file: { done: ['Recovery file', 'Saved. Keep it apart from its passphrase.'],
                 later: ['Recovery file', 'Not saved yet. Without it, nobody can help you if you forget your '
@@ -280,8 +282,9 @@
             },
             again: {
                 main: 'Try again', other: 'Later',
-                body: [heading(view.parts['post-quantum'] === 'begun' ? 'Your post-quantum key is not finished yet'
-                    : 'Your post-quantum key was not added'),
+                body: [heading({ begun: 'Your post-quantum key is not finished yet',
+                    unsure: 'No answer yet about your post-quantum key' }[view.parts['post-quantum']]
+                    || 'Your post-quantum key was not added'),
                 words('You can try again now, or go on without it.')],
             },
         }[view.form || 'choice']),

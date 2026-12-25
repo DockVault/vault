@@ -412,6 +412,8 @@ const scenarios = {
                 why: (p.drawn.filter(d => d.name === 'done').pop() || {}).why,
                 corner: p.shown.filter(([kind]) => kind !== 'console').map(([, text]) => text),
                 stands: p.drawn.filter(d => d.failed && !d.busy).map(d => d.parts),
+                days: p.drawn.filter(d => d.failed && !d.busy).map(d => d.from || null),
+                proofs: p.events.filter(e => e === 'POST /ecc/keys/hybrid/pop').length,
                 sent: [(server.sent || []).length, new Set(server.sent).size],     // how often, and how many keys
                 unlocked: !!p.zkState.privateKey, warned: p.warned(), left: p.left(), files: p.files.map(f => f[0]),
                 acknowledged: server.rows.some(r => !!r.kit),
@@ -434,6 +436,19 @@ const scenarios = {
         };
         const WAITING = { state: 'waiting', offered: true, ends: '2027-01-24T00:00:00Z' };
         const PART = { press: 'part', part: 'post-quantum' };
+        // From the first proof on nothing is answered, until the person's press named by answeringAgain().
+        const silentAfterTheProof = (when = 'after') => ({ fault(n, m, r) {
+            if (this.back) return null;
+            if (r.endsWith('/pop')) {
+                this.silent = true;
+                return when;
+            }
+            return this.silent ? 'before' : null;
+        } });
+        const answeringAgain = did => (p, server) => {
+            server.back = true;
+            return did;
+        };
         await Promise.all([
             from('made at once', {}, SAVE_KIT),
             from('typed differently', { older: true }, { passphrase: [typed('new', 'newer'), typed('old')] }),
@@ -494,12 +509,35 @@ const scenarios = {
                 this.once = true;
                 return 'page';
             } }, { ...SAVE_KIT, 'file saved': [MAIN, MAIN] }),
+            // The post-quantum key: neither its last answer comes nor one to the question after it.
+            from('no answer at all, then one', silentAfterTheProof(), { [AGAIN]: answeringAgain(MAIN) }),
+            from('no answer at all, twice, then one', silentAfterTheProof(),
+                { [AGAIN]: [MAIN, answeringAgain(MAIN)] }),
+            from('no answer at all, then later', silentAfterTheProof(), { [AGAIN]: OTHER }),
+            from('no answer at all, the file after it', silentAfterTheProof(), { 'file new': typed('recovery'),
+                'file saved': { press: 'later' }, [AGAIN]: answeringAgain(OTHER), done: [PART, MAIN] }),
+            from('no answer at all, begun and not finished', silentAfterTheProof('before'),
+                { ...SAVE_KIT, [AGAIN]: answeringAgain(MAIN) }),
+            from('no answer at all, locked there', silentAfterTheProof(), { 'file export': OTHER, [AGAIN]: [
+                (p) => { setTimeout(() => p.lock(), 20); return new Promise(() => {}); }, answeringAgain(MAIN)] }),
+            from('no answer at all, after the file', { ...silentAfterTheProof(), ...WAITING },
+                { ...SAVE_KIT, [EARLY]: [NOT_NOW, NOW], 'post-quantum unlock': { ...MAIN, current: 'old' },
+                    [AGAIN]: OTHER, done: [PART, answeringAgain(PART), MAIN] }),
             from('added on another device after the file', { ...WAITING }, { ...SAVE_KIT, [EARLY]: NOT_NOW, done: [
                 async (p, server) => {
                     server.state = 'ready';
                     await flowsOf(server).setUp('old');
                     return PART;
                 }, MAIN] }),
+            from('the change cannot be looked at', { fault(n, m, r) {
+                if (m === 'PUT' && !this.once) {
+                    this.once = true;
+                    return 'before';
+                }
+                if (r !== '/ecc/keys/private' || !this.once || this.seen) return null;
+                this.seen = true;
+                return 'before';
+            } }, { ...SAVE_KIT, [AGAIN]: MAIN }),
             // The account key itself: an answer that never came, before and after the server stored it.
             from('a page in place of the account key', { older: true, fault: lost('page') },
                 { passphrase: [typed('old'), typed('old')] }, { opens: true }),
