@@ -274,7 +274,9 @@ sign-on needs an `https` address, and an IP address serves it where the provider
   that must hold one is asked for, and so is every passkey of an administrator or a holder of the auditor right. Under
   a required second factor, whoever signs in with the password sets one up at that sign-in, and whoever signs in with a
   passkey from the offer has that passkey asked for after the password from then on. Until a person's first sign-in
-  under the requirement, their password alone still leads to setting a factor up.
+  under the requirement, their password alone still leads to setting a factor up. A person whose password alone signs
+  them in chooses the same when they add a passkey by hand: untick **Also ask for a passkey after my password**, and it
+  is no second factor either.
 - **Roles whose passkeys must be device-bound** refuses a synced passkey for those roles when one is added and in
   a compliance step-up. Without direct attestation the authenticator's own word is taken for whether a key is
   synced.

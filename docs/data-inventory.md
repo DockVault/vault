@@ -1762,8 +1762,8 @@ A passkey offered after a sign-in with a password (**Offer passkeys**, in Settin
 off in an updated one until an administrator turns it on):
 
 - `webauthn_credentials.asked_after_password`: whether a sign-in with the password asks for the key as well. A passkey
-  made from the offer is not asked for, and its owner turns that on or off under Your account. The activity log records
-  each change (`passkey_asked_changed`: the key's id, and on or off).
+  made from the offer is not asked for, nor is one its owner added under Your account and said so of; its owner turns
+  that on or off there. The activity log records each change (`passkey_asked_changed`: the key's id, and on or off).
 - `user_preferences`: what became of the offer (`passkey_offer`): that the person wants no more offers, or how often it
   was shown and not taken and on which day last. Once a passkey was made from it the second is removed.
 - The cache: `passkey_offer:asked:` and `passkey_offer:ticket:`, for half an hour at most (see [Cache](#cache-redis)).

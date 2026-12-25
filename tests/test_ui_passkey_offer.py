@@ -1,7 +1,8 @@
 """The offer of a passkey after a sign-in (static/js/passkey-offer.js) in a browser, against a running vault, with
 Chromium's virtual authenticator as the device's own fingerprint reader: the card is taken with one press, and the
 password alone goes on signing in on a browser that has no passkey; who and what gets no card; what the card waits
-for; "Not now" and "Don't ask again" on a second device; and the switch beside the key under Your account.
+for, and that it does not come under a hand that is on its way; "Not now" and "Don't ask again" on a second device; and
+under Your account the same with one press, the choice when a passkey is added by hand, and the switch beside each.
 
 Needs the vault at a localhost address that is its configured address, as tests/test_ui_passkeys.py does.
 PASSKEY_OFFER_SHOTS names a folder for pictures of the card, when set."""
@@ -127,6 +128,8 @@ def test_one_press_sets_it_up_and_the_password_alone_still_signs_in_elsewhere(
     row = page.locator("#us-passkeys-body .passkey-row")
     expect(row).to_have_count(1)
     expect(row.locator(".passkey-asked input")).not_to_be_checked()
+    expect(row).to_contain_text("computer")
+    expect(row.locator(".passkey-this-device")).to_have_text("This device")
     expect(page.locator("#us-2fa-body")).to_contain_text("Two-factor authentication is off.")
     _sign_out(page)
     # Next time: one touch, with no name and no password, and that button stands first.
@@ -233,6 +236,17 @@ def test_dont_ask_again_holds_on_another_device(page: Page, browser, no_offer, a
         assert said.value.json() == {"offer": False}
         second.wait_for_timeout(LATER)
         expect(second.locator(CARD)).to_be_hidden()
+        # It is there, as it said, with one press and the password.
+        _open_account(second)
+        _shot(second, "account-set-up-this-device")
+        second.click("#us-passkey-here")
+        _answer_prompt(second, user["_password"])
+        row = second.locator("#us-passkeys-body .passkey-row")
+        expect(row).to_have_count(1, timeout=10000)
+        expect(row.locator(".passkey-asked input")).not_to_be_checked()
+        expect(row.locator(".passkey-this-device")).to_have_count(1)
+        expect(second.locator("#us-passkey-here")).to_have_count(0)                      # this device has one now
+        expect(second.locator("#us-2fa-body")).to_contain_text("Two-factor authentication is off.")
     finally:
         other.close()
 
@@ -337,6 +351,35 @@ def test_the_switch_beside_the_key(page: Page, browser, no_offer, authenticator,
     try:
         second = other.new_page()
         _sign_in(second, older)
+    finally:
+        other.close()
+
+
+def test_a_passkey_added_by_hand_is_asked_for_only_if_the_person_says_so(page: Page, browser, no_offer, authenticator,
+                                                                        person):
+    """Beside the password stands whether the next sign-in with it asks for the passkey. Left out, the password alone
+    goes on signing in on a device that has none."""
+    user = person()
+    _sign_in(page, user)
+    _open_account(page)
+    page.click("#us-passkey-add")
+    box = page.locator("#confirm-modal #passkey-ask-input")
+    expect(box).to_be_checked(timeout=8000)
+    expect(page.locator("#confirm-modal")).to_contain_text("on every device")
+    _shot(page, "add-a-passkey")
+    problems = _findings(page, "add a passkey", "#confirm-modal .modal-content")
+    assert not problems, _said(problems)
+    box.uncheck()
+    _answer_prompt(page, user["_password"])
+    expect(page.locator("#passkey-ask-input")).to_have_count(0)               # not in the window that asks for a name
+    _answer_prompt(page, "Laptop")
+    row = page.locator("#us-passkeys-body .passkey-row")
+    expect(row).to_have_count(1, timeout=10000)
+    expect(row.locator(".passkey-asked input")).not_to_be_checked()
+    expect(page.locator("#us-passkeys-body .passkey-lost")).to_contain_text("Your password goes on working.")
+    other = _another_browser(browser)
+    try:
+        _sign_in(other.new_page(), user)
     finally:
         other.close()
 

@@ -1223,8 +1223,10 @@ function showConfirm(message, title = 'Confirm Action', requireInput = null, con
 
 // Prompt the user for a value (reuses the confirm modal). Resolves to the entered
 // string, or null if cancelled. Unlike showConfirm, this RETURNS THE INPUT VALUE.
+// options.below: an element shown under the field while the prompt is open (a box to tick, say); the caller reads it.
 function showPrompt(message, title = 'Enter value', options = {}) {
-    const { password = false, placeholder = '', defaultValue = '', confirmLabel = null, problem = null } = options;
+    const { password = false, placeholder = '', defaultValue = '', confirmLabel = null, problem = null,
+            below = null } = options;
     return new Promise((resolve) => {
         const modal = document.getElementById('confirm-modal');
         const inputEl = document.getElementById('confirm-modal-input');
@@ -1248,6 +1250,7 @@ function showPrompt(message, title = 'Enter value', options = {}) {
         inputEl.setAttribute('spellcheck', password ? 'false' : 'true');
         inputEl.placeholder = placeholder || '';
         inputEl.value = defaultValue || '';
+        if (below) inputEl.after(below);
         confirmBtn.disabled = false;
 
         modal.classList.add('active');
@@ -1268,6 +1271,7 @@ function showPrompt(message, title = 'Enter value', options = {}) {
             inputEl.style.display = 'none';
             inputEl.removeAttribute('aria-describedby');
             writeConfirmModal('', '');
+            if (below) below.remove();
             confirmBtn.removeEventListener('click', onConfirm);
             cancelBtn.removeEventListener('click', onCancel);
             closeBtn.removeEventListener('click', onCancel);
@@ -11053,6 +11057,13 @@ async function renderAccountPasskeys() {
     try { data = await apiRequest('/users/me/passkeys', { silent: true }); }
     catch (_) { section.style.display = 'none'; return; }
     if (!data || data.enabled === false) { section.style.display = 'none'; return; }
+    const keys = data.passkeys || [];
+    const here = _myPasskeyHere();
+    // Removed elsewhere: this browser holds none of theirs any more, as far as it knows.
+    if (here !== null && !keys.some((key) => here === '' || key.id === here)) _setMyPasskeyHere(null);
+    // Asked before anything is drawn: two of these may run at once, and each draws the whole.
+    const oneTouch = data.one_touch === true && data.origin === location.origin && !!window.PasskeyOffer
+        && await PasskeyOffer.canSetUpHere();
     section.style.display = '';
     body.replaceChildren();
     const requirement = data.requirement || {};
@@ -11065,19 +11076,28 @@ async function renderAccountPasskeys() {
     // An account that signs in only through its provider: a passkey never stands in for that sign-in.
     if (data.provider_only) body.appendChild(_el('p', 'text-secondary text-sm mb-sm passkey-provider-only', data.provider_only));
     _passkeyFirstProof = (data.first_proof && typeof data.first_proof === 'object') ? data.first_proof : null;
-    const keys = (data && data.passkeys) || [];
-    const limit = (data && data.limit) || 0;
+    const limit = data.limit || 0;
+    // The person says whether a sign-in with the password asks for the next one too: as every passkey added here did,
+    // where it is the first; not, where they have only such as are not asked for.
+    _passkeyAskChoice = data.asked_choice === true ? { first: !keys.length } : null;
     if (!keys.length) {
         body.appendChild(_el('p', 'text-secondary text-sm mb-sm',
             'No passkeys yet. A passkey signs you in with this device\'s screen lock or a security key, and can confirm '
             + 'it is you in place of a code.'));
+    }
+    if (keys.some((key) => key.asked_switch)) {
+        body.appendChild(_el('p', 'text-secondary text-sm mb-sm passkey-asked-says', 'With "Also ask for a passkey after '
+            + 'my password" ticked beside any of them, every sign-in with your password asks for a passkey, on every '
+            + 'device.'));
     }
     const list = _el('div', 'passkey-list');
     for (const key of keys) {
         const row = _el('div', 'passkey-row flex items-center gap-sm mb-sm');
         row.dataset.passkeyId = key.id;
         const text = _el('div', 'flex-1');
-        text.appendChild(_el('div', 'text-sm font-bold', key.label || 'Passkey'));
+        const name = _el('div', 'text-sm font-bold', key.label || 'Passkey');
+        if (here && key.id === here) name.append(' ', _el('span', 'badge badge-info passkey-this-device', 'This device'));
+        text.appendChild(name);
         const bits = ['Added ' + (_passkeyWhen(key.created_at) || 'earlier'),
             key.last_used_at ? 'last used ' + _passkeyWhen(key.last_used_at) : 'never used',
             key.synced ? 'synced across devices' : 'on one device'];
@@ -11152,6 +11172,7 @@ async function renderAccountPasskeys() {
                 await apiRequest('/users/me/passkeys/' + encodeURIComponent(key.id), { method: 'DELETE' });
                 showSuccess('Passkey removed.');
                 if (keys.length === 1) { try { storage.removeItem(PASSKEY_USED_HERE); } catch (_) {} }
+                if (keys.length === 1 || key.id === here) _setMyPasskeyHere(null);
             } catch (e) {
                 showError((e.unanswered ? AccountSaves.lost('The passkey may have been removed.', e) : e.message)
                     || 'The passkey was not removed.');
@@ -11163,6 +11184,12 @@ async function renderAccountPasskeys() {
         list.appendChild(row);
     }
     body.appendChild(list);
+    if (keys.length) {
+        body.appendChild(_el('p', 'text-secondary text-sm mb-sm passkey-lost', 'Lost a device? Remove its passkey here.'
+            + (data.asked_choice === true ? ' Your password goes on working.' : '')
+            + (keys.some((key) => key.synced) ? ' One that is synced is also kept by the password manager or the account '
+                + 'that syncs it: delete it there as well.' : '')));
+    }
     if (typeof data.origin === 'string' && data.origin && data.origin !== location.origin) {
         // A passkey is made for one address: here the browser would refuse, with words that say nothing of why. The
         // vault's address may be the wrong one: where this page's could serve in its place, who can change it is said.
@@ -11194,7 +11221,24 @@ async function renderAccountPasskeys() {
         note.setAttribute('role', 'status');
         body.appendChild(note);
     }
-    const add = _el('button', 'btn btn-primary btn-sm', confirmed ? 'Add your passkey now' : 'Add a passkey');
+    if (oneTouch) {
+        // What the card after a sign-in offers (static/js/passkey-offer.js), for whoever put it away.
+        const touch = _el('div', 'passkey-here mb-md');
+        touch.appendChild(_el('p', 'text-sm mb-sm', 'Sign in with one touch on this device: your fingerprint, your face '
+            + 'or its PIN replaces your password here. Your password still works.'));
+        const set = _el('button', 'btn btn-primary btn-sm', 'Set up this device');
+        set.id = 'us-passkey-here';
+        set.type = 'button';
+        set.addEventListener('click', async () => {
+            set.disabled = true;
+            try { await PasskeyOffer.setUpHere(); } finally { set.disabled = false; }
+            _accountFactorsChanged();
+        });
+        touch.appendChild(set);
+        body.appendChild(touch);
+    }
+    const add = _el('button', 'btn ' + (oneTouch ? 'btn-secondary' : 'btn-primary') + ' btn-sm',
+        confirmed ? 'Add your passkey now' : 'Add a passkey');
     add.id = 'us-passkey-add';
     add.addEventListener('click', async () => {
         add.disabled = true;
@@ -11254,7 +11298,28 @@ function _passkeyAskedSwitch(key) {
 }
 
 let _passkeyFirstProof = null;     // how this account proves adding a passkey, from the last list read
+let _passkeyAskChoice = null;      // {first}: the person chooses whether it is asked for after the password; or null
 let _passkeyAddConfirmed = false;  // the page came back from the provider's fresh sign-in to add a passkey
+
+// The box under the password: whether the passkey to be made is asked for after it, on every device. Ticked for the
+// `first` one, as every passkey added here was asked for.
+function _passkeyAskBox(first) {
+    const box = _el('div', 'passkey-ask mt-md');
+    const label = _el('label', 'checkbox-label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.id = 'passkey-ask-input';
+    input.checked = first;
+    label.append(input, _el('span', '', 'Also ask for a passkey after my password'));
+    const why = _el('p', 'text-secondary text-sm', 'From then on, a sign-in with your password asks for a passkey as '
+        + 'well, on every device.'
+        + (first ? ' Add a second one then: with one alone, losing the device would lock you out.' : '')
+        + ' Not ticked, your password goes on signing you in alone.');
+    why.id = 'passkey-ask-why';
+    input.setAttribute('aria-describedby', why.id);
+    box.append(label, why);
+    return { box, input };
+}
 
 // `confirmed`: the page has just come back from the provider's fresh sign-in for this.
 async function _addPasskey({ confirmed = false } = {}) {
@@ -11277,20 +11342,22 @@ async function _addPasskey({ confirmed = false } = {}) {
             + 'you here. Ask an administrator.');
         return;
     }
-    let password = null;
+    const body = {};
+    const ask = _passkeyAskChoice ? _passkeyAskBox(_passkeyAskChoice.first) : null;
     for (let attempt = 0; attempt < 2; attempt++) {
         let start;
         try {
             start = await apiRequest('/users/me/passkeys/register/options', {
-                method: 'POST', silent: true, body: JSON.stringify(password ? { current_password: password } : {})
+                method: 'POST', silent: true, body: JSON.stringify(body)
             });
         } catch (e) {
             const message = (e && e.message) || '';
             // An account with no factor yet proves its password, as for the first authenticator app.
             if (attempt === 0 && /password is required/i.test(message)) {
-                password = await showPrompt('Enter your account password to add your first passkey.', 'Confirm it is you',
-                    { password: true });
-                if (!password) return;
+                body.current_password = await showPrompt('Enter your account password to add a passkey.',
+                    'Confirm it is you', { password: true, below: ask && ask.box });
+                if (!body.current_password) return;
+                if (ask) body.asked_after_password = ask.input.checked;
                 continue;
             }
             showError(message || 'A passkey cannot be added right now.');
@@ -11305,9 +11372,9 @@ async function _addPasskey({ confirmed = false } = {}) {
             const r = await apiRequest('/users/me/passkeys/register/verify', {
                 method: 'POST', body: JSON.stringify({ challenge_id: start.challenge_id, credential, label: label || null })
             });
-            _markPasskeyUsedHere();
             // The key as the server stored it: provisional or not, and whether anything older can confirm it.
             const added = (r && r.passkey) || r || {};
+            _markPasskeyUsedHere(_passkeyMadeHere(credential, added));
             const until = _passkeyWhen(added.provisional_until);
             showSuccess(!added.provisional ? 'Passkey added.'
                 : added.confirmable ? 'Passkey added. Confirm it with your authenticator app, a recovery code or an older passkey.'

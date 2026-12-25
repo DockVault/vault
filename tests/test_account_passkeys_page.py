@@ -25,7 +25,9 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 # Your account's passkeys, as shipped; a name that is not in app.js is left out (and its test fails on what the page
 # does, not on a missing name).
 _SHIPPED = ("_el", "parseServerTime", "_passkeyWhen", "_passkeyStateText", "_addressFixable", "renderAccountPasskeys",
-            "_addPasskey", "_account2FAPasskeys", "renderAccount2FA", "_accountFactorsChanged", "_passkeyAskedSwitch")
+            "_addPasskey", "_account2FAPasskeys", "renderAccount2FA", "_accountFactorsChanged", "_passkeyAskedSwitch",
+            "_passkeyAskBox", "_passkeyMadeHere", "_passkeysHere", "_myPasskeyHere", "_setMyPasskeyHere",
+            "_markPasskeyUsedHere")
 
 
 def _function(js, name):
@@ -57,11 +59,24 @@ const showSuccess = (m) => toasts.push(['success', m]);
 const showError = (m) => toasts.push(['error', m]);
 let promptAnswer = null;
 const prompts = [];
-const showPrompt = async (message) => { prompts.push(message); return promptAnswer; };
+const showPrompt = async (message, title, options) => {
+    prompts.push(message);
+    if (options && options.below) {
+        below = options.below; if (tick_the_box !== null) below.querySelector('input').checked = tick_the_box; }
+    return promptAnswer; };
+let below = null, tick_the_box = null;
 const showConfirm = async () => true;
-const storage = { getItem: () => null, setItem() {}, removeItem() {} };
-const PASSKEY_USED_HERE = 'passkeyUsedHere';
-function _markPasskeyUsedHere() {}
+// What this browser keeps, and whose session it is.
+const kept = {};
+const storage = { getItem: (k) => (k in kept ? kept[k] : null), setItem: (k, v) => { kept[k] = String(v); },
+                  removeItem: (k) => { delete kept[k]; } };
+const PASSKEY_USED_HERE = 'passkeyUsedHere', PASSKEYS_HERE = 'passkeysHere';
+let authToken = 'me';
+const _tokenClaims = (token) => (token ? { sub: token } : null);
+let _passkeyAskChoice = null;
+// The one-press way (static/js/passkey-offer.js has its own tests).
+let can = false; const touched = [];
+window.PasskeyOffer = global.PasskeyOffer = { canSetUpHere: async () => can, setUpHere: async () => { touched.push(1); } };
 global.Passkeys = { supported: () => true, create: async () => ({ id: 'made' }), cancelled: () => false,
                     failureText: (e) => String(e) };
 let _passkeyFirstProof = null;
@@ -214,7 +229,7 @@ Object.assign(location, { origin: PAGE_AT, hostname: PAGE_HOST, protocol: PAGE_P
 currentUser = { id: 'me', username: 'alice', role: ACCOUNT_ROLE };
 answers['GET /users/me/passkeys'] = LIST([KEY('works')], { origin: VAULT_AT });
 await renderAccountPasskeys();
-out({ said: body.children.filter((c) => c.localName === 'p').map((p) => p.textContent),
+out({ said: body.children.filter((c) => c.localName === 'p' && !c.classList.contains('passkey-lost')).map((p) => p.textContent),
       add: body.querySelectorAll('#us-passkey-add').length });
 """.replace("PAGE_AT", json.dumps(here)).replace("PAGE_HOST", json.dumps(parts.hostname))
                        .replace("PAGE_PROTOCOL", json.dumps(parts.scheme + ":"))
@@ -314,6 +329,155 @@ out(seen);
     assert got["refused"] == {"sent": {"path": path % "older", "method": "POST", "body": '{"asked":false}'},
                               "toast": ["error", "Not now."], "prompts": 2}
     assert got["off"] == ["success", "This passkey is no longer asked for after your password."]
+
+
+def test_with_the_password_the_person_says_whether_a_passkey_is_asked_for_after_it():
+    """An account that signs in with its password alone chooses, at the window that asks for the password: ticked for
+    its first passkey, not ticked where the passkeys it has are not asked for. Where the choice is not the person's (a
+    role that must hold one, an account that owes a factor) the window is as it was."""
+    got = account_node(r"""
+const seen = [];
+const add = async (list, more, box) => {
+    answers['GET /users/me/passkeys'] = LIST(list, more);
+    let first = true;
+    answers['POST /users/me/passkeys/register/options'] = () => { if (first) { first = false;
+        throw new Error('Your current password is required to add a first passkey.'); }
+        return { challenge_id: 'c-1', options: { publicKey: {} } }; };
+    answers['POST /users/me/passkeys/register/verify'] = { passkey: { id: 'new', provisional: false } };
+    await renderAccountPasskeys();
+    promptAnswer = 'pw'; prompts.length = 0; asked.length = 0; below = null; tick_the_box = box;
+    body.querySelector('#us-passkey-add').click();
+    for (let i = 0; i < 20; i++) await tick();
+    seen.push({ prompt: prompts[0], box: below && below.textContent,
+                sent: JSON.parse(asked.filter((a) => a.path.endsWith('/options'))[1].body) });
+};
+const CHOICE = { first_proof: { kind: 'password', providers: [] }, asked_choice: true };
+await add([], CHOICE, null);
+await add([KEY('offered', { asked_after_password: false })], CHOICE, null);
+await add([KEY('offered', { asked_after_password: false })], CHOICE, true);
+await add([], CHOICE, false);
+await add([], { first_proof: { kind: 'password', providers: [] }, asked_choice: false }, null);
+out(seen);
+""")
+    assert [s["prompt"] for s in got] == ["Enter your account password to add a passkey."] * 5
+    assert [s["sent"].get("asked_after_password") for s in got] == [True, False, True, False, None]
+    assert all(s["sent"]["current_password"] == "pw" for s in got) and "asked_after_password" not in got[4]["sent"]
+    assert got[0]["box"].startswith("Also ask for a passkey after my password") and "on every device" in got[0]["box"]
+    assert ["lock you out" in (s["box"] or "") for s in got] == [True, False, False, True, False]
+    assert got[4]["box"] is None
+
+
+def test_what_stands_under_the_prompts_field_goes_with_the_prompt():
+    """One window serves every prompt: the box must not stand in the next one."""
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    script = r"""
+const dom = require('./tests/js/mini_dom.js');
+const { document } = dom.install();
+const make = (id, into) => { const n = document.createElement(id.endsWith('input') ? 'input' : 'div'); n.id = id;
+    into.appendChild(n); return n; };
+const modal = make('confirm-modal', document.body);
+const field = make('confirm-modal-input', modal);
+['confirm', 'cancel', 'close'].forEach((n) => make('confirm-modal-' + n + '-btn', modal));
+let confirmModalResolver = null;
+const settleConfirmModal = () => {}, writeConfirmModal = () => {}, writeConfirmProblem = () => {};
+""" + _function(APP_JS.read_text(encoding="utf-8"), "showPrompt") + r"""
+(async () => {
+    const seen = [], box = document.createElement('p');
+    const look = () => seen.push(modal.children.includes(box) && modal.children.indexOf(box) === modal.children.indexOf(field) + 1);
+    let waits = showPrompt('one', 'title', { below: box }); look();
+    field.value = 'typed'; document.getElementById('confirm-modal-confirm-btn').click();
+    seen.push(await waits); look();
+    waits = showPrompt('two'); look();
+    document.getElementById('confirm-modal-cancel-btn').click(); seen.push(await waits);
+    waits = showPrompt('three', 'title', { below: box });
+    document.getElementById('confirm-modal-cancel-btn').click(); seen.push(await waits); look();
+    console.log(JSON.stringify(seen));
+    process.exit(0);
+})();
+"""
+    done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60,
+                          cwd=str(ROOT))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == [True, "typed", False, False, None, None, False]
+
+
+def test_the_passkey_of_this_device_is_marked_and_a_lost_one_has_its_sentence():
+    """By account: another person's in the same browser marks nothing. One that is gone from the list is forgotten."""
+    got = account_node(r"""
+const marks = () => body.querySelectorAll('.passkey-row').filter((r) => r.querySelector('.passkey-this-device'))
+    .map((r) => r.dataset.passkeyId);
+const says = (name) => { const p = body.querySelector('.' + name); return p ? p.textContent : null; };
+const seen = {};
+kept.passkeysHere = JSON.stringify({ me: 'two', someone: 'one' });
+answers['GET /users/me/passkeys'] = LIST([KEY('one', { asked_after_password: false }), KEY('two', { asked_after_password: false })],
+    { asked_choice: true });
+await renderAccountPasskeys();
+seen.mine = [marks(), says('passkey-lost')];
+authToken = 'someone'; await renderAccountPasskeys(); seen.theirs = marks();
+authToken = 'nobody yet'; await renderAccountPasskeys(); seen.none = marks();
+authToken = 'me';
+answers['GET /users/me/passkeys'] = LIST([KEY('one', { synced: true, asked_switch: true, asked_after_password: true })]);
+await renderAccountPasskeys();
+seen.gone = [marks(), JSON.parse(kept.passkeysHere), says('passkey-lost'), says('passkey-asked-says')];
+answers['GET /users/me/passkeys'] = LIST([]);
+await renderAccountPasskeys();
+seen.empty = [says('passkey-lost'), says('passkey-asked-says')];
+kept.passkeysHere = 'not json'; await renderAccountPasskeys(); seen.broken = _passkeysHere();
+out(seen);
+""")
+    lost = "Lost a device? Remove its passkey here."
+    assert got["mine"] == [["two"], lost + " Your password goes on working."]
+    assert got["theirs"] == ["one"] and got["none"] == []
+    # The password asks for a passkey here, so nothing is promised of it; and a synced one is somewhere else too.
+    assert got["gone"][0] == [] and got["gone"][1] == {"someone": "one"} and "goes on working" not in got["gone"][2]
+    assert got["gone"][2].startswith(lost) and "delete it there as well" in got["gone"][2]
+    assert got["gone"][3].endswith("every sign-in with your password asks for a passkey, on every device.")
+    assert got["empty"] == [None, None] and got["broken"] == {}
+
+
+def test_a_passkey_made_on_this_device_is_kept_as_its_own_and_one_beside_it_is_not():
+    got = account_node(r"""
+const seen = [];
+answers['GET /users/me/passkeys'] = LIST([KEY('older')]);
+answers['POST /users/me/passkeys/register/options'] = { challenge_id: 'c-1', options: { publicKey: {} } };
+answers['POST /users/me/passkeys/register/verify'] = { passkey: { id: 'new', provisional: false } };
+for (const attachment of ['cross-platform', 'platform', 'cross-platform']) {
+    Passkeys.create = async () => ({ id: 'made', authenticatorAttachment: attachment });
+    await _addPasskey();
+    seen.push(_myPasskeyHere());
+}
+// Removed: not this device's any more.
+answers['GET /users/me/passkeys'] = LIST([KEY('older'), KEY('new')]);
+answers['DELETE /users/me/passkeys/new'] = {};
+await renderAccountPasskeys();
+body.querySelectorAll('.passkey-row')[1].querySelectorAll('button').find((b) => b.textContent === 'Remove').click();
+for (let i = 0; i < 20; i++) await tick();
+seen.push(_myPasskeyHere(), kept.passkeyUsedHere);
+// Used at a sign-in whose session is not the page's yet.
+_markPasskeyUsedHere('', 'the next'); seen.push(_passkeysHere());
+out(seen);
+""")
+    assert got == ["", "new", "new", None, "1", {"the next": ""}]
+
+
+def test_whoever_could_be_offered_one_sets_this_device_up_with_one_press():
+    got = account_node(r"""
+const seen = [];
+const look = async (more, device) => { can = device;
+    answers['GET /users/me/passkeys'] = LIST([], more); await renderAccountPasskeys();
+    seen.push(!!body.querySelector('#us-passkey-here')); };
+await look({ one_touch: false }, true); await look({ one_touch: true }, false);
+await look({ one_touch: true, origin: null }, true);                 // the vault has no address for a passkey now
+await look({ one_touch: true, origin: 'https://other.example.test' }, true);
+await look({ one_touch: true }, true);
+asked.length = 0;
+body.querySelector('#us-passkey-here').click();
+for (let i = 0; i < 20; i++) await tick();
+out({ seen, touched, says: body.querySelector('.passkey-here').textContent, again: asked.map((a) => a.path) });
+""")
+    assert got["seen"] == [False, False, False, False, True] and got["touched"] == [1]
+    assert "Your password still works." in got["says"] and "/users/me/passkeys" in got["again"]
 
 
 def test_a_key_that_must_stay_says_why_and_offers_no_remove():
