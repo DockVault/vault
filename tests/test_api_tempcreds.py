@@ -100,13 +100,6 @@ def test_list_contains_new_credential(admin):
     assert any(c["temp_username"] == body["temp_username"] for c in r.json())
 
 
-def test_get_password(admin):
-    body = admin.post("/auth/temp-credentials", json={"validity_minutes": 60}).json()
-    r = admin.get(f"/temp-creds/{body['temp_username']}/password")
-    # password retrieval may be disabled (one-way hashing) -> 404 acceptable
-    assert r.status_code in (200, 404)
-
-
 def test_deactivate_then_login_fails(admin):
     body = admin.post("/auth/temp-credentials", json={"validity_minutes": 60}).json()
     r = admin.post(f"/temp-creds/{body['temp_username']}/deactivate")

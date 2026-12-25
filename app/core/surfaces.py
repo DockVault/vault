@@ -346,7 +346,6 @@ ROUTES = {
     "GET /temp-creds/list": USER,
     "POST /temp-creds/{temp_username}/deactivate": USER,
     "POST /temp-creds/{temp_username}/delete": USER,
-    "GET /temp-creds/{temp_username}/password": USER,
     "POST /temp-creds/{temp_username}/terminate-sessions": USER,
     "GET /temp-passcode-policy": USER,
     "GET /u/{token}": USER,

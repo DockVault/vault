@@ -1879,14 +1879,6 @@ class AuthService:
                 return False
         return True
 
-    def retrieve_temp_password(self, temp_username: str) -> Optional[str]:
-        """Temporary-credential passwords are bcrypt-hashed one-way and are
-        never stored in any retrievable form, so they cannot be fetched after
-        creation. Always returns None; the API surfaces this as a 404 "password
-        not available".
-        """
-        return None
-
     def terminate_session(self, session_token: str):
         """
         Terminate a session.

@@ -229,7 +229,6 @@ class TempCredentialListItem(BaseModel):
     is_active: bool
     is_used: bool
     used_at: Optional[datetime]
-    has_password: bool  # Indicates if password can be revealed
     
     class Config:
         from_attributes = True
@@ -996,10 +995,6 @@ async def list_user_temp_credentials(
     
     result = []
     for cred in temp_creds:
-        # The temp password is show-once at creation and never stored for re-reveal, so there is
-        # never a retrievable password (the reveal endpoint always 404s).
-        has_password = False
-        
         result.append(TempCredentialListItem(
             id=cred.id,
             temp_username=cred.temp_username,
@@ -1008,8 +1003,7 @@ async def list_user_temp_credentials(
             deactivate_at=cred.deactivate_at,
             is_active=cred.is_active,
             is_used=cred.is_used,
-            used_at=cred.used_at,
-            has_password=has_password
+            used_at=cred.used_at
         ))
     
     # Compute hash of response data

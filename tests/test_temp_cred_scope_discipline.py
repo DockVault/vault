@@ -151,23 +151,6 @@ def test_uma_create_for_user_rejects_a_temp_session(admin, cleanup):
     assert d.post(f"/api/user-management/users/{admin_id}/temp-credentials", json={}).status_code == 403
 
 
-# --------------------------------------------------------------------------- password-endpoint confinement
-def test_password_endpoint_confines_a_scoped_delegate(admin, cleanup):
-    """GET /temp-creds/{u}/password must apply the ownership + confinement guard its sibling
-    mutations enforce: a scoped delegate reading a cred it did not create is denied (403),
-    while the owner gets the inert 404 (passwords are one-way hashed, never retrievable)."""
-    victim = _mint(admin, note=unique("pwguard-victim"))
-    cleanup.append(victim["temp_username"])
-
-    delegate = _mint(admin, note=unique("pwguard-delegate"), scope=SCOPE_NO_DELEGATE, vault_access_mode="selected")
-    cleanup.append(delegate["temp_username"])
-    d = _login_temp(delegate)
-
-    assert d.get(f"/temp-creds/{victim['temp_username']}/password").status_code == 403
-    # Owner path is inert (retrieve always None -> 404), never a password leak.
-    assert admin.get(f"/temp-creds/{victim['temp_username']}/password").status_code == 404
-
-
 # --------------------------------------------------------------------------- atomic one-time-use claim
 def test_one_time_credential_is_an_atomic_claim(admin, cleanup):
     """Two concurrent logins with the same one-time credential: exactly one wins, the other

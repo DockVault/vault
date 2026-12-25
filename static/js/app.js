@@ -9107,7 +9107,6 @@ function renderTempCredRow(cred) {
 
     const may = tempCredRights();
     const canDeactivate = may.end && cred.is_active && !cred.is_used && now < expiresAt;
-    const canShowPassword = cred.has_password && (may.create || may.end || may.remove);
     const canTerminate = may.end && cred.active_session_count > 0;
     const uname = escapeHtml(cred.temp_username);
     const open = tempCredsExpanded.has(cred.temp_username);
@@ -9130,7 +9129,6 @@ function renderTempCredRow(cred) {
                         ${cred.active_session_count > 0 ? `<span class="entity-note">${iconSvg('activity', 'icon-sm')} ${cred.active_session_count} active session(s)</span>` : ''}
                     </div>
                     <div class="entity-actions">
-                        ${canShowPassword ? `<button class="btn btn-sm btn-secondary show-password-btn" data-username="${uname}">${iconSvg('eye', 'icon-sm')} Show Password</button>` : ''}
                         ${canDeactivate ? `<button class="btn btn-sm btn-warning deactivate-temp-cred-btn" data-username="${uname}">${iconSvg('ban', 'icon-sm')} Deactivate</button>` : ''}
                         ${may.remove ? `<button class="btn btn-sm btn-danger delete-temp-cred-btn" data-username="${uname}">${iconSvg('trash', 'icon-sm')} Delete</button>` : ''}
                         ${canTerminate ? `<button class="btn btn-sm btn-danger terminate-sessions-btn" data-username="${uname}">${iconSvg('alert-triangle', 'icon-sm')} Terminate Sessions</button>` : ''}
@@ -9188,14 +9186,6 @@ function startCountdownTimer(username, expiresAt) {
 
 // Attach event listeners for temp cred actions
 function attachTempCredListeners() {
-    // Show password buttons
-    document.querySelectorAll('.show-password-btn').forEach(btn => {
-        btn.addEventListener('click', async () => {
-            const username = btn.getAttribute('data-username');
-            await showTempCredPassword(username);
-        });
-    });
-    
     // Deactivate buttons
     document.querySelectorAll('.deactivate-temp-cred-btn').forEach(btn => {
         btn.addEventListener('click', async () => {
@@ -9221,24 +9211,23 @@ function attachTempCredListeners() {
     });
 }
 
-// A password or a link, in a small window of its own: copied when its button is pressed and never by itself, since what
-// is copied stays on the clipboard for every other program. The window is emptied whichever way it closes, at a sign-out
-// and by the lock after inactivity. `what` is 'password' or 'link'; `refused`: the browser did not copy it just now.
-let _shownToCopy = null;        // { what, dialog } while it is open
+// A link the browser did not copy, in a small window of its own, to be copied by hand or with its button. The window is
+// emptied whichever way it closes, at a sign-out and by the lock after inactivity.
+let _shownToCopy = null;        // { dialog } while it is open
 
-function showToCopy(what, title, value, refused = false) {
+function showLinkToCopy(url) {
     hideShownToCopy();
     const field = _el('input', 'form-control mono');
     field.id = 'to-copy-value'; field.type = 'text'; field.readOnly = true;
     field.autocomplete = 'off';                     // a browser remembers what a field shows, read only or not
-    field.setAttribute('aria-label', title);
-    field.value = value;
+    field.setAttribute('aria-label', 'Link');
+    field.value = url;
     field.addEventListener('focus', () => field.select());
     const says = _el('p', 'text-secondary text-sm mt-sm');
     says.setAttribute('role', 'status');
     const byHand = () => {
         if (!field.value) return;                   // closed meanwhile
-        says.textContent = `The browser did not copy it. The ${what} is marked: copy it with your keyboard.`;
+        says.textContent = 'The browser did not copy it. The link is marked: copy it with your keyboard.';
         field.focus();
         field.select();
     };
@@ -9247,28 +9236,17 @@ function showToCopy(what, title, value, refused = false) {
         says.textContent = '';
         navigator.clipboard.writeText(field.value).then(() => { says.textContent = 'Copied.'; }, byHand);
     };
-    const shown = { what };
-    shown.dialog = Dialogs.build({ id: 'to-copy-modal', title, size: 'sm', body: [field, says],
+    const shown = {};
+    shown.dialog = Dialogs.build({ id: 'to-copy-modal', title: 'Link', size: 'sm', body: [field, says],
         actions: [{ label: 'Close' }, { label: 'Copy', primary: true, run: copy }],
         onClose: () => { field.value = ''; if (_shownToCopy === shown) { _shownToCopy = null; zkArmIdleLock(); } } });
     _shownToCopy = shown;
-    if (refused) byHand();
+    byHand();
     zkArmIdleLock();
 }
 
 function hideShownToCopy() {
     if (_shownToCopy) _shownToCopy.dialog.close(null);
-}
-
-async function showTempCredPassword(username) {
-    let password;
-    try {
-        password = (await apiRequest(`/temp-creds/${username}/password`)).password;
-    } catch (error) {
-        showError('Failed to retrieve password: ' + error.message);
-        return;
-    }
-    showToCopy('password', 'Password for ' + username, password);
 }
 
 // Deactivate temp credential
@@ -19441,9 +19419,8 @@ let _zkPointerAt = null;        // where the pointer was then
 function zkIdleLock() {
     if (_zkIdleTimer) { clearTimeout(_zkIdleTimer); _zkIdleTimer = null; }
     if (_shownToCopy) {
-        const { what } = _shownToCopy;
         hideShownToCopy();
-        if (!zkState.privateKey) showInfo(`The ${what} was hidden after inactivity.`);
+        if (!zkState.privateKey) showInfo('The link was hidden after inactivity.');
     }
     if (!zkState.privateKey) return;          // already locked
     zkLockAndHide();
@@ -29658,7 +29635,7 @@ function copyNoteLinkUrl(l) {
 // a message in the corner. ``wanted``: whether it is still the last one asked for.
 function _copyLinkOrShowIt(url, wanted = () => true) {
     const asked = _sessionsEnded;
-    const byHand = () => { if (asked === _sessionsEnded && wanted()) showToCopy('link', 'Link', url, true); };
+    const byHand = () => { if (asked === _sessionsEnded && wanted()) showLinkToCopy(url); };
     if (!navigator.clipboard || !navigator.clipboard.writeText) { byHand(); return; }
     navigator.clipboard.writeText(url).then(() => { if (wanted()) showSuccess('Link copied'); }, byHand);
 }

@@ -142,7 +142,7 @@ USERNAME = "temp_0a1b2c3d4e5f"
 
 def test_the_routes_whose_path_holds_a_username_are_a_temporary_credentials():
     assert {path for path, _ in _username_routes()} == {
-        "/temp-creds/{temp_username}/" + action for action in ("password", "deactivate", "delete", "terminate-sessions")}
+        "/temp-creds/{temp_username}/" + action for action in ("deactivate", "delete", "terminate-sessions")}
 
 
 @pytest.mark.parametrize("path,sample", _username_routes())

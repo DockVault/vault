@@ -12039,73 +12039,9 @@ def _temp_credential_items(db, current_user, temp_creds, now) -> list:
             'active_session_count': len(sessions_data),
             'note': cred.note if notes_shown else None,
             'can_create_temp_credentials': bool(getattr(cred, 'can_create_temp_credentials', False)),
-            # A temp password is show-once at creation and never stored for re-reveal, so there is
-            # never a retrievable password to fetch (the reveal endpoint always 404s).
-            'has_password': False
         }
-        
-        # Note: Passwords are NOT decrypted in list endpoint for:
-        # 1. Better security (passwords only retrieved when explicitly requested)
-        # 2. Enables ETag caching (consistent response hashes)
-        # 3. Reduced processing overhead
-        # Use GET /temp-creds/{temp_username}/password to retrieve password
-        
         result.append(item)
     return result
-
-
-
-@app.get("/temp-creds/{temp_username}/password")
-@require_endpoint_permission("TEMP_CREDS_MANAGE")
-async def get_temp_credential_password(
-    temp_username: str,
-    request: Request,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-) -> Response:
-    """
-    Retrieve the password for a temporary credential.
-    Only works within the 20-minute deactivation window.
-    Admin only.
-    
-    Performance: Supports ETag caching (password doesn't change).
-    """
-    from app.core.models import TemporaryCredential
-    temp_cred = db.query(TemporaryCredential).filter(
-        TemporaryCredential.temp_username == temp_username
-    ).first()
-    if not temp_cred:
-        raise HTTPException(
-            status_code=404,
-            detail="Password not available (expired, used, or not found)"
-        )
-    # Same ownership + confinement guard as the sibling temp-cred mutations: a
-    # non-admin may only read its own credential; a scoped temp session only those it
-    # created. Defense-in-depth — retrieve_temp_password currently always returns None,
-    # but if that ever changes this endpoint must not become a cross-user password IDOR. Nor one for a temporary
-    # administrator on a personal deployment: such a password opens its owner's files.
-    from app.core import run_admins
-    if temp_cred.user_id != current_user.id and not run_admins.rules_others_vaults(current_user):
-        raise HTTPException(status_code=403, detail="Access denied")
-    _guard_temp_session_cred_mutation(current_user, temp_cred, 'view')
-
-    auth_service = AuthService(db)
-    password = auth_service.retrieve_temp_password(temp_username)
-
-    if not password:
-        raise HTTPException(
-            status_code=404,
-            detail="Password not available (expired, used, or not found)"
-        )
-    
-    data = {
-        "password": password,
-        "warning": "This password expires 20 minutes after credential creation"
-    }
-    
-    # Use conditional response with ETag (password doesn't change)
-    from app.core.response_hash_utils import handle_conditional_response
-    return handle_conditional_response(request, data)
 
 
 def _refuse_ending_a_managers_credential(db, current_user, temp_cred) -> None:

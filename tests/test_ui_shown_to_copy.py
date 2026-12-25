@@ -1,6 +1,6 @@
-"""The password of a temporary login, asked for by who made it: shown in a window of its own and copied when its button
-is pressed, never by itself. What is copied stays on the clipboard for every other program of the computer. A link the
-browser would not copy is shown in the same window, and not in a message in the corner.
+"""A link the browser would not copy is shown in a window of its own, where it is copied by hand or with a button, and
+not in a message in the corner. The window is emptied whichever way it closes, at a sign-out and by the lock after
+inactivity.
 """
 import pytest
 from playwright.sync_api import Page, expect
@@ -11,9 +11,9 @@ from test_ui_dialogs_behave import _backdrop_point
 pytestmark = pytest.mark.ui
 
 WINDOW, FIELD, SAYS = "#to-copy-modal", "#to-copy-value", "#to-copy-modal [role=status]"
-PASSWORD = "sunny-Harbour-41"
+TOKEN = "only-for-ben"
 # The browser's clipboard, written down: what was copied, and whether it lets the page copy.
-CLIPBOARD = """() => { window.__copied = []; window.__lets = true;
+CLIPBOARD = """() => { window.__copied = []; window.__lets = false;
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text) => {
         if (!window.__lets) return Promise.reject(new Error('refused'));
         window.__copied.push(text); return Promise.resolve(); } } }); }"""
@@ -21,27 +21,15 @@ CLIPBOARD = """() => { window.__copied = []; window.__lets = true;
 
 @pytest.fixture
 def shown(page: Page, admin):
-    """The list of temporary logins with one in it, and "Show Password" pressed."""
-    user = admin.create_user(role="admin")
-    client = admin.clone_anonymous()
-    client.login(user["_username"], user["_password"])
-    made = client.post("/auth/temp-credentials", json={"validity_minutes": 60})
-    made.raise_for_status()
-    name = made.json()["temp_username"]
-    # The vault keeps no such password and says so for each login; here it says it has one.
-    def has_one(route):
-        got = route.fetch()
-        route.fulfill(response=got, json=[{**one, "has_password": True} for one in got.json()])
-    page.route("**/temp-creds/list*", has_one)
-    page.route("**/temp-creds/*/password", lambda route: route.fulfill(json={"password": PASSWORD}))
+    """A link that was not copied, shown. Gives what shows it again."""
+    user = admin.create_user(role="user")
     _login(page, user["_username"], user["_password"])
     page.evaluate(CLIPBOARD)
-    page.click('.sidebar-item[data-section="temp-creds"]')
 
     def show():
-        page.locator(f'.show-password-btn[data-username="{name}"]').click()
-        expect(page.locator(FIELD)).to_have_value(PASSWORD, timeout=10000)
-    page.locator(f'.cred-row[data-id="{name}"] .exp-toggle').click(timeout=15000)       # its row, folded at first
+        page.evaluate("() => { window.__lets = false; }")
+        page.evaluate("(token) => copyNoteLinkUrl({ token })", TOKEN)
+        expect(page.locator(FIELD)).to_have_value(_link(page), timeout=10000)
     show()
     # The field itself is kept hold of: emptied, not only taken off the page.
     page.evaluate("(at) => { window.__field = document.querySelector(at); }", FIELD)
@@ -49,29 +37,45 @@ def shown(page: Page, admin):
     admin.delete_user(user["id"])
 
 
+def _link(page: Page) -> str:
+    return page.evaluate("() => location.origin") + "/l/" + TOKEN
+
+
 def _gone(page: Page):
     expect(page.locator(WINDOW)).to_have_count(0, timeout=10000)
     assert page.evaluate("() => window.__field.value") == ""
-    assert PASSWORD not in page.content()
+    assert TOKEN not in page.content()
 
 
-def test_it_is_copied_by_its_button_alone(page: Page, shown):
-    """Mutations, each caught: copied as it opens; "Copied." said before the browser did; nothing said when refused."""
-    page.wait_for_timeout(500)
-    assert page.evaluate("() => window.__copied") == []
-    assert PASSWORD not in page.locator("body").inner_text(), "a message in the corner shows it"
+def _marked(page: Page):
+    return page.evaluate("() => window.__field === document.activeElement && "
+                         "window.__field.selectionEnd - window.__field.selectionStart") == len(_link(page))
+
+
+def test_it_is_marked_to_be_copied_and_in_no_message(page: Page, shown):
+    """Mutations, each caught: "Copied." said before the browser did; nothing said when refused; the link in a message
+    again."""
+    expect(page.locator(SAYS)).to_contain_text("The link is marked")
+    assert _marked(page) and page.evaluate("() => window.__copied") == []
+    assert TOKEN not in page.locator("body").inner_text()
     expect(page.locator(FIELD)).to_have_attribute("autocomplete", "off")
-    page.evaluate("() => { window.__lets = false; }")
-    page.get_by_role("button", name="Copy", exact=True).click()
-    expect(page.locator(SAYS)).to_contain_text("did not copy it")
-    assert page.evaluate("() => [window.__field === document.activeElement, "
-                         "window.__field.selectionEnd - window.__field.selectionStart]") == [True, len(PASSWORD)]
     page.evaluate("() => { window.__lets = true; }")
     page.get_by_role("button", name="Copy", exact=True).click()
     expect(page.locator(SAYS)).to_have_text("Copied.")
-    assert page.evaluate("() => window.__copied") == [PASSWORD]
-    # An address without https has no clipboard at all.
+    assert page.evaluate("() => window.__copied") == [_link(page)]
+    page.evaluate("() => { window.__lets = false; }")
+    page.get_by_role("button", name="Copy", exact=True).click()
+    expect(page.locator(SAYS)).to_contain_text("did not copy it")
+    assert _marked(page)
+
+
+def test_an_address_without_https_has_no_clipboard_and_shows_it_too(page: Page, shown):
+    page.keyboard.press("Escape")
+    _gone(page)
     page.evaluate("() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })")
+    page.evaluate("(token) => copyNoteLinkUrl({ token })", TOKEN)
+    expect(page.locator(FIELD)).to_have_value(_link(page))
+    expect(page.locator(SAYS)).to_contain_text("The link is marked")
     page.get_by_role("button", name="Copy", exact=True).click()
     expect(page.locator(SAYS)).to_contain_text("did not copy it")
 
@@ -104,43 +108,13 @@ def test_the_lock_after_inactivity_empties_it(page: Page, shown):
     assert page.evaluate("() => !zkState.privateKey")
     page.evaluate("() => { _zkIdleLockMinutes = 2 / 60; zkResetIdleLock(); }")
     _gone(page)
-    expect(page.get_by_text("The password was hidden after inactivity.")).to_be_visible()
+    expect(page.get_by_text("The link was hidden after inactivity.")).to_be_visible()
     assert page.evaluate("() => _zkIdleTimer") is None
 
 
-def test_an_answer_that_comes_after_a_sign_out_shows_nothing(page: Page, shown):
+def test_a_refusal_that_comes_after_a_sign_out_shows_nothing(page: Page, shown):
     page.keyboard.press("Escape")
-    held = []
-    page.route("**/temp-creds/*/password", lambda route: held.append(route))
-    page.evaluate("() => { showTempCredPassword('somebody'); }")
-    for _ in range(50):
-        if held:
-            break
-        page.wait_for_timeout(100)
-    page.evaluate("() => { _sessionsEnded += 1; }")
-    held[0].fulfill(json={"password": PASSWORD})
-    page.wait_for_timeout(1000)                 # what was asked before a sign-out is never answered to the page
+    page.evaluate("""() => { navigator.clipboard.writeText = () => new Promise((_, no) => { window.__no = no; });
+        copyNoteLinkUrl({ token: 'only-for-ben' }); _sessionsEnded += 1; window.__no(new Error('refused')); }""")
+    page.wait_for_timeout(300)
     expect(page.locator(WINDOW)).to_have_count(0)
-
-
-@pytest.mark.parametrize("clipboard", ["refuses", "is not there"])
-def test_a_link_that_is_not_copied_is_shown_there_and_in_no_message(page: Page, shown, clipboard):
-    """Mutation: the link written into the message again: caught."""
-    page.keyboard.press("Escape")
-    _gone(page)
-    if clipboard == "refuses":
-        page.evaluate("() => { window.__lets = false; }")
-    else:
-        page.evaluate("() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })")
-    page.evaluate("() => copyNoteLinkUrl({ token: 'only-for-ben' })")
-    expect(page.locator(FIELD)).to_have_value(page.evaluate("() => location.origin") + "/l/only-for-ben")
-    expect(page.locator(SAYS)).to_contain_text("The link is marked")
-    assert "only-for-ben" not in page.locator("body").inner_text()
-    page.evaluate("(at) => { window.__field = document.querySelector(at); }", FIELD)
-    page.keyboard.press("Escape")
-    expect(page.locator(WINDOW)).to_have_count(0)
-    assert page.evaluate("() => window.__field.value") == ""
-    if clipboard == "refuses":
-        page.evaluate("() => { window.__lets = true; copyNoteLinkUrl({ token: 'only-for-ben' }); }")
-        expect(page.get_by_text("Link copied")).to_be_visible()
-        expect(page.locator(WINDOW)).to_have_count(0)

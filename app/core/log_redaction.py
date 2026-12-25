@@ -27,8 +27,8 @@ the same lines, so every one is masked before it reaches any log sink, and again
 back (for lines written before a route was added here). Routes that carry a link's database id
 (``/public-links/{id}/revoke``, ``.../token-copy``) are not secret and are left readable.
 
-A temporary credential's username, which the routes that read, turn off and delete one carry
-(``/temp-creds/{temp_username}/password`` and its siblings), is masked too: a line names no account by its username
+A temporary credential's username, which the routes that turn off and delete one carry
+(``/temp-creds/{temp_username}/deactivate`` and its siblings), is masked too: a line names no account by its username
 (docs/data-inventory.md, Logs), and this one is what the holder types at sign-in. The audit log names the credential
 an action was on. So is the name of the group of permissions taken from an account
 (``/permissions/users/{user_id}/revoke/{group_name}``), which the audit log says too.
