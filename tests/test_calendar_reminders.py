@@ -387,6 +387,20 @@ def test_nothing_is_sent_that_has_less_than_a_second_left(told, monkeypatch):
     assert told.deliver(before(-5)) == []
 
 
+@pytest.mark.parametrize("gone", ["the switch", "the table"])
+def test_no_words_are_made_once_notices_are_off_or_there_are_no_devices_to_keep(told, monkeypatch, gone):
+    _phone(told, told.bob)
+    _event(told, told.bob)
+    told.look(before(10))
+    (job,) = told.jobs
+    with told.factory() as db:
+        assert pn._plan_event(db, job, before(10)) is not None
+        told.on = gone != "the switch"
+        monkeypatch.setattr(pn, "_present", lambda db: gone != "the table")
+        monkeypatch.setattr(pn, "_devices", lambda *a, **k: pytest.fail("the devices are read"))
+        assert pn._plan_event(db, job, before(10)) is None
+
+
 def test_no_device_is_told_while_a_page_is_in_front_of_the_person(told):
     _event(told, told.bob)
     phones = [_phone(told, who) for who in (told.ada, told.bob)]
