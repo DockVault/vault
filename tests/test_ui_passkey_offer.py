@@ -143,24 +143,44 @@ def test_one_press_sets_it_up_and_the_password_alone_still_signs_in_elsewhere(
         other.close()
 
 
-def test_a_touch_is_enough_for_what_the_person_does_for_their_own_account(page: Page, no_offer, authenticator, person,
-                                                                         admin):
-    user = person()
-    _sign_in(page, user)
-    _take(page)
+def _add_an_ssh_key(page: Page, name: str):
     page.click("#profile-btn")
     page.click("#settings-btn")
     show_tab(page, "sftp")
-    page.fill("#us-ssh-name", "laptop")
+    page.fill("#us-ssh-name", name)
     page.fill("#us-ssh-public", _gen_ssh_pubkey())
     page.click("#us-ssh-add")
     window = page.locator("#stepup-modal.active")
     expect(window).to_be_visible(timeout=10000)
+    return window
+
+
+def test_a_touch_is_enough_for_what_the_person_does_for_their_own_account(page: Page, browser, no_offer, authenticator,
+                                                                         person, admin):
+    user = person()
+    _sign_in(page, user)
+    _take(page)
+    window = _add_an_ssh_key(page, "laptop")
     expect(window).to_contain_text("Or with your password:")
     page.click("#stepup-passkey-alone")
     expect(window).to_have_count(0, timeout=10000)
     expect(page.locator("#user-settings-modal .ssh-key-item")).to_have_count(1, timeout=10000)
-    assert [k["name"] for k in admin.get(f"/users/{user['id']}/ssh-keys").json()] == ["laptop"]
+    # On a device without the passkey: the cursor in the password, as it always was. Typed, Enter, done.
+    other = _another_browser(browser)
+    try:
+        second = other.new_page()
+        _sign_in(second, user)
+        window = _add_an_ssh_key(second, "phone")
+        expect(second.locator("#stepup-password-input")).to_be_focused(timeout=5000)
+        expect(window).to_contain_text("Or with a passkey alone:")
+        _shot(second, "step-up-on-another-device")
+        second.keyboard.type(user["_password"])
+        second.keyboard.press("Enter")
+        expect(window).to_have_count(0, timeout=10000)
+        expect(second.locator("#user-settings-modal .ssh-key-item")).to_have_count(2, timeout=10000)
+    finally:
+        other.close()
+    assert sorted(k["name"] for k in admin.get(f"/users/{user['id']}/ssh-keys").json()) == ["laptop", "phone"]
 
 
 def test_no_card_for_an_administrator(page: Page, no_offer, authenticator, person):

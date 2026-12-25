@@ -4700,11 +4700,11 @@ async function _stepUpByPasskey(payload) {
 }
 
 // A passkey that could sign the person in alone is enough by itself where the server lists 'passkey_alone': the
-// button for it, above whatever else the dialog asks for (`or` says what that is). Refused, the dialog asks for the
-// rest as if it had not been listed.
-function _stepUpWithAPasskeyAlone(action, methods, or) {
-    const box = _el('div', 'mb-md');
-    const button = _el('button', 'btn btn-primary', 'Use a passkey');
+// button for it, above whatever else the dialog asks for (`or` says what that is), or beneath it (`first` false).
+// Refused, the dialog asks for the rest as if it had not been listed.
+function _stepUpWithAPasskeyAlone(action, methods, or, first = true) {
+    const box = _el('div', first ? 'mb-md' : 'mt-md');
+    const button = _el('button', first ? 'btn btn-primary' : 'btn btn-secondary', 'Use a passkey');
     button.type = 'button';
     button.id = 'stepup-passkey-alone';
     const err = _el('div', 'alert alert-error mt-sm'); err.style.display = 'none'; err.setAttribute('role', 'alert');
@@ -4722,8 +4722,8 @@ function _stepUpWithAPasskeyAlone(action, methods, or) {
             _buildStepUpBody(action, methods.filter((m) => m !== 'passkey_alone'), tried.message);
         } else if (tried.message) _sfError(err, tried.message);
     });
-    box.append(button, err);
-    if (or) box.appendChild(_el('p', 'text-secondary text-sm mt-md', or));
+    const says = or ? [_el('p', 'text-secondary text-sm ' + (first ? 'mt-md' : 'mb-sm'), or)] : [];
+    box.append(...(first ? [button, err, ...says] : [...says, button, err]));
     return box;
 }
 
@@ -4848,6 +4848,8 @@ function _buildStepUpBody(action, methods, said) {
     // beside it is asked for only if the passkey was not enough.
     const alone = methods.includes('passkey_alone') && !!window.Passkeys && Passkeys.supported();
     const nothingElse = alone && !otpMethod && !hasRecovery && methods.includes('passkey');
+    // Above the password in a browser where a passkey was used: on another device the password is what is at hand.
+    const passkeyFirst = alone && (nothingElse || _passkeyUsedHere());
     const hasPassword = methods.includes('password') && !confirmed && !nothingElse;
     const hasPasskey = methods.includes('passkey') && !!window.Passkeys && Passkeys.supported() && !alone;
     let otpMode = otpMethod ? 'otp' : (hasRecovery ? 'recovery' : null);   // 'otp' | 'recovery'
@@ -4856,11 +4858,11 @@ function _buildStepUpBody(action, methods, said) {
     const stepUpModal = document.getElementById('stepup-modal');
     if (stepUpModal) {
         stepUpModal.toggleAttribute('data-no-autofocus',
-            alone || (hasPasskey && !otpMethod && !hasRecovery && !hasPassword));
+            passkeyFirst || (hasPasskey && !otpMethod && !hasRecovery && !hasPassword));
     }
 
     body.appendChild(_el('p', 'text-secondary text-sm mb-md', 'This action needs an extra confirmation.'));
-    if (alone) {
+    if (passkeyFirst) {
         body.appendChild(_stepUpWithAPasskeyAlone(action, methods, nothingElse ? ''
             : (otpMethod || hasRecovery) ? 'Or with a code and your password:' : 'Or with your password:'));
     }
@@ -4928,6 +4930,9 @@ function _buildStepUpBody(action, methods, said) {
 
     const err = _el('div', 'alert alert-error mt-sm'); err.style.display = 'none'; err.setAttribute('role', 'alert'); body.appendChild(err);
     if (said) _sfError(err, said);
+    if (alone && !passkeyFirst) {
+        body.appendChild(_stepUpWithAPasskeyAlone(action, methods, 'Or with a passkey alone:', false));
+    }
 
     // With a confirmation from the provider, a refusal may be of the code (it stays) or of the confirmation (it ran
     // out, or the server no longer holds it): the person may confirm again from here.

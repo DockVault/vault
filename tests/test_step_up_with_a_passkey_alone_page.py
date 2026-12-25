@@ -1,5 +1,6 @@
 """The web app's step-up dialog where a passkey alone is enough (the server lists ``passkey_alone``,
-app/core/step_up_methods.py): one button above whatever else would do, nothing to type where the passkey is all the
+app/core/step_up_methods.py): one button above whatever else would do in a browser where a passkey was used, beneath it
+in any other (another device, where the password is what is at hand), nothing to type where the passkey is all the
 account has, and the rest asked for as before when the passkey was refused or the browser has none. Driven in Node
 against the shipped functions, on the small document of tests/js/mini_dom.js."""
 import pytest
@@ -9,7 +10,8 @@ from test_step_up_by_provider import _node
 pytestmark = pytest.mark.unit
 
 STUBS = r"""
-let closed = false, supported = true;
+let closed = false, supported = true, here = true;
+globalThis._passkeyUsedHere = () => here;
 window.Passkeys = { supported: () => supported, get: async () => { if (closed) throw new Error('closed'); return { rawId: 'k' }; },
                     cancelled: (e) => e.message === 'closed', failureText: () => 'It did not work.' };
 globalThis.Passkeys = window.Passkeys;
@@ -38,6 +40,33 @@ out({ before, receipt, posted, asked });
     assert [p["url"] for p in got["posted"]] == ["/api/auth/passkeys/step-up/options", "/api/auth/second-factor/step-up"]
     assert got["posted"][1]["body"] == {"action": "account.ssh_key.add", "method": "passkey_alone", "challenge_id": "c-1",
                                         "credential": {"rawId": "k"}}
+
+
+def test_on_another_device_the_password_comes_first_as_before():
+    """No passkey was used in this browser: the cursor goes to the password (the dialogs' controller puts it into the
+    first field) and Enter sends it; the passkey stands beneath, and does what it does above."""
+    got = _node(STUBS + r"""
+here = false;
+const pending = requestStepUpReceipt('account.ssh_key.add', ['passkey_alone', 'password']);
+const before = look();
+answers = [options, { ok: true, json: { receipt: 'R' } }];
+press('Use a passkey');
+const receipt = await pending;
+requestStepUpReceipt('account.ssh_key.add', ['totp', 'recovery', 'passkey', 'passkey_alone', 'password']);
+const code = look();
+requestStepUpReceipt('account.ssh_key.add', ['passkey', 'passkey_alone', 'password']);
+out({ before, receipt, sent: posted[1].body, code, only: look() });
+""")
+    before = got["before"]
+    assert before["noAutofocus"] is False and before["password"] is True
+    text = before["text"]
+    assert text.index("Account password") < text.index("Or with a passkey alone:") < text.index("Use a passkey")
+    assert "Or with your password" not in text and text.count("Use a passkey") == 1
+    assert got["receipt"] == "R" and got["sent"]["method"] == "passkey_alone" and "password" not in got["sent"]
+    assert got["code"]["noAutofocus"] is False and got["code"]["text"].index("Authenticator code") < got["code"][
+        "text"].index("Or with a passkey alone:")
+    # All the account has is its passkey: still the one button, and nothing to type.
+    assert got["only"]["password"] is False and got["only"]["noAutofocus"] is True
 
 
 def test_the_password_goes_on_working_beside_it():
