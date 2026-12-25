@@ -5,8 +5,9 @@
  *   KeyWindow.draw(view, act) -> draws the window as ``view`` says, and opens it where it is closed. While the step and
  *                               its form stay the same, its fields stay too, with what is typed in them. ``act`` is
  *                               called with what the person does: { press: 'main', 'other' or 'later', choice, current,
- *                               new, again }, { press: 'part', part } in the last step, { press: 'typing' }, and
- *                               { press: 'close' } once the window is closed, however that came about.
+ *                               new, again }, { press: 'part', part } in the last step, { press: 'here' } where they
+ *                               type, press or scroll in it, and { press: 'close' } once the window is closed,
+ *                               however that came about.
  *   KeyWindow.wrong(errors)  -> says { field: sentence } under the fields, which keep what is typed, and goes to the
  *                               first of them.
  *   KeyWindow.empty()        -> hides and empties the fields: at the end of a step, a lock and a sign-out. A close
@@ -403,6 +404,9 @@
         });
         ['pointerdown', 'keydown', 'focusin'].forEach(does => dialog.modal.addEventListener(does, goesOn, true));
         dialog.body.addEventListener('focusin', inView);
+        // What the page's own idle lock counts as somebody being there (zkArmIdleLock), and a field that is filled in.
+        ['mousedown', 'keydown', 'scroll', 'touchstart', 'input'].forEach(does => dialog.modal.addEventListener(does,
+            () => act({ press: 'here' }), { capture: true, passive: true }));
         Dialogs.guard(dialog.modal, asksFirst);
         fit();
         if (sized) [dialog.body, dialog.body.closest('.modal-content')].forEach(box => sized.observe(box));
@@ -446,10 +450,7 @@
         } else {
             dialog.body.replaceChildren(...[...stepList(view), section, says, stands].filter(Boolean));
             inputs().forEach((input) => {
-                input.addEventListener('input', () => {
-                    typed(input.id.replace('key-window-', ''));
-                    act({ press: 'typing' });
-                });
+                input.addEventListener('input', () => typed(input.id.replace('key-window-', '')));
                 input.addEventListener('blur', () => { if (input === el('new')) follow('new'); });
             });
         }

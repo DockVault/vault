@@ -28,6 +28,8 @@
     const LOCKED = { kind: 'info', text: 'Your encryption key was locked. Enter your passphrase to go on.' };
     const LOCKED_CHOICE = { kind: 'info', text: 'Your encryption key was locked. To add the key now, you enter your '
         + 'passphrase once more.' };
+    const CLEARED = { kind: 'info', text: 'What you had typed was cleared, because nothing happened here for a '
+        + 'while.' };
     const NO_CODE = { kind: 'info', text: 'Without the code nothing was changed. You can press the button again.' };
     const TAKES_TIME = { kind: 'info', text: 'This takes a few seconds, on a slow connection longer. You may close '
         + 'this window: the work goes on.' };
@@ -91,7 +93,7 @@
         if (!r.shown) return;
         KeyWindow.draw({ steps: stepsOf(r), at: r.at, parts: r.parts, from: r.from, back: r.back, why: r.why, ...more },
             did => heard(r, did));
-        emptyWhenIdle(r);
+        lockWhenIdle(r);
     }
 
     /** Errors under their fields. Only a passphrase that opened nothing can turn out so behind a closed window. */
@@ -102,15 +104,14 @@
     }
 
     function heard(r, did) {
-        if (did.press === 'typing') {
-            emptyWhenIdle(r);
+        if (did.press === 'here') {
+            lockWhenIdle(r);
             return;
         }
         if (did.press === 'close') {
             r.shown = false;
             if (run !== r) return;
-            r.passphrase = null;
-            r.passphraseMayStay = false;
+            forget(r);
             clearTimeout(r.idle);
             if (!r.working) over(r);
             refreshEncryptionKeyStatus();
@@ -155,14 +156,26 @@
         }
     }
 
-    // The idle lock (app.js) runs only while a key is held here. Where none is, what is typed goes after the same time.
-    function emptyWhenIdle(r) {
+    /** Nothing of the passphrase stays, nor does work that goes on now, or a try from before, bring it back. */
+    function forget(r) {
+        r.passphrase = null;
+        r.passphraseMayStay = false;
+        for (const one of r.tries) one.locked = true;
+    }
+
+    // The idle lock (app.js) runs only while a key is held here. Where none is, the window locks itself after the same
+    // time in which nobody did anything in it: it may hold the passphrase from the step before.
+    function lockWhenIdle(r) {
         clearTimeout(r.idle);
         if (!(_zkIdleLockMinutes > 0)) return;
         r.idle = setTimeout(() => {
-            if (run !== r || !r.shown || r.working || zkState.privateKey || !KeyWindow.empty()) return;
-            show(r, { ...r.drawn, says: { kind: 'info',
-                text: 'What you had typed was cleared, because nothing happened here for a while.' } });
+            if (run !== r || !r.shown || zkState.privateKey) return;
+            if (r.passphrase !== null) {
+                locked();
+                return;
+            }
+            forget(r);
+            if (KeyWindow.empty() && !r.working) show(r, { ...r.drawn, says: CLEARED });
         }, _zkIdleLockMinutes * 60 * 1000);
     }
 
@@ -292,7 +305,9 @@
                             + 'entered before this one, so that is the one to use. You can change it in the account '
                             + 'menu at the top right, under Encryption key.' };
                     }
-                    if (r.passphraseMayStay) r.passphrase = theirs;
+                    // One from before a lock is asked for again.
+                    const old = theirs !== got.new && r.tries.some(one => one.locked && one.pass === theirs);
+                    if (r.passphraseMayStay && !old) r.passphrase = theirs;
                 } catch (e) {
                     if (!e || !e.anotherKey) {
                         says = failure(r, 'Your encryption key was not set up.', e);
@@ -611,8 +626,7 @@
 
     function locked() {
         if (!run) return;
-        run.passphrase = null;
-        run.passphraseMayStay = false;      // nor does work that goes on now bring it back
+        forget(run);
         if (!run.shown) return;
         KeyWindow.empty();
         const { answer } = run;

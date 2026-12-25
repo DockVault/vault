@@ -496,6 +496,21 @@ def test_what_was_typed_goes_when_nothing_happens(page: Page, opened):
     at(page, "post-quantum", "choice")
 
 
+def test_the_window_locks_itself_when_nobody_is_there_and_not_while_somebody_reads(page: Page, opened):
+    """It has the passphrase from the step before, and in this page nobody has unlocked the key: the vault's idle lock
+    has nothing to lock. (mutations: the window keeps the passphrase, or counts only what is typed -> red.)"""
+    opened()
+    _to_the_file(page)
+    page.evaluate("() => { zkState.privateKey = null; _zkIdleLockMinutes = 0.1; }")
+    for _ in range(9):
+        page.click(f"{WINDOW}-heading")
+        page.wait_for_timeout(1000)
+    at(page, "file", "new")
+    expect(page.locator(f"{WINDOW}[data-form='export']")).to_be_visible(timeout=15000)
+    expect(page.locator(SAYS)).to_have_text("Your encryption key was locked. Enter your passphrase to go on.")
+    assert _still_there(page) == []
+
+
 def test_a_lock_takes_the_passphrase_and_the_window_goes_on(page: Page, opened):
     opened()
     _to_the_file(page)

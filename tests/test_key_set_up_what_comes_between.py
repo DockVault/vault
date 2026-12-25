@@ -6,6 +6,7 @@ flows are stand-ins that answer when the test says so).
     step of the recovery file asks for it again.
   * What the window has seen for itself, that the post-quantum key was made or cannot be made here, is not undone by an
     answer that was asked for before.
+  * The vault's idle lock counts from an unlocked key. Where none is, the window locks itself after the same time.
 """
 import json
 import shutil
@@ -33,7 +34,10 @@ const page = {
     console, clearTimeout: nothing, setTimeout: (does, ms) => timers.push([does, ms]), window: {}, zkState: {},
     _zkIdleLockMinutes: 0, _zkSteps: () => (does) => does(),
     KeyWindow: {
-        draw(view, heard) { act = heard; drawn.push({ at: view.at, form: view.form, parts: { ...view.parts } }); },
+        draw(view, heard) {
+            act = heard;
+            drawn.push({ at: view.at, form: view.form, parts: { ...view.parts }, says: view.says && view.says.text });
+        },
         wrong: nothing, empty: () => true, close: () => act({ press: 'close' }) },
     zkHybrid: () => flows, ZkHybridKeys: {}, zkHybridDay: (day) => day, zkHybridNote: nothing,
     zkHybridMakingBegins: nothing, zkHybridMakingEnds: nothing, isCodedCryptoError: () => false,
@@ -50,6 +54,7 @@ const keys = page.window.KeySetUp;
 const press = async (did) => { act(did); await settle(); };
 const last = () => drawn[drawn.length - 1];
 const patienceEnds = async () => { timers.filter(([, ms]) => ms === 3000).pop()[0](); await settle(); };
+const nobodyIsThere = async () => { timers.filter(([, ms]) => ms === 60000).pop()[0](); await settle(); };
 """
 
 
@@ -102,6 +107,71 @@ console.log(JSON.stringify({ first, asks, file: last() }));
     assert out["first"]["at"] == "passphrase"
     assert (out["asks"]["at"], out["asks"]["form"]) == ("post-quantum", "finish")
     assert (out["file"]["at"], out["file"]["form"]) == ("file", "new")
+
+
+LOCKED = "Your encryption key was locked. Enter your passphrase to go on."
+
+
+@pytest.mark.parametrize("typed", ["true", "false"], ids=["something typed", "nothing typed"])
+@pytest.mark.parametrize("unlocked, form, says", [
+    ("", "export", LOCKED), ("page.zkState.privateKey = {};", "new", None),
+], ids=["no key unlocked", "a key unlocked"])
+def test_a_window_nobody_is_at_keeps_no_passphrase_over_the_idle_lock(typed, unlocked, form, says):
+    """The post-quantum key was finished with the passphrase, and nobody has unlocked the key in this page: the vault's
+    own idle lock has nothing to lock. Whoever sat down there got the recovery file under a passphrase of their own.
+    Where a key is unlocked that lock counts, and calls the window. (mutations: only what is typed goes, or the window
+    locks beside an unlocked key -> red.)"""
+    out = _node(f"""
+page._zkIdleLockMinutes = 1; page.KeyWindow.empty = () => {typed};
+keys.open({{ at: 'post-quantum' }}); await settle();
+await press({{ press: 'main', current: 'secret' }});
+const before = last();
+{unlocked}
+await nobodyIsThere();
+console.log(JSON.stringify([before, last()]));
+""")
+    assert (out[0]["at"], out[0]["form"]) == ("file", "new"), "the window had it"
+    assert (out[1]["at"], out[1]["form"], out[1].get("says")) == ("file", form, says)
+
+
+def test_nor_does_work_that_goes_on_at_that_time_bring_it_back():
+    """(mutation: the time does not count while work goes on -> red.)"""
+    out = _node("""
+const made = later();
+page._zkIdleLockMinutes = 1;
+flows.setUp = () => made.promise;
+keys.open({ at: 'post-quantum' }); await settle();
+await press({ press: 'main', current: 'secret' });
+await nobodyIsThere();
+made.yes({ state: 'active' }); await settle();
+console.log(JSON.stringify(last()));
+""")
+    assert (out["at"], out["form"]) == ("file", "export")
+
+
+@pytest.mark.parametrize("lock, form", [("", "new"), ("keys.locked();", "finish"),
+                                        ("page._zkIdleLockMinutes = 1; act({ press: 'here' }); await nobodyIsThere();",
+                                         "finish")], ids=["no lock", "locked", "nobody there"])
+def test_a_passphrase_of_a_try_before_a_lock_is_asked_for_again(lock, form):
+    """The key was made with the first one, which nobody could see at once. Whoever presses the button after the lock
+    has typed another. (mutation: a lock forgets the tries -> red.)"""
+    out = _node("""
+let tries = 0;
+page.apiRequest = async () => ({ has_keypair: false });
+page.zkRegisterNewKeypair = async (passphrase, sent) => {
+    tries += 1;
+    if (tries > 1) return 'first';
+    sent.push({ pass: passphrase });
+    throw new TypeError('no answer');
+};
+flows.setUp = () => new Promise(() => {});
+keys.open(); await settle();
+await press({ press: 'main', new: 'first', again: 'first' });
+""" + lock + """
+await press({ press: 'main', new: 'second', again: 'second' });
+console.log(JSON.stringify(last()));
+""")
+    assert out["at"] == "post-quantum" and out["form"] == ("working" if form == "new" else form)
 
 
 SECOND_TRY = """
