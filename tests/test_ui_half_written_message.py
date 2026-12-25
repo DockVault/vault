@@ -429,6 +429,7 @@ def test_a_file_picked_in_a_chat_opened_again_goes_with_its_message(page: Page, 
     expect(chip).to_have_count(0)
     find()
     expect(chip).to_contain_text("terms.txt", timeout=8000)
+    expect(chip).not_to_have_class(re.compile(r"is-uploading"), timeout=15000)      # until then nothing is sent
     page.locator(CHATS_BOX).fill("see the terms")
     page.locator(CHATS_BOX).press("Enter")
     _wait_for(page, lambda: _said(ada, first)[-1:] == [("see the terms", ["terms.txt"])], 15)
