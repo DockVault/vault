@@ -699,15 +699,29 @@ def require_item_scope(db, user, vault_id, item_id) -> None:
 def _scope_nav_folder_ids(db, vault_id, scope) -> set:
     """The set of folder ids on the PATH to any scoped item (each scope folder's ancestry + each
     scope file's containing-folder ancestry). These are shown as bare navigable nodes so the holder
-    can descend to its subtree, but they are NOT themselves in scope (no read/write on them)."""
+    can descend to its subtree, but they are NOT themselves in scope (no read/write on them).
+    What folder_ancestry gives for each of them, asked level by level for all at once: a person may have hundreds of
+    shares, and a long listing asks this for each of its parts."""
     nav = set()
-    for fid in (scope.get('folders') or []):
-        nav.update(folder_ancestry(db, vault_id, fid))
-    for xid in (scope.get('files') or []):
-        xf = db.query(File.folder_id).filter(File.id == xid, File.vault_id == vault_id).first()
-        if xf is not None:
-            nav.update(folder_ancestry(db, vault_id, xf[0]))
+    level = scope.get('folders') or []
+    for some in _in_lots(scope.get('files') or []):
+        level = [*level, *(folder for folder, in db.query(File.folder_id).filter(
+            File.vault_id == vault_id, File.id.in_(some), File.folder_id.isnot(None)).distinct())]
+    while level:                                         # a folder is asked for once, so a cycle ends too
+        above = set()
+        for some in _in_lots(level):
+            for one, parent in db.query(Folder.id, Folder.parent_folder_id).filter(
+                    Folder.vault_id == vault_id, Folder.id.in_(some)):
+                nav.add(str(one))
+                above.add(parent)
+        level = [one for one in above if one is not None and str(one) not in nav]
     return nav
+
+
+def _in_lots(ids, size=1000):
+    """``ids``, as text or not, in lists of at most ``size``, each once."""
+    ids = list({one if isinstance(one, uuid.UUID) else uuid.UUID(str(one)) for one in ids})
+    return [ids[at:at + size] for at in range(0, len(ids), size)]
 
 
 def folder_is_navigable(db, user, vault_id, folder_id) -> bool:
