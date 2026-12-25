@@ -4343,10 +4343,18 @@ function renderVerifyCard(box, opts) {
     if (hasCode) { box.appendChild(desc); box.appendChild(grp); }
     else if (passkey) box.appendChild(_el('p', 'text-secondary text-sm mb-md', 'Confirm it is you with your passkey.'));
     else box.appendChild(_el('p', 'text-secondary text-sm mb-md', 'Your account confirms it is you with a passkey, and '
-        + 'this browser cannot use one here. Sign in from a browser that can, or ask an administrator.'));
+        + 'this browser cannot use one here. Sign in from a browser that can.'));
     box.appendChild(err);
     if (hasCode) box.appendChild(verify);
     if (passkey) box.appendChild(passkey);
+    if (!hasCode) {
+        // Nothing but the passkey goes on from here: whoever lost it, or never added the one that is asked for, reads
+        // whom to ask. The page does not know yet whether this is the only administrator, so it names both.
+        const lost = _el('p', 'text-secondary text-sm mt-md', 'Lost it, or never added one? Ask an administrator, or '
+            + 'whoever runs this vault, to reset your second factor.');
+        lost.id = 'sf-passkey-lost';
+        box.appendChild(lost);
+    }
     if (hasCode && methods.some(m => m !== 'recovery')) box.appendChild(toggle);
     box.appendChild(back);
     if (hasCode) applyMode();

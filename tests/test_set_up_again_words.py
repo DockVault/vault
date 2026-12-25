@@ -116,6 +116,40 @@ out(opened.map((o) => o[1]));
     assert got[1:] == [WHY["passkeys_turned_off"], "", ""], got
 
 
+def _verify_card(methods, supported=True):
+    """The step after the password, as shipped, drawn for ``methods``: the texts of its lines and its buttons."""
+    js = APP_JS.read_text(encoding="utf-8")
+    prelude = PRELUDE.replace("function renderVerifyCard(_box, opts) { opened.push(['verify', null]); }\n", "")
+    scenario = """
+global.Passkeys = { supported: () => SUPPORTED };
+window.Passkeys = global.Passkeys;
+renderVerifyCard(box, { preAuthToken: 'held-1', methods: METHODS });
+out({ lines: box.querySelectorAll('p').map((p) => p.textContent),
+      buttons: box.querySelectorAll('button').map((b) => b.textContent),
+      order: box.children.map((c) => c.id || c.tagName.toLowerCase()) });
+""".replace("SUPPORTED", json.dumps(supported)).replace("METHODS", json.dumps(methods))
+    done = subprocess.run([shutil.which("node"), "-"], input=prelude + _function(js, "_el") + _function(js, "_sfError")
+                          + _function(js, "renderVerifyCard") + scenario, capture_output=True, text=True,
+                          encoding="utf-8", timeout=60, cwd=str(ROOT))
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_whoever_cannot_give_the_passkey_that_is_asked_for_reads_whom_to_ask():
+    """Lost, or added by somebody else: the sign-in goes no further, and the screen names who can help, for the only
+    administrator too. Beside a code there is another way, and the line is not there.
+    Mutations: the line left out; shown beside a code; only an administrator named."""
+    whom = ("Lost it, or never added one? Ask an administrator, or whoever runs this vault, to reset your second "
+            "factor.")
+    got = _verify_card(["passkey"])
+    assert got["lines"] == ["Confirm it is you with your passkey.", whom] and got["buttons"] == ["Use a passkey"]
+    assert got["order"].index("button") < got["order"].index("sf-passkey-lost") < got["order"].index("a")
+    elsewhere = _verify_card(["passkey"], supported=False)
+    assert elsewhere["lines"] == ["Your account confirms it is you with a passkey, and this browser cannot use one "
+                                  "here. Sign in from a browser that can.", whom] and elsewhere["buttons"] == []
+    assert whom not in _verify_card(["totp", "recovery", "passkey"])["lines"]
+
+
 def test_every_reason_the_server_can_give_has_its_words_on_the_page():
     """The reasons are the PASSKEYS_* values of app/core/webauthn_settings.py; each is a key of the page's table, and
     the table holds nothing else."""
