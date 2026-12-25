@@ -174,8 +174,8 @@ hidden from the invited, and whose key was exchanged.
    *unsupported*.
 3. *Copies* it does not know, or `01` in a person's own calendar or a list: *unsupported*.
 4. A time or a length out of bounds, or a byte other than zero after the words: *damaged*.
-5. Lists and objects too deep, then words that are not JSON in the one spelling, a name in `of` that is no id among
-   them: *damaged*.
+5. Lists and objects too deep, then words that are not JSON in the one spelling: *damaged*. A name in `of` that is no
+   id is one of these, also one that begins with a letter, whatever fields the text has.
 6. All the fields of the text and at least one more, in any order and whatever stands in them: *unsupported*. Any other
    difference in the fields or their order: *damaged*.
 7. A text in `state`, in `answer`, or in the `every` of a rule that is none of the words above; a name in an entry of

@@ -228,6 +228,11 @@ def _bad() -> list:
     add("a name that is a number, after the others", "event", changed('"count":3}', '"count":3,"1":2}'), "damaged")
     add("one field more whose name is a number", "event", lunch[:-1] + ',"1":2}', "damaged")
     add("ids as names elsewhere than in an own calendar", "event", lunch[:-1] + f',"of":{{"{EVENT}":"a"}}}}', "damaged")
+    # A name in `of` is looked at before the fields are: a field more makes no later version of it.
+    for name in ("abc", "x" + EVENT[1:], EVENT[:-1] + "A"):
+        for more in ({}, {"call": None}):
+            add(f"an event's id that is {name}" + (", and one field more" if more else ""), "own",
+                {**OWN, "of": {name: "a"}, **more}, "damaged")
     nine = "[" * 8 + "]" * 8
     add("nine lists within each other, in one field more", "event", lunch[:-1] + f',"call":{nine}}}', "damaged")
     add("lists without end", "event", [changed('"when":[', '"when":[').split('"when":[')[0] + '"when":[', ["[", 15000],

@@ -473,6 +473,78 @@
       "answer": "damaged"
     },
     {
+      "name": "an event's id that is abc",
+      "kind": "own",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"kinds\":[{\"id\":\"a\",\"name\":\"Home\",\"colour\":\"teal\"},{\"id\":\"b\",\"name\":\"\",\"colour\":\"red\"}],\"of\":{\"abc\":\"a\"}}"
+      ],
+      "sha256": "50ef5242c88e1f52542a05c5d4ce8317b9d7aad76fa84ae83ae595b46b79a809",
+      "answer": "damaged"
+    },
+    {
+      "name": "an event's id that is abc, and one field more",
+      "kind": "own",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"kinds\":[{\"id\":\"a\",\"name\":\"Home\",\"colour\":\"teal\"},{\"id\":\"b\",\"name\":\"\",\"colour\":\"red\"}],\"of\":{\"abc\":\"a\"},\"call\":null}"
+      ],
+      "sha256": "c5183c4809742c8284740f7c4305727177bd098ad6b31fbb8274bb249c1f5e1d",
+      "answer": "damaged"
+    },
+    {
+      "name": "an event's id that is x0000011-0000-4000-8000-000000000011",
+      "kind": "own",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"kinds\":[{\"id\":\"a\",\"name\":\"Home\",\"colour\":\"teal\"},{\"id\":\"b\",\"name\":\"\",\"colour\":\"red\"}],\"of\":{\"x0000011-0000-4000-8000-000000000011\":\"a\"}}"
+      ],
+      "sha256": "155105463e0d27896ae1eea28b234e4043a500bd6f9490a797f6cb8b234f62c7",
+      "answer": "damaged"
+    },
+    {
+      "name": "an event's id that is x0000011-0000-4000-8000-000000000011, and one field more",
+      "kind": "own",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"kinds\":[{\"id\":\"a\",\"name\":\"Home\",\"colour\":\"teal\"},{\"id\":\"b\",\"name\":\"\",\"colour\":\"red\"}],\"of\":{\"x0000011-0000-4000-8000-000000000011\":\"a\"},\"call\":null}"
+      ],
+      "sha256": "15191b4d07e9e4273e5939928f4f006227e1a690b5b359c2126a473294282d66",
+      "answer": "damaged"
+    },
+    {
+      "name": "an event's id that is 00000011-0000-4000-8000-00000000001A",
+      "kind": "own",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"kinds\":[{\"id\":\"a\",\"name\":\"Home\",\"colour\":\"teal\"},{\"id\":\"b\",\"name\":\"\",\"colour\":\"red\"}],\"of\":{\"00000011-0000-4000-8000-00000000001A\":\"a\"}}"
+      ],
+      "sha256": "5f95baf1530fe85eb2846ae3eb031a12609bfec98b75428cd34b5b7d69267d95",
+      "answer": "damaged"
+    },
+    {
+      "name": "an event's id that is 00000011-0000-4000-8000-00000000001A, and one field more",
+      "kind": "own",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"kinds\":[{\"id\":\"a\",\"name\":\"Home\",\"colour\":\"teal\"},{\"id\":\"b\",\"name\":\"\",\"colour\":\"red\"}],\"of\":{\"00000011-0000-4000-8000-00000000001A\":\"a\"},\"call\":null}"
+      ],
+      "sha256": "ed3254cb754e0194e7ff56cd9ded03859e9a6ed5cfff427e7fa3273bab27b052",
+      "answer": "damaged"
+    },
+    {
       "name": "nine lists within each other, in one field more",
       "kind": "event",
       "copies": 1,
