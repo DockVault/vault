@@ -339,6 +339,48 @@ def _corner(page, text):
     return toast
 
 
+def test_an_event_moved_at_once_is_said_and_goes_back_with_one_press(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada"))
+    was = people.read("ada", id_)["words"]
+    page = Page(people, "ada").open()
+    _by_a_day(page, "Lunch")
+    toast = _corner(page, "Moved to Tue 2 Mar, 09:00")
+    toast.get_by_role("button", name="Undo", exact=True).press("Enter")
+    expect(page.event("Lunch")).to_have_attribute("aria-label", re.compile("Monday 1 March, 09:00 to 10:00"))
+    expect(toast).to_have_count(0)
+    assert people.read("ada", id_)["words"] == was
+    assert people.page.evaluate("() => window.said") == []
+
+
+def test_an_event_changed_after_its_move_is_not_moved_back(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada"))
+    page = Page(people, "ada").open()
+    _by_a_day(page, "Lunch")
+    toast = _corner(page, "Moved to Tue 2 Mar, 09:00")
+    page.settled()
+    # Another title is no reason not to: it stays, and only the time goes back.
+    people.run("ada", "desk.readOne(a).then((s) => desk.save(desk.draftOf(s, { title: 'Dinner' })))", id_)
+    toast.get_by_role("button", name="Undo").click()
+    expect(page.event("Dinner")).to_have_attribute("aria-label", re.compile("Monday 1 March, 09:00"))
+    page.settled()
+    _by_a_day(page, "Dinner")
+    toast = _corner(page, "Moved to Tue 2 Mar, 09:00")
+    page.settled()
+    people.run("ada", "desk.readOne(a).then((s) => desk.save(desk.draftOf(s, { when: b })))", id_, MARCH["when"])
+    toast.get_by_role("button", name="Undo").click()
+    people.page.wait_for_function("() => window.said.length === 1")
+    assert people.page.evaluate("() => window.said") == ["This event was changed again meanwhile. It stays as it is."]
+    assert people.read("ada", id_)["words"]["when"] == MARCH["when"]
+
+
+def test_a_move_with_others_in_it_offers_no_undo_because_it_asks_first(people):  # noqa: F811
+    people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "ada").open()
+    _by_a_day(page, "Lunch")
+    expect(page.window).to_be_visible()
+    expect(page.page.locator(".toast")).to_have_count(0)
+
+
 # ---- something begins soon ----
 
 def _reminds(page, id_, says="in 10 minutes", start=at("2027-03-01", "09:00") // 1000):

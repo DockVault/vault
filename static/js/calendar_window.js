@@ -9,7 +9,7 @@
  *     events.settings()                   the person's own calendar settings
  *
  * `me`: { id, name }; `habits`: { minutes, pause, from, to, working, told }, where `told` says that the server knows the
- * person's time zone; `readers`: that part of GET /calendar/config;
+ * person's time zone; `moved(when, undo)` is told of an event moved at once; `readers`: that part of GET /calendar/config;
  * `search(text)` gives people, each { id, name }; `unlock()` asks for the key and answers whether it is open;
  * `saved(id)` is told of what was saved, `kept(habits)` of other settings. `kinds`: { now(), kept(sheet) }, the
  * person's own kinds of events as the page has them (a sheet of desk.kinds(), or null), and what is told of others.
@@ -785,6 +785,16 @@
                     const got = await desk.save(desk.draftOf(sheet, { when: [moved] }));
                     if (!got.asks) {
                         saved(id);
+                        const as = (list) => JSON.stringify(list);
+                        O.moved(when, async () => {
+                            const now = await desk.readOne(id);
+                            if (!now.words) throw new Error('Unlock your key first, then move the event back.');
+                            if (as(now.words.when) !== as([moved])) {
+                                throw new Error('This event was changed again meanwhile. It stays as it is.');
+                            }
+                            await desk.save(desk.draftOf(now, { when: [entered] }));
+                            saved(id);
+                        });
                         return null;
                     }
                 }

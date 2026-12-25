@@ -231,7 +231,7 @@
             working: C.habits.workdays.length > 0, told: C.habits.told },
         search: async (text) => (await api('GET', `/chat/people?q=${encodeURIComponent(text)}`)).people
             .map((one) => ({ id: one.id, name: one.username })),
-        unlock, saved: () => { C.loaded = load(); },
+        unlock, saved: () => { C.loaded = load(); }, moved,
         kinds: { now: () => C.kinds, kept(sheet) { C.kinds = sheet; draw(); } },
         kept(book) {
             C.habits = habitsOf(book);
@@ -370,6 +370,20 @@
         });
         if (window.Live) window.Live.chime();
     }
+    // One's own event was moved by hand, which is saved at once and happens by accident too.
+    function moved(when, undo) {
+        const day = words().dayText(when.day, { weekday: 'short', day: 'numeric', month: 'short' });
+        const clock = when.allDay ? '' : `, ${words().clockText(when.clock)}`;
+        offer(`Moved to ${day}${clock}`, 'success', 'Undo', async () => {
+            const { generation } = C;
+            try {
+                await undo();
+            } catch (error) {
+                if (generation === C.generation) showError(window.CalendarWindow.failure(error));
+            }
+        });
+    }
+
     // The key was opened or locked. Locked, no word of an event that needed it stays on the page, but for one that is
     // being written.
     function keyChanged() {
