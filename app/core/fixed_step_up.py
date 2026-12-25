@@ -87,9 +87,12 @@ def requirement(db, user, action):
     if policy == pol.POLICY_PASSWORD_WHERE_POSSIBLE:
         from app.services import sso_sign_in
         possible = sso_sign_in.password_part_possible(db, user, action)
-    return (pol.resolve_fixed_requirement(policy, active_method=factors.code_method, has_passkey=factors.passkeys > 0,
+    # The compliance steps take a passkey from whoever can show one, with the password, every time. The others ask of
+    # an account what it owes after its password: a passkey the person took from the offer leaves them as they were.
+    has_passkey = factors.passkeys > 0 if policy == pol.POLICY_COMPLIANCE else factors.passkey_owed
+    return (pol.resolve_fixed_requirement(policy, active_method=factors.code_method, has_passkey=has_passkey,
                                           password_possible=possible),
-            factors.any)
+            factors.can_be_shown)
 
 
 def enforce(db, user, request, action) -> None:

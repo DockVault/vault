@@ -99,7 +99,7 @@ def test_passkeys_that_cannot_be_read_refuse_the_sign_in_and_leave_an_open_conne
     real = db.query
 
     def query(*what):
-        if what and getattr(what[0], "class_", None) is WebAuthnCredential:
+        if what and WebAuthnCredential in (what[0], getattr(what[0], "class_", None)):
             raise RuntimeError("the passkeys cannot be read")
         return real(*what)
 

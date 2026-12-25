@@ -411,7 +411,8 @@ def made_at_another_address_line(elsewhere: dict) -> Optional[str]:
 
 
 def usable_passkeys(db, user_id, *, without=None, now: Optional[datetime] = None,
-                    whatever_the_switch: bool = False, verification: Optional[bool] = None) -> int:
+                    whatever_the_switch: bool = False, verification: Optional[bool] = None,
+                    asked_for: bool = False) -> int:
     """How many passkeys of the account can still be used: not retired, made at the address the vault has now
     (:func:`at_this_address`), of an algorithm that is allowed now or was removed less than 30 days ago
     (:func:`algorithm_usable`), and able to meet the rule that the authenticator verify the person
@@ -421,7 +422,8 @@ def usable_passkeys(db, user_id, *, without=None, now: Optional[datetime] = None
     only, is no second factor, and does not meet a role's requirement. ``without`` leaves one key out (the one
     about to be removed). With passkeys turned off none is a factor; ``whatever_the_switch`` counts them all the
     same, for the one who asks what a removal leaves (the switch is the deployment's and may be turned back on).
-    ``verification`` reads the rule as it would be after a save."""
+    ``verification`` reads the rule as it would be after a save. ``asked_for`` counts only the ones a sign-in with
+    the password asks for (:func:`asked_after_the_password`)."""
     from app.core.models import WebAuthnCredential
     from app.core.table_presence import has_table
     if (not whatever_the_switch and not enabled()) or not has_table(db, WebAuthnCredential.__tablename__):
@@ -429,10 +431,39 @@ def usable_passkeys(db, user_id, *, without=None, now: Optional[datetime] = None
     now = now or datetime.utcnow()
     keys = db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id == user_id,
                                                WebAuthnCredential.retired_at.is_(None)).all()
+    if asked_for:
+        keys = asked_after_the_password(db, keys)
     here = address_now()
     return sum(1 for key in keys
                if getattr(key, "id", None) != without
                and why_a_key_is_no_factor(db, key, now=now, here=here, verification=verification) is None)
+
+
+def every_key_is_asked_for(db, user) -> bool:
+    """Whether every passkey of ``user`` is asked for after the password, whatever was said when it was made: an
+    administrator's, an auditor's (the right in force or suspended), and those of a role that must hold a passkey.
+    Judged at each reading and written nowhere: whoever becomes one of these owes the key at the next sign-in, and
+    an account that stops being one is as it was. The role's rule counts here wherever the vault's address is."""
+    from app.core import auditor_rights
+    from app.core.admin_power import holds_admin_role
+    if holds_admin_role(user) or _role_rule_names(user):
+        return True
+    grant = auditor_rights.open_grant(db, getattr(user, "id", None))
+    return grant is not None and getattr(grant, "status", None) != "proposed"
+
+
+def asked_after_the_password(db, keys) -> list:
+    """Of ``keys`` (rows of one account or of many), the ones a sign-in with the password asks for as well. A key
+    the person took from the offer (``asked_after_password`` is False) is not one, unless every key of its account
+    is asked for (:func:`every_key_is_asked_for`). The one rule, read by everything that means "what does this
+    person owe": the accounts are looked up only where such a key is among the rows."""
+    from app.core.models import User
+    offered = {key.user_id for key in keys if getattr(key, "asked_after_password", None) is False}
+    if not offered:
+        return list(keys)
+    owners = {user.id: user for user in db.query(User).filter(User.id.in_(offered)).all()}
+    all_asked = {owner for owner in offered if owner not in owners or every_key_is_asked_for(db, owners[owner])}
+    return [key for key in keys if getattr(key, "asked_after_password", None) is not False or key.user_id in all_asked]
 
 
 PASSKEYS_AT_ANOTHER_ADDRESS = "passkeys_at_another_address"
@@ -474,13 +505,22 @@ def why_none_can_be_used(db, user_id, *, now: Optional[datetime] = None) -> Opti
     ``passkeys_without_verification`` when the ones left never verified the person and the vault asks for that;
     ``passkeys_turned_off`` when passkeys are turned off here, whatever the keys are. None for an account that
     holds none, or one it can use."""
+    return _why_none_of(db, _keys_of(db, user_id), now=now)
+
+
+def _keys_of(db, user_id) -> list:
+    """The account's passkeys that were not retired; none where this database keeps none."""
     from app.core.models import WebAuthnCredential
     from app.core.table_presence import has_table
     if not has_table(db, WebAuthnCredential.__tablename__):
-        return None
-    now = now or datetime.utcnow()
-    keys = db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id == user_id,
+        return []
+    return db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id == user_id,
                                                WebAuthnCredential.retired_at.is_(None)).all()
+
+
+def _why_none_of(db, keys, *, now: Optional[datetime] = None) -> Optional[str]:
+    """:func:`why_none_can_be_used`, for these keys of one account."""
+    now = now or datetime.utcnow()
     if keys and not enabled():
         return PASSKEYS_TURNED_OFF
     here = address_now()
@@ -493,6 +533,13 @@ def why_none_can_be_used(db, user_id, *, now: Optional[datetime] = None) -> Opti
     return PASSKEYS_NO_LONGER_ACCEPTED if made_here else PASSKEYS_AT_ANOTHER_ADDRESS
 
 
+def why_its_factor_lapsed(db, user_id, *, now: Optional[datetime] = None) -> Optional[str]:
+    """:func:`why_none_can_be_used`, asked of the keys a sign-in with the password asks for
+    (:func:`asked_after_the_password`): why the account lost the factor it had. None for an account that never had
+    to have one."""
+    return _why_none_of(db, asked_after_the_password(db, _keys_of(db, user_id)), now=now)
+
+
 def only_lapsed_passkeys(db, user_id, *, now: Optional[datetime] = None) -> bool:
     """Whether the account holds passkeys and none of them can be used now: each is of an algorithm an
     administrator removed more than 30 days ago, was made at another address than the vault has now, or never
@@ -500,22 +547,25 @@ def only_lapsed_passkeys(db, user_id, *, now: Optional[datetime] = None) -> bool
     under it, by nobody's act on the account: it sets one up again at its next sign-in, as after a reset, and
     the keys count again by themselves if the algorithm, the address, the rule or the switch comes back. Turned
     off, passkeys are no factor by the deployment's choice; the account that had made one its second factor is
-    not left with its password alone because of that choice. False for an account that holds none."""
-    now = now or datetime.utcnow()
-    return why_none_can_be_used(db, user_id, now=now) is not None
+    not left with its password alone because of that choice. False for an account that holds none, and for one whose
+    keys are never asked for after the password (:func:`asked_after_the_password`): it never had to have a factor,
+    and a vault that moves must not send it to set one up."""
+    return why_its_factor_lapsed(db, user_id, now=now) is not None
 
 
 def only_a_passkey(db) -> dict:
     """The accounts whose only second factor is a passkey, for the Sign-in page and for telling them:
     ``{"accounts": how many, "administrators": how many of them are administrators, "owners": [account ids]}``.
-    They hold a passkey that was not retired and no authenticator app in use. While passkeys are on these are the
-    accounts that would set a factor up again if passkeys were turned off; while they are off, the ones that do."""
+    They hold a passkey that was not retired and is asked for after the password, and no authenticator app in use.
+    While passkeys are on these are the accounts that would set a factor up again if passkeys were turned off; while
+    they are off, the ones that do."""
     from app.core.models import RoleEnum, SecondFactorEnrollment, User, WebAuthnCredential
     from app.core.table_presence import has_table
     if not has_table(db, WebAuthnCredential.__tablename__):
         return {"accounts": 0, "administrators": 0, "owners": []}
     holders = list(dict.fromkeys(
-        key.user_id for key in db.query(WebAuthnCredential).filter(WebAuthnCredential.retired_at.is_(None)).all()))
+        key.user_id for key in asked_after_the_password(
+            db, db.query(WebAuthnCredential).filter(WebAuthnCredential.retired_at.is_(None)).all())))
     with_an_app = {row.user_id for row in db.query(SecondFactorEnrollment).filter(
         SecondFactorEnrollment.status == "active").all()}
     owners = [owner for owner in holders if owner not in with_an_app]
@@ -557,14 +607,17 @@ RETIRE_PASSKEYS_FROM_BEFORE_A_RECORDED_RESET = (
 )
 
 
+def _role_rule_names(user) -> bool:
+    """Whether the rule that a role must hold a passkey names ``user``'s role, and was not lifted for the account."""
+    if getattr(user, "passkey_requirement_cleared_at", None) is not None:
+        return False
+    return mode() == REQUIRED_FOR_ROLES and role_name(user) in required_roles()
+
+
 def must_hold(user) -> bool:
     """Whether ``user``'s role must hold a passkey now, whatever the account holds: the requirement names its role,
     was not cleared for this account, and does not wait (a passkey can be made at the vault's address)."""
-    if getattr(user, "passkey_requirement_cleared_at", None) is not None:
-        return False
-    if mode() != REQUIRED_FOR_ROLES or role_name(user) not in required_roles():
-        return False
-    return passkeys_can_be_made()
+    return _role_rule_names(user) and passkeys_can_be_made()
 
 
 # --------------------------------------------------------------------------- the requirement lifted for one account

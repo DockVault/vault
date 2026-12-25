@@ -417,7 +417,7 @@ def test_the_vault_holds_at_a_set_up_the_accounts_the_host_tool_names(monkeypatc
             db.add(SecondFactorEnrollment(user_id=who["dee"].id, method="totp", secret_enc="sealed", status="active"))
             db.commit()
             held = sorted(name for name, user in who.items()
-                          if not active_factors(db, user.id).any and wss.only_lapsed_passkeys(db, user.id))
+                          if not active_factors(db, user.id).owed_after_password and wss.only_lapsed_passkeys(db, user.id))
             answer = host_operator.passkey_addresses(db)
     assert held == ["ben", "eve", "fay"]
     assert tool._holders_of_passkeys_elsewhere(answer["holders"], HERE) == (5, len(held))

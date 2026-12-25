@@ -301,10 +301,10 @@ def test_who_signs_in_there_keeps_a_passkey_that_is_their_last_factor(monkeypatc
     monkeypatch.setattr(webauthn_settings, "must_hold", lambda user: False)
     kept = {"others": 0}
     monkeypatch.setattr(webauthn_settings, "usable_passkeys",
-                        lambda db, uid, without=None: kept["others"] + (1 if without is None else 0))
+                        lambda db, uid, without=None, asked_for=False: kept["others"] + (1 if without is None else 0))
     code = {"held": False}
     monkeypatch.setattr(active_factors, "active_factors",
-                        lambda db, uid: types.SimpleNamespace(code=code["held"], passkeys=1, any=True))
+                        lambda db, uid: types.SimpleNamespace(code=code["held"], passkeys=1, owed_after_password=True))
     row = types.SimpleNamespace(id=uuid.uuid4())
     said = h.S._passkey_last_factor_refusal(h.db, h.user, row)
     assert (said is not None and "Set up an authenticator app first" in said) is stays, said

@@ -1101,9 +1101,11 @@ def administration_owes_a_set_up(db, user, passkey) -> bool:
 
 
 def holds_a_factor(db, user) -> bool:
-    """Whether the account holds a second factor of its own right now: an authenticator or a passkey."""
+    """Whether the account owes a second factor of its own after its password right now: an authenticator's code, or
+    a passkey that is asked for. One the person took from the vault's offer is not: such an account signs in, and
+    sets a second factor up, with its password alone, as it did before."""
     from app.core.active_factors import active_factors
-    return active_factors(db, user.id).any
+    return active_factors(db, user.id).owed_after_password
 
 
 def has_a_password_it_can_type(user) -> bool:

@@ -27,11 +27,15 @@ def test_the_factors_an_account_holds():
         types.SimpleNamespace(user_id=uid, status="pending", method="email"),            # not confirmed
     ]})
     f = af.active_factors(db, uid)
-    assert f == af.ActiveFactors(code_method="totp", passkeys=0) and f.code and f.any
+    assert f == af.ActiveFactors(code_method="totp", passkeys=0) and f.code and f.can_be_shown and f.owed_after_password
     none = af.active_factors(db, uuid.uuid4())
-    assert none == af.ActiveFactors() and not none.code and not none.any
+    assert none == af.ActiveFactors() and not none.code and not none.can_be_shown and not none.owed_after_password
     # A passkey alone is a factor too (the store arrives with passkeys; the shape is ready for it).
-    assert af.ActiveFactors(passkeys=1).any and not af.ActiveFactors(passkeys=1).code
+    one = af.ActiveFactors(passkeys=1)
+    assert one.can_be_shown and one.owed_after_password and not one.code
+    # One that is never asked for after the password can be shown, and is not owed.
+    offered = af.ActiveFactors(passkeys=1, asked_passkeys=0)
+    assert offered.can_be_shown and not offered.owed_after_password and not offered.code
 
 
 def _req(otp=False, password=False, must_enroll=False):

@@ -365,10 +365,11 @@ def _mfa_sftp_requires_temp_cred(db, user, *, fail_closed: bool = False) -> bool
     Settings store. If it cannot be evaluated, _policy_unreadable decides: the sign-in is refused, a
     live session's re-check answers "not required".
 
-    Enrolled means an authenticator that is active, or a passkey: the web asks an account that holds a passkey
-    for it at the second step, so its password or its SSH key alone must not open SFTP. Every passkey that is
-    not retired counts here, whatever the passkey switch and the vault's address say (the web judges those;
-    this process cannot, and refuses rather than guess). An account whose factor an administrator reset, and
+    Enrolled means an authenticator that is active, or a passkey a sign-in with the password asks for: the web asks
+    for it at the second step, so the password or an SSH key alone must not open SFTP. A passkey the person took from
+    the vault's offer is not asked for there, and changes nothing here. Every other passkey that is not retired
+    counts, whatever the passkey switch and the vault's address say (the web judges those; this process cannot, and
+    refuses rather than guess). An account whose factor an administrator reset, and
     that has not set the next one up, is held to the rule as the web holds it to setting one up."""
     try:
         from app.core.models import SecondFactorEnrollment, WebAuthnCredential, user_groups
@@ -383,9 +384,10 @@ def _mfa_sftp_requires_temp_cred(db, user, *, fail_closed: bool = False) -> bool
             SecondFactorEnrollment.user_id == user.id,
             SecondFactorEnrollment.status == "active").first() is not None
         if not has_active:
-            has_active = db.query(WebAuthnCredential.id).filter(
+            from app.core import webauthn_settings
+            has_active = bool(webauthn_settings.asked_after_the_password(db, db.query(WebAuthnCredential).filter(
                 WebAuthnCredential.user_id == user.id,
-                WebAuthnCredential.retired_at.is_(None)).first() is not None
+                WebAuthnCredential.retired_at.is_(None)).all()))
         reset = not has_active and getattr(user, "second_factor_reset_at", None) is not None
         user_gids = [
             str(r[0]) for r in db.execute(

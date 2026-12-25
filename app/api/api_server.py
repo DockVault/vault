@@ -6029,7 +6029,7 @@ def _sf_requirement_for(db, user, action):
         return fixed_step_up.requirement(db, user, action)
     from app.core.active_factors import active_factors
     require_otp, require_password = _sf_action_toggles(db, action)
-    has_active = active_factors(db, user.id).any
+    has_active = active_factors(db, user.id).can_be_shown
     req = pol.resolve_action_requirement(require_otp=require_otp, require_password=require_password,
                                          has_active_enrollment=has_active,
                                          is_admin_action=acts.is_admin_action(action))
@@ -8564,20 +8564,24 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
             # counts as an account that has one. What is left is judged by the keys that can be used (one of an
             # algorithm that was removed and has run out is none), whatever the passkey switch says: a removal
             # made while passkeys are off is not taken for the last one because of that.
+            # Judged by the keys a sign-in with the password asks for: losing one the person took from the offer
+            # leaves nobody without a factor they had to have.
             from app.core import webauthn_settings
-            usable_left = webauthn_settings.usable_passkeys(db, target.id, without=row.id, whatever_the_switch=True)
+            was_owed = bool(webauthn_settings.asked_after_the_password(db, [row]))
+            usable_left = webauthn_settings.usable_passkeys(db, target.id, without=row.id, whatever_the_switch=True,
+                                                            asked_for=True)
             authenticator = db.query(SecondFactorEnrollment.id).filter(
                 SecondFactorEnrollment.user_id == target.id, SecondFactorEnrollment.status == "active").first() is not None
-            left_without = not usable_left and not authenticator
+            left_without = was_owed and not usable_left and not authenticator
             # The mark of a factor taken away is for an account left with no key at all. One that still holds
             # keys it cannot use now (made at another address, of an algorithm that ran out) sets a factor up
             # again because of them, with no mark (webauthn_settings.only_lapsed_passkeys), and they count again
             # by themselves if the address or the algorithm comes back. With the mark they would be retired at
             # the next start, as keys from before a reset are (RETIRE_PASSKEYS_FROM_BEFORE_A_RESET), and the
             # mark would outlive the address going back.
-            others_kept = db.query(WebAuthnCredential.id).filter(
+            others_kept = bool(webauthn_settings.asked_after_the_password(db, db.query(WebAuthnCredential).filter(
                 WebAuthnCredential.user_id == target.id, WebAuthnCredential.retired_at.is_(None),
-                WebAuthnCredential.id != row.id).first() is not None
+                WebAuthnCredential.id != row.id).all()))
             if left_without and not others_kept:
                 target.second_factor_reset_at = datetime.utcnow()
             # Somebody else took a key from the account: a device that is lost, or a key that may be another's.
@@ -10908,7 +10912,7 @@ def _second_factor_effective(db, user) -> dict:
     from app.core import second_factor_policy as pol
     from app.core.active_factors import active_factors
     p = pol.effective_policy(_global_settings_blob(db))
-    has_active = active_factors(db, user.id).any
+    has_active = active_factors(db, user.id).owed_after_password
     return pol.effective_second_factor(
         mode=p["mfa_mode"], required_group_ids=p["mfa_required_group_ids"],
         required_user_ids=p["mfa_required_user_ids"], user_group_ids=_sf_user_group_ids(db, user),
@@ -10930,7 +10934,7 @@ def _second_factor_to_set_up_again(db, user, *, has_active: Optional[bool] = Non
     from app.core import webauthn_settings
     if has_active is None:
         from app.core.active_factors import active_factors
-        has_active = active_factors(db, user.id).any
+        has_active = active_factors(db, user.id).owed_after_password
     return not has_active and webauthn_settings.only_lapsed_passkeys(db, user.id)
 
 
@@ -14553,11 +14557,11 @@ class PreferencesUpdate(BaseModel):
 
 
 def _why_a_factor_is_set_up_again(db, user) -> Optional[str]:
-    """For the page of a sign-in held for a set-up: why an account that holds passkeys sets a factor up again
-    (none of them can be used at the vault's address as it is now, or they are of a kind no longer accepted).
+    """For the page of a sign-in held for a set-up: why an account whose factor was a passkey sets one up again
+    (none of its keys can be used at the vault's address as it is now, or they are of a kind no longer accepted).
     None for every other account: the page then says what it always said."""
     from app.core import webauthn_settings
-    return webauthn_settings.why_none_can_be_used(db, user.id)
+    return webauthn_settings.why_its_factor_lapsed(db, user.id)
 
 
 def _session_still_stands_in_the_turn(db, user, request) -> None:
@@ -14704,10 +14708,11 @@ async def get_my_second_factor(
     db: Session = Depends(get_db),
 ):
     """The caller's own second-factor state: the enrolled method (if any), whether it is active or
-    mid-enrollment, how many recovery codes remain, and how many usable passkeys the account holds (a passkey is a
-    second factor too: the sign-in asks for it)."""
+    mid-enrollment, how many recovery codes remain, how many usable passkeys the account holds, and whether a
+    sign-in with the password asks for one of these as well."""
     from app.core.active_factors import active_factors
     enr = _sf_enrollment(db, current_user.id)
+    held = active_factors(db, current_user.id)
     return {
         "enrolled": bool(enr and enr.status == "active"),
         "method": enr.method if enr else None,
@@ -14717,7 +14722,9 @@ async def get_my_second_factor(
         # Whether the account has a password somebody can type: the authenticator's set-up here asks for it.
         "password_to_type": sign_in.has_a_password_it_can_type(current_user),
         # The passkeys that confirm it is the person: the usable ones only, and none while passkeys are turned off.
-        "passkeys": active_factors(db, current_user.id).passkeys,
+        "passkeys": held.passkeys,
+        # Whether a sign-in with the password asks for more. A passkey taken from the offer alone does not make it so.
+        "owed_after_password": held.owed_after_password,
         # Why an active factor may not be turned off, or None: the page then says so in place of the button.
         "stays_because": (_why_the_second_factor_stays(db, current_user)
                           if enr is not None and enr.status == "active" else None),
@@ -14737,16 +14744,17 @@ def _an_auditor_right_ends_with_the_app(db, user, enrollment) -> bool:
 
 
 def _factor_before_another_from_a_session(db, user, request, pending) -> None:
-    """An account that holds a factor (a passkey) adds an authenticator from a session only behind that factor:
-    the ``account.second_factor`` step-up, as a passkey's registration asks (:func:`_passkey_first_proof`). With
-    the password alone, whoever knew the password of an account that holds only passkeys enrolled an
-    authenticator of their own, and with it met every step-up the passkey guards, the removal of the owner's
-    passkeys among them. At a held sign-in the account's factor is asked where the factor is stored
+    """An account that owes a factor after its password (a passkey) adds an authenticator from a session only behind
+    that factor: the ``account.second_factor`` step-up, as a passkey's registration asks
+    (:func:`_passkey_first_proof`). With the password alone, whoever knew the password of an account that holds only
+    such passkeys enrolled an authenticator of their own, and with it met every step-up the passkey guards, the
+    removal of the owner's passkeys among them. An account whose passkeys are never asked for after the password
+    adds one with that password, as an account without a factor does. At a held sign-in the account's factor is asked where the factor is stored
     (app/services/sign_in.py, refuse_enrollment_before_the_accounts_factor), so nothing is asked here."""
     if pending is not None:
         return
     from app.core.active_factors import active_factors
-    if active_factors(db, user.id).any:
+    if active_factors(db, user.id).owed_after_password:
         _enforce_step_up(db, user, request, "account.second_factor")
 
 
@@ -15500,25 +15508,28 @@ PASSKEY_FIRST_PROOF_ACTION = "account.second_factor"
 
 def _passkey_first_proof_kind(db, user) -> tuple:
     """How ``user`` proves a passkey registration, and the providers that can confirm them when that is the way:
-    ``step_up`` (the account has a factor), ``password`` (it has none, and a password it can type), ``provider``
-    (it has none and no password to type, and a provider it is linked to can confirm it afresh) or ``none``
-    (nothing here can prove the request)."""
+    ``step_up`` (the account owes a factor after its password), ``password`` (it owes none, and has a password it
+    can type), ``step_up`` again (no password to type, and a passkey it can show), ``provider`` (neither, and a
+    provider it is linked to can confirm it afresh) or ``none`` (nothing here can prove the request)."""
     from app.core.active_factors import active_factors
     from app.services import sso_sign_in
-    if active_factors(db, user.id).any:
+    held = active_factors(db, user.id)
+    if held.owed_after_password:
         return "step_up", []
     from app.core import password_origin
     if user.password_hash and not getattr(user, "sso_only", False) and not password_origin.nobody_knows(user):
         return "password", []
+    if held.can_be_shown:
+        return "step_up", []
     providers = (sso_sign_in.reauth_providers(db, user)
                  if sso_sign_in.reauth_allowed(db, user, PASSKEY_FIRST_PROOF_ACTION) else [])
     return ("provider", providers) if providers else ("none", [])
 
 
 def _passkey_first_proof(db, user, request, current_password) -> None:
-    """The proof a registration needs: an account with a factor presents the account.second_factor step-up (a
-    code, a recovery code, or a passkey); one with none proves its password in the body, as the TOTP enrollment
-    does. An account with no factor and no password it could type (it signs in only through its provider) proves
+    """The proof a registration needs: an account that owes a factor after its password presents the
+    account.second_factor step-up (a code, a recovery code, or a passkey); one that owes none proves its password
+    in the body, as the TOTP enrollment does. An account with no factor and no password it could type (it signs in only through its provider) proves
     a fresh sign-in at that provider: the re-authentication this session staged for managing its own factors,
     spent here once. The password in the body counts for nothing there: nobody knows it."""
     from app.core.security import verify_password
@@ -15584,6 +15595,9 @@ def _passkey_last_factor_refusal(db, user, row) -> Optional[str]:
     from app.core.active_factors import active_factors
     factors = active_factors(db, user.id)
     usable = webauthn_settings.usable_passkeys
+    if not getattr(user, "sso_only", False) and not webauthn_settings.asked_after_the_password(db, [row]):
+        # A key that is never asked for after the password meets no demand: nothing is given up with it.
+        return None
     others = usable(db, user.id, without=row.id)
     if webauthn_settings.enabled() and others == usable(db, user.id):
         # A key that can no longer be used (its algorithm was removed, its 30 days are over) is no factor: the
@@ -15596,12 +15610,13 @@ def _passkey_last_factor_refusal(db, user, row) -> Optional[str]:
         # time to set a new one up starts then), or is removed after another passkey was added.
         return ("Your role must hold a passkey, and this is your last one. Add another passkey first, or ask an "
                 "administrator to remove this one.")
-    if factors.code or others > 0:
+    if factors.code or usable(db, user.id, without=row.id, asked_for=True) > 0:
         return None
+    # What is left is at most a key that is never asked for after the password: it meets no demand for a factor.
     if _second_factor_effective(db, user)["required"]:
         return ("A second factor is required for your account, and this is its last one. Add another passkey or "
                 "set up an authenticator app first.")
-    if getattr(user, "sso_only", False):
+    if getattr(user, "sso_only", False) and others <= 0:
         return ("Your account signs in only through single sign-on and needs a passkey or an authenticator app for "
                 "the actions that ask for a second proof. Add another one first.")
     from app.core import admin_run
@@ -37145,6 +37160,9 @@ def _run_lightweight_migrations():
             # hold on 'legitimate_interests' (20) on PostgreSQL. Widening a varchar rewrites nothing, and repeating
             # it is a no-op; an older release reads and writes the wider column as before.
             "ALTER TABLE compliance_cases ALTER COLUMN legal_basis TYPE VARCHAR(32)",
+            # Whether a sign-in with the password asks for this passkey too (see WebAuthnCredential in models.py).
+            # Nullable, and empty means yes: a key made before the column goes on being asked for.
+            "ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS asked_after_password BOOLEAN",
             # Whether a passkey was registered under direct attestation (see WebAuthnCredential in models.py).
             "ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS attested BOOLEAN NOT NULL DEFAULT FALSE",
             # The address a passkey was made at (see WebAuthnCredential in models.py). For a database whose table

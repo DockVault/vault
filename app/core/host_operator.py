@@ -600,10 +600,11 @@ def passkey_addresses(db) -> dict:
     tool has to tell apart, so that it can say for ANY address (the one the vault has, or the one setup is about
     to give it) how many accounts hold a key made elsewhere, each counted once, and how many of them are left
     with no second factor there. Per group: ``made_at`` (the addresses the account's keys were made at),
-    ``usable_at`` (those at which one of its keys would be a factor: of an algorithm still accepted, and able to
-    meet the rule on verifying the person), ``other_factor`` (an authenticator app in use) and ``accounts``. An
-    account is left with none at an address when it has no other factor and no key usable there: it sets one up
-    again at its next sign-in. No account is named."""
+    ``usable_at`` (those at which one of its keys would be a factor: of an algorithm still accepted, able to
+    meet the rule on verifying the person, and asked for after the password), ``other_factor`` (an authenticator
+    app in use, or no key that is asked for after the password: such an account has nothing to set up again) and
+    ``accounts``. An account is left with none at an address when it has no other factor and no key usable there: it
+    sets one up again at its next sign-in. No account is named."""
     from datetime import datetime
     from app.core import webauthn_settings
     from app.core.models import SecondFactorEnrollment, WebAuthnCredential
@@ -613,7 +614,10 @@ def passkey_addresses(db) -> dict:
         SecondFactorEnrollment.status == "active").all()}
     accepted = {}
     made_at, of_account = {}, {}
-    for key in db.query(WebAuthnCredential).filter(WebAuthnCredential.retired_at.is_(None)).all():
+    keys = db.query(WebAuthnCredential).filter(WebAuthnCredential.retired_at.is_(None)).all()
+    asked = {key.id for key in webauthn_settings.asked_after_the_password(db, keys)}
+    owing = {key.user_id for key in keys if key.id in asked}
+    for key in keys:
         name = getattr(key, "rp_id", None) or here or ""
         entry = made_at.setdefault(name, {"address": name, "passkeys": 0, "holders": set()})
         entry["passkeys"] += 1
@@ -621,11 +625,12 @@ def passkey_addresses(db) -> dict:
         made, usable = of_account.setdefault(key.user_id, (set(), set()))
         made.add(name)
         # A factor at the address it was made at: the one rule for a key, asked for that address.
-        if webauthn_settings.why_a_key_is_no_factor(db, key, now=now, here=name, accepted=accepted) is None:
+        if key.id in asked and webauthn_settings.why_a_key_is_no_factor(
+                db, key, now=now, here=name, accepted=accepted) is None:
             usable.add(name)
     groups = {}
     for owner, (made, usable) in of_account.items():
-        alike = (tuple(sorted(made)), tuple(sorted(usable)), owner in with_an_app)
+        alike = (tuple(sorted(made)), tuple(sorted(usable)), owner in with_an_app or owner not in owing)
         groups[alike] = groups.get(alike, 0) + 1
     return {"here": here, "on": bool(webauthn_settings.enabled()),
             "made_at": [{"address": e["address"], "passkeys": e["passkeys"], "accounts": len(e["holders"])}

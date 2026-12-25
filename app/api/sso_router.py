@@ -2017,7 +2017,7 @@ async def start_link(
             "reason": PASSWORD_PROOF_REQUIRED,
             "message": "Sign in with your password before adding a sign-in method."})
     from app.core.active_factors import active_factors
-    if (active_factors(db, current_user.id).any and not claims.get("mfa_at")
+    if (active_factors(db, current_user.id).owed_after_password and not claims.get("mfa_at")
             and not _the_factor_is_given_for_a_link(api, db, current_user)):
         raise HTTPException(status_code=403, detail={
             "reason": "second_factor_proof_required",
@@ -2047,8 +2047,8 @@ async def start_link(
 
 
 def _the_factor_is_given_for_a_link(api, db, user) -> bool:
-    """For an account that holds a second factor and whose session did not give it: whether the link may go on
-    all the same.
+    """For an account that owes a second factor after its password and whose session did not give it: whether the
+    link may go on all the same.
 
     It may where the step-up the link is made under asks for the factor: its receipt is a fresh proof of it,
     given for this very act. And it may where no sign-in asks for the factor either (the administrator turned

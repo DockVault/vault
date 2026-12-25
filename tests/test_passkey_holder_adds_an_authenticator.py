@@ -24,7 +24,7 @@ def world(monkeypatch):
     from app.core.models import User
     alice = types.SimpleNamespace(id=uuid.uuid4(), username="alice", password_hash="hash", _is_temp_session=False)
     out = types.SimpleNamespace(api=api, alice=alice, db=MemoryDB({User: [alice]}), holds=True, asked=[])
-    monkeypatch.setattr(af, "active_factors", lambda db, user_id: types.SimpleNamespace(any=out.holds))
+    monkeypatch.setattr(af, "active_factors", lambda db, user_id: types.SimpleNamespace(owed_after_password=out.holds))
 
     def step_up(db, user, request, action):
         out.asked.append((user.username, action))

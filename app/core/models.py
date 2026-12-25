@@ -5185,6 +5185,11 @@ class WebAuthnCredential(Base):
     provisional_until = Column(DateTime, nullable=True)
     retired_at = Column(DateTime, nullable=True)
     prf_slot_id = Column(UUID(as_uuid=True), nullable=True)  # always NULL in this release
+    # Whether a sign-in with the password asks for this key as well. Empty means yes: every key made before the
+    # vault offered passkeys, and every key added under Your account. False on a key the person took from the offer
+    # after a sign-in: it may be used, and the password goes on working without it
+    # (app/core/webauthn_settings.py, asked_after_the_password).
+    asked_after_password = Column(Boolean, nullable=True)
 
     user = relationship('User', backref=backref('webauthn_credentials', cascade='all, delete-orphan',
                                                 passive_deletes=True))

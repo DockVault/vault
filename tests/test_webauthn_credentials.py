@@ -33,8 +33,11 @@ def test_the_table_holds_what_the_authenticator_made_and_what_the_vault_must_rem
     assert set(t.columns.keys()) == {
         "id", "user_id", "credential_id", "public_key_cose", "cose_alg", "sign_count", "transports", "aaguid",
         "attested", "backup_eligible", "backup_state", "uv_initialized", "discoverable", "label", "created_at", "last_used_at",
-        "created_by_session", "provisional_until", "retired_at", "prf_slot_id", "rp_id"}
+        "created_by_session", "provisional_until", "retired_at", "prf_slot_id", "rp_id",
+        "asked_after_password"}
     assert t.c.rp_id.nullable                  # a row from before the address was recorded says nothing
+    # Empty means yes, so a key made before the column goes on being asked for after the password.
+    assert t.c.asked_after_password.nullable and t.c.asked_after_password.default is None
     # The authenticator's id is unique across accounts; the key goes with the account.
     assert t.c.credential_id.unique and not t.c.credential_id.nullable
     (fk,) = t.c.user_id.foreign_keys
@@ -70,7 +73,7 @@ def test_a_passkey_counts_as_a_factor_unless_it_was_retired():
     ]})
     f = af.active_factors(db, uid)
     # The provisional one counts to sign in; the retired one and the one that cannot be used do not.
-    assert f.passkeys == 2 and f.any and not f.code
+    assert f.passkeys == 2 and f.can_be_shown and f.owed_after_password and not f.code
     assert af.active_factors(db, other).passkeys == 1
     assert af.active_factors(db, uuid.uuid4()) == af.ActiveFactors()
 

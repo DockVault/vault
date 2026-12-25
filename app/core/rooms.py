@@ -1910,7 +1910,7 @@ def set_second_factor(db, me, room_id, on: bool):
     room.require_second_factor = on
     db.commit()
     people = [r[0] for r in db.query(RoomMember.user_id).filter(RoomMember.room_id == room.id).all()]
-    without = sum(1 for uid in people if not active_factors(db, uid).any) if on else 0
+    without = sum(1 for uid in people if not active_factors(db, uid).can_be_shown) if on else 0
     return room, without
 
 

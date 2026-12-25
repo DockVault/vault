@@ -1,12 +1,18 @@
 """The second factors an account holds, read once for every gate that asks.
 
-Several gates used to ask the enrollment table directly whether an account "has a second factor": the
-step-up requirement, the fixed step-ups, the method lists at sign-in and at a step-up, the effective
-second-factor state. Each meant the authenticator-app enrollment. Passkeys are a second factor too, so
-the question gets one answer here, and the gates read it: ``code_method`` is the authenticator enrollment
-the account has (``totp``; ``email`` if that method ever lands), ``passkeys`` how many usable passkeys it
-holds. The passkey store arrives with passkeys; until then the count is zero and every gate behaves as it
-always did.
+``code_method`` is the authenticator enrollment the account has (``totp``; ``email`` if that method ever lands),
+``passkeys`` how many usable passkeys it holds, and ``asked_passkeys`` how many of those a sign-in with the
+password asks for as well. A passkey taken from the vault's offer after a sign-in is not one of them: it may be
+used, and the password goes on working without it.
+
+So "has this person a second factor" is two questions, and there is no name for both at once:
+
+* ``can_be_shown``: does the person hold anything they could show now? For a step that wants proof from whoever
+  can give it: every usable key counts.
+* ``owed_after_password``: must somebody who typed the password show more? For a sign-in, and for whatever an
+  account without a second factor does with its password alone.
+
+tests/test_two_questions_about_a_factor.py holds the list of every place that asks, with the question each means.
 """
 from __future__ import annotations
 
@@ -18,6 +24,7 @@ from typing import Optional
 class ActiveFactors:
     code_method: Optional[str] = None
     passkeys: int = 0
+    asked_passkeys: Optional[int] = None        # None: every one of them
 
     @property
     def code(self) -> bool:
@@ -25,9 +32,19 @@ class ActiveFactors:
         return self.code_method is not None
 
     @property
-    def any(self) -> bool:
-        """Some second factor of the vault's own: a code or a passkey."""
+    def can_be_shown(self) -> bool:
+        """The account holds something it could show now: a code, or any passkey it can use."""
         return self.code or self.passkeys > 0
+
+    @property
+    def passkey_owed(self) -> bool:
+        """The account holds a passkey that is asked for after the password."""
+        return (self.passkeys if self.asked_passkeys is None else self.asked_passkeys) > 0
+
+    @property
+    def owed_after_password(self) -> bool:
+        """Somebody who typed the password must show more: a code, or a passkey that is asked for."""
+        return self.code or self.passkey_owed
 
 
 def active_factors(db, user_id) -> ActiveFactors:
@@ -35,8 +52,10 @@ def active_factors(db, user_id) -> ActiveFactors:
     from app.core.models import SecondFactorEnrollment
     enrollment = db.query(SecondFactorEnrollment).filter(
         SecondFactorEnrollment.user_id == user_id, SecondFactorEnrollment.status == "active").first()
-    return ActiveFactors(code_method=enrollment.method if enrollment is not None else None,
-                         passkeys=_passkey_count(db, user_id))
+    held = _passkey_count(db, user_id)
+    asked = _asked_passkey_count(db, user_id) if held else 0
+    return ActiveFactors(code_method=enrollment.method if enrollment is not None else None, passkeys=held,
+                         asked_passkeys=None if asked == held else asked)
 
 
 def _passkey_count(db, user_id) -> int:
@@ -49,3 +68,9 @@ def _passkey_count(db, user_id) -> int:
     (asked for it at the second step, it could never answer)."""
     from app.core import webauthn_settings
     return webauthn_settings.usable_passkeys(db, user_id)
+
+
+def _asked_passkey_count(db, user_id) -> int:
+    """How many of those a sign-in with the password asks for (webauthn_settings.asked_after_the_password)."""
+    from app.core import webauthn_settings
+    return webauthn_settings.usable_passkeys(db, user_id, asked_for=True)
