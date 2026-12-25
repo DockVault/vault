@@ -31,6 +31,7 @@ NO_HELP = ("Giving it up does not shut out somebody who has a copy of it: they c
 HAVE_FILE, GO_ON = "confirm: Do you have a recovery key file?", "confirm: Go on and lose access?"
 UNLOCK_AGAIN = "ask: Unlock encryption key"
 REMINDER = "Your encryption key has a post-quantum key beside it. Export a new recovery key"
+PLACE = "in the account menu at the top right, under Encryption key"
 DAY = r"\d{1,2}[/.-]\d{1,2}[/.-]\d{4}"
 
 
@@ -150,7 +151,7 @@ NO_ANSWER = "The vault did not answer. Nothing is lost: press the button again."
     # It has the first one, which could not be seen at once: that one stands, and the person is told.
     ("it had arrived, and another passphrase is entered", [FIRST, FIRST],
      [NO_ANSWER, "Your encryption key was made with the passphrase you entered before this one, so that is the one to "
-                 "use. You can change it under Your account, Encryption key."], None, "old"),
+                 f"use. You can change it {PLACE}."], None, "old"),
 ])
 def test_an_answer_that_never_comes_makes_no_second_key_and_no_wrong_passphrase(page, name, steps, told, sent, opens):
     """(mutations: make a new pair at each try, or keep the passphrase that was typed last -> red.)"""

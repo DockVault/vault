@@ -271,8 +271,8 @@
                     const theirs = await work(r, () => zkRegisterNewKeypair(got.new, r.tries));
                     if (theirs !== got.new) {
                         r.says = { kind: 'warning', text: 'Your encryption key was made with the passphrase you '
-                            + 'entered before this one, so that is the one to use. You can change it under Your '
-                            + 'account, Encryption key.' };
+                            + 'entered before this one, so that is the one to use. You can change it in the account '
+                            + 'menu at the top right, under Encryption key.' };
                     }
                     if (r.passphraseMayStay) r.passphrase = theirs;
                 } catch (e) {

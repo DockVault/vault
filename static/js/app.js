@@ -18897,7 +18897,7 @@ function zkNudgeWeakPassphrase(pass) {
     if (_zkWeakPassphraseTold || !zkPassphraseProblem(pass)) return;
     _zkWeakPassphraseTold = true;
     showWarning(`Your encryption passphrase is weaker than new ones may be: at least ${ZkPassphrase.MIN_LENGTH} `
-        + "characters, and not a common one. Change it under Your account, Encryption key.");
+        + "characters, and not a common one. Change it in the account menu at the top right, under Encryption key.");
 }
 
 // What the flows of the account key below need of a post-quantum key beside it (static/js/zk-hybrid-page.js). They do

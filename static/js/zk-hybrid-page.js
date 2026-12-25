@@ -310,9 +310,9 @@ async function zkHybridAfterUnlock(passphrase) {
         } else if (got.state === 'missing') {
             const from = got.kitSavedAt ? `the recovery key you saved on ${zkHybridDay(got.kitSavedAt)}`
                 : `a recovery key file saved after that key was made, on ${zkHybridDay(got.madeAt)}`;
-            showToast('Your stored encryption key no longer holds your post-quantum key. To get it back, open Your '
-                + `account, Encryption key, and restore from ${from}. If you have no such file, change your passphrase `
-                + 'there: DockVault then goes on without that key.', 'warning', 20000);
+            showToast('Your stored encryption key no longer holds your post-quantum key. To get it back, open '
+                + `Encryption key in the account menu at the top right, and restore from ${from}. If you have no such `
+                + 'file, change your passphrase there: DockVault then goes on without that key.', 'warning', 20000);
         } else if (got.ready && !zkHybridServer().refused) {
             const work = _zkHybridBesideWork = { signOuts: _zkSignOuts, row: null };
             try {
@@ -344,8 +344,9 @@ function zkHybridFileAsked() { _zkFileReminded = _zkSignOuts; }
 function zkHybridRemindOfTheFile() {
     if (_zkFileReminded === _zkSignOuts) return;
     zkHybridFileAsked();
-    showToast('Your encryption key has a post-quantum key beside it. Export a new recovery key under Your account, '
-        + 'Encryption key: a file from before that key was made does not hold it.', 'info', 15000);
+    showToast('Your encryption key has a post-quantum key beside it. Export a new recovery key in the account '
+        + 'menu at the top right, under Encryption key: a file from before that key was made does not hold it.',
+    'info', 15000);
 }
 
 // For the browser's console: what a failure was and what it came from, in the program's own names. Never its text.

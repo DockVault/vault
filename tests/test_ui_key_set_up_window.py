@@ -15,6 +15,7 @@ from _ui_encryption_key import (ACCOUNTS, MAIN, OTHER, SAYS, STATUS, WINDOW, at,
                                 leave_the_rest, open_the_accounts_key, open_the_set_up)
 from _ui_hand_over import sign_out
 from conftest import ApiClient
+from test_api_profile_photo import picture, send_photo
 from test_ui_accessibility import _findings, _said
 from test_ui_key_reminder import _enter, _look, _told, allowed, person  # noqa: F401 - two are fixtures
 
@@ -192,6 +193,31 @@ def test_the_buttons_are_in_sight_on_a_low_screen(page: Page, opened, skin, size
     at(page, "done")
     hidden["done"] = _in_sight(page)
     assert hidden == {"passphrase": [], "post-quantum": [], "file": [], "done": []}
+
+
+@pytest.mark.parametrize("skin, size", [("v1", "desktop"), ("v2", "desktop"), ("v1", "phone"), ("v2", "phone")])
+def test_the_place_it_names_is_there(page: Page, opened, person, skin, size):  # noqa: F811
+    """Where the rest can be done later, as the window says it: for somebody with a photo, whose initials nobody sees."""
+    account = person()
+    client = ApiClient()
+    client.login(account["_username"], account["_password"])
+    assert send_photo(client, picture(180, 60, 40)).status_code == 200
+    opened(size, skin, account=account)
+    _to_the_file(page)
+    place = "in the account menu at the top right, under Encryption key."
+    expect(page.locator(WINDOW)).to_contain_text(place)
+    page.click(OTHER)
+    expect(at(page, "done")).to_contain_text(place)
+    page.click(MAIN)
+    close_the_accounts_key(page)
+    button = page.get_by_role("button", name=re.compile("^Account menu"))
+    expect(button.locator("img.person-photo")).to_have_count(1)
+    box = button.bounding_box()
+    width, height = SIZES[size]
+    assert box["x"] > width * 3 / 4 and box["y"] + box["height"] < height / 8, box
+    button.click()
+    page.get_by_role("button", name="Encryption key", exact=True).click()
+    expect(page.locator(ACCOUNTS).get_by_role("button", name=re.compile("recovery", re.I)).first).to_be_visible()
 
 
 @pytest.mark.parametrize("skin, size", [

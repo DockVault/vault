@@ -42,7 +42,7 @@
     const PART_OF = { passphrase: 'key', 'post-quantum': 'post-quantum', file: 'file' };
     const WHAT_FOR = 'If you forget your passphrase, this file is the only way back into your zero-knowledge vaults. '
         + 'It has a passphrase of its own.';
-    const LATER = 'You can also do this later, under Your account, Encryption key.';
+    const LATER = 'You can also do this later: in the account menu at the top right, under Encryption key.';
 
     let dialog = null;
 
@@ -311,8 +311,9 @@
             return {
                 main: view.back || 'Close',
                 body: [heading(open ? 'Your encryption key is ready' : 'Everything is ready'),
-                    words(open ? 'You can use zero-knowledge vaults now. What is still open can be done here or later, '
-                        + 'under Your account, Encryption key.' : 'You can use zero-knowledge vaults now.'),
+                    words(open ? 'You can use zero-knowledge vaults now. What is still open can be done here, or '
+                        + 'later in the account menu at the top right, under Encryption key.'
+                        : 'You can use zero-knowledge vaults now.'),
                     partList(view, 'key-window-done')],
             };
         },

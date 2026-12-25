@@ -6,7 +6,7 @@ from _account_menu import open_account_menu
 WINDOW = "#key-window"
 MAIN, OTHER, LATER = f"{WINDOW}-main", f"{WINDOW}-other", f"{WINDOW}-later"
 SAYS, STANDS = f"{WINDOW}-says", f"{WINDOW}-stands"
-ACCOUNTS, STATUS = "#encryption-key-modal", "#encryption-key-status"      # "Encryption key" under Your account
+ACCOUNTS, STATUS = "#encryption-key-modal", "#encryption-key-status"      # "Encryption key" in the account menu
 
 
 def at(page: Page, step: str, form: str = "only"):
@@ -30,7 +30,7 @@ def open_the_accounts_key(page: Page):
 
 
 def open_the_set_up(page: Page):
-    """From Your account."""
+    """From the account menu."""
     open_the_accounts_key(page)
     page.click("#encryption-key-setup-btn")
     at(page, "passphrase")
