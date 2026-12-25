@@ -346,7 +346,7 @@ def test_a_lock_leaves_no_word_of_a_note_in_the_page(ann, device, links_on):
     until(lambda: held or page.wait_for_timeout(50), "the link on its way")
     nothing_left(page.locator("#note-public-link-modal"))
     held[0].continue_()
-    expect(page.locator("#toast-container")).to_contain_text("It is under Shared.", timeout=20000)
+    expect(page.locator("#toast-container")).to_contain_text("under Shared.", timeout=20000)
     assert page.input_value("#note-public-link-value") == ""
     nothing_readable(client, one)
 

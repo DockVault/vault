@@ -144,11 +144,12 @@ const paused = [];
 globalThis.setTimeout = ((real) => (fn, ms) => { paused.push(ms); return real(fn, 0); })(globalThis.setTimeout);
 const _noteShown = (n) => n;
 const _linkShown = (l) => l;
-let orderly = true, late = 0;
+let orderly = true, late = 0, meanwhile = 0;
 const notesLog = [];
 const EncryptedNotes = { orderly: () => orderly, known: () => { notesLog.push('known'); return new Set(['a']); },
     stillOld: (ids) => notesLog.push(['readable', ...ids]),
     cameLate: (rows, before) => { late--; return late >= 0 && before.has('a') && rows.length === 2; },
+    late: (rows) => (meanwhile-- > 0 ? rows.slice(0, 1) : []),
     came: (rows, before) => { notesLog.push(['came', rows.length, [...before].join()]); return rows; } };
 const _noteCard = (n) => ({ text: n.title }), _noteLinkCard = _noteCard;
 let two = 1, links = null, whole = true, tries = 0, shownError = null;
@@ -182,6 +183,18 @@ for (const path of ['/notes', '/notes/received', '/other']) {
 }
 out.late = [];
 for (late of [1, 9]) { notesLog.length = 0; await wholeList('/notes', 'notes'); out.late.push(notesLog.slice()); }
+late = 0; out.meanwhile = [];
+for (const times of [0, 1, 2]) {
+    meanwhile = times; asked.length = 0; await loadNotes();
+    const [first] = state.notes;
+    out.meanwhile.push([asked.filter(([path]) => path === '/notes').length, first.title, first.sealed]);
+}
+const closed = [];
+global.NotesPage = { dialogsClosed: () => closed.push('notes') };
+global.closeFilePreview = global.clearCredentialInputsOnClose = () => {};
+global.window = {};
+document.getElementById = () => null;
+closeModal(); out.closed = closed;
 process.stdout.write(JSON.stringify(out)); })();
 """
 
@@ -189,7 +202,7 @@ process.stdout.write(JSON.stringify(out)); })();
 def test_the_lists_of_notes_wait_too_and_links_that_could_not_be_read_are_never_shown_as_none():
     done = subprocess.run([shutil.which("node"), "-"], capture_output=True, text=True, encoding="utf-8", timeout=60,
                           input=NOTES_PAGE % (LIST_QUESTIONS + "".join(map(_function, (
-                              "_inOrder", "_knownNotes", "wholeList", "loadNotes", "renderNotes")))))
+                              "_inOrder", "_knownNotes", "wholeList", "loadNotes", "renderNotes", "closeModal")))))
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
     assert out["asked"] == [["/notes", True], ["/notes/received", True], ["/note-links", True],
@@ -212,6 +225,9 @@ def test_the_lists_of_notes_wait_too_and_links_that_could_not_be_read_are_never_
                           "/notes/received": ["known", "/notes/received", came], "/other": ["/other"]}
     # One that was on its way while a note in it became encrypted is asked for once more, and once only.
     assert out["late"] == [["known", "/notes", *out["log"]["/notes"]]] * 2
+    # One that became encrypted while the other lists were on their way, too, and then it is shown without its words.
+    assert out["meanwhile"] == [[1, "/notes", None], [2, "/notes", None], [2, "", None]]
+    assert out["closed"] == ["notes"], "a dialog that is closed tells the page of the notes"
 
 
 # ---- The other lists that take turns -----------------------------------------------------------------------------

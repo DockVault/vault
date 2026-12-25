@@ -171,7 +171,7 @@ const NotesPage = (() => {
     // Every dialog was closed: what was written in the notes' own ones does not wait in the page for the next lock.
     function dialogsClosed() {
         try {
-            forgetEditor();
+            if (!state.noteEdited || !state.noteEdited.saving) forgetEditor();      // a save that fails has it still
             const form = byId('note-public-link-modal');
             if (!form || form.classList.contains('active')) return;
             state._lastPublicLinkUrl = '';
@@ -209,6 +209,7 @@ const NotesPage = (() => {
         policy = NOTHING;
         choosing = null;
         askedForKey = askedToEncrypt = askedForOld = again = trouble = false;
+        if (byId('notes-go-on')) byId('notes-go-on').hidden = true;
         ['notes-state', 'notes-readable-again'].forEach((id) => {
             const said = byId(id);
             if (!said) return;
@@ -875,7 +876,7 @@ const NotesPage = (() => {
     // encrypted without this page hearing of it: the answer was lost, or another tab did it.
     function asListed(rows) {
         const now = new Map(rows.map((row) => [row.id, row]));
-        const stale = (state.notes || []).filter((n) => !n.encrypted && now.has(n.id));
+        const stale = (state.notes || []).filter((n) => (!n.encrypted || n.sealed === null) && now.has(n.id));
         if (!stale.length) return;
         stale.forEach((n) => Object.assign(n, now.get(n.id)));
         renderNotes();

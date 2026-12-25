@@ -1,6 +1,10 @@
 """Where the key of an encrypted note link goes: behind an address the page made itself, into the clipboard, the
-form's own field or the window for a link that was not copied, and nowhere else. The page's own scripts run under Node (test_note_begun_for_one_js.py, whose
-stand-ins for the server these use), against a server that answers with addresses of its own."""
+form's own field or the window for a link that was not copied, and nowhere else. The page's own scripts run under Node
+(test_note_begun_for_one_js.py, whose stand-ins for the server these use), against a server that answers with addresses
+of its own."""
+import re
+from pathlib import Path
+
 import pytest
 
 from test_note_begun_for_one_js import _page
@@ -86,14 +90,18 @@ def test_a_lock_while_the_address_is_made_shows_none():
     assert got["second"] == ["error: Your encryption key was locked. Unlock it and try again."]
 
 
-@pytest.mark.parametrize("status, told", [("active", True), ("paused", True), ("revoked", False), ("expired", False)])
+@pytest.mark.parametrize("status, told", [("active", True), ("paused", True), ("revoked", False), ("expired", False),
+                                          ("unread", True)])
 def test_who_deletes_a_note_is_told_that_its_links_stay(status, told):
-    """The server does not keep which note a link was made of. Mutation: said of links that are over."""
-    got = _run(f"state.noteLinks = [{{ id: 'l', status: '{status}' }}]; out.asked = [];"
+    """The server does not keep which note a link was made of. Mutations: said of links that are over, not said where
+    the links could not be read."""
+    unread = str(status == "unread").lower()
+    got = _run(f"state.noteLinks = [{{ id: 'l', status: '{status}' }}]; state.noteLinksMissing = {unread};"
+               "out.asked = [];"
                "global.showConfirm = async (text) => { out.asked.push(text); return false; };"
                "await deleteNoteItem('one', 'one');")
     assert got["asked"] == ['Delete note "one"? This cannot be undone.' + (
-        " Public links to it stay open until you revoke them under Shared." if told else "")]
+        " If you shared it by a public link, that link stays open until you revoke it under Shared." if told else "")]
 
 
 def test_a_second_question_of_a_note_is_not_taken_for_answered_by_the_first():
@@ -106,3 +114,14 @@ def test_a_second_question_of_a_note_is_not_taken_for_answered_by_the_first():
     answers[1](false); await rest(); out.closed = !!state.noteQuestion;
     """)
     assert (got["open"], got["closed"]) == (True, False)
+
+
+def test_what_the_pages_themselves_have_to_say():
+    """Mutations: one of them taken out of its page."""
+    static = Path(__file__).resolve().parents[1] / "static"
+    page = (static / "index.html").read_text(encoding="utf-8")
+    (address,) = re.findall(r'<input[^>]*id="note-public-link-value"[^>]*>', page)
+    assert 'autocomplete="off"' in address, "a browser would offer the address, with its key, to who comes next"
+    (button,) = re.findall(r'<button[^>]*id="notes-go-on"[^>]*>', page)
+    assert " hidden" in button
+    assert "<noscript>" in (static / "note-link.html").read_text(encoding="utf-8")

@@ -105,6 +105,8 @@ const EncryptedNotes = (() => {
     // Whether an answer is from before a note in it became encrypted here: its text would stand readable on the page,
     // also after a lock.
     const cameLate = (rows, before) => rows.some((row) => !before.has(row.id) && wasEncrypted(row));
+    // The readable rows of a list that became encrypted here after it was asked for.
+    const late = (rows) => rows.filter((row) => sentBefore.has(row) && wasEncrypted(row));
     // The server took the encryption off, or lost it: the person is told.
     const lostIt = (note) => wasEncrypted(note) && !sentBefore.has(note);
 
@@ -284,7 +286,8 @@ const EncryptedNotes = (() => {
         if (one && !one.failed) sawAll([[note.id, note.revision, one.hash]], true);
     }
 
-    const isClosed = (note) => !!note && !!note.encrypted && !heldFor(note);
+    // `sealed: null`: encrypted here, and its text is not in the page yet (app.js, loadNotes).
+    const isClosed = (note) => !!note && !!note.encrypted && note.sealed !== null && !heldFor(note);
 
     // ---- opening ------------------------------------------------------------------------------------------------
 
@@ -441,7 +444,7 @@ const EncryptedNotes = (() => {
         orderly,
         holdKey, forget, signedOut, view, isClosed, open, openParts, cleaned, canSeal, seal, saved, deleted, accept,
         hashOf, bytesOf, base64Of, wholeCharacters, nameOf, account: () => account, wasEncrypted, known, came, cameLate,
-        lostIt, wordsOf, toDo, nobodyHere, sayYes, sayNo, saidYes, agreed, stillOld, putOff, wasPutOff,
+        late,        lostIt, wordsOf, toDo, nobodyHere, sayYes, sayNo, saidYes, agreed, stillOld, putOff, wasPutOff,
     });
 })();
 

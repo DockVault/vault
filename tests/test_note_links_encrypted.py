@@ -204,10 +204,12 @@ def test_the_list_of_links_is_counted_with_what_it_carries(w, ann, monkeypatch):
 
 def test_a_long_copy_waits_its_turn_as_a_long_text_does(w, ann, monkeypatch):                       # noqa: F811
     """It is counted before it is read, and the view is spent last. Mutation: the encrypted text left out of what is
-    counted, so that it is read and answered at once."""
+    counted, or counted without what base64 adds, so that it is read and answered at once."""
     from app.core import hash_slots, opened_note
-    link, copy = shared(w, ann, encrypted(w, ann), max_uses=1)
-    monkeypatch.setattr(opened_note, "AT_ONCE_BYTES", len(base64.b64decode(copy["text"])))
+    status, link = share(w, ann, encrypted(w, ann), id=str(uuid.uuid4()), max_uses=1,
+                         sealed=sealed(text=sn.b64(sn.text(4096))))
+    assert status == 200
+    monkeypatch.setattr(opened_note, "AT_ONCE_BYTES", ne.sealed_bytes(4096) * 4 // 3)
     seen = []
 
     def held(self, *a, **k):

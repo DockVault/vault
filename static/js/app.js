@@ -30855,7 +30855,13 @@ async function loadNotes() {
         ]);
         if (q.gone) return;
         if (zk && typeof NotesPage !== 'undefined') NotesPage.policyIs(zk.notes_encryption);
-        state.notes = a;
+        // A note that became encrypted while the other lists were on their way: asked for again, and what is late once
+        // more is shown without its words. They would stay on the page after a lock.
+        const late = typeof EncryptedNotes === 'undefined' ? () => [] : EncryptedNotes.late;
+        const own = late(a).length ? await wholeList('/notes', 'notes', how) : a;
+        if (q.gone) return;
+        late(own).forEach((n) => Object.assign(n, { encrypted: true, sealed: null, title: '', body: '' }));
+        state.notes = own;
         state.notesReceived = b;
         state.noteLinksMissing = !c;
         state.noteLinks = c || state.noteLinks || [];
@@ -31696,9 +31702,10 @@ async function toggleNoteFavorite(id, on) {
 
 async function deleteNoteItem(id, title) {
     // A link shows a copy of its own, and the server does not keep of which note.
-    const open = (state.noteLinks || []).some((l) => l.status === 'active' || l.status === 'paused');
+    const open = state.noteLinksMissing
+        || (state.noteLinks || []).some((l) => l.status === 'active' || l.status === 'paused');
     const ok = await _confirmOfNote('This cannot be undone.'
-        + (open ? ' Public links to it stay open until you revoke them under Shared.' : ''),
+        + (open ? ' If you shared it by a public link, that link stays open until you revoke it under Shared.' : ''),
     `Delete the note "${title || 'Untitled'}"?`, null, 'Delete');
     if (!ok) return;
     const whose = currentUser.id;

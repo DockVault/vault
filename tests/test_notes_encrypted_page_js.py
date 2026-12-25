@@ -217,7 +217,7 @@ def test_a_lock_takes_the_dialogs_with_words_away(did):
     assert did["a_lock_takes_the_dialogs_with_words_away"] == {
         "same": [False, "", "", False], "typed": [True, "secret", "text and more", True], "saving": kept,
         "another": kept, "readable": kept, "closed": [False, "", "", False],
-        "shut": [""] * 7 + [False], "stands": ["secret", "typed"] + ["secret"] * 5 + [True],
+        "underWay": ["secret", ""], "shut": [""] * 7 + [False], "stands": ["secret", "typed"] + ["secret"] * 5 + [True],
         "other": [True, 'Delete note "secret"?', 0], "question": [False, "", [["taken back"]]],
         "link": [False, "", "", "", "", "", None], "search": [["secret"] * 2, ["", ""], ["closed: |"]]}
 
@@ -301,8 +301,9 @@ def test_a_list_from_before_a_note_was_encrypted_is_no_alarm(did):
     quiet = [True, ["", ""]]
     assert got["own"] == {"same": True, "told": quiet, "cards": ["open: one|x", "open: two|y"], "open": True,
                           "state": "1 note is still to be encrypted. This goes on by itself while the page is open."}
-    assert got["lateOne"] == {"told": quiet, "yes": [True], "late": [True, False]}, "not encrypted a second time"
-    assert got["after"] == [False, ["readable", ""]] and got["unknown"] == "readable"
+    assert got["lateOne"] == {"told": quiet, "yes": [True], "late": [True, False],
+                              "rows": [True]}, "not encrypted a second time"
+    assert got["after"] == [False, ["readable", ""], 0] and got["unknown"] == "readable"
     assert got["other"] == [False, False]
 
 
@@ -331,7 +332,7 @@ def test_a_note_the_server_lists_as_encrypted_is_so_on_the_page(did):
     """Mutations: the row left as it was, drawn when nothing changed: each caught."""
     assert did["a_note_the_server_lists_as_encrypted_is_so_on_the_page"] == {
         "text": [True] * 3, "open": ["open: secret|words", "open: two|y"], "locked": ["closed: |", "open: two|y"],
-        "kept": ["two"], "idle": True}
+        "kept": ["two"], "idle": True, "waits": [False, "closed", True], "came": ["open: secret|words", "open: two|y"]}
 
 
 def test_a_person_can_look_at_the_notes_before_they_say_yes(did):

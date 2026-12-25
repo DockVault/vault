@@ -301,13 +301,14 @@ So an address proves that nobody but the person who made the link chose the text
 could prepare two texts for it before giving it out.
 
 The part after the `#` is not sent in a request. A page MUST NOT put it into one, nor into a message, a log or a
-stored record, and the page that opens a link takes it out of the address bar and of the tab's history once it has read
-it. A log line that holds a link's address, pasted or in a report, is served without that part. Some mail filters and
-chats write `%23` for the `#`. The browser then asks for the page with the key in the path, which no page can prevent, and
-a proxy's log may keep it. The page MUST still not send it on: it takes what follows the first `%23` (or `%2523`, and so on)
-as the key, and looks for it before it decodes anything. What follows 64 characters of a key and cannot be of one (a full stop, a bracket, `&utm_...`)
-MAY be cut off by the page; what remains is held to the one spelling. Whoever has the
-whole address and passes the link's PIN or password, which the server checks, can read the text.
+stored record, and the page that opens a link takes it out of the address bar and of the tab's history once it has
+read it. A log line that holds a link's address, pasted or in a report, is served without that part. Some mail filters
+and chats write `%23` for the `#`. The browser then asks for the page with the key in the path, which no page can
+prevent, and a proxy's log may keep it. The page MUST still not send it on: it takes what follows the first `%23` (or
+`%2523`, and so on) as the key, and looks for it before it decodes anything. What follows 64 characters of a key and
+cannot be of one (a full stop, a bracket, `&utm_...`) MAY be cut off by the page; what remains is held to the one
+spelling. Whoever has the whole address and passes the link's PIN or password, which the server checks, can read the
+text.
 
 The owner's page builds the address from its own origin and the token alone, and MUST refuse a token that is not 6 to 64
 letters and digits: with other characters in it, or with an address the server names, the key could go to another server.

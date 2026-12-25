@@ -339,6 +339,12 @@ const SCENARIOS = {
             LINK.forEach((id) => { by(id).value = 'secret'; });
             state._lastPublicLinkUrl = 'secret';
             if (active) fields[1].value = 'typed';
+            if (!active) {                                      // a save that fails needs what was typed
+                state.noteEdited.saving = true;
+                P.dialogsClosed();
+                out.underWay = [fields[0].value, by(LINK[0]).value];
+                state.noteEdited.saving = false;
+            }
             P.dialogsClosed();
             out[name] = [...fields, ...LINK.map(by)].map((field) => field.value)
                 .concat(state._lastPublicLinkUrl, !!state.noteEdited);
@@ -862,11 +868,12 @@ const SCENARIOS = {
         state.notes = N.came(late, known);
         renderNotes();
         const lateOne = { told: told(), yes: (await N.agreed(state.notes)).map(n => n.id === two),
-            late: [N.cameLate(late, known), N.cameLate(late, N.known())] };
+            late: [N.cameLate(late, known), N.cameLate(late, N.known())],
+            rows: N.late(state.notes).map(n => n.id === ME) };
         // Asked for after that, the same rows are what they look like.
         state.notes = N.came(JSON.parse(JSON.stringify(late)), N.known());
         renderNotes();
-        const after = told();
+        const after = told().concat(N.late(state.notes).length);
         // A row nobody can tell the time of counts as the later kind.
         const unknown = N.view(JSON.parse(JSON.stringify(late))[0]).older;
         // A row of another number than was encrypted stays as it is.
@@ -939,15 +946,22 @@ const SCENARIOS = {
         const row = state.notes[0];
         await elsewhere('secret', 'words', id);
         const listed = [server.shown(server.notes.get(id))];
-        const kept = [state.notes[1].title];
         P.asListed(listed);
+        const kept = [state.notes[1].title];
         const text = [row.title, row.body, row.encrypted].map((one, i) => one !== ['secret', 'words'][i]);
         await rest();
         const open = cards();
         lock();
         const draws = t.draws;
         P.asListed(listed);
-        return { text, open, locked: cards(), kept, idle: t.draws === draws };
+        const idle = t.draws === draws;
+        await zkEnsureUnlocked('x');
+        Object.assign(row, { sealed: null });                   // encrypted here, and its text not in the page yet
+        const waits = [N.isClosed(row), N.view(row).sealedState];
+        P.asListed(listed);
+        waits.push(!!row.sealed);
+        await rest();
+        return { text, open, locked: ['closed: |', cards()[1]], kept, idle, waits, came: cards() };
     },
 
     async a_person_can_look_at_the_notes_before_they_say_yes() {
