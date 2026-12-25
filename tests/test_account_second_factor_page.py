@@ -30,7 +30,7 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 # Your account's two-factor section, as shipped; a name that is not in app.js is left out (and its test fails on what
 # the page does, not on a missing name).
 _SHIPPED = ("_el", "authHeaders", "_sfError", "_sfQrLargerPutAway", "_sfQrLarger", "renderAccount2FA",
-            "account2FASetup", "_account2FAPasskeys", "_accountFactorsChanged", "account2FADisable", "account2FAChange",
+            "account2FASetup", "_ownForm", "_account2FAPasskeys", "_accountFactorsChanged", "account2FADisable", "account2FAChange",
             "_account2FASend", "_account2FAIsNow", "account2FAFinish", "account2FARegenerate", "renderEnrollmentWizard",
             "_signInFetch")
 

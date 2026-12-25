@@ -237,7 +237,7 @@ def test_a_tab_the_browser_had_put_away_finds_its_place(page: Page, admin, ana, 
         else:
             _submit(here, other)
         _in(here, other)
-        if "after" in then or "again in another" in then:
+        if "before" not in then and "this tab" not in then:
             again.goto("/")
     late.close()
     _in(again, other)

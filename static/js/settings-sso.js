@@ -421,7 +421,7 @@
         issuer.placeholder = preset.issuer_example || 'https://';
         const clientId = input('sso-client-id', provider.client_id);
         const secret = input('sso-client-secret', '', 'password');
-        secret.autocomplete = 'new-password';
+        secret.autocomplete = 'one-time-code';      // no browser offers to keep it, with the text before it
         secret.placeholder = provider.has_client_secret ? 'Stored. Type a new one to replace it.' : '';
         const scopes = input('sso-scopes', provider.scopes);
         const auth = choice('sso-token-auth', [['client_secret_basic', 'In the request header (basic)'], ['client_secret_post', 'In the request body (post)']], provider.token_auth);

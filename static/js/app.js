@@ -4550,6 +4550,15 @@ function _buildProviderStepUp(body, action, methods, said) {
     });
 }
 
+// A password field outside every form is, to a browser, one of the whole page's: it takes the last text before it, a
+// link shown a moment ago for one, for the user name and keeps that. In a form of its own there is none before it.
+function _ownForm(className) {
+    const form = _el('form', className);
+    form.method = 'post';
+    form.addEventListener('submit', (e) => { e.preventDefault(); });
+    return form;
+}
+
 function _buildStepUpBody(action, methods, said) {
     const body = document.getElementById('stepup-modal-body');
     if (!body) { _stepUpSettle(null); return; }
@@ -4598,7 +4607,7 @@ function _buildStepUpBody(action, methods, said) {
 
     let pwInput = null;
     if (hasPassword) {
-        const g = _el('div', 'form-group mt-sm');
+        const g = _ownForm('form-group mt-sm');
         const name = _el('label', 'text-sm', 'Account password'); name.htmlFor = 'stepup-password-input';
         g.appendChild(name);
         pwInput = _el('input', 'form-control'); pwInput.type = 'password'; pwInput.id = 'stepup-password-input'; pwInput.autocomplete = 'current-password';
@@ -8129,7 +8138,7 @@ async function populateTempScopeVaults() {
                 <input type="checkbox" class="tc-vault-pick" value="${escapeHtml(v.id)}" data-haspw="${v.has_password ? '1' : '0'}">
                 <span class="member-pick-name">${escapeHtml(v.name || 'Untitled vault')}${v.has_password ? ' <span class="text-tertiary text-sm">· password-protected</span>' : ''}</span>
             </label>${v.has_password ? `
-            <input type="password" class="tc-vault-pw form-control" data-vault="${escapeHtml(v.id)}" placeholder="Vault password — required to grant access to this password-protected vault" autocomplete="new-password" style="margin:2px 0 10px 26px;max-width:340px;">` : ''}`).join('');
+            <input type="password" class="tc-vault-pw form-control" data-vault="${escapeHtml(v.id)}" placeholder="Vault password — required to grant access to this password-protected vault" autocomplete="one-time-code" style="margin:2px 0 10px 26px;max-width:340px;">` : ''}`).join('');
         _tcDecoratePasscodeRows(vaults);   // append per-vault passcode controls via DOM (no innerHTML)
         _tcSyncPasscodeUI();               // reflect the current passcode-toggle state onto the rows
         return true;
@@ -11055,7 +11064,7 @@ function account2FAFinish(msg, rest) {
 function account2FASetup(body, refusal) {
     body.replaceChildren();
     body.appendChild(_el('h4', 'text-sm font-bold mb-xs', 'Set up two-factor authentication'));
-    const g = _el('div', 'form-group');
+    const g = _ownForm('form-group');
     const name = _el('label', 'text-sm', 'Confirm your current password'); name.htmlFor = 'us-2fa-cur-pw';
     g.appendChild(name);
     const pw = _el('input', 'form-control'); pw.type = 'password'; pw.autocomplete = 'current-password'; pw.id = 'us-2fa-cur-pw';

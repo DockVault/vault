@@ -641,7 +641,8 @@ tab, and it stays there after a sign-out. **From 0.41.0** the page tells it not 
 (messages in chats, rooms and links, notes and their titles, the names and descriptions of vaults, reasons), for every
 link, code and temporary password it shows, for recovery codes and codes from an email, and for a passphrase while it
 is shown. Browsers keep no field that hides what is typed. The page asks browsers not to offer to keep the password of
-a link. What a browser may still remember: the user name or email address typed at the sign-in, at "Forgot password"
+a link, of the mail server, of a sign-in provider's client, or of a vault where a temporary credential is made. What a
+browser may still remember: the user name or email address typed at the sign-in, at "Forgot password"
 and at the sign-up; the full name, phone and new email address under Your account; the six digits of an authenticator
 app, which are over in a moment; the names and addresses an administrator types for other people's accounts and for a
 test email; and what stands in the settings. What was searched for on the Activity page also stands in the address of

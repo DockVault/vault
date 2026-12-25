@@ -147,6 +147,39 @@ def test_what_people_write_is_not_remembered(field):
     assert _page().found[field]["autocomplete"] == "off"
 
 
+def test_no_password_outside_a_form_makes_a_browser_keep_the_text_before_it():
+    """There a browser takes the last text of the whole page for the user name: a link shown a moment ago."""
+    loose = {i: a.get("autocomplete") for i, a in _page().found.items() if a.get("type") == "password" and not a["of"]}
+    assert len(loose) == 4 and set(loose.values()) == {"one-time-code"}, loose
+
+
+PASSWORD_OF = {        # a password field a script makes: file, function around it, variable -> what keeps the text away
+    ("activity.js", "unlockForm", "input"): "a form of its own",
+    ("activity.js", "auditorActions", "input"): "a form of its own",
+    ("app.js", "_renderInviteForm", "pw"): "the form with its user name",
+    ("app.js", "_renderResetForm", "pw"): "a form of its own",
+    ("app.js", "_buildStepUpBody", "pwInput"): "a form of its own",
+    ("app.js", "account2FASetup", "pw"): "a form of its own",
+}
+
+
+def test_a_password_field_a_script_makes_keeps_it_away_too():
+    made = {}
+    for name, src in _scripts():
+        for m in re.finditer(r"\b(\w+)\.type = 'password';", src):
+            made[(name, _around(src, m.start()), m.group(1))] = src[max(0, m.start() - 2600):m.start() + 900]
+    made = {k: around for k, around in made.items() if k[0] != "key-window.js"}         # hidden again: looked at below
+    assert set(made) == set(PASSWORD_OF)
+    for key, around in made.items():
+        assert re.search(r"(?:_ownForm\(|(?:_el|el)\('form')", around), key
+    app = dict(_scripts())["app.js"]
+    assert re.search(r'class="tc-vault-pw [^`]*? autocomplete="one-time-code"', app)
+    assert "secret.autocomplete = 'one-time-code';" in dict(_scripts())["settings-sso.js"]
+    own = app[app.index("function _ownForm("):]
+    own = own[:own.index("\n}\n")]
+    assert "_el('form', className)" in own and "e.preventDefault();" in own
+
+
 def test_no_text_area_is_remembered_and_its_form_says_so_too():
     """Of itself for Firefox, through its form for Chrome on Android, where the field's own word is taken away."""
     page = _page()
