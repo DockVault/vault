@@ -10,6 +10,7 @@
   * two events with invitations at once by one person: together no more people than a day allows;
   * a reading while a change is saved between two of its statements: text, key, times and people of one revision;
   * an event made, changed or answered while its organiser's account goes: none stays planned without an organiser;
+  * when somebody is busy, read in several parts from more times than one part holds, as offline;
   * the server's copies of keys go with an event, and with a note, that the database itself deletes with an account.
 
 A write that is to come second is started only when the first has written and not committed, and the first commits only
@@ -36,6 +37,7 @@ set_bare_api_env()
 import test_calendar_core as core  # noqa: E402
 from _throwaway_pg import reclaim_stale  # noqa: E402
 from app.core import calendar as cal  # noqa: E402
+from app.core import calendar_busy as busy  # noqa: E402
 from app.core import calendar_format as cf  # noqa: E402
 from app.core import models as m, settings_registry  # noqa: E402
 
@@ -302,6 +304,24 @@ def test_a_change_and_an_answer_while_the_organisers_account_goes(w):
     other = core._create(w, w.cyd, w.bob).id
     gone, answered = _second_waits_for_first(w, _account_goes(w, w.cyd), _answers(w, w.bob, other))
     assert (gone, answered) == ("gone", (409, "no_organiser"))
+
+
+def test_when_somebody_is_busy_is_read_in_parts(w):
+    begin = core.DAY
+    first = int((begin - busy.EPOCH).total_seconds())
+    for n in range(3):
+        times = tuple((begin + timedelta(minutes=45 * (3 * k + n)), begin + timedelta(minutes=45 * (3 * k + n) + 15),
+                       False) for k in range(140))
+        id_ = core._create(w, w.ada, w.bob, w.cyd, times=times).id
+        for who, answer in ((w.bob, "yes"), (w.cyd, ("yes", "no", "maybe")[n])):
+            core._answer(w, who, id_, 1, answer)
+    with w.factory() as db:
+        got = busy.read(db, db.get(m.User, w.bob), [w.ada, w.bob, w.cyd, uuid.uuid4()], first, first + 14 * busy.DAY,
+                        scope=core.SCOPE)
+    every = [[first + 2700 * k, first + 2700 * k + 900] for k in range(420)]
+    assert [one["shown"] for one in got] == [True, True, True, False]
+    assert got[0]["busy"] == got[1]["busy"] == every
+    assert (got[2]["busy"], got[2]["maybe"]) == (every[::3], every[2::3])
 
 
 def test_the_copies_go_with_what_the_database_deletes(w):

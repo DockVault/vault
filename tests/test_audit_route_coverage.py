@@ -27,6 +27,8 @@ CALENDAR = ("what people have in their calendars is theirs: the audit log gets n
 NOT_RECORDED = {
     ("app/api/calendar_router.py", "POST /calendar/read"):
         "a read of events, posted because it names up to 50 of them",
+    ("app/api/calendar_router.py", "POST /calendar/busy"):
+        "a read of when people are busy, posted because it names up to 50 of them",
     ("app/api/calendar_router.py", "POST /calendar/events"): CALENDAR,
     ("app/api/calendar_router.py", "PUT /calendar/events/{event_id}"): CALENDAR,
     ("app/api/calendar_router.py", "DELETE /calendar/events/{event_id}"): CALENDAR,

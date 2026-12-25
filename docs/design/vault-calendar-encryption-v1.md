@@ -80,7 +80,8 @@ calendar with copies: *unsupported*; a time or a length out of bounds, a byte ot
 that are not JSON in the one spelling: damaged; all the fields above and one more: *unsupported*; any other
 difference: damaged.
 
-Somebody who is invited later gets the key of the revision there is. The list in the text does not name them yet, and
+Somebody who is invited later gets the key of the revision there is. Their wrap MUST be made over the sealed text the
+organiser's page has itself opened, never over a hash the server names. The list in the text does not name them yet, and
 the page says that they were added after the organiser last saved.
 
 ## 4. The keys

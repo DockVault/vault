@@ -127,6 +127,7 @@ ROUTES = {
     "GET /calendar/config": USER,
     "GET /calendar": USER,
     "POST /calendar/read": USER,
+    "POST /calendar/busy": USER,
     "POST /calendar/keys": USER,
     "POST /calendar/events": USER,
     "GET /calendar/of/{user_id}": ADMIN,

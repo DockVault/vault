@@ -242,6 +242,7 @@ def test_without_a_calendar_every_route_refuses(r):
     note_key = {"key": "x", "key_sha384": "0" * 96}
     event = _event(r)
     tried = [("GET", MARCH, None), ("POST", "/calendar/read", {"ids": [id_]}),
+             ("POST", "/calendar/busy", {"people": [str(r.bob)], "from": START, "to": START + 3600}),
              ("POST", "/calendar/keys", {"ids": [id_]}), ("POST", "/calendar/events", event),
              ("PUT", f"/calendar/events/{id_}", {**{k: v for k, v in event.items() if k != "id"}, "revision": 1}),
              ("DELETE", f"/calendar/events/{id_}", None), ("POST", f"/calendar/events/{id_}/cancel", None),

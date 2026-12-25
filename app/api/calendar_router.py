@@ -22,7 +22,7 @@ from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import calendar as cal
 from app.core import calendar_format as cf
-from app.core import calendar_lists, calendar_settings, readers
+from app.core import calendar_busy, calendar_lists, calendar_settings, readers
 from app.core.database import get_db
 from app.core.models import User
 
@@ -30,6 +30,7 @@ router = api_router(tags=["Calendar"])
 
 READ_LIMIT = (240, 60, "calendar_read")
 SAVE_LIMIT = (60, 60, "calendar_save")
+BUSY_LIMIT = (60, 3600, "calendar_busy")
 UNAVAILABLE = "The calendar is temporarily unavailable."
 
 Seconds = Annotated[StrictInt, Field(ge=0, le=4102444800)]          # to 2100
@@ -140,6 +141,13 @@ class Ids(Body):
     ids: List[uuid.UUID] = Field(min_length=1, max_length=cal.READ_AT_ONCE)
 
 
+class Busy(Body):
+    people: List[uuid.UUID] = Field(min_length=1, max_length=calendar_busy.MOST_PEOPLE)
+    first: Seconds = Field(alias="from")
+    last: Seconds = Field(alias="to")
+    without: Optional[uuid.UUID] = None
+
+
 def _moment(seconds: int) -> datetime:
     return datetime(1970, 1, 1) + timedelta(seconds=seconds)
 
@@ -207,7 +215,8 @@ def calendar_config(current_user: User = Depends(get_current_user)):
             "readers": {**readers.for_page(calendar_settings.EVENT, current_user), "own_labels": readers.OWN_LABELS},
             "limits": {"people": cal.MOST_PEOPLE, "times": cal.MOST_TIMES, "vote_times": cal.MOST_VOTE_TIMES,
                        "years_ahead": cal.MOST_YEARS_AHEAD, "window_days": cal.WINDOW_DAYS,
-                       "read_at_once": cal.READ_AT_ONCE}}
+                       "read_at_once": cal.READ_AT_ONCE, "busy_people": calendar_busy.MOST_PEOPLE,
+                       "busy_days": calendar_busy.MOST_DAYS}}
 
 
 @router.get("/calendar")
@@ -228,6 +237,16 @@ async def calendar_read(body: Ids, current_user: User = Depends(get_current_user
     one answer did not hold all. An id in neither is no event of the caller's."""
     return await calendar_lists.answer(db, current_user.id, cal.READ_BYTES, lambda: _run(
         db, current_user, READ_LIMIT, lambda: cal.read(db, current_user, body.ids, scope=_scope(db))))
+
+
+@router.post("/calendar/busy")
+async def calendar_when_busy(body: Busy, current_user: User = Depends(get_current_user),
+                             db: Session = Depends(get_db)):
+    """When ``people`` are busy between ``from`` and ``to`` (at most 50 people, 14 days): times, never what
+    (app/core/calendar_busy.py). ``without``: an event of the caller's own that is being moved."""
+    return await calendar_lists.answer(db, current_user.id, calendar_busy.answer_size(len(body.people)), lambda: {
+        "people": _run(db, current_user, BUSY_LIMIT, lambda: calendar_busy.read(
+            db, current_user, body.people, body.first, body.last, scope=_scope(db), without=body.without))})
 
 
 @router.post("/calendar/keys")
