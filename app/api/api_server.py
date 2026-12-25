@@ -34898,15 +34898,13 @@ async def get_dashboard_summary(
     administrator every one) and ``invitations_pending`` (GET /invites' pending ones: not revoked, not accepted,
     not expired). Admin only, like each of those lists."""
     from sqlalchemy import func
-    from app.core.models import AccountInvitation, TemporaryCredential
-    now = datetime.utcnow()
+    from app.api import dashboard_api
+    from app.core.models import TemporaryCredential
     return {
-        "users": int(db.query(func.count(User.id)).scalar() or 0),
+        "users": dashboard_api.accounts(db),
         "temporary_credentials_active": int(db.query(func.count(TemporaryCredential.id)).filter(
             TemporaryCredential.is_active.is_(True)).scalar() or 0),
-        "invitations_pending": int(db.query(func.count(AccountInvitation.id)).filter(
-            AccountInvitation.revoked_at.is_(None), AccountInvitation.accepted_at.is_(None),
-            AccountInvitation.expires_at > now).scalar() or 0),
+        "invitations_pending": dashboard_api.invitations_pending(db),
     }
 
 

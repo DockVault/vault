@@ -50,6 +50,7 @@ def test_the_browser_keeps_and_says_no_name(page: Page, pair):  # noqa: F811
     expect(page.locator("#vault-view-title")).to_have_text(vault["name"], timeout=15000)
     kept = json.loads(page.evaluate("() => (localStorage.currentUser || sessionStorage.currentUser)"))
     assert kept["username"] == ada["_username"] and not {"email", "last_login", "full_name", "phone"} & set(kept)
+    page.wait_for_function("() => JSON.parse(sessionStorage.dv_nav || '{}').section === 'vault'")    # written after it
     page.reload()
     expect(page.locator("#vault-view-title")).to_have_text(vault["name"], timeout=20000)
     assert any("Signed in" in line for line in said) and any("Restoring the session" in line for line in said)
@@ -73,7 +74,7 @@ def test_somebody_with_the_rooms_alone_is_asked_nothing_for_a_dashboard(page: Pa
     expect(page.locator(".rooms-card", has_text="Supplier room")).to_be_visible(timeout=15000)
     page.wait_for_timeout(2500)
     never = {"/shares", "/public-links", "/note-links", "/shares/shared-with-me", "/receivers", "/vaults",
-             "/temp-creds/list"}
+             "/temp-creds/list", "/api/dashboard/mine"}
     assert not never & {one.split("?")[0] for one in asked}, asked
     assert "/rooms" in asked
 

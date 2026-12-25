@@ -138,6 +138,7 @@ function openVaultPage(folder) {
     state.unlockedVaultId = VAULT;
     uploadManager.refreshResumable = () => {};
 }
+const MINE = '/api/dashboard/mine';
 const drawn = () => (state.currentFiles || []).map((f) => f.name);
 async function watching(items) {
     openVaultPage(); routes[FILES] = { items };
@@ -358,26 +359,21 @@ const S = {
         return { asked: asked.length, said };
     },
     async dashboard_opened_again() {
-        open('dashboard'); routes['/vaults'] = []; routes['/temp-creds/list'] = [];
-        routes['/note-links'] = { links: [] }; routes['/public-links'] = { links: [] };
-        routes['/receivers'] = { receivers: [] };
-        routes['/shares/shared-with-me'] = () => BUSY;
+        open('dashboard'); routes[MINE] = () => BUSY;
         for (let i = 0; i < 5; i += 1) { loadDashboardStats(); await pass(3000); }
         await pass(400000);
-        return { asked: ask('/shares/shared-with-me').length };
+        return { asked: ask(MINE).length };
     },
-    // The dashboard, with the server busy for the lists of shares.
+    // The dashboard, with the server busy for as long as it is asked, and one whose answer lacks some of its parts.
     async dashboard_busy() {
-        open('dashboard');
-        routes['/vaults'] = [{ id: 'v', name: 'One', is_favorite: true }]; routes['/note-links'] = { links: [] };
-        routes['/public-links'] = { links: [] }; routes['/receivers'] = { receivers: [] };
-        routes['/temp-creds/list'] = [];
-        routes['/shares'] = () => BUSY; routes['/shares/shared-with-me'] = () => BUSY;
-        const lanes = () => ['lane-waiting', 'lane-attention'].map(words);
+        open('dashboard'); routes[MINE] = () => BUSY;
+        const lanes = () => ['lane-waiting', 'lane-attention', 'lane-favourites', 'lane-recent'].map(words);
         loadDashboardStats();
         await pass(30000); const meanwhile = lanes();
-        await pass(400000);
-        return { meanwhile, in_the_end: lanes() };
+        await pass(400000); const in_the_end = lanes();
+        routes[MINE] = { vaults: null, shared_with_me: null, expiring_shares: null, expiring_note_links: null };
+        loadDashboardStats(); await pass(30000);
+        return { meanwhile, in_the_end, some: lanes() };
     },
     // A folder of the open vault, opened while the server is busy: its place says the list is still coming.
     async folder_still_coming() {
@@ -505,15 +501,20 @@ const S = {
         await pass(30000);
         return { meanwhile, then: [words('shared-list'), words('shared-by-me-list')] };
     },
-    // The dashboard's links of notes wait too, and are read from the answer's own field.
-    async dashboard_note_links_wait() {
+    // The dashboard waits, and is drawn once its answer is there: what the answer says ends soon is shown as that,
+    // also on a computer whose clock is weeks off.
+    async dashboard_waits() {
         open('dashboard');
+        const long_ago = new Date(Date.now() - 20 * 86400e3).toISOString();
         const soon = new Date(Date.now() + 86400e3).toISOString();
-        routes['/vaults'] = []; routes['/public-links'] = { links: [] }; routes['/receivers'] = { receivers: [] };
-        routes['/temp-creds/list'] = [];
-        routes['/note-links'] = (n) => (n === 1 ? BUSY : { links: [{ id: 'l', title: 'Plan', expires_at: soon }] });
+        routes[MINE] = (n) => (n === 1 ? BUSY : {
+            vaults: { count: 9, bytes: 5, favourites: [{ id: 'a', name: 'Atlas' }],
+                recent: [{ id: 'b', name: 'Birch' }] },
+            shared_with_me: [share('s', 'Cedar', { status: 'available' })],
+            expiring_note_links: [{ id: 'l', title: 'Plan', expires_at: soon }],
+            expiring_shares: [{ id: 'x', vault_name: 'Dogwood', target_name: null, expires_at: long_ago }] });
         loadDashboardStats(); await pass(60000);
-        return { attention: words('lane-attention') };
+        return Object.fromEntries(['attention', 'waiting', 'favourites', 'recent'].map((n) => [n, words('lane-' + n)]));
     },
     // The chat's picker waits for the list of vaults, and says meanwhile that it is still coming.
     async picker_waits() {
@@ -531,11 +532,8 @@ const S = {
         loadVaults(); await pass(22000);
         const meanwhile = words('vaults-list');
         routes['/vaults'] = (n) => (n <= 2 ? BUSY : [{ id: 'a', name: 'Atlas' }, { id: 'b', name: 'Birch' }]);
-        open('dashboard'); routes['/temp-creds/list'] = []; routes['/note-links'] = { links: [] };
-        loadDashboardStats(); await pass(22000);
-        const lanes = ['lane-favourites', 'lane-recent'].map(words);
         await pass(60000);
-        return { meanwhile, then: (state.allVaults || []).map((v) => v.name), lanes };
+        return { meanwhile, then: (state.allVaults || []).map((v) => v.name) };
     },
     // The picker waits for a vault's list of files, and says meanwhile that it is still coming.
     async picker_files_wait() {

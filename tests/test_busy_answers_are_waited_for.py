@@ -193,24 +193,6 @@ def _runs(script: str) -> dict:
     return json.loads(done.stdout)
 
 
-DASHBOARD = """
-const { document } = require('./tests/js/mini_dom.js').install();
-const lane = document.createElement('div'); lane.id = 'lane-attention'; document.body.appendChild(lane);
-const asked = {};
-Object.assign(global, { authToken: 't', currentUser: { role: 'user' }, wholeList: async () => null,
-    isGivenUp: () => false, laneSays: () => {}, LANE_STILL_COMING: 'still coming',
-    state: { _receiversEnabled: true, _receiverPolicy: { enabled: true } },
-    apiRequest: async (path, options) => { asked[path] = !!(options && options.whenFree); throw new Error('busy'); } });
-require('vm').runInThisContext(require('fs').readFileSync('static/js/dashboard-actions.js', 'utf8'));
-window.DashboardActions.render({ vaults: [] }).then(() => process.stdout.write(JSON.stringify(asked)));
-"""
-
-
-def test_the_dashboards_lane_of_what_needs_attention_waits_for_its_lists():
-    """Mutation: not told to wait -> on a busy vault a link about to expire is missing from the lane without a word."""
-    assert _runs(DASHBOARD) == {"/shares": True, "/public-links": True, "/receivers": True}
-
-
 KEY = r"""
 const js = require('fs').readFileSync('static/js/account-window.js', 'utf8');
 const start = js.indexOf('    function addKey(e) {');
@@ -232,6 +214,12 @@ def test_a_key_whose_answer_was_lost_is_looked_for_until_the_vault_has_time():
     assert _runs(KEY) == {"asked": [["/users/u1/ssh-keys", "GET", True]], "found": {"id": "k1", "name": "laptop"}}
 
 
+def test_the_dashboards_one_question_waits_until_the_vault_has_time():
+    """Mutation: not told to wait -> on a busy vault the dashboard is an error."""
+    assert "apiRequest('/api/dashboard/mine', { silent: true, whenFree: true, list: q," in strip_comments(
+        APP_JS.read_text(encoding="utf-8"))
+
+
 def test_app_js_and_follow_js_wait_for_each_of_these_lists():
     """Mutation: one of them not told to wait -> on a busy vault that page shows an error, or takes busy for none."""
     js = strip_comments(APP_JS.read_text(encoding="utf-8"))
@@ -239,7 +227,7 @@ def test_app_js_and_follow_js_wait_for_each_of_these_lists():
                        r"|'/shares/' \+ shareId \+ '/claims'|`/(?:users|vaults)/[^`/]*/(?:ssh-keys|permissions)`)"
                        r"(?:, \{[^}]*\})?)\)", js)
     writes = [read for read in reads if "method:" in read]
-    assert len(reads) - len(writes) == 11 and all("whenFree: true" in read for read in reads if read not in writes), reads
+    assert len(reads) - len(writes) == 10 and all("whenFree: true" in read for read in reads if read not in writes), reads
     follow = (APP_JS.parent / "follow.js").read_text(encoding="utf-8")
     assert "const ask = (path) => apiRequest(path, { silent: true, whenFree: true });" in follow
 

@@ -377,7 +377,11 @@
     const laneShows = () => shows('dashboard') && Array.isArray(state.dashboardShared);
     const DASHBOARD = Object.assign({
         shows: laneShows, have: () => state.dashboardShared,
-        read: () => whole('/shares/shared-with-me', 'dashboard', 'dashboard'),
+        read: async () => {
+            const now = ((await ask('/api/dashboard/mine?part=shared_with_me')) || {}).shared_with_me;
+            if (!Array.isArray(now)) throw new Error('not read');
+            return now;
+        },
         same: equal,
         draw: (now) => { state.dashboardShared = now; state.dashboardSharedMissing = false; renderWaitingLane(now); },
     }, LANE);

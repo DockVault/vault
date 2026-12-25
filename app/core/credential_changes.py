@@ -604,6 +604,12 @@ def open_requests(db, now: Optional[datetime] = None, target_ids: Optional[Itera
     return q.order_by(CredentialChange.requested_at).all()
 
 
+def open_count(db, now: Optional[datetime] = None) -> int:
+    """How many open_requests gives."""
+    return db.query(CredentialChange.id).filter(CredentialChange.status == HELD,
+                                                CredentialChange.expires_at > (now or utcnow())).count()
+
+
 def recent_by_account(db, target_ids: Iterable, now: Optional[datetime] = None) -> dict:
     """{account id: the newest change applied to it within the window} for the given accounts, in
     one query: what the Users page shows beside each account."""

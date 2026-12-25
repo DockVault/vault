@@ -338,14 +338,14 @@ def test_a_request_on_its_way_when_the_session_ends_cannot_write_into_the_new_pa
         _sign_in(page, ana)
         page.wait_for_load_state("networkidle", timeout=15000)
         held = []
-        page.route("**/vaults", lambda route: held.append((route, route.fetch())))
+        page.route("**/api/dashboard/mine", lambda route: held.append((route, route.fetch())))
         # A dashboard refresh asks for her vaults; the answer is on its way when she signs out.
         page.evaluate("() => { loadDashboardStats(); }")
         for _ in range(100):
             if held:
                 break
             page.wait_for_timeout(100)
-        assert held, "the dashboard did not ask for the vaults"
+        assert held, "the dashboard did not ask"
         held_out = _hold(page, "**/auth/sign-out")         # the page waits for its sign-out meanwhile
         page.evaluate("() => { window.__oldPage = true; }")
         _sign_out_by_hand(page)
@@ -355,7 +355,7 @@ def test_a_request_on_its_way_when_the_session_ends_cannot_write_into_the_new_pa
               .observe(document.body, { childList: true, subtree: true, characterData: true }); }""")
         route, response = held[0]
         route.fulfill(response=response)                    # answered before the route goes, which would drop it
-        page.unroute("**/vaults")
+        page.unroute("**/api/dashboard/mine")
         page.wait_for_timeout(2000)
         assert page.evaluate("() => window.__oldPage === true"), "the page went: the answer reached nothing to test"
         assert _seen(page, names) == set(), "her vaults are in the page"

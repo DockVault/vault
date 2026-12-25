@@ -36,6 +36,7 @@ set_bare_api_env()
 
 from _throwaway_pg import reclaim_stale  # noqa: E402
 from app.api import api_server as api  # noqa: E402
+import _dashboard_checks as checks  # noqa: E402
 import _lists_world as lw  # noqa: E402
 from app.core import audit_privacy, data_requirements, database, one_at_a_time  # noqa: E402
 from app.core import long_lists, settings_registry, surfaces  # noqa: E402
@@ -169,6 +170,20 @@ def test_a_list_made_in_a_thread_is_the_one_made_on_the_loop(deployment, measure
         assert bool(asked) is thread
         answers.append((body, {k: v for k, v in headers.items() if k != "x-request-id"}))
     assert answers[0] == answers[1] and len(answers[0][0]) > 100
+
+
+def test_the_dashboards_one_answer_says_what_the_lists_say(deployment, measured):
+    """tests/test_dashboard_in_one_answer.py, and here with what was shared with the person."""
+    d = deployment
+    checks.fill(d, d.people[0])
+    checks.upload_links_on(d)
+    for who, administrator in ((d.people[0], False), (d.admin, True)):
+        mine = checks.plain(checks.get(d, who, checks.PATH))
+        lists = checks.from_the_lists(d, who, administrator=administrator)
+        assert mine == lists
+        assert set(mine) == checks.EVERYBODYS | (checks.ADMINISTRATORS if administrator else set())
+    shared = [card["status"] for card in checks.get(d, d.people[0], checks.PATH)["shared_with_me"]]
+    assert shared == ["available"] * checks.ROWS + ["active"] * 2, shared
 
 
 def test_the_credentials_indexes_are_what_their_lookups_read(deployment, measured):

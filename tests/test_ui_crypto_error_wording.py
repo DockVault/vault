@@ -135,7 +135,7 @@ def test_a_request_cut_off_is_one_line_in_the_console_without_a_call_stack(signe
     """A page that is left, or a network that goes, cuts requests off: that is no fault to show a call stack for."""
     page = signed_in
     seen: list[str] = []
-    page.route("**/vaults*", lambda route: route.abort())
+    page.route("**/api/dashboard/mine", lambda route: route.abort())
     page.on("console", lambda m: seen.append(m.text) if m.type == "error" else None)
 
     page.evaluate("() => loadDashboardStats()")

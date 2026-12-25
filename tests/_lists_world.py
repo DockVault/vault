@@ -168,6 +168,8 @@ def lists_of(d):
         ("GET /compliance/vault-picker", admin, "/compliance/vault-picker", b"owner=hoarder"),
         ("GET /dashboard/stats", admin, "/dashboard/stats", b""),
         ("GET /dashboard/summary", admin, "/dashboard/summary", b""),
+        ("GET /api/dashboard/mine (admin)", admin, "/api/dashboard/mine", b""),
+        ("GET /api/dashboard/mine (person)", person, "/api/dashboard/mine", b""),
         # A page of each list that grows with the people (app/core/paging.py).
         ("GET /users (a page)", admin, "/users", b"limit=50"),
         ("GET /users (a page by last sign-in)", admin, "/users", b"limit=50&sort=last_sign_in&dir=desc"),

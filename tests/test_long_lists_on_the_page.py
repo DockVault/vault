@@ -126,10 +126,12 @@ def test_nothing_is_asked_after_a_sign_out_and_its_lists_are_given_up():
 
 def test_the_dashboard_says_what_is_still_coming_and_what_could_not_be_loaded():
     out = _scenario("dashboard_busy")
-    assert out["meanwhile"] == ["Still coming: the vault is busy."] * 2
-    waiting, attention = out["in_the_end"]
+    assert out["meanwhile"] == ["Still coming: the vault is busy."] * 4
+    assert out["in_the_end"] == ["This could not be loaded."] * 4
+    waiting, attention, favourites, recent = out["some"]
     assert waiting == "What was shared with you could not be loaded."
-    assert attention == "Could not be loaded: your shares."
+    assert attention == "Could not be loaded: your shares, your note links."
+    assert favourites == recent == "Your vaults could not be loaded."
 
 
 def test_a_folder_says_at_the_first_busy_answer_that_its_list_is_still_coming():
@@ -235,8 +237,11 @@ def test_the_lists_of_shares_wait_for_a_busy_server():
     assert "Atlas" in out["then"][0] and "Birch" in out["then"][1]
 
 
-def test_the_dashboard_waits_for_the_links_of_notes_and_reads_their_field():
-    assert "Plan" in _scenario("dashboard_note_links_wait")["attention"]
+def test_the_dashboard_waits_for_its_answer_and_draws_each_part_of_it():
+    out = _scenario("dashboard_waits")
+    assert 'Note link "Plan" expires within a day' in out["attention"]
+    assert "Share of Dogwood expires within a day" in out["attention"], "the server's clock decides what ends soon"
+    assert "Cedar" in out["waiting"] and "Atlas" in out["favourites"] and "Birch" in out["recent"]
 
 
 def test_the_picker_of_the_chat_waits_for_the_list_of_vaults():
@@ -248,7 +253,6 @@ def test_the_picker_of_the_chat_waits_for_the_list_of_vaults():
 def test_the_list_of_vaults_waits_and_says_it_is_still_coming():
     out = _scenario("vaults_wait")
     assert out["meanwhile"].startswith("The vault is busy. The list is still coming."), out["meanwhile"]
-    assert out["lanes"] == ["Still coming: the vault is busy."] * 2
     assert out["then"] == ["Atlas", "Birch"]
 
 

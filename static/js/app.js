@@ -5876,44 +5876,25 @@ function _signOutWhatIsHeld(marker) {
 // that comes back after it is the last person's, and none of it is written into the page.
 function _dashboardSessionGone(who) { return !who || authToken !== who; }
 
-// The dashboard's counts of accounts and active temporary credentials. An administrator's are counted by the
-// database (GET /dashboard/summary): every account, and every active temporary credential, without loading either
-// list. Anyone else, and an administrator the summary refuses, sees the temporary credentials of their own list
-// (the summary is the administrators'), and no count of accounts. False when the session a draw began for has
-// ended meanwhile.
-async function loadDashboardCounts(who) {
-    const show = (id, n) => {
+// The dashboard's numbers, each what this person's own list would show (GET /api/dashboard/mine). One the answer leaves
+// out is of nothing that is theirs to see, and its place keeps its dash. One that could not be read (null) is said to
+// be not known, never shown as 0.
+function showDashboardCounts(mine) {
+    const show = (id, part, text) => {
         const el = document.getElementById(id);
-        if (el && Number.isFinite(n)) el.textContent = n;
+        if (!el) return;
+        const unknown = part === null;
+        el.textContent = unknown || part === undefined ? '-' : text(part);
+        el.title = unknown ? 'Not known: it could not be read. Load the page again later.' : '';
     };
-    if (currentUser && currentUser.role === 'admin') {
-        try {
-            const summary = await apiRequest('/dashboard/summary', { silent: true });
-            if (_dashboardSessionGone(who)) return false;
-            show('dashboard-temp-creds-count', summary && summary.temporary_credentials_active);
-            show('dashboard-users-count', summary && summary.users);   // every account, as the label says
-            return true;
-        } catch (error) {
-            // Refused (an administrator's temporary credential: the summary is an interactive session's): the
-            // credentials it can list are counted as anyone's are, below; the accounts stay uncounted.
-            console.log('Dashboard summary not accessible:', errorKind(error));
-        }
-    }
-    // An account from outside that may not see temporary credentials asks for none: the answer is a refusal.
-    if (currentUser && currentUser.role === 'external' && !hasPermission('TEMP_CREDS_VIEW')) return true;
-    if (!(await tempCredsOfferedKnown())) return true;   // not offered here: its card is hidden, nothing to count
-    if (_dashboardSessionGone(who)) return false;
-    try {
-        const tempCreds = await apiRequest('/temp-creds/list', { silent: true, whenFree: true });
-        if (_dashboardSessionGone(who)) return false;
-        show('dashboard-temp-creds-count', (Array.isArray(tempCreds) ? tempCreds : []).filter(c => c.is_active).length);
-    } catch (error) {
-        console.log('Temp creds endpoint not accessible:', errorKind(error));
-    }
-    return true;
+    const itself = (n) => String(n);
+    show('dashboard-vaults-count', mine.vaults, (vaults) => String(vaults.count));
+    show('dashboard-storage', mine.vaults, (vaults) => formatBytes(vaults.bytes));
+    show('dashboard-temp-creds-count', mine.temporary_credentials_active, itself);
+    show('dashboard-users-count', mine.users, itself);       // every account, as the label says
 }
 
-// What the dashboard's lanes say of a list they are drawn from while it is still coming.
+// What the dashboard's lanes say while what they show is still coming.
 const LANE_STILL_COMING = 'Still coming: the vault is busy.';
 
 async function loadDashboardStats() {
@@ -5927,46 +5908,30 @@ async function loadDashboardStats() {
             const roomsAlone = await window.Rooms.alone();
             if (roomsAlone || _dashboardSessionGone(who) || q.gone) return;
         }
-        // Load vaults count (silent: the dashboard polls endpoints a non-admin
-        // can't reach — surface nothing, just leave those tiles blank).
-        // An account from outside that holds no vault outside its rooms asks for none: the answer is a refusal.
+        // At a first sign-in the main vault is being made (main-vault.js): the dashboard is asked for once it is there.
         const noVaults = currentUser && currentUser.role === 'external' && !hasPermission('VAULT_VIEW');
-        // At a first sign-in the main vault is being made (main-vault.js): the list is asked for once it is there.
         if (!noVaults && window.MainVault && !(typeof isScopedTemp !== 'undefined' && isScopedTemp)) {
             await window.MainVault.main();
             if (_dashboardSessionGone(who)) return;
         }
-        const vaultLanes = ['lane-favourites', 'lane-recent'];
-        let vaults = [];
+        // One question for all of it, and none of the lists behind it: each is read when its own page is opened.
+        const lanes = ['lane-favourites', 'lane-recent', 'lane-waiting', 'lane-attention'];
+        let mine;
         try {
-            if (!noVaults) {
-                vaults = await apiRequest('/vaults', { silent: true, whenFree: true, list: q,
-                    onBusy: () => vaultLanes.forEach(id => laneSays(id, LANE_STILL_COMING)) });
-                if (!Array.isArray(vaults)) throw listNotWhole();
-            }
+            mine = await apiRequest('/api/dashboard/mine', { silent: true, whenFree: true, list: q,
+                onBusy: () => lanes.forEach(id => laneSays(id, LANE_STILL_COMING)) });
+            if (!mine || typeof mine !== 'object') throw listNotWhole();
         } catch (error) {
             if (isGivenUp(error)) return;
-            vaultLanes.forEach(id => laneSays(id, 'Your vaults could not be loaded.'));
+            lanes.forEach(id => laneSays(id, 'This could not be loaded.'));
             throw error;
         }
         if (_dashboardSessionGone(who) || q.gone) return;
-        const vaultsCountEl = document.getElementById('dashboard-vaults-count');
-        if (vaultsCountEl) {
-            vaultsCountEl.textContent = vaults.length;
-        }
-        
-        // Calculate total storage. The /vaults list exposes per-vault size as
-        // total_size_bytes (not total_size) — reading the wrong field showed 0 B.
-        let totalStorage = 0;
-        vaults.forEach(vault => {
-            totalStorage += vault.total_size_bytes || vault.total_size || 0;
-        });
-        const storageEl = document.getElementById('dashboard-storage');
-        if (storageEl) {
-            storageEl.textContent = formatBytes(totalStorage);
-        }
-        
-        if (!(await loadDashboardCounts(who))) return;
+        showDashboardCounts(mine);
+        // Of a part that is not this person's there is nothing to show; one that is null could not be read.
+        const vaults = mine.vaults === null ? null
+            : ((mine.vaults && mine.vaults.favourites) || []).map(v => Object.assign(v, { is_favorite: true }))
+                .concat((mine.vaults && mine.vaults.recent) || []);
 
         // Recent events are admin-only — skip (and show a proper message) for non-admins instead
         // of a 403 that renders the misleading "Event logging not configured".
@@ -5992,36 +5957,21 @@ async function loadDashboardStats() {
         
         // Personal lanes (shown to every account). Zero-knowledge vaults by their real names when the key is
         // unlocked, else by their labels; never a prompt from the dashboard. Kept so a later unlock or lock redraws
-        // the lanes. The vaults' lanes are drawn at once; "What's waiting for you" once what was shared is here.
+        // the lanes.
         state.dashboardVaults = vaults;
+        state.dashboardShared = mine.shared_with_me === undefined ? [] : mine.shared_with_me;
+        state.dashboardSharedMissing = mine.shared_with_me === null;
         try { await zkDecryptVaultNames(vaults); } catch (_) {}
         if (_dashboardSessionGone(who) || q.gone) return;
-        renderDashboardLanes(vaults, null);
-        // Meanwhile quick actions, the attention lane and the administrators' checklist (dashboard-actions.js).
-        const actions = window.DashboardActions
-            ? DashboardActions.render({ vaults, list: q })
-                .catch((error) => {
-                    if (!isGivenUp(error)) console.error('Failed to render dashboard actions:', errorKind(error));
-                })
-            : null;
-        // What was shared with this person (silent: the endpoint is fine for any account). One that could not be read
-        // is said to be missing, never taken for none.
-        let sharedWithMe = null;
-        try {
-            sharedWithMe = await apiRequest('/shares/shared-with-me', { silent: true, whenFree: true, list: q,
-                onBusy: () => laneSays('lane-waiting', LANE_STILL_COMING) });
-            if (!Array.isArray(sharedWithMe)) throw listNotWhole();
-        } catch (error) {
-            if (isGivenUp(error)) return;
-            console.log('Shared-with-me not available:', errorKind(error));
-            sharedWithMe = error && error.status === 403 ? [] : null;      // a refusal: nothing is shared with them
+        if (vaults) renderDashboardLanes(vaults, state.dashboardShared);
+        else {
+            ['lane-favourites', 'lane-recent'].forEach(id => laneSays(id, 'Your vaults could not be loaded.'));
+            renderWaitingLane(state.dashboardShared);
         }
-        if (_dashboardSessionGone(who) || q.gone) return;
-        state.dashboardShared = sharedWithMe;
-        state.dashboardSharedMissing = sharedWithMe === null;
-        renderWaitingLane(sharedWithMe);
-        if (actions) {
-            await actions;
+        // Quick actions, the attention lane and the administrators' checklist (dashboard-actions.js).
+        if (window.DashboardActions) {
+            try { await DashboardActions.render({ mine }); }
+            catch (error) { console.error('Failed to render dashboard actions:', errorKind(error)); }
             if (_dashboardSessionGone(who) || q.gone) return;
         }
 

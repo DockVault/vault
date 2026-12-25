@@ -1,9 +1,6 @@
-"""The dashboard's counts of accounts and active temporary credentials (static/js/app.js loadDashboardCounts).
-
-An administrator's come from GET /dashboard/summary, counted by the database, so the dashboard loads neither the
-accounts nor the temporary credentials to show two numbers. Anyone else is shown their own active temporary
-credentials from their own list, never asks for the summary (the administrators'), and is shown no count of
-accounts. An answer that comes back after the session a draw began for has ended is not written. Run in Node.
+"""The dashboard's page asks one question for its numbers and lanes, GET /api/dashboard/mine, and loads none of the lists
+behind them (static/js/app.js loadDashboardStats, showDashboardCounts). A number that could not be read is said to be not
+known, never shown as 0; one that is not this person's keeps its dash. Run in Node.
 """
 import json
 import os
@@ -16,86 +13,58 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
-APP = (Path(__file__).resolve().parents[1] / "static" / "js" / "app.js").read_text(encoding="utf-8")
+JS = Path(__file__).resolve().parents[1] / "static" / "js"
+APP = (JS / "app.js").read_text(encoding="utf-8")
+ACTIONS = (JS / "dashboard-actions.js").read_text(encoding="utf-8")
 
 
 def _js_function(name: str) -> str:
-    start = APP.index(f"async function {name}(")
-    start = APP.rindex("\n", 0, start) + 1
+    start = re.search(r"\n(?:async )?function " + name + r"\(", APP).start() + 1
     return APP[start:APP.index("\n}\n", start) + 3]
 
 
-def _draw(role, *, ends_meanwhile=False, summary_refused=False, offered=True):
+def _runs(code):
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
-    code = r"""
-const shown = { 'dashboard-users-count': '-', 'dashboard-temp-creds-count': '-' };
-global.document = { getElementById: (id) => (id in shown
-    ? { set textContent(v) { shown[id] = String(v); }, get textContent() { return shown[id]; } } : null) };
-let authToken = 'token-of-the-person';
-const currentUser = { role: ROLE };
-function _dashboardSessionGone(who) { return !who || authToken !== who; }
-function tempCredsOfferedKnown() { return Promise.resolve(OFFERED); }
-const errorKind = () => '';
-const asked = [];
-async function apiRequest(path) {
-    asked.push(path);
-    if (ENDS_MEANWHILE) authToken = null;
-    if (path === '/dashboard/summary' && SUMMARY_REFUSED) throw Object.assign(new Error('refused'), { status: 403 });
-    if (path === '/dashboard/summary') return { users: 7, temporary_credentials_active: 3, invitations_pending: 2 };
-    if (path === '/temp-creds/list') return [{ is_active: true }, { is_active: false }, { is_active: true }];
-    throw Object.assign(new Error('not stubbed: ' + path), { status: 404 });
-}
-""".replace("ROLE", json.dumps(role)).replace("ENDS_MEANWHILE", json.dumps(ends_meanwhile)) \
-        .replace("SUMMARY_REFUSED", json.dumps(summary_refused)).replace("OFFERED", json.dumps(offered)) \
-        + _js_function("loadDashboardCounts") + r"""
-loadDashboardCounts(authToken).then((went_on) => {
-    console.log(JSON.stringify({ went_on, asked, shown }));
-}, (e) => { console.error(e); process.exit(1); });
-"""
     done = subprocess.run([node, "-"], input=code, capture_output=True, text=True, encoding="utf-8", timeout=60,
                           env=dict(os.environ, TZ="UTC"))
     assert done.returncode == 0, done.stdout + done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
-def test_an_administrators_counts_are_the_summarys_and_no_list_is_loaded():
-    drawn = _draw("admin")
-    assert drawn["asked"] == ["/dashboard/summary"], "neither the accounts nor the credentials are loaded"
-    assert drawn["shown"] == {"dashboard-users-count": "7", "dashboard-temp-creds-count": "3"}
-    assert drawn["went_on"] is True
+CARDS = ("vaults-count", "storage", "temp-creds-count", "users-count")
 
 
-def test_anyone_else_counts_their_own_credentials_and_never_asks_for_the_summary():
-    drawn = _draw("user")
-    assert drawn["asked"] == ["/temp-creds/list"]
-    assert drawn["shown"] == {"dashboard-users-count": "-", "dashboard-temp-creds-count": "2"}
+def _shown(mine):
+    return _runs(r"""
+const cards = {};
+global.document = { getElementById: (id) => (cards[id.replace('dashboard-', '')]
+    = cards[id.replace('dashboard-', '')] || { textContent: 'as it was', title: 'as it was' }) };
+const formatBytes = (n) => n + ' bytes';
+""" + _js_function("showDashboardCounts") + "showDashboardCounts(" + json.dumps(mine) + r""");
+console.log(JSON.stringify(cards));
+""")
 
 
-def test_an_answer_after_the_session_ended_is_not_written():
-    for role in ("admin", "user"):
-        drawn = _draw(role, ends_meanwhile=True)
-        assert drawn["went_on"] is False, role
-        assert drawn["shown"] == {"dashboard-users-count": "-", "dashboard-temp-creds-count": "-"}, role
+def test_each_number_is_shown_as_the_answer_says():
+    shown = _shown({"vaults": {"count": 3, "bytes": 0, "favourites": [], "recent": []},
+                    "temporary_credentials_active": 0, "users": 7})
+    assert [shown[card]["textContent"] for card in CARDS] == ["3", "0 bytes", "0", "7"]
+    assert all(shown[card]["title"] == "" for card in CARDS)
 
 
-def test_the_dashboard_draw_reads_its_counts_through_the_one_function():
-    start = APP.index("async function loadDashboardStats() {")
-    body = APP[start:APP.index("\n}\n", start)]
-    assert "if (!(await loadDashboardCounts(who))) return;" in body
-    assert not re.search(r"apiRequest\('/(users|temp-creds/list)'", body), "no list is loaded for a count"
+def test_a_number_that_could_not_be_read_is_said_to_be_not_known_and_is_never_a_nought():
+    shown = _shown({"vaults": None, "temporary_credentials_active": None, "users": None})
+    for card in CARDS:
+        assert shown[card]["textContent"] == "-" and shown[card]["title"].startswith("Not known"), (card, shown)
 
 
-def test_an_administrator_the_summary_refuses_counts_their_own_credentials_and_no_accounts():
-    """An administrator's temporary credential: the summary is an interactive session's, and refuses it."""
-    drawn = _draw("admin", summary_refused=True)
-    assert drawn["asked"] == ["/dashboard/summary", "/temp-creds/list"]
-    assert drawn["shown"] == {"dashboard-users-count": "-", "dashboard-temp-creds-count": "2"}
+def test_a_number_that_is_not_this_persons_keeps_its_dash_without_a_word():
+    shown = _shown({})
+    assert all(shown[card] == {"textContent": "-", "title": ""} for card in CARDS), shown
 
 
-def test_where_temporary_credentials_are_not_offered_none_are_counted_or_asked_for():
-    """A personal deployment offers none (GET /features): the card is hidden, and its list is not asked for."""
-    drawn = _draw("user", offered=False)
-    assert drawn["asked"] == []
-    assert drawn["shown"] == {"dashboard-users-count": "-", "dashboard-temp-creds-count": "-"}
-    assert drawn["went_on"] is True
+def test_the_page_draws_its_dashboard_from_the_one_answer():
+    """Nothing but it, the administrators' feed, their checklist and the health of the vault is asked for."""
+    asked = re.findall(r"(?:apiRequest|wholeList|quiet|post)\('([^']+)'", _js_function("loadDashboardStats") + ACTIONS)
+    assert sorted(set(asked)) == ["/admin/get-started", "/api/dashboard/mine"], asked

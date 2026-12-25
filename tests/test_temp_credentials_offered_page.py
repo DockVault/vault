@@ -130,7 +130,6 @@ def test_every_way_in_carries_the_check():
     assert ("if (section === 'temp-creds' && tempCredsNotOffered()) { openTempCredsNotOffered(); return; }"
             in _function("navigateToSection"))
     assert "if (!(await tempCredsOfferedKnown())) { showTempCredsNotOffered(); return; }" in _function("loadTempCreds")
-    assert "if (!(await tempCredsOfferedKnown())) return true;" in _function("loadDashboardCounts")
     quick = ACTIONS[ACTIONS.index("if (tempCredRights().create) {"):ACTIONS.index("label: 'New temporary credential'")]
     assert "await tempCredsOfferedKnown()" in quick and "if (offered) {" in quick
     # A sidebar item clicked while hidden (a script, a restored view) opens the sentence, not the home page (navHome).
@@ -354,7 +353,7 @@ global.fetch = () => new Promise(() => {});   // GET /features never answers
 function openingHeaders() { return {}; }
 """ + _function("tempCredsOfferedKnown") + "global.tempCredsOfferedKnown = tempCredsOfferedKnown;\n"
         if offered == "hang" else "") + module + r"""
-window.DashboardActions.renderQuickActions({ vaults: [] }).then(() => {
+window.DashboardActions.renderQuickActions({ mine: {} }).then(() => {
     console.log(JSON.stringify({ ids: host.children.map((b) => b.id), hidden: host.hidden }));
 }, (e) => { console.error(e); process.exit(1); });
 """

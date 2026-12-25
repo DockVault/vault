@@ -71,11 +71,10 @@ def test_an_answer_that_comes_back_after_the_sign_out_is_not_drawn(page: Page, a
     marker = unique("AnaShare")
     soon = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     # Her share that expires tomorrow: what the lane lists as needing her attention.
-    answer = {"shares": [{"id": "s-1", "status": "active", "expires_at": soon, "target_name": marker,
-                          "vault_name": marker}]}
+    answer = {"expiring_shares": [{"id": "s-1", "expires_at": soon, "target_name": marker, "vault_name": marker}]}
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
-    held = _HoldFirst(page, "**/shares")
+    held = _HoldFirst(page, "**/api/dashboard/mine")
     page.goto("/")
     _sign_in(page, ana)
     held.wait()                      # the Needs-attention lane is waiting for it

@@ -173,14 +173,14 @@ def test_the_channel_shown_is_the_one_the_list_marks():
 
 def test_an_account_from_outside_asks_the_dashboard_for_nothing_it_is_refused():
     """Signed in, the dashboard asked an account from outside for its vaults and temporary credentials, which it may
-    not see: two refusals in the browser's console. It asks only with the permission."""
+    not see: two refusals in the browser's console. It asks one question now, which leaves out what is not theirs."""
     src = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
     stats = src[src.index("async function loadDashboardStats("):]
+    stats = stats[:stats.index("\n}\n")]
+    assert re.findall(r"apiRequest\('([^']+)'", stats) == ["/api/dashboard/mine"]
+    # And no main vault is made for somebody who may hold none.
     assert stats.index("currentUser.role === 'external' && !hasPermission('VAULT_VIEW')") < stats.index(
-        "apiRequest('/vaults'")
-    counts = src[src.index("async function loadDashboardCounts("):src.index("async function loadDashboardStats(")]
-    assert counts.index("currentUser.role === 'external' && !hasPermission('TEMP_CREDS_VIEW')") < counts.index(
-        "apiRequest('/temp-creds/list'")
+        "if (!noVaults && window.MainVault")
 
 
 def test_the_invitations_code_can_be_typed_on_a_phone():

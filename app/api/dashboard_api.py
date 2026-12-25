@@ -5,22 +5,32 @@ Provides real-time statistics, recent events, and system status.
 Performance: All endpoints support ETag-based conditional responses
 to reduce network traffic and latency for frequently-polled data.
 """
+import logging
+import uuid
 from datetime import datetime, timedelta, timezone
-from typing import List, Dict, Any
+from typing import Any, Dict, List, Literal, Optional
 from fastapi import Depends, HTTPException, status, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
-from sqlalchemy import func, desc, select
+from sqlalchemy import and_, case, desc, false, func, or_, select, true
 
 from app.api.route import api_router
+from app.core import (
+    account_policy, credential_changes, deployment_profile, file_expiry, receiver_policy, settings_store,
+)
 from app.core.addresses import address_to_show, details_to_show
 from app.core.admin_power import acts_as_interactive_admin, holds_admin_role
 from app.core.database import get_db
-from app.core.models import User, Vault, vault_members, TemporaryCredential, AuditLog, ActiveSession, RoleEnum
-from app.core.endpoint_permissions import require_endpoint_permission
+from app.core.models import (
+    AccountInvitation, ActiveSession, AuditLog, File, NoteLink, NoteLinkTag, PublicLink, Receiver, RoleEnum, Share,
+    ShareClaim, TemporaryCredential, User, Vault, vault_favorites, vault_members, vault_views,
+)
+from app.core.endpoint_permissions import endpoint_permission_denial, require_endpoint_permission
 from app.core.response_hash_utils import handle_conditional_response
+from app.core.temp_scope import scope_ids
 
 router = api_router(prefix="/api/dashboard", tags=["dashboard"])
+logger = logging.getLogger(__name__)
 # A session: an Authorization header, or the web app's session cookie (app/core/session_cookie.py).
 from app.core.session_cookie import SessionBearer  # noqa: E402
 security_scheme = SessionBearer()
@@ -266,3 +276,207 @@ async def get_active_connections(
     
     # Use conditional response with ETag to reduce traffic
     return handle_conditional_response(request, connections)
+
+
+# =============================================================================
+# What the dashboard shows of a person's own things, in one answer
+# =============================================================================
+
+ROWS_OF_ONE = 6             # as many as one of the page's lanes shows (LANE_LIMIT, static/js/dashboard-actions.js)
+SOON = timedelta(days=7)    # what ends within it needs attention
+OFFERED_AT_ONCE = 20
+
+
+@router.get("/mine")
+async def get_my_dashboard(
+    part: Optional[Literal["shared_with_me"]] = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """The numbers and the few rows the dashboard shows, instead of the whole lists behind them: a list is read when
+    its own page is opened.
+
+    Each part says what the same person's list would show at that moment, by the list's own rule for whom it is shown.
+    A part that is not theirs to see is left out. One that could not be read is null, never 0 or empty: the page says
+    that it is not known. With ``part``, that one alone: what the page reads again after a notice about it.
+
+    ``vaults``: how many GET /vaults lists, the bytes they hold (nothing of a vault this session sees a part of), the
+    favourites and the others opened last. ``shared_with_me``: the first of GET /shares/shared-with-me to be claimed
+    and the first that are open. ``temporary_credentials_active``: the active ones of GET /temp-creds/list.
+    ``expiring_...``: the person's shares, public links, note links and upload links that end within seven days, and
+    ``files_waiting`` the upload links whose vault holds files. For an administrator: ``users``, ``invitations_on``,
+    ``invitations_pending``, ``credential_changes`` (those that wait for an approval)."""
+    parts = {}
+    for name, may, read in _PARTS:
+        if part is not None and name != part:
+            continue
+        try:
+            if may(db, current_user):
+                parts[name] = read(db, current_user)
+        except Exception as error:  # noqa: BLE001 -- one part that cannot be read takes no other with it
+            db.rollback()
+            logger.warning("A part of the dashboard (%s) could not be read: %s", name, type(error).__name__)
+            parts[name] = None
+    return parts
+
+
+def _its_own(_db, user) -> bool:
+    """What a temporary credential has none of: it owns nothing of the account it was made for."""
+    return not getattr(user, "_is_temp_session", False)
+
+
+def _allowed(*groups, administrator=False):
+    def may(db, user) -> bool:
+        return ((not administrator or acts_as_interactive_admin(user))
+                and all(endpoint_permission_denial(db, user, group) is None for group in groups))
+    return may
+
+
+def _temporary_credentials_shown(db, user) -> bool:
+    return deployment_profile.temporary_credentials_offered() and _allowed("TEMP_CREDS_VIEW")(db, user)
+
+
+def _my_vaults(db, user) -> dict:
+    from app.api.api_server import _vaults_listed
+    listed = _vaults_listed(db, user).order_by(None)
+    seen_in_part = [uuid.UUID(str(one)) for one in (getattr(user, "_temp_vault_scope", None) or {})
+                    if scope_ids(user, one) is not None]
+    size = Vault.total_size_bytes
+    if seen_in_part:
+        size = case((Vault.id.in_(seen_in_part), 0), else_=size)
+    count, held = listed.with_entities(func.count(Vault.id), func.coalesce(func.sum(size), 0)).one()
+    # When the person opened each: never told to a temporary credential of theirs (api_server, _vault_view_times).
+    known = true() if _its_own(db, user) else false()
+    rows = listed.outerjoin(vault_views, and_(
+        vault_views.c.vault_id == Vault.id, vault_views.c.user_id == user.id, known))
+    favourite = Vault.id.in_(select(vault_favorites.c.vault_id).where(vault_favorites.c.user_id == user.id))
+
+    def last_opened(which):
+        return [_vault_row(vault, viewed) for vault, viewed in rows.filter(which).add_columns(
+            vault_views.c.viewed_at).order_by(vault_views.c.viewed_at.desc().nullslast(), Vault.created_at, Vault.id
+                                              ).limit(ROWS_OF_ONE)]
+    return {"count": int(count), "bytes": int(held), "favourites": last_opened(favourite),
+            "recent": last_opened(~favourite)}
+
+
+def _vault_row(vault, viewed) -> dict:
+    row = {"id": vault.id, "name": vault.name, "type": vault.type, "last_viewed_at": viewed}
+    if vault.type == "zero_knowledge":          # the name as the person's own browser sealed it
+        row.update(enc_name=vault.enc_name, name_key_version=vault.name_key_version)
+    return row
+
+
+_SHARED_ROW = ("status", "share_id", "target_type", "target_name", "target_folder_id", "vault_id", "vault_name")
+
+
+def _shared_with_me(db, user) -> list:
+    from app.api.api_server import _shares_received, _shares_to
+    departments, claimed, offered = _shares_to(db, user.id)
+    now = datetime.utcnow()
+    open_ones = claimed.filter(ShareClaim.revoked.is_(False), Share.status == "active",
+                               or_(Share.expires_at.is_(None), Share.expires_at > now)).limit(ROWS_OF_ONE).all()
+    # Those in a vault that offers none any more are passed over here; the rest is decided one by one, as for the list.
+    offered = offered.join(Vault, Vault.id == Share.vault_id).filter(
+        Vault.is_active.is_(True), Vault.type != "zero_knowledge", Vault.password_hash.is_(None),
+        Share.id.notin_(select(ShareClaim.share_id).where(ShareClaim.user_id == user.id))).order_by(Share.id)
+    waiting, looked_at = [], 0
+    while len(waiting) < ROWS_OF_ONE:
+        some = offered.offset(looked_at).limit(OFFERED_AT_ONCE).all()
+        waiting += _shares_received(db, user.id, departments, [], some)
+        looked_at += len(some)
+        if len(some) < OFFERED_AT_ONCE:
+            break
+    cards = waiting[:ROWS_OF_ONE] + _shares_received(db, user.id, departments, open_ones, [])
+    return [{name: card[name] for name in _SHARED_ROW} for card in cards]
+
+
+def _ends_soon(expires_at):
+    now = datetime.utcnow()
+    return and_(expires_at > now, expires_at <= now + SOON)
+
+
+def _expiring_shares(db, user) -> list:
+    from app.api.api_server import _share_names_of, _share_target_names
+    shares = db.query(Share).filter(Share.creator_id == user.id, Share.status == "active", _ends_soon(Share.expires_at)
+                                    ).order_by(Share.created_at.desc()).limit(ROWS_OF_ONE).all()
+    names = _share_target_names(db, shares)
+    rows = []
+    for share in shares:
+        vault_name, target_name = _share_names_of(db, share, names)
+        rows.append({"id": share.id, "vault_name": vault_name, "target_name": target_name,
+                     "expires_at": share.expires_at})
+    return rows
+
+
+def _expiring_public_links(db, user) -> list:
+    return [{"id": one, "vault_id": vault, "tag_name": tag, "expires_at": until} for one, vault, tag, until in db.query(
+        PublicLink.id, PublicLink.vault_id, NoteLinkTag.name, PublicLink.expires_at).outerjoin(
+        NoteLinkTag, NoteLinkTag.id == PublicLink.tag_id).filter(
+        PublicLink.owner_id == user.id, PublicLink.revoked.is_(False), _ends_soon(PublicLink.expires_at)).order_by(
+        PublicLink.created_at.desc(), PublicLink.id).limit(ROWS_OF_ONE)]
+
+
+def _expiring_note_links(db, user) -> list:
+    return [{"id": one, "title": title or "", "expires_at": until} for one, title, until in db.query(
+        NoteLink.id, NoteLink.title_snapshot, NoteLink.expires_at).filter(
+        NoteLink.owner_id == user.id, NoteLink.revoked.is_(False), _ends_soon(NoteLink.expires_at)).order_by(
+        NoteLink.created_at.desc(), NoteLink.id).limit(ROWS_OF_ONE)]
+
+
+def _upload_links_on(db, user) -> bool:
+    return _its_own(db, user) and receiver_policy.public_receivers_enabled(settings_store.global_settings(db))
+
+
+def _expiring_upload_links(db, user) -> list:
+    return [{"id": one, "label": label or "", "expires_at": until} for one, label, until in db.query(
+        Receiver.id, Receiver.label, Receiver.expires_at).filter(
+        Receiver.owner_id == user.id, Receiver.revoked.is_(False), _ends_soon(Receiver.expires_at)).order_by(
+        Receiver.created_at.desc(), Receiver.id).limit(ROWS_OF_ONE)]
+
+
+def _files_waiting(db, user) -> list:
+    """The files a link's vault holds now, not those it ever took: once the owner has moved them out, none waits."""
+    held = func.count(File.id)
+    return [{"id": one, "label": label or "", "vault_id": vault, "files": int(files)} for one, label, vault, files in
+            db.query(Receiver.id, Receiver.label, Receiver.vault_id, held).join(
+                File, and_(File.vault_id == Receiver.vault_id, file_expiry.live_clause())).filter(
+                Receiver.owner_id == user.id).group_by(
+                Receiver.id, Receiver.label, Receiver.vault_id, Receiver.created_at).order_by(
+                Receiver.created_at.desc(), Receiver.id).limit(ROWS_OF_ONE)]
+
+
+def _credentials_active(db, user) -> int:
+    from app.api.api_server import _listed_temp_credentials
+    return _listed_temp_credentials(db, user).order_by(None).filter(TemporaryCredential.is_active.is_(True)).count()
+
+
+def accounts(db, _user=None) -> int:
+    return int(db.query(func.count(User.id)).scalar() or 0)
+
+
+def invitations_pending(db, _user=None) -> int:
+    """Those of GET /invites that are neither taken back, accepted nor over."""
+    return int(db.query(func.count(AccountInvitation.id)).filter(
+        AccountInvitation.revoked_at.is_(None), AccountInvitation.accepted_at.is_(None),
+        AccountInvitation.expires_at > datetime.utcnow()).scalar() or 0)
+
+
+def _invitations_on(db, _user) -> bool:
+    return bool(account_policy.effective_account_policy(settings_store.global_settings(db)).get("invite_enabled"))
+
+
+_PARTS = (
+    ("vaults", _allowed("VAULT_VIEW"), _my_vaults),
+    ("shared_with_me", _its_own, _shared_with_me),
+    ("temporary_credentials_active", _temporary_credentials_shown, _credentials_active),
+    ("expiring_shares", _its_own, _expiring_shares),
+    ("expiring_public_links", _its_own, _expiring_public_links),
+    ("expiring_note_links", _its_own, _expiring_note_links),
+    ("expiring_upload_links", _upload_links_on, _expiring_upload_links),
+    ("files_waiting", _upload_links_on, _files_waiting),
+    ("users", _allowed("DASHBOARD_VIEW", administrator=True), accounts),
+    ("invitations_on", _allowed("USER_MANAGE", administrator=True), _invitations_on),
+    ("invitations_pending", _allowed("USER_VIEW", administrator=True), invitations_pending),
+    ("credential_changes", _allowed("USER_VIEW", "USER_MANAGE", administrator=True),
+     lambda db, _user: credential_changes.open_count(db)),
+)

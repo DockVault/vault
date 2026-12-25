@@ -65,6 +65,7 @@ async function pass(ms) {
 const asked = [];
 const answers = {
     '/notifications?limit=20': { notifications: [], unread_count: 0 }, '/notifications/unread-count': { count: 0 },
+    '/api/dashboard/mine?part=shared_with_me': { shared_with_me: [] },
     '/shares/shared-with-me': [], '/shares': [], '/receivers': { receivers: [] }, '/temp-creds/list': [],
     '/notes': { notes: [] }, '/notes/received': { notes: [] }, '/note-links': { links: [] }, '/vaults': [],
     '/contacts': { contacts: [] }, '/contacts/requests': { incoming: [], outgoing: [] },
@@ -148,10 +149,11 @@ def _page(body):
 
 
 BELL = "/notifications?limit=20"
+WAITING = "/api/dashboard/mine?part=shared_with_me"        # what the dashboard's lane is drawn from
 READS = {
     "shared": ["/shares/shared-with-me"], "uploadlinks": ["/receivers"],
     "notes": ["/note-links", "/notes", "/notes/received"],
-    "vaults": ["/vaults"], "temp-creds": ["/temp-creds/list"], "dashboard": ["/shares/shared-with-me"],
+    "vaults": ["/vaults"], "temp-creds": ["/temp-creds/list"], "dashboard": [WAITING],
 }
 
 
@@ -557,7 +559,7 @@ open('dashboard');
 out.before = box('lane-waiting').textContent;
 answers['/notifications?limit=20'] = { unread_count: 1, notifications: [
     { id: 'x', type: 'share_received', title: 'ada shared a vault with you', target: '#shared', is_read: false }] };
-answers['/shares/shared-with-me'] = [share('a', 'Atlas', { status: 'available' })];
+answers['/api/dashboard/mine?part=shared_with_me'] = { shared_with_me: [share('a', 'Atlas', { status: 'available' })] };
 frame('#shared'); await pass(0);
 out.after = rows('lane-waiting', '.dashboard-lane-title').map((n) => n.textContent);
 out.badge = box('notif-badge').textContent;

@@ -14,8 +14,8 @@
 //     address, the second-factor policy decided, backups set up, on the administrator's word) that goes
 //     away once done or dismissed.
 //
-// Everything is built with createElement and textContent: a name or a label is never HTML. Every request is
-// silent and tolerated: a page that cannot be read leaves its rows out, nothing else breaks.
+// Everything is built with createElement and textContent: a name or a label is never HTML. The numbers and rows come
+// with the dashboard's own answer (GET /api/dashboard/mine): a part of it that could not be read is said to be missing.
 (function () {
     'use strict';
 
@@ -38,20 +38,6 @@
 
     async function quiet(path) {
         try { return await apiRequest(path, { silent: true }); } catch (_) { return null; }
-    }
-
-    // A list of the attention lane, asked for as a question of the dashboard's (`q`, given up when the dashboard is
-    // drawn again or left): it waits while the server is busy, and the lane says meanwhile that it is still coming.
-    // Null where the server refused it (none of it is this person's); MISSING where it did not come.
-    const MISSING = Object.freeze({ missing: true });
-    async function listed(path, q) {
-        try {
-            return await apiRequest(path, { silent: true, whenFree: true, list: q,
-                onBusy: () => laneSays('lane-attention', LANE_STILL_COMING) });
-        } catch (e) {
-            if (isGivenUp(e)) throw e;
-            return e && (e.status === 403 || e.status === 404) ? null : MISSING;
-        }
     }
 
     // The session a draw begins for, and whether it has ended since (a sign-out, or another person signed in): an
@@ -85,13 +71,11 @@
         setTimeout(tick, 50);
     }
 
-    // The vault opened most recently (the dashboard's own lists know it), else the first one.
+    // The vault opened most recently: of the favourites and of the others the first is (the server's order), so one of
+    // the two.
     function recentVault(vaults) {
-        const list = (vaults || []).slice().sort((a, b) => {
-            const ta = parseServerTime(a.last_viewed_at), tb = parseServerTime(b.last_viewed_at);
-            return (tb ? tb.getTime() : 0) - (ta ? ta.getTime() : 0);
-        });
-        return list[0] || null;
+        const when = (v) => { const t = parseServerTime(v.last_viewed_at); return t ? t.getTime() : 0; };
+        return [vaults.favourites[0], vaults.recent[0]].filter(Boolean).sort((a, b) => when(b) - when(a))[0] || null;
     }
 
     async function openVaultAndPress(vault, buttonId) {
@@ -105,25 +89,15 @@
         setTimeout(tick, 100);
     }
 
-    // The upload-link policy as this page knows it, asked of the server when it does not know yet (one question
-    // for the sign-in, the quick actions and the attention lane together: refreshReceiverAvailability in app.js).
-    async function receiverPolicyKnown() {
+    // Whether this person may make an upload link: the feature on, and a tag they may make one with. As this page knows
+    // it, asked of the server when it does not know yet (one question for the sign-in and the quick actions together:
+    // refreshReceiverAvailability in app.js).
+    async function receiversOn() {
         if (typeof state === 'undefined') return false;
         if (state._receiversEnabled === undefined && typeof refreshReceiverAvailability === 'function') {
             try { await refreshReceiverAvailability(); } catch (_) {}
         }
-        return true;
-    }
-
-    // Whether this person may make an upload link: the feature on, and a tag they may make one with.
-    async function receiversOn() {
-        return (await receiverPolicyKnown()) && !!state._receiversEnabled;
-    }
-
-    // Whether upload links are switched on at all. The links a person already has (their files waiting, their
-    // expiry) are theirs to see whatever the tags allow them to make now; a switched-off feature asks nothing.
-    async function receiversSwitchedOn() {
-        return (await receiverPolicyKnown()) && !!(state._receiverPolicy && state._receiverPolicy.enabled);
+        return !!state._receiversEnabled;
     }
 
     // ---- quick actions --------------------------------------------------------------------------------------
@@ -131,11 +105,12 @@
         const host = document.getElementById('dashboard-quick-actions');
         if (!host) return;
         const who = session();
-        const vaults = ctx.vaults || [];
+        const mine = ctx.mine || {};
+        const vaults = mine.vaults && mine.vaults.count ? mine.vaults : null;
         const scoped = typeof isScopedTemp !== 'undefined' && isScopedTemp;
         const caps = (typeof sessionAccess !== 'undefined' && sessionAccess && sessionAccess.scope_caps) || [];
         const actions = [];
-        if (vaults.length) {
+        if (vaults) {
             actions.push({ id: 'qa-upload', icon: 'upload', label: 'Upload a file',
                            run: () => openVaultAndPress(recentVault(vaults), 'upload-file-btn') });
         }
@@ -150,17 +125,11 @@
                                run: () => goAndPress('uploadlinks', 'receiver-new-btn') });
             }
         }
-        if (vaults.length && typeof vaultShareable === 'function') {
+        if (vaults && typeof vaultShareable === 'function') {
             actions.push({ id: 'qa-share', icon: 'link', label: 'Share a vault',
                            run: () => openVaultAndPress(recentVault(vaults), 'share-vault-btn') });
         }
-        if (isAdmin() && may('USER_MANAGE') && typeof currentSettings !== 'undefined' && currentSettings.invite_enabled === undefined) {
-            // The settings ride the admin-only GET /settings; the Users page loads them, the dashboard may come first.
-            const settings = await quiet('/settings');
-            if (gone(who)) return;
-            if (settings) currentSettings = settings;
-        }
-        if (isAdmin() && may('USER_MANAGE') && typeof currentSettings !== 'undefined' && currentSettings.invite_enabled === true) {
+        if (isAdmin() && may('USER_MANAGE') && mine.invitations_on === true) {
             actions.push({ id: 'qa-invite', icon: 'users', label: 'Invite a user', run: () => goAndPress('users', 'invite-user-btn') });
         }
         if (tempCredRights().create) {
@@ -202,6 +171,12 @@
         return `in ${d} day${d === 1 ? '' : 's'}`;
     }
 
+    // Of what the server says ends within the seven days: its clock decides, whatever this computer's says.
+    function ends(iso) {
+        const t = parseServerTime(iso);
+        return inDays(Math.min(Math.max(t ? (t.getTime() - Date.now()) / 86400000 : 0, 0), SOON_DAYS));
+    }
+
     function row(iconName, title, sub, onClick, kind) {
         const r = el('button', 'dashboard-lane-item attention-item');
         r.type = 'button';
@@ -223,68 +198,40 @@
         return r;
     }
 
-    function list(x, key) {
-        if (Array.isArray(x)) return x;
-        if (x && Array.isArray(x[key])) return x[key];
-        return [];
-    }
+    // What the lane lists, in the parts of the dashboard's answer, and how a part that could not be read is called.
+    const PARTS = [
+        ['credential_changes', 'the credential changes', (held) => (held ? [row('shield',
+            `${held} credential change${held === 1 ? '' : 's'} await${held === 1 ? 's' : ''} approval`,
+            'Approve or deny on the Users page', () => navigateToSection('users'))] : [])],
+        ['invitations_pending', 'the invitations', (pending) => (pending ? [row('users',
+            `${pending} invitation${pending === 1 ? '' : 's'} pending`,
+            'Not accepted yet', () => navigateToSection('users'))] : [])],
+        // Each expiry row opens the place its Extend button is: the "Shared by me" tab and the card, the Notes "Shared"
+        // tab, the Drop vaults tab, or the vault's "My public links" dialog (openAppTarget in app.js understands the
+        // same targets the reminder notices carry).
+        ['expiring_shares', 'your shares', (shares) => shares.map(s => row('link',
+            `Share of ${s.target_name || s.vault_name || 'an item'} expires ${ends(s.expires_at)}`,
+            s.vault_name || '', () => openAppTarget('#shared/by-me/' + s.id), 'share'))],
+        ['expiring_public_links', 'your public links', (links) => links.map(l => row('globe',
+            `Public link expires ${ends(l.expires_at)}`,
+            l.tag_name || '', () => openAppTarget('#vault/' + l.vault_id + '/public-links/' + l.id), 'public_link'))],
+        ['expiring_note_links', 'your note links', (links) => links.map(l => row('file-text',
+            `Note link "${l.title || 'note'}" expires ${ends(l.expires_at)}`,
+            '', () => openAppTarget('#notes/shared/' + l.id), 'note_link'))],
+        ['files_waiting', 'the files in your upload links', (links) => links.map(r => row('upload',
+            `${r.files} file${r.files === 1 ? '' : 's'} waiting in ${r.label || 'an upload link'}`,
+            'Open the drop vault', () => openVault(r.vault_id, { from: 'uploadlinks' }), 'receiver_upload'))],
+        ['expiring_upload_links', 'your upload links', (links) => links.map(r => row('upload',
+            `Upload link ${r.label || ''} expires ${ends(r.expires_at)}`.replace(/\s+/g, ' '),
+            '', () => openAppTarget('#uploadlinks/drops/' + r.id), 'receiver'))],
+    ];
 
-    async function renderAttention(ctx) {
+    function renderAttention(ctx) {
         const box = document.getElementById('lane-attention');
         if (!box) return;
-        const who = session();
-        const q = ctx.list || null;
-        const rows = [];
-        const missing = [];      // what could not be loaded: the lane says so, never that nothing needs attention
-        const got = (value, name) => { if (value === MISSING) missing.push(name); return value; };
-        const scoped = typeof isScopedTemp !== 'undefined' && isScopedTemp;
-        if (!scoped) {
-            // Upload links switched off: their page is not asked for, here as anywhere else.
-            const [shares, publicLinks, noteLinks, receivers] = await Promise.all([
-                listed('/shares', q), listed('/public-links', q),
-                wholeList('/note-links', 'links', { silent: true, list: q,
-                    onBusy: () => laneSays('lane-attention', LANE_STILL_COMING) })
-                    .catch(e => { if (isGivenUp(e)) throw e; return MISSING; }),
-                receiversSwitchedOn().then(on => (on ? listed('/receivers', q) : null))]);
-            if (gone(who) || (q && q.gone)) return;
-            got(shares, 'your shares'); got(publicLinks, 'your public links'); got(noteLinks, 'your note links');
-            got(receivers, 'your upload links');
-            // Each expiry row opens the place its Extend button is: the "Shared by me" tab and the card, the
-            // Notes "Shared" tab, the Drop vaults tab, or the vault's "My public links" dialog (openAppTarget in
-            // app.js understands the same targets the reminder notices carry).
-            list(shares, 'shares').filter(s => s.status === 'active' && soon(s.expires_at) != null)
-                .forEach(s => rows.push(row('link', `Share of ${s.target_name || s.vault_name || 'an item'} expires ${inDays(soon(s.expires_at))}`,
-                                             s.vault_name || '', () => openAppTarget('#shared/by-me/' + s.id), 'share')));
-            list(publicLinks, 'links').filter(l => !l.revoked && l.status !== 'expired' && soon(l.expires_at) != null)
-                .forEach(l => rows.push(row('globe', `Public link expires ${inDays(soon(l.expires_at))}`,
-                                             l.tag_name || '', () => openAppTarget('#vault/' + l.vault_id + '/public-links/' + l.id), 'public_link')));
-            list(noteLinks, 'links').filter(l => !l.revoked && soon(l.expires_at) != null)
-                .forEach(l => rows.push(row('file-text', `Note link "${l.title || 'note'}" expires ${inDays(soon(l.expires_at))}`,
-                                             '', () => openAppTarget('#notes/shared/' + l.id), 'note_link')));
-            const recv = list(receivers, 'receivers');
-            // The files still in the drop vault, not every upload ever received: once the owner has moved them
-            // out, nothing waits and the row goes. (An older server without the count: the uploads received.)
-            const waiting = r => (r.files_in_vault != null ? r.files_in_vault : (r.upload_count || 0));
-            recv.filter(r => waiting(r) > 0)
-                .forEach(r => rows.push(row('upload', `${waiting(r)} file${waiting(r) === 1 ? '' : 's'} waiting in ${r.label || 'an upload link'}`,
-                                             'Open the drop vault', () => openVault(r.vault_id, { from: 'uploadlinks' }), 'receiver_upload')));
-            recv.filter(r => soon(r.expires_at) != null)
-                .forEach(r => rows.push(row('upload', `Upload link ${r.label || ''} expires ${inDays(soon(r.expires_at))}`.replace(/\s+/g, ' '),
-                                             '', () => openAppTarget('#uploadlinks/drops/' + r.id), 'receiver')));
-        }
-        if (isAdmin()) {
-            const [invites, requests] = await Promise.all([
-                may('USER_VIEW') ? listed('/invites', q) : null,
-                may('USER_MANAGE') ? listed('/admin/credential-requests', q) : null]);
-            if (gone(who) || (q && q.gone)) return;
-            got(invites, 'the invitations'); got(requests, 'the credential changes');
-            const pending = list(invites, 'invites').filter(i => i.status === 'pending').length;
-            if (pending) rows.unshift(row('users', `${pending} invitation${pending === 1 ? '' : 's'} pending`,
-                                          'Not accepted yet', () => navigateToSection('users')));
-            const held = list(requests, 'requests').length;
-            if (held) rows.unshift(row('shield', `${held} credential change${held === 1 ? '' : 's'} await${held === 1 ? 's' : ''} approval`,
-                                       'Approve or deny on the Users page', () => navigateToSection('users')));
-        }
+        const mine = ctx.mine || {};
+        const missing = PARTS.filter(([part]) => mine[part] === null).map(([, name]) => name);
+        const rows = PARTS.filter(([part]) => mine[part]).flatMap(([part, , rowsOf]) => rowsOf(mine[part]));
         box.replaceChildren();
         const shownRows = rows.slice(0, LANE_LIMIT);
         shown = new Set(shownRows.map(r => r.getAttribute('data-kind')).filter(Boolean));

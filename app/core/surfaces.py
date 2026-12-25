@@ -454,6 +454,7 @@ ROUTES = {
     "POST /admin/sso/providers/{provider_id}/test/finish": ADMIN,
     "POST /admin/sso/providers/{provider_id}/test/start": ADMIN,
     "GET /api/dashboard/active-connections": ADMIN,
+    "GET /api/dashboard/mine": USER,
     "GET /api/dashboard/recent-events": ADMIN,
     "GET /api/dashboard/stats": ADMIN,
     "GET /api/maintenance/upload-sessions": ADMIN,
