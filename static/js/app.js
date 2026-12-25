@@ -10153,9 +10153,11 @@ function renderSsoAdminRequests(data) {
 
 async function decideSsoAdminRequest(req, approve, btn) {
     const name = req.username || 'this account';
+    const passkeys = approve && req.user_id ? await passkeysAtPromotion(req.user_id, name) : '';
     const asked = approve
         ? ['Make ' + name + ' an administrator? Their sign-in through ' + req.provider + ' put them in a group mapped '
-            + 'to the administrator role. They and the other administrators are told.', 'Approve the administrator role?', 'Approve']
+            + 'to the administrator role. They and the other administrators are told.' + (passkeys ? ' ' + passkeys : ''),
+            'Approve the administrator role?', 'Approve']
         : [name + ' stays as they are, and is told the administrator role was not granted.', 'Deny the administrator role?', 'Deny'];
     if (!await showConfirm(asked[0], asked[1], null, asked[2])) return;
     if (btn) btn.disabled = true;
@@ -10929,6 +10931,38 @@ function passkeysThatStay(name, keys) {
     return name + '’s account keeps ' + passkeysInWords(keys) + '. ' + (one ? 'It signs' : 'They sign')
         + ' in without the password. If ' + name + ' does not know ' + (one ? 'it, remove it' : 'one of them, remove it')
         + ' too.';
+}
+
+// Before somebody is made an administrator: the passkeys their account has already. One that a stranger added to an
+// ordinary account opens an administrator's from then on, and only the person can say whose each is.
+async function passkeysAtPromotion(userId, name) {
+    let keys;
+    try {
+        keys = (await apiRequest('/users/' + encodeURIComponent(userId) + '/passkeys', { silent: true })).passkeys
+            .filter((key) => key.usable);
+    } catch (_) {
+        return 'Which passkeys ' + name + ' has could not be read. Look at them on their row in Users.';
+    }
+    if (!keys.length) return '';
+    const one = keys.length === 1;
+    return name + ' has ' + passkeysInWords(keys) + '. ' + (one ? 'It' : 'Each of them') + ' can be used to sign in as '
+        + 'this administrator. Ask ' + name + (one ? ' if it is theirs. If it is not, remove it first'
+            : ' if they are all theirs. If one is not, remove it first') + ', on their row in Users.';
+}
+
+// Making somebody an administrator: what is to be known first, in one question. False when it is not to be done.
+async function confirmPromotion(u) {
+    const said = [];
+    if (u.password_set_by_other) {
+        const setBy = u.password_set_by_other.by || 'someone else';
+        said.push(`${u.username}'s password was set by ${setBy}, who may still know it. Making ${u.username} an `
+            + 'administrator makes that password unusable and signs them out everywhere. They choose a new '
+            + 'one with a reset link sent to their email address; when no email can go, you get the link to '
+            + 'give them.');
+    }
+    const passkeys = await passkeysAtPromotion(u.id, u.username);
+    if (passkeys) said.push(passkeys);
+    return !said.length || !!(await showConfirm(said.join(' '), 'Make an administrator?'));
 }
 
 function renderUserPasskeys(userId, keys, root = document) {
@@ -33378,17 +33412,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const u = (usersView.users || []).find(x => x.id === userId);
             if (u && (email.trim() || null) !== (u.email || null) && pendingApproval(u)
                 && !await confirmCredentialChange(u, 'The new address is saved', null, null, 'Your other changes are saved now.')) return;
-            // Making an account an administrator takes back a password someone else set: say so first.
-            if (u && role === 'admin' && u.role !== 'admin' && u.password_set_by_other) {
-                const setBy = u.password_set_by_other.by || 'someone else';
-                const ok = await showConfirm(
-                    `${u.username}'s password was set by ${setBy}, who may still know it. Making ${u.username} an `
-                    + 'administrator makes that password unusable and signs them out everywhere. They choose a new '
-                    + 'one with a reset link sent to their email address; when no email can go, you get the link to '
-                    + 'give them.',
-                    'Make an administrator?');
-                if (!ok) return;
-            }
+            if (u && role === 'admin' && u.role !== 'admin' && !await confirmPromotion(u)) return;
 
             // Disabling an account takes away what enabling it does not give back: say so first.
             if (u && u.is_active && !isActive) {

@@ -24,7 +24,8 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
 _SHIPPED = ("parseServerTime", "formatServerTime", "_el", "loadSsoAdminRequests", "_ssoAdminDecidedText",
-            "renderSsoAdminRequests", "decideSsoAdminRequest", "serverSaid")
+            "renderSsoAdminRequests", "decideSsoAdminRequest", "serverSaid", "passkeysInWords", "passkeysAtPromotion",
+            "confirmPromotion")
 
 
 def _function(js, name):
@@ -157,6 +158,49 @@ out({ shown, approve: !!button('Approve gus'), posts: asked.filter((a) => a.meth
     assert got["approve"] is False
     assert got["posts"] == ["/admin/sso/admin-requests/r-5/deny"]
     assert got["toasts"] == [["success", "gus was not made an administrator; they are told."]]
+
+
+def test_whoever_makes_an_administrator_reads_which_passkeys_the_account_has():
+    """A passkey somebody else added to an ordinary account opens an administrator's from the promotion on. Before it,
+    on the page of an account and at a group's request, the administrator reads how many there are, and since when.
+    Mutations: the passkeys left out of the question; a passkey that is of no use counted; nothing said when they
+    could not be read."""
+    got = _node(r"""
+answers['/users/u-1/passkeys'] = { passkeys: [
+    { label: 'Mac', created_at: '2026-06-03T09:00:00Z', usable: true, asked_after_password: false },
+    { label: 'Old phone', created_at: '2025-06-03T09:00:00Z', usable: false },
+    { label: '', created_at: '2026-06-14T09:00:00Z', usable: true, asked_after_password: true }] };
+answers['/users/u-2/passkeys'] = { passkeys: [{ label: 'Mac', created_at: '2026-06-03T09:00:00Z', usable: true }] };
+answers['/users/u-3/passkeys'] = { passkeys: [] };
+answers[PATH] = { held: [Object.assign({ user_id: 'u-1' }, HELD[0])], decided: [] };
+await loadSsoAdminRequests();
+button('Approve bob').click();
+await tick(); await tick(); await tick();
+const group = confirms.splice(0);
+const by = { by: 'erin' };
+const done = [];
+done.push(await confirmPromotion({ id: 'u-1', username: 'bob' }));
+done.push(await confirmPromotion({ id: 'u-2', username: 'bob', password_set_by_other: by }));
+done.push(await confirmPromotion({ id: 'u-3', username: 'bob' }));
+done.push(await confirmPromotion({ id: 'unread', username: 'bob' }));
+confirmAnswer = false;
+done.push(await confirmPromotion({ id: 'u-1', username: 'bob' }));
+out({ group, one: confirms, done });
+""")
+    two = "2 passkeys: “Mac” (added on June 3, 2026) and one without a name (added on June 14, 2026)."
+    ((message, title, label),) = got["group"]
+    assert title == "Approve the administrator role?" and f"bob has {two}" in message and "Old phone" not in message
+    assert "Each of them can be used to sign in as this administrator." in message
+    plain, both, unread, refused = [m for m, _t, _l in got["one"]]          # none: nothing asked
+    assert plain == (f"bob has {two} Each of them can be used to sign in as this administrator. Ask bob if they are all "
+                     "theirs. If one is not, remove it first, on their row in Users.")
+    assert both.startswith("bob's password was set by erin") and both.endswith(
+        "bob has 1 passkey: “Mac” (added on June 3, 2026). It can be used to sign in as this administrator. Ask bob if "
+        "it is theirs. If it is not, remove it first, on their row in Users.")
+    assert unread == "Which passkeys bob has could not be read. Look at them on their row in Users."
+    assert got["done"] == [True, True, True, True, False]
+    form = APP_JS.read_text(encoding="utf-8")
+    assert "if (u && role === 'admin' && u.role !== 'admin' && !await confirmPromotion(u)) return;" in form
 
 
 def test_the_page_shows_approve_and_deny_by_their_own_answers():

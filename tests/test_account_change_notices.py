@@ -128,6 +128,33 @@ def test_each_change_of_standing_is_told(sent, kw, title):
     assert len(sent["email"]) == 1
 
 
+def test_somebody_made_an_administrator_reads_which_passkeys_their_account_has(sent, monkeypatch):
+    """A stranger who knew an ordinary person's password could have added one. Said where the role is told, by name and
+    day, in the app and by email; for no other role; and a list that cannot be read costs the notice nothing.
+    Mutation: the passkeys left out."""
+    from datetime import datetime
+    from app.core import webauthn_settings
+    usable = {"Old phone": "made at another address"}
+    keys = [SimpleNamespace(label=label, created_at=datetime(2026, 11, day), retired_at=None, uv_initialized=False)
+            for label, day in (("Mac", 3), ("Old phone", 4), ("", 5))]
+    monkeypatch.setattr(webauthn_settings, "usable_passkeys", lambda db, user_id, **kw: 2)
+    monkeypatch.setattr(webauthn_settings, "why_a_key_is_no_factor", lambda db, key, **kw: usable.get(key.label))
+    monkeypatch.setattr(api, "_passkeys_of", lambda db, user_id: keys)
+    api._notify_account_status_changes(None, USER, by_name="alice", role=("user", "admin"))
+    said = ('Your account has 2 passkeys: "Mac" (added on 3 November 2026) and one without a name (added on 5 November '
+            "2026). Each of them can be used to sign in to it. Look at your passkeys under Your account, and remove any "
+            "you do not recognise.")
+    assert said in sent["app"][0]["body"] and said in sent["email"][0]["context"]["change"]
+    api._notify_account_status_changes(None, USER, by_name="alice", role=("admin", "user"))
+    assert "passkey" not in sent["app"][1]["body"]
+
+    def busy(db, user_id):
+        raise RuntimeError("the database did not answer")
+    monkeypatch.setattr(api, "_passkeys_of", busy)
+    api._notify_account_status_changes(None, USER, by_name="alice", role=("user", "admin"))
+    assert sent["app"][2]["title"] == "Your role was changed" and "passkey" not in sent["app"][2]["body"]
+
+
 def test_nothing_is_told_when_nothing_changed(sent):
     api._notify_account_status_changes(None, USER, by_name="alice", locked=(True, True),
                                        active=(False, False), role=("user", "user"))

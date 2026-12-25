@@ -99,7 +99,7 @@ PLACES = {
     (API, "_passkey_named_by"): THE_KEY,
     (API, "_passkey_challenge_for"): THE_KEY,
     (API, "passkey_sign_in_verify"): THE_KEY,
-    (API, "_passkeys_that_sign_in_alone"): ONLY_SHOWS,           # said after a new password, and at a held set-up
+    (API, "_passkeys_by_name"): ONLY_SHOWS,             # after a new password, at a held set-up, at a promotion
     # a demand for a factor that the password alone would still lead to setting up: the offered key becomes it
     (API, "_demand_left_open_beside"): OWED,
     (API, "_ask_for_the_passkey_a_demand_was_met_with"): THE_KEY,

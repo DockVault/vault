@@ -9112,8 +9112,25 @@ def _notify_account_status_changes(db, user, *, by_name, locked=None, active=Non
                               for g in permissions_removed)
             change += (f" Your permissions were reset to those of the {role[1]} role, which removed: {names}. "
                        "An administrator can grant a permission again.")
+        if is_admin_role(role[1]):
+            change += _passkeys_at_a_promotion(db, user)
         _notify_account_change(db, user, ntype="account_changed", title="Your role was changed",
                                change=change, by=by)
+
+
+def _passkeys_at_a_promotion(db, user) -> str:
+    """For the notice to somebody who was made an administrator: the passkeys the account had before, each by its name
+    and its day. One that a stranger added to an ordinary account opens an administrator's from now on. Empty for an
+    account with none, and where they cannot be read: the notice goes out all the same."""
+    try:
+        keys = _passkeys_by_name(db, user)
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ the passkeys were left out of a role notice: {type(e).__name__}")
+        return ""
+    if not keys:
+        return ""
+    return (f" Your account has {_passkeys_in_words(keys)}. {'It' if len(keys) == 1 else 'Each of them'} can be used to "
+            "sign in to it. Look at your passkeys under Your account, and remove any you do not recognise.")
 
 
 def _guest_takes_a_place(user, new_role) -> bool:
@@ -9953,16 +9970,23 @@ def _devices_that_sync(db, user_id) -> int:
 
 
 def _passkeys_that_sign_in_alone(db, user) -> list:
-    """The account's passkeys that sign ``user`` in without the password (:func:`_passkey_signs_in_alone`), oldest
-    first, each as {label, created_at}. A new password leaves them all, so whoever sets one is told of them; and so is
-    an administrator who takes away the last passkey the account is asked for."""
+    """The account's passkeys that sign ``user`` in without the password (:func:`_passkey_signs_in_alone`), as
+    :func:`_passkeys_by_name` gives them. A new password leaves them all, so whoever sets one is told of them; and so
+    is an administrator who takes away the last passkey the account is asked for."""
+    return _passkeys_by_name(db, user, lambda key: bool(getattr(key, "uv_initialized", False))
+                             and _passkey_signs_in_alone(db, user, key))
+
+
+def _passkeys_by_name(db, user, wanted=lambda key: True) -> list:
+    """The account's passkeys that can be used, of them the ``wanted`` ones, oldest first, each as {label,
+    created_at}: what a person needs to tell the one that is not theirs."""
     from app.core import webauthn_settings
     if not webauthn_settings.usable_passkeys(db, user.id):
         return []
     return [{"label": getattr(key, "label", None) or "", "created_at": _passkey_time(getattr(key, "created_at", None))}
             for key in _passkeys_of(db, user.id)
-            if key.retired_at is None and getattr(key, "uv_initialized", False) and _passkey_signs_in_alone(db, user, key)
-            and webauthn_settings.why_a_key_is_no_factor(db, key) is None]
+            if key.retired_at is None and webauthn_settings.why_a_key_is_no_factor(db, key) is None
+            and wanted(key)]
 
 
 # How many passkeys a sentence names, before it only counts the rest.
