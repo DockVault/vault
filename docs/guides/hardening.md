@@ -491,8 +491,11 @@ one. The removal waits:
 - **backups made before**, and the exports people downloaded, those of a compliance case included. Delete them once you
   no longer need them, or let them age out. Restored over the vault it was made of, such a backup does not have it keep
   addresses again: `dockvault.py restore` carries `KEEP_NO_ADDRESSES=true` over into the restored `.env`, says so, and
-  the restored addresses are taken out like those before. Restored as another set of volumes, or by hand, its own `.env`
-  decides: add the line before the first start;
+  the restored addresses are taken out like those before. It does the same for an older backup of a set of volumes this
+  host has left, when that set's last `.env`, kept beside the current one, has the line. Restored on another host, or by
+  hand, the backup's own `.env` decides: add the line before the first start. **To turn the setting off with a restore**,
+  take the line out of `.env` before it (of the kept one, for a set the host has left: the tool names the file and,
+  without `--non-interactive`, waits for your answer). Afterwards is too late: the vault begins to take the addresses out a minute after its start;
 - **the database's own files.** PostgreSQL overwrites a changed row later, not at once, and its write-ahead log
   (`pg_wal`) holds the old content until it is written over. On a quiet vault that can take days. To hurry it, once the
   page says that it is done and while nobody works, run `VACUUM FULL` on the whole database (no table named, so that

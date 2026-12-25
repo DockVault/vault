@@ -12279,9 +12279,17 @@ class DockVault:
         live_copy = copied_while_running_note(manifest)
         if live_copy:
             print(pal.paint("  Note: " + live_copy, "yellow"))
-        # A set told to keep no addresses, by an .env the backup does not have: the setting is carried over.
+        # A set told to keep no addresses, by an .env the backup does not have: the setting is carried over, and that is
+        # said before anything is asked or stopped, since what it takes out does not come back.
         no_addresses_by = (None if keeps_no_addresses(bundle_text, surely=True)
                            else self._env_that_keeps_no_addresses(prefix))
+        if no_addresses_by:
+            print(pal.paint(
+                "\n  Set '%s' keeps no addresses (KEEP_NO_ADDRESSES=true in %s), and this backup's .env does not say so.\n"
+                "  The restored vault will keep none either: from about a minute after its start it takes out the "
+                "addresses\n  in the restored data, which cannot be undone. To turn the setting off with this restore, "
+                "cancel (or stop here),\n  take the line out of that file, then restore."
+                % (prefix, no_addresses_by), "yellow"))
         # Restore REPLACES the current data with the backup. Confirm loudly for an interactive
         # over-existing restore (mirrors the Reset typed-name gate); --non-interactive --force skips it.
         if existing and interactive:
@@ -12293,6 +12301,9 @@ class DockVault:
             if typed != prefix:
                 print(pal.paint("  Cancelled - nothing was changed.\n", "yellow"))
                 return
+        elif no_addresses_by and interactive and not confirm("Restore, with the setting on?", pal, default=True):
+            print(pal.paint("  Cancelled - nothing was changed.\n", "yellow"))
+            return
         # Keep the current .env before anything is stopped or replaced (see _keep_env_before_restore). A restore
         # that ends before the backup's .env is installed leaves the current one in place, so the copy is then
         # removed again: it would be a second plaintext copy of the same secrets.

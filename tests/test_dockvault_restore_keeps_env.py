@@ -843,7 +843,33 @@ def test_the_setting_a_set_last_had_here_is_carried_over_too(tmp_path, monkeypat
     _said(capsys)
     _restore(_tool(tmp_path, monkeypatch, []), _bundle(tmp_path, older))
     assert (tmp_path / ".env").read_bytes() == older + b"KEEP_NO_ADDRESSES=true\n"
-    assert "Set '%s' keeps no addresses, and the backup's .env does not say so" % HERE in _said(capsys)
+    said = _said(capsys)
+    assert "Set '%s' keeps no addresses, and the backup's .env does not say so" % HERE in said
+    assert "(KEEP_NO_ADDRESSES=true in %s)" % (tmp_path / (".env.%s.1" % HERE)) in said
+
+
+def test_the_question_before_a_restore_says_how_to_turn_the_setting_off_with_it(tmp_path, monkeypatch, capsys):
+    """What the restored vault takes out does not come back, and it begins a minute after its start: who wanted the
+    setting off learns it while the answer is still open. With the line taken out first, nothing is carried over."""
+    theirs, steps, asked = _env_bytes(HERE), [], []
+    current = theirs + b"KEEP_NO_ADDRESSES=true\n"
+    (tmp_path / ".env").write_bytes(current)
+    tool, bundle = _tool(tmp_path, monkeypatch, steps), _bundle(tmp_path, theirs)
+    monkeypatch.setattr(dv, "volume_exists", lambda name, **k: True)
+    monkeypatch.setattr(dv, "ask", lambda *a, **k: asked.append(_said(capsys)) or "no")
+    tool._do_restore(argparse.Namespace(non_interactive=False, bundle_dir=str(bundle), force=True))
+    (before,) = asked
+    assert "it takes out the addresses in the restored data, which cannot be undone" in before
+    assert "To turn the setting off with this restore, cancel (or stop here), take the line out of that file" in before
+    assert steps == [] and (tmp_path / ".env").read_bytes() == current
+    # And where no volume is to be replaced, for which nothing else would be asked.
+    monkeypatch.setattr(dv, "volume_exists", lambda name, **k: False)
+    monkeypatch.setattr(dv, "confirm", lambda *a, **k: asked.append(_said(capsys)))
+    tool._do_restore(argparse.Namespace(non_interactive=False, bundle_dir=str(bundle), force=False))
+    assert "take the line out of that file" in asked[1] and steps == [] and (tmp_path / ".env").read_bytes() == current
+    (tmp_path / ".env").write_bytes(theirs + b"SMTP_HOST=x\n")
+    _restore(tool, bundle)
+    assert (tmp_path / ".env").read_bytes() == theirs and "KEEP_NO_ADDRESSES" not in _said(capsys)
 
 
 def test_the_last_env_of_a_set_that_cannot_be_read_is_said(tmp_path, monkeypatch, capsys):
