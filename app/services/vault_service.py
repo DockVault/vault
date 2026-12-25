@@ -718,9 +718,15 @@ def _scope_nav_folder_ids(db, vault_id, scope) -> set:
     return nav
 
 
+def _as_ids(ids) -> set:
+    """``ids``, as text or not, as the database's ids are; what is none is left out, as id_in_scope leaves it out."""
+    from app.core.id_scope import _valid_id
+    return {uuid.UUID(one) for one in map(_valid_id, ids) if one}
+
+
 def _in_lots(ids, size=1000):
-    """``ids``, as text or not, in lists of at most ``size``, each once."""
-    ids = list({one if isinstance(one, uuid.UUID) else uuid.UUID(str(one)) for one in ids})
+    """``ids`` in lists of at most ``size``, each once."""
+    ids = list(_as_ids(ids))
     return [ids[at:at + size] for at in range(0, len(ids), size)]
 
 
@@ -761,6 +767,18 @@ def filter_listing_for_scope(db, user, vault_id, folder_id, folders, files):
                    if id_in_scope(scope, str(f.id), base_anc) or str(f.id) in nav]
     vis_files = [x for x in files if id_in_scope(scope, str(x.id), base_anc)]
     return vis_folders, vis_files
+
+
+def named_in_listing(db, user, vault_id, folder_id):
+    """The ids of the files and folders of which filter_listing_for_scope can let any through in the folder
+    ``folder_id``, where ``user`` sees only some by name there: those of their scope and the folders on the way to
+    them. None where all that is in the folder is theirs to see. A long listing asks for no other rows."""
+    from app.core.temp_scope import scope_ids
+    scope = scope_ids(user, vault_id)
+    if scope is None or set(scope.get('folders') or ()) & set(folder_ancestry(db, vault_id, folder_id)):
+        return None
+    return _as_ids([*(scope.get('files') or ()), *(scope.get('folders') or ()),
+                    *_scope_nav_folder_ids(db, vault_id, scope)])
 
 
 def made_way(ids) -> dict:

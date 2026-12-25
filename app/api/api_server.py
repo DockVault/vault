@@ -113,7 +113,7 @@ from app.services.auth_service import AuthService, InvalidCredentialsError, Acco
 from app.services.auth_service import SignInThroughProviderError
 from app.core.authorization import PermissionService, PermissionDeniedError, ResourceNotFoundError, AuthorizationError
 from app.services.vault_service import VaultService, PasswordRequiredError, InvalidPasswordError, FileTooLargeError, StorageLimitExceeded, RateLimitExceededError, FileNotFoundError, FileServiceError, VaultNotFoundError, FolderNotFoundError, DuplicateNameError, NameTakenError, DestinationGoneError, SourceChangedError, _name_match_filter, is_refundable_serve_failure
-from app.services.vault_service import require_file_scope, require_folder_scope, require_item_scope, require_download_scope, require_preview_scope, folder_ancestry, filter_listing_for_scope, folder_is_navigable
+from app.services.vault_service import require_file_scope, require_folder_scope, require_item_scope, require_download_scope, require_preview_scope, folder_ancestry, filter_listing_for_scope, folder_is_navigable, named_in_listing
 from app.services.vault_service import made_way, name_as_kept, said_when_its_vault_went, vault_is_gone
 from app.core import live_session
 from app.core.id_scope import id_in_scope
@@ -28614,7 +28614,10 @@ async def list_vault_files(
 
     def rows(session, who):
         with _listing_refusals():
+            named = named_in_listing(session, who[1], vault_id, who[-1])
             for table, (query, texts) in zip((Folder, File), _listed_texts(session, vault_id, who[-1])):
+                if named is not None:
+                    query = query.filter(table.id.in_(named))
                 for one, version, size in query.with_entities(table.id, long_lists.version_of(table),
                                                               long_lists.bytes_of(*texts)).yield_per(1000):
                     yield (table, one), version, size
@@ -28634,8 +28637,8 @@ async def list_vault_files(
                                 view=lambda session, who: _listed_as(session, *who), too_long=FOLDER_TOO_LONG)
 
 
-FOLDER_TOO_LONG = ("This folder holds more files than this vault can list at once. Move some into other folders, or give "
-                   "the vault more memory.")
+FOLDER_TOO_LONG = ("This folder holds more files than this vault can list at once. Move files out of it over SFTP, or "
+                   "give the vault more memory.")
 
 
 def _listed_as(db, vault, user, vault_id, folder_uuid) -> tuple:
@@ -28644,10 +28647,11 @@ def _listed_as(db, vault, user, vault_id, folder_uuid) -> tuple:
     member; and by what rule a member is told who changed a file."""
     from app.core.temp_scope import scope_ids
     from app.services.vault_service import _scope_nav_folder_ids
-    scope, member, way, named = scope_ids(user, vault_id), _member_grade_principal(user, vault_id), None, None
-    if scope is not None:
-        scope = {kind: sorted(map(str, ids or ())) for kind, ids in scope.items()}
-        way = folder_ancestry(db, vault_id, folder_uuid), _scope_nav_folder_ids(db, vault_id, scope)
+    allowed, member = scope_ids(user, vault_id), _member_grade_principal(user, vault_id)
+    scope = way = named = None
+    if allowed is not None:
+        scope = [sorted(map(str, allowed.get(kind) or ())) for kind in ("files", "folders")]
+        way = folder_ancestry(db, vault_id, folder_uuid), _scope_nav_folder_ids(db, vault_id, allowed)
     if member:
         named = contacts.names_shown_by(db, user, contacts.policy(db), scope=_directory_search_scope(db))
     return str(vault.owner_id), scope, way, member, named

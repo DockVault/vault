@@ -20,7 +20,7 @@ from app.core import hash_slots, long_lists as ll  # noqa: E402
 
 pytestmark = pytest.mark.unit
 MiB = 1024 * 1024
-WORDS = ("This folder holds more files than this vault can list at once. Move some into other folders, or give the "
+WORDS = ("This folder holds more files than this vault can list at once. Move files out of it over SFTP, or give the "
          "vault more memory.")
 
 
@@ -114,3 +114,29 @@ def test_a_folder_that_cannot_be_listed_says_why_and_what_to_do(signed_in, monke
     said = run_coroutine(api._http_exception_handler(_request(), refused.value))
     assert said.status_code == 413 and json.loads(said.body) == {"detail": WORDS, "reason": "too_long"}
     assert "retry-after" not in said.headers
+
+
+def test_who_sees_only_some_of_the_folder_is_not_refused_for_the_others(signed_in, monkeypatch):
+    """Somebody with a share or a credential of one file in it, or of a folder further down, gets those. Whoever may
+    see all of it is told that it is too much. (mutation: all its rows counted for everybody)"""
+    w = signed_in
+    w.who = "credential"
+    monkeypatch.setattr(ll, "AT_ONCE_ROWS", IN_A_THREAD)
+    monkeypatch.setattr(ll, "most_at_once", lambda: ll.ROW_TEXT + 100)
+    with w.engine.connect() as c:
+        one, name = c.execute(w.md.tables["files"].select().with_only_columns(
+            w.md.tables["files"].c.id, w.md.tables["files"].c.original_name).where(
+            w.md.tables["files"].c.folder_id == w.top)).first()
+        deep = c.execute(w.md.tables["folders"].select().where(w.md.tables["folders"].c.name == "2026")).first().id
+
+    def names(where):
+        with w.factory() as db:
+            answer = run_coroutine(_list(w, db, "credential", where))
+        return [item["name"] for item in json.loads(_got(answer)[2])["items"]]
+    w.scope = {"files": [str(one)], "folders": []}
+    assert names(w.top) == [name] and names(None) == ["Photos"]
+    w.scope = {"files": [], "folders": [str(deep)]}
+    assert names(w.top) == ["2026"] and names(deep) == []
+    w.scope = {"files": [str(one)], "folders": [str(w.top)]}
+    with pytest.raises(ll.TooLong):
+        names(w.top)

@@ -83,3 +83,23 @@ def test_very_many_are_asked_for_in_lots(tree):
         assert vs._scope_nav_folder_ids(db, w.V, many) == _one_by_one(db, w.V, {"files": many["files"][-1:],
                                                                                 "folders": []})
     assert [len(lot) for lot in vs._in_lots(many["files"])] == [1000, 1000, 501]
+
+
+def test_what_is_asked_for_by_name_leaves_out_nothing_the_listing_shows(tree, monkeypatch):
+    """In every folder, for scopes at random: the listing is the same, made of all its rows or of the named ones."""
+    from app.core import temp_scope
+    w, pick, named_somewhere = tree, random.Random(13), 0
+    with w.factory() as db:
+        for _ in range(40):
+            scope = {"files": [str(one) for one in pick.sample(w.files, pick.randint(0, 4))],
+                     "folders": [str(one) for one in pick.sample(w.folders, pick.randint(0, 2))]}
+            monkeypatch.setattr(temp_scope, "scope_ids", lambda *_: scope)
+            for where in [None, *w.folders]:
+                folders = db.query(m.Folder).filter(m.Folder.vault_id == w.V, m.Folder.parent_folder_id == where).all()
+                files = db.query(m.File).filter(m.File.vault_id == w.V, m.File.folder_id == where).all()
+                named = vs.named_in_listing(db, None, w.V, where)
+                some = [[row for row in rows if named is None or row.id in named] for rows in (folders, files)]
+                want = vs.filter_listing_for_scope(db, None, w.V, where, folders, files)
+                assert vs.filter_listing_for_scope(db, None, w.V, where, *some) == want, (scope, where)
+                named_somewhere += named is not None and any(want)
+    assert named_somewhere > 20
