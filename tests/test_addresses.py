@@ -12,10 +12,12 @@ tests/test_keep_no_addresses_live.py looks for the addresses themselves in a vau
 import ast
 import os
 import pathlib
+import socket
 import stat
 import subprocess
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -167,7 +169,7 @@ def test_no_key_is_written_or_said(on, capsys):
     assert [p for p in on.rglob("*") if p.is_file()] == []
 
 
-unix_only = pytest.mark.skipif(not hasattr(__import__("socket"), "AF_UNIX") or sys.platform == "win32",
+unix_only = pytest.mark.skipif(not hasattr(socket, "AF_UNIX") or sys.platform == "win32",
                                reason="the vault runs on Linux: its processes share the keys over a Unix socket")
 
 
@@ -233,6 +235,46 @@ def test_the_other_processes_have_the_new_key_as_soon_as_it_is_made(on, clock, m
     assert addresses.throttle_subjects(V4) == [as_the_maker_counts(), first]
     assert first != as_the_maker_counts() and len(asked) == 3
     assert addresses.throttle_subject(V4) and len(asked) == 3, "asked at every question"
+
+
+def test_the_key_before_stays_for_its_hour_when_the_web_process_does_not_answer_at_the_change(on, clock, monkeypatch):
+    """The SFTP server then makes a key of its own. A place locked out a minute ago is still known."""
+    answers = [addresses._Ring(clock.at, left=100.0)]
+    monkeypatch.setattr(addresses, "_ask", lambda now: answers.pop() if answers else None)
+    monkeypatch.setattr(addresses, "_following", True)
+    before = addresses.throttle_subject(V4)
+    clock.at += 101
+    today, known = addresses.throttle_subjects(V4)
+    assert known == before != today and addresses.is_bound_to(before, V4)
+    clock.at += addresses.KEY_GRACE_SECONDS
+    assert addresses.throttle_subjects(V4) == [today]
+
+
+@unix_only
+def test_an_answer_that_dribbles_in_holds_nobody_up(on):
+    """The half second is for the whole answer, not for each byte of it."""
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(addresses.socket_path()))
+    listener.listen(1)
+
+    def dribble():
+        line, _ = listener.accept()
+        with line:
+            for byte in addresses._MAGIC + bytes(12):
+                try:
+                    line.sendall(bytes([byte]))
+                except OSError:                       # the one who asked went away
+                    return
+                time.sleep(0.2)
+    answering = threading.Thread(target=dribble, daemon=True)
+    answering.start()
+    began = time.monotonic()
+    try:
+        assert addresses._ask(began) is None
+        assert time.monotonic() - began < 2 * addresses.ASK_TIMEOUT_SECONDS
+    finally:
+        answering.join(5)
+        listener.close()
 
 
 def test_an_answer_whose_time_ends_on_its_way_is_asked_for_again(on, clock, monkeypatch):

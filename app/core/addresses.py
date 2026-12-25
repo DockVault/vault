@@ -239,7 +239,9 @@ def _ring() -> _Ring:
                     _held.forget()
                 _held, _asked_for = given, True
             elif _held is None or (_asked_for and now >= _held.until):
-                _held, _asked_for = _Ring(now), False
+                # Nobody answers at the end of the day: a new key of its own, made below, and the one before for its
+                # hour, so a place locked out a moment ago is not let in.
+                _held, _asked_for = _held or _Ring(now), False
                 _say_apart()
         if _held is None:
             _held = _Ring(now)
@@ -256,14 +258,21 @@ def socket_path() -> Path:
 
 
 def _ask(now: float) -> Optional[_Ring]:
+    """The web process's keys, or None without an answer. ASK_TIMEOUT_SECONDS is for the whole of it: a sign-in waits
+    for this."""
     if not hasattr(socket, "AF_UNIX"):
         return None
+    ends = time.monotonic() + ASK_TIMEOUT_SECONDS
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as line:
             line.settimeout(ASK_TIMEOUT_SECONDS)
             line.connect(str(socket_path()))
             answer = b""
             while len(answer) < _ANSWER.size:
+                left = ends - time.monotonic()
+                if left <= 0:
+                    return None
+                line.settimeout(left)
                 part = line.recv(_ANSWER.size - len(answer))
                 if not part:
                     return None
