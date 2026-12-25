@@ -50,7 +50,7 @@ ANSWERS = (WRAP_UNSUPPORTED, WRAP_INVALID, WRAP_FAILED, CONTENT_INVALID, CONTENT
            CONTENT_AUTH_FAILED, INVALID_INPUT, KEY_UNUSABLE, KEY_MISMATCH)
 
 STEPS = ("address", "input", "own key", "version", "purpose", "suite", "length and spelling", "text version",
-         "text size", "point", "context", "seal", "text framing", "text seal", "block")
+         "text size", "text hash", "point", "context", "seal", "text framing", "text seal", "block")
 
 Refused = v3.Refused
 
@@ -363,7 +363,7 @@ _FIRST_CHARACTERS = re.compile(r"[A-Za-z0-9+/]{11}")
 def _first_bytes(text: str) -> bytes:
     """The header, from the first 11 characters alone: the version is judged before the rest is read. Each of them is
     of the alphabet, or there is no header; none is passed over."""
-    first = text[:11]
+    first = text[:11] if isinstance(text, str) else ""
     if not _FIRST_CHARACTERS.fullmatch(first):
         return b""
     return base64.b64decode(first + "A")[:HEADER_BYTES]
@@ -380,11 +380,19 @@ def decode_wrap(text: str) -> bytes:
 
 
 def _check_own_key(part: Part, suite: int, own_key, stored_public_key: bytes | None) -> None:
-    """A key of the stated suite's type, and the one the server keeps for the person, where the caller knows that."""
+    """A key of the stated suite's type, and the one the server keeps for the person, where the caller knows that. A
+    suite the kind does not have asks for no type, and neither does the hybrid one of a reader with a P-384 key: the
+    step of the suite answers both."""
+    if suite not in (part.p384_suite, part.hybrid_suite) or _of_a_later_page(part, suite, own_key):
+        return
     if not isinstance(own_key, OwnHybrid if suite == part.hybrid_suite else bytes):
         raise Refused(KEY_UNUSABLE, "own key", "no key of the type the suite is for")
     if stored_public_key is not None and suite == part.hybrid_suite and own_key.public_key != stored_public_key:
         raise Refused(KEY_MISMATCH, "own key", "not the key the server keeps")
+
+
+def _of_a_later_page(part: Part, suite: int, own_key) -> bool:
+    return suite == part.hybrid_suite and isinstance(own_key, bytes)
 
 
 def open_wrap(part_name: str, suite: int, text: str, subject_id: str, recipient_id: str, revision: int, own_key,
@@ -414,6 +422,8 @@ def open_wrap(part_name: str, suite: int, text: str, subject_id: str, recipient_
         if listed is not None and listed[1] != "reserved":
             raise Refused(WRAP_INVALID, "suite", "not a suite of this kind")
         raise Refused(WRAP_UNSUPPORTED, "suite", "a suite this build does not have")
+    if _of_a_later_page(part, suite, own_key):
+        raise Refused(WRAP_UNSUPPORTED, "suite", "a wrap for a kind of key this reader does not have")
     hybrid = suite == part.hybrid_suite
     try:
         blob = decode_wrap(text)
@@ -526,32 +536,41 @@ def open_text(part_name: str, key: bytes, sealed: bytes, subject_id: str, recipi
 
 
 # ----------------------------------------------------------------------------------------------------------------
-# 6. The key in a link's address
+# 6. A link's address
 # ----------------------------------------------------------------------------------------------------------------
 
-ADDRESS_KEY_CHARS = 43
-_ADDRESS_KEY = re.compile(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]")
+ADDRESS_KEY_CHARS = 64
+ADDRESS_HASH_BYTES = 16
+_ADDRESS_KEY = re.compile(r"[A-Za-z0-9_-]{64}")
 
 
-def address_key(key: bytes) -> str:
-    return base64.urlsafe_b64encode(_check_key(key)).decode("ascii").rstrip("=")
+def address_key(key: bytes, sealed_hash: bytes) -> str:
+    """The part of a link's address after the ``#``: K, then the first bytes of the hash of the text it opens."""
+    return base64.urlsafe_b64encode(_check_key(key) + sealed_hash[:ADDRESS_HASH_BYTES]).decode("ascii")
 
 
-def read_address_key(text: str) -> bytes:
-    """K, from the part of a link's address after the ``#``, in its one spelling."""
+def read_address_key(text: str) -> tuple[bytes, bytes]:
+    """K and the 16 bytes of the text's hash, from the part of a link's address after the ``#``."""
     if not isinstance(text, str) or not _ADDRESS_KEY.fullmatch(text):
-        raise Refused(INVALID_INPUT, "address", "not 43 characters in the one spelling")
-    return base64.urlsafe_b64decode(text + "=")
+        raise Refused(INVALID_INPUT, "address", "not 64 characters of the alphabet of addresses")
+    raw = base64.urlsafe_b64decode(text)
+    return raw[:32], raw[32:]
 
 
 # ----------------------------------------------------------------------------------------------------------------
 # A whole note, a whole link
 # ----------------------------------------------------------------------------------------------------------------
 
+def _check_bytes(sealed) -> None:
+    if not isinstance(sealed, bytes):
+        raise Refused(INVALID_INPUT, "input", "a sealed text is bytes")
+
+
 def open_note(suite: int, wrap: str, sealed: bytes, note_id: str, owner_id: str, revision: int, own_key, *,
               generation: int | None = None, stored_public_key: bytes | None = None) -> dict:
     """A note's fields: the wrap, over the hash of the bytes that came, then the sealed text, then the block. All of
     it, or a refusal."""
+    _check_bytes(sealed)
     key = open_wrap("note", suite, wrap, note_id, owner_id, revision, own_key,
                     lambda: text_hash(check_sealed(sealed)), generation=generation,
                     stored_public_key=stored_public_key)
@@ -559,22 +578,26 @@ def open_note(suite: int, wrap: str, sealed: bytes, note_id: str, owner_id: str,
 
 
 def open_link(address: str, sealed: bytes, link_id: str) -> dict:
-    """What whoever has a link's address reads."""
-    key = read_address_key(address)
+    """What whoever has a link's address reads: the text the address was made for, or nothing."""
+    _check_bytes(sealed)
+    key, hash_start = read_address_key(address)
     try:
         v3.uuid_text(link_id)
     except ValueError as exc:
         raise Refused(INVALID_INPUT, "input", "the stated link id is no UUID") from exc
+    if text_hash(check_sealed(sealed))[:ADDRESS_HASH_BYTES] != hash_start:
+        raise Refused(CONTENT_AUTH_FAILED, "text hash", "another text than the address names")
     return open_text("link", key, sealed, link_id, None, 1)
 
 
 def open_link_key(suite: int, wrap: str, sealed_hash: bytes, link_id: str, owner_id: str, revision: int, own_key, *,
                   generation: int | None = None, stored_public_key: bytes | None = None) -> str:
-    """The address key of a link, from the copy its owner keeps and the hash of the link's text."""
+    """What stands after the ``#`` of a link's address, from the copy its owner keeps and the hash of its text."""
     if len(sealed_hash) != TEXT_HASH_BYTES:
         raise Refused(INVALID_INPUT, "input", "a SHA-384 is 48 bytes")
-    return address_key(open_wrap("link", suite, wrap, link_id, owner_id, revision, own_key, lambda: sealed_hash,
-                                 generation=generation, stored_public_key=stored_public_key))
+    key = open_wrap("link", suite, wrap, link_id, owner_id, revision, own_key, lambda: sealed_hash,
+                    generation=generation, stored_public_key=stored_public_key)
+    return address_key(key, sealed_hash)
 
 
 # ----------------------------------------------------------------------------------------------------------------

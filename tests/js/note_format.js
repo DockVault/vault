@@ -46,6 +46,10 @@ const hex = value => Uint8Array.from(Buffer.from(joined(value), 'hex'));
 const b64 = bytes => Buffer.from(bytes).toString('base64');
 const fromB64 = value => Uint8Array.from(Buffer.from(value, 'base64'));
 
+const pemOf = bytes => `-----BEGIN PRIVATE KEY-----\n${b64(bytes)}\n-----END PRIVATE KEY-----`;
+const raw384 = (bytes, extractable = true) => webcrypto.subtle.importKey('raw', bytes,
+    { name: 'ECDH', namedCurve: 'P-384' }, extractable, []);
+
 const keys = new Map();
 async function keyOf(name) {
     if (!keys.has(name)) {
@@ -54,8 +58,8 @@ async function keyOf(name) {
         keys.set(name, k.type === 'hybrid'
             ? { privateKey: await lib.hybridKeyFromSeed(hex(k.seed), publicBytes), publicBytes }
             : {
-                privateKey: await webcrypto.subtle.importKey('pkcs8', hex(k.pkcs8),
-                    { name: 'ECDH', namedCurve: 'P-384' }, false, ['deriveBits', 'deriveKey']),
+                privateKey: await lib.importPrivateKeyPEM(pemOf(hex(k.pkcs8)), false),
+                pkcs8: hex(k.pkcs8), publicBytes,
                 publicKey: await webcrypto.subtle.importKey('raw', publicBytes,
                     { name: 'ECDH', namedCurve: 'P-384' }, true, []),
             });
@@ -65,8 +69,8 @@ async function keyOf(name) {
 
 /** The reader a vector's inputs describe: a key named null is no key. */
 async function readerOf(given) {
-    const { privateKey, publicKey } = given.recipient_key ? await keyOf(given.recipient_key) : {};
-    return { privateKey, publicKey, suiteId: given.suite, recipientGeneration: given.recipient_generation,
+    const { privateKey } = given.recipient_key ? await keyOf(given.recipient_key) : {};
+    return { privateKey, suiteId: given.suite, recipientGeneration: given.recipient_generation,
         storedPublicKey: given.stored_public_key ? (await keyOf(given.stored_public_key)).publicBytes : undefined };
 }
 
@@ -132,7 +136,7 @@ async function refused() {
 async function seal(entry, change = {}) {
     const c = { ...entry.content, ...(change.content || {}) };
     const given = { ...entry.inputs, ...(change.inputs || {}) };
-    const own = change.own === undefined ? await keyOf(OWNER) : change.own;
+    const own = change.own === undefined ? { privateKey: (await keyOf(OWNER)).privateKey } : change.own;
     const words = { title: joined(c.title), text: joined(c.text), message: joined(c.message) };
     if (entry.part === 'note') {
         return lib.sealNote(words, { noteId: given.subject_id, ownerId: given.recipient_id,
@@ -149,19 +153,109 @@ async function writer() {
     const text = new Uint8Array(600);
     const wrap = (kind, options, bytes = text) => refusalOf(
         () => lib._sealWrapV4(kind, new Uint8Array(32), options, bytes, 'sealNote'));
-    out['a suite of another kind'] = await wrap('note', { suiteId: '0x0271' });
-    out['a kind there is not'] = await wrap('direct', {});
     const own = await keyOf(OWNER);
+    const whole = { subjectId: note.inputs.subject_id, recipientId: note.inputs.recipient_id, revision: 1,
+        ownKey: { privateKey: own.privateKey } };
+    out['nothing wrong with it'] = await wrap('note', whole);
+    out['a suite of another kind'] = await wrap('note', { ...whole, suiteId: '0x0271' });
+    out['a kind there is not'] = await wrap('direct', whole);
     const { publicBytes, privateKey: hybrid } = await keyOf(HYBRID);
-    out['a wrap for a hash and no text'] = await wrap('note', { ownKey: own }, await lib._textHash('wrap.note', text)
-        .then(hash => Array.from(hash)));
-    // Whose key it is sealed with: both halves of one's own P-384 pair, and nothing in its place.
-    const unusable = { 'no key': null, 'the public half alone': own.publicKey, 'a private half alone':
-        { privateKey: own.privateKey }, 'a public half for a private': { ...own, privateKey: own.publicKey },
-    'a hybrid key': { privateKey: hybrid, publicKey: publicBytes, suiteId: '0x0262', recipientGeneration: 7 } };
+    out['a wrap for a hash and no text'] = await wrap('note', whole,
+        Array.from(await lib._textHash('wrap.note', text)));
+    const unusable = { 'no key': null, 'the public half alone': own.publicKey,
+        'a public half for a private': { privateKey: own.publicKey },
+        'a hybrid key': { privateKey: hybrid, publicKey: publicBytes, suiteId: '0x0262', recipientGeneration: 7 },
+        ...await foreign() };
     for (const [name, value] of Object.entries(unusable)) {
         out[name] = await refusalOf(() => seal(note, { own: value }));
+        out[name + ', for a link'] = await refusalOf(() => seal(caseOf('a link'), { own: value }));
     }
+    return out;
+}
+
+/** The owner's private key beside a public half that is not the one the library worked out from it. */
+async function foreign() {
+    const { privateKey, publicBytes, pkcs8 } = await keyOf(OWNER);
+    const P = (1n << 384n) - (1n << 128n) - (1n << 96n) + (1n << 32n) - 1n;
+    const y = P - BigInt('0x' + Buffer.from(publicBytes.subarray(49)).toString('hex'));
+    const otherY = Uint8Array.from([...publicBytes.subarray(0, 49),
+        ...Buffer.from(y.toString(16).padStart(96, '0'), 'hex')]);
+    const usages = ['deriveBits'];
+    return {
+        "the server's public half": { privateKey, publicKey: (await keyOf(OTHER)).publicKey },
+        'the point with the other y': { privateKey, publicKey: await raw384(otherY) },
+        'a public half that cannot be read out': { privateKey, publicKey: await raw384(publicBytes, false) },
+        'the private key again as its public half': { privateKey, publicKey: privateKey },
+        'a private key from elsewhere': { privateKey: await webcrypto.subtle.importKey('pkcs8', pkcs8,
+            { name: 'ECDH', namedCurve: 'P-384' }, false, usages) },
+        'a private key of another curve': { privateKey: (await webcrypto.subtle.generateKey(
+            { name: 'ECDH', namedCurve: 'P-256' }, false, usages)).privateKey },
+        'a private key that may be read out': { privateKey: await lib.importPrivateKeyPEM(pemOf(pkcs8), true) },
+    };
+}
+
+/** Whose public key stands in a wrap. The first is the attack itself: a wrap made with no private key of the owner. */
+async function whose() {
+    const note = caseOf('a short note');
+    const link = caseOf('a link');
+    const { privateKey, publicBytes } = await keyOf(OWNER);
+    const server = await keyOf(OTHER);
+    const out = {};
+    for (const [name, own] of Object.entries(await foreign())) {
+        const { inputs } = note;
+        out[name] = [await refusalOf(() => lib.openNote(
+            { sealedKey: joined(inputs.wrap), sealedText: sealedOf(note, {}) },
+            { noteId: inputs.subject_id, ownerId: inputs.recipient_id, revision: inputs.revision }, own)),
+        await refusalOf(async () => lib.openNoteLinkKey(joined(link.inputs.wrap),
+            await lib.noteTextHash(sealedOf(link, {})),
+            { linkId: link.inputs.subject_id, ownerId: link.inputs.recipient_id }, own))];
+    }
+    const mine = lib.ownPublicKey(privateKey);
+    out.worked = b64(new Uint8Array(await webcrypto.subtle.exportKey('raw', mine))) === b64(publicBytes);
+    out.named = (await seal(note, { own: { privateKey, publicKey: mine } })).sealedKey.length;
+    // A wrap made with the server's private key and the owner's public one: it opens for a reader who takes the
+    // server's public key for their own.
+    const given = { subjectId: note.inputs.subject_id, recipientId: note.inputs.recipient_id, revision: 1 };
+    const text = sealedOf(note, {});
+    const kem = lib._crypto().kem('wrap.note');
+    lib._ownPair = () => ({ publicKey: mine });
+    lib._v4WrapKey = async function (wrap, context, agreed, oneTimePoint, own, hash) {
+        const S = new Uint8Array(await kem.decapsulate(server.privateKey, mine));
+        return this._deriveV2WrappingKey(wrap.use, this._concatBytes([new Uint8Array(agreed), S]),
+            this._concatBytes([new TextEncoder().encode(wrap.label), new Uint8Array(1), context, oneTimePoint,
+                server.publicBytes, server.publicBytes, hash]));
+    };
+    const forged = await lib._sealWrapV4('note', new Uint8Array(32), given, text, 'sealNote');
+    delete lib._ownPair;
+    delete lib._v4WrapKey;
+    const open = own => refusalOf(() => lib._openWrapV4('note', forged, { ...given, ownKey: own },
+        use => lib._textHash(use, text), 'openNote'));
+    const fooled = { privateKey, publicKey: server.publicKey };
+    out.forged = [await open({ privateKey }), await open(fooled)];
+    lib._ownPair = own => own;
+    out.control = await open(fooled);
+    delete lib._ownPair;
+    return out;
+}
+
+/** A browser that cannot do one step says so; it says nothing of the note. */
+async function cannot() {
+    const note = caseOf('a short note');
+    const out = {};
+    const unavailable = () => { throw new Library.CryptoError('CRYPTO_UNAVAILABLE', 'provider.x'); };
+    const providers = lib._crypto();
+    const noOpening = { ...providers, aead: (use) => {
+        const real = providers.aead(use);
+        return String(use).startsWith('wrap.note') ? { ...real, open: async () => unavailable() } : real;
+    } };
+    lib._importRawPublicKey = async () => unavailable();
+    out['the point'] = await refusalOf(() => call('note', note));
+    out['the reading back'] = await refusalOf(() => seal(note));
+    delete lib._importRawPublicKey;
+    lib._crypto = () => noOpening;
+    out['the opening'] = await refusalOf(() => call('note', note));
+    delete lib._crypto;
+    out['after that'] = await refusalOf(() => call('note', note));
     return out;
 }
 
@@ -216,7 +310,8 @@ async function fresh() {
     const wraps = [];
     for (let i = 0; i < 2; i++) {
         wraps.push(fromB64(await lib._sealWrapV4('note', new Uint8Array(32).fill(7),
-            { subjectId, recipientId, revision, ownKey: await keyOf(OWNER) }, two[0].sealedText, 'sealNote')));
+            { subjectId, recipientId, revision, ownKey: { privateKey: (await keyOf(OWNER)).privateKey } },
+            two[0].sealedText, 'sealNote')));
     }
     const parts = (from, to) => new Set(wraps.map(w => b64(w.subarray(from, to)))).size;
     return { keys: new Set(drawn).size, drawn: drawn.length, wraps: new Set(two.map(o => o.sealedKey)).size,
@@ -264,6 +359,14 @@ async function left() {
             kdf: use => spied('kdf', providers.kdf(use), {}, ['derive', 'deriveKey']),
         };
         lib._crypto = () => set;
+        // The copy of the seed that the pre-shared key is worked out from never leaves the provider: it is seen where
+        // the platform is given it.
+        const { subtle } = webcrypto;
+        const importKey = subtle.importKey;
+        subtle.importKey = function (format, bytes, algorithm, ...rest) {
+            if (algorithm === 'HKDF' && /pskOf/.test(new Error().stack)) keep('the seed of a pre-shared key', bytes);
+            return importKey.call(subtle, format, bytes, algorithm, ...rest);
+        };
         const spy = (method, look) => {
             const inner = lib[method];
             lib[method] = function (...args) {
@@ -275,8 +378,8 @@ async function left() {
         spy('_randomBytes', (got, [n]) => { if (n === 32) keep('the key drawn', got); });
         spy('_noteBlock', got => keep('the block made', got));
         spy('_readNoteBlock', () => {});
-        spy('_arrayBufferToBase64', (got, [bytes]) => { if (bytes.byteLength === 32) keep('the key spelled', bytes); });
-        spy('_base64ToArrayBuffer', (got) => { if (got.byteLength === 32) keep('the key of an address', got); });
+        spy('_arrayBufferToBase64', (got, [bytes]) => { if (bytes.byteLength === 48) keep('the key spelled', bytes); });
+        spy('_base64ToArrayBuffer', (got) => { if (got.byteLength === 48) keep('the key of an address', got); });
         const read = lib.decryptFileV2;
         lib.decryptFileV2 = async function (...args) {
             const got = await read.apply(this, args);
@@ -285,6 +388,7 @@ async function left() {
         };
         let ended = 'well';
         await run().catch((error) => { ended = `${error.code} @ ${error.operation}`; });
+        delete subtle.importKey;
         for (const method of ['_crypto', '_randomBytes', '_noteBlock', '_readNoteBlock', '_arrayBufferToBase64',
             '_base64ToArrayBuffer', 'decryptFileV2']) delete lib[method];
         out[name] = { ended, looked: [...new Set(held.map(([what]) => what))].sort(),
@@ -314,9 +418,12 @@ async function left() {
 function spelled() {
     const key = VECTORS.cases.find(c => c.part === 'link').inputs.address_key;
     const wrap = joined(VECTORS.cases[0].inputs.wrap);
+    const other = fromB64(wrap);
+    other[0] ^= 1;
     return {
-        keys: [key, key.slice(1), key + 'A', '', null, 7, [key], ' ' + key.slice(1)].map(k => lib.isNoteLinkKey(k)),
-        suites: [wrap, wrap.slice(0, 11), wrap.slice(0, 10), '', null, '!!!!', 'A'.repeat(220), ' ' + wrap,
+        keys: [key, key.slice(1), key + 'A', '', null, 7, [key], ' ' + key.slice(1), key.slice(0, 43)]
+            .map(k => lib.isNoteLinkKey(k)),
+        suites: [wrap, wrap.slice(0, 11), wrap.slice(0, 10), b64(other), '', null, '!!!!', 'A'.repeat(220), ' ' + wrap,
             b64(Uint8Array.from([0x44, 0x56, 0x5a, 0x32, 2, 6, 0, 0, 1, 2, 3])),
             b64(Uint8Array.from([0x44, 0x56, 0x5a, 0x32, 5, 8, 2, 0x61, 1, 2, 3]))].map(w => lib.noteWrapSuite(w)),
     };
@@ -330,7 +437,7 @@ async function given() {
     const linkId = link.inputs.subject_id;
     const bytes = sealedOf(note, {});
     const open = sealedText => lib.openNote({ sealedKey: joined(note.inputs.wrap), sealedText },
-        { noteId, ownerId, revision }, keys.get(OWNER));
+        { noteId, ownerId, revision }, { privateKey: keys.get(OWNER).privateKey });
     await keyOf(OWNER);
     const wrong = { 'its base64': b64(bytes), 'a list': Array.from(bytes), 'none': undefined, 'a number': 7,
         'another view': new Uint16Array(300) };
@@ -340,7 +447,9 @@ async function given() {
             await refusalOf(() => lib.openNoteLink(value, link.inputs.address_key, { linkId })),
             await refusalOf(() => lib.noteTextHash(value))];
     }
-    const own = await keyOf(OWNER);
+    const own = { privateKey: (await keyOf(OWNER)).privateKey };
+    const inside = new Uint8Array(bytes.length + 9);
+    inside.set(bytes, 5);
     const from = Date.now();
     const plain = await lib.sealNote({ title: 'a', text: 'b' }, { noteId, ownerId, revision }, own);
     const shared = await lib.sealNoteLink({ title: 'a', text: 'b' }, { linkId, ownerId }, own);
@@ -348,7 +457,10 @@ async function given() {
     const read = await lib.openNote(plain, { noteId, ownerId, revision }, own);
     const visited = await lib.openNoteLink(shared.sealedText, shared.key, { linkId });
     const now = one => one.savedAt >= from && one.savedAt <= to;
-    return { refusals, buffer: (await open(bytes.slice().buffer)).title === joined(note.content.title),
+    const above = new Uint8Array(lib.NOTE_MAX_SEALED + 1);
+    return { refusals, above: await refusalOf(() => lib.noteTextHash(above)),
+        view: (await open(inside.subarray(5, 5 + bytes.length))).title === joined(note.content.title),
+        buffer: (await open(bytes.slice().buffer)).title === joined(note.content.title),
         now: [now(read), now(visited)], message: visited.message,
         hash: await refusalOf(
             () => lib.openNoteLinkKey(shared.ownerKey, new Uint8Array(47), { linkId, ownerId }, own)) };
@@ -369,7 +481,8 @@ async function lenient() {
     };
     const sealedText = sealedOf({ inputs }, {});
     const answer = await refusalOf(async () => lib.openNote({ sealedKey: b64(wrap), sealedText },
-        { noteId: inputs.subject_id, ownerId: inputs.recipient_id, revision: inputs.revision }, await keyOf(OWNER)));
+        { noteId: inputs.subject_id, ownerId: inputs.recipient_id, revision: inputs.revision },
+        { privateKey: (await keyOf(OWNER)).privateKey }));
     delete lib._importRawPublicKey;
     return { answer, asked };
 }
@@ -396,16 +509,16 @@ async function readBack() {
     }, note);
     await withOther('a wrap changed', '_sealWrapV4', got => got.slice(0, 200) + 'AAAA' + got.slice(204), note);
     await withOther('another message in a link', 'openNoteLink', got => ({ ...got, message: 'x' }), link);
+    await withOther('another title in a link', 'openNoteLink', got => ({ ...got, title: 'x' }), link);
+    await withOther('another text in a link', 'openNoteLink', got => ({ ...got, text: 'x' }), link);
+    await withOther('another time in a link', 'openNoteLink', got => ({ ...got, savedAt: got.savedAt + 1 }), link);
     await withOther('another key for the owner of a link', 'openNoteLinkKey', () => link.inputs.address_key, link);
-    const { publicKey } = await keyOf(OTHER);
-    out['a public key of somebody else'] = await refusalOf(
-        async () => seal(note, { own: { privateKey: (await keyOf(OWNER)).privateKey, publicKey } }));
     return out;
 }
 
 (async () => ({ opened: await opened(), refused: await refused(), writer: await writer(), waited: await waited(),
     sealed: await sealed(), fresh: await fresh(), left: await left(), spelled: spelled(), given: await given(),
-    readBack: await readBack(), lenient: await lenient() }))()
+    readBack: await readBack(), whose: await whose(), cannot: await cannot(), lenient: await lenient() }))()
     .then(out => process.stdout.write(JSON.stringify(out)), (error) => {
         process.stderr.write(String(error && error.stack));
         process.exit(1);

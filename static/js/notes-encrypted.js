@@ -10,9 +10,9 @@
  * note, or another one under the same number, is told by it. It says nothing of what is in a note, and only a note that
  * opened is written down: a number alone could be any.
  *
- * No text is ever encrypted for a public key the server just named. holdKey() is called with the key the unlock
- * compared with the account's private key, and only that one is used. Writing needs the private key too, which this
- * file never keeps: it is given to each call, and a lock takes it away.
+ * No text is ever encrypted for a public key the server named: the library works it out from the private key. holdKey()
+ * is called with that same key, for its hash alone. The private key, which writing needs too, this file never keeps: it
+ * is given to each call, and a lock takes it away.
  *
  * Uses eccLib() of app.js at call time; loaded before it.
  */
@@ -26,8 +26,8 @@ const EncryptedNotes = (() => {
     const TITLE_MOST = 255;
 
     let account = null;             // the id of the person whose notes these are
-    let publicKey = null;           // their P-384 key, checked at the unlock
-    let keyHash = '';               // its SHA-384 in hex, by which the server says which key a note is for
+    let keyHash = '';               // the SHA-384 of their public key in hex, by which the server says which key a
+                                    // note is for; '' until the first unlock
     let turn = 0;                   // raised by every forget(): work begun before it drops what it finds
     // note id -> {revision, wrap, hash, title, body, savedAt} or {revision, wrap, failed: code}. `wrap`, the note's
     // wrapped key, is another one at each save; `hash` is of the encrypted text.
@@ -73,13 +73,12 @@ const EncryptedNotes = (() => {
 
     // ---- keys ---------------------------------------------------------------------------------------------------
 
-    // `pem`: the public key the unlock compared with the private key it opened.
+    // `pem`: the public key, as the unlock worked it out from the private key it opened.
     async function holdKey(pem, accountId) {
         const key = await eccLib().importPublicKeyPEM(pem);
         const hash = await digest('SHA-384', await crypto.subtle.exportKey('raw', key));
         if (account !== String(accountId)) opened.clear();
         account = String(accountId);
-        publicKey = key;
         keyHash = hash;
     }
 
@@ -91,7 +90,6 @@ const EncryptedNotes = (() => {
 
     function signedOut() {
         forget();
-        publicKey = null;
         keyHash = '';
         account = null;
     }
@@ -174,8 +172,10 @@ const EncryptedNotes = (() => {
         } catch (_) {
             throw Object.assign(new Error('not base64'), { code: 'CONTENT_INVALID' });
         }
+        // The suite the wrap names: one this page has no key for is a later page's, and is said to be that.
+        const suiteId = eccLib().noteWrapSuite(sealed.key) || undefined;
         const read = await eccLib().openNote({ sealedKey: sealed.key, sealedText },
-            { noteId: id, ownerId: account, revision }, { privateKey, publicKey });
+            { noteId: id, ownerId: account, revision }, { privateKey, suiteId });
         const hash = await digest('SHA-256', sealedText);
         return { title: read.title, body: read.text, savedAt: read.savedAt, hash };
     }
@@ -253,17 +253,17 @@ const EncryptedNotes = (() => {
         return { title: name, body: text };
     }
 
-    const canSeal = () => !!publicKey;
+    const canSeal = () => !!keyHash;
 
     // The note encrypted by its owner for themselves as revision `revision`: `sealed`, {key, text, key_sha384} for a
     // request, and `hash`, of the encrypted text. The library has opened it again and found the same words
     // (sealNote); where it could not, this rejects and there is nothing to send. `savedAt`: when the words were
     // written, now where it is left out.
     async function seal({ title, body }, id, revision, privateKey, savedAt) {
-        if (!publicKey || !privateKey) throw new Error('Unlock your encryption key first.');
+        if (!keyHash || !privateKey) throw new Error('Unlock your encryption key first.');
         const mine = turn;
         const made = await eccLib().sealNote({ title, text: body },
-            { noteId: id, ownerId: account, revision, savedAt }, { privateKey, publicKey });
+            { noteId: id, ownerId: account, revision, savedAt }, { privateKey });
         return { sealed: { key: made.sealedKey, text: base64Of(made.sealedText), key_sha384: keyHash },
             hash: await digest('SHA-256', made.sealedText), turn: mine };
     }

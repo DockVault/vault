@@ -36,8 +36,12 @@ WORDS = {"title": "\u0394\u03bf\u03ba\u03b9\u03bc\u03ae", "text": "line\n\U0001f
 STEP = {
     "version": r"version", "purpose": r"purpose", "suite": r"suite", "length and spelling": r"header-and-length",
     "point": r"(point|kem-output)", "context": r"context", "seal": r"open", "address": r"key", "input": r"context",
-    "own key": r"own-key", "text version": r"text-version", "text size": r"length", "block": r"block",
+    "own key": r"own-key", "text version": r"text-version", "text size": r"length", "text hash": r"text-hash",
+    "block": r"block",
 }
+FOREIGN = ("the server's public half", "the point with the other y", "a public half that cannot be read out",
+           "the private key again as its public half", "a private key from elsewhere", "a private key of another curve",
+           "a private key that may be read out")
 CALLED = {"note": "openNote", "link": "openNoteLink", "link-key": "openNoteLinkKey"}
 
 
@@ -124,8 +128,33 @@ def test_the_page_refuses_every_refusal_with_its_answer_at_its_step(seen):
 def test_the_page_writes_nothing_it_could_not_read_back(seen):
     names = {r["name"] for r in REFUSALS["writer_refusals"]}
     assert names <= set(seen["writer"]) and len(names) >= 12
-    assert {"no key", "the public half alone", "a hybrid key", "a wrap for a hash and no text"} <= set(seen["writer"])
-    assert {name: got for name, got in seen["writer"].items() if not got.startswith("INVALID_INPUT @ sealNote")} == {}
+    writer = dict(seen["writer"])
+    assert writer.pop("nothing wrong with it") == "nothing refused"
+    assert (writer.pop("a wrap for a hash and no text"), writer.pop("a suite of another kind")) == (
+        "INVALID_INPUT @ sealNote.sealedText", "INVALID_INPUT @ sealNote.suite")
+    whose = {"no key", "the public half alone", "a hybrid key", *FOREIGN}
+    assert {writer.pop(name) for name in whose} == {"INVALID_INPUT @ sealNote.own-key"}
+    assert {writer.pop(name + ", for a link") for name in whose} == {"INVALID_INPUT @ sealNoteLink.own-key"}
+    assert {name: got for name, got in writer.items() if not got.startswith("INVALID_INPUT @ sealNote")} == {}
+
+
+def test_the_public_half_is_the_private_keys_own_and_no_other_is_taken(seen):
+    """Mutations: the public half taken from the caller, or not compared with the one worked out. The server can work
+    out what the owner's key agrees on with a point of the server's: a wrap made so opens for whoever takes that point
+    for the owner's (the control), and for nobody else."""
+    whose = dict(seen["whose"])
+    assert whose.pop("control") == "nothing refused"
+    assert whose.pop("forged") == ["WRAP_FAILED @ openNote.open", "KEY_UNUSABLE @ openNote.own-key"]
+    assert whose.pop("worked") is True and whose.pop("named") == 220
+    assert whose == {name: ["KEY_UNUSABLE @ openNote.own-key", "KEY_UNUSABLE @ openNoteLinkKey.own-key"]
+                     for name in FOREIGN}
+
+
+def test_a_browser_that_cannot_says_nothing_of_the_note(seen):
+    """Mutations: any of the three places that let an unavailable step through turned into a verdict on the wrap."""
+    cannot = dict(seen["cannot"])
+    assert cannot.pop("after that") == "nothing refused" and len(cannot) == 3
+    assert {got.split(" @ ")[0] for got in cannot.values()} == {"CRYPTO_UNAVAILABLE"}, cannot
 
 
 def test_the_page_opens_what_another_implementation_seals_now(seen):
@@ -154,7 +183,7 @@ def test_another_implementation_opens_what_the_page_seals_now(seen):
                           **{k: ref.joined(case["content"][k]) for k in ("title", "text", "message")}}, case["name"]
         # The smallest block, in chunks of 1 MiB.
         assert len(sealed) == case["sealed_length"] and sealed[8:12] == (1 << 20).to_bytes(4, "big")
-        assert one.get("key") == (ref.address_key(key) if part == "link" else None)
+        assert one.get("key") == (ref.address_key(key, ref.text_hash(sealed)) if part == "link" else None)
         hybrid = one["hybrid"]
         assert ref.open_wrap(part, row.hybrid_suite, hybrid["wrap"], *ids, KEYS[hybrid["recipient_key"]],
                              lambda: ref.text_hash(sealed),
@@ -183,16 +212,17 @@ def test_no_key_and_no_text_stays_in_memory(seen):
     assert looked["a note whose wrap does not open"] == wrap
     assert looked["a note whose text does not open"] == opened
     assert looked["a hybrid wrap sealed"] == {"hybridKem.pskOf", "hybridKem.encapsulate", "kdf.derive",
-                                              "kdf.deriveKey", "the key drawn"}
-    assert looked["a hybrid note opened"] >= {"hybridKem.pskOf", "hybridKem.decapsulate", "aead.open", "kdf.derive"}
+                                              "kdf.deriveKey", "the key drawn", "the seed of a pre-shared key"}
+    assert looked["a hybrid note opened"] >= {"hybridKem.pskOf", "hybridKem.decapsulate", "aead.open", "kdf.derive",
+                                              "the seed of a pre-shared key"}
     assert looked["a link sealed"] >= looked["a note sealed"] | {"the key spelled", "the key of an address"}
     assert looked["a link opened"] >= {"the key of an address", "aead.open", "the block read"}
     assert looked["the key of a link"] == wrap | {"aead.open", "the key spelled"}
 
 
 def test_a_links_key_and_a_wraps_suite_are_told_from_their_text(seen):
-    assert seen["spelled"] == {"keys": [True] + [False] * 7,
-                               "suites": [CASES["cases"][0]["inputs"]["suite"]] * 2 + [None] * 8}
+    assert seen["spelled"] == {"keys": [True] + [False] * 8,
+                               "suites": [CASES["cases"][0]["inputs"]["suite"]] * 2 + [None] * 9}
 
 
 def test_the_readers_take_bytes_and_a_writer_fills_in_the_time_and_an_empty_message(seen):
@@ -201,13 +231,14 @@ def test_the_readers_take_bytes_and_a_writer_fills_in_the_time_and_an_empty_mess
     assert given["refusals"] and all(
         got == ["INVALID_INPUT @ openNote.sealedText", "INVALID_INPUT @ openNoteLink.sealedText",
                 "INVALID_INPUT @ noteTextHash.sealedText"] for got in given["refusals"].values()), given["refusals"]
+    assert given["view"] is True and given["above"] == "CONTENT_INVALID @ noteTextHash.length"
     assert given["buffer"] is True and given["now"] == [True, True] and given["message"] == ""
     assert given["hash"] == "INVALID_INPUT @ openNoteLinkKey.textHash"
 
 
 def test_nothing_is_handed_over_that_does_not_read_as_what_was_given(seen):
     """Mutations: the reading back left out, or one of title, text, message, time or address not compared."""
-    assert len(seen["readBack"]) == 8
+    assert len(seen["readBack"]) == 10
     wrong = {name: got for name, got in seen["readBack"].items()
              if not re.fullmatch(r"CRYPTO_OPERATION_FAILED @ sealNote(Link)?\.read-back", got)}
     assert wrong == {}

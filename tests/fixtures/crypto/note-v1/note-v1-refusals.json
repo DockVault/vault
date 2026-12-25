@@ -700,16 +700,110 @@
       "step": "own key"
     },
     {
-      "name": "a P-384 key for a hybrid suite",
+      "name": "a P-384 key and the hybrid suite stated alone",
       "case": "a short note",
       "call": "note",
-      "wrong": "0262 is stated",
+      "wrong": "the header says 0261",
       "inputs": {
         "suite": "0x0262",
         "recipient_generation": 3
       },
-      "answer": "KEY_UNUSABLE",
-      "step": "own key"
+      "answer": "WRAP_INVALID",
+      "step": "suite"
+    },
+    {
+      "name": "a P-384 key and the hybrid suite in both",
+      "case": "a short note",
+      "call": "note",
+      "wrong": "a later page wrote it, for a key this reader does not have",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQIAmIEdqJtViT9OvMAEm/H79k7MpKAl3Uobng4vV/CI1VJYGW/rRxvx4xPIZGv5ygST8QTYC8N17TgZYAP686V",
+          "tZQMG6TlCelmJU+VFmXMyEEzEZVLMD1lw/tFYu7LMRakErWfOkCDtmynHIO/a8hszN3sYb0FKh8dZub2xoUjHsgvKRz1",
+          "5ROxQR7Kxpsiq9/6Zihmh3YNornlT4Hsd7sN"
+        ],
+        "suite": "0x0262",
+        "recipient_generation": 3
+      },
+      "answer": "WRAP_UNSUPPORTED",
+      "step": "suite"
+    },
+    {
+      "name": "a P-384 key and a link's hybrid suite in both",
+      "case": "a link with a message",
+      "call": "link-key",
+      "wrong": "the same for the owner's copy",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQJAnIEkSpdjuWcnNozUkHzj9oy/6qc7rHnk+adLbIhRQR20y1bBsUQFUCC5Mgp5BcI63iZmurd9BOGrRbXH0OF",
+          "VKD91dW+Vcd2sgDGosdGUvZDU+iMTHJs3k+J5k/eMBDjy43yOfv7k31DYDSr8iWUnGwr4uAqxI0RU4gmcYxL6r3Bg9ZN",
+          "u5CpPN6WX58A16LI6b/75BCUYs3Ng9VdgkAd"
+        ],
+        "suite": "0x0272",
+        "recipient_generation": 3
+      },
+      "answer": "WRAP_UNSUPPORTED",
+      "step": "suite"
+    },
+    {
+      "name": "a hybrid key and a suite of no kind",
+      "case": "a short note",
+      "call": "note",
+      "wrong": "0263 asks for no type of key",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQIAmMEdqJtViT9OvMAEm/H79k7MpKAl3Uobng4vV/CI1VJYGW/rRxvx4xPIZGv5ygST8QTYC8N17TgZYAP686V",
+          "tZQMG6TlCelmJU+VFmXMyEEzEZVLMD1lw/tFYu7LMRakErWfOkCDtmynHIO/a8hszN3sYb0FKh8dZub2xoUjHsgvKRz1",
+          "5ROxQR7Kxpsiq9/6Zihmh3YNornlT4Hsd7sN"
+        ],
+        "suite": "0x0263",
+        "recipient_key": "owner hybrid"
+      },
+      "answer": "WRAP_UNSUPPORTED",
+      "step": "suite"
+    },
+    {
+      "name": "no key and a suite of no kind",
+      "case": "a short note",
+      "call": "note",
+      "wrong": "0263 asks for no type of key",
+      "inputs": {
+        "wrap": [
+          "RFZaMgQIAmMEdqJtViT9OvMAEm/H79k7MpKAl3Uobng4vV/CI1VJYGW/rRxvx4xPIZGv5ygST8QTYC8N17TgZYAP686V",
+          "tZQMG6TlCelmJU+VFmXMyEEzEZVLMD1lw/tFYu7LMRakErWfOkCDtmynHIO/a8hszN3sYb0FKh8dZub2xoUjHsgvKRz1",
+          "5ROxQR7Kxpsiq9/6Zihmh3YNornlT4Hsd7sN"
+        ],
+        "suite": "0x0263",
+        "recipient_key": null
+      },
+      "answer": "WRAP_UNSUPPORTED",
+      "step": "suite"
+    },
+    {
+      "name": "a wrap that is no text",
+      "case": "a short note",
+      "call": "note",
+      "wrong": "null",
+      "inputs": {
+        "wrap": null
+      },
+      "answer": "WRAP_INVALID",
+      "step": "version"
+    },
+    {
+      "name": "version 255 in the alphabet of addresses",
+      "case": "a short note",
+      "call": "note",
+      "wrong": "its first 11 characters are not all of the standard one",
+      "inputs": {
+        "wrap": [
+          "RFZaMv__AmEEdqJtViT9OvMAEm_H79k7MpKAl3Uobng4vV_CI1VJYGW_rRxvx4xPIZGv5ygST8QTYC8N17TgZYAP686V",
+          "tZQMG6TlCelmJU-VFmXMyEEzEZVLMD1lw_tFYu7LMRakErWfOkCDtmynHIO_a8hszN3sYb0FKh8dZub2xoUjHsgvKRz1",
+          "5ROxQR7Kxpsiq9_6Zihmh3YNornlT4Hsd7sN"
+        ]
+      },
+      "answer": "WRAP_INVALID",
+      "step": "version"
     },
     {
       "name": "one byte short",
@@ -3705,6 +3799,26 @@
       "step": "block"
     },
     {
+      "name": "the four bytes DVN2 alone",
+      "case": "a short note",
+      "call": "note",
+      "wrong": "a later layout is told by them",
+      "inputs": {
+        "sealed": [
+          "44565a3202040000001000009ef7595c2649ff0c875b80dd40407625b8cc983be5110c9b8148d711fea2cfc573c1",
+          "3d813d2a7e50409f2c701add34d0"
+        ],
+        "block": "44564e32",
+        "wrap": [
+          "RFZaMgQIAmEEqY7KPQJbz8brI4b5h/gxqaIhxrKgFC4X7WduK/w5z5dWLGjlsUMTawL1UKTg/NufqK2XQ8EX+8FVqTBr",
+          "ZGLfxAIwWf906Y7UOBeWfN0YYq+eW5mQJaYB8OtVMYdRTz/9L8/di2o/2JHyyBW+w9Lx5hcTt1D26FOLRLBGTHPK5Z/5",
+          "SZBpktypJDrSNGdOXJx6NlLcozmwp8nXUrCv"
+        ]
+      },
+      "answer": "CONTENT_UNSUPPORTED",
+      "step": "block"
+    },
+    {
       "name": "a later layout of another size",
       "case": "a short note",
       "call": "note",
@@ -3764,7 +3878,8 @@
           "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
           "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
           "000000000000"
-        ]
+        ],
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7JyPliI79k7_EGfY8NYHF02"
       },
       "answer": "CONTENT_UNSUPPORTED",
       "step": "block"
@@ -3955,7 +4070,8 @@
           "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
           "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
           "000000000000"
-        ]
+        ],
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7JM-SipGF64_52vjU3yRi1G"
       },
       "answer": "CONTENT_INVALID",
       "step": "block"
@@ -5050,7 +5166,8 @@
           "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
           "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
           "000000000000"
-        ]
+        ],
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7LaXoRIu32Txo64N3nTJPz8"
       },
       "answer": "CONTENT_INVALID",
       "step": "block"
@@ -5089,7 +5206,8 @@
           "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
           "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
           "000000000000"
-        ]
+        ],
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7ISD_1gAPr4MPVP8UQNArCw"
       },
       "answer": "CONTENT_INVALID",
       "step": "block"
@@ -5128,7 +5246,8 @@
           "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
           "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
           "000000000000"
-        ]
+        ],
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7JombpXd9BbXETXtrKXtwPR"
       },
       "answer": "CONTENT_INVALID",
       "step": "block"
@@ -5145,23 +5264,23 @@
       "step": "address"
     },
     {
-      "name": "42 characters",
+      "name": "63 characters",
       "case": "a link with a message",
       "call": "link",
       "wrong": "the last one is gone",
       "inputs": {
-        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7"
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7LfJ6u-yy3WhxXSUTZlRwW"
       },
       "answer": "INVALID_INPUT",
       "step": "address"
     },
     {
-      "name": "44 characters",
+      "name": "65 characters",
       "case": "a link with a message",
       "call": "link",
       "wrong": "one more",
       "inputs": {
-        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7IA"
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7LfJ6u-yy3WhxXSUTZlRwWlA"
       },
       "answer": "INVALID_INPUT",
       "step": "address"
@@ -5170,45 +5289,34 @@
       "name": "an address key with padding",
       "case": "a link with a message",
       "call": "link",
-      "wrong": "44 characters, the last one =",
+      "wrong": "68 characters, the last four =",
       "inputs": {
-        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7I="
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7LfJ6u-yy3WhxXSUTZlRwWl===="
       },
       "answer": "INVALID_INPUT",
       "step": "address"
     },
     {
-      "name": "spare bits 01",
+      "name": "the key alone",
       "case": "a link with a message",
       "call": "link",
-      "wrong": "another spelling of the same 32 bytes",
+      "wrong": "43 characters, no hash of the text",
       "inputs": {
-        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7J"
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7I"
       },
       "answer": "INVALID_INPUT",
       "step": "address"
     },
     {
-      "name": "spare bits 10",
+      "name": "the key alone and zeros",
       "case": "a link with a message",
       "call": "link",
-      "wrong": "another spelling of the same 32 bytes",
+      "wrong": "64 characters, the hash's bytes are zero",
       "inputs": {
-        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7K"
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7IAAAAAAAAAAAAAAAAAAAAA"
       },
-      "answer": "INVALID_INPUT",
-      "step": "address"
-    },
-    {
-      "name": "spare bits 11",
-      "case": "a link with a message",
-      "call": "link",
-      "wrong": "another spelling of the same 32 bytes",
-      "inputs": {
-        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7L"
-      },
-      "answer": "INVALID_INPUT",
-      "step": "address"
+      "answer": "CONTENT_AUTH_FAILED",
+      "step": "text hash"
     },
     {
       "name": "a plus sign in the address key",
@@ -5216,7 +5324,7 @@
       "call": "link",
       "wrong": "a character outside the alphabet",
       "inputs": {
-        "address_key": "rMr_9_iFBNzUJthk96-s+6_p40WsrOYPaxWu0aL0A7I"
+        "address_key": "rMr_9_iFBNzUJthk96-s+6_p40WsrOYPaxWu0aL0A7LfJ6u-yy3WhxXSUTZlRwWl"
       },
       "answer": "INVALID_INPUT",
       "step": "address"
@@ -5227,7 +5335,7 @@
       "call": "link",
       "wrong": "a character outside the alphabet",
       "inputs": {
-        "address_key": "rMr_9_iFBNzUJthk96-s/6_p40WsrOYPaxWu0aL0A7I"
+        "address_key": "rMr_9_iFBNzUJthk96-s/6_p40WsrOYPaxWu0aL0A7LfJ6u-yy3WhxXSUTZlRwWl"
       },
       "answer": "INVALID_INPUT",
       "step": "address"
@@ -5238,7 +5346,7 @@
       "call": "link",
       "wrong": "a character outside the alphabet",
       "inputs": {
-        "address_key": "rMr_9_iFBNzUJthk96-s.6_p40WsrOYPaxWu0aL0A7I"
+        "address_key": "rMr_9_iFBNzUJthk96-s.6_p40WsrOYPaxWu0aL0A7LfJ6u-yy3WhxXSUTZlRwWl"
       },
       "answer": "INVALID_INPUT",
       "step": "address"
@@ -5249,7 +5357,7 @@
       "call": "link",
       "wrong": "a character outside the alphabet",
       "inputs": {
-        "address_key": "rMr_9_iFBNzUJthk96-s 6_p40WsrOYPaxWu0aL0A7I"
+        "address_key": "rMr_9_iFBNzUJthk96-s 6_p40WsrOYPaxWu0aL0A7LfJ6u-yy3WhxXSUTZlRwWl"
       },
       "answer": "INVALID_INPUT",
       "step": "address"
@@ -5260,7 +5368,7 @@
       "call": "link",
       "wrong": "a character outside the alphabet",
       "inputs": {
-        "address_key": "rMr_9_iFBNzUJthk96-s\u04106_p40WsrOYPaxWu0aL0A7I"
+        "address_key": "rMr_9_iFBNzUJthk96-s\u04106_p40WsrOYPaxWu0aL0A7LfJ6u-yy3WhxXSUTZlRwWl"
       },
       "answer": "INVALID_INPUT",
       "step": "address"
@@ -5269,9 +5377,9 @@
       "name": "a line end after the address key",
       "case": "a link with a message",
       "call": "link",
-      "wrong": "44 characters",
+      "wrong": "65 characters",
       "inputs": {
-        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7I\n"
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7LfJ6u-yy3WhxXSUTZlRwWl\n"
       },
       "answer": "INVALID_INPUT",
       "step": "address"
@@ -5280,9 +5388,9 @@
       "name": "a line end for the last character",
       "case": "a link with a message",
       "call": "link",
-      "wrong": "43 characters",
+      "wrong": "64 characters",
       "inputs": {
-        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7\n"
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7LfJ6u-yy3WhxXSUTZlRwW\n"
       },
       "answer": "INVALID_INPUT",
       "step": "address"
@@ -5293,7 +5401,7 @@
       "call": "link",
       "wrong": "%2D, as a program may write a hyphen",
       "inputs": {
-        "address_key": "rMr_9_iFBNzUJthk96-s%2Dp40WsrOYPaxWu0aL0A7I"
+        "address_key": "rMr_9_iFBNzUJthk96-s%2Dp40WsrOYPaxWu0aL0A7LfJ6u-yy3WhxXSUTZlRwWl"
       },
       "answer": "INVALID_INPUT",
       "step": "address"
@@ -5326,10 +5434,58 @@
       "call": "link",
       "wrong": "the first byte of K changed",
       "inputs": {
-        "address_key": "rcr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7I"
+        "address_key": "rcr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7LfJ6u-yy3WhxXSUTZlRwWl"
       },
       "answer": "CONTENT_AUTH_FAILED",
       "step": "text seal"
+    },
+    {
+      "name": "another hash in the address",
+      "case": "a link with a message",
+      "call": "link",
+      "wrong": "the last bit of its 16 bytes",
+      "inputs": {
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7LfJ6u-yy3WhxXSUTZlRwWk"
+      },
+      "answer": "CONTENT_AUTH_FAILED",
+      "step": "text hash"
+    },
+    {
+      "name": "another text under a link's key",
+      "case": "a link with a message",
+      "call": "link",
+      "wrong": "sealed for the same link by somebody who has its address",
+      "inputs": {
+        "sealed": [
+          "44565a3202040000001000008298b5c9dda7cfebde87406e048b3ba5d90efb98f70cf7e01af2be06fa18b442df6d",
+          "46393d260ea7de0bd0dfafc1a8684bcf47a5d253d6e3469214b66deacb94afc3e3e3323bd425721d3e6fdeb17789",
+          "63126846986686f7f6c3f860cf7b5ae981ac026ad1f2e3b00ead6f06269e362483eb5e62ad0b4c0582a430a05e80",
+          "a6dc1b9d32c6cdd20896bbbea02ca15a452521b1b019e4c5c150d582a468bd1086d387abff17c19d3e39bfa86e9e",
+          "ca3f86ccaf1581f88594ca6e10cf5a771c9a3f6501c98b78a2740de15b7152d307d727a1dad0fa5338ad330f2c35",
+          "3d536a71c8ebaadb74b7a24983520d3228a260576596c5c485f9eb2ae036f9a56f83d00a56a20adac5e7b07178f3",
+          "e4bbd2910801bb0914d9d7abb4a44a53d71139b051a8bdf3a1fd8ead76517a4e79c75793235ecd787b47f0f22ba5",
+          "c0584ca4a5405d5d2f374960785afb34b4a7ec47c8b437347489a58f7255595840202c1693b0bb3bbdc6beb72151",
+          "347dfa88f15baf2eb3672cbbc25ee5d16fc7fd0edaa582b54c31c36b061a5643fb94a5ca210b0b597eaadc91c01e",
+          "1f134e8fb019a92811d6defc111afb26c6c1d5bb8d30a313aec59d5a97cd188761f52cf6e5ee852f2c96109dc06a",
+          "4b1cff08f29805fd43a83282e6d04a083b8e96715ed7076f4bdafd4cab1641d33be84cd14a9e0a451742f50056d8",
+          "1cd70dc3d60ba3228f27eb09af4551974b6ed0d34487ad4fe99c925182034eacc12dccbb881be085645217dcb699",
+          "cae9eac6333d289b3733aa9d035054d7"
+        ]
+      },
+      "answer": "CONTENT_AUTH_FAILED",
+      "step": "text hash"
+    },
+    {
+      "name": "a bad address and a text above the bound",
+      "case": "a link with a message",
+      "call": "link",
+      "wrong": "the address is looked at first",
+      "inputs": {
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7LfJ6u-yy3WhxXSUTZlRwW",
+        "sealed_zeros_to": 8389001
+      },
+      "answer": "INVALID_INPUT",
+      "step": "address"
     },
     {
       "name": "another link's text",
@@ -5348,7 +5504,7 @@
       "call": "link",
       "wrong": "the address holds the note's K, the text is the note's",
       "inputs": {
-        "address_key": "sFdE2kGvZuM8FR7dgA5EaLLPAwi83NhAw9zok-HHkiY",
+        "address_key": "sFdE2kGvZuM8FR7dgA5EaLLPAwi83NhAw9zok-HHkiZJy_QMoACZsOfLcuxiE-V3",
         "sealed": [
           "44565a3202040000001000005ac75361ba5e31ba1cb64d89fff43bc2b592b37eccdd91b0a59de528b01f3ac4dee2",
           "15f7546be2711737fceecc2fb2380a8265442a77175e80439a7e01fca624d68a4656cfa9ee91941ffbc94592cfe6",
@@ -5427,6 +5583,32 @@
         ]
       },
       "answer": "CONTENT_AUTH_FAILED",
+      "step": "text hash"
+    },
+    {
+      "name": "a link's text changed before its address was made",
+      "case": "a link with a message",
+      "call": "link",
+      "wrong": "its first encrypted byte, and the address names it",
+      "inputs": {
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7I2HkOK-FPn3B8J4QKMYuOd",
+        "sealed": [
+          "44565a320204000000100000a93ee2009c112b10107e2a655a4506044ea4755eee18b45375f7e7e71af6b2f4eb5c",
+          "b70d474d6e810bacd324fac3d37508357db45a160029e60e01b47586c7b655bd4c8d7e008fa414e656863712b3ca",
+          "a27d25efed4d69b3ff3f84687e5e92f6c226dca2f500a74398b4d2239eb52d7897a645fac94de0c65834564f4c8a",
+          "d2254924b7425085d155dec39a5da32fd11c67789c3223d6706c2f11eb6d33c1f1d171f301037d1bcaeb06507a24",
+          "964a4b777b3df53e4e4dde6657dedc8e7a99765a4e2ce1804c449298b37ef4fece34de28b307aa19360a0e1de92f",
+          "eb04b53c693505a2e6cce136ec39339033929b46e0c952b9397edcf92de40ab7997b3c949d1af86991a0e0c69c70",
+          "2b026044fb1c038ddeb5b4cda4358e3b3c7aa9aa4a7422f19a30edb69b0ac8e217ffe5047d17b7a328cde12760c6",
+          "beaa6402c0434cc43f2647adc717815a7bcb61388e35fd7ce126f81adcdbf3a1aa7d81d7c393c36adae024c5eac9",
+          "1127e4e4957ed021aaa7bb3dc3d95999c40ffdc469323ea4fda2ea6b775dc7d5dc9ed131a3f4016350c3f2cbc37a",
+          "726facabbc5b1d5c4c74251e9ca950687c6a27c169ab670389af11442507c87c2955c8a4ba6be278684ac6a76bca",
+          "8fa04cc069bc20d75b1c01aa84896bfd57899f09a0f7c58936cca9d4f3aa2a09623cf36d1a1e0d5794f34492c471",
+          "59569a70b3cfc0fb4ce65deb6f11af65677dbe40f9a6dbb41e1224f8c422d2f1e25dfda8869af642b2361bff5519",
+          "67abb03b6d8ed0c1053200efa2246ff2"
+        ]
+      },
+      "answer": "CONTENT_AUTH_FAILED",
       "step": "text seal"
     },
     {
@@ -5435,7 +5617,7 @@
       "call": "link",
       "wrong": "the text authenticates under this key too, and the block does not begin as one",
       "inputs": {
-        "address_key": "j17UalCGZJ0KOGIWpEH5K6sP5r1OG9RZ9IavpW2WvLE"
+        "address_key": "j17UalCGZJ0KOGIWpEH5K6sP5r1OG9RZ9IavpW2WvLHdIyBdk0LZsquiV0B9-qoT"
       },
       "answer": "CONTENT_INVALID",
       "step": "block"

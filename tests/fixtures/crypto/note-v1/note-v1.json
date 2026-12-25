@@ -12,10 +12,11 @@
     "Notes and links, each with what its writer was given (content, inputs), what it drew (drawn) and every",
     "value from those to the stored bytes. inputs holds what a reader's caller states and is served: suite,",
     "ids, revision, the reader's key by its name in keys, the wrap in base64, the sealed text in hex and, for",
-    "a link, the key in its address. K, the one-time key, nonces and tokens come from the case's name; a real",
-    "writer draws each of them fresh. A list of texts is one text in parts, read in order. A text given as",
-    "unit and count is the unit so many times. A block or sealed text given as length and sha256 is made again",
-    "from the case by case_steps of the reference. A case with reader_only is read, and no page writes it yet."
+    "a link, address_key: what stands in its address after the #. K, the one-time key, nonces and tokens come",
+    "from the case's name; a real writer draws each of them fresh. A list of texts is one text in parts, read",
+    "in order. A text given as unit and count is the unit so many times. A block or sealed text given as",
+    "length and sha256 is made again from the case by case_steps of the reference. A case with reader_only is",
+    "read, and no page writes it yet."
   ],
   "keys": [
     {
@@ -4236,7 +4237,7 @@
           "g9I0up9eBUICnPpZ2gB93/RQ88SfmZPKnai4WSHdpTJw7ALSPCsviIa7n/rb+qdesMfW+hGYvQPvBIEOLJT8w/p+Oq07",
           "XHWXbJ2I6TKZggdsSMaLeJXnKAtn15VCcs76"
         ],
-        "address_key": "QCCJ8TrQ3o8-wV1FrMUOZAtnDO3CW3uqyBVjUufjr34",
+        "address_key": "QCCJ8TrQ3o8-wV1FrMUOZAtnDO3CW3uqyBVjUufjr37B7UfKAfJ8McZD1EM0ORh6",
         "sealed": [
           "44565a32020400000010000023e87edf5652cfff5134ab9396b6c94a04b8162e7692dd21d8626f2bd43a50f3cb21",
           "8379f232cf79fa761ac34c469e7697b0351795a6b4be40f08995521c99b0c3718f63386ea8ccf852cad7804be0d6",
@@ -4376,7 +4377,7 @@
           "VKD91dW+Vcd2sgDGosdGUvZDU+iMTHJs3k+J5k/eMBDjy43yOfv7k31DYDSr8iWUnGwr4uAqxI0RU4gmcYxL6r3Bg9ZN",
           "u5CpPN6WX58A16LI6b/75BCUYs3Ng9VdgkAd"
         ],
-        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7I",
+        "address_key": "rMr_9_iFBNzUJthk96-sA6_p40WsrOYPaxWu0aL0A7LfJ6u-yy3WhxXSUTZlRwWl",
         "sealed": [
           "44565a320204000000100000a93ee2009c112b10107e2a655a4506044ea4755eee18b45375f7e7e71bf6b2f4eb5c",
           "b70d474d6e810bacd324fac3d37508357db45a160029e60e01b47586c7b655bd4c8d7e008fa414e656863712b3ca",
@@ -4539,7 +4540,7 @@
           "yNP1lUGsakC4jU9HUrklCqYdW0oNxHBUSmXFIAnvf9FMLKKgke2wdXHvC+5iAzDBpcykgQbl1Ga8Nvg1nCJTOgQE0ZgA",
           "aKESWCNYOaDx1njg6+Mh0Pq7VMRfluRWK93sEdBiT+a+hloTL4hOMhrOFKCLDdWKARgATnEjh7xktl1cxULiw4s="
         ],
-        "address_key": "1cOy_n1SC_Ss--hPEZjkVos6hnaTMCGjsF6_tfRZU10",
+        "address_key": "1cOy_n1SC_Ss--hPEZjkVos6hnaTMCGjsF6_tfRZU10eV466vvuiNcE45h43crDX",
         "sealed": [
           "44565a32020400000010000074fba0cf8c3d49eb12ebe3133d694ab1eac2448faf7ede7243becfc960612438d7ae",
           "a7574e363ddb9dda6f6bd72c22d2f900e4a168fdac891e3ec6745edd093aaa702d3d868af0281fece231e53c3420",
@@ -4707,7 +4708,7 @@
           "mUeH9QCWYmHIWbw4T3ckgJac8nNy+wTbSqU2ReHVMoUza5o9Qt3MxO4AHpspxnoaeNuHQHZF8id5wC3djhz6lVjW1BuZ",
           "s96qY11R4iyG+az1IkjIHHkAxs9Rty/mhl3M"
         ],
-        "address_key": "ita-4W-HUll6DOGJmb6FGwwqOi0DP4Te5WKfPQpkJuk",
+        "address_key": "ita-4W-HUll6DOGJmb6FGwwqOi0DP4Te5WKfPQpkJundIyBdk0LZsquiV0B9-qoT",
         "sealed": [
           "44565a320204000000100000b36dea7da5a1f5183f2eb402a33adcb662b9bed95d1260cbc0606b8051ce4900b23c",
           "f2ea6f1378908ed82b4eaa8e6773dc469614942bae61a918ed024592015d3c53a54a36087b45f544cc424657b2e3",

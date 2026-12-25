@@ -113,6 +113,9 @@ function _isNoKey(err) {
 /** The seeds of an opened envelope's hybrid keys, by the handles openPrivateEnvelope() gave for them. */
 const _envelopeSeeds = new WeakMap();
 
+/** Private key handle -> its public half, worked out from the key itself: see importPrivateKeyPEM. */
+const _publicHalves = new WeakMap();
+
 /**
  * The crypto providers (static/js/crypto_providers.js). This module asks them for a provider for each
  * use and calls what comes back; it does not call the platform's crypto itself. The page loads them
@@ -253,6 +256,7 @@ class ECCCryptoLibrary {
         this.V4_PSK_INFO = 'dockvault-zk-self-psk-v4';
         this.V4_PSK_ID = 'dv-w4-self';
         this.TEXT_HASH_BYTES = 48;
+        this.LINK_MARK_BYTES = 16;      // what a link's address holds of that hash
         // The block a note is encrypted as: "DVN1" and 28 zeros, who else holds a copy of its key (0: nobody), the
         // time, three texts each after its length, zeros.
         this.NOTE_MAGIC = Object.freeze([0x44, 0x56, 0x4e, 0x31]);
@@ -565,11 +569,28 @@ class ECCCryptoLibrary {
                 extractable,
                 this.KEY_USAGES_PRIVATE
             );
+            // Afterwards it shows no public half any more, so it is worked out now. A browser that cannot do that
+            // still opens vaults with the key; what needs the pair refuses it.
+            if (!extractable) {
+                try {
+                    _publicHalves.set(privateKey, await this.importPublicKeyPEM(
+                        await this.derivePublicKeyPEMFromPrivatePEM(pem)));
+                } catch (_) { /* ownPublicKey() answers null */ }
+            }
 
             return privateKey;
         } catch (error) {
             throw _coerceCryptoError(error, CRYPTO_ERROR_CODES.KEY_UNUSABLE, 'importPrivateKeyPEM');
         }
+    }
+
+    /**
+     * The public half of a private key that importPrivateKeyPEM(pem, false) gave, worked out from the private key
+     * itself, or null. What a server names as somebody's own public key is never taken in its place: with one of its
+     * choosing it could make a wrap that opens as theirs.
+     */
+    ownPublicKey(privateKey) {
+        return _publicHalves.get(privateKey) || null;
     }
 
     /**
@@ -1813,7 +1834,8 @@ class ECCCryptoLibrary {
         if (((head[6] << 8) | head[7]) !== expected) this._fail(E.WRAP_INVALID, W + '.suite');
         if (expected !== wrap.id) {
             const listed = this._suiteOfNumber(expected, W);
-            this._fail(listed && listed.usable ? E.WRAP_INVALID : E.WRAP_UNSUPPORTED, W + '.suite');
+            const wrong = listed && listed.usable && expected !== wrap.later;
+            this._fail(wrong ? E.WRAP_INVALID : E.WRAP_UNSUPPORTED, W + '.suite');
         }
         // 4. The rest of the header and the length, the longest on the encoded text before the rest is decoded.
         // One wrap has one spelling: the bits its last character has to spare are zero.
@@ -2211,15 +2233,15 @@ class ECCCryptoLibrary {
     }
 
     /**
-     * One's own P-384 pair, or `code`: both halves, since a private key that cannot leave the browser shows no public
-     * one. @private
+     * One's own P-384 pair, or `code`. The public half is the one this library worked out when it imported the private
+     * key (ownPublicKey); a caller that names one names that very one. @private
      */
     _ownPair({ privateKey, publicKey }, where, code) {
-        const is = (key, type) => key && key.type === type && key.algorithm && key.algorithm.name === 'ECDH'
-            && key.algorithm.namedCurve === 'P-384';
-        if (!is(privateKey, 'private') || !privateKey.usages.includes('deriveBits')
-            || !is(publicKey, 'public') || !publicKey.extractable) this._fail(code, where + '.own-key');
-        return { privateKey, publicKey };
+        const own = this.ownPublicKey(privateKey);
+        if (!own || (publicKey !== undefined && publicKey !== null && publicKey !== own)) {
+            this._fail(code, where + '.own-key');
+        }
+        return { privateKey, publicKey: own };
     }
 
     /**
@@ -2293,7 +2315,8 @@ class ECCCryptoLibrary {
         const E = CRYPTO_ERROR_CODES;
         const given = this._v4Given(kind, options, W, E.WRAP_INVALID);
         const { known, suiteId, own } = given;
-        if (given.hybrid) {
+        // Where the caller has a P-384 key alone, a wrap for a hybrid one is a later page's: _wrapBytes says so.
+        if (given.hybrid && !this.ownPublicKey(own.privateKey)) {
             const wrap = this._suiteWrap(kind, this.V4_VERSION, known.hybrid, W);
             const { plain } = await this._unsealV3(wrap, wrapped, {
                 suiteId, privateKey: own.privateKey, storedPublicKey: own.storedPublicKey,
@@ -2301,8 +2324,9 @@ class ECCCryptoLibrary {
             }, W);
             return plain;     // 32 bytes: the wrap's one length leaves no other
         }
-        const wrap = this._suiteWrap(kind, this.V4_VERSION, known.p384, W);
-        const pair = this._ownPair(own, W, E.KEY_UNUSABLE);
+        const wrap = { ...this._suiteWrap(kind, this.V4_VERSION, known.p384, W), later: known.hybrid[0] };
+        // A suite this kind does not have asks for no type of key: _wrapBytes refuses it.
+        const pair = given.p384 ? this._ownPair(own, W, E.KEY_UNUSABLE) : null;
         const bytes = this._wrapBytes(wrap, wrapped, suiteId, W);
         const textHash = await hashOfText(wrap.use);
         const point = bytes.slice(8, 105);
@@ -2418,7 +2442,9 @@ class ECCCryptoLibrary {
             const key = await this._crypto().aead('name').importRaw(raw, true, ['encrypt', 'decrypt']);
             const sealedText = (await this.encryptFileV2(block, key, this._noteSlots(kind, given))).bytes;
             const wrapped = await this._sealWrapV4(kind, raw, given, sealedText, W);
-            return { wrapped, sealedText, address: kind === 'notelink' ? this._noteLinkKeyText(raw) : null };
+            const address = kind === 'notelink'
+                ? this._linkAddress(raw, await this._textHash('wrap.notelink', sealedText)) : null;
+            return { wrapped, sealedText, address };
         } finally {
             raw.fill(0);
             block.fill(0);
@@ -2493,8 +2519,8 @@ class ECCCryptoLibrary {
      * @param {{title: string, text: string}} note
      * @param {{noteId: string, ownerId: string, revision: number, savedAt: (number|undefined)}} context what the server
      *   will keep it under; `savedAt` in milliseconds, now where it is left out
-     * @param {{privateKey: CryptoKey, publicKey: CryptoKey}} ownKey the owner's P-384 pair: a note is sealed by its
-     *   owner, and nobody without the private key can make one that opens as theirs
+     * @param {{privateKey: CryptoKey}} ownKey the owner's P-384 key, from importPrivateKeyPEM(pem, false): a note is
+     *   sealed by its owner, and nobody without the private key can make one that opens as theirs
      * @returns {Promise<{sealedKey: string, sealedText: Uint8Array}>}
      */
     async sealNote(note, context, ownKey) {
@@ -2514,9 +2540,9 @@ class ECCCryptoLibrary {
      *
      * @param {{sealedKey: string, sealedText: (Uint8Array|ArrayBuffer)}} sealed the text exactly as it came
      * @param {{noteId: string, ownerId: string, revision: number}} context
-     * @param {{privateKey: CryptoKey, publicKey: CryptoKey}|{privateKey: object, suiteId: string,
-     *   recipientGeneration: number, storedPublicKey: (Uint8Array|undefined)}} ownKey the owner's P-384 pair, or their
-     *   hybrid key and the suite of the wrap
+     * @param {{privateKey: (CryptoKey|object), suiteId: (string|undefined), recipientGeneration: (number|undefined),
+     *   storedPublicKey: (Uint8Array|undefined)}} ownKey the owner's P-384 key of importPrivateKeyPEM(pem, false), or
+     *   their hybrid key with its generation; `suiteId`, the suite of the wrap, where it is not the P-384 one
      * @returns {Promise<{title: string, text: string, savedAt: number}>}
      */
     async openNote(sealed, context, ownKey) {
@@ -2536,12 +2562,13 @@ class ECCCryptoLibrary {
     }
 
     /**
-     * Encrypt a copy of a note for a public link. `key` is the part of the address after the #: it goes to the person
-     * who makes the link and into no request. What comes back was opened again, as a visitor and as its owner will.
+     * Encrypt a copy of a note for a public link. `key` is the part of the address after the #: the key, and the first
+     * bytes of the hash of the text it opens. It goes to the person who makes the link and into no request. What comes
+     * back was opened again, as a visitor and as its owner will.
      *
      * @param {{title: string, text: string, message: (string|undefined)}} copy
      * @param {{linkId: string, ownerId: string, savedAt: (number|undefined)}} context
-     * @param {{privateKey: CryptoKey, publicKey: CryptoKey}} ownKey the owner's P-384 pair
+     * @param {{privateKey: CryptoKey}} ownKey the owner's P-384 key, from importPrivateKeyPEM(pem, false)
      * @returns {Promise<{key: string, ownerKey: string, sealedText: Uint8Array}>}
      */
     async sealNoteLink(copy, context, ownKey) {
@@ -2558,7 +2585,10 @@ class ECCCryptoLibrary {
         return { key, ownerKey, sealedText };
     }
 
-    /** Open a link's copy with the key from its address. Gives title, text, message and savedAt. */
+    /**
+     * Open a link's copy with the part of its address after the #. Another text than the one the address was made for
+     * is refused before it is opened, also one sealed under the same key. Gives title, text, message and savedAt.
+     */
     async openNoteLink(sealedText, key, context) {
         const W = 'openNoteLink';
         const E = CRYPTO_ERROR_CODES;
@@ -2568,12 +2598,20 @@ class ECCCryptoLibrary {
         if (typeof linkId !== 'string') this._fail(E.INVALID_INPUT, W + '.context');
         this._v2Uuid(linkId, W + '.context', E.INVALID_INPUT);
         this._checkSealedText(bytes, W);
-        const raw = new Uint8Array(this._base64ToArrayBuffer(key.replace(/-/g, '+').replace(/_/g, '/') + '='));
+        const hash = await this._textHash('wrap.notelink', bytes);
+        const address = new Uint8Array(this._base64ToArrayBuffer(key.replace(/-/g, '+').replace(/_/g, '/')));
+        const raw = address.slice(0, 32);
+        const same = this._sameBytes(address.subarray(32), hash.subarray(0, this.LINK_MARK_BYTES));
+        address.fill(0);
+        if (!same) {
+            raw.fill(0);
+            this._fail(E.CONTENT_AUTH_FAILED, W + '.text-hash');
+        }
         return this._openNoteText(bytes, raw, this._noteSlots('notelink', { subjectId: linkId }), W);
     }
 
     /**
-     * The key of one's own link, as it stands in the address, from the copy kept for the owner. `textHash` is the
+     * The part after the # of one's own link's address, from the copy of the key kept for the owner. `textHash` is the
      * SHA-384 of the link's sealed text (noteTextHash): the server may give it, since the wrap opens with no other.
      */
     async openNoteLinkKey(ownerKey, textHash, context, ownKey) {
@@ -2584,7 +2622,7 @@ class ECCCryptoLibrary {
             { suiteId: (ownKey || {}).suiteId, subjectId: linkId, recipientId: ownerId, ownKey },
             async () => textHash.slice(), W);
         try {
-            return this._noteLinkKeyText(raw);
+            return this._linkAddress(raw, textHash);
         } finally {
             raw.fill(0);
         }
@@ -2592,19 +2630,21 @@ class ECCCryptoLibrary {
 
     /** The SHA-384 of a sealed text, 48 bytes. */
     async noteTextHash(sealedText) {
-        return this._textHash('wrap.note', this._sealedTextBytes(sealedText, 'noteTextHash'));
+        const bytes = this._sealedTextBytes(sealedText, 'noteTextHash');
+        this._checkSealedText(bytes, 'noteTextHash');
+        return this._textHash('wrap.note', bytes);
     }
 
-    /** Whether the part of an address after the # is a whole key: 43 characters, the last with nothing to spare. */
+    /** Whether the part of an address after the # is whole: 64 characters. */
     isNoteLinkKey(key) {
-        return typeof key === 'string' && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(key);
+        return typeof key === 'string' && /^[A-Za-z0-9_-]{64}$/.test(key);
     }
 
-    /** @private */
-    _noteLinkKeyText(raw) {
-        const own = raw.slice();
+    /** The key and the first 16 bytes of the SHA-384 of the text it opens, as an address has them. @private */
+    _linkAddress(raw, textHash) {
+        const own = this._concatBytes([raw, textHash.subarray(0, this.LINK_MARK_BYTES)]);
         try {
-            return this._arrayBufferToBase64(own.buffer).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+            return this._arrayBufferToBase64(own.buffer).replace(/\+/g, '-').replace(/\//g, '_');
         } finally {
             own.fill(0);
         }
@@ -5903,6 +5943,7 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
     openNoteLinkKey: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     // Answers of their own, and no failure: listed so the table stays the whole public surface.
     noteTextHash: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    ownPublicKey: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
     isNoteLinkKey: CRYPTO_ERROR_CODES.INVALID_INPUT,
     noteWrapSuite: CRYPTO_ERROR_CODES.WRAP_INVALID,
 

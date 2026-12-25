@@ -28,8 +28,10 @@ const said = async (run) => {
 };
 
 (async () => {
-    const pair = await webcrypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-384' }, true, ['deriveBits']);
-    const pem = await lib.exportPublicKeyPEM(pair.publicKey);
+    const made384 = await webcrypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-384' }, true, ['deriveBits']);
+    const pem = await lib.exportPublicKeyPEM(made384.publicKey);
+    const pair = { publicKey: made384.publicKey,
+        privateKey: await lib.importPrivateKeyPEM(await lib.exportPrivateKeyPEM(made384.privateKey), false) };
     const out = {};
     const made = async (i, revision, title, body) => N.seal({ title, body }, idOf(i), revision, pair.privateKey);
     const noteOf = async (i, revision, title, body, more = {}) => ({ id: idOf(i), encrypted: true, revision,

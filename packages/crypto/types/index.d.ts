@@ -37,8 +37,11 @@ export interface NameIndexKeyContext { vaultId: string; recipientUserId: string;
 export interface LinkTokenContext { linkId: string; ownerId: string; }
 /** What a note is bound to. */
 export interface NoteContext { noteId: string; ownerId: string; revision: number }
-/** One's own P-384 pair. A note is sealed by its owner for themselves: writing and reading need both halves. */
-export interface NoteOwnKey { privateKey: CryptoKey; publicKey: CryptoKey }
+/**
+ * One's own P-384 key, from importPrivateKeyPEM(pem, false): the library works out the public half where it opens the
+ * key. `publicKey` may be left out; one that is not that very half (ownPublicKey) is refused, whoever named it.
+ */
+export interface NoteOwnKey { privateKey: CryptoKey; publicKey?: CryptoKey }
 /** One's own hybrid key and the suite of the wrap, in place of a P-384 pair. See noteWrapSuite. */
 export interface NoteHybridReader {
     privateKey: HybridPrivateKey; suiteId: string; recipientGeneration: number; storedPublicKey?: Uint8Array;
@@ -173,6 +176,8 @@ export class ECCCryptoLibrary {
     exportPrivateKeyPEM(privateKey: CryptoKey): Promise<Pem>;
     importPublicKeyPEM(pem: Pem): Promise<CryptoKey>;
     importPrivateKeyPEM(pem: Pem, extractable?: boolean): Promise<CryptoKey>;
+    /** The public half worked out when importPrivateKeyPEM opened this key as not extractable; null for any other. */
+    ownPublicKey(privateKey: CryptoKey): CryptoKey | null;
     derivePublicKeyPEMFromPrivatePEM(privateKeyPEM: Pem): Promise<Pem>;
     privateKeyMatchesRegisteredPublicKey(privateKeyPEM: Pem, registeredPublicKeyPEM: Pem): Promise<boolean>;
     calculateFingerprint(publicKey: CryptoKey): Promise<string>;
@@ -299,10 +304,12 @@ export class ECCCryptoLibrary {
         ownKey: NoteOwnKey): Promise<{ sealedKey: Base64; sealedText: Uint8Array }>;
     openNote(sealed: { sealedKey: Base64; sealedText: Uint8Array | ArrayBuffer }, context: NoteContext,
         ownKey: NoteOwnKey | NoteHybridReader): Promise<{ title: string; text: string; savedAt: number }>;
-    /** `key` is the part of the address after the #. It goes into no request. */
+    /** `key` is the part of the address after the #, 64 characters: the key and what names this very text. It goes into
+     *  no request. */
     sealNoteLink(copy: { title: string; text: string; message?: string },
         context: LinkTokenContext & { savedAt?: number },
         ownKey: NoteOwnKey): Promise<{ key: string; ownerKey: Base64; sealedText: Uint8Array }>;
+    /** Refuses a text that is not the one the address was made for, before it opens it. */
     openNoteLink(sealedText: Uint8Array | ArrayBuffer, key: string, context: { linkId: string }):
         Promise<{ title: string; text: string; message: string; savedAt: number }>;
     /** `textHash` is noteTextHash of the link's sealed text. */

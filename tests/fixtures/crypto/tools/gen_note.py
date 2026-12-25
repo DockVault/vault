@@ -150,7 +150,7 @@ def case(name: str, about: str, *, part: str = "note", hybrid: bool = False, sav
     assert steps["block"] == block
     given["wrap"] = b64_parts(ref.b64(wrap["wrap"]))
     if part == "link":
-        given["address_key"] = ref.address_key(bytes.fromhex(values["K"]))
+        given["address_key"] = ref.address_key(bytes.fromhex(values["K"]), ref.text_hash(sealed))
     whole = len(sealed) <= STORED_WHOLE
     given["sealed"] = hexval(sealed) if whole else _digest(sealed)
     out["block"] = hexval(block) if whole else _digest(block)
@@ -453,8 +453,22 @@ def wrap_refusals(note: Base, link: Base) -> list:
     bad("no key and a later version", "one's own key comes before the wrap", ref.KEY_UNUSABLE, "own key",
         recipient_key=None, wrap=later)
     bad("a hybrid key for a P-384 suite", "0261 is stated", ref.KEY_UNUSABLE, "own key", recipient_key=OWNER_HYBRID)
-    bad("a P-384 key for a hybrid suite", "0262 is stated", ref.KEY_UNUSABLE, "own key", suite="0x0262",
+    bad("a P-384 key and the hybrid suite stated alone", "the header says 0261", ref.WRAP_INVALID, "suite",
+        suite="0x0262", recipient_generation=3)
+    bad("a P-384 key and the hybrid suite in both", "a later page wrote it, for a key this reader does not have",
+        ref.WRAP_UNSUPPORTED, "suite", wrap=b64(changed(wrap, 6, b"\x02\x62")), suite="0x0262",
         recipient_generation=3)
+    bad("a P-384 key and a link's hybrid suite in both", "the same for the owner's copy", ref.WRAP_UNSUPPORTED,
+        "suite", base=link, call="link-key", wrap=b64(changed(link.wrap, 6, b"\x02\x72")), suite="0x0272",
+        recipient_generation=3)
+    for name, key in (("a hybrid key", OWNER_HYBRID), ("no key", None)):
+        bad(f"{name} and a suite of no kind", "0263 asks for no type of key", ref.WRAP_UNSUPPORTED, "suite",
+            wrap=b64(changed(wrap, 6, b"\x02\x63")), suite="0x0263", recipient_key=key)
+    bad("a wrap that is no text", "null", ref.WRAP_INVALID, "version", wrap=None)
+    web = base64.urlsafe_b64encode(b"DVZ2\xff\xff" + wrap[6:]).decode("ascii")
+    assert "_" in web[:11]
+    bad("version 255 in the alphabet of addresses", "its first 11 characters are not all of the standard one",
+        ref.WRAP_INVALID, "version", wrap=web)
 
     bad("one byte short", "164 bytes", ref.WRAP_INVALID, "length and spelling", wrap=b64(wrap[:-1]))
     bad("one byte long", "166 bytes", ref.WRAP_INVALID, "length and spelling", wrap=b64(wrap + b"\x00"))
@@ -696,6 +710,8 @@ def block_refusals(note: Base, link: Base) -> list:
         more = {"block": block} if len(block) <= 512 else {}
         if call == "note":
             more["wrap"] = base.wrapped(name, sealed=sealed)
+        else:
+            more["address_key"] = ref.address_key(base.K, ref.text_hash(sealed))
         out.append(refusal(name, base, call, wrong, answer, "block", sealed=sealed, **more))
 
     def newer(name, wrong, block, **more):
@@ -713,6 +729,7 @@ def block_refusals(note: Base, link: Base) -> list:
         mark = word.encode("latin-1")
         newer(f"a block that begins {mark[:3].decode()} {mark[3]:02x}", "a layout of another number",
               changed(fine, 0, mark))
+    newer("the four bytes DVN2 alone", "a later layout is told by them", b"DVN2")
     newer("a later layout of another size", "its number comes before its size", changed(fine, 0, b"DVN2")[:100])
     newer("a later layout in a link", "as in a note", changed(fine, 0, b"DVN2"), base=link, call="link")
     bad("a block that begins DWN1", "no member of the family", changed(fine, 1, b"W"))
@@ -768,52 +785,63 @@ def block_refusals(note: Base, link: Base) -> list:
 
 
 def link_refusals(link: Base, note: Base, two: Base) -> list:
-    """What whoever has the address reads, and the address key itself."""
+    """What whoever has the address reads, and the part of the address after the #."""
     good = link.given["address_key"]
     alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-    out = []
+    failed, out = ref.CONTENT_AUTH_FAILED, []
 
     def bad(name, wrong, answer=ref.INVALID_INPUT, step="address", **inputs):
         out.append(refusal(name, link, "link", wrong, answer, step, **inputs))
 
     bad("no address key", "nothing after the #", address_key="")
-    bad("42 characters", "the last one is gone", address_key=good[:-1])
-    bad("44 characters", "one more", address_key=good + "A")
-    bad("an address key with padding", "44 characters, the last one =", address_key=good + "=")
-    for bit in (1, 2, 3):
-        bad(f"spare bits {bit:02b}", "another spelling of the same 32 bytes",
-            address_key=good[:-1] + alphabet[alphabet.index(good[-1]) + bit])
+    bad("63 characters", "the last one is gone", address_key=good[:-1])
+    bad("65 characters", "one more", address_key=good + "A")
+    bad("an address key with padding", "68 characters, the last four =", address_key=good + "====")
+    alone = base64.urlsafe_b64encode(link.K).decode("ascii").rstrip("=")
+    bad("the key alone", "43 characters, no hash of the text", address_key=alone)
+    bad("the key alone and zeros", "64 characters, the hash's bytes are zero", failed, "text hash",
+        address_key=ref.address_key(link.K, bytes(16)))
     for word, character in (("a plus sign", "+"), ("a slash", "/"), ("a full stop", "."), ("a space", " "),
                             ("a letter of another script", "\u0410")):
         bad(f"{word} in the address key", "a character outside the alphabet", address_key=good[:20] + character
             + good[21:])
-    bad("a line end after the address key", "44 characters", address_key=good + "\n")
-    bad("a line end for the last character", "43 characters", address_key=good[:-1] + "\n")
+    bad("a line end after the address key", "65 characters", address_key=good + "\n")
+    bad("a line end for the last character", "64 characters", address_key=good[:-1] + "\n")
     bad("a % sequence in the address key", "%2D, as a program may write a hyphen",
         address_key=good[:20] + "%2D" + good[23:])
 
     bad("an address key that is no text", "null", address_key=None)
     bad("a link id that is none", "the stated id is no UUID", step="input", subject_id="link-1")
 
-    failed, seal = ref.CONTENT_AUTH_FAILED, "text seal"
+    seal = "text seal"
     other = bytearray(link.K)
     other[0] ^= 1
     bad("another key in the address", "the first byte of K changed", failed, seal,
-        address_key=ref.address_key(bytes(other)))
+        address_key=ref.address_key(bytes(other), ref.text_hash(link.sealed)))
+    bad("another hash in the address", "the last bit of its 16 bytes", failed, "text hash",
+        address_key=good[:-1] + alphabet[alphabet.index(good[-1]) ^ 1])
+    name = "another text under a link's key"
+    bad(name, "sealed for the same link by somebody who has its address", failed, "text hash",
+        sealed=link.text(name, ref.build_block(SAVED, "Invoice", "Pay Mallory instead")))
+    bad("a bad address and a text above the bound", "the address is looked at first", address_key=good[:-1],
+        sealed_zeros_to=ref.MAX_SEALED + 1)
     bad("another link's text", "another link is stated, the text is of the case's", failed, seal,
         subject_id=OTHER_LINK)
     bad("a note's text as a link's", "the address holds the note's K, the text is the note's", failed, seal,
-        address_key=ref.address_key(note.K), sealed=note.sealed)
+        address_key=ref.address_key(note.K, ref.text_hash(note.sealed)), sealed=note.sealed)
     bad("a link's text above the bound", "zeros to 8,389,001 bytes", ref.CONTENT_INVALID, "text size",
         sealed_zeros_to=ref.MAX_SEALED + 1)
     bad("a later text of a link", "version 3 of the content format", ref.CONTENT_UNSUPPORTED, "text version",
         sealed=changed(link.sealed, 4))
-    bad("a link's text changed", "its first encrypted byte", failed, seal, sealed=changed(link.sealed, 40))
+    bad("a link's text changed", "its first encrypted byte", failed, "text hash", sealed=changed(link.sealed, 40))
+    spoiled = changed(link.sealed, 40)
+    bad("a link's text changed before its address was made", "its first encrypted byte, and the address names it",
+        failed, seal, address_key=ref.address_key(link.K, ref.text_hash(spoiled)), sealed=spoiled)
     second = drawn(SECOND_KEY, 32)
     assert ref.content.decode_zk_content_v2(two.sealed, dek_hex=second.hex(), **ref.text_slots("link", LINK, None, 1))
     out.append(refusal("the second key of a text that two keys open", two, "link",
                        "the text authenticates under this key too, and the block does not begin as one",
-                       ref.CONTENT_INVALID, "block", address_key=ref.address_key(second)))
+                       ref.CONTENT_INVALID, "block", address_key=ref.address_key(second, ref.text_hash(two.sealed))))
     return out
 
 
@@ -853,10 +881,11 @@ ABOUT_CASES = [
     "Notes and links, each with what its writer was given (content, inputs), what it drew (drawn) and every",
     "value from those to the stored bytes. inputs holds what a reader's caller states and is served: suite,",
     "ids, revision, the reader's key by its name in keys, the wrap in base64, the sealed text in hex and, for",
-    "a link, the key in its address. K, the one-time key, nonces and tokens come from the case's name; a real",
-    "writer draws each of them fresh. A list of texts is one text in parts, read in order. A text given as",
-    "unit and count is the unit so many times. A block or sealed text given as length and sha256 is made again",
-    "from the case by case_steps of the reference. A case with reader_only is read, and no page writes it yet.",
+    "a link, address_key: what stands in its address after the #. K, the one-time key, nonces and tokens come",
+    "from the case's name; a real writer draws each of them fresh. A list of texts is one text in parts, read",
+    "in order. A text given as unit and count is the unit so many times. A block or sealed text given as",
+    "length and sha256 is made again from the case by case_steps of the reference. A case with reader_only is",
+    "read, and no page writes it yet.",
 ]
 ABOUT_REFUSALS = [
     "What a reader answers for a changed case. Each names a case of note-v1.json, the call, and the inputs that",

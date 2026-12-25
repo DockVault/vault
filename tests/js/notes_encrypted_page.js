@@ -169,8 +169,7 @@ const leaks = () => JSON.stringify(server.sent).includes('secret');
 const editorOf = row => ({ id: row ? row.id : null, revision: row ? row.revision : undefined,
     sealed: !!(row && row.encrypted), hash: (row && N.view(row).hash) || '' });
 
-const pair = async () => ({ privateKey: await lib.importPrivateKeyPEM(pem, false),
-    publicKey: await lib.importPublicKeyPEM(await lib.derivePublicKeyPEMFromPrivatePEM(pem)) });
+const pair = async () => ({ privateKey: await lib.importPrivateKeyPEM(pem, false) });
 
 // A note as another device of the same person saves it.
 async function elsewhere(title, body, id = randomUUID(), revision = 1) {

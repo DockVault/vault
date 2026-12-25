@@ -217,7 +217,7 @@ def test_the_reference_makes_every_value_of_a_case(entry):
     assert [ref.unhex(a) for a in stored["aads"]] == text["aads"]
     assert _is(given["sealed"], text["sealed"]) and len(text["sealed"]) == entry["sealed_length"]
     if entry["part"] == "link":
-        assert given["address_key"] == ref.address_key(ref.unhex(entry["drawn"]["K"]))
+        assert given["address_key"] == ref.address_key(ref.unhex(entry["drawn"]["K"]), ref.text_hash(text["sealed"]))
 
 
 @_by_name(_cases())
@@ -390,7 +390,8 @@ def test_what_a_writer_draws_fresh_opens_and_never_repeats(part, hybrid):
             opened = ref.open_note(suite, wrap, sealed, subject, OWNER, revision, own, **more)
         else:
             address = ref.open_link_key(suite, wrap, ref.text_hash(sealed), subject, OWNER, revision, own, **more)
-            assert ref.read_address_key(address) == key and len(address) == ref.ADDRESS_KEY_CHARS
+            assert ref.read_address_key(address) == (key, ref.text_hash(sealed)[:16])
+            assert len(address) == ref.ADDRESS_KEY_CHARS
             opened = ref.open_link(address, sealed, subject)
         assert opened == {"saved_at": 1, "title": "t", "text": "x" * 600, "message": "" if part == "note" else "m"}
     # Either wrap with the other's text: the same key, place and revision, and the texts say the same.
@@ -448,14 +449,27 @@ def test_the_largest_note_opens_and_the_sealed_text_is_as_long_as_the_document_s
     assert ref.open_text("note", key, sealed, NOTE, OWNER, 1)["text"] == text
 
 
-def test_an_address_key_has_one_spelling():
-    """Of the 64 characters that may end it, 16 leave no spare bit set, and each of those gives other bytes."""
+def test_an_address_has_one_spelling_and_no_bit_to_spare():
+    """Each of the 64 characters that may end it gives other bytes, and an address without the hash is none."""
     alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-    first, taken = "A" * 42, []
-    for last in alphabet:
-        try:
-            taken.append(ref.read_address_key(first + last))
-        except ref.Refused:
-            continue
-        assert ref.address_key(taken[-1]) == first + last
-    assert len(taken) == len(set(taken)) == 16
+    first = "A" * 63
+    taken = [ref.read_address_key(first + last) for last in alphabet]
+    assert len(set(taken)) == 64
+    assert [ref.address_key(key, more + bytes(32)) for key, more in taken] == [first + last for last in alphabet]
+    for bad in ("A" * 43, first, first + "AA", first + "=", b"A" * 64, None):
+        with pytest.raises(ref.Refused) as refused:
+            ref.read_address_key(bad)
+        assert (refused.value.answer, refused.value.step) == (ref.INVALID_INPUT, "address")
+
+
+def test_what_is_not_bytes_or_no_whole_hash_is_refused_before_anything_else():
+    note, link = _given(_case("a short note")), _given(_case("a link"))
+    for bad in (None, "text", [1, 2], bytearray(600)):
+        for call, given in (("note", note), ("link", link)):
+            with pytest.raises(ref.Refused) as refused:
+                ref.call(call, {**given, "sealed": bad}, _keys())
+            assert (refused.value.answer, refused.value.step) == (ref.INVALID_INPUT, "input")
+    with pytest.raises(ref.Refused) as refused:
+        ref.open_link_key(0x0271, ref.joined(link["wrap"]), bytes(47), link["subject_id"], link["recipient_id"], 1,
+                          _keys()[link["recipient_key"]])
+    assert (refused.value.answer, refused.value.step) == (ref.INVALID_INPUT, "input")

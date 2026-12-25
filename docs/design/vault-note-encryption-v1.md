@@ -1,7 +1,8 @@
 # Notes encrypted in the browser: the format
 
 **Status: format fixed, not stored yet.** The browser's library (`static/js/ecc_crypto.js`) reads and writes it and the
-vectors in `tests/fixtures/crypto/note-v1/` pin it. No route stores it and no page offers it so far.
+vectors in `tests/fixtures/crypto/note-v1/` pin it. The page and the routes for notes are there and held back: nothing
+is encrypted with it until a release turns it on (`HELD` in `app/core/note_encryption_settings.py`).
 
 A note's title and text are encrypted together in the browser, under a new key at every save. That key is wrapped by
 the note's owner for themselves. The server keeps both and can open neither. A public link to a note holds a copy,
@@ -14,20 +15,27 @@ The key words MUST and MUST NOT are used as in RFC 2119.
 A server, or whoever reads its database or a backup, does not learn a title or a text encrypted this way, and cannot
 make one that opens as the owner's. Bytes moved within the database do not open: not in another note's place, not for
 another owner, not under another revision number, not as a link. A text changed or exchanged under the same key does
-not open either, whoever did it: the owner's wrap names the one text it was made for.
+not open either, whoever did it: the owner's wrap names the one text it was made for, and so does a link's address.
 
 What stays open:
 
 - **The page.** The server delivers the code that does all this. A page that was changed can read every note opened
   with it, and can write in its owner's name. The same is true of a zero-knowledge vault. Whoever opens a link has no
   way to check the page at all.
-- **Old states.** A server can leave a note out, and it can send an older revision whole, with that revision's own
-  number. A browser that saw a newer one can tell; one that never did cannot (section 8.2).
+- **Old states.** A server can leave a note out, bring back one that was deleted, and send an older revision whole, with
+  that revision's own number. A browser that saw a newer one can tell; one that never did cannot, and none can for a
+  note that was deleted in it (section 8.2).
 - **Who has the private key.** Whoever has a person's private key can read their notes and write new ones that pass as
   theirs.
+- **What rests on the passphrase.** The server keeps the private key encrypted under the person's passphrase. Whoever
+  has its database can try passphrases on a computer of their own, as many as they can pay for. And a server can hand
+  out a pair the person had before, which opens where the passphrase stayed the same: new notes are then encrypted for
+  a key somebody may have. Both are true of a zero-knowledge vault too.
 - **What the server still learns:** how many notes and links a person has, which notes have links, the size class of
   each (section 3), when each was saved and how often, who opened a link and when. Backups made before a note was
   encrypted still hold its words.
+- **What the server says beside a note** is its word and no more: which key a note is for, which of them it calls
+  encrypted, and who sent a copy that its receiver has encrypted again as their own.
 - **A public link** is a text on the organisation's own address that its operator cannot read. To judge or take down
   one, the operator needs the whole address, the part after the `#` included, from whoever has it. When it says it was
   saved is the writer's claim. A page shows its text as plain text and never as markup.
@@ -90,11 +98,16 @@ one for a note MUST refuse it rather than drop it.
 A writer MUST refuse text that is not well-formed Unicode (half of a surrogate pair): it would come back changed. A
 reader goes in this order:
 
-1. `DVN` and another fourth byte: a later layout. *Unsupported*, whatever follows, its size included.
+1. `DVN` and another fourth byte: a later layout. *Unsupported*, whatever follows, its size included, and never opened.
 2. A size that is none of the above, or 32 first bytes that are not the fixed ones: damaged.
 3. Copies other than `00`: *unsupported*, before anything after it is looked at.
 4. A time above the bound; a length that reaches past the end; a field that is not valid UTF-8 (a byte order mark is an
    ordinary character and is kept); a byte other than zero after the last field; in a note, a message: damaged.
+
+**Every later layout of this block, and every block of another feature that is encrypted under a key of its own, MUST
+begin with its four bytes and 28 zero bytes, and no reader opens one without them.** AES-GCM does not tie a text to one
+key: somebody who chooses both keys can make a text whose seal is right under each. What stops a second meaning is
+that both would have to begin with the same 32 bytes.
 
 The server sees the size of the block, so a short note's length is not to be seen and a longer one's to 4 KiB. A
 writer with finer or coarser steps needs no new format as long as its sizes are among those above.
@@ -157,8 +170,15 @@ The recipient's key is the P-384 key of their account, the one their vaults' key
 after the label has one length, so no two sets of values give the same bytes. The point with the other y coordinate
 gives the same `Z`, and another `info`: it does not open.
 
-A page's private key does not leave the browser and shows no public half, so a reader and a writer are given both
-halves of the pair. `S` MUST NOT leave the browser, and MUST NOT be used but as input to a derivation with a label of
+`E` MUST be a point of the curve; one that is not is refused before anything is worked out with it.
+
+A page's private key does not leave the browser and shows no public half. The public half MUST be the one worked out
+from the private key when that key was opened or made, or be compared there with both of its coordinates. It MUST NOT
+be taken from the server at any other time. With a point of its own choosing a server can work out `S`; with the owner's
+point and the other y coordinate, a note passes its read-back and does not open later. The browser's library works it
+out where it imports the key, and refuses any other, in every reader and every writer.
+
+`S` MUST NOT leave the browser, and MUST NOT be used but as input to a derivation with a label of
 its own. An operation that hands out what a private key agrees on with a public key the caller names would hand out
 `S`; no page and no route has one.
 
@@ -185,6 +205,16 @@ recipient's key suite `01 02`; generation of that key (u32); SHA-384 of the publ
 **This release reads it and has no writer for it in any page.** A writer waits until vaults are written to a hybrid
 key, and until what a person is told at the loss of that key counts notes.
 
+**Who wrote it, against a quantum computer.** The hybrid wrap stands on the seed, which no public key gives away, so a
+quantum computer does not make one. It does make P-384 wraps in anybody's name. That a note was written by its owner
+may therefore be claimed against one only when a page refuses `0x0261` and `0x0271` for a person of whom it has seen
+hybrid wraps, and it remembers that itself, as in section 8.2, and not from the server's word. No page does so yet.
+
+**Two uses of the seed.** The seed is what ML-KEM's key pair comes from, by SHAKE-256, and RFC 9180 (section 9.2.3) says
+that such an input is used nowhere else. The pre-shared key is a second use. It stands because the two go through
+different functions, SHAKE-256 and HKDF with SHA-384, the second under a label that serves nothing else: knowing either
+result says nothing of the other. No further derivation may take the seed.
+
 A pre-shared key made from one person's seed proves something to that person alone. **For a wrap to somebody else no
 hybrid form is defined**, and a reader MUST NOT accept one.
 
@@ -192,7 +222,8 @@ hybrid form is defined**, and a reader MUST NOT accept one.
 
 The server keeps beside each wrap which key of the person it was made for, and tells the reader. It does so for the
 sender's key where that is another person's. A reader checks its own key against what it is told. A wrong key of the
-sender is not told apart from a changed text: both are `WRAP_FAILED`.
+sender is not told apart from a changed text: both are `WRAP_FAILED`. For a hybrid wrap the caller may leave out the
+stored public key: the reader works out its own, and the wrap is bound to it.
 
 Wrapping `K` again for a new key of the same person is allowed, and is the one case in which `K` lives longer than a
 save: the page opens the old wrap and the text, checks the new public key as it checks any key of its own, and writes
@@ -210,7 +241,14 @@ None is written in this version. When one is (a copy of a note sent to a person,
 - `S` is the same for both of two people, so each can make a wrap that looks as if the other had sent it to them. That
   a person sent a copy is therefore believable to whoever received it, and is no proof to a third person. Until people
   compare each other's keys, whose key it is remains the server's word.
-- The recipient's browser seals the text again as their own when they keep it.
+- Whoever has the recipient's private key can make a wrap that passes, to that recipient, as sent by anybody. Where
+  several people hold the recipient's key (a vault's, an organisation's), a wrap says that one of them or the sender
+  made it, and not which.
+- The recipient's browser seals the text again as their own when they keep it. From then on "sent by" is the server's
+  word: the new wrap names its owner alone.
+- **A copy for a vault or an organisation is never made of a text whose *copies* byte is `00`.** The byte says that
+  nobody else has the key, and it cannot be changed in a sealed text. Such a copy takes a new text with another byte,
+  under a new `K`.
 - A server that keeps a copy of a key can read the text, hide it, or bring back an older state of it. It cannot make a
   text that opens as its owner's.
 
@@ -226,7 +264,8 @@ counts on it.
 | object id | the note's id | the link's id |
 | epoch | the revision | 1 |
 
-Ids are UUIDs of 36 characters, put in lowercase.
+Ids are UUIDs of 36 characters, put in lowercase. The writer's browser draws the id of a note and of a link; a writer
+does not take one from the server for a new note, since the server could name a place it holds other bytes for.
 
 Every `K` seals one text, so an attempt token that came twice would not matter; one is still drawn each time. The
 sealed text is 56 bytes longer than a block of up to 1 MiB, and 28 more for each further MiB begun; the largest block
@@ -234,24 +273,32 @@ gives 8,388,860 bytes. It is raw bytes; where it is sent as text, it is standard
 given the bytes.
 
 A reader looks at the version first: a later one is *unsupported* at any size. It MUST then refuse a sealed text of
-more than 8,389,000 bytes, as damaged, before it decrypts or hashes it. It takes the chunk size from the header, as
+more than 8,389,000 bytes, as damaged, before it decrypts or hashes it. This holds for whoever hashes a text it was
+sent, too. It takes the chunk size from the header, as
 the format does, and does not insist on the writer's.
 
 ## 6. A link's address
 
 ```
-https://<vault>/l/<token>#<K, base64url without padding>
+https://<vault>/l/<token>#<K (32 bytes) | the first 16 bytes of the SHA-384 of the sealed text, base64url>
 ```
 
-43 characters. The last one has two bits to spare, which are zero, so a key has one spelling. A reader MUST refuse
-anything else before it asks the server for the text: opening a link may use up one of its views.
+48 bytes are 64 characters with no bit to spare and no padding, so an address has one spelling. A reader MUST refuse
+anything else before it asks the server for the text: opening a link may use up one of its views. An address with the
+key alone (43 characters) is none.
+
+**The page that opens a link MUST compare the 16 bytes with the text it was sent before it decrypts it.** Everybody who
+has the address has `K`, the operator who was given it to judge the link among them, and could seal another text under
+it. With the comparison that text opens under no address that was given out before. A link never changes, so its
+address never has to.
 
 The part after the `#` is not sent in a request. A page MUST NOT put it into one, nor into a message, a log or a
 stored record, and the page that opens a link takes it out of the address bar once it has read it. Whoever has the
 whole address and passes the link's PIN or password, which the server checks, can read the text.
 
 The owner's browser shows the address again from the owner's copy of the key. For that it needs the SHA-384 of the
-link's sealed text, which the server may give: with any other the copy does not open.
+link's sealed text, which the server may give: with any other the copy does not open, so the address it makes is the
+one that was given out.
 
 ## 7. The order of a reader
 
@@ -266,39 +313,49 @@ For a note:
 7. the sealed text: its framing (*text framing*) and seal (*text seal*);
 8. the *block*, in the order of section 3.
 
-For the owner's copy of a link's key the same without 4, 7 and 8. For a link: the key from the *address*, the link's
-id, then 4, 7 and 8.
+For the owner's copy of a link's key the same without 4, 7 and 8. For a link: the input, the *address*, the link's id,
+then 4, the *text hash* (the 16 bytes of the address), 7 and 8.
 
 The version of a wrap is read from the first 11 characters alone, which hold the header's eight bytes: each of them
 MUST be of the standard alphabet, and none is passed over. A later version is *unsupported* whatever follows them, no
 valid base64 included, and fewer than 11 are of no version. A suite the stated kind does not have is refused by the
 rule of version 3 (its section 11, step 3): a suite this build has for another kind is a wrong one, not a newer one.
 
+A stated suite the kind does not have asks for no type of key: the step of the suite answers it. The same holds for the
+kind's hybrid suite where the reader has a P-384 key. That is a wrap of a later page, for a key this one does not
+have, and the answer is *unsupported*. So a page states the suite the header names, and tells the person to load the
+page again, not that their note is damaged.
+
 | Step | What is wrong | Answer |
 |---|---|---|
-| input | what should be bytes is not; a link's stated id is no UUID | `INVALID_INPUT` |
-| address | a link's key is not text of 43 characters in the one spelling | `INVALID_INPUT` |
-| own key | none, or not of the suite's type: a page after a lock | `KEY_UNUSABLE` |
+| input | what should be bytes is not; a stated hash is not of 48 bytes; a link's stated id is no UUID | `INVALID_INPUT` |
+| address | what stands after the `#` is not text of 64 characters in the one spelling | `INVALID_INPUT` |
+| own key | none, or not of the suite's type: a page after a lock; a public half that is not its own | `KEY_UNUSABLE` |
 | own key | not the hybrid key the server names for the person | `KEY_MISMATCH` |
 | version | above 4 | `WRAP_UNSUPPORTED` |
-| suite | stated and in the header, one this build does not have at all | `WRAP_UNSUPPORTED` |
+| suite | stated and in the header, one this build does not have at all, or the hybrid one for a P-384 key | `WRAP_UNSUPPORTED` |
+| version | a wrap that is no text | `WRAP_INVALID` |
 | version, purpose, suite, length and spelling, point | anything else wrong with it | `WRAP_INVALID` |
-| context | a stated id that is no UUID, a stated revision or generation outside its range | `WRAP_INVALID` |
+| context | a stated id that is no UUID, a stated revision or generation outside 1 to 2,147,483,647 | `WRAP_INVALID` |
 | seal | the wrap does not open | `WRAP_FAILED` |
 | text version | a later version of the content format | `CONTENT_UNSUPPORTED` |
+| text hash | a link's text is not the one its address names | `CONTENT_AUTH_FAILED` |
 | text size, text framing | above the bound; not the content format | `CONTENT_INVALID` |
 | text seal | the text does not open under the key its own wrap holds | `CONTENT_AUTH_FAILED` |
 | block | a later layout, or copies this version does not know | `CONTENT_UNSUPPORTED` |
 | block | any other rule of section 3 | `CONTENT_INVALID` |
 | | anything a writer refuses: its key, a text, a note's message, a time, a size, an id, a revision | `INVALID_INPUT` |
+| | *saved at* or a link's message left out: no error, a writer takes the present time and no message | |
 | | what a writer made does not read as what it was given | `CRYPTO_OPERATION_FAILED` |
 | | the browser or its library cannot do it, or failed | `CRYPTO_UNAVAILABLE`, `CRYPTO_OPERATION_FAILED` |
 
 **What `WRAP_FAILED` means.** Another key, another place, or a text or a wrap that was changed: one bit changed in a
 sealed text now shows here, before the text is touched. A page MUST NOT say of it that the note cannot be opened with
 the person's key. Where the server names the key a wrap is for and it is the reader's own, what a page can say is that
-the note is damaged or was changed. `CONTENT_AUTH_FAILED` in a note is a writer's mistake, since the wrap that opened
-names this very text; in a link it is damage, or another link's key.
+the note is damaged or was changed. Where it names another key, that is the server's word, and where it names none, a
+page says that the note does not open and that either may be the reason. `CONTENT_AUTH_FAILED` in a note is a writer's
+mistake, since the wrap that opened names this very text; in a link it is damage, or a text or an address that belongs
+to another link.
 
 A page never shows part of a note: title and text come out together or not at all.
 

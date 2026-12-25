@@ -1025,8 +1025,10 @@ const CryptoProviders = (() => {
                 }
             },
             // What only the holder of this key can work out, for a wrap to oneself in HPKE's mode with a pre-shared
-            // key: HKDF-SHA384 of the seed under the label given, 48 bytes. The seed is copied before any wait.
+            // key: HKDF-SHA384 of the seed, 48 bytes. The seed also feeds the key pair, by SHAKE-256: no other
+            // derivation may take it, so no other label is taken here. The seed is copied before any wait.
             async pskOf(suite, key, label) {
+                if (label !== KNOWN_ANSWERS.mlkem1024P384.pskLabel) throw new TypeError('no label of this derivation');
                 const seed = secretOf(key).seed.slice();
                 try {
                     const base = await subtle().importKey('raw', seed, 'HKDF', false, ['deriveBits']);

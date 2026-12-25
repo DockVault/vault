@@ -356,11 +356,18 @@ What holds for all of them when they are built:
   the type of the subject too.
 - A wrap made later for a text somebody else can also open, such as one for a person added to an event, is made over
   the text its writer has opened, never over a hash the server gives (section 4.4 of that document).
+- A wrap says who sealed it only to whoever cannot make it: a holder of the recipient's key can make one in anybody's
+  name. The keys of `0x0d`, `0x0e` and `0x10` are held by several, so among those a wrap is no proof of who made it.
 - **Only the P-384 form is defined for them.** A hybrid wrap to somebody else has no proof of who sealed it yet, so
-  there is none for `0x0a` to `0x10`, and no reader accepts one.
-- The first four bytes of a text's block are the feature's own, with 28 zero bytes after them. The byte after those says
+  there is none, and no reader accepts one. `0x0c`, and the second wrap of `0x0b`, are a person's wraps for themselves:
+  for those two the hybrid form of a note's own wrap would work, and is a suite of its own when it is needed.
+- The first four bytes of a text's block are the feature's own, with 28 zero bytes after them, and no reader opens a
+  text without them: this is what keeps a text from having two meanings under two keys. The same holds for every later
+  layout, and for any feature that is not in this table. The byte after those says
   who holds a copy of the key: 0 means that nobody but the people themselves has a copy. A page that finds anything else
   is too old for this item: it does not write over it, and it says that a newer version wrote it.
+- `0x0d` and `0x0e` are never made for a text whose byte says 0. It takes a new text with another byte, under a new
+  key.
 - A server that keeps a copy can hide it, and cannot make one.
 
 **Changing a status** is a change to the file, held to the same bar as any release change, and it
