@@ -377,7 +377,7 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     assert "const TRIES = 3;" in keys
     chat = strip_comments((ROOT / "static" / "js" / "chat.js").read_text(encoding="utf-8"))
     waits = [_enclosing(chat, m.start())[0] for m in re.finditer(r"(?<!function )\blater\(", chat)]
-    assert sorted(waits) == ["askNow", "askSoon", "changed", "loadConversations", "sayRead"], waits
+    assert sorted(waits) == ["askNow", "askSoon", "changed", "follow", "loadConversations", "onNudge", "sayRead"], waits
     assert "const AGAIN_TIMES = 5;" in chat
     assert "if (left && q.failed <= AGAIN_TIMES) {" in chat
     assert "if (S.listFailed > AGAIN_TIMES || S.roomsOnly) return;" in chat
