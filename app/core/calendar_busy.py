@@ -6,17 +6,22 @@ and the same, so it tells nobody whether an account exists.
 
 An event counts for a person in it unless they answered no or show it as free. It counts as "maybe" until they said yes
 to the times it has now. Of a vote each proposed time is "maybe" for its organiser and for who said yes to it, and
-nothing for the others."""
+nothing for the others.
+
+Who asks is asked for as anybody would be, whatever power they have (calendar.in_reach): an administrator sees nobody's
+days who would not let a person see them. Somebody with more than MOST_TIMES times in those days, which nobody's life
+has, is busy throughout: so no question is slow because somebody filled a calendar."""
 from __future__ import annotations
 
 import uuid
 from datetime import timedelta
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Set
 
 from app.core import calendar as cal
 
 MOST_PEOPLE = 50
 MOST_DAYS = 14
+MOST_TIMES = 2000                   # of one person, in the days asked for
 STEP = 15 * 60
 DAY = 24 * 3600
 # What one stretch and one person take of an answer, at most.
@@ -35,7 +40,6 @@ def read(db, user, people: Sequence[uuid.UUID], first: int, last: int, *, scope:
     stretches ``busy`` and ``maybe``; ``busy_days`` and ``maybe_days`` for events of whole days, which are the days of
     whatever zone the person is in (midnight UTC of the first day and of the day after the last); and their working
     hours. ``without``: an event of ``user``'s own that is being moved and does not stand in its own way."""
-    from app.core import contacts
     from app.core.models import CalendarBook, CalendarEvent
     cal.require(user)
     people = list(dict.fromkeys(people))
@@ -48,7 +52,7 @@ def read(db, user, people: Sequence[uuid.UUID], first: int, last: int, *, scope:
             CalendarEvent.id == without, CalendarEvent.organiser_id == user.id).first():
         raise cal.CalendarError(404, cal.NOT_FOUND)
     others = [id_ for id_ in people if id_ != user.id]
-    may = contacts.may_reach(db, user, others, contacts.policy(db), standing=True, scope=scope) if others else set()
+    may = cal.in_reach(db, user, others, scope, as_admin=False)
     books = {book.user_id: book for book in db.query(CalendarBook).filter(CalendarBook.user_id.in_(people))}
     shown = [id_ for id_ in people if id_ == user.id or (
         str(id_) in may and (id_ not in books or books[id_].busy_shown))]
@@ -89,6 +93,41 @@ class _Steps:
         return found
 
 
+def _in_those_days(rows, begin, end, without):
+    """``rows``, a query over CalendarPerson, of the times that lie between two moments of the events they are busy
+    at."""
+    from app.core.models import CalendarEvent, CalendarPerson, CalendarTime
+    rows = rows.join(CalendarEvent, CalendarEvent.id == CalendarPerson.event_id).join(
+        CalendarTime, CalendarTime.event_id == CalendarEvent.id).filter(
+        CalendarPerson.shows_as == "busy", CalendarEvent.state != cal.CANCELLED, cal.takes_place(),
+        CalendarEvent.month_from <= cal.month_of(end), CalendarEvent.month_to >= cal.month_of(begin),
+        CalendarTime.starts_at < end, CalendarTime.ends_at > begin,
+        CalendarTime.starts_at > begin - timedelta(days=cal.MOST_DAYS_LONG + 1))
+    return rows if without is None else rows.filter(CalendarEvent.id != without)
+
+
+def _too_many(db, people, begin, end, without) -> Set[uuid.UUID]:
+    """Who of ``people`` has more than MOST_TIMES times then. An event they said no to as a whole is none of them. The
+    database stops counting there, so what somebody else put into a calendar costs no more than that."""
+    from sqlalchemy import and_, exists, func, literal, not_
+    from sqlalchemy.orm import aliased
+    from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson
+    to_all, to_one = aliased(CalendarAnswer), aliased(CalendarAnswer)
+
+    def said(one, *more):
+        return exists().where(one.event_id == CalendarPerson.event_id, one.user_id == CalendarPerson.user_id,
+                              one.revision >= CalendarEvent.asked_revision, *more)
+    no = and_(said(to_all, to_all.time_at == cal.ALL_TIMES, to_all.answer == "no"),
+              not_(said(to_one, to_one.time_at != cal.ALL_TIMES)))
+    found = set()
+    for id_ in people:
+        rows = _in_those_days(db.query(literal(1).label("one")).select_from(CalendarPerson), begin, end, without)
+        some = rows.filter(CalendarPerson.user_id == id_, not_(no)).limit(MOST_TIMES + 1).subquery()
+        if db.query(func.count()).select_from(some).scalar() > MOST_TIMES:
+            found.add(id_)
+    return found
+
+
 def _taken(db, people, first: int, last: int, without) -> Dict[uuid.UUID, dict]:
     from sqlalchemy import and_, or_
     from app.core.models import CalendarEvent, CalendarPerson, CalendarTime
@@ -97,20 +136,16 @@ def _taken(db, people, first: int, last: int, without) -> Dict[uuid.UUID, dict]:
     steps = {id_: {"busy": _Steps(first, last, STEP), "maybe": _Steps(first, last, STEP),
                    "busy_days": _Steps(*days, DAY), "maybe_days": _Steps(*days, DAY)} for id_ in people}
     begin, end = (cal.EPOCH + timedelta(seconds=moment) for moment in days)
+    full = _too_many(db, people, begin, end, without)
+    for id_ in full:
+        steps[id_]["busy"].take(first, last)
     word, with_answers = cal.answers()
     comes = or_(CalendarEvent.organiser_id == CalendarPerson.user_id, word == "yes")
-    rows = with_answers(db.query(
+    rows = with_answers(_in_those_days(db.query(
         CalendarPerson.user_id, CalendarEvent.all_day, CalendarTime.starts_at, CalendarTime.ends_at,
-        and_(comes, CalendarEvent.state == cal.PLANNED)).select_from(
-        CalendarPerson).join(CalendarEvent, CalendarEvent.id == CalendarPerson.event_id).join(
-        CalendarTime, CalendarTime.event_id == CalendarEvent.id)).filter(
-        CalendarPerson.user_id.in_(people), CalendarPerson.shows_as == "busy",
-        or_(CalendarEvent.state == cal.PLANNED, and_(CalendarEvent.state == cal.VOTE, comes)),
-        cal.takes_place(), word != "no",
-        CalendarTime.starts_at < end, CalendarTime.ends_at > begin,
-        CalendarTime.starts_at > begin - timedelta(days=cal.MOST_DAYS_LONG + 1))
-    if without is not None:
-        rows = rows.filter(CalendarEvent.id != without)
+        and_(comes, CalendarEvent.state == cal.PLANNED)).select_from(CalendarPerson), begin, end, without)).filter(
+        CalendarPerson.user_id.in_([id_ for id_ in people if id_ not in full]),
+        or_(CalendarEvent.state == cal.PLANNED, comes), word != "no")
     for user_id, all_day, starts, ends, sure in rows.yield_per(1000):
         kind = ("busy" if sure else "maybe") + ("_days" if all_day else "")
         steps[user_id][kind].take(int((starts - cal.EPOCH).total_seconds()), int((ends - cal.EPOCH).total_seconds()))

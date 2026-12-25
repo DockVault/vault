@@ -15,7 +15,8 @@ from test_calendar_routes import r  # noqa: E402,F401
 from app.core import calendar as cal  # noqa: E402
 from app.core import calendar_busy as busy  # noqa: E402
 from app.core import calendar_gone, calendar_lists  # noqa: E402
-from app.core import contacts  # noqa: E402
+from app.core import contacts, models as m, settings_registry  # noqa: E402
+from app.core.config import settings  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -164,6 +165,26 @@ def test_nobody_can_tell_why_somebody_is_not_shown(w, monkeypatch):  # noqa: F81
     assert got[1:] == [{"id": str(id_), "shown": False} for id_ in (w.bob, w.cyd, nobody)]
 
 
+@pytest.mark.parametrize("rule", ["contacts only", "one's department", "whom the chat reaches"])
+def test_an_administrator_sees_no_more_than_anybody_else(w, monkeypatch, rule):  # noqa: F811
+    """Their power is over accounts and settings, and the days of the people in them are neither."""
+    scope = SCOPE
+    if rule == "contacts only":
+        monkeypatch.setattr(settings, "share_with_contacts_only", True)
+    elif rule == "one's department":
+        scope = "same_department"
+    else:
+        settings_registry._cache.rows = {**settings_registry._cache.rows, "chat_reach": ("contacts", 1)}
+    _create(w, w.bob)
+    for role in (m.RoleEnum.USER, m.RoleEnum.ADMIN):
+        with w.factory() as db:
+            db.query(m.User).filter_by(id=w.ada).update({"role": role})
+            db.commit()
+            (bobs,) = busy.read(db, _me(db, w.ada), [w.bob], _at(0), _at(24), scope=scope)
+            assert bobs == {"id": str(w.bob), "shown": False}, role
+            assert busy.read(db, _me(db, w.ada), [w.ada], _at(0), _at(24), scope=scope)[0]["shown"] is True
+
+
 def test_everybody_sees_themselves_and_their_own_hours(w):  # noqa: F811
     _create(w, w.bob)
     _hide(w, w.bob)
@@ -215,19 +236,50 @@ def test_the_fullest_answer_is_not_longer_than_what_is_kept_free_for_it(w):  # n
     assert len(json.dumps(got, separators=(",", ":"))) <= busy.answer_size(1)
 
 
+def test_who_has_more_times_than_a_life_has_is_busy_throughout(w, monkeypatch):  # noqa: F811
+    """Somebody who fills others' calendars would else make each question for a time with them a slow one."""
+    monkeypatch.setattr(busy, "MOST_TIMES", 3)
+    first, last = _at(0), _at(24, 13)
+    three = _create(w, w.ada, w.bob, times=[_time(9, 10, day) for day in range(3)])
+    assert len(_of(w, w.cyd, w.bob, last=last)["maybe"]) == 3
+    other = _create(w, w.cyd, w.bob, times=(_time(9, 10, 5),))
+    assert _of(w, w.dan, w.bob, last=last) == {"busy": [[first, last]]}
+    assert len(_of(w, w.dan, w.ada, last=last)["busy"]) == 3, "nobody else is"
+    assert _of(w, w.dan, w.bob, first=_at(0, 4), last=last) == {"maybe": [[_at(9, 5), _at(10, 5)]]}, "days asked for"
+    # What they said no to is none of it, but where they said something else to one of its times.
+    _answer(w, w.bob, three.id, 1, "no")
+    assert _of(w, w.dan, w.bob, last=last) == {"maybe": [[_at(9, 5), _at(10, 5)]]}
+    _answer(w, w.bob, three.id, 1, "yes", time_at=DAY + timedelta(hours=9))
+    assert _of(w, w.dan, w.bob, last=last) == {"busy": [[first, last]]}
+    with w.factory() as db:
+        cal.cancel(db, _me(db, w.cyd), other.id)
+    assert _of(w, w.dan, w.bob, last=last) == {"busy": [[_at(9), _at(10)]]}
+
+
+def test_a_no_to_other_times_than_it_has_now_counts_for_nothing(w, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(busy, "MOST_TIMES", 2)
+    first, last = _at(0), _at(24, 13)
+    id_ = _create(w, w.ada, w.bob, times=[_time(9, 10, day) for day in range(3)]).id
+    _answer(w, w.bob, id_, 1, "no")
+    assert _of(w, w.dan, w.bob, last=last) == {}
+    _change(w, w.ada, id_, 1, w.bob, times=[_time(11, 12, day) for day in range(3)])
+    assert _of(w, w.dan, w.bob, last=last) == {"busy": [[first, last]]}
+
+
 # --------------------------------------------------------------------------- the route
 
 def test_the_route_says_times_and_never_what(r, monkeypatch):  # noqa: F811
     asked = []
     real = calendar_lists.answer
-    monkeypatch.setattr(calendar_lists, "answer", lambda db, account, size, make: asked.append(size) or real(
-        db, account, size, make))
+    monkeypatch.setattr(calendar_lists, "answer", lambda db, account, size, make, line: asked.append(
+        (size, line)) or real(db, account, size, make, line))
     done = _create(r, r.ada, r.bob, words="Secret")
     body = {"people": [str(r.ada), str(r.bob)], "from": _at(0), "to": _at(24)}
     r.counted.clear()
     status, answer = r.ask(r.cyd, "POST", "/calendar/busy", body)
     assert status == 200 and [one["shown"] for one in answer["people"]] == [True, True]
-    assert r.counted == ["calendar_busy"] and asked == [busy.answer_size(2)]
+    assert r.counted == ["calendar_busy"] and asked == [(busy.answer_size(2), calendar_lists.BUSY)]
+    assert calendar_lists.BUSY is not calendar_lists.ANSWERS, "who opens a calendar does not wait for these"
     said = json.dumps(answer)
     assert str(done.id) not in said and Toy.seal("Secret") not in said
     assert set(answer["people"][1]) == {"id", "shown", "busy", "maybe", "busy_days", "maybe_days", *busy.HABITS}
