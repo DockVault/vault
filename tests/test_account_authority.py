@@ -328,6 +328,7 @@ OWN_ACCOUNT = {
 OWN_ROW = {
     ("DELETE", "/users/me/identities/{identity_id}"): (
         "the caller's own linked identity; without its last one the account may set a password again"),
+    ("DELETE", "/users/me/passkeys/{passkey_id}"): "the caller's own passkey, and their sign-ins made with it",
 }
 
 # Routes that remove a device or a temporary credential: the caller's own, and another account's only
@@ -769,7 +770,11 @@ def test_a_row_of_the_callers_own_is_looked_up_by_the_callers_id(method, path):
     assert path.startswith("/users/me/"), path
     tree = ast.parse(textwrap.dedent(inspect.getsource(inspect.unwrap(route.endpoint))))
     compares = {ast.unparse(n).replace(" ", "") for n in ast.walk(tree) if isinstance(n, ast.Compare)}
-    assert any(c.endswith(".user_id==current_user.id") for c in compares), (
+    # Or by a helper that is given the caller's id, and compares the row's owner with it.
+    by_helper = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                 and n.func.id == "_passkey_of" and ast.unparse(n.args[1]) == "current_user.id"}
+    assert not by_helper or "WebAuthnCredential.user_id == user_id" in inspect.getsource(api._passkey_of)
+    assert by_helper or any(c.endswith(".user_id==current_user.id") for c in compares), (
         f"{method} {path} does not look its row up by the caller's id: {sorted(compares)}")
     # And it changes no account it looks up by anything else: the only account it reads is the caller's.
     lookups = {c for c in compares if c.startswith("User.id==")}

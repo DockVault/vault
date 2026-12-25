@@ -242,7 +242,7 @@ def test_a_roles_last_passkey_is_not_removed_by_its_holder_and_the_grace_starts_
     status, second, _auth = h.register(label="phone", receipt="ok")
     assert status == 201, second
     status, body = _rcall(h.S, "DELETE", f"/users/me/passkeys/{shown['id']}", None, {"X-Second-Factor": "ok"})
-    assert status == 200 and body == {"removed": True}, body
+    assert status == 200 and body["removed"] is True, body
     status, body = _rcall(h.S, "DELETE", f"/users/me/passkeys/{second['id']}", None, {"X-Second-Factor": "ok"})
     assert status == 409, body
     h.rows().clear()                                    # an administrator removed it (a lost device)
@@ -284,7 +284,7 @@ def test_a_key_that_can_no_longer_be_used_is_no_factor_and_not_the_last_passkey(
     was = h.S._second_factor_effective
     monkeypatch.setattr(h.S, "_second_factor_effective", lambda db, user: {**was(db, user), "required": True})
     status, body = _rcall(h.S, "DELETE", f"/users/me/passkeys/{older['id']}", None, receipt)
-    assert status == 200 and body == {"removed": True}, body
+    assert status == 200 and body["removed"] is True, body
     monkeypatch.setattr(h.S, "_second_factor_effective", was)
     # The usable key does not go while only the dead one would stay; the dead one goes.
     status, body = _rcall(h.S, "DELETE", f"/users/me/passkeys/{good['id']}", None, receipt)
@@ -298,7 +298,7 @@ def test_a_key_that_can_no_longer_be_used_is_no_factor_and_not_the_last_passkey(
     # The dead key is its holder's to remove (with a factor to prove the request by: an authenticator here).
     _authenticator(h, erin)
     status, body = _rcall(h.S, "DELETE", f"/users/me/passkeys/{old['id']}", None, receipt)
-    assert status == 200 and body == {"removed": True}, body
+    assert status == 200 and body["removed"] is True, body
     erin.passkey_required_since = overdue
     assert wss.requirement(h.db, erin).overdue is True
 
