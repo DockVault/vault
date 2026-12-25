@@ -550,12 +550,12 @@ def test_no_table_or_column_of_0_40_0_is_taken_away_and_an_added_column_fits_its
 
 def test_a_key_column_left_empty_is_one_no_build_of_0_41_0_writes():
     """The key columns 0.41.0 lets be empty are empty only for a vault opened by version-3 wraps alone, which no build
-    of 0.41.0 writes, and whose row asks for the release after. Mutation: the version-3 writer turned on: caught."""
+    of 0.41.0 writes, and whose row asks for a later release. Mutation: the version-3 writer turned on: caught."""
     from app.core import crypto_policy, pq_retire_marker, rollback_markers as rbm
     for table in ("vault_member_keys", "vault_member_index_keys"):
         assert _tables()[table].columns["ephemeral_public_key"].nullable, table
     assert crypto_policy.WRAP_V3_WRITER is False
-    assert rbm.BY_KEY[pq_retire_marker.KEY].introduced == "0.41.1"
+    assert rbm.BY_KEY[pq_retire_marker.KEY].introduced == "0.43.0"
 
 
 def test_only_the_listed_rows_ask_for_0_41_0():

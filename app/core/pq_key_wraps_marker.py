@@ -5,13 +5,13 @@ transaction of the first ``key_wraps`` row, of any kind, removed by itself when 
 pruner's pass and before downgrade-blockers answers. This module is its question, its words and the names of what
 reads its rows.
 
-The table exists from 0.41.0, but nothing in that release reads it: no route serves a row to a client, and nothing
+The table exists from 0.41.0, but no release up to 0.42 reads it: no route serves a row to a client, and nothing
 keeps the rows in step when a vault's keys or members change. A release that does not read the rows opens a vault
 only through its classical wraps, serves none of its version-3 wraps, and leaves them behind when it rotates a key or
 removes a member. So the version this row asks for is above every release that has no reader (Row.introduced in
-app/core/rollback_markers.py), and READERS below names none. The commit that brings the reader names it in READERS
-and lowers the row's version to the release that ships it (0.41.0, if that is this release); the test of the
-markers' readers ties the two.
+app/core/rollback_markers.py): 0.43.0, and READERS below names none. The commit that brings the reader names it in
+READERS and has the row ask for the release that ships it; a release without one raises the row above itself. The
+test of the markers' readers ties the two.
 """
 from __future__ import annotations
 

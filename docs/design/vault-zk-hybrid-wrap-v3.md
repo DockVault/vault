@@ -1551,10 +1551,12 @@ Added by the amendment of 2026-12-22:
 - **The marker of the wraps** (amendment of 2026-12-23). The transaction that writes the first `key_wraps`
   row, of any kind, brings `older-releases-refuse-version-3-wraps` up to date (module
   `app/core/pq_key_wraps_marker.py`), a row of the same shape that ends by itself when no row is left. Each
-  marker asks for what the release that writes it can read: 0.41.0 reads hybrid keys and envelopes but
-  serves no version-3 wrap, so the marker of the wraps, like the one of 16.3, asks for 0.41.1, the next
-  version the rows can name, and refuses 0.41.0. The commit that brings the reader lowers it to the release
-  that ships the reader; a test ties each marker to the names of its readers.
+  marker asks for a release that reads what it is about: 0.41.0 reads hybrid keys and envelopes, but no
+  release up to 0.42 serves a version-3 wrap, so the marker of the wraps, like the one of 16.3, asks for
+  0.43.0 and refuses them all, a later 0.42 too. A release without the reader raises it above itself; the
+  commit that brings the reader has it ask for the release that ships the reader. A test ties each marker
+  to the names of its readers. The reader ships one release before the writer, so that a vault can go back
+  from the first release that writes these wraps.
 - **A classical epoch after protection.** An older image's owner key reset writes a classical epoch to a
   `protected` vault. `dek_version` then moves past `v3_only_epoch` (3.3), so condition (3) of 16.2 fails
   by itself and the vault shows "not protected: an older release changed its key". It returns to
@@ -1675,28 +1677,28 @@ envelopes; the request header keeps both from it (10.2), and a person with a cli
 the envelope without the header in the last 30 days, signed out since or not, is not moved; they see which client, its
 last fetch and the date the wait ends (`docs/design/vault-private-key-envelope-v2.md`, section 14).
 
-The writer of version-3 wraps (`WRAP_V3_WRITER` in `app/core/crypto_policy.py`) stays off in 0.41.0, and is
+The writer of version-3 wraps (`WRAP_V3_WRITER` in `app/core/crypto_policy.py`) stays off in 0.41.0 and 0.42.0, and is
 not turned on before five things are built: (1) the "verified" account statement, and with it a person's kept rows
 going once they have opened their row to their new key (3.3); (2) a loss read under the locks of a giving up that
 costs less than the whole one, which takes about two of the five seconds a giving up of 2,000 vaults of 50 epochs
 holds its locks; (3) a giving up that keeps a person's row of an epoch, or of a generation, unless the person's own
-active key row of it holds the version-2 form (for a generation, of each of its epochs). Today the read, the write
-and the wire reference count any active key row of the epoch with that form, a colleague's too, even one who may
-not manage the vault: a person who holds the epoch only in the new form is told nothing is lost and their row is
-deleted. No row in the new form only is written while the writer is off; a retiring vault may grant one later
-(key-proof design, 16.2, with 10.1); (4) no route that waits for a vault's row on the event loop. Today a rename
-and eleven other routes take the vault's row in a coroutine, so while one waits for a row a giving up holds, every
-request of that worker waits with it; 0.41.0 accepts that stall, bounded by the hold. Measured with 40 renames beside a
-giving up on a loaded test host (`tests/test_giving_up_beside_writers_pg.py`): of 200 vaults of 10 epochs the locks
-are held about 1.1 seconds, and a sign-in, /health and a rename elsewhere are answered within 1.7 seconds of the end
-of the hold; of 2,000 vaults of 50 epochs about 10.5 seconds, every rename is answered busy within 6.5 seconds, and
-the rest within 3.5 seconds of being sent (1.3 to 2.4 without the giving up); (5) the endings of a kept row
-that 3.3 names besides its vault and its person's account: with its generation's replacement, with its epoch at a
-retirement of old epochs, and when its person's key rows are switched off, a removal among them. In this release a
-kept row goes only with its vault or its person's account: the one statement that deletes `key_wraps` rows, the
-giving up's, leaves the kept ones. `tests/test_wrap_writer_conditions.py` asks the build whether each is there,
-and fails if the writer is on while any is missing. Until then a kept row counts toward nothing, is served to
-nobody for use, and stands in the way of nothing (`tests/test_kept_rows_inert_pg.py`).
+active key row of it holds the version-2 form (for a generation, of each of its epochs). Today the read, the write and
+the wire reference count any active key row of the epoch with that form, a colleague's too, even one who may not
+manage the vault: a person who holds the epoch only in the new form is told nothing is lost and their row is deleted.
+No row in the new form only is written while the writer is off; a retiring vault may grant one later (key-proof
+design, 16.2, with 10.1); (4) no route that waits for a vault's row on the event loop. Today a rename and eleven other
+routes take the vault's row in a coroutine, so while one waits for a row a giving up holds, every request of that
+worker waits with it; 0.41.0 accepts that stall, bounded by the hold. Measured with 40 renames beside a giving up on a
+loaded test host (`tests/test_giving_up_beside_writers_pg.py`): of 200 vaults of 10 epochs the locks are held about
+1.1 seconds, and a sign-in, /health and a rename elsewhere are answered within 1.7 seconds of the end of the hold; of
+2,000 vaults of 50 epochs about 10.5 seconds, every rename is answered busy within 6.5 seconds, and the rest within
+3.5 seconds of being sent (1.3 to 2.4 without the giving up); (5) the endings of a kept row that 3.3 names besides its
+vault and its person's account: with its generation's replacement, with its epoch at a retirement of old epochs, and
+when its person's key rows are switched off, a removal among them. In this release a kept row goes only with its vault
+or its person's account: the one statement that deletes `key_wraps` rows, the giving up's, leaves the kept ones.
+`tests/test_wrap_writer_conditions.py` asks the build whether each is there, and fails if the writer is on while any
+is missing. Until then a kept row counts toward nothing, is served to nobody for use, and stands in the way of nothing
+(`tests/test_kept_rows_inert_pg.py`).
 
 Body A is chosen on the evidence above; body B (section 7) stays the fallback, under new suite ids, if a
 vector or a library forces it.
@@ -1950,7 +1952,7 @@ that entry's generation holds a version-2 wrap. Only a vault that took part (a `
 `retirement_epoch` set, or a member row with `retired_at`) is asked. It ends by itself once no vault
 holds: once nothing uses such an epoch and no current epoch is version-3 only, an older image can open
 everything that is left. The escape of section 13 skips every marker alike, so this row changes what an
-older image is told, not whether it starts. Like the marker of the wraps (13), it asks for 0.41.1 until a
+older image is told, not whether it starts. Like the marker of the wraps (13), it asks for 0.43.0 while no
 release opens such a vault. Its undo text: "This cannot be undone. Restore a backup
 taken before the first post-quantum key was made. An owner key reset in an older release would leave these
 files and names behind." `dockvault.py update` names it as a reason a rollback is

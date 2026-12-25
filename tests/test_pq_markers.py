@@ -7,8 +7,8 @@ after a rollback of it, and removed when the last of them goes. ``older-releases
 written in the transaction of the first version-3 wrap and removed when the last goes.
 ``older-releases-refuse-pq-only-vaults`` holds while a zero-knowledge vault keeps a file or a name under an epoch
 with no version-2 wrap left, or its current epoch was made version-3 only. Each asks for a release that reads what
-it holds: 0.41.0 for the keys, 0.41.1 for the other two, which 0.41.0 does not read. A release before (run here as
-0.40.0) refuses to start on any of them and names it; it starts with the escape; dockvault.py lists them as
+it holds: 0.41.0 for the keys, 0.43.0 for the other two, which no release up to 0.42 reads. A release before (run
+here as 0.40.0) refuses to start on any of them and names it; it starts with the escape; dockvault.py lists them as
 blockers. tests/test_pq_wraps_pg.py runs the same writes on PostgreSQL.
 """
 import json
@@ -99,13 +99,13 @@ def _vault(db, owner, kind="zero_knowledge", **values):
 
 # --------------------------------------------------------------------------- the words
 
-MODULES = ((rbm.PQ_WRAPS, pq_wrap_marker, "0.41.0"), (rbm.PQ_ONLY_VAULTS, pq_retire_marker, "0.41.1"),
-           (rbm.PQ_KEY_WRAPS, pq_key_wraps_marker, "0.41.1"))
+MODULES = ((rbm.PQ_WRAPS, pq_wrap_marker, "0.41.0"), (rbm.PQ_ONLY_VAULTS, pq_retire_marker, "0.43.0"),
+           (rbm.PQ_KEY_WRAPS, pq_key_wraps_marker, "0.43.0"))
 
 
 def test_each_row_asks_for_its_version_with_its_words():
     """The keys' row asks for 0.41.0, which reads hybrid keys and newer envelopes; the wraps' row and the row of
-    the vaults only wraps open ask for 0.41.1, the next version, since 0.41.0 reads no version-3 wrap."""
+    the vaults only wraps open ask for 0.43.0, since no release up to 0.42 reads a version-3 wrap."""
     assert rbm.PQ_WRAPS == "older-releases-refuse-pq-wraps"
     assert rbm.PQ_ONLY_VAULTS == "older-releases-refuse-pq-only-vaults"
     assert rbm.PQ_KEY_WRAPS == "older-releases-refuse-version-3-wraps"
@@ -113,7 +113,9 @@ def test_each_row_asks_for_its_version_with_its_words():
         row = rbm.BY_KEY[key]
         assert row.introduced == version and row.holds is module.holds and row.tables == module.TABLES
         assert rbm.KEYS.index(key) >= rbm.KEYS.index(rbm.GROUP_CHOICES), "a new row takes the next lock, never one"
-    assert rbm.KEYS.index(rbm.PQ_KEY_WRAPS) == len(rbm.KEYS) - 1, "the newest row takes the next lock"
+    place = rbm.KEYS.index(rbm.GROUP_CHOICES)
+    assert rbm.KEYS[place:place + 4] == (rbm.GROUP_CHOICES, rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS), (
+        "a row added since stands after these, so each keeps its lock")
     assert rbm.texts(rbm.PQ_WRAPS)[1] == (
         "This cannot be undone. Restore a backup taken before the first post-quantum key was made. Under "
         "ALLOW_START_ON_NEWER_DATA, do not restore anyone from a recovery kit. A person it removes and adds back keeps "
@@ -127,8 +129,8 @@ def test_each_row_asks_for_its_version_with_its_words():
         "that has only post-quantum wraps not at all; the release that wrote the post-quantum wraps sets them "
         "in order again when it runs.")
     assert "release before 0.41.0 " in rbm.texts(rbm.PQ_WRAPS)[0]
-    assert "release before 0.41.1 " in rbm.texts(rbm.PQ_ONLY_VAULTS)[0]
-    assert "release before 0.41.1 " in rbm.texts(rbm.PQ_KEY_WRAPS)[0]
+    assert "release before 0.43.0 " in rbm.texts(rbm.PQ_ONLY_VAULTS)[0]
+    assert "release before 0.43.0 " in rbm.texts(rbm.PQ_KEY_WRAPS)[0]
     assert "wrap" not in rbm.texts(rbm.PQ_WRAPS)[0], "the keys' row says nothing of the wraps it no longer holds on"
 
 
@@ -154,7 +156,7 @@ def _defines(path, name) -> bool:
 
 
 def test_each_row_asks_for_a_release_with_its_readers_and_names_readers_that_exist():
-    """A row asks for a version at or below this tree's (0.41.0) only when its module names what reads its rows,
+    """A row asks for a version at or below this tree's only when its module names what reads its rows,
     and each name is a function defined in the file it names; with none named it asks for a version above this
     tree's. The keys' row names the browser's readers of a newer envelope; the wraps' rows name none, since no route
     hands a client a version-3 wrap. Mutations: the wraps' row lowered to 0.41.0, or a reader named that does not
@@ -177,10 +179,10 @@ def test_each_row_asks_for_a_release_with_its_readers_and_names_readers_that_exi
 
 
 def test_a_later_build_writes_the_wraps_rows_so_that_this_release_is_refused(make, monkeypatch):
-    """Written by a later release (run here as 0.42.0): a wrap writes its row asking for 0.41.1, so this tree's own
+    """Written by a later release (run here as 0.43.0): a wrap writes its row asking for 0.43.0, so this tree's own
     version is refused; a version-3-only vault then adds its row; a hybrid key alone refuses only releases before
-    0.41.0. Mutation: either row asking for 0.41.0: caught."""
-    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.42.0")
+    0.41.0. Mutation: either row asking for 0.42.0: caught."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.43.0")
     tree = ".".join(str(part) for part in _tree_version())
     db = make()
     ada = _person(db)
@@ -195,16 +197,59 @@ def test_a_later_build_writes_the_wraps_rows_so_that_this_release_is_refused(mak
                      recipient_type="user", recipient_id=ada.id, recipient_user_component_id=comp.id, epoch=1,
                      wrap_suite_id=0x0204, blob="eA=="))
     db.commit()
-    assert _rows(make)[rbm.PQ_KEY_WRAPS][0] == "0.41.1"
+    assert _rows(make)[rbm.PQ_KEY_WRAPS][0] == "0.43.0"
     assert unmet(tree) == {rbm.PQ_KEY_WRAPS}, "this tree's own version is refused by the wraps' row"
-    assert unmet("0.41.1") == set()
+    assert unmet("0.42.7") == {rbm.PQ_KEY_WRAPS} and unmet("0.43.0") == set()
     _vault(db, ada, v3_only_epoch=1)
     db.commit()
-    assert _rows(make)[rbm.PQ_ONLY_VAULTS][0] == "0.41.1"
-    assert unmet("0.41.0") == {rbm.PQ_KEY_WRAPS, rbm.PQ_ONLY_VAULTS}
+    assert _rows(make)[rbm.PQ_ONLY_VAULTS][0] == "0.43.0"
+    assert unmet("0.42.0") == {rbm.PQ_KEY_WRAPS, rbm.PQ_ONLY_VAULTS}
     with pytest.raises(dr.NewerDataRefusal) as refused:
-        dr.check(db.connection(), "0.41.0", allow=False)
-    assert f"({rbm.PQ_KEY_WRAPS}): " in str(refused.value) and "release before 0.41.1 " in str(refused.value)
+        dr.check(db.connection(), "0.42.0", allow=False)
+    assert f"({rbm.PQ_KEY_WRAPS}): " in str(refused.value) and "release before 0.43.0 " in str(refused.value)
+
+
+def test_a_row_another_release_adds_stands_beside_the_wraps_rows(make, monkeypatch):
+    """0.42.0 may add a row of its own while the wraps' rows ask for 0.43.0: each asks for its own release, 0.42.0
+    starts on its own row and is stopped by the wraps' alone, and one goes without the other. Mutation: every row
+    asking for the newest one's release, or for the running build's: caught."""
+    own = rbm.Row("what-0-42-adds", "New here. A release before {introduced} does not know it.",
+                  "Start DockVault {version} or later.", lambda db, now: True, (), "0.42.0")
+    monkeypatch.setattr(rbm, "ROWS", (*rbm.ROWS, own))
+    monkeypatch.setattr(rbm, "KEYS", (*rbm.KEYS, own.key))
+    monkeypatch.setitem(rbm.BY_KEY, own.key, own)
+    both = {own.key, rbm.PQ_KEY_WRAPS}
+
+    def unmet(db, version):
+        return {r.key for r in dr.unmet(dr.read_requirements(db.connection()), version)} & both
+
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.42.0")
+    db = make()
+    ada = _person(db)
+    comp, vault = _component(db, ada, status="active"), _vault(db, ada)
+    db.commit()
+    rbm.sync_all(db)
+    db.commit()
+    assert _rows(make)[own.key][0] == "0.42.0" and rbm.PQ_KEY_WRAPS not in _rows(make)
+    assert unmet(db, "0.42.0") == set() and unmet(db, "0.41.0") == {own.key}
+
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.43.0")
+    wrap = m.KeyWrap(kind="direct", subject_type="vault", subject_id=vault.id, vault_id=vault.id,
+                     recipient_type="user", recipient_id=ada.id, recipient_user_component_id=comp.id, epoch=1,
+                     wrap_suite_id=0x0204, blob="eA==")
+    db.add(wrap)
+    db.commit()
+    rbm.sync_all(db)
+    db.commit()
+    rows = _rows(make)
+    assert (rows[own.key][0], rows[rbm.PQ_KEY_WRAPS][0]) == ("0.42.0", "0.43.0")
+    assert rows[own.key][1:] == ("New here. A release before 0.42.0 does not know it.",
+                                 "Start DockVault 0.42.0 or later.")
+    assert (unmet(db, "0.43.0"), unmet(db, "0.42.0"), unmet(db, "0.41.0")) == (set(), {rbm.PQ_KEY_WRAPS}, both)
+    db.delete(wrap)
+    db.commit()
+    assert rbm.PQ_KEY_WRAPS not in _rows(make) and unmet(db, "0.42.0") == set()
+    assert unmet(db, "0.41.0") == {own.key}
 
 
 def test_an_older_release_shows_what_to_do_first_and_the_reason_and_the_way_back_agree():
@@ -341,7 +386,7 @@ def test_the_first_write_writes_the_row_in_its_own_transaction(make, first):
     assert writes and writes[-1] < sent.index("COMMIT"), sent
     rows = _rows(make)
     assert FIRST_ROWS["wrap"] & set(rows) == FIRST_ROWS[first]
-    assert all(rows[key][0] == "0.41.0" for key in FIRST_ROWS[first]), "a build before 0.41.1 writes its own"
+    assert all(rows[key][0] == "0.41.0" for key in FIRST_ROWS[first]), "a build before 0.43.0 writes its own"
 
 
 @pytest.mark.parametrize("first", ["component", "envelope"])
@@ -877,7 +922,7 @@ def _both_rows(make):
 
 
 def test_an_earlier_release_refuses_on_both_rows_and_starts_with_the_escape(make):
-    """Written by this build (0.41.0, below the 0.41.1 the wraps' rows ask for), every row asks for 0.41.0, so
+    """Written by this build (0.41.0, below the 0.43.0 the wraps' rows ask for), every row asks for 0.41.0, so
     this build starts on its own data; the later build's test above shows 0.41.0 refused when a later release
     wrote them."""
     db = _both_rows(make)

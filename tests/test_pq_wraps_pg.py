@@ -1006,36 +1006,37 @@ def test_a_vault_made_without_version_2_wraps_stops_an_earlier_release(pg):
 
 
 def test_a_wrap_a_later_release_wrote_stops_this_release_and_ends_with_the_last_wrap(pg, monkeypatch):
-    """Written by a later build (run here as 0.42.0), the first wrap writes its own row in its transaction, asking
-    for 0.41.1, so this release (0.41.0) refuses to start; the keys' row alone does not stop it; the wraps' row ends
-    with the last wrap. Mutation: the wraps' row asking for 0.41.0, or held on the keys: caught."""
-    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.42.0")
+    """Written by a later build (run here as 0.43.0), the first wrap writes its own row in its transaction, asking
+    for 0.43.0, so 0.42.0 and a later 0.42 refuse to start; the keys' row alone does not stop them; the wraps' row
+    ends with the last wrap. Mutation: the wraps' row asking for 0.42.0, or held on the keys: caught."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.43.0")
     db = pg.factory()
     ada = _person(db)
     vault = _vault(db, ada)
     comp = _component(db, ada)
     db.commit()
     with pg.engine.connect() as c:
-        dr.check(c, "0.41.0", allow=False)
+        dr.check(c, "0.42.0", allow=False)
     wrap = _wrap(db, vault, user_component=comp)
     db.commit()
-    assert _row(pg, rbm.PQ_KEY_WRAPS) == "0.41.1"
+    assert _row(pg, rbm.PQ_KEY_WRAPS) == "0.43.0"
     with pg.engine.connect() as c:
-        with pytest.raises(dr.NewerDataRefusal) as refused:
-            dr.check(c, "0.41.0", allow=False)
-        assert f"({rbm.PQ_KEY_WRAPS}): {rbm.texts(rbm.PQ_KEY_WRAPS)[0]}" in str(refused.value)
-        assert rbm.PQ_WRAPS not in str(refused.value)
+        for older in ("0.42.0", "0.42.7"):
+            with pytest.raises(dr.NewerDataRefusal) as refused:
+                dr.check(c, older, allow=False)
+            assert f"({rbm.PQ_KEY_WRAPS}): {rbm.texts(rbm.PQ_KEY_WRAPS)[0]}" in str(refused.value)
+            assert rbm.PQ_WRAPS not in str(refused.value)
     db.delete(wrap)
     db.commit()
     assert _row(pg, rbm.PQ_KEY_WRAPS) is None
 
 
 def test_a_build_older_than_the_row_asks_leaves_the_row_and_a_later_one_may_lower_it(pg, monkeypatch):
-    """A wrap a later build wrote asks for 0.41.1. This release (0.41.0), started once with ALLOW_START_ON_NEWER_DATA,
+    """A wrap a later build wrote asks for 0.43.0. An older one (0.42.0), started once with ALLOW_START_ON_NEWER_DATA,
     brings every row in line at its start and leaves that row as it is: without the setting it is refused again. A
     later build whose release reads those wraps lowers the row on purpose. Mutation: write_row writing over a row
     that asks for more than the build: caught."""
-    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.42.0")
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.43.0")
     db = pg.factory()
     ada = _person(db)
     vault = _vault(db, ada)
@@ -1043,31 +1044,31 @@ def test_a_build_older_than_the_row_asks_leaves_the_row_and_a_later_one_may_lowe
     _wrap(db, vault, user_component=comp)
     db.commit()
     db.close()
-    assert _row(pg, rbm.PQ_KEY_WRAPS) == "0.41.1"
+    assert _row(pg, rbm.PQ_KEY_WRAPS) == "0.43.0"
 
-    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.41.0")
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.42.0")
     with pg.engine.connect() as c:
-        assert rbm.PQ_KEY_WRAPS in {r.key for r in dr.check(c, "0.41.0", allow=True)}
+        assert rbm.PQ_KEY_WRAPS in {r.key for r in dr.check(c, "0.42.0", allow=True)}
     start = pg.factory()
     assert rbm.sync_all(start)[rbm.PQ_KEY_WRAPS] is True
     start.commit()
     start.close()
-    assert _row(pg, rbm.PQ_KEY_WRAPS) == "0.41.1"
+    assert _row(pg, rbm.PQ_KEY_WRAPS) == "0.43.0"
     with pg.engine.connect() as c:
         with pytest.raises(dr.NewerDataRefusal) as refused:
-            dr.check(c, "0.41.0", allow=False)
+            dr.check(c, "0.42.0", allow=False)
         assert f"({rbm.PQ_KEY_WRAPS})" in str(refused.value)
 
-    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.41.2")
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.43.1")
     monkeypatch.setitem(rbm.BY_KEY, rbm.PQ_KEY_WRAPS,
-                        dataclasses.replace(rbm.BY_KEY[rbm.PQ_KEY_WRAPS], introduced="0.41.0"))
+                        dataclasses.replace(rbm.BY_KEY[rbm.PQ_KEY_WRAPS], introduced="0.42.0"))
     later = pg.factory()
     rbm.sync_all(later)
     later.commit()
     later.close()
-    assert _row(pg, rbm.PQ_KEY_WRAPS) == "0.41.0"
+    assert _row(pg, rbm.PQ_KEY_WRAPS) == "0.42.0"
     with pg.engine.connect() as c:
-        dr.check(c, "0.41.0", allow=False)
+        dr.check(c, "0.42.0", allow=False)
 
 
 # --------------------------------------------------------------------------- the last shape before the tables ship

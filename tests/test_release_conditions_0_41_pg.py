@@ -126,13 +126,13 @@ def test_the_tables_are_0_40_0s(engine):
 
 
 def test_each_query_finds_its_own_row_and_no_other(engine):
-    """Nothing on a database about to be upgraded, nor for the rows of earlier releases or of the release after; each
+    """Nothing on a database about to be upgraded, nor for the rows of earlier releases or of a later release; each
     of 0.41.0's rows by its own condition alone. Mutation: a key misspelt in a query, or the two queries swapped:
     caught."""
     assert all(rows == [] for rows in _found(engine).values())
     for key, version in (("secure-rooms", "0.40.0"), ("run-administrators", "0.39.0"), ("legal-holds", "0.34.0"),
-                         ("older-releases-refuse-version-3-wraps", "0.41.1"),
-                         ("older-releases-refuse-pq-only-vaults", "0.41.1")):
+                         ("older-releases-refuse-version-3-wraps", "0.43.0"),
+                         ("older-releases-refuse-pq-only-vaults", "0.43.0")):
         _requirement(engine, key, version)
     assert all(rows == [] for rows in _found(engine).values())
     inserted = []

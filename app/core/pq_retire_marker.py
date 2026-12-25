@@ -27,9 +27,9 @@ asking about them all. A change the session cannot tie to a vault (a statement r
 vault was not loaded) asks about every vault, as before.
 
 The version it asks for is above every release that has no reader of such a vault (Row.introduced in
-app/core/rollback_markers.py): 0.41.0 serves no version-3 wrap, so it cannot open one either. READERS names none.
-The commit that brings the reader names it there and lowers the version to the release that ships it (0.41.0, if
-that is this release).
+app/core/rollback_markers.py): 0.43.0, since no release up to 0.42 serves a version-3 wrap, so none of them can open
+one either. READERS names none. The commit that brings the reader names it there and has the row ask for the release
+that ships it; a release without one raises the row above itself.
 """
 from __future__ import annotations
 

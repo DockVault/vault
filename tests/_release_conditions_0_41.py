@@ -7,15 +7,15 @@ commit's matrix against this file (tests/test_release_conditions_0_41.py and tes
 
 0.41.0 adds tables, columns on users, vaults, vault_member_keys, vault_member_index_keys, active_sessions and
 account_invitations, each nullable or with a default in the database, and lets the key columns of vault_member_keys
-and vault_member_index_keys be empty, which only a vault opened by version-3 wraps alone needs (a row of 0.41.1,
-below). 0.40.0 reads none of it. What 0.40.0 cannot read, or would ignore, is kept as two rows of data_requirements
-(app/core/rollback_markers.py): older-releases-refuse-pq-wraps, once a person holds a post-quantum key, and
-people-group-choices, while a person has chosen who may put them into a group chat. 0.40.0 refuses to start on either,
-and so does every older one back to 0.33.1: each has refused since then to start on a row that asks for a newer version
-than its own, whatever the row's key (app/core/data_requirements.py, unmet). dockvault.py update asks the running vault
-for them and refuses to go back unless --force-downgrade is given. The first two conditions say so (blocks_rollback).
-The two rows of version-3 wraps ask for 0.41.1, since no build of 0.41.0 writes such a wrap (WRAP_V3_WRITER), and the
-next release's conditions list them.
+and vault_member_index_keys be empty, which only a vault opened by version-3 wraps alone needs (a row of a later
+release, below). 0.40.0 reads none of it. What 0.40.0 cannot read, or would ignore, is kept as two rows of
+data_requirements (app/core/rollback_markers.py): older-releases-refuse-pq-wraps, once a person holds a post-quantum
+key, and people-group-choices, while a person has chosen who may put them into a group chat. 0.40.0 refuses to start
+on either, and so does every older one back to 0.33.1: each has refused since then to start on a row that asks for a
+newer version than its own, whatever the row's key (app/core/data_requirements.py, unmet). dockvault.py update asks
+the running vault for them and refuses to go back unless --force-downgrade is given. The first two conditions say so
+(blocks_rollback). The two rows of version-3 wraps ask for a later release, since no build of 0.41.0 writes such a
+wrap (WRAP_V3_WRITER), and that release's conditions list them.
 
 reversible is true. The matrix's words for it are the tool's: a downgrade is refused across an edge marked irreversible
 (its "about"), and a direct edge lists its caveats in its conditions (its "kinds"). Marked false, the tool would refuse

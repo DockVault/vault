@@ -67,10 +67,10 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 Each row asks for the release that introduced it (Row.introduced): 0.37.0 for the first rows, 0.39.0 for
 ``run-administrators``, 0.40.0 for the two of the rooms and ``cases-asking-for-chats``, 0.41.0 for
 ``people-group-choices`` and the hybrid keys. A build made before that release asks for its own version instead, so
-it starts on its own data (required_version). A row about records this release does not read yet (the version-3 wraps
-and the vaults that only they open) asks for 0.41.1, the next version above 0.41.0, so that 0.41.0 is refused on data
-a later release wrote; the commit that brings the reader lowers it (see ROWS). A build older than the version a row
-already asks for leaves that row as it is, also when ALLOW_START_ON_NEWER_DATA started it
+it starts on its own data (required_version). A row about records no release up to 0.42 reads (the version-3 wraps and
+the vaults that only they open) asks for 0.43.0, so that none of them starts on data a later release wrote; a release
+without the reader raises it, the one that brings the reader makes it its own version (see ROWS). A build older than
+the version a row already asks for leaves that row as it is, also when ALLOW_START_ON_NEWER_DATA started it
 (recording_marker.asks_above_this_build).
 
 How a row keeps in step with its state. sync(db, key) answers the question in the caller's transaction and writes
@@ -470,17 +470,18 @@ ROWS = (
         "again in their own privacy settings, or their account is deleted; until then only "
         "ALLOW_START_ON_NEWER_DATA starts this version, which ignores their choice while it runs.",
         _group_choices, ("users",), "0.41.0"),
-    # Each post-quantum row asks for what this release reads: 0.41.0 reads hybrid keys and newer envelopes. It
-    # reads no version-3 wrap and opens no vault that only such wraps open, so those two rows ask for 0.41.1, the
-    # next version the rows can name, which refuses 0.41.0. The commit that brings the reader of a row names it in
-    # its module's READERS and lowers the row to the release that ships it (0.41.0, if that is this release).
+    # Each post-quantum row asks for a release that reads what it is about: hybrid keys and newer envelopes, 0.41.0.
+    # No release up to 0.42 reads a version-3 wrap or opens a vault that only such wraps open, so those two rows ask
+    # for 0.43.0, which refuses them all, a later 0.42 too. A release that still has no reader raises the row above
+    # itself; the commit that brings the reader names it in its module's READERS and has the row ask for the release
+    # that ships it.
     Row(PQ_WRAPS, pq_wrap_marker.REASON, pq_wrap_marker.UNDO, pq_wrap_marker.holds, pq_wrap_marker.TABLES,
         "0.41.0"),
     Row(PQ_ONLY_VAULTS, pq_retire_marker.REASON, pq_retire_marker.UNDO, pq_retire_marker.holds,
-        pq_retire_marker.TABLES, "0.41.1",
+        pq_retire_marker.TABLES, "0.43.0",
         Each(pq_retire_marker.vaults_of, pq_retire_marker.holds_among, pq_retire_marker.holds_beside)),
     Row(PQ_KEY_WRAPS, pq_key_wraps_marker.REASON, pq_key_wraps_marker.UNDO, pq_key_wraps_marker.holds,
-        pq_key_wraps_marker.TABLES, "0.41.1"),
+        pq_key_wraps_marker.TABLES, "0.43.0"),
 )
 BY_KEY = {row.key: row for row in ROWS}
 KEYS = tuple(row.key for row in ROWS)
