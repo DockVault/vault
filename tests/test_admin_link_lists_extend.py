@@ -33,6 +33,7 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 
 _FUNCTIONS = ("parseServerTime", "formatServerTime", "_fmtLinkExpiry", "_rcExpiryText", "_fromLocalInputValue",
               "_toLocalInputValue", "_canExtendExpiry", "_adminExtendButton", "openExtendExpiry", "saveExtendExpiry",
+              "_linkFormStands", "closeAnswered",
               "_nlEl", "_pflEl", "_rcEl", "_mbFromBytes", "loadAdminNoteLinks", "renderAdminNoteLinks",
               "loadAdminPublicLinks", "renderAdminPublicLinks", "loadAdminReceivers", "renderAdminReceivers",
               "adminPauseReceiver")
@@ -81,8 +82,9 @@ const People = {
 const opened = [];
 let closed = 0;
 const toasts = [];
-function openModal(id) { opened.push(id); }
-function closeModal() { closed += 1; }
+const dialog = mk('div', 'extend-expiry-modal');
+function openModal(id) { opened.push(id); document.getElementById(id).classList.add('active'); }
+function clearCredentialInputsOnClose() { closed += 1; }
 function showSuccess(m) { toasts.push(m); }
 function showError(m) { toasts.push('error: ' + m); }
 const asked = [];

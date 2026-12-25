@@ -18698,7 +18698,8 @@ function openExtendExpiry(kind, id, currentIso, label, onDone, ceilingIso) {
 }
 
 async function saveExtendExpiry() {
-    if (!_extendPending) return;
+    const asked = _extendPending;
+    if (!asked) return;
     const input = document.getElementById('extend-expiry-until');
     const err = document.getElementById('extend-expiry-error');
     const picked = input && input.value ? _fromLocalInputValue(input.value) : null;
@@ -18706,13 +18707,15 @@ async function saveExtendExpiry() {
     const btn = document.getElementById('extend-expiry-save');
     btn.disabled = true;
     try {
-        const res = await apiRequest(_EXTEND_PATHS[_extendPending.kind] + encodeURIComponent(_extendPending.id) + '/extend',
+        const res = await apiRequest(_EXTEND_PATHS[asked.kind] + encodeURIComponent(asked.id) + '/extend',
             { method: 'POST', body: JSON.stringify({ expires_at: picked.toISOString() }), silent: true });
-        closeModal();
+        closeAnswered('extend-expiry-modal', asked, _extendPending);
         showSuccess('Extended to ' + formatServerTime(res.expires_at));
-        if (typeof _extendPending.onDone === 'function') _extendPending.onDone(res);
+        if (typeof asked.onDone === 'function') asked.onDone(res);
     } catch (e) {
-        if (err) { err.textContent = (e && e.message) || 'Could not extend it.'; err.hidden = false; }
+        const said = (e && e.message) || 'Could not extend it.';
+        if (err && _linkFormStands('extend-expiry-modal', asked, _extendPending)) { err.textContent = said; err.hidden = false; }
+        else showError(said);
     } finally {
         btn.disabled = false;
     }
@@ -18773,8 +18776,9 @@ async function runMoveToVault() {
     const dest = document.getElementById('mtv-dest');
     const err = document.getElementById('mtv-error');
     const destId = dest && dest.value;
-    if (!destId || !_moveToVault) return;
-    const { from: srcVault, targets } = _moveToVault;
+    const asked = _moveToVault;
+    if (!destId || !asked) return;
+    const { from: srcVault, targets } = asked;
     if (!mayChangeVault(srcVault, 'move its files')) return;
     const btn = document.getElementById('mtv-move');
     btn.disabled = true;
@@ -18795,17 +18799,20 @@ async function runMoveToVault() {
             failures.push(`${f.name}: ${(e && e.message) || 'failed'}`);
         }
     }
-    btn.disabled = false;
+    const stands = _linkFormStands('move-to-vault-modal', asked, _moveToVault);
+    if (stands) btn.disabled = false;           // the button of another opening is that one's
     if (gone) {
-        closeModal();
+        closeAnswered('move-to-vault-modal', asked, _moveToVault);
         showSuccess(`Moved ${ok} file${ok === 1 ? '' : 's'}. ` + LINK_VAULT_DELETED);
         if (!isOpenVault(srcVault)) return;
         if (state.selectedFileIds) state.selectedFileIds.clear();
         closeVault();
         return;
     }
-    if (failures.length && err) { err.textContent = `Could not move ${failures.length}: ${failures.slice(0, 3).join('; ')}`; err.hidden = false; }
-    else closeModal();
+    const missed = failures.length ? `Could not move ${failures.length}: ${failures.slice(0, 3).join('; ')}` : '';
+    if (!missed) closeAnswered('move-to-vault-modal', asked, _moveToVault);
+    else if (stands && err) { err.textContent = missed; err.hidden = false; }
+    else showError(missed);
     if (ok) showSuccess(`Moved ${ok} file${ok === 1 ? '' : 's'}`);
     if (!isOpenVault(srcVault)) return;
     if (state.selectedFileIds) state.selectedFileIds.clear();
@@ -27803,7 +27810,7 @@ function updateVaultGrantCount() {
 async function confirmVaultGrant() {
     const ids = Array.from(document.querySelectorAll('#vault-grant-list input:checked')).map(c => c.value);
     const level = document.getElementById('vault-grant-level').value;
-    const { vault } = vaultGrantState;           // the one the dialog was opened for, to the last of them
+    const { vault, opened } = vaultGrantState;   // the one the dialog was opened for, to the last of them
     if (!ids.length || !mayChangeAccessOf(vault)) return;
     const zk = isZkVault(vault);
     // A few at a time (static/js/zk-background.js), each share's requests one after another.
@@ -27827,7 +27834,7 @@ async function confirmVaultGrant() {
     if (ok) showSuccess(`Granted access to ${ok} user(s)`);
     if (pendingCount) showWarning(`${pendingCount} user(s) added — pending their encryption key setup`);
     if (failed) showError(`${failed} grant(s) failed`);
-    closeModal();
+    closeAnswered('vault-grant-modal', opened, vaultGrantState.opened);
     await loadVaultPermissions();
 }
 
@@ -28031,19 +28038,20 @@ async function saveVaultStorage(vault) {
     }
 }
 
-// The vault each of the settings' forms was opened for. What is filled in is sent for that one, or not at all.
-const vaultForms = {};       // 'info' | 'password' | 'policies' -> vault
+// What each of the settings' forms was opened for, one object for each opening. What is filled in is sent for that
+// vault, or not at all.
+const vaultForms = {};       // 'info' | 'password' | 'policies' -> { vault }
 
 function openVaultForm(form, vault) {
     if (!mayChangeVault(vault, 'change its settings')) return false;
-    vaultForms[form] = vault;
+    vaultForms[form] = { vault };
     return true;
 }
 
-// The vault a form is sent for, or null: none, or another one is open now (which has been said).
-function vaultOfForm(form) {
-    const vault = vaultForms[form];
-    return vault && mayChangeVault(vault, 'change its settings') ? vault : null;
+// The opening a form is sent from, or null: none, or another vault is open now (which has been said).
+function vaultFormSent(form) {
+    const asked = vaultForms[form];
+    return asked && mayChangeVault(asked.vault, 'change its settings') ? asked : null;
 }
 
 // This page's own copies of a vault: the one a form was opened with, and the one open now if it is the same vault.
@@ -28051,10 +28059,10 @@ function copiesOfVault(vault) {
     return isOpenVault(vault) ? [vault, state.currentVault] : [vault];
 }
 
-// Saved: the form closes, unless it was opened for another vault meanwhile, and the open vault's settings are shown.
-async function vaultFormSaved(form, vault, modalId) {
-    if (vaultForms[form] === vault) { delete vaultForms[form]; closeModal(modalId); }
-    if (isOpenVault(vault)) await loadVaultSettings();
+// Saved: the form closes if it is still the one that was sent, and the open vault's settings are shown.
+async function vaultFormSaved(form, asked, modalId) {
+    if (closeAnswered(modalId, asked, vaultForms[form])) delete vaultForms[form];
+    if (isOpenVault(asked.vault)) await loadVaultSettings();
 }
 
 // Setup vault settings buttons with permission-based visibility
@@ -28198,8 +28206,9 @@ async function deleteVault(vaultId) {
 // Vault Settings Form Handlers
 async function handleEditVaultInfo(e) {
     e.preventDefault();
-    const vault = vaultOfForm('info');
-    if (!vault) return;
+    const asked = vaultFormSent('info');
+    if (!asked) return;
+    const { vault } = asked;
     
     const name = document.getElementById('edit-vault-name').value.trim();
     const description = document.getElementById('edit-vault-description').value.trim();
@@ -28254,7 +28263,7 @@ async function handleEditVaultInfo(e) {
         if (vaultDesc && isOpenVault(vault)) vaultDesc.textContent = vault.description || 'No description';
         
         showSuccess('Vault information updated successfully');
-        await vaultFormSaved('info', vault, 'edit-vault-info-modal');
+        await vaultFormSaved('info', asked, 'edit-vault-info-modal');
         
     } catch (error) {
         // Do NOT log the raw error object: this path now performs zero-knowledge sealing, and a
@@ -28266,8 +28275,9 @@ async function handleEditVaultInfo(e) {
 
 async function handleChangeVaultPassword(e) {
     e.preventDefault();
-    const vault = vaultOfForm('password');
-    if (!vault) return;
+    const asked = vaultFormSent('password');
+    if (!asked) return;
+    const { vault } = asked;
     
     const currentPassword = document.getElementById('current-vault-password').value;
     const newPassword = document.getElementById('new-vault-password').value;
@@ -28300,8 +28310,8 @@ async function handleChangeVaultPassword(e) {
         else state.forgetVaultPassword(vault.id);
 
         showSuccess(newPassword ? 'Vault password changed successfully' : 'Vault password removed');
-        if (vaultForms.password === vault) document.getElementById('change-vault-password-form').reset();
-        await vaultFormSaved('password', vault, 'change-vault-password-modal');
+        if (vaultForms.password === asked) document.getElementById('change-vault-password-form').reset();
+        await vaultFormSaved('password', asked, 'change-vault-password-modal');
         
     } catch (error) {
         console.error('Failed to change password:', errorKind(error));
@@ -28339,8 +28349,9 @@ function describeFileExpiry(vault) {
 
 async function handleSetExpiry(e) {
     e.preventDefault();
-    const vault = vaultOfForm('policies');
-    if (!vault) return;
+    const asked = vaultFormSent('policies');
+    if (!asked) return;
+    const { vault } = asked;
 
     const expireValue = parseInt(document.getElementById('expire-files-value').value) || 0;
     const expireUnit = document.getElementById('expire-files-unit').value;
@@ -28389,7 +28400,7 @@ async function handleSetExpiry(e) {
 
         showSuccess('Vault policies saved');
 
-        await vaultFormSaved('policies', vault, 'set-expiry-modal');
+        await vaultFormSaved('policies', asked, 'set-expiry-modal');
 
     } catch (error) {
         console.error('Failed to save vault policies:', errorKind(error));
@@ -31255,6 +31266,16 @@ function closeModal() {
     closeFilePreview(); // free any in-memory decrypted preview blob
     clearCredentialInputsOnClose();
     if (typeof _stepUpSettle === 'function') _stepUpSettle(null);
+}
+
+// The answer to what was asked in a dialog came: that dialog closes, alone, where it still stands open for it.
+// ``asked`` is what it was opened for then, ``now`` what it is opened for now (one object for each opening). It says
+// whether it stood: another dialog, or this one opened again, is the person's own and stays as it is.
+function closeAnswered(id, asked, now) {
+    if (!_linkFormStands(id, asked, now)) return false;
+    document.getElementById(id).classList.remove('active');
+    clearCredentialInputsOnClose();
+    return true;
 }
 
 // Empty the credential fields of any dialog that just closed.

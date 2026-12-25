@@ -123,6 +123,93 @@ zkOwnerResetFromDetails(A, { view: { created_by: 'eve' } })
     assert got["checks"] == ["b"]
 
 
+DIALOGS = r"""
+const { document } = require('./tests/js/mini_dom.js').install();
+const mk = (tag, id, dialog) => { const e = document.createElement(tag); e.id = id;
+    (dialog || document.body).appendChild(e); return e; };
+const A = { id: 'a', name: 'A', owner_id: 'me' }, B = { id: 'b', name: 'B', owner_id: 'me' };
+const dialogs = {};
+for (const id of ['edit-vault-info-modal', 'vault-grant-modal', 'move-to-vault-modal', 'extend-expiry-modal',
+                  'change-vault-password-modal']) (dialogs[id] = mk('div', id)).classList.add('modal');
+const typed = mk('input', 'new-vault-password', dialogs['change-vault-password-modal']); typed.type = 'password';
+mk('input', 'edit-vault-name').value = 'New'; mk('input', 'edit-vault-description');
+mk('select', 'vault-grant-level').value = 'read';
+const all = document.querySelectorAll.bind(document), person = { value: 'eve' };
+document.querySelectorAll = (what) => (what === '#vault-grant-list input:checked' ? [person] : all(what));
+mk('select', 'mtv-dest').value = 'c'; mk('p', 'mtv-error').hidden = true; mk('button', 'mtv-move');
+mk('input', 'extend-expiry-until').value = '2030-01-01T00:00'; mk('p', 'extend-expiry-error').hidden = true;
+mk('button', 'extend-expiry-save');
+const state = { currentVault: A, allVaults: [] }, currentUser = { id: 'me' }, told = [];
+const vaultGrantState = {}, BULK_SHARE_AT_ONCE = 3, PASTE_RETRIES = 0, _EXTEND_PATHS = { public: '/public-links/' };
+let _moveToVault = null, _extendPending = null;
+const isZkVault = () => false, _vaultPasswordFor = () => null, mayChangeAccessOf = () => true;
+const _fromLocalInputValue = (v) => new Date(v), formatServerTime = (t) => t;
+const runAtMost = (all, n, run) => Promise.allSettled(all.map(run));
+const showSuccess = (m) => told.push('done'), showWarning = () => {}, showError = (m) => told.push('error: ' + m);
+const loadVaultSettings = async () => {}, loadVaultPermissions = async () => {}, loadVaultFiles = async () => {};
+const extended = [];
+// Each dialog: how it is opened for a vault, and what its button does.
+const DIALOG = {
+    name: ['edit-vault-info-modal', (v) => openVaultForm('info', v),
+           () => handleEditVaultInfo({ preventDefault() {} })],
+    access: ['vault-grant-modal', (v) => Object.assign(vaultGrantState, { vault: v, opened: {} }), () => confirmVaultGrant()],
+    move: ['move-to-vault-modal', (v) => { _moveToVault = { from: v, targets: [{ id: 'f', name: 'f' }] }; },
+           () => runMoveToVault()],
+    extend: ['extend-expiry-modal', (v) => { _extendPending = { kind: 'public', id: v.id, onDone: () => extended.push(v.id) }; },
+             () => saveExtendExpiry()],
+};
+const [dialog, open, press] = DIALOG[WHICH];
+let answer; const answered = new Promise((go) => { answer = go; });
+const apiRequest = async () => { await answered; if (FAILS) throw new Error('No.'); return { name: 'New' }; };
+"""
+
+
+@pytest.mark.parametrize("which", ["name", "access", "move", "extend"])
+@pytest.mark.parametrize("meanwhile", ["it still stands", "one was opened over it", "another dialog is open",
+                                       "it was opened again"])
+@pytest.mark.parametrize("fails", [False, True], ids=["done", "refused"])
+def test_a_late_answer_closes_only_the_dialog_it_was_asked_in(which, meanwhile, fails):
+    """The person closed the dialog while the answer was on its way, opened another vault, and there another dialog, or
+    the same one: it stays, with what is typed in it, and tells nothing about the first vault. Mutations: every dialog
+    closed: caught; the dialog closed by its name alone: caught."""
+    js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    script = (f"const WHICH = {json.dumps(which)}, FAILS = {json.dumps(fails)}, THEN = {json.dumps(meanwhile)};" + DIALOGS
+              + "const vaultForms = {};\n" + "".join(_function(js, name) for name in (
+                  "isOpenVault", "mayChangeVault", "openVaultForm", "vaultFormSent", "copiesOfVault", "vaultFormSaved",
+                  "handleEditVaultInfo", "confirmVaultGrant", "runMoveToVault", "_pasteOne", "saveExtendExpiry",
+                  "_linkFormStands", "openModal", "closeAnswered", "clearCredentialInputsOnClose")) + """
+(async () => {
+    console.error = () => {};
+    open(A); openModal(dialog);
+    const sent = press();
+    if (THEN === 'another dialog is open' || THEN === 'it was opened again') {
+        dialogs[dialog].classList.remove('active'); state.currentVault = B;
+    }
+    if (THEN === 'it was opened again') { open(B); openModal(dialog); }
+    else if (THEN !== 'it still stands') { openModal('change-vault-password-modal'); typed.value = 'half a pass'; }
+    answer(); await sent;
+    const stands = Object.keys(dialogs).filter((id) => dialogs[id].classList.contains('active'));
+    const inIt = ['mtv-error', 'extend-expiry-error'].filter((id) => !document.getElementById(id).hidden);
+    console.log(JSON.stringify({ stands, mine: dialog, typed: typed.value, told, inIt, extended }));
+})();
+""")
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60,
+                          cwd=str(ROOT))
+    assert done.returncode == 0, done.stdout + done.stderr
+    got = json.loads(done.stdout)
+    over = ["change-vault-password-modal"] if meanwhile in ("one was opened over it", "another dialog is open") else []
+    assert got["typed"] == ("half a pass" if over else "")
+    if meanwhile in ("it still stands", "one was opened over it"):
+        assert got["stands"] == ([got["mine"]] if fails and which != "access" else []) + over, got
+        assert len(got["told"]) + len(got["inIt"]) == 1, "said once, in the dialog where it is still there"
+    else:
+        assert got["stands"] == (over or [got["mine"]]) and got["inIt"] == [], got
+        assert len(got["told"]) == 1 and got["told"][0].startswith("error" if fails else "done")
+    assert got["extended"] == (["a"] if which == "extend" and not fails else [])
+
+
 def test_what_is_kept_of_the_vault_on_screen_can_be_put_back():
     """A name that the state only answers (a getter) cannot be written back: putVaultBack would stop there, half done.
     Mutation: 'vaultPassword' kept in place of what holds it: caught."""

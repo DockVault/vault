@@ -25,7 +25,7 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
 _FUNCTIONS = ("isOpenVault", "mayChangeVault", "vaultPasswordHeader", "deleteVaultItem", "bulkDeleteFiles",
-              "runMoveToVault", "_pasteOne")
+              "runMoveToVault", "_pasteOne", "_linkFormStands", "closeAnswered")
 _CONSTANTS = ("LINK_VAULT_DELETED", "PASTE_RETRIES")
 GONE = ("The upload link had ended and nothing was left in its vault, so the vault was deleted, and the link with "
         "it.")
@@ -42,7 +42,8 @@ function showInfo() {}
 function showSuccess(m) { did.push('success: ' + m); }
 function showError(m) { did.push('error: ' + m); }
 function closeVault() { did.push('close vault'); }
-function closeModal() { did.push('close dialog'); }
+const dialog = mk('div', 'move-to-vault-modal');
+function clearCredentialInputsOnClose() { did.push('close dialog'); }
 async function loadVaultFiles() { did.push('reload files'); }
 function _vaultPasswordFor() { return null; }
 let selected = [];
@@ -60,7 +61,7 @@ global.apiRequest = async (path, options) => {
 };
 const out = (value) => console.log(JSON.stringify(value));
 const run = async (step, arranged) => {
-    asked.length = 0; did.length = 0; answers = arranged; state.selectedFileIds = new Set(['a']);
+    asked.length = 0; did.length = 0; answers = arranged; dialog.classList.add('active'); state.selectedFileIds = new Set(['a']);
     await step();
     return { asked: asked.slice(), did: did.slice(), selected: state.selectedFileIds.size };
 };

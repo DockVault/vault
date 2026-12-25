@@ -149,6 +149,48 @@ def test_a_form_saved_while_another_vault_is_opened_changes_its_own(page, admin,
         assert now["expire_files_after_days"] == 7 and kept == ONE
 
 
+@pytest.fixture
+def somebody(admin):
+    u = admin.create_user()
+    yield u
+    admin.delete_user(u["id"])
+
+
+@pytest.mark.parametrize("asked", ["another name", "access for somebody"])
+def test_a_late_answer_leaves_the_dialog_of_another_vault_open(page, admin, admin_creds, two, watched, somebody, asked):
+    """The dialog of the first vault was closed while its answer was on its way, and one stands open for the second:
+    it stays, with what is typed in it. The first one's change is made."""
+    first, second = two
+    held = []
+    _login(page, admin_creds["username"], admin_creds["password"])
+    _open(page, first)
+    if asked == "another name":
+        form_id, (method, path) = _fill(page, first, "name")
+        dialog, send = "#edit-vault-info-modal", lambda: page.evaluate(SUBMIT, form_id)
+    else:
+        dialog, method, path = "#vault-grant-modal", "POST", first["id"] + "/permissions"
+        page.click('[data-vault-tab="permissions"]')
+        page.click("#add-permission-btn")
+        page.fill("#vault-grant-search", somebody["_username"])
+        page.check(f'#vault-grant-list input[value="{somebody["id"]}"]')
+        send = lambda: page.click("#vault-grant-confirm")                     # noqa: E731
+    page.route(f"**/vaults/{path}", lambda r: held.append(r) if r.request.method == method else r.continue_())
+    send()
+    route = _wait_for(page, held)
+    page.locator(f"{dialog} .close-modal-btn").first.click()
+    expect(page.locator(dialog)).to_be_hidden()
+    _open(page, second)
+    page.click('[data-vault-tab="settings"]')
+    page.click("#change-vault-password-btn")
+    page.fill("#new-vault-password", "half a pass")
+    route.continue_()
+    expect(page.locator(".toast-success").first).to_be_visible(timeout=10000)
+    page.wait_for_timeout(300)
+    expect(page.locator("#change-vault-password-modal")).to_be_visible()
+    expect(page.locator("#new-vault-password")).to_have_value("half a pass")
+    assert watched == [(method, path)]
+
+
 @pytest.mark.parametrize("button", ["#edit-vault-info-btn", "#change-vault-password-btn", "#set-expiry-btn",
                                     "#delete-vault-from-settings-btn"])
 def test_a_button_of_the_settings_is_for_the_vault_they_were_shown_for(page, admin_creds, two, watched, button):
