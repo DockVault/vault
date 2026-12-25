@@ -1373,6 +1373,7 @@ function showPrompt(message, title = 'Enter value', options = {}) {
             // hidden text input, and survives until some later dialog happens to overwrite it. A
             // plain confirm does not, so that can be an arbitrarily long time.
             inputEl.value = '';
+            inputEl.setAttribute('autocomplete', 'off');
             inputEl.type = 'text';
             inputEl.style.display = 'none';
             inputEl.removeAttribute('aria-describedby');
@@ -3922,7 +3923,7 @@ function renderVerifyCard(box, opts) {
 
     box.appendChild(_el('h2', 'text-lg font-bold mb-xs', 'Two-factor authentication'));
     const desc = _el('p', 'text-secondary text-sm mb-md');
-    const input = _el('input', 'form-control'); input.id = 'sf-code-input'; input.autocomplete = 'one-time-code';
+    const input = _el('input', 'form-control'); input.id = 'sf-code-input';
     const grp = _el('div', 'form-group'); grp.appendChild(input);
     const err = _el('div', 'alert alert-error mt-sm'); err.style.display = 'none'; err.setAttribute('role', 'alert');
     const verify = _el('button', 'btn btn-primary btn-block mt-sm', 'Verify');
@@ -3931,6 +3932,9 @@ function renderVerifyCard(box, opts) {
     const back = _el('a', 'mt-md', '← Back to sign in'); back.href = '#'; back.setAttribute('role', 'button'); back.style.display = 'block';
 
     function applyMode() {
+        // The app's six digits are over in a moment, and password managers fill them in by this word. A recovery code
+        // is good until it is used: a browser writes such a field to the disk unless it says "off".
+        input.autocomplete = mode === 'recovery' ? 'off' : 'one-time-code';
         if (mode === 'recovery') {
             desc.textContent = 'Enter one of your saved recovery codes.';
             input.type = 'text'; input.removeAttribute('inputmode'); input.placeholder = 'xxxx-xxxx-xxxx-xxxx-xxxx';
@@ -4583,7 +4587,7 @@ function _buildStepUpBody(action, methods, said) {
     let codeInput = null, codeLabel = null, recoveryToggle = null;
     if (otpMethod || hasRecovery) {
         codeLabel = _el('label', 'text-sm');
-        codeInput = _el('input', 'form-control'); codeInput.id = 'stepup-code-input'; codeInput.autocomplete = 'one-time-code';
+        codeInput = _el('input', 'form-control'); codeInput.id = 'stepup-code-input';
         const g = _el('div', 'form-group'); g.appendChild(codeLabel); g.appendChild(codeInput); body.appendChild(g);
         if (otpMethod && hasRecovery) {
             recoveryToggle = _el('a', 'text-sm'); recoveryToggle.href = '#'; recoveryToggle.setAttribute('role', 'button');
@@ -4674,6 +4678,7 @@ function _buildStepUpBody(action, methods, said) {
 
     function applyCodeMode() {
         if (!codeInput) return;
+        codeInput.autocomplete = otpMode === 'recovery' ? 'off' : 'one-time-code';      // as at the sign-in
         if (otpMode === 'recovery') {
             codeLabel.textContent = 'Recovery code';
             codeInput.type = 'text'; codeInput.removeAttribute('inputmode'); codeInput.placeholder = 'xxxx-xxxx-xxxx-xxxx-xxxx';
@@ -4808,12 +4813,12 @@ const _signOutsOver = new Map();     // token -> resolve
 // through a provider that asks for it); the page that ended the session goes there instead of straight to the
 // sign-in page (_replacePageAfterSignOut).
 function _signOutOver(token, providerLogout) {
+    _sayStillOwed();
     const over = _signOutsOver.get(token);
     _signOutsOver.delete(token);
     if (over) over(typeof providerLogout === 'string' ? providerLogout : '');
 }
 
-    _sayStillOwed();
 // `alsoAfter`: requests of the session the call is sent after, as after a preference save (a call's end or leave,
 // sent as the page signs out), with the same limit.
 // `asked`: the person chose to sign out. Any other sign-out (the session ran out, or was refused) tells the server so
@@ -4918,17 +4923,17 @@ function _sendSignOut(token) {
     }, (e) => _signOutAgain(token, e && e.name === 'AbortError' ? 0 : null));     // stopped by a sign-in: no wait
 }
 
-function _signOutAgain(token, afterMs) {
-    const owed = _signOutsOwed.get(token);
-    if (!owed) return;
-    owed.sending = false;
-    const claims = _tokenClaims(token);
 // On the sign-in screen, while the vault could not be told of a sign-out.
 function _sayStillOwed() {
     const line = document.getElementById('login-owed');
     if (line) line.hidden = !Array.from(_signOutsOwed.values()).some((owed) => owed.unheard);
 }
 
+function _signOutAgain(token, afterMs) {
+    const owed = _signOutsOwed.get(token);
+    if (!owed) return;
+    owed.sending = false;
+    const claims = _tokenClaims(token);
     if (claims && typeof claims.exp === 'number' && Date.now() >= claims.exp * 1000) {
         _signOutsOwed.delete(token);         // run out: the token lets nothing in any more
         _signOutOver(token);
@@ -4937,13 +4942,13 @@ function _sayStillOwed() {
     owed.wait = afterMs != null ? afterMs
         : Math.min(owed.wait ? owed.wait * 2 : SIGN_OUT_RETRY_FIRST_MS, SIGN_OUT_RETRY_MOST_MS);
     owed.timer = setTimeout(() => _sendSignOut(token), owed.wait);
+    owed.unheard = afterMs !== 0;            // one stopped by a sign-in goes again at once
+    _sayStillOwed();
 }
 
 // Retry-After as seconds or as a date, in milliseconds between one second and SIGN_OUT_RETRY_MOST_MS; null when it
 // says neither.
 function _retryAfterMs(value) {
-    owed.unheard = afterMs !== 0;            // one stopped by a sign-in goes again at once
-    _sayStillOwed();
     if (value == null || String(value).trim() === '') return null;
     let ms = /^\s*\d+\s*$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
     if (!Number.isFinite(ms)) return null;
@@ -8592,7 +8597,7 @@ function showTempCredsModal(creds, late) {
         <div class="cred-field">
             <span class="cred-field-label">${label}</span>
             <div class="cred-field-row">
-                <input class="cred-field-input mono" type="text" readonly value="${escapeHtml(value)}">
+                <input class="cred-field-input mono" type="text" autocomplete="off" readonly value="${escapeHtml(value)}">
                 <button class="btn btn-sm btn-secondary cred-copy-btn" type="button"${once ? ' data-once' : ''} data-copy="${escapeHtml(value)}">${iconSvg('copy', 'icon-sm')} Copy</button>
             </div>
         </div>`;
@@ -10202,6 +10207,7 @@ function _showResetLinkModal(link, username, ttlMinutes) {
     warn.textContent = 'Copy this link and give it to ' + username + ' over a trusted channel. It is shown only once, '
         + (ttlMinutes ? ('expires in about ' + ttlMinutes + ' minutes, ') : '') + 'can be used only once, and signs the account out everywhere when used.';
     const input = _el('input', 'form-control'); input.type = 'text'; input.readOnly = true; input.value = link;
+    input.autocomplete = 'off';                 // a browser remembers what a field shows, read only or not
     input.setAttribute('aria-label', 'Password reset link');
     input.style.cssText = 'font-family:monospace; margin-top:12px;';
     input.addEventListener('focus', () => input.select());
@@ -10306,8 +10312,8 @@ function renderUserDetail(u) {
                 <div class="detail-label">SSH keys</div>
                 <div class="ssh-keys-list" data-user-id="${u.id}"><span class="text-tertiary text-sm">Loading…</span></div>
                 <div class="ssh-key-add">
-                    <input type="text" class="form-control ssh-key-name" data-user-id="${u.id}" placeholder="Key label (e.g. laptop)" maxlength="120">
-                    <input type="text" class="form-control ssh-key-public" data-user-id="${u.id}" placeholder="ssh-ed25519 AAAA… or ssh-rsa AAAA…">
+                    <input type="text" autocomplete="off" class="form-control ssh-key-name" data-user-id="${u.id}" placeholder="Key label (e.g. laptop)" maxlength="120">
+                    <input type="text" autocomplete="off" class="form-control ssh-key-public" data-user-id="${u.id}" placeholder="ssh-ed25519 AAAA… or ssh-rsa AAAA…">
                     <button type="button" class="btn btn-sm btn-secondary ssh-key-add-btn" data-user-id="${u.id}">${iconSvg('plus', 'icon-sm')} Add key</button>
                 </div>
             </div>

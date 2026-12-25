@@ -532,7 +532,7 @@
         code.type = 'text';
         code.id = 'us-email-confirm-code';
         code.className = 'form-input';
-        code.autocomplete = 'one-time-code';
+        code.autocomplete = 'off';                // read in the clear, and good for minutes
         code.inputMode = 'text';                  // letters and digits
         code.autocapitalize = 'off';
         code.spellcheck = false;

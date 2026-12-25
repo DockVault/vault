@@ -1,10 +1,14 @@
-"""What a browser may remember of what is typed into the page.
+"""What a browser may remember of what stands in a field of the page.
 
 A browser writes the text of a field to its disk with the tab, and it stays there after a sign-out. Chromium puts such
 texts back by the order of the fields, so half a private note can come back as the message of a public link. So
-everything a person writes for others or for themselves says ``autocomplete="off"``, a text area through its form too
-(static/js/auth-boot.js, notKept). Every text field is decided here: one that says nothing of ``autocomplete`` must be
-in one of the two lists, with the reason why the browser may remember it. A new field fails until somebody decides.
+everything a person writes for others or for themselves, and everything secret that a field shows, says
+``autocomplete="off"``, a text area through its form too (static/js/auth-boot.js, notKept). No other word keeps a
+browser from it, and neither does "read only". A field of type password is not written, whatever it says: so one that
+is ever turned into a text field says "off" while it is one.
+
+Every text field is decided here, in the pages, in what the scripts make and in the HTML they write: one that does not
+say "off" stands on a list, with the reason why the browser may remember it. A new field fails until somebody decides.
 What a tab keeps of its own: test_what_a_tab_keeps.py. In a real browser: test_ui_what_the_browser_remembers.py.
 """
 import json
@@ -25,11 +29,14 @@ TAB_STORE = STATIC / "js" / "tab-store.js"
 
 SETTING = "a setting of the vault, which the page fills in from the server"
 ACCOUNT = "the address or name of an account, as an administrator types many of them"
-READ_ONLY = "read only: the page fills it in"
+OWN = "what a person says of themselves, of the kind browsers fill in for them"
+SIGN_IN = "the sign-in's own, for the browser and the password manager to fill in"
+HIDDEN = "a password, never shown: a browser writes none, and a password manager goes by the word"
 
-# The fields of static/index.html that say nothing of autocomplete, and why the browser may remember them.
+# The fields of static/index.html that do not say "off", and why the browser may remember them.
 PAGE_MAY = {
-    "rc-link-value": READ_ONLY, "note-public-link-value": READ_ONLY, "pfl-link-value": READ_ONLY,
+    **{name: SIGN_IN for name in ("username", "forgot-identifier", "signup-username", "signup-email")},
+    **{name: OWN for name in ("us-full-name", "us-phone", "us-new-email")},
     **{f"setting-{name}": SETTING for name in (
         "app-name", "allowed-types", "storage-path", "brand-full-name", "brand-tagline", "brand-company-name",
         "brand-support-email", "brand-copyright-holder", "brand-company-url", "brand-website-url", "brand-docs-url",
@@ -42,13 +49,24 @@ PAGE_MAY = {
         "ep-name", "ep-description", "ep-server", "ep-from-email", "ep-from-name")},
     **{name: ACCOUNT for name in ("new-username", "new-email", "invite-username", "invite-email",
                                   "edit-user-username", "edit-user-email", "et-test-addr")},
-    **{name: "a password: a browser keeps none with the tab" for name in (
-        "current-vault-password", "new-vault-password", "confirm-new-vault-password")},
+    **{name: HIDDEN for name in (
+        "password", "signup-password", "vault-covered-password", "rc-password", "note-public-password", "pfl-password",
+        "vault-password", "new-password", "change-password-new", "change-password-confirm", "us-email-cur-pw",
+        "us-cur-pw", "us-new-pw", "us-new-pw2", "current-vault-password", "new-vault-password",
+        "confirm-new-vault-password", "ep-password")},
     "confirm-modal-input": "decided for each question: off, or a password's (static/js/app.js, showPrompt)",
 }
 
 # The same for the fields a script makes: file, function around it, variable.
+CODES = "the six digits of the authenticator app, over in a moment; for a recovery code it says off"
 SCRIPT_MAY = {
+    ("app.js", "renderVerifyCard", "input"): CODES,
+    ("app.js", "_buildStepUpBody", "codeInput"): CODES,
+    ("app.js", "renderQrStep", "input"): "the authenticator app's first six digits, over in a moment",
+    ("app.js", "_renderInviteForm", "usernameInput"): SIGN_IN,
+    ("app.js", "_renderInviteForm", "emailInput"): SIGN_IN,
+    ("rooms.js", "field", "input"): "by its argument: looked at below",
+    ("key-window.js", "field", "input"): "a passphrase, hidden; off while it is shown: looked at below",
     ("activity.js", "copyText", "ta"): "a text to copy, for the moment of copying",
     ("person-card.js", "copy", "field"): "a text to copy, for the moment of copying",
     ("account-pages.js", "choice", "input"): "a box or a round choice, by its argument",
@@ -82,18 +100,43 @@ class _Fields(HTMLParser):
 TEXT_TYPES = ("text", "search", "email", "url", "tel", "password")
 
 
-def _page():
+def _page(name="index.html"):
     page = _Fields()
-    page.feed((STATIC / "index.html").read_text(encoding="utf-8"))
+    page.feed((STATIC / name).read_text(encoding="utf-8"))
     return page
 
 
 def test_every_text_field_of_the_page_is_decided():
     fields = _page().found
     assert len(fields) > 90
-    undecided = [i for i, a in fields.items() if not a.get("autocomplete") and i not in PAGE_MAY]
-    assert undecided == [], f"may the browser remember what is typed here? {undecided}"
-    assert [i for i in PAGE_MAY if i not in fields or fields[i].get("autocomplete")] == [], "a line too many"
+    undecided = [i for i, a in fields.items() if a.get("autocomplete") != "off" and i not in PAGE_MAY]
+    assert undecided == [], f"may the browser remember what stands here? {undecided}"
+    assert [i for i in PAGE_MAY if i not in fields or fields[i].get("autocomplete") == "off"] == [], "a line too many"
+    # A password's line holds for a field that is one.
+    assert [i for i, a in fields.items() if (PAGE_MAY.get(i) == HIDDEN) != (a.get("type") == "password")] == []
+
+
+def test_the_other_pages_keep_nothing():
+    for path in STATIC.glob("*.html"):
+        if path.name != "index.html":
+            assert {a.get("autocomplete") for a in _page(path.name).found.values()} <= {"off"}, path.name
+
+
+@pytest.mark.parametrize("pin, password", (("rc-pin", "rc-password"), ("note-public-pin", "note-public-password"),
+                                           ("pfl-pin", "pfl-password")))
+def test_no_browser_offers_to_keep_the_password_of_a_link(pin, password):
+    """It is somebody else's to type. And with the question whether to keep a password, a browser takes the field
+    before it for a user name: here that is the PIN."""
+    fields = _page().found
+    assert (fields[pin]["autocomplete"], fields[password]["autocomplete"]) == ("off", "one-time-code")
+
+
+@pytest.mark.parametrize("field", ("rc-link-value", "note-public-link-value", "pfl-link-value", "claim-link-input",
+                                   "rc-pin", "note-public-pin", "pfl-pin", "tc-passcode-shared-value", "us-email-code"))
+def test_what_opens_something_and_is_shown_is_not_remembered(field):
+    """Whoever has it has the file, the note, the place. Read only is no reason: Firefox put a link back in front of
+    the next person."""
+    assert _page().found[field]["autocomplete"] == "off"
 
 
 @pytest.mark.parametrize("field", (
@@ -123,41 +166,102 @@ _AROUND = re.compile(r"^\s*(?:async )?(?:function (\w+)|(\w+)\([^)]*\) \{$|(?:co
 _NOT_TEXT = r"""\.type = '(?:checkbox|radio|number|file|date|datetime-local|time|color|range|password)'"""
 
 
+def _scripts():
+    return [(path.name, path.read_text(encoding="utf-8")) for path in sorted((STATIC / "js").glob("*.js"))]
+
+
+def _around(src, at):
+    names = [next(filter(None, a.groups())) for a in _AROUND.finditer(src, 0, at)]
+    return names[-1] if names else ""
+
+
 def _made():
     """Each text field a script makes: (file, function, variable) -> the lines that set it up."""
     out = {}
-    for path in sorted((STATIC / "js").glob("*.js")):
-        src = path.read_text(encoding="utf-8")
+    for name, src in _scripts():
         for m in _MADE.finditer(src):
-            name = m.group(1)
+            its = re.escape(m.group(1))
             after = src[m.start():].split("\n", 26)
             setup = "\n".join(after[:26])
-            its = re.escape(name)
-            if re.search(rf"\b{its}{_NOT_TEXT}", setup) or re.search(rf"\b{its}\.readOnly = true", setup):
+            if re.search(rf"\b{its}{_NOT_TEXT}", setup):
                 continue
-            if "type: 'radio'" in after[0] or (path.name == "compliance.js" and " input('" in after[0]):
+            if "type: 'radio'" in after[0] or (name == "compliance.js" and " input('" in after[0]):
                 continue                    # that file's one maker of fields says it for all of them: looked at below
-            before = [next(filter(None, a.groups())) for a in _AROUND.finditer(src, 0, m.start())]
-            out[(path.name, before[-1] if before else "", name)] = setup
+            out[(name, _around(src, m.start()), m.group(1))] = setup
     return out
 
 
-def _says(name, setup):
+def _says_off(name, setup):
     its = re.escape(name)
-    return bool(re.search(rf"\b{its}\.autocomplete = |\b{its}\.setAttribute\('autocomplete'|notKept\(this\.{its}\)"
-                          rf"|Object\.assign\({its}, \{{[^}}]*autocomplete", setup)
-                or "autocomplete" in setup.split("\n", 1)[0])
+    return bool(re.search(rf"\b{its}\.autocomplete = 'off'|\b{its}\.setAttribute\('autocomplete', 'off'\)"
+                          rf"|notKept\(this\.{its}\)|Object\.assign\({its}, \{{[^}}]*autocomplete: 'off'", setup)
+                or "autocomplete: 'off'" in setup.split("\n", 1)[0])
 
 
 def test_every_text_field_a_script_makes_is_decided():
     made = _made()
     assert len(made) > 30, "the pattern finds the fields"
-    undecided = sorted(k for k, setup in made.items() if not _says(k[2], setup) and k not in SCRIPT_MAY)
-    assert undecided == [], f"may the browser remember what is typed here? {undecided}"
-    assert [k for k in SCRIPT_MAY if k not in made] == [], "a line too many"
+    undecided = sorted(k for k, setup in made.items() if not _says_off(k[2], setup) and k not in SCRIPT_MAY)
+    assert undecided == [], f"may the browser remember what stands here? {undecided}"
+    assert [k for k in SCRIPT_MAY if k not in made or _says_off(k[2], made[k])] == [], "a line too many"
     maker = (STATIC / "js" / "compliance.js").read_text(encoding="utf-8")
     maker = maker[maker.index("    function input(type, attrs) {"):]
     assert "        i.autocomplete = 'off';" in maker[:maker.index("\n    }\n")]
+
+
+def test_a_field_written_as_html_says_it_too():
+    seen = 0
+    for name, src in _scripts():
+        for m in re.finditer(r"(?m)^(?!\s*(?://|\*)).*?(<(?:input|textarea)\b(?:\$\{[^}]*\}|[^>])*>)", src):
+            tag = m.group(1)
+            kind = re.search(r'\btype="(\w[\w-]*)"', tag)
+            if (kind.group(1) if kind else "text") in TEXT_TYPES:
+                seen += 1
+                assert 'autocomplete="off"' in tag or 'type="password"' in tag, (name, tag[:120])
+    assert seen >= 4, "the pattern finds the fields"
+
+
+def test_a_field_that_can_show_what_is_secret_says_off_while_it_does():
+    """A browser writes a field's text to the disk as soon as the field shows it, whatever other word it says."""
+    turned = {}
+    for name, src in _scripts():
+        assert "setAttribute('type'" not in src, name
+        for m in re.finditer(r"\b(\w+)\.type = ([\w.!]+) \? '(\w+)' : '(\w+)'", src):
+            if {m.group(3), m.group(4)} != {"text", "password"}:
+                continue
+            its, when, yes, no = m.groups()
+            near = src[max(0, m.start() - 900):m.end() + 900]
+            says = re.search(rf"\b{its}(?:\.autocomplete = |\.setAttribute\('autocomplete', ){re.escape(when)} "
+                             r"\? '([\w-]+)' : '([\w-]+)'", near)
+            assert says and says.group(1 if yes == "text" else 2) == "off", (name, _around(src, m.start()))
+            turned[(name, _around(src, m.start()))] = its
+    assert turned == {("app.js", "showPrompt"): "inputEl"}
+    # The one button that shows what is typed: "off" before it shows, and hidden before it says another word.
+    window = (STATIC / "js" / "key-window.js").read_text(encoding="utf-8")
+    assert window.count("input.type = ") == 2 and """            if (!on) input.type = 'password';
+            input.autocomplete = on ? 'off' : 'one-time-code';
+            if (on) input.type = 'text';
+""" in window
+    # No other script turns a field that hides into one that shows.
+    shows = {name for name, src in _scripts() if re.search(r"(?:if \(.*\)|=>) ?\w+\.type = 'text'", src)}
+    assert shows == {"key-window.js"}
+    # The question's field is emptied before it is a text field again.
+    app = (STATIC / "js" / "app.js").read_text(encoding="utf-8")
+    over = app[app.index("        const cleanup = () => {", app.index("function showPrompt(")):]
+    over = over[:over.index("\n        };\n")]
+    assert over.index("inputEl.value = '';") < over.index("inputEl.setAttribute('autocomplete', 'off');") \
+        < over.index("inputEl.type = 'text';")
+    # Where the code can be a recovery code, which is good until it is used.
+    for said in ("input.autocomplete = mode === 'recovery' ? 'off' : 'one-time-code';",
+                 "codeInput.autocomplete = otpMode === 'recovery' ? 'off' : 'one-time-code';"):
+        assert said in app
+
+
+def test_the_invitation_page_of_a_room_passes_no_word_but_off_and_the_sign_ins():
+    rooms = (STATIC / "js" / "rooms.js").read_text(encoding="utf-8")
+    assert re.findall(r" field\('([^']+)', '(\w+)', '([\w-]+)'\)", rooms) == [
+        ("Code from the email", "text", "off"), ("Username", "text", "username"),
+        ("Password", "password", "new-password")]
 
 
 # --------------------------------------------------------------------------- the keyboard's suggestions on a phone

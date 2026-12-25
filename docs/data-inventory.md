@@ -529,8 +529,9 @@ display choices (theme, skin, layout; and a copy of the table sorts and the dens
 `user_preferences`). While a renewal the vault refused during a call runs the session to its end, it also
 keeps the vault's sentence for that refusal and the last 24 characters of the session's marker, so that a tab opened
 in those seconds does not offer to stay signed in. After a session has ended, the tab's session storage keeps, for
-the page that shows the sign-in screen, the account's id, the session's id and where the tab was, as ids without any
-name, so that the tab can open there when the same person signs in again in any tab; it is read once and removed.
+the page that shows the sign-in screen, the account's id, the id of the sign-in with the second its last session began,
+and where the tab was, as ids without any name, so that the tab can open there when the same person signs in again in
+any tab; it is read once and removed. The session's own id is not among them: with the cookie it opens the session.
 While uploads are open, the tab's session storage keeps which files each of them may replace (`dv_upload_choices`: the
 ids of the upload, the vault and the files, no name), until the vault's list no longer has the upload or the person
 signs out.
@@ -552,16 +553,22 @@ answer and send it in an Authorization header. Signing out removes the cookie as
 
 **What a tab keeps for a reload.** Its session storage holds, so that a reload asks for nothing:
 
-- `dv_remembered`: the password of each ordinary vault the person unlocked in this tab, in the clear, until the time
-  the vault sets for it is over ("Remember unlock for (minutes)", 15 as shipped). Nothing is kept where the
-  person or an administrator turned this off. The passphrase and the keys of zero-knowledge vaults are never kept there.
+- `dv_remembered`: the password of each ordinary vault the person unlocked in this tab, in the clear, with the time it
+  was typed. It goes when the time the vault sets for it is over ("Remember unlock for (minutes)", 15 as shipped) once
+  the person has left that vault; the vault that is open keeps its own. The page looks at least once a minute, and as
+  soon as it is looked at again after the computer slept; where the computer's clock was set back, all of them go.
+  Nothing is kept where the person or an administrator turned this off, and while the page does not know that yet (no
+  answer, or an error), a password stays in its memory only. The passphrase and the keys of zero-knowledge vaults are
+  never kept there.
 - `dv_nav`: the vault or the page that was open, as ids, and for an ordinary vault the names of the folders on the way
   to the open one. In a zero-knowledge vault it holds no names.
 - `dockvault.chat.active`, `dockvault.chat.float` and `dv_room`: which chat, chat window and room were open, as ids.
 - **New in 0.41.0:** `dv_kept_by`, the id of the sign-in all this belongs to. A browser gives a tab that was closed and
-  is opened again its session storage back, also after a sign-out in another tab. The page now empties it before it
-  does anything else when nobody is signed in, or somebody else, and a password goes when its time is over, also with
-  nobody at the page. Before, the next person at that browser could find it there.
+  is opened again its session storage back, also after a sign-out in another tab. Every page of the vault (the web app,
+  the pages of links and of upload links, the page about recordings) now empties it before it does anything else when
+  nobody is signed in, or somebody else, and an open one does so when it hears of the sign-out. Before, the next person
+  at that browser could find it there. What is no page of the vault's own, such as a single script or `/health` typed
+  into the address bar, cannot do that.
 
 Browsers write session storage to their own files on the disk. Signing out removes it for the page at once; in the
 browser's files a copy may stay until the browser has been closed and started again.
@@ -622,21 +629,31 @@ one. Signing out removes it. Which of a person's own groups are folded on the Va
 **New in 0.41.0:** a message half written in a chat or in a room is kept while the page is open, with the files chosen
 for it, so that it is there again when the person comes back to the conversation; so is a change begun to a message
 sent before. It is kept in the page's memory only, never in the browser's storage and never on the server. A browser
-by itself also remembers what stands in a page's fields, with the tab and on the disk. The page tells it not to for
-everything people write (messages in chats, rooms and links, notes and their titles, the names and descriptions of
-vaults, reasons); the fields of the settings and of an administrator's lists of accounts are not covered by that. It goes when
+by itself also remembers what stands in a page's fields, with the tab and on the disk (see below). The message goes when
 it is sent, when the person is no longer in the conversation, at sign-out and when the page is closed or loaded again.
 In a room that was closed meanwhile the text stays on the page, to be copied, until then.
+
+**What a browser remembers of the fields of a page.** It writes the text of a page's fields to its own files, with the
+tab, and it stays there after a sign-out. **From 0.41.0** the page tells it not to for everything people write
+(messages in chats, rooms and links, notes and their titles, the names and descriptions of vaults, reasons), for every
+link, code and temporary password it shows, for recovery codes and codes from an email, and for a passphrase while it
+is shown. Browsers keep no field that hides what is typed. The page asks browsers not to offer to keep the password of
+a link. What a browser may still remember: the user name or email address typed at the sign-in, at "Forgot password"
+and at the sign-up; the full name, phone and new email address under Your account; the six digits of an authenticator
+app, which are over in a moment; the names and addresses an administrator types for other people's accounts and for a
+test email; and what stands in the settings. What was searched for on the Activity page also stands in the address of
+that page, and so in the browser's history. Whether the browser keeps an account's or a vault's password is between
+the person and the browser, which asks; with its question for a new vault's password Chromium notes the vault's name.
 
 **New in 0.41.0:** the last 20 warnings and errors that the page showed in its corner can be read again under the bell,
 with their time. One may name a file or a person. They are kept in the page's memory only, never in the browser's
 storage and never sent to the server, and go at sign-out and when the page is closed or loaded again.
 
-A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is
-sent again while the page stays open: when the browser is back online, after the wait the server asks
-for, or after a wait that grows from 15 seconds to 5 minutes, until the server answers it or the session
-ends. The page keeps the session's marker for that in memory only, and the browser its cookie, which nothing but the
-server's answer takes away before its time. **The limit
+A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is said on the
+sign-in screen (**new in 0.41.0**) and sent again while the page stays open: when the browser is back online, after the
+wait the server asks for, or after a wait that grows from 15 seconds to 5 minutes, until the server answers it or the
+session ends. The page keeps the session's marker for that in memory only, and the browser its cookie, which nothing but
+the server's answer takes away before its time. **The limit
 that remains:** when the page is closed or reloaded before the server has answered (or within the 3
 seconds the sign-out waits for a preference being saved), nothing sends it again, and that session stays
 valid on the server until its token expires (the session timeout an administrator sets; a person who kept

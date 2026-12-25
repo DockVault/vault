@@ -1359,7 +1359,7 @@
                                 </div>
                                 <div class="form-group" id="rc-password-group" hidden>
                                     <label for="rc-password">Password</label>
-                                    <input type="password" id="rc-password" class="form-control" autocomplete="new-password" style="max-width:280px;">
+                                    <input type="password" id="rc-password" class="form-control" autocomplete="one-time-code" style="max-width:280px;">
                                     <small id="rc-password-help" class="form-help"></small>
                                 </div>
                                 <div class="form-group" id="rc-expiry-group">
@@ -1392,7 +1392,7 @@
                             <div id="rc-result" hidden>
                                 <p class="alert alert-warning">Copy this link now — it is shown only once and cannot be retrieved later. If you lose it, you can replace it with a new one, which stops the old link working.</p>
                                 <div class="form-group">
-                                    <input type="text" id="rc-link-value" class="form-control" readonly>
+                                    <input type="text" id="rc-link-value" autocomplete="off" class="form-control" readonly>
                                 </div>
                                 <button type="button" class="btn btn-secondary btn-sm" id="rc-copy">Copy link</button>
                             </div>
@@ -1596,7 +1596,7 @@
                                 </div>
                                 <div class="form-group" id="note-public-password-group" hidden>
                                     <label for="note-public-password">Password</label>
-                                    <input type="password" id="note-public-password" class="form-control" autocomplete="new-password" style="max-width:280px;">
+                                    <input type="password" id="note-public-password" class="form-control" autocomplete="one-time-code" style="max-width:280px;">
                                     <small id="note-public-password-help" class="form-help"></small>
                                 </div>
                                 <div class="form-group" id="note-public-expiry-group">
@@ -1620,7 +1620,7 @@
                             <div id="note-public-result" hidden>
                                 <p class="text-secondary mb-sm">Your public link is ready — copy it now.</p>
                                 <div class="form-group">
-                                    <input type="text" id="note-public-link-value" class="form-control" readonly>
+                                    <input type="text" id="note-public-link-value" autocomplete="off" class="form-control" readonly>
                                 </div>
                                 <button type="button" class="btn btn-secondary btn-sm" id="note-public-copy">Copy link</button>
                             </div>
@@ -1687,7 +1687,7 @@
                                 </div>
                                 <div class="form-group" id="pfl-password-group" hidden>
                                     <label for="pfl-password">Password</label>
-                                    <input type="password" id="pfl-password" class="form-control" autocomplete="new-password" style="max-width:280px;">
+                                    <input type="password" id="pfl-password" class="form-control" autocomplete="one-time-code" style="max-width:280px;">
                                     <small id="pfl-password-help" class="form-help"></small>
                                 </div>
                                 <div class="form-group" id="pfl-expiry-group">
@@ -1711,7 +1711,7 @@
                             <div id="pfl-result" hidden>
                                 <p class="alert alert-warning">Copy this link now — it is shown only once and cannot be retrieved later.</p>
                                 <div class="form-group">
-                                    <input type="text" id="pfl-link-value" class="form-control" readonly>
+                                    <input type="text" id="pfl-link-value" autocomplete="off" class="form-control" readonly>
                                 </div>
                                 <button type="button" class="btn btn-secondary btn-sm" id="pfl-copy">Copy link</button>
                             </div>
@@ -4212,7 +4212,7 @@
                                     <div class="form-group" id="us-email-code-row" hidden>
                                         <label for="us-email-code">Verification code</label>
                                         <p class="form-help" id="us-email-code-hint"></p>
-                                        <input type="text" id="us-email-code" class="form-control" autocomplete="one-time-code" inputmode="text" autocapitalize="none" spellcheck="false" aria-describedby="us-email-code-error us-email-code-hint">
+                                        <input type="text" id="us-email-code" class="form-control" autocomplete="off" inputmode="text" autocapitalize="none" spellcheck="false" aria-describedby="us-email-code-error us-email-code-hint">
                                         <small class="us-field-error" id="us-email-code-error" role="alert" hidden></small>
                                     </div>
                                     <div class="us-form-error" id="us-email-error" role="alert" hidden></div>
@@ -4967,14 +4967,14 @@
     <script src="/static/js/person-card.js?v=20261222a" integrity="sha384-ep5+J3EUxqXp1aMBS6X4KPgL8Kk0we9OnF3d1ZoSNllvj25UNuI6vs4AaSWKHtpu"></script>
     <script src="/static/js/tables.js?v=20261207a" integrity="sha384-2swfawYPb6nzue5KBnhYxUWKtpYxZ1WOjbyCyYMF/UFzXF8RC3YUxjidlwzuEJJM"></script>
     <script src="/static/js/passkeys.js?v=20261126c" integrity="sha384-4N+07iKVNBYDvR/efz2aGpDN6tBMsbkudwXPx/iuKN3LKqT+v44m0TdQud12/rGt"></script>
-    <script src="/static/js/sso.js?v=20261213a" integrity="sha384-590TLYiF2qchsbFUjHR5oPmN8RU/FVMF0Syk3R/i7+6P5X+D0H20OgNS+b2Cjx37"></script>
+    <script src="/static/js/sso.js?v=20261213a" integrity="sha384-KHJUtA8j8awJjzavHSVH21pUbz7Lv1K6GN2JM3TQx6P/UsxaKR5Se/5LMBtn0ROj"></script>
     <script src="/static/js/client_tasks.js?v=20261222a" integrity="sha384-LgM22sz4yuq6VvxIk3e0iJqZKU4/bnEUbkob1oNNMke0Fbi/QW3KEVTAjTRJVL80"></script>
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-7wlufwVKWNAdmKAslkq55OHZG/vgUpxSHp6YuQbt/qfu/496H3aL2u2zDkXj7Km2"></script>
     <script src="/static/js/client_task_admin.js?v=20261222a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
-    <script src="/static/js/key-window.js?v=20261224a" integrity="sha384-4hIFTxm3Cb9OvG/Cd0PBKeVCeZn3pmKpUREvFKREJ/QsrBNDxmjNN2qVFZvPgzv7"></script>
+    <script src="/static/js/key-window.js?v=20261224a" integrity="sha384-f7JuMjYLPoGReIcnUIlFOPe98f5/oPs4hknxuZUtfvkyYXxZ4wfU9AarqRsGtW92"></script>
     <script src="/static/js/key-set-up.js?v=20261224a" integrity="sha384-N49mj4F3vhx0LuzJs6g3jHRsj40uD8cgIXTK8m3gaecluMIbW/0XaWOlxBEXdwpw"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-W1pqbM2UIheU9f14vpRpYeCnKXWGDLVHzzJvIwoDvFNIe6ZDQKCnKkMpcU9izoob"></script>
-    <script src="/static/js/app.js?v=20261223b" integrity="sha384-zf2TM4ZLCRJDAkDj8wJMEnr40eMucMaU9HeNrZonSYUAxlQRGmDwEeM5qr+eoz+X"></script>
+    <script src="/static/js/app.js?v=20261223b" integrity="sha384-lw9e+w9iiSCwQ7bPdYIQ6uISp7H9Ejo55gTgADLYsMk1lZ7GUecW86sPnHmG4Q9i"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-OvONAqEgNTBgavIuIlTTMjl96GxVgLO7wC6ycs7fO+RZx98DRhQn4DKKCh/O/uCO"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-DUqhn9nhWsPN89Lx2qa/D4BYJ0XVyPNmVgVtOJCayocbXwwEVo6Bsa/VR92daPPn"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-/CkfjoNalTsrXa+pvfxTd0+N/r5L8CDpzferVSHQZa7kHc08codIt4R2NpX+JV+6"></script>
@@ -4986,7 +4986,7 @@
     <script src="/static/js/settings-records.js?v=20261204a" integrity="sha384-TDRdcdEs2fJl+3nZlx4r9E6nJRrXzXgKI3Ii6TlGZ88cYXBrB5exmK5CGN8Hb/Uq"></script>
     <script src="/static/js/settings-retention.js?v=20261222a" integrity="sha384-TOcbt6Maz71QqZuRyKhzwkXsc31IVwD9UDGEi/V5q62oAKnMaTpxDeMwdyhR8nj0"></script>
     <script src="/static/js/settings-signin.js?v=20261126c" integrity="sha384-IOC6cR/LPhV6Tc17X91JV1A5Dm/cGyZpE8j8gXXEFALlY0GDI9+FEq+INUs2uszV"></script>
-    <script src="/static/js/settings-sso.js?v=20261126b" integrity="sha384-Up1Yn7PLl/Za6vGUnW00lc9rE6YPNyzRWLtFstHJ7LfyNMYV59YAITPbzLwUvR/X"></script>
+    <script src="/static/js/settings-sso.js?v=20261126b" integrity="sha384-cNVD6tlxP2X6VoKy2zpHcqipSXMhO6AeQi3f3mPxATPNZgNOhXgqtnDXR9Qgnurk"></script>
     <script src="/static/js/settings-erase.js?v=20261108a" integrity="sha384-YWAN6sVpFSgq126oXQ+x4l66FOvU+nNUr69Wdkl21SniXPmNY8aj0mcbu+OtA/Vl"></script>
     <script src="/static/js/settings-removal.js?v=20261108a" integrity="sha384-rWoKCpwYWAjoOoyEFYSJidlxDznuwEXDMzwzLSIdc/q+J9iltCiUykcdCdjbURf0"></script>
     <script src="/static/js/settings-integrity.js?v=20261108a" integrity="sha384-KwrR8zy6bbZKSkrYTIrTS/5gTSla5S+aOnStl0P49rczTgP4hMD2O5tF7obi0+YX"></script>
@@ -5007,7 +5007,7 @@
     <script src="/static/js/chat-picker.js?v=20261221a" integrity="sha384-EBnX61FnRJwgXrY+JPfdt4/U2TOltRiMQ7KeRgJYD04CpkjL9vwiXvJYnymVYgsf"></script>
     <script src="/static/js/chat-emoji.js?v=20261221a" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>
     <script src="/static/js/chat.js?v=20261222a" integrity="sha384-FSJjKdntczsTET2t6KEX+l9rCLHvT1WXtPT0CDHrQDWGNmvLfa4uRnjTooiwILwK"></script>
-    <script src="/static/js/rooms.js?v=20261222a" integrity="sha384-mcxChSA8muCipmNA0fivnKHoZCmiQDDxlxAtHt5V3OCUtZguUtb0Muape8laq33O"></script>
+    <script src="/static/js/rooms.js?v=20261222a" integrity="sha384-aKwMIxCBzxbIQlJOvvq3YaQ8/jcXZqWQHKZjq/p+Ftgz4guna+ctVxaQo1CUS8lk"></script>
     <script src="/static/js/call_quality.js?v=20261221a" integrity="sha384-kCqO2Pceq4ejXl7g185s8m2s0NR/HrqMtJSSAEP/fZWgYDyawwbPOAkZceI3x2aT"></script>
     <!-- The sets of call sounds (static/js/sounds.js), the first being the default. -->
     <script src="/static/js/call-sounds/motif.js?v=20261222a" integrity="sha384-+kAENyvl4s/BnYStA2BNW47ZVlkn9jhr7aSM1apWhGoztbb0teMeBiCusHIzEGQw"></script>

@@ -2221,6 +2221,7 @@
         const says = el('p', 'text-sm', 'Copy this link and send it to them. It is shown once.');
         const input = el('input', 'form-control');
         input.readOnly = true;
+        input.autocomplete = 'off';         // a browser remembers what a field shows, read only or not
         input.value = full;
         input.setAttribute('aria-label', 'Invitation link');
         const copy = (saved) => (navigator.clipboard ? navigator.clipboard.writeText(full) : Promise.reject())
@@ -2823,7 +2824,7 @@
             // The server says how soon another code may be asked for (a refusal shown above).
             codeBtn.disabled = false;
         });
-        const code = field('Code from the email', 'text', 'one-time-code');
+        const code = field('Code from the email', 'text', 'off');
         // The code has letters too: a phone shows its whole keyboard, and capitalizes nothing.
         code.input.autocapitalize = 'none';
         code.input.spellcheck = false;

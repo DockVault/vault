@@ -247,7 +247,7 @@
         group.appendChild(label);
         const row = _el('div', 'flex items-center gap-sm');
         const shown = _el('input', 'form-control');
-        shown.id = id; shown.readOnly = true; shown.value = value;
+        shown.id = id; shown.readOnly = true; shown.autocomplete = 'off'; shown.value = value;
         const copy = _el('button', 'btn btn-secondary btn-sm', 'Copy');
         copy.type = 'button';
         copy.setAttribute('aria-label', 'Copy ' + labelText.charAt(0).toLowerCase() + labelText.slice(1));

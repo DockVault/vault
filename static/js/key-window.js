@@ -101,7 +101,13 @@
             show.setAttribute('aria-pressed', String(on));
             show.textContent = on ? 'Hide' : 'Show';
         }
-        inputs().forEach((input) => { input.type = on ? 'text' : 'password'; });
+        // A browser writes what stands in a field that shows it to the disk, with the tab, and it stays there after a
+        // sign-out: "off" for as long as it shows. Hidden, it is a code's: no password manager offers to keep it.
+        inputs().forEach((input) => {
+            if (!on) input.type = 'password';
+            input.autocomplete = on ? 'off' : 'one-time-code';
+            if (on) input.type = 'text';
+        });
     }
 
     // Hidden first: a browser may keep for its suggestions what stands in a field that shows it. true where something
