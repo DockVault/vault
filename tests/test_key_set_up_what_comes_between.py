@@ -338,3 +338,31 @@ await press({ press: 'main', choice: 'later' });
 await press({ press: 'main', new: 'another', again: 'another' });
 await press({ press: 'later' });
 """ + then + "console.log(JSON.stringify(last().parts.file));") == part
+
+
+def test_closed_while_it_works_and_opened_again_it_asks_for_the_passphrase():
+    """The person closed the window while the post-quantum key was being added, and somebody opens it again before that
+    ends: the passphrase went with the closing, and the file's step asks for it. (mutation: closing forgets nothing ->
+    red.)"""
+    out = _node("""
+const made = later();
+flows.setUp = () => made.promise;
+keys.open({ at: 'post-quantum' }); await settle();
+await press({ press: 'main', current: 'secret' });
+await press({ press: 'close' });
+keys.open(); await settle();
+made.yes({ state: 'active' }); await settle();
+console.log(JSON.stringify(last()));
+""")
+    assert (out["at"], out["form"]) == ("file", "export")
+
+
+def test_a_page_of_something_in_between_is_not_no_key_either():
+    """It comes back as the browser got it, not as nothing. (mutation: whatever answers without ``has_keypair`` says
+    that there is none -> red.)"""
+    out = _node("""
+page.apiRequest = async () => ({ ok: true, status: 200, text: async () => '<html>Sign in</html>' });
+keys.open(); await settle();
+console.log(JSON.stringify([drawn.length, told]));
+""")
+    assert out == [0, ["DockVault could not look up your encryption key. The vault did not answer."]]
