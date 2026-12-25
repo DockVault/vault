@@ -124,6 +124,8 @@ ASKING = """
 const waits = [], timers = [], asked = [];
 const setTimeout = (fn, ms) => { waits.push(ms); timers.push(fn); return timers.length; };
 const refused = (after) => ({ status: 429, headers: { get: () => after } });
+const busy = (after) => ({ status: 503, headers: { get: () => after } });
+let authToken = 'a', _sessionsEnded = 0;
 %s
 const out = {};
 %s
@@ -134,7 +136,7 @@ process.stdout.write(JSON.stringify(out));
 def _asking(script: str) -> dict:
     js = APP_JS.read_text(encoding="utf-8")
     start = js.index("const OPENING_TRIES = ")
-    shipped = js[start:js.index("\n}\n", start) + 3]
+    shipped = js[start:js.index("\n}\n", js.index("function askAgainForSession(", start)) + 3]
     done = subprocess.run([shutil.which("node"), "-"], input=ASKING % (shipped, script), capture_output=True, text=True,
                           encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -147,7 +149,7 @@ def test_a_question_refused_is_asked_again_after_the_time_the_refusal_names():
     askAgainWhenTold('policy', refused('30'), () => asked.push('twice'));
     askAgainWhenTold('info', refused(null), () => asked.push('info'));
     askAgainWhenTold('features', { status: 200 }, () => asked.push('no'));
-    askAgainWhenTold('features', { status: 503, headers: { get: () => '1' } }, () => asked.push('no'));
+    askAgainWhenTold('features', busy(null), () => asked.push('no'));       // not the vault's word that it is busy
     timers.splice(0).forEach((fn) => fn());
     out.asked = asked; out.waits = waits;
     out.told = [refused('30'), { status: 404 }].map((resp) => askAgainWhenTold('invite', resp, () => 0));
@@ -163,6 +165,53 @@ def test_it_does_not_ask_for_ever():
     while (timers.length) timers.shift()();
     """)
     assert out["n"] == 10
+
+
+def test_a_busy_vault_is_asked_again_soon_then_ever_later_and_not_for_ever():
+    out = _asking("""
+    const ask = () => { out.n = (out.n || 0) + 1; askAgainWhenTold('policy', busy('5'), ask); };
+    ask();
+    while (timers.length) timers.shift()();
+    out.waits = waits;
+    """)
+    assert out["n"] == 10
+    for waited, least in zip(out["waits"], [5, 10, 20, 40, 60, 60, 60, 60, 60], strict=True):
+        assert least * 1000 <= waited <= 2 * least * 1000
+
+
+def test_what_a_sign_in_asks_is_asked_again_only_where_the_vault_was_busy():
+    out = _asking("""
+    const again = (name, got) => askAgainForSession(name, got, () => asked.push(name));
+    out.stands = [[200], [401], [403], [404], [429, '5'], [500, '5'], [503, null]].map(([status, after]) =>
+        again(`no ${status}`, { status, headers: { get: () => after } }));
+    out.stands.push(again('nothing came', null), again('an error', { status: 503, reason: 'maintenance' }));
+    out.asks = [again('rights', busy('5')), again('rights', busy('5')),
+        again('chats', { status: 503, reason: 'busy' })];
+    timers.splice(0).forEach((fn) => fn());
+    out.asked = asked;
+    """)
+    assert out["stands"] == [False] * 9
+    assert out["asks"] == [True] * 3 and out["asked"] == ["rights", "chats"], "one question waits once"
+
+
+def test_what_a_sign_in_asked_is_nobody_elses_question():
+    out = _asking("""
+    const again = (name) => askAgainForSession(name, busy('5'), () => asked.push(`${name} ${authToken}`));
+    again('rights');
+    authToken = null; _sessionsEnded += 1;                       // signed out while it waited
+    out.signedOut = again('rights');
+    timers.splice(0).forEach((fn) => fn());
+    authToken = 'a';
+    for (let i = 0; i < 9; i += 1) { again('chats'); timers.splice(0).forEach((fn) => fn()); }
+    out.enough = again('chats');
+    again('rooms');
+    authToken = 'b'; _sessionsEnded += 1;                        // the next person, with the first one's still waiting
+    out.theirs = [again('rooms'), again('chats')];
+    timers.splice(0).forEach((fn) => fn());
+    out.asked = asked;
+    """)
+    assert out["signedOut"] is False and out["enough"] is False and out["theirs"] == [True, True]
+    assert out["asked"] == ["chats a"] * 9 + ["rooms b", "chats b"]
 
 
 HARNESS = """

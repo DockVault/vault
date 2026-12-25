@@ -220,7 +220,7 @@ el('edit-user-phone').value = ''; out([untouched, one, D.editChanges(), el('edit
 def test_the_browser_stores_neither_value():
     app = (JS / "app.js").read_text(encoding="utf-8")
     kept = re.findall(r"storage\.setItem\('currentUser', (.*)\);", app)
-    assert len(kept) == 3 and all(what.startswith("_accountToKeep(") for what in kept), kept
+    assert len(kept) == 4 and all(what.startswith("_accountToKeep(") for what in kept), kept
     body = app[app.index("function _accountToKeep(user) {"):]
     body = body[:body.index("\n}\n") + 2]
     done = subprocess.run([shutil.which("node"), "-e", body + "console.log(_accountToKeep({username: 'ada', full_name: "

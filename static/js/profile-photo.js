@@ -187,8 +187,13 @@
     function sessionKnown(session) {
         own = !!(session && typeof session === 'object' && !session.is_temp_session && !session.is_scoped_temp);
         if (!own) { showMine(null); return Promise.resolve(); }
+        return askMine();
+    }
+
+    function askMine() {
         const asked = turn;
-        return request('/account/photo').then((state) => { if (asked === turn) showMine(state); }, () => {});
+        return request('/account/photo').then((state) => { if (asked === turn) showMine(state); },
+            (e) => { if (asked === turn) askAgainForSession('photo', e, askMine); });
     }
 
     // ---- the picture chosen, in its square --------------------------------------------------------------------------

@@ -326,7 +326,7 @@ global.window = global;
 function node(tag) {
     return { tagName: tag, children: [], className: '', textContent: '', hidden: false,
              appendChild(c) { this.children.push(c); }, replaceChildren(...k) { this.children = k; },
-             addEventListener() {} };
+             addEventListener() {}, contains() { return false; } };
 }
 const host = node('div');
 global.document = {
@@ -370,10 +370,10 @@ def test_the_quick_action_follows_whether_they_are_offered(scoped):
 
 def test_the_quick_action_goes_by_the_servers_word_on_this_session():
     """The account's right alone is not enough: a temporary session, an account from outside and a temporary
-    administrator are refused with it. Not known yet: offered to an ordinary session, not to a scoped one."""
+    administrator are refused with it. Not known yet: offered to nobody; the page draws it when the answer comes."""
     assert _quick_actions(offered=True, told=False)["ids"] == []
     assert _quick_actions(offered=True, told=False, scoped=True)["ids"] == []
-    assert _quick_actions(offered=True, told=None)["ids"] == ["qa-temp-cred"]
+    assert _quick_actions(offered=True, told=None)["ids"] == []
     assert _quick_actions(offered=True, told=None, scoped=True)["ids"] == []
 
 

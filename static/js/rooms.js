@@ -285,8 +285,12 @@
         R.loading = (async () => {
             const nav = document.getElementById('nav-rooms');
             let config = null;
-            try { config = await api('/rooms/config'); } catch (_) { config = null; }
+            let again = false;
+            try { config = await api('/rooms/config'); } catch (e) {
+                again = askAgainForSession('rooms', e, () => { if (!R.config) start(); });
+            }
             if (generation !== R.generation) return;     // signed out meanwhile: the answer was another account's
+            if (again) { waitForRooms(); return; }
             R.config = config;
             const ok = !!(R.config && R.config.available);
             if (nav) nav.style.display = ok ? 'flex' : 'none';
@@ -294,11 +298,34 @@
             // (externals_only_through_rooms): the server says so; the role alone does not.
             guestShell(!!(R.config && R.config.guest_shell));
             if (typeof reconcileNavGroupLabels === 'function') { try { reconcileNavGroupLabels(); } catch (_) {} }
+            const waited = R.waited;
+            R.waited = false;
+            // More than the rooms after all: from the wait for them back to where a sign-in lands.
+            if (waited && ok && !R.config.guest_shell && waitingHere()) navigateToSection('dashboard');
+            // Whoever still waits in Rooms gets the page now; whoever has gone elsewhere stays there.
             if (typeof navDecided === 'function') { try { navDecided('rooms'); } catch (_) {} }
             if (ok) countSoon(0);
-            if (ok && R.config.guest_shell && typeof navigateToSection === 'function') navigateToSection('rooms');
+            const lands = ok && R.config.guest_shell && !waited;
+            if (lands && typeof navigateToSection === 'function') navigateToSection('rooms');
         })().finally(() => { if (generation === R.generation) R.loading = null; });
         return R.loading;
+    }
+
+    // The vault was busy and is asked again. Somebody from outside may have nothing here but the rooms: until the
+    // answer says otherwise the rest of the menu is hidden, and the Rooms page waits for it (app.js,
+    // navOpenWhileDeciding).
+    function waitForRooms() {
+        if (R.waited || typeof currentUser === 'undefined' || !currentUser || currentUser.role !== 'external') return;
+        guestShell(true);
+        if (waitingHere() || typeof navigateToSection !== 'function') return;
+        R.waited = true;
+        navigateToSection('rooms');
+        showToast('The vault is busy. Your rooms are still coming.', 'info');
+    }
+
+    function waitingHere() {
+        const here = document.getElementById('rooms-section');
+        return !!here && here.classList.contains('active') && here.getAttribute('aria-busy') === 'true';
     }
 
     function reset() {
@@ -309,6 +336,7 @@
         unsay();
         R.view = null;
         R.loading = null;
+        R.waited = false;
         R.config = null;
         R.room = null;
         R.wanted = null;
@@ -1983,7 +2011,8 @@
     function openFiles(vaultId, title) {
         if (typeof openVault !== 'function') return Promise.resolve();
         const { turn } = R;
-        return openVault(vaultId, { from: 'rooms', still: () => !goneOn(turn) }).then(() => {
+        const again = () => { if (!goneOn(turn)) openFiles(vaultId, title); };
+        return openVault(vaultId, { from: 'rooms', still: () => !goneOn(turn), again }).then(() => {
             if (!title || !isOpen(vaultId)) return;
             const head = document.getElementById('vault-view-title');
             if (head) head.textContent = title;

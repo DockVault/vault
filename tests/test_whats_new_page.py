@@ -1535,7 +1535,9 @@ def test_the_app_hands_it_the_answer_and_clears_it_at_a_sign_out():
     app = strip_comments((ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8"))
     prefs = app[app.index("async function applyServerPreferences("):]
     prefs = prefs[:prefs.index("\n}\n")]
-    assert prefs.count("WhatsNew.take(prefs.whats_new)") == 1
-    assert prefs.index("if (asked !== _sessionsEnded) return false;") < prefs.index("WhatsNew.take(")
+    assert prefs.index("if (asked !== _sessionsEnded) return false;") < prefs.index("applyAccountChoices(prefs)")
+    choices = app[app.index("function applyAccountChoices("):]
+    assert choices[:choices.index("\n}\n")].count("WhatsNew.take(prefs.whats_new)") == 1
+    assert app.count("WhatsNew.take(") == 1 and app.count("applyAccountChoices(") == 2
     assert app.count("WhatsNew.reset()") == 1
     assert "section === 'whats-new'" in app and app.count("WhatsNew.openPage()") == 1

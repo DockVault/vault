@@ -4558,16 +4558,19 @@
         if (!signedIn()) return null;
         S.loading = (async () => {
             const nav = document.getElementById('nav-chats');
+            let again = false;
             try {
                 S.config = await api('/chat/config');
-            } catch (_) {
+            } catch (e) {
                 S.config = null;
+                // The vault was busy: whether this account has chats is not known yet, and is asked again.
+                again = askAgainForSession('chats', e, startLate);
             }
             const ok = !!(S.config && S.config.available);
             if (nav) nav.style.display = ok ? 'flex' : 'none';
             if (typeof reconcileNavGroupLabels === 'function') { try { reconcileNavGroupLabels(); } catch (_) {} }
             // The item is decided: a page restored to the chat opens now, or the dashboard when it is not this account's.
-            if (typeof navDecided === 'function') { try { navDecided('chats'); } catch (_) {} }
+            if (!again && typeof navDecided === 'function') { try { navDecided('chats'); } catch (_) {} }
             if (!ok && S.config && S.config.channels) {
                 // The secure rooms' channels only: what a room's page shows of them.
                 S.me = String(S.config.me);
@@ -4591,6 +4594,12 @@
             return null;
         })();
         return S.loading;
+    }
+
+    // Answered at last: the search box finds people and channels by the same answer (static/js/search.js).
+    async function startLate() {
+        await start();
+        if (S.config && window.TopSearch) window.TopSearch.start();
     }
 
     async function openPage() {

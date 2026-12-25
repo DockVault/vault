@@ -78,7 +78,7 @@
         const o = opts || {};
         if (!file || !file.vault_id || !file.file_id) return false;
         if (state.currentVaultId !== file.vault_id) {
-            await openVault(file.vault_id, { from: o.from || 'vaults' });
+            await openVault(file.vault_id, { from: o.from || 'vaults', again: () => reveal(file, opts) });
             if (state.currentVaultId !== file.vault_id) return false;   // the unlock was cancelled
         }
         const here = state.currentFolderId ? String(state.currentFolderId) : null;

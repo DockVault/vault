@@ -53,6 +53,7 @@ let _receiverPolicyAsking = null;
 let _rcMainVault = null;
 let currentSettings = {};
 function navDecided() {}
+const askAgainForSession = () => false;      // nothing here is answered "busy"
 const succeeded = [];
 function showSuccess(message) { succeeded.push(message); }
 function showError() {}

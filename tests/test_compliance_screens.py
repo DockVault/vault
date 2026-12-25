@@ -45,7 +45,8 @@ def test_the_app_opens_the_section_through_init_compliance():
     branch = app[app.index("} else if (section === 'compliance') {"):]
     branch = branch[:branch.index("} else if (section === 'settings')")]
     assert "if (typeof initCompliance === 'function') initCompliance();" in branch
-    assert app.count("window.dispatchEvent(new CustomEvent('dockvault:auditor-right'))") == 1
+    # A notice about the auditor right, and an administration that came after the page was open.
+    assert app.count("window.dispatchEvent(new CustomEvent('dockvault:auditor-right'))") == 2
     assert app.count("window.openNotifTarget(n.target);") == 1
     assert "window.initCompliance = initCompliance;" in _read("js", "compliance.js")
 

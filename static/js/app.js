@@ -105,17 +105,42 @@ function surfaceFromInfo(info) {
 // again by itself after the time the refusal names, and up to twenty seconds more so that those who wait do not all
 // come back at once. ``ask`` makes the request anew; at most OPENING_TRIES times for each question. Returns the seconds
 // until then, or 0 where it is not asked again.
+// So it is where the vault was busy (saysBusy): soon the first time, for most often it is over by then, and after each
+// further busy answer twice as long, up to a minute; each time up to as long again, so that the pages do not all come
+// back at once.
 const OPENING_TRIES = 10;
+const BUSY_NAMES_S = 5;           // where the answer is not at hand, only the error made of it: what the vault names
+const BUSY_WAITS_MOST_S = 60;
 const _openingTries = {};
 const _openingTimers = {};
+// Whether the vault answered busy (503 and when to come back): ``got`` is the answer, or apiRequest's error for it.
+function saysBusy(got) {
+    return !!got && got.status === 503
+        && (got.headers ? !!got.headers.get('Retry-After') : got.reason === 'busy');
+}
 function askAgainWhenTold(name, resp, ask) {
-    if (!resp || resp.status !== 429 || _openingTimers[name]) return 0;
-    _openingTries[name] = (_openingTries[name] || 0) + 1;
-    if (_openingTries[name] >= OPENING_TRIES) return 0;
+    const busy = saysBusy(resp);
+    if (!resp || (resp.status !== 429 && !busy) || _openingTimers[name]) return 0;
+    const tries = _openingTries[name] = (_openingTries[name] || 0) + 1;
+    if (tries >= OPENING_TRIES) return 0;
     const named = resp.headers ? Number(resp.headers.get('Retry-After')) : 0;
-    const wait = Math.min(Math.max(named || 60, 1), 300) * 1000 + Math.random() * 20000;
+    let least = Math.min(Math.max(named || (busy ? BUSY_NAMES_S : 60), 1), 300);
+    if (busy) least = Math.min(least * 2 ** (tries - 1), BUSY_WAITS_MOST_S);
+    const wait = (least + Math.random() * (busy ? least : 20)) * 1000;
     _openingTimers[name] = setTimeout(() => { delete _openingTimers[name]; ask(); }, wait);
     return Math.ceil(wait / 1000);
+}
+
+// The same for what a sign-in asks once about the account (its rights, the chats, the rooms), where the vault was busy:
+// any other refusal stands. The page does not wait for it: it goes on without what the answer brings, and shows that
+// when it comes. It is this session's question: after a sign-out it is not asked, and the next person's tries are
+// their own. Returns whether it is asked again.
+function askAgainForSession(name, got, ask) {
+    if (!authToken || !saysBusy(got)) return false;
+    const session = _sessionsEnded;
+    const key = `${name} ${session}`;
+    if (_openingTimers[key]) return true;
+    return askAgainWhenTold(key, got, () => { if (authToken && session === _sessionsEnded) ask(); }) > 0;
 }
 
 // The headers of such a question: with the session where there is one, so that it is counted for the account.
@@ -138,7 +163,7 @@ function askPageSurface() {
                         pageSurface = surfaceFromInfo(await r.json());
                         return pageSurface;
                     }
-                    if (r.status === 429) { askAgainWhenTold('info', r, askPageSurface); break; }
+                    if (r.status === 429 || saysBusy(r)) { askAgainWhenTold('info', r, askPageSurfaceLate); break; }
                 } catch (_) { /* asked once more below, then counted as the user surface */ }
             }
             pageSurface = 'user';
@@ -147,6 +172,21 @@ function askPageSurface() {
         })();
     }
     return pageSurfaceAsked;
+}
+
+// Asked again, and answered after somebody signed in: an administrator who acted as a user until then, for want of the
+// answer, gets the administration now.
+async function askPageSurfaceLate() {
+    await askPageSurface();
+    if (!currentUser || currentUser.held_role !== 'admin' || currentUser.role === 'admin') return;
+    currentUser = actingAccount(currentUser);
+    if (currentUser.role !== 'admin') return;
+    storage.setItem('currentUser', _accountToKeep(currentUser));
+    setAdminNavVisible(true);
+    updateUIForPermissions();
+    applyDashboardAdminGating();
+    window.dispatchEvent(new CustomEvent('dockvault:auditor-right'));     // Compliance asks for their standing
+    if (_onDashboard()) loadDashboardStats();
 }
 
 function administrationOnThisPage() {
@@ -334,8 +374,8 @@ function hasAnyPermission(...groupNames) {
     return groupNames.some(name => hasPermission(name));
 }
 
-// Load user permissions from API
-async function loadUserPermissions() {
+// Load user permissions from API. ``late``: asked again because the vault was busy, with the page open meanwhile.
+async function loadUserPermissions(late = false) {
     const asked = typeof _sessionsEnded === 'number' ? _sessionsEnded : 0;
     if (!currentUser || !currentUser.id) {
         console.warn('No user ID, skipping permission load');
@@ -353,7 +393,11 @@ async function loadUserPermissions() {
         
         if (!response.ok) {
             console.warn('Failed to load permissions:', response.status);
+            if (asked !== _sessionsEnded) return;
+            // No more than for somebody without them, also where somebody else was signed in here before.
             userPermissions = [];
+            updateUIForPermissions();
+            askAgainForSession('rights', response, () => loadUserPermissions(true));
             return;
         }
         
@@ -365,10 +409,24 @@ async function loadUserPermissions() {
         
         // Update UI based on permissions
         updateUIForPermissions();
+        if (late) dashboardAfterLateAnswer();
     } catch (error) {
         console.error('Error loading permissions:', errorKind(error));
         userPermissions = [];
     }
+}
+
+function _onDashboard() {
+    const section = document.getElementById('dashboard-section');
+    return !!section && section.classList.contains('active');
+}
+
+// What the person may do came after the dashboard was drawn: its quick actions are drawn again by it, and where the
+// vaults were not asked for without it (an account from outside), the whole of it.
+function dashboardAfterLateAnswer() {
+    if (!_onDashboard()) return;            // drawn anew when it is opened
+    if (currentUser && currentUser.role === 'external' && hasPermission('VAULT_VIEW')) loadDashboardStats();
+    else if (window.DashboardActions) DashboardActions.again();
 }
 
 // Update UI elements based on user permissions
@@ -424,15 +482,22 @@ function reconcileNavGroupLabels() {
 // Fetch which nav sections the CURRENT session may see. Only a SCOPED temporary
 // credential is restricted; the backend returns accessible_sections=null for
 // regular users / admins / legacy temp creds (they keep normal nav).
-async function loadSessionAccess() {
+// ``late``: asked again because the vault was busy, with the page open meanwhile.
+async function loadSessionAccess(late = false) {
     if (!authToken) { navDecided('uploadlinks'); return; }
     const asked = _sessionsEnded;    // a session ended meanwhile: what is said to its account is not drawn
+    let again = false;
     try {
         const r = await fetch(`${API_BASE}/auth/session`, {
             headers: { ...authHeaders(authToken) }
         });
-        if (!r.ok) throw new Error(`session probe ${r.status}`);
-        sessionAccess = await r.json();
+        if (!r.ok) {
+            again = asked === _sessionsEnded && askAgainForSession('session', r, () => loadSessionAccess(true));
+            throw new Error(`session probe ${r.status}`);
+        }
+        const told = await r.json();
+        if (asked !== _sessionsEnded) return;
+        sessionAccess = told;
         if (sessionAccess && sessionAccess.is_temp_session && window.SessionWatch) {
             SessionWatch.armTemporary(sessionAccess.temp_ends_at);
         }
@@ -441,9 +506,10 @@ async function loadSessionAccess() {
         // is a temp session, still hide the admin surfaces it can never have, and
         // re-gate the action buttons (which now default to hidden without caps).
         console.warn('Failed to load session access:', errorKind(e));
+        if (asked !== _sessionsEnded) return;
         hideAdminNavForTempSession();
         updateActionButtonPermissions();
-        navDecided('uploadlinks');   // not asked about: the item stays as it is
+        if (!again) navDecided('uploadlinks');   // not asked about: the item stays as it is
         if (window.AccountPages) AccountPages.sessionKnown(null);   // the person's own pages stay hidden
         if (window.ProfilePhoto) ProfilePhoto.sessionKnown(null);
         return;
@@ -461,6 +527,7 @@ async function loadSessionAccess() {
     // Now that the credential's caps are known, re-gate the action buttons (the
     // earlier pass in updateUIForPermissions ran before this fetch resolved).
     updateActionButtonPermissions();
+    if (late) dashboardAfterLateAnswer();
     // On session restore, openVault() may have already run with an empty (fail-closed)
     // cap Set because this probe hadn't resolved yet — recompute + re-gate the open
     // vault so its permitted buttons reappear.
@@ -731,7 +798,7 @@ function updateNavigationPermissions() {
 function tempCredRights() {
     const own = (sessionAccess && sessionAccess.temp_perms) || {};
     const manage = hasPermission('TEMP_CREDS_MANAGE');
-    const told = sessionAccess ? sessionAccess.may_make_temp_credentials === true : manage && !isScopedTemp;
+    const told = !!sessionAccess && sessionAccess.may_make_temp_credentials === true;
     return isScopedTemp
         ? { create: told, end: !!own.invalidate, remove: !!own.clear }
         : { create: told, end: manage, remove: manage };
@@ -2179,6 +2246,13 @@ async function initInviteFlow(token) {
         if (res.status === 429) {
             const seconds = askAgainWhenTold('invite', res, () => initInviteFlow(token));
             _inviteMessage('Many people are opening invitations from your network right now. '
+                + (seconds ? `This page tries again by itself in about ${seconds} second${seconds === 1 ? '' : 's'}.`
+                    : 'Open your link again in a few minutes.'), 'info');
+            return;
+        }
+        if (saysBusy(res)) {     // which says nothing about the invitation
+            const seconds = askAgainWhenTold('invite', res, () => initInviteFlow(token));
+            _inviteMessage('The vault is busy right now. '
                 + (seconds ? `This page tries again by itself in about ${seconds} second${seconds === 1 ? '' : 's'}.`
                     : 'Open your link again in a few minutes.'), 'info');
             return;
@@ -6599,7 +6673,8 @@ function renderShared() {
 // Open a shared item: reuse the standard vault browser (the backend scopes the listing to the shared
 // subtree), then drop into the shared folder when the share targets one.
 async function openSharedItem(vaultId, folderId) {
-    await openVault(vaultId);
+    await openVault(vaultId, { again: () => openSharedItem(vaultId, folderId) });
+    if (state.currentVaultId !== vaultId) return;      // not opened: the page is where it was
     if (folderId) { try { await navigateToFolder(folderId); } catch (e) { /* root listing still shows the path down */ } }
 }
 
@@ -12754,7 +12829,7 @@ function clientTasksAt(moment) {
 async function initNotifications() {
     // Idempotent — called on login AND on refresh-restore. A temp session owns no notifications.
     if (!authToken || isScopedTemp) return;
-    await loadNotifications();
+    await loadNotifications(true);
     startNotifPoll();
 }
 
@@ -12762,11 +12837,12 @@ async function initNotifications() {
 // order than the questions. An answer that was asked for before what the bell shows, which is a later answer or what
 // the person did here, changes nothing and tells nothing. Where no later question is on its way, the list is asked for
 // once more: the answer may have held something new besides.
-async function loadNotifications() {
+// ``first``: the sign-in's own question, which waits while the vault is busy: until it is answered nothing is new here.
+async function loadNotifications(first = false) {
     if (!authToken) return;
     const asked = ++notifAsked;
     try {
-        const data = await apiRequest('/notifications?limit=20', { silent: true });
+        const data = await apiRequest('/notifications?limit=20', { silent: true, whenFree: first });
         if (asked <= notifShown) {
             if (asked === notifAsked) await loadNotifications();
             return;
@@ -16854,14 +16930,98 @@ function vaultOriginSection() {
 // then, with its file picker open: the late one stays closed, or the files chosen would go into it.
 let vaultOpenings = 0;
 
+// The vault the page shows, with all that belongs to it; null on any other page. Another one opened from inside it may
+// fail to open: then this one stays, whole (putVaultBack), never one vault's name over another's files.
+const VAULT_ON_SCREEN = ['currentVault', 'currentVaultId', 'currentFolderId', 'currentPath', 'vaultPassword',
+    'unlockedVaultId', 'vaultCovered', 'canWriteCurrentVault', 'canManageCurrentVault', 'tempVaultCaps', 'currentFiles',
+    'listed', 'lastFilesSignature', 'vaultOpenedFrom', 'filesFilter', '_filesFilterKey'];
+function vaultOnScreen() {
+    const view = document.getElementById('vault-view-section');
+    if (!state.currentVault || !view || !view.classList.contains('active')) return null;
+    const kept = { state: {} };
+    VAULT_ON_SCREEN.forEach((name) => { kept.state[name] = state[name]; });
+    kept.selected = [...(state.selectedFileIds || [])];
+    kept.title = document.getElementById('vault-view-title')?.textContent;    // a room names its vaults itself
+    return kept;
+}
+
+function putVaultBack(kept) {
+    Object.assign(state, kept.state);
+    state.selectedFileIds = new Set(kept.selected);
+    const vault = state.currentVault;
+    renderVaultHead(vault);
+    const title = document.getElementById('vault-view-title');
+    if (title && kept.title) title.textContent = kept.title;
+    // Its files, and not the people or the settings that may have been opened for the other one meanwhile: those are
+    // read again when they are opened.
+    showVaultFilesTab();
+    updateBreadcrumb();
+    renderVaultFiles();
+    saveNavState();
+    applyVaultViewPermissions(vault.owner_id === currentUser.id, state.canWriteCurrentVault,
+        state.canManageCurrentVault);
+    if (state.vaultCovered) {          // its cover still holds the words it was covered with
+        document.getElementById('vault-view-section')?.classList.add('vault-is-covered');
+        const cover = document.getElementById('vault-covered');
+        if (cover) cover.hidden = false;
+    } else startVaultFileWatch();
+}
+
+// The name, the lock and the review's banner over an open vault.
+function renderVaultHead(vault) {
+    renderOpenVaultHeader(vault);
+    // The neutral banner of a vault under an authorised review (static/js/compliance.js).
+    if (typeof window.renderVaultReview === 'function') window.renderVaultReview(vault);
+    const lockIcon = document.getElementById('vault-view-lock-icon');
+    if (lockIcon) {
+        // Build the lock icon via DOM (no innerHTML) so the SVG <use> renders safely.
+        lockIcon.replaceChildren();
+        if (vault.has_password) {
+            const svgNS = 'http://www.w3.org/2000/svg';
+            const svg = document.createElementNS(svgNS, 'svg');
+            svg.setAttribute('class', 'icon');
+            const use = document.createElementNS(svgNS, 'use');
+            use.setAttribute('href', '#i-lock');
+            svg.appendChild(use);
+            lockIcon.appendChild(svg);
+        }
+    }
+}
+
+function showVaultFilesTab() {
+    document.querySelectorAll('[data-vault-tab]').forEach(t => t.classList.remove('active'));
+    document.querySelector('[data-vault-tab="files"]')?.classList.add('active');
+    document.querySelectorAll('.vault-tab-content').forEach(c => c.classList.remove('active'));
+    document.getElementById('vault-files-tab')?.classList.add('active');
+}
+
+// The vault was busy when this one was to be opened: said in one sentence, with a way to try again. Whoever asked for
+// it is not kept waiting for the answer.
+function offerVaultAgain(vault, again) {
+    const known = vault || [...(state.allVaults || []), ...(state.dashboardVaults || [])]
+        .find((v) => v.id === again.vaultId);
+    const name = known ? `“${vaultDisplayName(known)}”` : 'That vault';
+    showConfirm(`${name} could not be opened just now, because the vault is busy.`, 'Open a vault', null, 'Try again')
+        .then((yes) => { if (yes) again.run(); });
+}
+
 // ``options.from``: the page it is opened from. ``options.still()``: false once the person has gone on from there.
+// ``options.again``: what "Try again" does, where more was asked for than the vault (a folder in it, a file).
 async function openVault(vaultId, options) {
     const opening = ++vaultOpenings;
-    const cameFrom = state.vaultOpenedFrom;
-    // Record where this open came from BEFORE anything can fail: the early returns below (cancelled
-    // unlock, wrong password) leave the person on the page they were already looking at, and that
-    // page is the one this names.
-    state.vaultOpenedFrom = (options && options.from) || 'vaults';
+    let vault = null;
+    let before = null;              // the vault it was opened from inside of, kept for as long as this one may fail
+    let switched = false;           // the page is the new vault's: its name, its place in the menu, its files
+    // It could not be opened. From inside another vault that one is what the page shows, as it was; elsewhere no vault
+    // is. Where the person has left the vault meanwhile they are on another page, and nothing is put back.
+    const notOpened = () => {
+        if (switched ? state.currentVault !== vault : vaultOnScreen()) return;
+        if (before) { putVaultBack(before); return; }
+        state.currentVault = null;
+        state.currentVaultId = null;
+        state.setVaultPassword(null);
+    };
+    const again = { vaultId, run: (options && options.again) || (() => openVault(vaultId, options)) };
     try {
         // Validate vault ID
         if (!vaultId) {
@@ -16871,23 +17031,17 @@ async function openVault(vaultId, options) {
         }
         
         // Fetch vault details (metadata only, no password required)
-        const vault = await apiRequest(`/vaults/${vaultId}`);
+        vault = await apiRequest(`/vaults/${vaultId}`);
         if (opening !== vaultOpenings) return;
-        if (options && options.still && !options.still()) { state.vaultOpenedFrom = cameFrom; return; }
+        if (options && options.still && !options.still()) return;
 
         // Validate vault data
         if (!vault || !vault.id) {
             console.error('Invalid vault data received');
             showError('Failed to load vault');
+            notOpened();
             return;
         }
-        
-        // Store vault metadata in global state
-        uncoverVault();
-        state.currentVault = vault;
-        state.currentVaultId = vaultId;
-        state.currentFolderId = null;  // Start at root
-        state.currentPath = [];  // Empty path array (root)
 
         // Zero-knowledge: the server returns the non-secret label as `name`. Capture it (so a later
         // lock can restore it to the header) and, if the account key is unlocked, decrypt the real
@@ -16897,33 +17051,15 @@ async function openVault(vaultId, options) {
             await zkDecryptOpenVaultMeta(vault);   // the real name when the key is unlocked, else the label
         }
 
-        // Update vault view header
-        renderOpenVaultHeader(vault);
-        // The neutral banner of a vault under an authorised review (static/js/compliance.js).
-        if (typeof window.renderVaultReview === 'function') window.renderVaultReview(vault);
-        window.scrollTo({ top: 0 });  // open a vault at the top, not at the grid's scroll position
-        
-        const lockIcon = document.getElementById('vault-view-lock-icon');
-        if (lockIcon) {
-            // Build the lock icon via DOM (no innerHTML) so the SVG <use> renders safely.
-            lockIcon.replaceChildren();
-            if (vault.has_password) {
-                const svgNS = 'http://www.w3.org/2000/svg';
-                const svg = document.createElementNS(svgNS, 'svg');
-                svg.setAttribute('class', 'icon');
-                const use = document.createElementNS(svgNS, 'use');
-                use.setAttribute('href', '#i-lock');
-                svg.appendChild(use);
-                lockIcon.appendChild(svg);
-            }
-        }
-        
+        // What opens it, its password and the account key, is asked for before the page is the new vault's: until then
+        // it is the one before.
         // If vault is password-protected, reuse a remembered password when it's
         // still within the vault's window; otherwise prompt. (showPrompt returns
         // the typed value — showConfirm only returns true/false, which broke unlock.)
         let remembered = false;
+        let password = null;
         if (vault.has_password) {
-            let password = state.getRememberedVaultPassword(vaultId);
+            password = state.getRememberedVaultPassword(vaultId);
             remembered = !!password;
             if (!password) {
                 password = await showPrompt(
@@ -16931,15 +17067,14 @@ async function openVault(vaultId, options) {
                     `Unlock "${vault.name}"`,
                     { password: true, placeholder: 'Vault password' }
                 );
+                if (opening !== vaultOpenings) return;
                 if (password === null || password === '') {
                     // User cancelled or left it blank
-                    state.currentVault = null;
-                    state.currentVaultId = null;
+                    notOpened();
                     showWarning('Vault unlock cancelled');
                     return;
                 }
             }
-            state.setVaultPassword(password);
         }
 
         // Zero-knowledge vaults: require the encryption-key unlock BEFORE entering. The unlock used to
@@ -16952,8 +17087,8 @@ async function openVault(vaultId, options) {
             try {
                 await zkEnsureUnlocked();
             } catch (e) {
-                state.currentVault = null;
-                state.currentVaultId = null;
+                if (opening !== vaultOpenings) return;
+                notOpened();
                 const msg = (e && e.message) || 'Vault unlock cancelled';
                 // A user cancelling the prompt is a gentle warning; a WRONG passphrase / key mismatch
                 // is a real failure and must surface clearly (this is the "surfaces a clear error"
@@ -16962,24 +17097,31 @@ async function openVault(vaultId, options) {
                 else showError(msg);
                 return;
             }
-            // The header was drawn above, while the key may still have been locked (the label, or
-            // "Encrypted vault"). The key is unlocked now: show the vault's real name and description.
-            await zkRefreshOpenVaultHeader();
+            // The key is unlocked now: the vault's real name and description.
+            if (vault.enc_name) await zkDecryptOpenVaultMeta(vault);
+            if (opening !== vaultOpenings) return;
         }
 
-        // Whether public file/folder links are available (feature on + a tag permits them), so the
-        // file rows can show/hide the "Public link" action on first render. Best-effort; never blocks.
-        await refreshPublicFileLinkAvailability();
-
-        // Determine the caller's capabilities before the files are drawn: the rows read them (a row's
-        // checkbox, its actions), and a list drawn first would carry the previous vault's access, or none
-        // (read-only users shouldn't see Upload/New folder; non-owners shouldn't see the owner-only
-        // Permissions/Settings tabs).
+        // The caller's capabilities, read by the buttons over the files and by the rows (a row's checkbox, its
+        // actions): read-only users shouldn't see Upload/New folder; non-owners shouldn't see the owner-only
+        // Permissions/Settings tabs.
         const isOwner = vault.owner_id === currentUser.id;
         const canWrite = ['owner', 'manage', 'write', 'delete'].includes(vault.my_permission);
         // A Manager (manage_permission) may administer membership/access but is
         // not the owner — they get the Permissions tab, not the owner-only Settings.
         const canManage = ['owner', 'manage'].includes(vault.my_permission);
+
+        // From here on the page is the new vault's, all of it at once: what is kept of it, its name, where it was
+        // opened from (which is where Back leads), what the caller may do in it, and the place of its files.
+        before = vaultOnScreen();
+        switched = true;
+        state.vaultOpenedFrom = (options && options.from) || 'vaults';
+        uncoverVault();
+        state.currentVault = vault;
+        state.currentVaultId = vaultId;
+        state.currentFolderId = null;  // Start at root
+        state.currentPath = [];  // Empty path array (root)
+        state.setVaultPassword(password);
         state.canWriteCurrentVault = canWrite;
         state.canManageCurrentVault = canManage;
         // For a scoped temp credential, further restrict what's shown to the caps its
@@ -16987,38 +17129,54 @@ async function openVault(vaultId, options) {
         // credential). null for everyone else => no extra gating. Read by
         // vaultCapAllowed() in applyVaultViewPermissions + fileActionButtons.
         state.tempVaultCaps = tempVaultCaps(vaultId);
+        renderVaultHead(vault);
+        if (before) {                  // the files, the people and the settings on screen are the other vault's
+            showVaultFilesTab();
+            applyVaultViewPermissions(isOwner, canWrite, canManage);
+            stopVaultFileWatch();
+            state.currentFiles = [];
+            filesPlaceSays('Loading files...');
+            saveNavState();
+        }
+        window.scrollTo({ top: 0 });  // open a vault at the top, not at the grid's scroll position
+
+        // Whether public file/folder links are available (feature on + a tag permits them), so the
+        // file rows can show/hide the "Public link" action on first render. Best-effort; never blocks.
+        await refreshPublicFileLinkAvailability();
 
         // Load vault files — this validates the password. If it fails (wrong /
         // changed password), do NOT show the vault view.
         let changed = false;
-        let loaded = await loadVaultFiles(remembered ? { refused: (e) => {
+        let busy = false;
+        const stayedBusy = () => { busy = true; };
+        let loaded = await loadVaultFiles(remembered ? { stayedBusy, refused: (e) => {
             changed = !!e && VAULT_PASSWORD_REFUSED.test(e.message || '');
             return changed;
-        } } : undefined);
+        } } : { stayedBusy });
         if (opening !== vaultOpenings) return;
         if (options && options.still && !options.still()) {
-            state.currentVault = null;
-            state.currentVaultId = null;
-            state.setVaultPassword(null);
-            state.vaultOpenedFrom = cameFrom;
+            notOpened();
             return;
         }
         if (changed) {
             // The password remembered for this vault is not its password any more: the new one is asked for.
             const typed = await showPrompt("This vault's password was changed. Enter the new one to unlock it.",
                 `Unlock "${vault.name}"`, { password: true, placeholder: 'Vault password' });
-            if (typed) {
+            // What was typed is for this vault, not for one that was opened meanwhile.
+            if (opening !== vaultOpenings) return;
+            if (typed && state.currentVault === vault) {
                 state.setVaultPassword(typed);
-                loaded = await loadVaultFiles();
+                loaded = await loadVaultFiles({ stayedBusy });
+                if (opening !== vaultOpenings) return;
             } else {
                 showWarning('Vault unlock cancelled');
             }
         }
         if (!loaded) {
-            if (vault.has_password) state.forgetVaultPassword(vaultId);
-            state.currentVault = null;
-            state.currentVaultId = null;
-            state.setVaultPassword(null);
+            const here = state.currentVault === vault;       // else the person has left it meanwhile
+            if (vault.has_password && !busy) state.forgetVaultPassword(vaultId);
+            notOpened();
+            if (busy && here) offerVaultAgain(vault, again);
             return;
         }
         if (vault.has_password) {
@@ -17044,12 +17202,8 @@ async function openVault(vaultId, options) {
         document.getElementById('vault-view-section').classList.add('active');
         
         // Make sure Files tab is active by default
-        document.querySelectorAll('[data-vault-tab]').forEach(t => t.classList.remove('active'));
-        document.querySelector('[data-vault-tab="files"]')?.classList.add('active');
-        
-        document.querySelectorAll('.vault-tab-content').forEach(c => c.classList.remove('active'));
-        document.getElementById('vault-files-tab')?.classList.add('active');
-        
+        showVaultFilesTab();
+
         // Update sidebar active state — to the section this vault was opened FROM. Hardcoding
         // 'vaults' here moved the rail to Vaults the moment someone opened a drop vault from
         // Upload links, so the app claimed they were somewhere they had not gone.
@@ -17072,17 +17226,15 @@ async function openVault(vaultId, options) {
         // Do NOT log the raw error object: this path now performs zero-knowledge decryption, and a
         // crypto error object can carry sensitive detail. The user-facing message is shown below.
         console.error('Failed to open vault');
-        showError(error.message || 'Failed to open vault');
-
-        // Clear vault state
-        state.currentVault = null;
-        state.currentVaultId = null;
-        state.vaultPassword = null;
+        notOpened();
+        if (saysBusy(error)) offerVaultAgain(vault, again);
+        else showError(error.message || 'Failed to open vault');
     }
 }
 
 // Load files in current vault. ``how.password``: list them with this password, and keep it for the vault once the
 // server took it. ``how.refused(error)``: told why they were not listed; answering true, it has said so itself.
+// ``how.stayedBusy()``: told that the vault was busy to the last, which whoever asked says.
 // A newer list gives up the one before it (listQuestion), and the watch's question on its way too: a caller whose list
 // was given up for a newer one of the same vault is answered what the newer one is.
 function loadVaultFiles(how = {}) {
@@ -17275,6 +17427,7 @@ async function _listVaultFiles(how, q) {
         }
 
         if (how.refused && how.refused(error)) return false;
+        if (how.stayedBusy && saysBusy(error)) { how.stayedBusy(); return false; }
         if (!wanted()) return false;      // another folder is open by now, or this one is listed already
 
         // The vault itself was deleted, or taken from this person, while it is open here.
@@ -17310,10 +17463,12 @@ async function _listVaultFiles(how, q) {
 }
 
 // The first busy answer to a folder's list: the place where the list will be says it is still coming. A vault that is
-// being opened shows nothing yet, so it is said in a message; a list on screen that is this folder's stays until the
-// new one comes. Answers whether the place was drawn.
+// being opened shows nothing yet, so it is said in a message, but for one opened from inside another, whose page is
+// on the screen; a list on screen that is this folder's stays until the new one comes. Answers whether the place was
+// drawn.
 function filesStillComing(vault) {
-    if (state.unlockedVaultId !== vault.id) { showInfo(LIST_STILL_COMING); return false; }
+    const shows = document.getElementById('vault-view-section')?.classList.contains('active');
+    if (state.unlockedVaultId !== vault.id && !shows) { showInfo(LIST_STILL_COMING); return false; }
     if (listedHere()) return false;
     return filesPlaceSays(LIST_STILL_COMING);
 }
@@ -29635,13 +29790,17 @@ function refreshReceiverAvailability() {
 }
 
 async function _askReceiverPolicy(asker) {
-    let policy;
+    let policy, busy = null;
     try { policy = await apiRequest('/receiver-policy', { silent: true }); }
-    catch (_) { policy = { enabled: false, tags: [] }; }
+    catch (e) { policy = { enabled: false, tags: [] }; busy = e; }
     // The tab holds another token since it asked (a renewal, a renewed token taken from another tab, a new sign-in):
     // the answer is dropped and the question asked again for the session the tab holds now, so the upload-links
     // item is still decided; signed out, nothing more is asked.
     if (authToken !== asker) return authToken ? refreshReceiverAvailability() : false;
+    // The vault was busy: nothing is known yet, which is not "switched off".
+    if (askAgainForSession('upload links', busy, () => refreshReceiverAvailability().then(dashboardAfterLateAnswer))) {
+        return undefined;
+    }
     state._receiverPolicy = policy || { enabled: false, tags: [] };
     const tags = (state._receiverPolicy.tags || []);
     state._receiversEnabled = !!state._receiverPolicy.enabled && tags.length > 0;
@@ -30935,7 +31094,10 @@ async function enterAuthedSession() {
 // the saved skin differs from what booted we persist it locally and reload once.
 // Returns true when a reload was triggered — the caller MUST stop (don't touch the
 // DOM/screens) so no screen flashes before the page navigates away.
-async function applyServerPreferences() {
+// Where the vault is busy they are asked for again (``late``) and applied when they come, the skin with the next load
+// of the page: a page somebody works in is not loaded anew under them. Until then the page takes the careful side of
+// what the person may have chosen: it remembers no vault password, and hides the text of notes.
+async function applyServerPreferences(late = false) {
     if (!authToken) return false;
     const asked = _sessionsEnded;
     let prefs = null;
@@ -30943,11 +31105,23 @@ async function applyServerPreferences() {
         const resp = await fetch(`${API_BASE}/users/me/preferences`, {
             headers: { ...authHeaders(authToken) }
         });
-        if (!resp.ok) return false;
-        prefs = await resp.json();
-    } catch (_) { return false; }
-    if (asked !== _sessionsEnded) return false;     // the session ended meanwhile
-    if (!prefs || typeof prefs !== 'object') return false;
+        if (asked !== _sessionsEnded) return false;     // the session ended meanwhile
+        if (resp.ok) prefs = await resp.json();
+        else if (askAgainForSession('preferences', resp, () => applyServerPreferences(true)) && !late) {
+            state.neverRememberVaultPassword = true;
+            state.notesHideText = true;
+        }
+    } catch (_) { /* none came: what this browser keeps of them stays */ }
+    if (asked !== _sessionsEnded) return false;
+    const known = !!prefs && typeof prefs === 'object';
+    if (known) applyAccountChoices(prefs);
+    if (!late) await loadSessionRules();
+    if (asked !== _sessionsEnded || !known) return false;
+    return applyAccountLook(prefs, late);
+}
+
+// What the account chose that is no look: the order of its lists, what it hides, what the browser may remember.
+function applyAccountChoices(prefs) {
     // The tables' remembered sort and the density this account chose (static/js/tables.js).
     if (window.Tables) Tables.applyPreferences(prefs);
 
@@ -30960,21 +31134,33 @@ async function applyServerPreferences() {
     if (window.WhatsNew) WhatsNew.take(prefs.whats_new);    // what an update brought (static/js/whats-new.js)
     applyNotesHidePref(prefs);
 
-    // Per-user "never remember my vault password" preference (stored as 'on'/'off'). Apply it
-    // before any early-return below so the opt-out always takes effect.
-    if (typeof prefs.never_remember_vault_password === 'string') {
-        state.neverRememberVaultPassword = (prefs.never_remember_vault_password === 'on');
-        if (state.neverRememberVaultPassword) { state.rememberedVaults = {}; state._persistRemembered(); }
-    }
-    // Load the deployment-wide org floor at boot (not just when the account modal opens) so the
-    // client remember-guard is reliably armed before any vault is opened. Server-side the floor
-    // already clamps every vault's unlock window to 0; this closes the client cache path too.
+    // Per-user "never remember my vault password" preference (stored as 'on'/'off').
+    state.neverRememberVaultPassword = prefs.never_remember_vault_password === 'on';
+    if (state.neverRememberVaultPassword) { state.rememberedVaults = {}; state._persistRemembered(); }
+}
+
+// The deployment's rules a sign-in reads once, each asked again by itself where the vault was busy.
+async function loadSessionRules() {
+    await loadPasswordRule();
+    await loadZkRules();
+}
+
+// Load the deployment-wide org floor at boot (not just when the account modal opens) so the
+// client remember-guard is reliably armed before any vault is opened. Server-side the floor
+// already clamps every vault's unlock window to 0; this closes the client cache path too.
+async function loadPasswordRule() {
     try {
         const pol = await apiRequest('/temp-passcode-policy', { silent: true });
         state.forceNoRememberVaultPassword = !!(pol && pol.force_no_remember_vault_password === true);
         if (state.forceNoRememberVaultPassword) { state.rememberedVaults = {}; state._persistRemembered(); }
-    } catch (_) { /* best-effort; the server clamp is the authoritative enforcement */ }
-    // Load the ZK-key idle auto-lock policy at boot so any later unlock arms the countdown.
+    } catch (e) {     // best-effort; the server clamp is the authoritative enforcement
+        askAgainForSession('password rule', e, loadPasswordRule);
+    }
+}
+
+// Load the ZK-key idle auto-lock policy at boot so any later unlock arms the countdown; one that comes late arms it for
+// a key unlocked already (setZkIdleLockMinutes).
+async function loadZkRules() {
     try {
         const zk = await apiRequest('/zk-enabled', { silent: true });
         setZkIdleLockMinutes(zk && zk.zk_idle_lock_minutes);
@@ -30987,8 +31173,12 @@ async function applyServerPreferences() {
             ? 'streaming' : 'buffered';
         // Whether this server deletes files when their expiry passes (see fileExpiryEnforced).
         state.fileExpiryEnforced = !(zk && zk.file_expiry_enforced === false);
-    } catch (_) { /* best-effort; default = no idle lock, buffered downloads, expiry enforced */ }
+    } catch (e) {     // best-effort; default = no idle lock, buffered downloads, expiry enforced
+        askAgainForSession('zero-knowledge rules', e, loadZkRules);
+    }
+}
 
+function applyAccountLook(prefs, late) {
     const tm = window.themeManager;
     if (!tm) return false;
     // apply* write through to localStorage (the cache) but do NOT re-POST to the
@@ -31005,7 +31195,7 @@ async function applyServerPreferences() {
         if (stored) {
             // A call taken on a page that still opens (static/js/calls.js askFirst) would be hung up by a reload, and
             // the caller told that it was declined: the skin shows the next time the page is loaded.
-            if (window.Calls && Calls.inCall()) return false;
+            if (late || (window.Calls && Calls.inCall())) return false;
             window.location.reload();   // ui-boot.js re-applies the skin pre-paint on reload
             return true;                // reload pending — caller stops here
         }

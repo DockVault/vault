@@ -72,6 +72,8 @@ const _MB = 1024 * 1024;
 const rcSessionUrls = Object.create(null);
 const decided = [];
 function navDecided(section) { decided.push(section); }
+function dashboardAfterLateAnswer() {}
+function askAgainForSession(name, got) { return !!got && got.reason === 'busy'; }     // app.js: only the busy answer
 function openModal() {}
 function _canExtendExpiry() { return true; }
 function _fmtLinkExpiry() { return 'Expires soon'; }
@@ -126,6 +128,7 @@ seen.switched_off_none = await ask({ enabled: false, tags: [], entitled: true,
                                      reason: 'Upload links are turned off on this deployment.' }, { receivers: [] });
 seen.older_server_no_types = await ask({ enabled: true, tags: [] }, { receivers: [] });
 seen.nothing_answers = await ask(new Error('down'));
+seen.busy = await ask(Object.assign(new Error('busy'), { status: 503, reason: 'busy' }));
 out(seen);
 """)
     assert got["may_make"] == {"made": True, "nav": "", "newHidden": False, "why": None,
@@ -140,6 +143,9 @@ out(seen);
         assert got[case]["nav"] == "none" and got[case]["newHidden"] is True and got[case]["made"] is False, case
         assert got[case]["decided"] == ["uploadlinks"], case
     assert got["older_server_no_types"]["why"] is None, "no reason given, none said"
+    # The vault was busy: not known, which is not "switched off". Nothing is decided until it is asked again.
+    assert got["busy"]["decided"] == [] and got["busy"]["asked"] == ["GET /receiver-policy"]
+    assert "made" not in got["busy"], got["busy"]
 
 
 def test_the_notes_public_tile_is_not_offered_and_says_why():

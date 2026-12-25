@@ -96,7 +96,10 @@
         asks += 1;
         const asked = asks;
         let status;
-        try { status = await request('/privacy/recording/status'); } catch (_) { return; }
+        try { status = await request('/privacy/recording/status'); } catch (e) {
+            if (typeof askAgainForSession === 'function') askAgainForSession('recording', e, checkRecording);
+            return;
+        }
         if (asked < told) return;                // asked before a change, answered after it
         told = asked;
         if (!status || !status.show) { hide(RECORDING); return; }

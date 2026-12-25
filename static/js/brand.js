@@ -259,12 +259,12 @@
         if (cached) apply(cached);
     } catch (e) { /* no/blocked/corrupt cache -> fall through to fetch */ }
 
-    // 2. fetch fresh, apply + cache; refused because many open pages from one address (429), asked again after the
-    // time the refusal names and up to twenty seconds more
+    // 2. fetch fresh, apply + cache; refused because many open pages from one address (429) or because the vault is
+    // busy (503 with a time), asked again after the time the refusal names and up to twenty seconds more
     function ask(tries) {
         fetch('/branding', { headers: { 'Accept': 'application/json' } })
             .then(function (r) {
-                if (r.status === 429 && tries > 1) {
+                if ((r.status === 429 || (r.status === 503 && r.headers.get('Retry-After'))) && tries > 1) {
                     var named = Math.min(Math.max(Number(r.headers.get('Retry-After')) || 60, 1), 300);
                     setTimeout(function () { ask(tries - 1); }, named * 1000 + Math.random() * 20000);
                 }

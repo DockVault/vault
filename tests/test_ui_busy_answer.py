@@ -328,15 +328,16 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     429 only; the sign-out, which must reach the server and is owed until it does (it waits on a 429 or any server
     error); the sign-in form, on the one 429 that says many sign-ins come from the network (_whenSignInsAreTaken); and
     _fetchWhenFree, for an upload's requests and the reads of a vault with a password alone. The steps of an account's
-    keys wait too, all in one place (afterTheWait), and so does what the page asks as it opens, before a sign-in, on a
-    429 (askAgainWhenTold; brand.js, ask), ten times at most. The page of a link (public-link.js, redeemWhenFree) asks
-    again too, five times at most and after no wait over 30 seconds: a busy answer there has spent no use of the link,
-    and whoever opened it has no account and no other page to go to. The chat (chat.js) asks again how a conversation
-    or the list stands, and says again what was read, after a wait that doubles each time, five times at most: a busy
-    vault would else leave the page behind what was said. No other 503 leads to a wait, and nothing else after one
-    sends a request again, nor goes round a loop that does, unless the person asks for it. (What a function does with
-    an error that one inside it has judged is not read here: for the set-up of an account's key, which looks at what is
-    stored after any failure, test_zk_hybrid_page_js.py counts what is sent.)"""
+    keys wait too, all in one place (afterTheWait), and so does what the page asks as it opens, on a 429 or a busy
+    answer, and what it asks once after a sign-in, on a busy answer alone (askAgainWhenTold and askAgainForSession;
+    brand.js, ask, for the vault's name and colours), ten times at most. The page of a link (public-link.js,
+    redeemWhenFree) asks again too, five times at most and after no wait over 30 seconds: a busy answer there has spent
+    no use of the link, and whoever opened it has no account and no other page to go to. The chat (chat.js) asks again
+    how a conversation or the list stands, and says again what was read, after a wait that doubles each time, five times
+    at most: a busy vault would else leave the page behind what was said. No other 503 leads to a wait, and nothing else
+    after one sends a request again, nor goes round a loop that does, unless the person asks for it. (What a function
+    does with an error that one inside it has judged is not read here: for the set-up of an account's key, which looks
+    at what is stored after any failure, test_zk_hybrid_page_js.py counts what is sent.)"""
     seen, resends = [], set()
     for path in sorted((ROOT / "static" / "js").glob("*.js")):
         code = strip_comments(path.read_text(encoding="utf-8"))
@@ -346,7 +347,8 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
             seen.append((path.name, name, m.group(1)))
             if "setTimeout(" in body or "setInterval(" in body or "_signOutAgain(" in body:
                 resends.add((path.name, name))
-            if m.group(1) == "503" and name not in ("_fetchWhenFree", "redeemWhenFree"):
+            if m.group(1) == "503" and name not in ("_fetchWhenFree", "redeemWhenFree") \
+                    and (path.name, name) != ("brand.js", "ask"):
                 assert "setTimeout(" not in body and "setInterval(" not in body, (path.name, name)
                 after = body[body.index(m.group(0)):]
                 sends = [s.start() for s in

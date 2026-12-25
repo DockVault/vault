@@ -30,7 +30,7 @@ def _between(start: str, end: str) -> str:
 
 SHIPPED = "\n".join((
     _between("let notifItems = [];", "// Map a server-supplied notification target"),
-    _between("async function loadNotifications() {", "function startNotifPoll() {"),
+    _between("async function loadNotifications(", "function startNotifPoll() {"),
     _between("async function markNotifRead(id) {", "// Wipe the bell state on logout"),
     _between("function resetNotifications() {", "// ======="),
 ))

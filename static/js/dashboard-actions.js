@@ -173,6 +173,7 @@
             }
         }
         if (gone(who)) return;
+        const held = host.contains(document.activeElement) ? document.activeElement.id : null;
         host.replaceChildren();
         host.hidden = actions.length === 0;
         actions.forEach((a) => {
@@ -183,6 +184,7 @@
             b.appendChild(document.createTextNode(' ' + a.label));
             b.addEventListener('click', () => { a.run(); });
             host.appendChild(b);
+            if (held === a.id) b.focus({ preventScroll: true });     // drawn again under whoever was on it
         });
     }
 
@@ -411,14 +413,23 @@
         });
     }
 
+    let drawn = null;                    // what the quick actions were last drawn from, and for whom
+
     async function render(ctx) {
         wireStatCards();
+        drawn = { who: session(), ctx: ctx || {} };
         await Promise.all([renderQuickActions(ctx || {}), renderAttention(ctx || {}), renderGetStarted()]);
+    }
+
+    // The quick actions once more: what the person may do came after they were drawn (dashboardAfterLateAnswer).
+    async function again() {
+        if (drawn && !gone(drawn.who)) await renderQuickActions(drawn.ctx);
     }
 
     // What this module drew for the person signed in goes at a sign-out (logout in app.js), so the next person on
     // the tab sees none of it before their own dashboard is drawn.
     function reset() {
+        drawn = null;
         shown = new Set();
         const actions = document.getElementById('dashboard-quick-actions');
         if (actions) { actions.replaceChildren(); actions.hidden = true; }
@@ -432,5 +443,5 @@
         }
     }
 
-    window.DashboardActions = { render, reset, soon, inDays, listsNotice };
+    window.DashboardActions = { render, again, reset, soon, inDays, listsNotice };
 })();

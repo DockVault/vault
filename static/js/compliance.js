@@ -163,7 +163,10 @@
         accessAsks += 1;
         const asked = accessAsks;
         let page;
-        try { page = await call('/me/compliance-access'); } catch (_) { return; }
+        try { page = await call('/me/compliance-access'); } catch (e) {
+            askAgainForSession('access to my vaults', e, checkAccessBanner);
+            return;
+        }
         if (asked < accessTold) return;          // asked before a change, answered after it
         accessTold = asked;
         const unseen = (page && page.unseen) || [];
@@ -539,7 +542,8 @@
             }
             throw problem(403, 'step_up', 'Not done: this step needs your password and a code.');
         }
-        throw problem(resp.status, detail && typeof detail === 'object' ? (detail.reason || null) : null,
+        const reason = detail && typeof detail === 'object' ? detail.reason : data && data.reason;
+        throw problem(resp.status, typeof reason === 'string' && reason ? reason : null,
             problemText(detail, resp.status));
     }
 
@@ -746,7 +750,13 @@
         // has nowhere to act and the route is not served: nothing is asked, and nothing of it is shown.
         const here = typeof administrationOnThisPage !== 'function' || administrationOnThisPage();
         if (user && here) {
-            try { me = await cmp('/compliance/me'); } catch (_) { me = null; }
+            try { me = await cmp('/compliance/me'); } catch (e) {
+                // The vault was busy: what is known of their standing stays, and until there is something the two
+                // items stay undecided. An administrator's do not hang on it.
+                const again = askAgainForSession('standing', e, refreshStanding);
+                if (again && !CP.admin) return;
+                me = again && CP.me ? { grant: CP.me } : null;
+            }
         }
         if (asked < standingTold) return;        // asked before a change, answered after it
         standingTold = asked;
