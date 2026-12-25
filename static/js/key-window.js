@@ -471,9 +471,13 @@
             // To the step's first control; a step that has none is read from its heading.
             const to = inputs()[0] || section.querySelector('.kw-choice input') || el('heading');
             if (to === el('heading')) to.tabIndex = -1;
+            // Before the focus and after it: WebKit scrolls to what gets it in spite of preventScroll, or stands a
+            // little below the top where it comes from further down.
+            const box = dialog.body.closest('.modal-content');
+            box.scrollTop = 0;
             to.focus({ preventScroll: true });
             atTop = true;
-            dialog.body.closest('.modal-content').scrollTop = 0;
+            box.scrollTop = 0;
         } else if (!busy && !dialog.modal.contains(document.activeElement)) {
             el('main').focus({ preventScroll: true });   // it was pressed, and lost the focus while it worked
         }
