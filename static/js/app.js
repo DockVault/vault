@@ -5749,6 +5749,7 @@ function logout(how, reason) {
     }
     if (window.Follow) { try { Follow.reset(); } catch (_) {} }    // the requests that waited for this administrator
     if (window.WhatsNew) { try { WhatsNew.reset(); } catch (_) {} }    // what was new to this person
+    hideShownToCopy();
     // Upload-link and public-link URLs are bearer credentials. The ones minted in this session are
     // held in memory for the drop-vault card's Copy button and sit in the result field of three
     // dialogs, and the server cannot produce them again — so the next person on this tab must not
@@ -9220,20 +9221,56 @@ function attachTempCredListeners() {
     });
 }
 
-// Show temp credential password
+// A password or a link, in a small window of its own: copied when its button is pressed and never by itself, since what
+// is copied stays on the clipboard for every other program. The window is emptied whichever way it closes, at a sign-out
+// and by the lock after inactivity. `what` is 'password' or 'link'; `refused`: the browser did not copy it just now.
+let _shownToCopy = null;        // { what, dialog } while it is open
+
+function showToCopy(what, title, value, refused = false) {
+    hideShownToCopy();
+    const field = _el('input', 'form-control mono');
+    field.id = 'to-copy-value'; field.type = 'text'; field.readOnly = true;
+    field.autocomplete = 'off';                     // a browser remembers what a field shows, read only or not
+    field.setAttribute('aria-label', title);
+    field.value = value;
+    field.addEventListener('focus', () => field.select());
+    const says = _el('p', 'text-secondary text-sm mt-sm');
+    says.setAttribute('role', 'status');
+    const byHand = () => {
+        if (!field.value) return;                   // closed meanwhile
+        says.textContent = `The browser did not copy it. The ${what} is marked: copy it with your keyboard.`;
+        field.focus();
+        field.select();
+    };
+    const copy = () => {
+        if (!navigator.clipboard || !navigator.clipboard.writeText) { byHand(); return; }
+        says.textContent = '';
+        navigator.clipboard.writeText(field.value).then(() => { says.textContent = 'Copied.'; }, byHand);
+    };
+    const shown = { what };
+    shown.dialog = Dialogs.build({ id: 'to-copy-modal', title, size: 'sm', body: [field, says],
+        actions: [{ label: 'Close' }, { label: 'Copy', primary: true, run: copy }],
+        onClose: () => { field.value = ''; if (_shownToCopy === shown) { _shownToCopy = null; zkArmIdleLock(); } } });
+    _shownToCopy = shown;
+    if (refused) byHand();
+    zkArmIdleLock();
+}
+
+function hideShownToCopy() {
+    if (_shownToCopy) _shownToCopy.dialog.close(null);
+}
+
 async function showTempCredPassword(username) {
+    const asked = _sessionsEnded;
+    let password;
     try {
-        const response = await apiRequest(`/temp-creds/${username}/password`);
-        // Show password in info toast and copy to clipboard
-        showInfo(`Password for ${username}: ${response.password}\n\nCopied to clipboard!`);
-        
-        // Copy to clipboard
-        navigator.clipboard.writeText(response.password).catch(err => {
-            console.error('Failed to copy:', errorKind(err));
-        });
+        password = (await apiRequest(`/temp-creds/${username}/password`)).password;
     } catch (error) {
         showError('Failed to retrieve password: ' + error.message);
+        return;
     }
+    if (asked !== _sessionsEnded) return;           // signed out while it was on its way
+    showToCopy('password', 'Password for ' + username, password);
 }
 
 // Deactivate temp credential
@@ -19405,6 +19442,11 @@ let _zkPointerAt = null;        // where the pointer was then
 
 function zkIdleLock() {
     if (_zkIdleTimer) { clearTimeout(_zkIdleTimer); _zkIdleTimer = null; }
+    if (_shownToCopy) {
+        const { what } = _shownToCopy;
+        hideShownToCopy();
+        if (!zkState.privateKey) showInfo(`The ${what} was hidden after inactivity.`);
+    }
     if (!zkState.privateKey) return;          // already locked
     zkLockAndHide();
     try { showInfo('Encryption locked after inactivity — you\'ll be asked for your passphrase again.'); } catch (_) {}
@@ -19442,10 +19484,11 @@ function zkNamesOutsideTheVault() {
 // A convenience for the lock control + unlock flow to (re)arm the idle countdown.
 function zkResetIdleLock() { try { zkArmIdleLock(); } catch (_) {} }
 
-// (Re)arm the idle timer. No-op unless the policy is on AND a key is currently unlocked.
+// (Re)arm the idle timer. No-op unless the policy is on AND a key is unlocked, or a password or link is shown
+// to be copied.
 function zkArmIdleLock() {
     if (_zkIdleTimer) { clearTimeout(_zkIdleTimer); _zkIdleTimer = null; }
-    if (_zkIdleLockMinutes > 0 && zkState.privateKey) {
+    if (_zkIdleLockMinutes > 0 && (zkState.privateKey || _shownToCopy)) {
         _zkLastActive = Date.now();
         _zkIdleTimer = setTimeout(_zkIdleOver, _zkIdleLockMinutes * 60 * 1000);
         if (!_zkActivityWired) {
@@ -29606,22 +29649,20 @@ async function _showLinkAgain(kind, id, urlPrefix) {
     }
     if (!newest()) return;
     const url = window.location.origin + urlPrefix + token;
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(url).then(() => { if (newest()) showSuccess('Link copied'); })
-            .catch(() => { if (newest()) showError('Copy failed — ' + url); });
-    } else {
-        showError('Copy not supported — ' + url);
-    }
+    _copyLinkOrShowIt(url, newest);
 }
 
 function copyNoteLinkUrl(l) {
-    const url = window.location.origin + (l.url_path || ('/l/' + l.token));
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(url).then(() => showSuccess('Link copied'))
-            .catch(() => showError('Copy failed — ' + url));
-    } else {
-        showError('Copy not supported — ' + url);
-    }
+    _copyLinkOrShowIt(window.location.origin + (l.url_path || ('/l/' + l.token)));
+}
+
+// Whoever has the link can open it: where the browser does not copy it, it is shown to be copied by hand, and never in
+// a message in the corner. ``wanted``: whether it is still the last one asked for.
+function _copyLinkOrShowIt(url, wanted = () => true) {
+    const asked = _sessionsEnded;
+    const byHand = () => { if (asked === _sessionsEnded && wanted()) showToCopy('link', 'Link', url, true); };
+    if (!navigator.clipboard || !navigator.clipboard.writeText) { byHand(); return; }
+    navigator.clipboard.writeText(url).then(() => { if (wanted()) showSuccess('Link copied'); }, byHand);
 }
 
 async function revokeNoteLink(id) {
