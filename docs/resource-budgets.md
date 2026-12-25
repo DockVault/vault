@@ -638,6 +638,16 @@ meanwhile cost the link nothing. A download needs no list, and the link's page a
 The page does not ask for the open folder again while its last question waits, and after an answer that took long it
 leaves the same folder alone for ten times as long.
 
+**The other lists that one person can make long are made in one go, off the event loop**
+(`app/core/made_aside.py`): public links, upload links, temporary credentials, conversations and one with many people,
+the people of a vault, SSH keys, who has claimed a share, and contacts. A short one is answered as before. A longer one
+is made in one step in a thread, on a database session of its own, which asks again what let the request in and reads
+the list in one transaction. Its rows are read some at a time and written as they come, so it takes the memory of its
+text and of a few rows; the people of a vault and of a chat are read at once, as plain rows, under a place in memory
+of that size. These lists take the same turns as the parts of the lists above, their text is counted with theirs, and
+one that waits too long for its turn or for room is told "busy" in the same words, and the page asks again. A list made
+in one go keeps its turn, and one database connection, until it is made, so another long list waits that long.
+
 **When the system ends a server for lack of memory,** the one-container vault's log says so:
 `app.api.api_server was stopped by the system (signal 9), most likely for lack of memory: this container may use 336
 MiB; stopping the container`. Where the host has less memory than the container's limit, the line says both, for
