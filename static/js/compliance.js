@@ -1087,6 +1087,10 @@
         out.push(['Created', (day(p.created_at) || 'not recorded') + (p.created_by ? ' by ' + p.created_by : ' (who created it is not recorded)')]);
         out.push(['Password', p.password_set_by_other ? ('set by ' + (p.password_set_by || 'someone else') + (p.password_set_at ? ' on ' + day(p.password_set_at) : '') + ', not by them') : 'their own']);
         out.push(['Authenticator', p.authenticator ? ('since ' + day(p.authenticator.since)) : 'none']);
+        if (Array.isArray(p.passkeys)) {
+            out.push(['Passkeys', p.passkeys.map((k) => (k.label ? '“' + k.label + '”' : 'one without a name')
+                + ' since ' + day(k.created_at)).join(', ') || 'none']);
+        }
         if (p.administrator_since) out.push(['Administrator', 'since ' + day(p.administrator_since) + (p.made_administrator_by ? ' (made by ' + p.made_administrator_by + ')' : '')]);
         if (p.last_change_by_someone_else) {
             const l = p.last_change_by_someone_else;

@@ -5,7 +5,11 @@ The page is built with createElement and textContent only; the sidebar item, the
 in the page once; the app opens the section through initCompliance; the Activity page asks the administrators'
 own reads only of an administrator, and sends the selected case and its receipts with every read.
 """
+import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -54,6 +58,29 @@ def test_the_app_opens_the_section_through_init_compliance():
 def test_a_case_without_its_number_has_a_heading_that_says_why():
     card = _read("js", "compliance.js").split("function caseCard(c) {")[1].split("card.appendChild(head)")[0]
     assert "c.number ? 'Case ' + c.number : 'A case from before you ran the room'" in card
+
+
+def test_an_approver_reads_which_passkeys_the_account_has():
+    """The auditor's right is bound to every one of them. A vault from before the answer had them shows no line."""
+    source = _read("js", "compliance.js")
+    lines = source[source.index("function provenanceLines(p) {"):]
+    lines = lines[:lines.index("\n    }\n") + 7]
+    day = source[source.index("function day(iso) {"):]
+    day = day[:day.index("\n    }\n") + 7]
+    ask = """
+const read = (passkeys) => (provenanceLines({ username: 'uma', role: 'user', created_at: '2026-01-01T00:00:00Z', passkeys })
+    .find((line) => line[0] === 'Passkeys') || [])[1];
+console.log(JSON.stringify([read([{ label: 'Mac', created_at: '2026-09-03T10:00:00Z' },
+    { label: '', created_at: '2026-09-09T10:00:00Z' }]), read([]), read(undefined) || null]));
+"""
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    done = subprocess.run([node, "-"], input=day + lines + ask, capture_output=True, text=True, encoding="utf-8",
+                          timeout=60, env=dict(os.environ, TZ="UTC"))
+    assert done.returncode == 0, done.stderr
+    named, none, older = json.loads(done.stdout)
+    assert named == "“Mac” since Sep 3, 2026, one without a name since Sep 9, 2026"
+    assert none == "none" and older is None
 
 
 def test_the_activity_page_leaves_the_administrators_reads_to_administrators():

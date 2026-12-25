@@ -150,6 +150,19 @@ def passkey_ids(db, user_id) -> list:
     return sorted(str(r[0]) for r in rows)
 
 
+def passkeys_named(db, user_id) -> list:
+    """The same passkeys as an approver reads them, oldest first: each one's name and the day it was added. The right is
+    bound to all of them, and only its holder can say whether one is not theirs."""
+    from app.core.models import WebAuthnCredential
+    from app.core.table_presence import has_table
+    if not has_table(db, WebAuthnCredential.__tablename__):
+        return []
+    rows = db.query(WebAuthnCredential.label, WebAuthnCredential.created_at).filter(
+        WebAuthnCredential.user_id == user_id, WebAuthnCredential.retired_at.is_(None)).order_by(
+        WebAuthnCredential.created_at).all()
+    return [{"label": label or "", "created_at": _iso(made)} for label, made in rows]
+
+
 def open_grant(db, user_id, *, lock: bool = False):
     """The account's open grant (proposed, active or suspended), or None. ``lock``: take its row lock."""
     from app.core.models import AUDITOR_GRANT_OPEN, AuditorGrant
@@ -327,8 +340,8 @@ def rejecter_refusal(grant, rejecter) -> Optional[str]:
 
 def provenance(db, user) -> dict:
     """Where the account came from, for the approver: when and by whom it was created, whether its password
-    was set by someone else, its role, its authenticator, when it became an administrator and by whom, and the
-    last change someone else made to its sign-in details."""
+    was set by someone else, its role, its authenticator and its passkeys, when it became an administrator and by
+    whom, and the last change someone else made to its sign-in details."""
     from app.core import admin_grants, password_origin
     from app.core.models import User
     if user is None:
@@ -353,6 +366,7 @@ def provenance(db, user) -> dict:
         "password_set_at": _iso(user.password_set_by_other_at),
         "authenticator": ({"since": _iso(totp.confirmed_at or totp.created_at), "enrollment_id": str(totp.id)}
                           if totp is not None else None),
+        "passkeys": passkeys_named(db, user.id),
         "administrator_since": _iso(record.granted_at) if record is not None else None,
         "made_administrator_by": record.granted_by_name if record is not None else None,
         "last_change_by_someone_else": ({"kind": last.kind, "at": _iso(last.applied_at),

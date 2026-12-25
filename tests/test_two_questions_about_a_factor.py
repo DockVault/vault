@@ -142,6 +142,7 @@ PLACES = {
     ("app/services/sso_freshness.py", "what_stops"): EVERY_KEY,
     ("app/core/auditor_rights.py", "active_totp"): THE_CODE,
     ("app/core/auditor_rights.py", "passkey_ids"): EVERY_KEY,       # an auditor's keys are bound to the right
+    ("app/core/auditor_rights.py", "passkeys_named"): ONLY_SHOWS,   # and named to whoever approves it
     # the tables themselves: made, erased, pruned, described
     (API, "_run_lightweight_migrations"): THE_KEY,
     ("app/core/models.py", "SecondFactorEnrollment"): THE_CODE,

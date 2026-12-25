@@ -11,7 +11,7 @@ test_auditor_grants_live.py drives the routes on a running stack.
 """
 import tempfile
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,7 +31,7 @@ from app.core import compliance_settings as cs  # noqa: E402
 from app.core import credential_changes as cc  # noqa: E402
 from app.core import independence as ind  # noqa: E402
 from app.core.models import (AdminGrant, AuditLog, AuditorGrant, CredentialChange, RoleEnum,  # noqa: E402
-                             SecondFactorEnrollment, User)
+                             SecondFactorEnrollment, User, WebAuthnCredential)
 from app.core.security import open_case_field  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -46,7 +46,8 @@ def db():
     with tempfile.TemporaryDirectory() as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'grants.db'}")
         copies = sa.MetaData()
-        for model in (User, AdminGrant, CredentialChange, AuditLog, AuditorGrant, SecondFactorEnrollment):
+        for model in (User, AdminGrant, CredentialChange, AuditLog, AuditorGrant, SecondFactorEnrollment,
+                      WebAuthnCredential):
             table = model.__table__.to_metadata(copies)
             for column in table.columns:
                 # Postgres' "now() AT TIME ZONE 'utc'" as SQLite's own default.
@@ -573,7 +574,21 @@ def test_provenance_says_who_created_the_account_and_set_its_password(db, people
     db.commit()
     seen = rights.provenance(db, made)
     assert seen["created_by"] == "ada" and seen["password_set_by"] == "ada" and seen["password_set_by_other"]
-    assert seen["authenticator"] is not None and seen["role"] == "user"
+    assert seen["authenticator"] is not None and seen["role"] == "user" and seen["passkeys"] == []
+
+
+def test_whoever_approves_the_right_reads_which_passkeys_it_is_bound_to(db, people, settings):
+    """Every passkey the account has counts for the right from the approval on. One that somebody else added while the
+    account was an ordinary one is among them. Mutations: a removed passkey named; the order lost."""
+    for n, (label, day, retired) in enumerate((("Phone", 9, None), ("Gone", 4, 5), ("", 3, None))):
+        db.add(WebAuthnCredential(id=uuid.uuid4(), user_id=people.uma.id, credential_id=bytes([n]), public_key_cose=b"k",
+                                  cose_alg=-7, sign_count=0, label=label, created_at=datetime(2026, 9, day),
+                                  retired_at=datetime(2026, 9, retired) if retired else None))
+    db.commit()
+    named = rights.provenance(db, people.uma)["passkeys"]
+    assert [key["label"] for key in named] == ["", "Phone"]
+    assert [key["created_at"][:10] for key in named] == ["2026-09-03", "2026-09-09"]
+    assert len(rights.passkey_ids(db, people.uma.id)) == 2
 
 
 # --------------------------------------------------------------------------- time

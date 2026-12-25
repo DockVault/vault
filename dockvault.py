@@ -15165,6 +15165,10 @@ class DockVault:
                 server_text(prov.get("created_at"))[:10], server_text(prov.get("created_by"), "nobody recorded"),
                 "set by %s" % server_text(prov.get("password_set_by")) if prov.get("password_set_by_other")
                 else "its own", "set up" if prov.get("authenticator") else "NOT set up"))
+            if prov.get("passkeys"):
+                print("  passkeys: %s" % ", ".join("%s, added %s" % (
+                    '"%s"' % server_text(key.get("label")) if key.get("label") else "one without a name",
+                    server_text(key.get("created_at"))[:10]) for key in prov["passkeys"]))
         for p in g.get("problems") or []:
             print(pal.paint("  cannot hold it: %s" % server_text(p.get("text")), "yellow"))
         if g.get("independent_approvers"):

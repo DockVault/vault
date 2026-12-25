@@ -70,6 +70,19 @@ def test_approving_a_right_passes_the_username_typed_again(app, monkeypatch, cap
     assert "Approved: uma holds the auditor right until 2027-10-06" in out and "host operator" in out
 
 
+def test_the_passkeys_a_right_is_bound_to_are_named_before_it_is_approved(app, monkeypatch, capsys):
+    """Only the holder can say whether one of them is not theirs; from a vault of before it names none, nothing."""
+    keys = [{"label": "Mac", "created_at": "2026-09-03T10:00:00Z"}, {"label": "", "created_at": "2026-09-09T10:00:00Z"}]
+    with_keys = dict(GRANT, provenance=dict(GRANT["provenance"], passkeys=keys))
+    tool = _Tool({"show": {"ok": True, "grant": with_keys}})
+    monkeypatch.setattr(app, "_run_case_tool", tool)
+    app.cases(_args("--action", "show", "--grant", "g-1", "--non-interactive"))
+    assert 'passkeys: "Mac", added 2026-09-03, one without a name, added 2026-09-09' in capsys.readouterr().out
+    tool.answers["show"]["grant"] = GRANT
+    app.cases(_args("--action", "show", "--grant", "g-1", "--non-interactive"))
+    assert "passkeys" not in capsys.readouterr().out
+
+
 def test_approving_a_right_without_the_username_asks_nothing_of_the_container_to_change(app, monkeypatch):
     tool = _Tool({"show": {"ok": True, "grant": GRANT}})
     monkeypatch.setattr(app, "_run_case_tool", tool)
