@@ -193,12 +193,16 @@ def test_nothing_the_server_sampled_names_an_address_once_the_two_jobs_are_over(
     assert kinds["sign_in_lockouts.source"] == "character varying" and kinds["sign_in_phantoms.key"].startswith("character")
 
 
+_EARLIER = ", timestamp = timestamp - interval '2 hours'"      # in an hour the last removal went through
+
+
 @pytest.mark.parametrize("left", [
-    "ip_address = '203.0.113.7'", "recorded = '{\"ip\": \"203.0.113.0/24\"}'",
+    "ip_address = '203.0.113.7'" + _EARLIER, "recorded = '{\"ip\": \"203.0.113.0/24\"}'" + _EARLIER,
     "details = '{\"client_ip\": \"203.0.113.7\"}'",
 ], ids=["in-full", "shortened", "in-the-details"])
 def test_one_row_of_the_log_that_holds_an_address_all_the_same_is_found(full, jobs, left):
-    """Each form of it, as PostgreSQL finds it. Mutation: "gone" said without the look: caught."""
+    """Each form of it, as PostgreSQL finds it: one in a place of its own whatever the row's time. Mutations: "gone"
+    said without the look, and the shortened form not looked for: caught."""
     jobs(gone.run_stored)
     _removed_from_the_audit_log(full)
     with full.begin() as c:
