@@ -18,6 +18,7 @@ from test_hybrid_key_routes import _asgi  # noqa: E402
 
 from app.api import api_server as api  # noqa: E402
 from app.api import calendar_router  # noqa: E402
+from app.core import body_limit  # noqa: E402
 from app.core import calendar as cal  # noqa: E402
 from app.core import calendar_format as cf  # noqa: E402
 from app.core import calendar_lists, calendar_read, database, readers, settings_registry, socket_frames  # noqa: E402
@@ -289,6 +290,7 @@ def test_without_a_calendar_every_route_refuses(r):
     tried = [("GET", MARCH, None), ("POST", "/calendar/read", {"ids": [id_]}),
              ("POST", "/calendar/busy", {"people": [str(r.bob)], "from": START, "to": START + 3600}),
              ("POST", "/calendar/keys", {"ids": [id_]}), ("POST", "/calendar/events", event),
+             ("POST", "/calendar/events/bring-in", {"events": [event]}),
              ("PUT", f"/calendar/events/{id_}", _again(r, id_, 1)),
              ("DELETE", f"/calendar/events/{id_}", None), ("POST", f"/calendar/events/{id_}/cancel", None),
              ("POST", f"/calendar/events/{id_}/people", {
@@ -324,6 +326,115 @@ def test_a_flood_and_a_limiter_that_is_away(r):
     r.limiter = "away"
     assert r.ask(r.ada, "POST", "/calendar/events", _event(r)) == (503, {"detail": calendar_router.UNAVAILABLE})
     assert _rows(r, "calendar_events") == []
+
+
+def _of_a_file(r, n, **more):  # noqa: F811
+    return [_event(r, text=Toy.seal(f"Event {i}"), times=[[START + i * 3600, START + i * 3600 + 1800, 0]], **more)
+            for i in range(n)]
+
+
+def _bring(r, events, who=None):  # noqa: F811
+    return r.ask(who or r.ada, "POST", "/calendar/events/bring-in", {"events": events})
+
+
+def _ids(events):
+    return {"ids": [event["id"] for event in events]}
+
+
+def _held(r):  # noqa: F811
+    """Everything the calendar's tables, its spent ids and the audit log hold."""
+    return {table: _rows(r, table) for table in (
+        "calendar_events", "calendar_times", "calendar_people", "calendar_answers", "retired_object_ids",
+        "audit_logs", "notifications")}
+
+
+def test_events_of_a_file_come_in_together(r, monkeypatch):
+    sent = []
+    monkeypatch.setattr(calendar_router.calendar_notices, "send", lambda *a: sent.append(a))
+    events = _of_a_file(r, cal.MOST_AT_ONCE)
+    events[3]["shows_as"] = "free"
+    events[5]["times"] = [[1767603600, 1767607200, 0]]                    # over since January 2026
+    assert _bring(r, events) == (201, _ids(events))
+    # One word to this person's pages for all of them, and nobody is told anything of an event.
+    assert r.told == [[{"type": "calendar", "event_id": None, "owner_user_id": str(r.ada)}]]
+    assert sent == [] and _rows(r, "notifications") == []
+    [row] = _rows(r, "audit_logs")
+    assert (row["action"], row["user_id"], row["resource_id"]) == ("calendar_events_brought_in", r.ada, None)
+    details = row["details"] if isinstance(row["details"], dict) else json.loads(row["details"])
+    assert details["events"] == cal.MOST_AT_ONCE and not any(event["id"] in str(row) for event in events)
+    for event in events:
+        [one] = _read(r, r.ada, event["id"])
+        assert (one["own"], one["text"], one["times"], len(one["people"])) == (
+            True, event["text"], event["times"], 1)
+        assert one["mine"]["shows_as"] == event.get("shows_as", "busy")
+    assert r.counted[0] == "calendar_bring_in"
+
+
+def test_the_same_request_again_is_answered_as_the_first_was(r):
+    """The answer was lost after everything was saved, so the page sends it again."""
+    events = _of_a_file(r, 3)
+    assert _bring(r, events)[0] == 201
+    held, told = _held(r), list(r.told)
+    assert _bring(r, events) == (201, _ids(events))
+    assert _held(r) == held and r.told == told
+    # With another text, one more event or one gone, it is not that request, and nothing of it is saved.
+    other = [{**events[0], "text": Toy.seal("Another")}, *events[1:]]
+    for again in (other, [*events, *_of_a_file(r, 1)], [events[0], *_of_a_file(r, 1)]):
+        assert _bring(r, again)[1]["reason"] == "exists"
+    assert _held(r) == held
+    assert r.ask(r.ada, "DELETE", f"/calendar/events/{events[0]['id']}")[0] == 200
+    held = _held(r)
+    assert _bring(r, events)[1]["reason"] == "exists" and _held(r) == held
+    # Somebody else's request that names them learns no more than that they are there.
+    assert _bring(r, events[1:], r.bob)[0] in (409, 422) and _held(r) == held
+
+
+@pytest.mark.parametrize("wrong", ["a time", "too far", "the text", "the key", "who can open it", "there already"])
+def test_one_bad_event_in_any_place_and_none_is_saved(r, wrong):
+    there = _made(r)
+    held = _held(r)
+    for place in range(cal.MOST_AT_ONCE):
+        events = _of_a_file(r, cal.MOST_AT_ONCE)
+        bad = events[place]
+        bad.update({"a time": {"times": [[START, START - 60, 0]]}, "too far": {"times": [[START + 10 ** 9] * 2 + [0]]},
+                    "the text": {"text": "AAAA"}, "the key": {"sender_key_sha384": "0" * 96},
+                    "who can open it": {"copies": {"shown": "server"}}, "there already": {"id": there}}[wrong])
+        status, answer = _bring(r, events)
+        # The refusal is the one a single event gets.
+        assert (status, answer) == r.ask(r.ada, "POST", "/calendar/events", bad) and status in (409, 422), place
+        assert _held(r) == held, place
+
+
+@pytest.mark.parametrize("wrong", ["somebody else", "nobody", "a vote", "cancelled", "twice the same", "too many",
+                                   "none", "a series"])
+def test_only_new_events_of_the_person_alone_are_brought_in(r, wrong):
+    events = _of_a_file(r, 2)
+    if wrong == "somebody else":
+        events[1] = _event(r, r.bob)
+    elif wrong == "nobody":
+        events[1]["people"] = [_person(r, r.bob)]
+    elif wrong in ("a vote", "cancelled"):
+        events[1]["state"] = {"a vote": "vote"}.get(wrong, wrong)
+    elif wrong == "twice the same":
+        events[1]["id"] = events[0]["id"]
+    elif wrong == "a series":
+        events[1]["replaces"] = START
+    else:
+        events = _of_a_file(r, 21 if wrong == "too many" else 0)
+    assert _bring(r, events)[0] == 422 and _rows(r, "calendar_events") == [] == _rows(r, "audit_logs")
+
+
+def test_events_past_what_a_calendar_holds_are_not_brought_in_in_part(r, monkeypatch):
+    _made(r)
+    monkeypatch.setattr(cal, "MOST_EVENTS", 4)
+    assert _bring(r, _of_a_file(r, 4))[1]["reason"] == "full"
+    assert len(_rows(r, "calendar_events")) == 1
+    assert _bring(r, _of_a_file(r, 3))[0] == 201
+
+
+def test_a_request_of_events_has_a_size_that_is_looked_at_before_it_is_read():
+    rule = body_limit.rule_for("POST", "/calendar/events/bring-in")
+    assert (rule.limit, rule.needs_session, rule.stream) == (512 * 1024, True, False)
 
 
 def test_a_reminder_is_asked_for_only_at_a_time_the_server_looks_at(r):
@@ -389,6 +500,7 @@ def test_each_kind_of_request_has_a_limit_of_its_own(r):
             (r.ada, "GET", MARCH, None, "calendar_read"),
             (r.ada, "POST", "/calendar/read", {"ids": [id_]}, "calendar_read"),
             (r.ada, "POST", f"/calendar/events/{id_}/cancel", None, "calendar_save"),
+            (r.ada, "POST", "/calendar/events/bring-in", {"events": _of_a_file(r, 1)}, "calendar_bring_in"),
             (r.bob, "PUT", f"/calendar/events/{id_}/answer", _said(r, r.bob, id_, 1, 1), "calendar_answer"),
             (r.bob, "POST", "/calendar/keys", {"ids": [id_]}, "calendar_keys"),
             (r.bob, "POST", "/calendar/public-keys", {"people": [str(r.ada)]}, "calendar_public_keys"),
@@ -399,4 +511,5 @@ def test_each_kind_of_request_has_a_limit_of_its_own(r):
     limits = {limit[2]: limit[:2] for limit in vars(calendar_router).values()
               if isinstance(limit, tuple) and len(limit) == 3 and str(limit[2]).startswith("calendar_")}
     assert limits["calendar_read"] == (240, 60) and limits["calendar_save"] == (60, 60)
+    assert limits["calendar_bring_in"] == (30, 60)
     assert limits["calendar_answer"] == (30, 60) and limits["calendar_keys"] == (120, 3600)

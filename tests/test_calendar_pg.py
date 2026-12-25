@@ -347,6 +347,20 @@ def test_an_event_made_while_its_organisers_account_goes(w):
     assert core._one(w, w.bob, made.id)["state"] == "cancelled" and w.count(_ORPHANS) == 0
 
 
+def test_the_same_request_twice_at_once_brings_its_events_in_once(w):
+    """A page that got no answer sends it again while the first is still being saved."""
+    events = [(uuid.uuid4(), core._save(w, w.ada), "busy") for _ in range(3)]
+
+    def bring(db):
+        return cal.bring_in(db, core._me(db, w.ada), events, scope=core.SCOPE)
+    first, second = _second_waits_for_first(w, bring, bring)
+    ids = [id_ for id_, _save, _as in events]
+    assert (first, second) == (cal.Brought(ids, False), cal.Brought(ids, True))
+    for id_ in ids:
+        assert core._one(w, w.ada, id_)["revision"] == 1
+        assert w.count("SELECT count(*) FROM calendar_times WHERE event_id = :id", id=id_) == 1
+
+
 def test_an_event_that_comes_after_its_organisers_account_went(w):
     def make(db):
         return cal.create(db, core._me(db, w.ada), one, core._save(w, w.ada, w.bob), scope=core.SCOPE)

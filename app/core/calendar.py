@@ -56,6 +56,7 @@ MOST_EVENTS = 5000                  # that one person organises; and, apart, of 
 MOST_OPEN_INVITATIONS = 100         # from one person to another, to what is still to come, without an answer
 MOST_INVITED_A_DAY = 500            # by one person, whatever became of the events
 MOST_BYTES = 50 * 1024 * 1024       # of one person: the events they organise, their notes and their own calendar
+MOST_AT_ONCE = 20                   # new events in one request, all of the person alone (bring_in)
 MOST_NOTE_BYTES = 40 * 1024         # of one person's notes to one event, sealed
 # What an event takes beside its texts, about: its row, and each person, time and note.
 AN_EVENT, A_PERSON, A_TIME, A_NOTE = 1024, 1024, 128, 1024
@@ -618,23 +619,17 @@ def create(db, user, event_id, save: Save, *, scope: str, series: Optional[Serie
     """A new event, with the id its organiser's page sealed it under. ``series`` and ``replaces``: it stands for the
     time that begins then of that series, which is theirs too and is saved with it."""
     from sqlalchemy.exc import IntegrityError
-    from app.core.models import CalendarEvent
     require(user)
     id_ = as_id(event_id)
-    _check_free(db, id_)
-    if save.state == CANCELLED or (series is None) != (replaces is None):
+    _check_new(db, user, id_, save)
+    if (series is None) != (replaces is None):
         raise CalendarError(422, NOT_A_TEXT, "not_sealed")
     whole = _held(db, user, series.id, own=True)[0] if series else None
     if whole is not None and whole.series_id is not None:
         raise CalendarError(409, CHANGED, "changed")
-    readers.check_new(cs.EVENT, save.shown.readers, person=user)
     try:
         book = _turn(db, user)
-        if db.query(CalendarEvent).filter(CalendarEvent.organiser_id == user.id).count() >= MOST_EVENTS:
-            raise CalendarError(422, f"Your calendar holds {MOST_EVENTS:,} events. Delete some first.", "full")
-        done = _write(db, user, CalendarEvent(
-            id=id_, organiser_id=user.id, made_by=user.id, revision=1, asked_revision=1, open_since=1, list_number=0,
-            readers=save.shown.readers, series_id=whole and whole.id, replaces=replaces), book, save, scope=scope)
+        done = _add(db, user, id_, book, save, scope=scope, whole=whole, replaces=replaces)
         if whole is not None:
             done.news = _news_of_its_own(db, whole.id, replaces, save, done.news)
             again = _save_again(db, user, whole, book, series.seen, series.save, scope=scope)
@@ -646,6 +641,71 @@ def create(db, user, event_id, save: Save, *, scope: str, series: Optional[Serie
         _check_free(db, id_)
         raise CalendarError(409, CHANGED, "changed") from None      # an account in it, or its series, went meanwhile
     return done
+
+
+def _check_new(db, user, id_, save: Save) -> None:
+    """What is asked of every new event before its organiser's calendar is held."""
+    _check_free(db, id_)
+    if save.state == CANCELLED:
+        raise CalendarError(422, NOT_A_TEXT, "not_sealed")
+    readers.check_new(cs.EVENT, save.shown.readers, person=user)
+
+
+def _add(db, user, id_, book, save: Save, *, scope: str, whole=None, replaces: Optional[datetime] = None) -> Done:
+    """The new event ``id_``, while its organiser's calendar ``book`` is held."""
+    from app.core.models import CalendarEvent
+    if db.query(CalendarEvent).filter(CalendarEvent.organiser_id == user.id).count() >= MOST_EVENTS:
+        raise CalendarError(422, f"Your calendar holds {MOST_EVENTS:,} events. Delete some first.", "full")
+    return _write(db, user, CalendarEvent(
+        id=id_, organiser_id=user.id, made_by=user.id, revision=1, asked_revision=1, open_since=1, list_number=0,
+        readers=save.shown.readers, series_id=whole and whole.id, replaces=replaces), book, save, scope=scope)
+
+
+class Brought(NamedTuple):
+    """``again``: the same request came before, and nothing was written now."""
+    ids: List[uuid.UUID]
+    again: bool
+
+
+@says_who_reads
+def bring_in(db, user, events: Sequence[Tuple[uuid.UUID, Save, str]], *, scope: str) -> Brought:
+    """Up to MOST_AT_ONCE new events (id, event, what they show ``user`` as) that ``user`` has alone, as a page brings
+    them in from a calendar file: all of them, or none. Each is held to everything one new event is held to.
+
+    A page that got no answer sends the same request again: where every one of these events is there with this very
+    text, nothing is written and the answer is what it was."""
+    from sqlalchemy.exc import IntegrityError
+    from app.core.models import CalendarPerson
+    require(user)
+    if not 1 <= len(events) <= MOST_AT_ONCE or len({id_ for id_, _save, _as in events}) != len(events):
+        raise CalendarError(422, f"Bring in at most {MOST_AT_ONCE} events at once.", "too_long")
+    if any(save.state != PLANNED or set(save.people) != {user.id} for _id, save, _as in events):
+        raise CalendarError(422, "Events are brought in for yourself alone.", "not_alone")
+    ids = [id_ for id_, _save, _as in events]
+    try:
+        book = _turn(db, user)
+        if _stand_already(db, user, events):
+            db.rollback()
+            return Brought(ids, True)
+        for id_, save, shows_as in events:
+            _check_new(db, user, id_, save)
+            _add(db, user, id_, book, save, scope=scope)
+            if shows_as != "busy":
+                db.query(CalendarPerson).filter(CalendarPerson.event_id == id_).update(
+                    {"shows_as": shows_as}, synchronize_session=False)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise CalendarError(409, CHANGED, "changed") from None
+    return Brought(ids, False)
+
+
+def _stand_already(db, user, events) -> bool:
+    from app.core.models import CalendarEvent
+    there = {id_: text for id_, text in db.query(CalendarEvent.id, CalendarEvent.text_sha384).filter(
+        CalendarEvent.organiser_id == user.id, CalendarEvent.id.in_([id_ for id_, _save, _as in events]))}
+    return len(there) == len(events) and all(
+        there[id_] == cf.text_sha384(cf.text_of(cf.EVENT, save.text)) for id_, save, _as in events)
 
 
 def _news_of_its_own(db, series_id, replaces: datetime, save: Save, news: List[News]) -> List[News]:

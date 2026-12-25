@@ -217,6 +217,9 @@ ROUTE_RULES: Sequence[Tuple[Tuple[str, ...], str, BodyRule, str]] = (
     (_POST, "/vaults/{vault_id}/zk/seal-names",
      BodyRule("seal_names", 4 * MiB, needs_session=True),
      "up to 1,000 encrypted names sent by the browser in one request (about 1.5 KB each at most)"),
+    (_POST, "/calendar/events/bring-in",
+     BodyRule("calendar_events", 512 * KiB, needs_session=True),
+     "up to 20 events of a calendar file, encrypted by the browser, which sends fewer at once where they are long"),
     # Reading a compliance case: a short query and a vault password, never more than the anonymous class.
     (_POST, "/compliance/cases/{case_id}/search",
      BodyRule("case_query", PUBLIC_LIMIT, needs_session=True),

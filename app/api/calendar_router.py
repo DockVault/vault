@@ -8,7 +8,8 @@ A long answer waits for its turn (app/core/calendar_lists.py) after the request 
 is refused hears it at once and stands in nobody's way.
 
 Nothing about single events is written to the audit log or to the server's log, but one thing: that the server handed
-out a key from its own copy, to whom and of which events (POST /calendar/keys).
+out a key from its own copy, to whom and of which events (POST /calendar/keys). How many events somebody brought in from
+a calendar file stands there as a number (POST /calendar/events/bring-in).
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Dict, List, Literal, Optional, Tuple
 
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 from sqlalchemy.orm import Session
 
@@ -35,6 +36,7 @@ router = api_router(tags=["Calendar"])
 
 READ_LIMIT = (240, 60, "calendar_read")
 SAVE_LIMIT = (60, 60, "calendar_save")
+BRING_IN_LIMIT = (30, 60, "calendar_bring_in")
 ANSWER_LIMIT = (30, 60, "calendar_answer")
 OWN_LIMIT = (60, 60, "calendar_own")
 KEYS_LIMIT = (120, 3600, "calendar_public_keys")
@@ -139,6 +141,15 @@ class NewEvent(Event):
     id: uuid.UUID
     series: Optional[SavedSeries] = None
     replaces: Optional[Seconds] = None
+
+
+class BroughtEvent(Event):
+    id: uuid.UUID
+    shows_as: Literal["busy", "free"] = "busy"
+
+
+class BroughtEvents(Body):
+    events: List[BroughtEvent] = Field(min_length=1, max_length=cal.MOST_AT_ONCE)
 
 
 class MorePeople(Body):
@@ -363,6 +374,30 @@ def create_event(body: NewEvent, current_user: User = Depends(get_current_user),
         db, current_user, body.id, body.save(), scope=_scope(db), series=body.series and cal.Series(
             body.series.id, cal.Seen(body.series.revision, body.series.text_sha384), body.series.save()),
         replaces=None if body.replaces is None else _moment(body.replaces))), current_user)
+
+
+@router.post("/calendar/events/bring-in", status_code=201)
+def bring_events_in(body: BroughtEvents, request: Request, current_user: User = Depends(get_current_user),
+                    db: Session = Depends(get_db)):
+    """Up to 20 new events the caller has alone, as their page read them from a calendar file: all of them are saved, or
+    none. The same request sent again, after an answer that was lost, is answered as the first was. ``ids``: the events,
+    as they were named."""
+    done = _run(db, current_user, BRING_IN_LIMIT, lambda: cal.bring_in(
+        db, current_user, [(one.id, one.save(), one.shows_as) for one in body.events], scope=_scope(db)))
+    if not done.again:
+        cal.nudge([str(current_user.id)])                       # one word for all of them
+        _record(db, request, current_user, "calendar_events_brought_in", {"events": len(done.ids)})
+    return {"ids": [str(id_) for id_ in done.ids]}
+
+
+def _record(db, request, user, action: str, details: dict) -> None:
+    from app.api.api_server import get_client_ip
+    from app.services.audit_logger import AuditLogger
+    try:
+        AuditLogger(db).log_action(action=action, status="success", user=user, ip_address=get_client_ip(request),
+                                   resource_type="calendar", details=details)
+    except Exception as exc:  # noqa: BLE001 -- what was saved stands without its row
+        print(f"⚠ calendar record not written: {type(exc).__name__}")
 
 
 @router.put("/calendar/events/{event_id}")

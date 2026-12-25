@@ -18,6 +18,7 @@ CATEGORIES: Tuple[Tuple[str, str], ...] = (
     ("files", "Files and folders"),
     ("notes", "Notes"),
     ("chat", "Chat"),
+    ("calendar", "Calendar"),
     ("shares", "Internal shares"),
     ("public_links", "Public links"),
     ("upload_links", "Upload links"),
@@ -263,6 +264,8 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("chat_files_referenced", "chat", "Room files added to a message", "info"),
     AuditAction("chat_file_delivered", "chat", "File delivered through a chat", "info"),
     AuditAction("chat_call", "chat", "Call", "info"),
+    # The calendar: how many events came from a file, and nothing of any.
+    AuditAction("calendar_events_brought_in", "calendar", "Events brought in from a calendar file", "info"),
     # A two-person call the server ended: its ring's time ran out, or its tabs went silent; found by the server's own
     # look or by whichever request looked at it, whose person it never names.
     AuditAction("chat_call_closed", "chat", "Call ended by the server", "info", automatic=True),
