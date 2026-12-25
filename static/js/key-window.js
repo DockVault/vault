@@ -362,9 +362,12 @@
     if (seen) ['resize', 'scroll'].forEach(what => seen.addEventListener(what, fit));
     // The field that is filled in is in view with its label, which not every browser sees to by itself. The keyboard
     // comes after the press on a field: the browser says when the window has its new size, in some a moment after fit().
+    // A step that was just drawn stands at its top until the person does something in it: its heading is read first.
+    let atTop = false;
+    const goesOn = () => { atTop = false; };
     function inView() {
         const at = document.activeElement;
-        if (inputs().includes(at)) at.scrollIntoView({ block: 'nearest' });
+        if (!atTop && inputs().includes(at)) at.scrollIntoView({ block: 'nearest' });
     }
     const sized = typeof ResizeObserver === 'function' && new ResizeObserver(inView);
 
@@ -388,6 +391,7 @@
             e.preventDefault();
             if (!e.repeat) press('main');
         });
+        ['pointerdown', 'keydown', 'focusin'].forEach(does => dialog.modal.addEventListener(does, goesOn, true));
         dialog.body.addEventListener('focusin', inView);
         Dialogs.guard(dialog.modal, asksFirst);
         fit();
@@ -457,6 +461,8 @@
             const to = inputs()[0] || section.querySelector('.kw-choice input') || el('heading');
             if (to === el('heading')) to.tabIndex = -1;
             to.focus({ preventScroll: true });
+            atTop = true;
+            dialog.body.closest('.modal-content').scrollTop = 0;
         } else if (!busy && !dialog.modal.contains(document.activeElement)) {
             el('main').focus({ preventScroll: true });   // it was pressed, and lost the focus while it worked
         }

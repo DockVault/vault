@@ -194,6 +194,38 @@ def test_the_buttons_are_in_sight_on_a_low_screen(page: Page, opened, skin, size
     assert hidden == {"passphrase": [], "post-quantum": [], "file": [], "done": []}
 
 
+@pytest.mark.parametrize("skin, size", [
+    ("v1", "small laptop"), ("v2", "phone on its side"), ("v2", "page at 200 %"), ("v1", "phone"),
+])
+def test_a_new_step_begins_at_its_top(page: Page, opened, skin, size):
+    """Its heading is read first, wherever the person had scrolled to in the step before; from then on the field that is
+    filled in is kept in view. (mutations: the window is not scrolled back, or the new step's field is scrolled to when
+    the window gets its size -> red.)"""
+    opened(size, skin)
+    box = page.locator(f"{WINDOW} .modal-content")
+    places = {}
+
+    def look(step):
+        page.wait_for_timeout(200)
+        places[step] = box.evaluate("""(box) => {
+            const at = box.querySelector('.kw-heading').getBoundingClientRect();
+            const foot = box.querySelector('.modal-footer').getBoundingClientRect();
+            return [box.scrollTop, at.top >= box.getBoundingClientRect().top && at.bottom <= foot.top]; }""")
+        box.evaluate("box => { box.scrollTop = box.scrollHeight; }")
+
+    look("passphrase")
+    enter(page, new=PASSPHRASE, again=PASSPHRASE)
+    at(page, "post-quantum", "choice")
+    look("post-quantum")
+    _choose(page, "later")
+    at(page, "file", "new")
+    look("file")
+    page.click(OTHER)
+    at(page, "done")
+    look("done")
+    assert places == {step: [0, True] for step in ("passphrase", "post-quantum", "file", "done")}
+
+
 def test_what_is_left_out_can_be_done_from_the_last_step(page: Page, opened):
     opened()
     _to_the_file(page)
