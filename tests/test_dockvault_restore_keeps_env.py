@@ -797,8 +797,9 @@ def test_a_restore_of_a_backup_from_before_keeps_no_addresses_all_the_same(tmp_p
     b"KEEP_NO_ADDRESSES=false\nKEEP_NO_ADDRESSES=true\n", b'KEEP_NO_ADDRESSES="true"   # we keep none\n',
     b"KEEP_NO_ADDRESSES: true\n", b"export KEEP_NO_ADDRESSES : 'on' # x\n", b"YES=true\nKEEP_NO_ADDRESSES=${YES}\n",
     b'NOTE="x" KEEP_NO_ADDRESSES=true\n', b"KEEP_NO_ADDRESSES=false\nkeep_no_addresses=true\n",
+    b"KEEP_NO_ADDRESSES=${YES}\nYES=no\nYES=true\n", b"KEEP_NO_ADDRESSES=${YES:+true}\nYES=1\n",
 ], ids=["the last line", "quotes and a note", "a colon", "a colon and export", "another line's value", "second on a line",
-        "small letters"])
+        "small letters", "a line further down", "where another is set"])
 def test_our_line_is_read_as_docker_compose_reads_it(tmp_path, monkeypatch, capsys, ours):
     """In each the vault ran without addresses. The restore read the line otherwise and lost it without a word."""
     theirs = _env_bytes(HERE)
@@ -817,8 +818,9 @@ def test_our_line_is_read_as_docker_compose_reads_it(tmp_path, monkeypatch, caps
     (b"# KEEP_NO_ADDRESSES=true\nX_KEEP_NO_ADDRESSES=true\nU=a\x0cKEEP_NO_ADDRESSES=true\r\n",
      b"# KEEP_NO_ADDRESSES=true\nX_KEEP_NO_ADDRESSES=true\nU=a\x0cKEEP_NO_ADDRESSES=true\r\n"),
     (b"KEEP_NO_ADDRESSES=false\nkeep_no_addresses=true\n", b""),
+    (b"B=true\r", b"B=true\r\n"),
 ], ids=["the last line", "a colon", "spaces, quotes and a note", "another on its line", "inside another's quotes",
-        "a note and other names", "the two spellings disagree"])
+        "a note and other names", "the two spellings disagree", "cut off between the two bytes of a line's end"])
 def test_the_backups_line_is_read_so_too_and_no_other_line_is_touched(tmp_path, monkeypatch, theirs, left):
     """The first of these was taken for "keeps none", and the restored vault wrote addresses down."""
     ours = _env_bytes(HERE)
@@ -826,6 +828,17 @@ def test_the_backups_line_is_read_so_too_and_no_other_line_is_touched(tmp_path, 
     _restore(_tool(tmp_path, monkeypatch, []), _bundle(tmp_path, ours + theirs))
     ends = b"\r\n" if b"\r\n" in theirs else b"\n"
     assert (tmp_path / ".env").read_bytes() == ours + left + b"KEEP_NO_ADDRESSES=true" + ends
+
+
+@pytest.mark.parametrize("text, value", [
+    ("K=${X:+true}\nX=1\n", "true"), ("X=\nK=${X:+true}\n", ""), ("X=\nK=${X+true}\n", "true"), ("K=${X+true}\n", ""),
+    ("K=$X\nX=true\n", "true"), ("X=a\nK=$X\nX=b\n", "b"), ("K=${X:-false}\nX=true\n", "true"),
+    ("K=$X\nX=$Y\nY=true\n", ""), ("K=a\nK=${K}b\n", "abb"), ("K=${K}\n", ""), ("K=${HOST}\nHOST=b\n", "a"),
+])
+def test_a_name_in_a_value_is_read_as_docker_compose_reads_it(text, value):
+    """What docker compose 2.40.3 made of each (``docker compose config``): it reads the file twice, and the second time
+    takes what the first came to."""
+    assert dv.container_env_values(text, {"HOST": "a"})["K"] == value
 
 
 @pytest.mark.parametrize("left_by", ["a restore of another set", "a reset"])

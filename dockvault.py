@@ -509,8 +509,9 @@ _LOG_SIZE = re.compile(r"^(\d+(?:\.\d+)?) ?([kmgtp])?i?b?$", re.IGNORECASE)
 _LOG_SIZE_UNITS = {None: 1, "k": 10 ** 3, "m": 10 ** 6, "g": 10 ** 9, "t": 10 ** 12, "p": 10 ** 15}
 
 
-# ${NAME}, ${NAME:-default}, ${NAME-default}, $NAME, and $$ (a dollar sign), as docker compose replaces them in .env.
-_ENV_REFERENCE = re.compile(r"\$\$|\$\{(\w+)(?:(:?)-([^}]*))?\}|\$(\w+)")
+# ${NAME}, ${NAME:-default}, ${NAME-default}, ${NAME:+instead}, ${NAME+instead}, $NAME, and $$ (a dollar sign), as
+# docker compose replaces them in .env.
+_ENV_REFERENCE = re.compile(r"\$\$|\$\{(\w+)(?:(:?)([-+])([^}]*))?\}|\$(\w+)")
 _DOUBLE_QUOTE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\", "$": "$$"}
 
 
@@ -526,11 +527,11 @@ def _env_replace(value, lookup):
     def one(m):
         if m.group(0) == "$$":
             return "$"
-        name = m.group(1) or m.group(4)
-        found = lookup(name)
-        if m.group(1) and m.group(3) is not None and (found is None or (m.group(2) and found == "")):
-            return m.group(3)
-        return found or ""
+        found = lookup(m.group(1) or m.group(5))
+        unset = found is None or bool(m.group(2) and found == "")
+        if m.group(3) == "+":
+            return "" if unset else m.group(4)
+        return m.group(4) if m.group(3) and unset else found or ""
     return _ENV_REFERENCE.sub(one, value)
 
 
@@ -592,19 +593,23 @@ def container_env_values(text, environ=None):
     """Every setting of .env's ``text`` as docker compose gives it to a container (env_file): the last line of a name
     wins, whatever the process environment ``environ`` (os.environ when None) says of the same name. A value in single
     quotes is taken as it stands; one in double quotes with its escapes and its ${...} replaced; an unquoted one is cut
-    at " #" (a space, then #), trimmed, and its ${...} replaced, from the process environment or the lines above it.
-    None for a quote that is never closed: compose refuses the file."""
+    at " #" (a space, then #), trimmed, and its ${...} replaced. Compose reads the file twice: once with what the
+    process environment or a line above says of a name in ${...}, then with what that reading came to, so a name set
+    further down counts too. None for a quote that is never closed: compose refuses the file."""
     environ = os.environ if environ is None else environ
-    read = {}
+    whole = None
+    for _reading in range(2):
+        read = {}
 
-    def lookup(name):
-        return environ[name] if name in environ else read.get(name)
+        def lookup(name, found=read if whole is None else whole):
+            return environ[name] if name in environ else found.get(name)
 
-    for _begin, _end, name, written in env_settings(text or ""):
-        if written is not None:
-            read[name] = _env_line_value(written, lookup)
-        elif name in environ:
-            read[name] = environ[name]
+        for _begin, _end, name, written in env_settings(text or ""):
+            if written is not None:
+                read[name] = _env_line_value(written, lookup)
+            elif name in environ:
+                read[name] = environ[name]
+        whole = read
     return read
 
 
@@ -760,7 +765,7 @@ def env_keeping_no_addresses(text):
         at = end
     kept = "".join(kept) + text[at:]
     end = "\r\n" if "\r\n" in text else "\n"
-    if kept.strip("\ufeff") and not kept.endswith(("\n", "\r")):
+    if kept.strip("\ufeff") and not kept.endswith("\n"):
         kept += end
     return kept + KEEP_NO_ADDRESSES + "=true" + end
 
