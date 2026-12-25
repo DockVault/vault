@@ -398,7 +398,7 @@
                     el('small', null, 'Opened by the vault for you, not with a key of your own.') : null));
 
             // For this person alone.
-            const mine = F.mineFields(event.mine, O.habits.told);
+            const mine = F.mineFields(event.mine, O.habits.told, { months: !event.times.length });
             mine.wholeDay(event.all_day);
             const kept = el('small');
             kept.setAttribute('aria-live', 'polite');
@@ -684,7 +684,7 @@
                 if (got.says) { W.say(got.says); return; }
                 for (const person of form.people()) if (person.name) W.names.set(person.id, person.name);
                 await W.run(async () => {
-                    const draft = { months: base ? base.months : null, ...got.draft, id, base: fresh ? null : on };
+                    const draft = { ...got.draft, id, base: fresh ? null : on };
                     if (one) draft.series = { sheet: on, start: one[0] };
                     if (!made && !await W.ask((said) => desk.save(draft, said))) return;
                     if (cut) {

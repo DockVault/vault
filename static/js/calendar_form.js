@@ -141,17 +141,36 @@
         return has ? REMIND : [...REMIND, [String(value), `${value} minutes before`]];
     }
     // The two things that are for this person alone. `told`: the server knows this person's time zone, without which it
-    // cannot say when a whole day begins for them.
-    function mineFields(mine, told = true) {
+    // cannot say when a whole day begins for them. `months`: whether it knows only the months of
+    // this event; `tell` is told when the organiser lets it know the times.
+    function mineFields(mine, told = true, { months = false, tell = null } = {}) {
         const now = mine || { shows_as: 'busy', reminder_minutes: null };
         const remind = select(remindOptions(now.reminder_minutes), now.reminder_minutes ?? '');
         const shows = select([['busy', 'Busy'], ['free', 'Free']], now.shows_as);
         const noDay = el('small', null, 'You are not reminded of whole days: the vault does not know your time zone. '
             + 'You can tell it in the calendar settings.');
         noDay.hidden = true;
+        const nodes = [field('Remind me', remind, noDay), field('Others see me as', shows)];
+        let silent = months;
+        if (silent) {
+            remind.disabled = true;
+            const why = el('div', 'cal-below', el('small', null,
+                'Nobody is reminded of this event: the vault knows only its months, not its times.'));
+            if (tell) {
+                why.append(button('btn btn-secondary btn-sm', () => {
+                    silent = remind.disabled = false;
+                    why.firstChild.textContent = 'When you save, the vault learns the times, and everybody in the '
+                        + 'event can be reminded.';
+                    why.lastChild.remove();
+                    remind.focus();
+                    tell();
+                }, 'Let the vault know the times'));
+            }
+            nodes.splice(1, 0, why);
+        }
         return {
-            nodes: [field('Remind me', remind, noDay), field('Others see me as', shows)], remind, shows,
-            wholeDay: (whole) => { noDay.hidden = told || !whole; },
+            nodes, remind, shows,
+            wholeDay: (whole) => { noDay.hidden = told || silent || !whole; },
             value: () => ({ shows_as: shows.value,
                 reminder_minutes: remind.value === '' ? null : Number(remind.value) }),
         };
@@ -292,7 +311,10 @@
         const text = el('textarea');
         text.rows = 3;
         text.value = S.text || '';
-        const mine = mineFields(O.mine, O.habits.told);
+        let { months = null } = S;
+        const mine = mineFields(O.mine, O.habits.told, {
+            months: Boolean(months), tell() { months = null; changed(); },
+        });
         const visible = input('checkbox', '');
         visible.checked = S.people_visible !== false;
         const propose = input('checkbox', '');
@@ -513,7 +535,7 @@
                 draft: {
                     title: title.value.trim(), text: text.value, place: place.value.trim(), when: list,
                     state: votes ? 'vote' : 'planned', vote_ends: voteEnd, people_visible: visible.checked,
-                    may_propose: propose.checked, people: invited.map((p) => p.id), readers: chosen().readers,
+                    may_propose: propose.checked, people: invited.map((p) => p.id), readers: chosen().readers, months,
                 },
                 mine: mine.value(),
             };

@@ -641,6 +641,41 @@ def test_an_event_that_tells_the_server_only_its_months_is_moved_in_the_window(w
     assert seen["words"]["times"][0][0] == at("2027-04-30", "10:00") // 1000 and seen["doubts"] == []
 
 
+def test_an_event_known_by_its_months_says_that_nobody_is_reminded_and_offers_its_times(win, people):
+    id_ = people.save("ada", people.new("ada", "bob", months=[202703, 202703]))
+    nobody = "Nobody is reminded of this event: the vault knows only its months, not its times."
+    tell = "Let the vault know the times"
+    win.open("bob", id_)
+    win.says(nobody)
+    expect(win.box.get_by_label("Remind me")).to_be_disabled()
+    expect(win.box.get_by_role("button", name=tell)).to_have_count(0)       # it is not Bob's to say
+    win.page.keyboard.press("Escape")
+    expect(win.box).to_have_count(0)
+    win.open("ada", id_)
+    win.says(nobody)
+    win.press("Change")
+    expect(win.box.get_by_label("Remind me")).to_be_disabled()
+    win.press("Save")                                                        # nothing is told unasked
+    win.closed()
+    assert people.read("bob", id_)["event"]["times"] == []
+    win.open("ada", id_)
+    win.press("Change")
+    win.press(tell)
+    expect(win.box.get_by_label("Remind me")).to_be_focused()
+    expect(win.box.get_by_text(nobody)).to_have_count(0)
+    win.says("When you save, the vault learns the times, and everybody in the event can be reminded.")
+    win.box.get_by_label("Remind me").select_option("30")
+    win.press("Save")
+    win.closed()
+    seen = people.read("bob", id_)
+    assert seen["words"]["months"] is None
+    assert seen["event"]["times"] == seen["words"]["times"] != [] and seen["doubts"] == []
+    assert people.read("ada", id_)["event"]["mine"]["reminder_minutes"] == 30
+    win.open("bob", id_)
+    expect(win.box.get_by_label("Remind me")).to_be_enabled()
+    expect(win.box.get_by_text(nobody)).to_have_count(0)
+
+
 # ---- what is shown as whose word ----
 
 def _told(people, change):  # noqa: F811
