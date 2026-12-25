@@ -359,7 +359,7 @@ const S = {
         for (let i = 0; i < 5; i += 1) { loadNotes(); await pass(3000); }
         await pass(400000);
         const key = ask('/ecc/keys/public').length;
-        return { asked: asked.length - key, key, said };
+        return { asked: ['/notes', '/notes/received', '/note-links'].flatMap(ask).length, key, said };
     },
     async dashboard_opened_again() {
         open('dashboard'); routes[MINE] = () => BUSY;

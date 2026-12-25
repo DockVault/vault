@@ -37,6 +37,7 @@ KNOWN = {
     ("chat.js", "loadChannelInfo"): "adding files is not offered",
     ("chat.js", "namesIn"): "a name that is taken is refused by the vault, and the next one is tried",
     ("compliance.js", "activeCases"): "the case filter is not drawn",
+    ("notes-takeover.js", "run"): "the server said that the work is over: none of the notes is waited for any more",
     ("sso.js", "confirmers"): "confirming with a provider is not offered; the other ways are",
 }
 
