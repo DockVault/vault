@@ -42,13 +42,13 @@ FILES, FOLDERS, NAMED, MESSAGES, PEOPLE = 2_000, 500, 10_000, 5_000, 200
 TARGETS = {"idx_share_target_file": "shares", "idx_share_target_folder": "shares",
            "idx_public_link_target_file": "public_links", "idx_public_link_target_folder": "public_links",
            "idx_file_uploaded_by": "files", "idx_file_modified_by": "files",
-           "idx_chat_message_sender": "chat_messages",
+           "idx_chat_message_sender": "chat_messages", "idx_share_claim_user": "share_claims",
            # Not for a deletion, but made in the same way: what a folder is listed by (the last test).
            "idx_file_vault_folder": "files"}
 #: What is read through without the indexes: a table for every file and every folder, and once for each column that
 #: may name an account.
 ITEMS_WITHOUT = {"shares": (FILES + FOLDERS) * NAMED, "public_links": (FILES + FOLDERS) * NAMED}
-ACCOUNT_WITHOUT = {"files": 2 * (2 * FILES), "chat_messages": MESSAGES}
+ACCOUNT_WITHOUT = {"files": 2 * (2 * FILES), "chat_messages": MESSAGES, "share_claims": NAMED}
 
 
 def _declared(name: str) -> str:
@@ -158,6 +158,9 @@ def _seed(engine):
                        "view_only, status) SELECT gen_random_uuid(), md5('u')::uuid, md5('B')::uuid, :t, "
                        f"{target}, 'users', '[]', '[]', now(), false, 'active' "
                        "FROM generate_series(1, :n) AS n"), {**named, "t": tag})
+        c.execute(text("INSERT INTO share_claims (id, share_id, user_id, download_count, preview_count, revoked) "
+                       "SELECT gen_random_uuid(), id, md5('p' || row_number() OVER () % :p)::uuid, 0, 0, false "
+                       "FROM shares"), {"p": PEOPLE})
         c.execute(text("INSERT INTO public_links (id, owner_id, token_hash, token_len, vault_id, target_type, "
                        "target_file_id, target_folder_id, secret_kind, use_count, download_count, bytes_served, "
                        "revoked, created_at) SELECT gen_random_uuid(), md5('u')::uuid, md5('l' || n), 22, "
@@ -220,7 +223,7 @@ def test_deleting_files_and_folders_reads_no_table_through(engine):
 
 
 @pytest.mark.docker
-def test_deleting_an_account_reads_neither_every_file_nor_every_message(engine):
+def test_deleting_an_account_reads_neither_every_file_nor_every_message_or_claim(engine):
     assert _deleting_an_account(engine) == dict.fromkeys(ACCOUNT_WITHOUT, 0)
 
 

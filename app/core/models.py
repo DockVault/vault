@@ -832,6 +832,8 @@ class ShareClaim(Base):
     __table_args__ = (
         UniqueConstraint('share_id', 'user_id', name='uq_share_claim_user'),
         Index('idx_share_claim_share', 'share_id'),
+        # Asked for whenever somebody opens a vault that is not theirs: what was shared with them there.
+        Index('idx_share_claim_user', 'user_id'),
     )
 
 

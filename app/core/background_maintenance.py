@@ -169,6 +169,10 @@ STEPS: list[Step] = [
     # PostgreSQL goes through those at the top of every vault, or through all the files of the one.
     create_index("idx_file_vault_folder",
                  "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_file_vault_folder ON files (vault_id, folder_id)"),
+    # What somebody claimed of what was shared with them: asked for whenever they open a vault that is not theirs, and
+    # when their account is deleted. Without it, every claim of the deployment is read for that.
+    create_index("idx_share_claim_user",
+                 "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_share_claim_user ON share_claims (user_id)"),
 ]
 
 _STATE_SQL = text(
