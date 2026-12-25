@@ -18,6 +18,8 @@ cares about are all derived from these columns: *active* (unreleased, unused, wi
 """
 from datetime import datetime
 
+from sqlalchemy import or_, update
+
 
 def outstanding_conditions(model, now: datetime):
     """SQLAlchemy filter conditions selecting the credentials that currently hold a cap slot.
@@ -199,6 +201,25 @@ def release_ended_session_slots(db, cred_model, session_model, ended_cred_ids, w
         if cred is not None and mark_released(cred, when):
             released += 1
     return released
+
+
+def end_idle_sessions(db, cred_model, session_model, idle_since: datetime) -> int:
+    """End every session not used since ``idle_since``, and free the slot of each credential whose last one it was;
+    how many ended. The sessions are written by one statement however many there are: after a night in which the vault
+    was off there is one for everybody who was signed in. Their credentials are taken first (before_their_sessions).
+    A session whose use was noted meanwhile is left alone, and one of a credential not taken here waits for the next
+    pass. The caller commits."""
+    idle = (session_model.is_active == True, session_model.last_activity < idle_since)  # noqa: E712
+    held = {c for c, in db.query(session_model.temp_credential_id).filter(
+        *idle, session_model.temp_credential_id.isnot(None)).distinct()}
+    before_their_sessions(db, cred_model, held)
+    ended = db.execute(
+        update(session_model).where(*idle, or_(session_model.temp_credential_id.is_(None),
+                                               session_model.temp_credential_id.in_(held)))
+        .values(is_active=False).returning(session_model.temp_credential_id)
+        .execution_options(synchronize_session=False)).scalars().all()
+    release_ended_session_slots(db, cred_model, session_model, set(ended))
+    return len(ended)
 
 
 def release_expired_slots(db, cred_model, now: datetime) -> int:

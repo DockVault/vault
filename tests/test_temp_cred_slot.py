@@ -263,7 +263,7 @@ def test_the_web_door_slot_release_is_wired_on_logout_terminate_and_the_reaper()
     # slot. (The shared helper's behaviour is pinned above; this pins the three call sites.)
     from pathlib import Path
     api_src = (Path(__file__).resolve().parents[1] / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
-    assert api_src.count("release_ended_session_slots(") >= 3
+    assert api_src.count("release_ended_session_slots(") >= 2
 
     def _fn(marker):
         start = api_src.index(marker)
@@ -285,7 +285,7 @@ def test_the_web_door_slot_release_is_wired_on_logout_terminate_and_the_reaper()
     assert "release_ended_session_slots(" in _fn("async def terminate_temp_credential_sessions(")
     start = api_src.index("async def cleanup_expired_sessions")
     reaper = api_src[start:api_src.index("\ndef ", start + 1)]     # the reaper's own body, to the next function
-    assert "release_ended_session_slots(" in reaper
+    assert "end_idle_sessions(" in reaper       # which frees them: test_a_session_in_use_is_not_idle.py
 
 
 def test_all_three_per_request_gates_refuse_a_finished_credential():

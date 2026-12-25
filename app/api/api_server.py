@@ -37392,30 +37392,14 @@ async def cleanup_expired_sessions():
                 # Find sessions that are still marked active but have expired. A download by a temporary credential
                 # and a connection over SFTP write their use as they run (live_session.note_use), so neither is
                 # switched off in the middle of a transfer.
-                expired_sessions = db.query(ActiveSession).filter(
-                    ActiveSession.is_active == True,
-                    ActiveSession.last_activity < grace_cutoff
-                ).all()
-
-                if expired_sessions:
-                    from app.core.models import TemporaryCredential
-                    from app.core.temp_cred_slot import before_their_sessions
-                    before_their_sessions(db, TemporaryCredential, {s.temp_credential_id for s in expired_sessions})
-                    _ended_tc = set()
-                    for session in expired_sessions:
-                        session.is_active = False
-                        if session.temp_credential_id is not None:
-                            _ended_tc.add(session.temp_credential_id)
-                    db.flush()  # the is_active=False must be visible to the 'any session left?' guard
-                    # A hand-out credential spent at the web door holds its cap slot until validity;
-                    # when its LAST web session is reaped here (before deactivate_at), free the slot
-                    # now instead of waiting for the validity-keyed backstop below. Never touches
-                    # is_used/is_active on the credential.
-                    if _ended_tc:
-                        from app.core.temp_cred_slot import release_ended_session_slots
-                        release_ended_session_slots(db, TemporaryCredential, ActiveSession, _ended_tc)
-                    db.commit()
-                    print(f"🧹 Cleaned up {len(expired_sessions)} expired session(s)")
+                # A hand-out credential spent at the web door holds its cap slot until validity: where its last web
+                # session ends here, its slot is freed now, not by the validity-keyed backstop below.
+                from app.core.models import TemporaryCredential
+                from app.core.temp_cred_slot import end_idle_sessions
+                ended = end_idle_sessions(db, TemporaryCredential, ActiveSession, grace_cutoff)
+                db.commit()
+                if ended:
+                    print(f"🧹 Cleaned up {ended} expired session(s)")
 
                 # Administrator requests from a provider group that nobody decided within seven days expire,
                 # each recorded as the server's with the moment it expired. Nothing is granted.

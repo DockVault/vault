@@ -331,3 +331,34 @@ def test_a_database_away_while_an_upload_writes_fails_no_write(world, monkeypatc
     handle._interface = _connection(claims)
     handle.stream = types.SimpleNamespace(write=lambda offset, data: paramiko.SFTP_OK)
     assert handle.write(0, b"data") == paramiko.SFTP_OK
+
+
+def test_the_cleanup_ends_the_idle_ones_and_frees_what_they_held(world, monkeypatch):
+    """However many were idle, their sessions are written by one statement. A credential with another session in use
+    keeps its slot. Mutation: the sessions switched off one by one, or a slot freed for each that ended."""
+    from sqlalchemy import event
+    idle = [world.sign_in(temporary=False, idle_minutes=GRACE + 5) for _ in range(40)]
+    alone, shared = world.sign_in(idle_minutes=GRACE + 5), world.sign_in(idle_minutes=GRACE + 5)
+    in_use = world.sign_in(temporary=False, idle_minutes=GRACE - 5)
+    with world.factory() as s:
+        beside = ActiveSession(session_token="another", user_id=world.row(shared).user_id, ip_address="198.51.100.8",
+                               temp_credential_id=world.row(shared).temp_credential_id, is_active=True, revoked=False,
+                               started_at=datetime.utcnow(), last_activity=datetime.utcnow())
+        s.add(beside)
+        s.commit()
+        engine = s.get_bind()
+    written = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _seen(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("UPDATE ACTIVE_SESSIONS"):
+            written.append(len(parameters) if executemany else 1)
+    _clean_up(monkeypatch)
+    event.remove(engine, "before_cursor_execute", _seen)
+    assert written == [1]
+    assert not any(world.row(claims).is_active for claims in (*idle, alone, shared))
+    assert world.row(in_use).is_active
+    with world.factory() as s:
+        def freed(claims):
+            return s.get(TemporaryCredential, world.row(claims).temp_credential_id).slot_released_at is not None
+        assert (freed(alone), freed(shared)) == (True, False)
