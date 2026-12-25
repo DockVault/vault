@@ -8118,7 +8118,13 @@ async function showCreateVault(options) {
     const forcedNote = document.getElementById('vault-type-forced-note');
 
     _createVaultWords();
-    if (createVaultFor && !await _newVaultForAFile()) { createVaultFor = null; return; }
+    if (createVaultFor) {
+        const file = createVaultFor;
+        const may = await _aVaultMayBeMadeForAFile();
+        if (createVaultFor !== file) return;                 // the window was opened for something else meanwhile
+        if (!may) { createVaultFor = null; return; }
+        document.getElementById('vault-name').value = file.name.replace(/(.)\.[^.]{1,8}$/, '$1');
+    }
 
     // Reset to the fail-safe default (standard only, real chooser, no notes) so a
     // re-open never inherits a previous session's forced/hidden state.
@@ -8201,15 +8207,12 @@ async function showCreateVault(options) {
 }
 
 // Whether a zero-knowledge vault may be made here at all, asked before the window opens for a file; it says so if not.
-async function _newVaultForAFile() {
+async function _aVaultMayBeMadeForAFile() {
     try {
         const f = await apiRequest('/zk-enabled', { silent: true });
         const allowed = Array.isArray(f && f.allowed_vault_types) ? f.allowed_vault_types : [];
         if (f && (f.zero_knowledge_enabled || f.must_use_zk) && f.max_zk_vaults !== 0
-                && (!allowed.length || allowed.includes('zero_knowledge'))) {
-            document.getElementById('vault-name').value = createVaultFor.name.replace(/(.)\.[^.]{1,8}$/, '$1');
-            return true;
-        }
+                && (!allowed.length || allowed.includes('zero_knowledge'))) return true;
         showError('Sharing this file takes a new vault for it, and a vault of that kind cannot be made here. '
             + 'An administrator can tell you more.');
     } catch (e) {
@@ -8228,6 +8231,10 @@ function mayShareInNewVault() {
 
 function shareInNewVault(id, name) {
     const entry = _stagedEntry(id, name, 'file', 'copy');
+    if (entry.locked) {
+        showError('The name of this file is hidden while its vault is locked. Unlock the vault, then share the file.');
+        return undefined;
+    }
     return showCreateVault({ forFile: { name, size: entry.size, made: (vault) => _fileIntoNewVault(entry, vault) } });
 }
 
@@ -8239,16 +8246,26 @@ async function _fileIntoNewVault(entry, vault) {
         const into = here ? _pasteInto() : null;
         if (!into) { missed('it could not be opened just now. Copy the file into it with Copied Items.'); return; }
         // The people are chosen while the copy runs: a large file takes minutes, and shows in the uploads as any other.
-        const choose = () => { if (isOpenVault(into.vault)) openVaultGrantModal({ sharing: entry.name }); };
-        const { failures } = await BetweenVaults.paste([entry], into, () => {}, choose);
-        if (failures.length) missed(failures[0].slice(entry.name.length + 2));
+        const choose = () => {
+            if (isOpenVault(into.vault) && !document.querySelector('.modal.active')) {
+                openVaultGrantModal({ sharing: entry.name });
+            } else {
+                showInfo(`"${entry.name}" is being copied into "${vaultDisplayName(vault)}". Open that vault and press `
+                    + 'Grant access to choose who can open it.');
+            }
+        };
+        const { failures } = await BetweenVaults.bring([entry], into, () => {}, choose);
+        if (failures.length) missed(failures[0].why);
     } catch (e) {
         missed((e && e.message) || 'the copy could not begin.');
     }
 }
 
+let _makingVault = false;               // a second press while the first is under way makes no second vault
 document.getElementById('create-vault-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (_makingVault) return;
+    _makingVault = true;
 
     const name = document.getElementById('vault-name').value.trim();
     const description = document.getElementById('vault-desc').value.trim();
@@ -8425,6 +8442,8 @@ document.getElementById('create-vault-form').addEventListener('submit', async (e
         showError(isCodedCryptoError(error)
             ? safeMessageForCode(error.code, 'unlock')
             : failedTo('create vault', error));
+    } finally {
+        _makingVault = false;
     }
 });
 
@@ -19369,6 +19388,7 @@ function _stagedEntry(id, name, type, action) {
         size: src.size || 0,
         modified: src.modified || null,
         mime: src.mime_type || '',
+        locked: !!src.zkLocked,             // what is shown as its name is not its name
     };
 }
 
@@ -19416,13 +19436,15 @@ function openCopiedItems() {
     p.hidden = false;
     renderCopiedItems();
     // Whether files may leave a zero-knowledge vault here is asked when it matters, and shown once it is known.
-    if (_moveCopyClip().some(e => isZkVault(e.sourceVault))) {
+    if (window.BetweenVaults && _moveCopyClip().some(e => isZkVault(e.sourceVault))) {
         BetweenVaults.learn().then(() => { if (_ciPanelOpen()) renderCopiedItems(); });
     }
 }
 function closeCopiedItems() { const p = document.getElementById('copied-items-panel'); if (p) p.hidden = true; }
 // Why a staged item cannot go into the vault that is open, as far as the page knows; null where it can.
-function _ciRefusal(e) { return state.currentVault ? BetweenVaults.refusal(e, state.currentVault) : null; }
+function _ciRefusal(e) {
+    return state.currentVault && window.BetweenVaults ? BetweenVaults.refusal(e, state.currentVault) : null;
+}
 function toggleCopiedItems() { if (_ciPanelOpen()) closeCopiedItems(); else openCopiedItems(); }
 
 function _ciFiltered() {
@@ -19836,12 +19858,20 @@ async function pasteMoveCopy(verb, into) {
     const destName = vaultDisplayName(into.vault) || '';
 
     // Where a zero-knowledge vault is on either side, the browser brings the files itself (between-vaults.js): those
-    // come after the others, in the uploads list, and leave this list one by one as they are done.
-    const carried = targets.filter(e => BetweenVaults.needed(e, into.vault));
+    // come after the others, in the uploads list, and leave this list one by one as they are done. What has to be asked
+    // about them is asked first, while the person who pressed Paste is still looking.
+    let carried = window.BetweenVaults ? targets.filter(e => BetweenVaults.needed(e, into.vault)) : [];
     targets = targets.filter(e => !carried.includes(e));
 
     let ok = 0;
     const failures = [];
+    const missed = (those) => failures.push(...those.map(f => (f.name ? `${f.name}: ${f.why}` : f.why)));
+    if (carried.length) {
+        closeCopiedItems();                 // it lies over the question
+        const asked = await BetweenVaults.ask(carried, into);
+        carried = asked.going;
+        missed(asked.failures);
+    }
     const remove = new Set();  // succeeded AND not kept -> leave the list
     // Each vault's key is asked for once. One that was refused has nothing any more, so it is not sent again.
     const keys = new Map();
@@ -19881,14 +19911,13 @@ async function pasteMoveCopy(verb, into) {
     if (_ciPanelOpen()) renderCopiedItems();
     if (ok) showSuccess(`Pasted ${ok} item${ok > 1 ? 's' : ''}`);
     if (carried.length) {
-        closeCopiedItems();                 // it lies over the questions asked next
-        const { failures: missed } = await BetweenVaults.paste(carried, into, (entry, stored) => {
+        const brought = await BetweenVaults.bring(carried, into, (entry, stored) => {
             if (entry.keepAfter) follow(entry, stored && stored.id);
             else state.moveCopyClip = _moveCopyClip().filter(e => e !== entry);
             updateCopiedItemsButton();
             if (_ciPanelOpen()) renderCopiedItems();
         });
-        failures.push(...missed);
+        missed(brought.failures);
     }
     if (failures.length) showError(`Could not paste ${failures.length}: ${failures.slice(0, 3).join('; ')}`);
     await loadVaultFiles();
@@ -26510,7 +26539,9 @@ const uploadManager = {
                     }
                     it.cancelled = true;  // stop any resume path from re-running this item
                     it.status = 'error';
-                    it.error = 'The vault key changed during upload — please upload this file again.';
+                    it.error = it.sealedAgain
+                        ? 'The people of the vault it goes to changed while it was being copied. Copy it again.'
+                        : 'The vault key changed during upload — please upload this file again.';
                     this.render();
                     return;
                 }
@@ -26532,9 +26563,10 @@ const uploadManager = {
             if (from && from.remote) {
                 // Stored; for a move, the original goes now, or the row says that it is still there.
                 const stored = await c.json().catch(() => null);
-                it.whenStored = () => from.whenStored(stored || (it.clientFileId ? { id: it.clientFileId } : null));
+                it.whenStored = (back) => from.whenStored(
+                    stored || (it.clientFileId ? { id: it.clientFileId } : null), back);
                 filesAfterUpload(it.vaultId);
-                await this._finishCopy(it);
+                await this._finishCopy(it, it.cancelled);
                 return;
             }
             it.status = 'done';
@@ -26580,6 +26612,8 @@ const uploadManager = {
             it.error = unread ? FILE_NOT_READ : coded && !unanswered ? zkWriteFailureMessage(err)
                 : !unanswered ? err.message || String(err)
                 : unsure ? unsure + ' Resume asks again, and nothing is stored twice.'
+                : from && from.remote ? 'The connection was lost, so it is not known whether the copy is there. Look '
+                    + 'for it in the folder. Resume asks again, and nothing is copied twice.'
                 : "The server's answer did not arrive, so it is not known whether the file was stored. Look for it "
                     + 'in the folder. Resume asks again, and nothing is stored twice.';
             if (err.reason === 'folder_gone' || err.reason === 'vault_gone') await this._placeIsGone(it, err.reason);
@@ -26603,20 +26637,35 @@ const uploadManager = {
     },
 
     // What is left of a file from another vault once its copy is stored (between-vaults.js, whenStored): for a move,
-    // the original is removed. Where that fails the row stays and says so, with the button to try it again.
-    async _finishCopy(it) {
+    // the original is removed. Where that fails the row stays and says so, with the button to try it again. ``back``:
+    // it was cancelled just before, and the copy was stored all the same; the original stays, and the row says so.
+    async _finishCopy(it, back) {
         const epoch = it._epoch;
         it.sessionId = null;                               // nothing is left on the server for this row
         it.stored = true;                                  // though it is not done
         it.status = 'removing';
         this.render();
         let left = null;
-        try { left = await it.whenStored(); } catch (e) { left = { left: (e && e.message) || 'Failed', again: true }; }
+        try {
+            left = await it.whenStored(back);
+        } catch (e) {
+            left = { left: (e && e.message) || 'Failed', again: true };
+        }
         if (epoch !== (this._epoch || 0) || this.items.get(it.id) !== it) return;
         it.status = left ? 'left-behind' : 'done';
         it.left = left;
         this.render();
         if (!left) setTimeout(() => { this.items.delete(it.id); this.render(); }, 4000);
+    },
+
+    // A copy from another vault was cancelled, and it had been stored already. The run that stored it says so in its
+    // row (_finishCopy); where that run ended without an answer, it is said here.
+    async _storedAfterAll(it, from) {
+        for (let n = 0; it._running && !it.stored && n < 100; n++) await new Promise((r) => setTimeout(r, 100));
+        if (it.stored || this._stale(it) || this.items.get(it.id) !== it) return;
+        it.whenStored = (back) => from.whenStored(it.clientFileId ? { id: it.clientFileId } : null, back);
+        filesAfterUpload(it.vaultId);
+        await this._finishCopy(it, true);
     },
 
     // The vault it goes to got a new key while a file from another vault was on its way: named and sealed again under
@@ -26923,8 +26972,9 @@ const uploadManager = {
         } catch (_) { gone = false; }
         if (!gone) {
             it.cancelled = false;
+            this._fileAtHand(it)?.again?.();
             it.status = 'error';
-            it.error = 'Could not cancel this upload — the server did not confirm it. Try again.';
+            it.error = this._cancelRefused(it);
             this.items.set(it.id, it);
             this.render();
             return;
@@ -27468,6 +27518,11 @@ const uploadManager = {
         this._start(it);
     },
 
+    _cancelRefused(it) {
+        return this._fileAtHand(it)?.remote ? 'The copy could not be cancelled just now. Try again.'
+            : 'Could not cancel this upload — the server did not confirm it. Try again.';
+    },
+
     // What the server's answer to a cancel says became of the upload: 'cancelled' (or no longer there), 'stored' (a
     // finish came first, and its file is in the vault), or '' where the cancel is not confirmed.
     async _endedBy(r) {
@@ -27491,9 +27546,10 @@ const uploadManager = {
         // When it is a newer upload cancelling this one, `forReplacement` is that upload: the
         // request is made for ITS run, and refused if that run's account has signed out.
         const onBehalfOf = (forReplacement && typeof forReplacement === 'object') ? forReplacement : undefined;
+        const from = this._fileAtHand(it);                   // a run that ends meanwhile lets go of it
         it.cancelled = true;
         it.paused = true;
-        this._fileAtHand(it)?.stop?.();
+        from?.stop?.();
         if (it.watch) { const w = it.watch; it.watch = null; try { w.failed('The upload was cancelled.'); } catch (_) { /* ignored */ } }
         if (it.sessionId) {
             // Drawn NOW, before the request goes out. The controls follow the row's state, but only
@@ -27531,12 +27587,13 @@ const uploadManager = {
                     it.status = 'error';
                     it.error = forReplacement
                         ? 'A newer upload of this name tried to replace this one, but the server did not confirm the cancel.'
-                        : 'Could not cancel this upload — the server did not confirm it. Try again.';
+                        : this._cancelRefused(it);
                 }
                 this.render();
                 return false;
             }
             if (it.isZk) await zkUploadStore.delete(it.sessionId);  // drop the saved record
+            if (gone === 'stored' && from?.remote) { await this._storedAfterAll(it, from); return true; }
             if (gone === 'stored') {
                 // The finish came first. The row says what happened, as any finished upload's does, and goes.
                 if (it.status !== 'done') this._noteLanded(it);
@@ -28043,7 +28100,8 @@ async function uploadFiles(files) {
     if (state.canWriteCurrentVault === false) { showError('You have read-only access to this vault.'); return 0; }
     // They go into the folder on the screen. While another one is being opened, that is not the open one.
     if (!listedHere()) {
-        showError('The folder is still being opened. Drop the files again when you see what is in it.');
+        showError(arr[0].remote ? 'The folder is still being opened. Try again when you see what is in it.'
+            : 'The folder is still being opened. Drop the files again when you see what is in it.');
         return 0;
     }
     // Where they were dropped, not where the person is when their turn comes.
@@ -28089,7 +28147,7 @@ async function prepareUploads(arr, _place, epoch, held) {
     const _movedAway = () => {
         const vaultGone = !state.currentVault || state.currentVault.id !== _place.vaultId;
         if (!vaultGone && (state.currentFolderId || null) === _place.folderId) return false;
-        showError(vaultGone
+        showError(arr[0].remote ? 'The folder they were going to is no longer open, so nothing was copied.' : vaultGone
             ? 'The vault was closed or changed while the upload was being prepared — open it and drop the files again.'
             : 'The folder changed while the upload was being prepared — drop the files again.');
         return true;
@@ -28288,6 +28346,9 @@ async function prepareUploads(arr, _place, epoch, held) {
                             // limit; ask for a retry rather than blaming the context.
                             showError(`"${entry.name}" (${_sz}) can't be uploaded until the download `
                                 + `policy is known -- it could not be read; reload and try again.`);
+                        } else if (entry.file.remote) {
+                            showError(`"${entry.name}" (${_sz}) was not copied: it is so large that this browser could `
+                                + 'not open it again from there. An administrator can tell you more.');
                         } else {
                             showError(`"${entry.name}" (${_sz}) is too large to download in this `
                                 + `context, so it cannot be uploaded here: a download this large needs a `

@@ -264,7 +264,8 @@ def test_where_an_administrator_refuses_it_the_panel_says_so_and_nothing_goes(w,
         _open_vault(w.page, dst)
         w.page.locator("#copied-items-btn").click()
         expect(w.page.locator(".ci-item-refused")).to_have_text(
-            "Not into this vault: files of a zero-knowledge vault may not go to an ordinary vault here.")
+            "Not into this vault: files of a zero-knowledge vault may not go to an ordinary one here, where "
+            "administrators could open them.")
         w.page.locator("#ci-select-all").check()
         expect(w.page.locator("#ci-action-buttons button", has_text="Move")).to_be_disabled()
         said = w.client.post(f"/vaults/{src}/files/{fid}/carry", json={"dest_vault_id": dst, "action": "move"})
@@ -297,7 +298,8 @@ def test_a_tab_closed_in_the_middle_of_a_move_leaves_the_file_where_it_was(w):
 
 
 def test_a_connection_lost_while_reading_is_waited_for_and_the_copy_is_whole(w):
-    """Mutations: no second try: the row says it failed; what came before the break taken twice: other bytes."""
+    """The line gone before an answer, and in the middle of one. Mutations: no second try: the row says it failed; an
+    answer that ended early taken for whole: other bytes."""
     src, _name = w.ordinary()
     dst = w.sealed()
     _open_vault(w.page, src)
@@ -307,8 +309,12 @@ def test_a_connection_lost_while_reading_is_waited_for_and_the_copy_is_whole(w):
 
     def breaks(route):
         asked.append(route.request.headers.get("range"))
-        if len(asked) in (2, 3):
+        if len(asked) == 2:
             route.abort("connectionreset")
+        elif len(asked) == 3:
+            whole = route.fetch()
+            route.fulfill(status=206, body=whole.body()[:5000], headers={
+                k: v for k, v in whole.headers.items() if k.lower() != "content-length"})
         else:
             route.continue_()
     w.page.route(re.compile(rf"/files/{fid}/download"), breaks)
@@ -336,3 +342,163 @@ def test_an_original_that_could_not_be_removed_is_said_and_removed_at_the_second
     row.get_by_role("button", name="Remove the original").click()
     w.until(lambda: w.rows(src) == [], "the original gone", tries=60)
     assert len(w.rows(dst)) == 1 and w.said(fid) == ["file_move:success"]
+
+
+@pytest.mark.parametrize("answer", ["late", "lost"])
+def test_a_move_cancelled_while_its_copy_is_being_stored_leaves_the_original(w, answer):
+    """Cancel and the storing crossed: the copy stands. Mutations: the original removed all the same, though the person
+    took the move back; the row gone with nothing said about the two files: caught."""
+    src, src_name = w.ordinary()
+    dst = w.sealed()
+    _open_vault(w.page, src)
+    name = unique("crossed") + ".bin"
+    fid = w.put(src, name, os.urandom(MIB))
+    held = []
+    complete = re.compile(r"/uploads/[^/]+/complete$")
+    w.page.route(complete, lambda route: held.append((route, route.fetch())))
+    w.staged(src, fid, "move", dst)
+    w.until(lambda: held, "the copy stored", tries=120)
+    row = _row(w.page, name)
+    row.get_by_role("button", name="Cancel").click()
+    expect(row).to_contain_text("Cancelling")
+    w.page.wait_for_timeout(1000)
+    ((route, stored),) = held
+    route.fulfill(response=stored) if answer == "late" else route.abort("connectionreset")
+    expect(row).to_contain_text(f'Copied before you cancelled, so it was not removed from "{src_name}".', timeout=20000)
+    assert [r["id"] for r in w.rows(src)] == [fid] and len(w.rows(dst)) == 1
+    row.get_by_role("button", name="Remove the original").click()
+    w.until(lambda: w.rows(src) == [], "the original gone", tries=60)
+    assert w.said(fid) == ["file_copy:success", "file_move:success"]
+
+
+def test_a_file_whose_name_is_hidden_is_not_taken_anywhere(w):
+    """Its vault is locked, and the list shows a line in place of the name. Mutation: carried all the same: the copy is
+    called what the list said, and with the original its name is gone for good."""
+    src = w.sealed()
+    dst, _name = w.ordinary()
+    _open_vault(w.page, src)
+    page, name = w.page, unique("named") + ".txt"
+    fid = w.put(src, name, b"with a name")
+    page.evaluate("() => { zkLockAllVaults(); loadVaultFiles(); }")
+    expect(page.locator("#confirm-modal-input")).to_be_visible()
+    page.click("#confirm-modal-cancel-btn")
+    shown = page.locator(f'{FILES}[data-file-id="{fid}"]')
+    expect(shown).to_contain_text("Encrypted name")
+    page.click(f'tr:has(.file-name[data-file-id="{fid}"]) button[data-action="share-in-vault"]')
+    expect(page.get_by_text("The name of this file is hidden while its vault is locked.").first).to_be_visible()
+    expect(page.locator("#create-vault-modal")).to_be_hidden()
+    page.locator(f'tr:has(.file-name[data-file-id="{fid}"]) button[data-action="more"]').first.click()
+    page.locator('#file-context-menu button[data-action="move-file"]').click()
+    _open_vault(page, dst)
+    page.locator("#copied-items-btn").click()
+    expect(page.locator(".ci-item-refused")).to_have_text(
+        "Not into this vault: its name was hidden when you picked it. Unlock its vault, then pick it again.")
+    page.locator("#ci-select-all").check()
+    expect(page.locator("#ci-action-buttons button", has_text="Move")).to_be_disabled()
+    assert w.rows(dst) == [] and [r["id"] for r in w.rows(src)] == [fid]
+
+
+def test_the_question_comes_before_anything_of_the_same_paste(w):
+    """An ordinary file and one of a zero-knowledge vault pasted together. Mutation: the ordinary ones first: the
+    question comes minutes later, over whatever the person does by then."""
+    plain, _name = w.ordinary()
+    src = w.sealed()
+    dst, _name = w.ordinary()
+    page = w.page
+    _open_vault(page, plain)
+    easy = w.put(plain, unique("easy") + ".txt", b"the server copies this one")
+    _open_vault(page, src)
+    hers = w.put(src, unique("sealed") + ".txt", b"and the browser this one")
+    for vid, fid in ((plain, easy), (src, hers)):
+        _open_vault(page, vid)
+        page.locator(f'tr:has(.file-name[data-file-id="{fid}"]) button[data-action="more"]').first.click()
+        page.locator('#file-context-menu button[data-action="copy-file"]').click()
+    _open_vault(page, dst)
+    w.press("copy")
+    modal = page.locator("#confirm-modal")
+    expect(modal).to_contain_text("will be able to see this file", timeout=10000)
+    page.wait_for_timeout(1500)
+    assert w.rows(dst) == []
+    modal.get_by_role("button", name="Cancel").click()
+    new = w.arrived(dst)
+    page.wait_for_timeout(1500)
+    (row,) = w.rows(dst)
+    assert row["id"] == new and row["name"].startswith("easy") and w.said(hers) == []
+
+
+def test_a_password_changed_meanwhile_is_named_and_not_tried_over_and_over(w):
+    """Mutation: any refusal without a number taken for a lost line: four tries, and "The connection was lost."."""
+    src, src_name = w.ordinary()
+    dst = w.sealed()
+    _open_vault(w.page, src)
+    name = unique("word") + ".txt"
+    fid = w.put(src, name, b"kept")
+    asked = []
+
+    def refuses(route):
+        asked.append(1)
+        route.fulfill(status=401, json={"detail": "Invalid vault password", "vault_id": src})
+    w.page.route(re.compile(rf"/files/{fid}/carried"), refuses)
+    w.staged(src, fid, "move", dst)
+    expect(_row(w.page, name)).to_contain_text(
+        f'Copied, but not removed from "{src_name}". The password of a vault was changed. Open both vaults again',
+        timeout=20000)
+    assert len(asked) == 1 and [r["id"] for r in w.rows(src)] == [fid]
+
+
+def test_reading_goes_on_with_a_session_that_another_tab_renewed(w):
+    """Uploads did; a copy stopped until Resume was pressed. Mutation: the refused read final."""
+    src, _name = w.ordinary()
+    dst = w.sealed()
+    _open_vault(w.page, src)
+    body = os.urandom(MIB)
+    fid = w.put(src, unique("renewed") + ".bin", body)
+    asked = []
+
+    def spent(route):
+        asked.append(1)
+        if len(asked) == 1:
+            route.fulfill(status=401, json={"detail": "Session is no longer valid"})
+        else:
+            route.continue_()
+    w.page.route(re.compile(rf"/files/{fid}/download"), spent)
+    w.page.evaluate("() => { SessionWatch.carriesOn = async () => true; }")
+    w.staged(src, fid, "copy", dst)
+    new = w.arrived(dst)
+    assert len(asked) == 2
+    w.page.unroute(re.compile(rf"/files/{fid}/download"))
+    assert w.read(dst, new) == _sum(body)
+
+
+def test_a_copy_paused_and_one_whose_vault_changed_its_key_are_whole(w):
+    """Paused in the middle of being read, and then told by the server, at the end, that the vault got another key: it
+    is sealed and sent again from the start. Mutation: the row given up as one the person has to pick again."""
+    src, _name = w.ordinary()
+    dst = w.sealed()
+    _open_vault(w.page, src)
+    body, name = os.urandom(20 * MIB + 9), unique("again") + ".bin"
+    fid = w.put(src, name, body)
+    held, ended = [], []
+    reads = re.compile(rf"/files/{fid}/download")
+    w.page.route(reads, lambda route: held.append(route) if len(held) == 1 else (held.append(None), route.continue_()))
+
+    def other_key(route):
+        ended.append(1)
+        if len(ended) == 1:
+            route.fulfill(status=409, json={"detail": {"code": "stale_zk_epoch", "message": "The key changed."}})
+        else:
+            route.continue_()
+    w.page.route(re.compile(r"/uploads/[^/]+/complete$"), other_key)
+    w.staged(src, fid, "copy", dst)
+    w.until(lambda: len(held) == 2, "the second stretch asked for", tries=120)
+    row = _row(w.page, name)
+    row.get_by_role("button", name="Pause").click()
+    held[1].continue_()
+    resume = row.get_by_role("button", name="Resume")
+    expect(resume).to_be_visible(timeout=20000)
+    assert w.rows(dst) == [] and not ended
+    resume.click()
+    new = w.arrived(dst)
+    assert len(ended) == 2
+    w.page.unroute(reads)
+    assert w.read(dst, new) == _sum(body)

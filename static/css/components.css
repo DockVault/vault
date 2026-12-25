@@ -2295,6 +2295,7 @@ details summary:hover {
 .ci-item-main { min-width: 0; }
 .ci-item-name { font-size: var(--text-sm); color: var(--text-primary); word-break: break-word; }
 .ci-item-loc, .ci-item-meta { font-size: var(--text-xs); color: var(--text-secondary); word-break: break-word; }
+.ci-item-meta.ci-item-refused { color: var(--warning-strong, #92400e); }
 .ci-actions { border-top: 1px solid var(--surface-3); padding: var(--space-sm) var(--space-md); display: flex; flex-direction: column; gap: 8px; }
 .ci-action-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .ci-settings-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }

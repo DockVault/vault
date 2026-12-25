@@ -180,3 +180,44 @@ def test_the_new_vault_is_offered_large_enough_for_the_file(w):  # noqa: F811
     offered = page.evaluate(
         "() => { const f = document.getElementById('vault-size-gb'); return [+f.value, +f.max || 1e9]; }")
     assert offered[0] == min(22, offered[1])
+
+
+def test_continue_pressed_twice_makes_one_vault(w):  # noqa: F811
+    """Mutation: the second press not held back: two vaults, and a copy of the file in each."""
+    page = w.page
+    src = w.sealed()
+    _open_vault(page, src)
+    fid = w.put(src, unique("twice") + ".txt", b"one copy")
+    had = _vaults(w.client)
+    _share(w, fid)
+    expect(page.locator(MAKING)).to_be_visible()
+    page.evaluate(
+        "() => { const f = document.getElementById('create-vault-form'); f.requestSubmit(); f.requestSubmit(); }")
+    expect(page.locator(CHOOSING)).to_be_visible(timeout=20000)
+    page.wait_for_timeout(2000)
+    made = _vaults(w.client) - had
+    w.vaults.extend(made)
+    assert len(made) == 1
+    w.arrived(*made)
+
+
+def test_the_new_vault_left_before_the_copy_began_is_said_in_whole_words(w):  # noqa: F811
+    """Mutation: the reason cut as though it began with the file's name: a sentence without its beginning."""
+    page = w.page
+    src = w.sealed()
+    _open_vault(page, src)
+    name = unique("away") + ".txt"
+    fid = w.put(src, name, b"stays")
+    held = []
+    page.route(re.compile(r"/carry$"), lambda route: held.append(route))
+    had = _vaults(w.client)
+    _share(w, fid)
+    page.click(f"{MAKING} button[type=submit]")
+    w.until(lambda: held, "the copy asked for")
+    (new,) = _vaults(w.client) - had
+    w.vaults.append(new)
+    _open_vault(page, src)
+    held[0].continue_()
+    expect(page.get_by_text(f'"{name}" is not in it: the folder they were going to is no longer open').first
+           ).to_be_visible(timeout=20000)
+    assert w.rows(new) == []

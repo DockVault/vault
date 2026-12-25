@@ -8,7 +8,9 @@
  *   BetweenVaults.needed(entry, vault)   -> whether this staged file has to go through the browser to reach ``vault``.
  *   BetweenVaults.refusal(entry, vault)  -> why it cannot go there, as far as the page knows, or null.
  *   BetweenVaults.learn()                -> asks the server what it allows, once a minute at most.
- *   BetweenVaults.paste(entries, into, settled) -> brings them; answers {begun, failures}. ``settled(entry, file)`` is
+ *   BetweenVaults.ask(entries, into)     -> which of them may go, after the question where files leave a zero-knowledge
+ *                                           vault for an ordinary one; answers {going, failures}.
+ *   BetweenVaults.bring(going, into, settled) -> brings those; answers {begun, failures}. ``settled(entry, file)`` is
  *                                           called for each once it is stored and, for a move, gone where it was.
  *   BetweenVaults.RemoteFile             -> a file of another vault, read as the uploader reads one from the computer.
  *
@@ -267,11 +269,16 @@
             signal.addEventListener('abort', stop);
             try {
                 const url = `${API_BASE}/vaults/${this.of.vault.id}/files/${this.id}/download`;
-                const resp = await _fetchWhenFree(url, {
+                const send = () => _fetchWhenFree(url, {
                     cache: 'no-store', signal: mine.signal,
                     headers: { ...downloadHeaders(this.of), Range: `bytes=${start}-${end - 1}`,
                                ...(this._etag ? { 'If-Range': this._etag } : {}) },
                 });
+                const sentToken = authToken;
+                let resp = await send();
+                // Refused for a session that another tab renewed since: once more with that one, as uploads do.
+                if (resp.status === 401 && sentToken && window.SessionWatch && SessionWatch.carriesOn
+                        && await SessionWatch.carriesOn(sentToken) && !mine.signal.aborted) resp = await send();
                 if (resp.status !== 206 && resp.status !== 200) throw await this._refused(resp);
                 if (resp.status === 206) {
                     const said = (resp.headers.get('Content-Range') || '').match(/^bytes (\d+)-(\d+)\/(\d+)$/);
@@ -319,6 +326,14 @@
                 return final(`${quoted(this.name)} is not in its vault any more, so it was not copied.`);
             }
             if (resp.status === 416) return this._changed();
+            if (resp.status === 401 && VAULT_PASSWORD_REFUSED.test(detail)) {
+                // Not sent again; the one given when the vault is opened next is (downloadHeaders), also where it had
+                // none before.
+                this.of.password = null;
+                this.of.vault = { ...this.of.vault, has_password: true };
+                return final(`The password of the vault ${quoted(this.name)} is in was changed. Open that vault again, `
+                    + 'then press Resume.');
+            }
             return final(detail ? `${quoted(this.name)} could not be read: ${detail}`
                 : `${quoted(this.name)} could not be read. It is still where it was.`);
         }
@@ -350,11 +365,14 @@
 
     function refusal(entry, vault) {
         if (!needed(entry, vault)) return null;
+        // Its vault was locked when it was picked: the copy would be called what the list showed instead of the name.
+        if (entry.locked) return 'its name was hidden when you picked it. Unlock its vault, then pick it again.';
         if (entry.type === 'folder') {
             return 'folders cannot go into or out of a zero-knowledge vault yet. Copy or move the files in it.';
         }
         if (leaves(entry, vault) && !rule.mayLeave) {
-            return 'files of a zero-knowledge vault may not go to an ordinary vault here.';
+            return `files of a zero-knowledge vault may not go to an ordinary one here, where ${
+                lookers().replace(/^./, (c) => c.toLowerCase())} could open them.`;
         }
         return null;
     }
@@ -396,38 +414,49 @@
         return { ...(from ? { 'X-Vault-Password': from } : {}), ...(to ? { 'X-Dest-Vault-Password': to } : {}) };
     }
 
+    const NOT_OPEN = { name: null, why: 'the folder they were going to is no longer open, so nothing was copied. '
+        + 'Open it and paste again.' };
     const stillOpen = (into) => isOpenVault(into.vault) && (state.currentFolderId || null) === (into.folderId || null);
 
-    async function paste(entries, into, settled, underWay = () => {}) {
+    // Whether the entries may go, and the question before some of them leave: before anything of the paste is done.
+    // Answers those that go, and {name, why} of those that cannot (``name`` null: of all).
+    async function ask(entries, into) {
         const failures = [];
         let going = [];
         await learn();
         for (const entry of entries) {
-            const no = refusal(entry, into.vault);
-            if (no) failures.push(`${entry.name}: ${no}`);
+            const why = refusal(entry, into.vault);
+            if (why) failures.push({ name: entry.name, why });
             else going.push(entry);
         }
         const seen = going.filter((e) => leaves(e, into.vault));
         if (seen.length) {
-            const words = warning(seen, into.vault);
-            if (!await showConfirm(words.message, words.title, null, words.button)) {
-                going = going.filter((e) => !seen.includes(e));
+            const without = () => going.filter((e) => !seen.includes(e));
+            // While that was learned, the person went elsewhere or began something: no question over it.
+            if (!stillOpen(into)) return { going: [], failures: [...failures, NOT_OPEN] };
+            if (document.querySelector('.modal.active')) {
+                failures.push({ name: null, why: 'another window was open when you had to be asked about them. '
+                    + 'Paste again.' });
+                return { going: without(), failures };
             }
+            const words = warning(seen, into.vault);
+            if (!await showConfirm(words.message, words.title, null, words.button)) going = without();
         }
+        return { going, failures };
+    }
+
+    async function bring(going, into, settled, underWay = () => {}) {
+        const failures = [];
         const files = [];
         for (const entry of going) {
             if (!stillOpen(into)) break;
             try {
                 files.push(await begin(entry, into, settled));
             } catch (e) {
-                failures.push(`${entry.name}: ${(e && e.message) || 'failed'}`);
+                failures.push({ name: entry.name, why: (e && e.message) || 'failed' });
             }
         }
-        if (going.length && !stillOpen(into)) {
-            failures.push('the folder they were going to is no longer open, so nothing was copied. Open it and paste '
-                + 'again.');
-            return { begun: 0, failures };
-        }
+        if (going.length && !stillOpen(into)) return { begun: 0, failures: [...failures, NOT_OPEN] };
         if (files.length) underWay();                  // allowed and begun; the answer comes once they are through
         return { begun: files.length ? await uploadFiles(files) : 0, failures };
     }
@@ -451,10 +480,16 @@
         file.finishing = move ? 'Removing the original…' : 'Finalising…';
         file.asked = 0;
         // Called by the uploader once the copy is stored. Answers null when all is done, or what is left to say
-        // ({left, again}): ``again`` when removing the original may be tried once more.
-        file.whenStored = async (committed) => {
+        // ({left, again}): ``again`` when removing the original may be tried once more. ``cancelled``: the person took
+        // it back while the copy was being stored, so that a move leaves the original where it is.
+        file.whenStored = async (committed, cancelled) => {
             file.stop();
-            const left = await settle(from, into, file, committed);
+            const stays = move && cancelled;
+            const left = await settle(stays ? { ...from, action: 'copy' } : from, into, file, committed);
+            if (stays && !left) {
+                return { left: `Copied before you cancelled, so it was not removed from ${
+                    quoted(from.sourceVaultName || 'its vault')}.`, again: !!(committed && committed.id) };
+            }
             if (!left) {
                 settled(entry, committed);
                 if (move && leaves({ sourceVault: into.vault }, from.sourceVault)) tellOnce();
@@ -485,12 +520,16 @@
                 return null;
             } catch (e) {
                 const status = e && e.status;
-                if ((!status || status === 503) && tries < 3) {
+                if (e && (e.unanswered || status === 503) && tries < 3) {
                     await pause(WAITS_MS[tries + 1]);
                     continue;
                 }
                 if (status === 409 && e.reason === 'sizes_differ') return { left: e.message, again: false };
-                return kept((status && e.message) || 'The connection was lost.', status !== 409);
+                if (e && !e.unanswered && VAULT_PASSWORD_REFUSED.test(e.message)) {
+                    return kept('The password of a vault was changed. Open both vaults again, then press Remove the '
+                        + 'original.', true);
+                }
+                return kept((e && !e.unanswered && e.message) || 'The connection was lost.', status !== 409);
             }
         }
     }
@@ -500,5 +539,5 @@
         told = 0;
     }
 
-    window.BetweenVaults = { needed, refusal, learn, paste, warning, RemoteFile, reset };
+    window.BetweenVaults = { needed, refusal, learn, ask, bring, warning, RemoteFile, reset };
 })();

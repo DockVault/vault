@@ -14,7 +14,7 @@
     <!-- First of all files, to notice when one of the others does not come. See static/js/page-files.js. -->
     <script src="/static/js/page-files.js?v=20261225a" integrity="sha384-xya6HByUgyUKLwBxvSybIo2bVSTYnsq+g28icM8Ssfth+GwBwmmMS5bwlh4RVBEi"></script>
     <link rel="stylesheet" href="/static/css/theme.css?v=20261228a" integrity="sha384-gWvzTXoxRXgiPSt3zT9SlcrcDIOT9/HcugVs/t71PfqM1gZ6jW/7vZHi8nFCPvQn">
-    <link rel="stylesheet" href="/static/css/components.css?v=20261228a" integrity="sha384-3pX90c+SUrdzaSxUZDOL+tzcchnaajIJiYlN74Rtnp4eRi3bw+5yY+LXvWiivioY">
+    <link rel="stylesheet" href="/static/css/components.css?v=20261228a" integrity="sha384-//kkW+dKkHs0PkR+Qqp6phNXWSHeHG6/YJYG+esPkcvmOpOSnfth1DmRMMcb0eS5">
     <link rel="stylesheet" href="/static/css/utilities.css?v=20261117a" integrity="sha384-2NkF9P/agT2PgPmYfUVMC+NdrAfRnyIgVXPRrqUgtCgX2bzqsTmPd0IXsgB4oQsD">
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2" crossorigin>
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2" crossorigin>
@@ -3673,10 +3673,11 @@
                         </div>
                     </div>
                 </div>
-                <div id="create-vault-modal" class="modal">
+                <div id="create-vault-modal" class="modal" role="dialog" aria-modal="true"
+                     aria-labelledby="create-vault-title" aria-describedby="create-vault-about">
                     <div class="modal-content">
                         <div class="modal-header">
-                            <h3>Create New Vault</h3>
+                            <h3 id="create-vault-title">Create New Vault</h3>
                             <button class="close-modal-btn modal-close" aria-label="Close">×</button>
                         </div>
                         <form id="create-vault-form" autocomplete="off" method="post">
@@ -4607,10 +4608,11 @@
             </div>
 
             <!-- Grant Vault Access Modal (searchable, multi-select) -->
-            <div id="vault-grant-modal" class="modal">
+            <div id="vault-grant-modal" class="modal" role="dialog" aria-modal="true"
+                 aria-labelledby="vault-grant-title" aria-describedby="vault-grant-about">
                 <div class="modal-content" style="max-width: 640px;">
                     <div class="modal-header">
-                        <h3><svg class="icon"><use href="#i-user"/></svg> Grant vault access</h3>
+                        <h3 id="vault-grant-title"><svg class="icon"><use href="#i-user"/></svg> Grant vault access</h3>
                         <button class="close-modal-btn modal-close" aria-label="Close">×</button>
                     </div>
                     <div class="modal-body">
@@ -5022,8 +5024,8 @@
     <!-- What the page has in place of a vault's password; app.js uses it as it loads. -->
     <script src="/static/js/vault-receipts.js?v=20261226a" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
     <script src="/static/js/side-menu.js?v=20261226a" integrity="sha384-OH+uNCxqkQ/8/6xkaI2ywoDkG5pYM3xPhndrQvjqOVAhLx3BZxUqNdoL1nHH0MdA"></script>
-    <script src="/static/js/app.js?v=20261228a" integrity="sha384-JhgW6VUgAtGRmUySPj1WsFrQnEzz1Fytey/rPp3h56XVmgx4DUo1VarRy3pRZebr"></script>
-    <script src="/static/js/between-vaults.js?v=20261225a" integrity="sha384-zjZhxIEXHsUIwJcqCpODzNGBHt0D1qhmQfUdUf4828i4ZEqiSfnfHnUrtLZyKscc"></script>
+    <script src="/static/js/app.js?v=20261228a" integrity="sha384-nvHupThCsBY5RwhkdO8e7xpY9DSonw0Lg6CKuemktBpP3/SqVPCBYMDjFsa94xld"></script>
+    <script src="/static/js/between-vaults.js?v=20261225a" integrity="sha384-+5jvz+/pGvzX+ZkbntrHedMhHQjQ9oQyBGKfbhbnjvWd1/JyzDUFucpDa44Vtdo0"></script>
     <script src="/static/js/follow.js?v=20261228a" integrity="sha384-mswvtxgQU/AkiGE0lGoHQH0NjmvbjvT83zT5zB/FoFUxzAqHSS/BhfofMnsA89Mx"></script>
     <script src="/static/js/dashboard-actions.js?v=20261228a" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
     <script src="/static/js/session-watch.js?v=20261228a" integrity="sha384-L2hnPmYmDJQTOdukGLd4AUXumhOXTJ0UlxNVrh5yPdDEh5R5NUyga5XTayB1pjuP"></script>
