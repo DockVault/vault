@@ -202,6 +202,15 @@ COMPOSE_READS = [
     ("# DOCKER_LOG_MAX_SIZE=50m", {}, (ABSENT, ABSENT)),
     ("\ufeffDOCKER_LOG_MAX_SIZE=20m", {}, ("20m", ABSENT)),            # a byte order mark at the start
     ("\ufeff# a comment\nDOCKER_LOG_MAX_FILE=3", {}, (ABSENT, "3")),
+    ("DOCKER_LOG_MAX_SIZE: 20m", {}, ("20m", ABSENT)),                  # a colon in place of the =
+    ('export DOCKER_LOG_MAX_SIZE:"20m" # x', {}, ("20m", ABSENT)),
+    ("DOCKER_LOG_MAX_SIZE:=20m", {}, ("=20m", ABSENT)),
+    ('DOCKER_LOG_MAX_SIZE="20m" DOCKER_LOG_MAX_FILE=3', {}, ("20m", "3")),     # two on one line
+    ('PEM="one\nDOCKER_LOG_MAX_SIZE=20m\ntwo"\nDOCKER_LOG_MAX_FILE=3', {}, (ABSENT, "3")),   # inside another's quotes
+    ("PEM='it\\'s\nDOCKER_LOG_MAX_SIZE=20m'\nDOCKER_LOG_MAX_FILE=3", {}, (ABSENT, "3")),
+    ("DOCKER_LOG_MAX_SIZE='it\\'s'", {}, ("it's", ABSENT)),
+    ("OTHER=a\x0cDOCKER_LOG_MAX_SIZE=20m", {}, (ABSENT, ABSENT)),       # one line, whatever is in it
+    ("OTHER\nDOCKER_LOG_MAX_SIZE=${OTHER}", {"OTHER": "20m"}, ("20m", ABSENT)),
 ]
 _NAMES = ("DOCKER_LOG_MAX_SIZE", "DOCKER_LOG_MAX_FILE")
 

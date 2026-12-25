@@ -534,12 +534,41 @@ def _env_replace(value, lookup):
     return _ENV_REFERENCE.sub(one, value)
 
 
+# The name a setting of .env begins with, up to its value: "=" or ":" after it, or neither (docker compose then takes
+# the value from the process environment). A value in quotes, whole.
+_ENV_NAME = re.compile(r"(?:export\s+)?([\w.\-\[\]]+)[^\S\n]*(?:([=:])[^\S\n]*|(?=\n)|\Z)")
+_ENV_QUOTED = re.compile(r"""(['"])(?:\\.|(?!\1)[^\\])*\1""", re.DOTALL)
+
+
+def env_settings(text):
+    """Each setting of a .env's ``text`` as docker compose finds it (docker compose 2.40): where it begins, where it
+    ends, its name, and its value as written with its quotes, None for a line that is only a name. A value in quotes
+    ends at its closing quote, lines further on if need be, and another setting may follow it on the same line; any
+    other value ends with its line, and that end is in it. Comments and lines compose would refuse are passed over."""
+    at = 1 if text.startswith("\ufeff") else 0
+    while at < len(text):
+        if text[at].isspace():
+            at += 1
+            continue
+        line_end = text.find("\n", at) + 1 or len(text)
+        named = _ENV_NAME.match(text, at)
+        if named is None:                             # a comment too: no name begins with a #
+            at = line_end
+            continue
+        end = line_end
+        if named.group(2):
+            quoted = _ENV_QUOTED.match(text, named.end())
+            end = quoted.end() if quoted else line_end
+        yield at, end, named.group(1), text[named.end():end] if named.group(2) else None
+        at = end
+
+
 def _env_line_value(rest, lookup):
-    """The value of one .env line after its "=", as docker compose reads it, or None for a quote never closed."""
-    rest = rest.strip(" \t")
+    """The value of one setting of .env as written, as docker compose reads it, or None for a quote never closed."""
+    rest = rest.strip()
     if rest[:1] == "'":
-        end = rest.find("'", 1)
-        return None if end < 0 else rest[1:end]
+        return re.sub(r"\\(['\\])", lambda m: m.group(1) if m.group(1) == "'" else m.group(0),
+                      rest[1:-1]) if _ENV_QUOTED.fullmatch(rest) else None
     if rest[:1] == '"':
         out, i = [], 1
         while i < len(rest):
@@ -559,32 +588,32 @@ def _env_line_value(rest, lookup):
     return _env_replace(rest.strip(" \t"), lookup)
 
 
-def compose_env_values(text, names, environ=None):
-    """The values of ``names`` as docker compose gives them to the compose files, from .env's ``text`` and the
-    process environment ``environ`` (os.environ when None), which compose prefers to .env. .env is read by compose's
-    rules (docker compose 2.40): blank lines and lines starting with # are skipped, "export " is allowed, and the
-    last line of a name wins; a value in single quotes is taken as it stands; one in double quotes with its escapes
-    and its ${...} replaced, anything after the closing quote ignored; an unquoted one is cut at " #" (a space, then
-    #), trimmed, and its ${...} replaced, from the process environment or the lines above it. parse_env differs on
-    purpose: it keeps what the setup scripts wrote. A value whose quote is never closed is None: compose refuses
-    the file. A byte order mark at the start of the file is read past, as compose does."""
+def container_env_values(text, environ=None):
+    """Every setting of .env's ``text`` as docker compose gives it to a container (env_file): the last line of a name
+    wins, whatever the process environment ``environ`` (os.environ when None) says of the same name. A value in single
+    quotes is taken as it stands; one in double quotes with its escapes and its ${...} replaced; an unquoted one is cut
+    at " #" (a space, then #), trimmed, and its ${...} replaced, from the process environment or the lines above it.
+    None for a quote that is never closed: compose refuses the file."""
     environ = os.environ if environ is None else environ
     read = {}
 
     def lookup(name):
         return environ[name] if name in environ else read.get(name)
 
-    for raw in without_bom(text).splitlines():
-        line = raw.strip(" \t\r")
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export ") or line.startswith("export\t"):
-            line = line[7:].lstrip(" \t")
-        key, sep, rest = line.partition("=")
-        key = key.strip(" \t")
-        if not sep or not key:
-            continue
-        read[key] = _env_line_value(rest, lookup)
+    for _begin, _end, name, written in env_settings(text or ""):
+        if written is not None:
+            read[name] = _env_line_value(written, lookup)
+        elif name in environ:
+            read[name] = environ[name]
+    return read
+
+
+def compose_env_values(text, names, environ=None):
+    """The values of ``names`` as docker compose gives them to the compose files, from .env's ``text``
+    (container_env_values) and the process environment ``environ`` (os.environ when None), which compose prefers to
+    .env. parse_env differs on purpose: it keeps what the setup scripts wrote."""
+    environ = os.environ if environ is None else environ
+    read = container_env_values(text, environ)
     return {name: (environ[name] if name in environ else read[name]) for name in names
             if name in environ or name in read}
 
@@ -696,7 +725,8 @@ def nearly_keep_no_addresses(text):
     found = []
     for raw in without_bom(text).splitlines():
         line = raw.strip()
-        key = env_line_key(line.partition("=")[0]) if "=" in line and not line.startswith("#") else ""
+        name = re.match(r"([^=:]*)=|(?=((?:export\s+)?[^\s=:]+)\s*:)", line)
+        key = env_line_key(name.group(1) or name.group(2) or "") if name and not line.startswith("#") else ""
         alike = re.sub(r"[^A-Z]+", "_", key.upper())
         if key and key != KEEP_NO_ADDRESSES and key not in found and difflib.SequenceMatcher(
                 None, alike, KEEP_NO_ADDRESSES).ratio() >= 0.8:
@@ -704,21 +734,35 @@ def nearly_keep_no_addresses(text):
     return found
 
 
-def keeps_no_addresses(env):
-    """Whether ``env`` (a parsed .env) has the vault keep no addresses, as the vault reads it: the name in any case.
-    Pure."""
-    return any(_env_true(value) for key, value in (env or {}).items() if key.upper() == KEEP_NO_ADDRESSES)
+def keeps_no_addresses(text, surely=False, environ=None):
+    """Whether a .env's ``text`` has the vault keep no addresses. Read as docker compose gives it to the container
+    (container_env_values) and the vault reads it from there: the name in any case. Where lines in small letters and in
+    capitals disagree, the vault may take either: that is a yes here, and a no when asked ``surely``."""
+    said = [_env_true(value) for name, value in container_env_values(text, environ).items()
+            if name.upper() == KEEP_NO_ADDRESSES]
+    return bool(said) and (all(said) if surely else any(said))
 
 
 def env_keeping_no_addresses(text):
-    """``text`` (a .env) with KEEP_NO_ADDRESSES=true as its last line and no other line of that name, in any case; every
-    other line as it was, with its own line end. Pure."""
-    kept = [raw for raw in text.splitlines(keepends=True)
-            if "=" not in raw or env_line_key(without_bom(raw).partition("=")[0]).upper() != KEEP_NO_ADDRESSES]
+    """``text`` (a .env) with KEEP_NO_ADDRESSES=true as its last line and no other setting of that name, in any case, as
+    docker compose finds them (env_settings); everything else as it was, with its own line ends. Pure."""
+    kept, at = [], 0
+    for begin, end, name, _written in list(env_settings(text)):
+        if name.upper() != KEEP_NO_ADDRESSES:
+            continue
+        line = max(text.rfind("\n", 0, begin) + 1, 1 if text.startswith("\ufeff") else 0)
+        if not text[line:begin].strip():              # nothing before it on its line
+            begin = max(line, at)
+        after = re.compile(r"[^\S\n]*(?:#[^\n]*)?(?:\n|\Z)").match(text, end)
+        if after and text[end - 1:end] != "\n":       # nothing but a note after its closing quote
+            end = after.end()
+        kept.append(text[at:begin])
+        at = end
+    kept = "".join(kept) + text[at:]
     end = "\r\n" if "\r\n" in text else "\n"
-    if kept and not kept[-1].endswith(("\n", "\r")):
-        kept[-1] += end
-    return "".join(kept) + KEEP_NO_ADDRESSES + "=true" + end
+    if kept.strip("\ufeff") and not kept.endswith(("\n", "\r")):
+        kept += end
+    return kept + KEEP_NO_ADDRESSES + "=true" + end
 
 
 def recording_preset_config(preset, lock=False, locked_keys=None):
@@ -4050,19 +4094,8 @@ def admin_env(text):
 
 
 def env_setting_count(text, name):
-    """How many lines of .env's ``text`` set ``name``, as Compose reads them (blank lines and comments skipped,
-    "export " allowed)."""
-    count = 0
-    for raw in without_bom(text).splitlines():
-        line = raw.strip(" \t\r")
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export ") or line.startswith("export\t"):
-            line = line[7:].lstrip(" \t")
-        key, sep, _rest = line.partition("=")
-        if sep and key.strip(" \t") == name:
-            count += 1
-    return count
+    """How many times .env's ``text`` sets ``name``, as Compose reads it (env_settings)."""
+    return sum(named == name and written is not None for _begin, _end, named, written in env_settings(text or ""))
 
 
 def admin_surface_lines_note(text):
@@ -10084,7 +10117,7 @@ class DockVault:
             else:
                 said = ("no setting has that name, so nothing reads it: if the vault is to keep no addresses, the line is "
                         "KEEP_NO_ADDRESSES=true. As it stands %s" % (
-                            "another line says so already" if keeps_no_addresses(parse_env(text))
+                            "another line says so already" if keeps_no_addresses(text)
                             else "it keeps them"))
             print(self.pal.paint("  WARNING: .env has a line %s: %s." % (key, said), "yellow"))
 
@@ -12175,8 +12208,9 @@ class DockVault:
         if sealed_dek is not None:
             self._check_manifest_mac(bundle, manifest_bytes, sealed_dek, bool(recorded), authenticated=authenticated,
                                      fmt=manifest_format(manifest))
-        bundle_env = parse_env(sealed_env_bytes.decode("utf-8") if sealed_env_bytes is not None
-                               else open(env_path, encoding="utf-8").read())
+        bundle_text = (sealed_env_bytes.decode("utf-8") if sealed_env_bytes is not None
+                       else open(env_path, encoding="utf-8").read())
+        bundle_env = parse_env(bundle_text)
         # COUPLING: the bundle's .env must be the one its volumes were created with - never restore
         # volumes without their matching .env (same rule the pre-start secret guard enforces).
         if not verify_backup_coupling(bundle_env, manifest):
@@ -12245,6 +12279,9 @@ class DockVault:
         live_copy = copied_while_running_note(manifest)
         if live_copy:
             print(pal.paint("  Note: " + live_copy, "yellow"))
+        # A set told to keep no addresses, by an .env the backup does not have: the setting is carried over.
+        no_addresses_by = (None if keeps_no_addresses(bundle_text, surely=True)
+                           else self._env_that_keeps_no_addresses(prefix))
         # Restore REPLACES the current data with the backup. Confirm loudly for an interactive
         # over-existing restore (mirrors the Reset typed-name gate); --non-interactive --force skips it.
         if existing and interactive:
@@ -12260,8 +12297,9 @@ class DockVault:
         # that ends before the backup's .env is installed leaves the current one in place, so the copy is then
         # removed again: it would be a second plaintext copy of the same secrets.
         current_prefix, kept_env = self._keep_env_before_restore(prefix, sealed_env_bytes, env_path)
-        no_addresses = keeps_no_addresses(self._load_env()) and not keeps_no_addresses(bundle_env)
-        carry_no_addresses = no_addresses and current_prefix == prefix
+        others_keep_none = (current_prefix != prefix and not no_addresses_by
+                            and _env_true(self._load_env().get(KEEP_NO_ADDRESSES))
+                            and not keeps_no_addresses(bundle_text, surely=True))
         try:
             # Stop the stack FIRST: extracting pg_data under a live Postgres both fails to take effect (the
             # running server keeps serving its cached state - the "restored, saw the same files" trap) and
@@ -12367,9 +12405,9 @@ class DockVault:
                                      % (kept_here, exc), None, False)
             # install the paired .env (mode-600) so the restored set is whole again. For a sealed bundle
             # the plaintext was decrypted into memory above; write those exact bytes.
-            if carry_no_addresses:
-                # This vault was told to keep no addresses after the backup was made: the backup's .env is installed
-                # with that line, so that the restore does not have it write them down again.
+            if no_addresses_by:
+                # The backup's .env is installed with that line, so that the restore does not have the vault write
+                # addresses down again.
                 theirs = sealed_env_bytes
                 if theirs is None:
                     with open(env_path, "rb") as f:
@@ -12401,17 +12439,17 @@ class DockVault:
             if problem:
                 print(pal.paint("  %s: %s %s" % (label, problem, follows), "yellow"))
         self._say_what_the_restore_kept(kept_env, current_prefix, prefix)
-        if carry_no_addresses:
-            print(pal.paint("  This vault keeps no addresses, and the backup's .env does not say so: KEEP_NO_ADDRESSES=true "
+        if no_addresses_by:
+            print(pal.paint("  Set '%s' keeps no addresses, and the backup's .env does not say so: KEEP_NO_ADDRESSES=true "
                             "was added to the restored .env, and the addresses in the restored data are taken out again, "
                             "the first of them within minutes of the start. If they are to stay, take the line out and "
-                            "restart at once.", "yellow"))
+                            "restart at once." % prefix, "yellow"))
             pinned = release_image_version(restored_env.get("DOCKVAULT_IMAGE"))
             if is_downgrade(NO_ADDRESSES_SINCE, pinned):
                 print(pal.paint("  The restored .env starts vault %s, which does not know that setting: it writes addresses "
                                 "down until the vault runs %s or newer (python dockvault.py update)."
                                 % (pinned, NO_ADDRESSES_SINCE), "red"))
-        elif no_addresses:
+        elif others_keep_none:
             print(pal.paint("  The set this host was on, '%s', keeps no addresses; the restored set '%s' does (its .env has "
                             "no KEEP_NO_ADDRESSES=true). Add the line and restart if it is to keep none either."
                             % (current_prefix, prefix), "yellow"))
@@ -12733,15 +12771,41 @@ class DockVault:
 
     def _load_env(self):
         """Parse the current .env (best-effort: {} if absent or unreadable). A .env that is not UTF-8 text is
-        EnvNotReadable, which main and the menu say in words."""
+        EnvNotReadable, which main and the menu say in words. KEEP_NO_ADDRESSES is as the vault takes it
+        (keeps_no_addresses), where parse_env reads another line or spelling of it: a new volume set made from this
+        would lose it."""
         env, env_path = {}, self._env_path()
         try:
             if os.path.exists(env_path):
                 with open(env_path, "rb") as handle:
-                    env = parse_env(decode_env(handle.read()))
+                    text = decode_env(handle.read())
+                env = parse_env(text)
+                if keeps_no_addresses(text):
+                    env = {**{key: value for key, value in env.items() if key.upper() != KEEP_NO_ADDRESSES},
+                           KEEP_NO_ADDRESSES: "true"}
+                elif _env_true(env.get(KEEP_NO_ADDRESSES)):
+                    env[KEEP_NO_ADDRESSES] = "false"
         except OSError:
             pass
         return env
+
+    def _env_that_keeps_no_addresses(self, prefix):
+        """The .env by which the set ``prefix`` keeps no addresses, or None when it keeps them as far as is known here:
+        the current .env when the host is on that set, else the newest copy of the set's .env kept beside it (a restore
+        of another set, or a reset, left it there)."""
+        path = self._env_path()
+        if not os.path.exists(path) or volume_prefix(self._load_env()) != prefix:
+            path = next(iter(kept_env_copies(self.root, prefix)), None)
+        if path is None:
+            return None
+        try:
+            with open(path, "rb") as handle:
+                return path if keeps_no_addresses(decode_env(handle.read())) else None
+        except (OSError, EnvNotReadable) as exc:
+            print(self.pal.paint("  WARNING: %s could not be read (%s), so this restore does not know whether set '%s' "
+                                 "was to keep no addresses. If it was, add KEEP_NO_ADDRESSES=true to .env before the "
+                                 "restored vault runs." % (path, exc, prefix), "yellow"))
+            return None
 
     def _archive_kept_key(self, prefix):
         """Move the old AUDIT_CHAIN_KEY the set `prefix` kept (an unfinished change of its key) aside once Reset has

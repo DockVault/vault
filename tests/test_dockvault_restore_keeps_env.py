@@ -792,6 +792,78 @@ def test_a_restore_of_a_backup_from_before_keeps_no_addresses_all_the_same(tmp_p
     assert "does not know that setting" not in said
 
 
+@pytest.mark.parametrize("ours", [
+    b"KEEP_NO_ADDRESSES=false\nKEEP_NO_ADDRESSES=true\n", b'KEEP_NO_ADDRESSES="true"   # we keep none\n',
+    b"KEEP_NO_ADDRESSES: true\n", b"export KEEP_NO_ADDRESSES : 'on' # x\n", b"YES=true\nKEEP_NO_ADDRESSES=${YES}\n",
+    b'NOTE="x" KEEP_NO_ADDRESSES=true\n', b"KEEP_NO_ADDRESSES=false\nkeep_no_addresses=true\n",
+], ids=["the last line", "quotes and a note", "a colon", "a colon and export", "another line's value", "second on a line",
+        "small letters"])
+def test_our_line_is_read_as_docker_compose_reads_it(tmp_path, monkeypatch, capsys, ours):
+    """In each the vault ran without addresses. The restore read the line otherwise and lost it without a word."""
+    theirs = _env_bytes(HERE)
+    (tmp_path / ".env").write_bytes(theirs + ours)
+    _restore(_tool(tmp_path, monkeypatch, []), _bundle(tmp_path, theirs))
+    assert (tmp_path / ".env").read_bytes() == theirs + b"KEEP_NO_ADDRESSES=true\n"
+    assert "KEEP_NO_ADDRESSES=true was added to the restored .env" in _said(capsys)
+
+
+@pytest.mark.parametrize("theirs, left", [
+    (b"A=1\nKEEP_NO_ADDRESSES=true\nB=2\nKEEP_NO_ADDRESSES=false\n", b"A=1\nB=2\n"),
+    (b"KEEP_NO_ADDRESSES: false\nB=2", b"B=2\n"),
+    (b'  KEEP_NO_ADDRESSES = "0" # off\nB=2\n', b"B=2\n"),
+    (b'KEEP_NO_ADDRESSES="false" B=2\n', b" B=2\n"),
+    (b'NOTE="one\nKEEP_NO_ADDRESSES=true\ntwo"\nB=2\n', b'NOTE="one\nKEEP_NO_ADDRESSES=true\ntwo"\nB=2\n'),
+    (b"# KEEP_NO_ADDRESSES=true\nX_KEEP_NO_ADDRESSES=true\nU=a\x0cKEEP_NO_ADDRESSES=true\r\n",
+     b"# KEEP_NO_ADDRESSES=true\nX_KEEP_NO_ADDRESSES=true\nU=a\x0cKEEP_NO_ADDRESSES=true\r\n"),
+    (b"KEEP_NO_ADDRESSES=false\nkeep_no_addresses=true\n", b""),
+], ids=["the last line", "a colon", "spaces, quotes and a note", "another on its line", "inside another's quotes",
+        "a note and other names", "the two spellings disagree"])
+def test_the_backups_line_is_read_so_too_and_no_other_line_is_touched(tmp_path, monkeypatch, theirs, left):
+    """The first of these was taken for "keeps none", and the restored vault wrote addresses down."""
+    ours = _env_bytes(HERE)
+    (tmp_path / ".env").write_bytes(ours + b"KEEP_NO_ADDRESSES=true\n")
+    _restore(_tool(tmp_path, monkeypatch, []), _bundle(tmp_path, ours + theirs))
+    ends = b"\r\n" if b"\r\n" in theirs else b"\n"
+    assert (tmp_path / ".env").read_bytes() == ours + left + b"KEEP_NO_ADDRESSES=true" + ends
+
+
+@pytest.mark.parametrize("left_by", ["a restore of another set", "a reset"])
+def test_the_setting_a_set_last_had_here_is_carried_over_too(tmp_path, monkeypatch, capsys, left_by):
+    """The set HERE kept none; the host went to another set's backup, or was reset; then an older backup of HERE comes
+    back. Its last .env lies beside .env and says so, newest copy first."""
+    older, last = _env_bytes(HERE), _env_bytes(HERE) + b"KEEP_NO_ADDRESSES=true\n"
+    (tmp_path / (".env." + HERE)).write_bytes(older)
+    if left_by == "a reset":
+        (tmp_path / (".env.%s.1" % HERE)).write_bytes(last)
+    else:
+        (tmp_path / ".env").write_bytes(last)
+        _restore(_tool(tmp_path, monkeypatch, []), _bundle(tmp_path, _env_bytes(THERE), name="theirs"))
+        assert b"KEEP_NO_ADDRESSES" not in (tmp_path / ".env").read_bytes()
+    assert (tmp_path / (".env.%s.1" % HERE)).read_bytes() == last
+    _said(capsys)
+    _restore(_tool(tmp_path, monkeypatch, []), _bundle(tmp_path, older))
+    assert (tmp_path / ".env").read_bytes() == older + b"KEEP_NO_ADDRESSES=true\n"
+    assert "Set '%s' keeps no addresses, and the backup's .env does not say so" % HERE in _said(capsys)
+
+
+def test_the_last_env_of_a_set_that_cannot_be_read_is_said(tmp_path, monkeypatch, capsys):
+    older = _env_bytes(HERE)
+    (tmp_path / (".env." + HERE)).write_bytes(b"\xff" + older)
+    _restore(_tool(tmp_path, monkeypatch, []), _bundle(tmp_path, older))
+    said = _said(capsys)
+    assert (tmp_path / ".env").read_bytes() == older and "does not know whether set '%s'" % HERE in said
+
+
+def test_a_new_set_keeps_none_whichever_way_its_line_was_written(tmp_path):
+    """A new volume set takes the settings of the one before."""
+    tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
+    for line, value in ((b"KEEP_NO_ADDRESSES: true\n", "true"), (b'keep_no_addresses="yes" # x\n', "true"),
+                        (b"KEEP_NO_ADDRESSES=false\nKEEP_NO_ADDRESSES=true\n", "true"),
+                        (b"KEEP_NO_ADDRESSES=true\nKEEP_NO_ADDRESSES=false\n", "false"), (b"A=1\n", None)):
+        (tmp_path / ".env").write_bytes(line)
+        assert dv.new_set_config(tool._load_env(), "p", "d")["keep_no_addresses"] == value, line
+
+
 def test_an_older_release_in_the_restored_env_is_told_of(tmp_path, monkeypatch, capsys):
     ours = _env_bytes(HERE)
     pinned = ours + b"DOCKVAULT_IMAGE=" + dv.release_image_ref("0.40.0").encode() + b"\n"

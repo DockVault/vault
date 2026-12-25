@@ -160,6 +160,7 @@ def test_setup_explains_keeping_no_addresses_and_asks_with_no_as_the_default(tmp
     ("KEEPS_NO_ADDRESSES=true", "KEEPS_NO_ADDRESSES"), ("KEEP-NO-ADDRESSES=true", "KEEP-NO-ADDRESSES"),
     ("NO_ADDRESSES=true", "NO_ADDRESSES"), ("export KEEP_NO_IP_ADDRESSES=1", "KEEP_NO_IP_ADDRESSES"),
     ("keep_no_addresses=true", "keep_no_addresses"), ("Keep_No_Adresses = true", "Keep_No_Adresses"),
+    ("KEEP_NO_ADRESSES: true", "KEEP_NO_ADRESSES"),
 ])
 def test_a_line_of_env_nearly_named_so_is_told_of_at_every_start(tmp_path, capsys, line, named):
     """The vault ignores a name it does not know, in silence: this one would leave the addresses it was to keep out."""
