@@ -44,9 +44,7 @@ def test_the_file_that_lets_somebody_back_in_has_one_name():
     """It is a recovery file, and it is saved: the key in it is not a third key, and "export" is a word of programs. The
     recovery key `dockvault.py lock` shows is another thing, and is not spoken of on the page.
     (mutation: "Export recovery key" on the button again -> red.)"""
-    # Two sentences of static/js/zk-hybrid-keys.js still say "recovery key file".
-    pages = {name: text for name, text in _shown().items()
-             if name.startswith("static/") and name != "static/js/zk-hybrid-keys.js"}
+    pages = {name: text for name, text in _shown().items() if name.startswith("static/")}
     assert sum(text.count("ecovery file") for text in pages.values()) > 20, "the texts were not found"
     assert {name: said for name, text in pages.items()
             if (said := re.findall(r"[^'\"`>]*(?:recovery (?:key|kit)\b|export[a-z]* (?:a |your )?recovery)[^'\"`<]*",

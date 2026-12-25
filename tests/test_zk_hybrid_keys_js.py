@@ -566,7 +566,7 @@ def test_a_restore_put_back_says_that_the_key_stays_given_up(toy):
 
 def test_a_restore_that_was_stored_otherwise_says_to_keep_the_kit(toy):
     got = toy["restore"]["stored otherwise than sent, held back"]["got"]
-    assert got["failed"] == "notStored" and "keep your recovery key file" in got["said"]
+    assert got["failed"] == "notStored" and "keep your recovery file" in got["said"]
 
 
 def test_a_kit_is_reported_saved_only_when_the_page_says_so_and_only_for_the_key_it_holds(toy):

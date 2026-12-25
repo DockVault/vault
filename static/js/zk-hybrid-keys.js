@@ -61,7 +61,7 @@ const ZkHybridKeys = (() => {
             + 'again before you change anything. If the passphrase was changed there, it is the one to use.',
         unconfirmed: 'DockVault could not check that the change to your encryption key was saved. Reload the page and '
             + 'unlock your key. If you were changing your passphrase and the new one is refused, use the one from '
-            + 'before. Keep your recovery key files.',
+            + 'before. Keep your recovery files.',
         lossUnknown: 'DockVault could not find out what you would lose without your post-quantum key, so nothing was '
             + 'changed. Try again later.',
         restoreLosesTooMany: 'This restore would lose more vaults than one confirmation can name. Nothing was saved. '
@@ -86,7 +86,7 @@ const ZkHybridKeys = (() => {
             + 'your encryption key, which finishes it. Then try again.',
         notPrepared: 'DockVault could not prepare your encryption key for storing, so nothing was changed. Try again.',
         notStored: 'Your encryption key was not stored as it was sent. Try the restore again, and keep your recovery '
-            + 'key file.',
+            + 'file.',
     };
 
     const KEYS = '/ecc/keys/hybrid';
