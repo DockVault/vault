@@ -316,8 +316,7 @@ services:
       # mem_limit; a buffered upload cannot exceed it (SFTP_STAGING_TMPFS_MB, default 512 MiB).
       - /app/storage/.sftp_tmp:mode=1777,size=${SFTP_STAGING_TMPFS_MB:-512}m
     # Runs both halves. Downloads stream, so a download costs a fixed amount whatever the file
-    # weighs -- size those against MAX_CONCURRENT_TRANSFERS (16 by default): about 130 MB at rest
-    # plus 25 MB per concurrent transfer, roughly 530 MB at the default ceiling. With
+    # weighs -- size those against MAX_CONCURRENT_TRANSFERS (16 by default). With
     # SFTP_STREAMING_UPLOAD=false, SFTP uploads buffer their plaintext in the staging tmpfs above, a
     # shared cap across concurrent uploads, so then add SFTP_STAGING_TMPFS_MB on top -- about 1 GB at
     # the 512 MiB default. Lower either on a small machine, and leave this container 512 MiB at
@@ -427,9 +426,8 @@ services:
       - /tmp:mode=1777
     # Resource ceilings so one vault can't exhaust a shared host. The download path no
     # longer materialises the file in memory -- it is streamed -- so what to size against is
-    # MAX_CONCURRENT_TRANSFERS (16 by default) rather than MAX_FILE_SIZE_MB: about 130 MB at rest
-    # plus 25 MB per concurrent transfer for this container, so roughly 530 MB at the default
-    # ceiling. Size per plan tier; see docs/resource-budgets.md.
+    # MAX_CONCURRENT_TRANSFERS (16 by default) rather than MAX_FILE_SIZE_MB.
+    # Size per plan tier; see docs/resource-budgets.md.
     mem_limit: 4g
     pids_limit: 512
     cpus: 2.0

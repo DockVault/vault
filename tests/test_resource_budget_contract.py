@@ -229,25 +229,28 @@ def test_the_measured_multiples_match_the_measured_rises():
             f"{case}: {rise_mb} MB over a {file_mb} MB file is {expected:.2f}x, not {multiple}x")
 
 
-def test_the_sizing_table_follows_the_stated_formula():
-    """The rows an operator acts on, checked against the rule the document gives for them.
+def test_the_memory_an_operator_is_told_to_give_is_what_the_vault_counts_with():
+    """The figures an operator acts on, checked against those the vault sets aside for itself (hash_slots).
 
-    An earlier version stated a formula and a table that disagreed by up to 12%, because nothing
-    derived one from the other. The table now answers "how many concurrent transfers" rather than
-    "how large a file", because the per-transfer cost stopped depending on the file.
+    The document gives what the container rests at, as measured, and the least to give a vault with the SFTP server.
+    Each has a counterpart in the code: a vault that grows moves both, or neither is true any more.
     """
-    text = BUDGETS.read_text(encoding="utf-8")
-    fixed = int(re.search(r"total \u2248 (\d+) MB", text).group(1))
-    per_transfer = int(re.search(r"\+\s+(\d+) MB per transfer", text).group(1))
+    from app.core import hash_slots
+    text = " ".join(BUDGETS.read_text(encoding="utf-8").split())
+    mib = 1024 * 1024
+    web_low, web_high, both_low, both_high = map(int, re.search(
+        r"its container rests at (\d+) to (\d+) MiB with the web server alone and at (\d+) to (\d+) MiB with the SFTP "
+        r"server beside it", text).groups())
+    web = hash_slots.WEB_AT_REST_BYTES / mib
+    both = web + hash_slots.SFTP_AT_REST_BYTES / mib
+    assert web_low <= web <= web_high, f"the vault sets {web:.0f} MiB aside, the document says {web_low} to {web_high}"
+    assert both_low <= both <= both_high, (
+        f"with the SFTP server the vault sets {both:.0f} MiB aside, the document says {both_low} to {both_high}")
 
-    rows = re.findall(r"\|\s*([\d.]+) (GB|MB)\s*\|\s*~(\d+)\s*\|", text)
-    assert len(rows) >= 4, f"expected the RAM sizing rows, found {len(rows)}"
-    for ram_value, ram_unit, transfers in rows:
-        ram_mb = float(ram_value) * (1024 if ram_unit == "GB" else 1)
-        predicted = (ram_mb - fixed) / per_transfer
-        assert abs(predicted - float(transfers)) / predicted < 0.15, (
-            f"{ram_value} {ram_unit}: the formula gives {predicted:.0f} transfers, the table says "
-            f"{transfers}")
+    advised = int(re.search(r"\*\*Give a vault with the SFTP server (\d+) MiB or more\*\*", text).group(1))
+    a_sign_in = (hash_slots.PER_HASH_BYTES + hash_slots.BESIDE_A_HASH_BYTES) / mib
+    assert advised >= both_high + a_sign_in, (
+        f"{advised} MiB leave no room for one password check beside a vault that rests at {both_high}")
 
 
 def test_the_document_states_a_cost_that_does_not_depend_on_file_size():

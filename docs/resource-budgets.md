@@ -223,7 +223,7 @@ Reproduce with `scripts/measure_browser_upload_memory.py --base-url <url> --payl
 
 ## What a deployment needs
 
-Measured across the whole stack during a 128 MB download, with page cache excluded.
+Measured across the whole stack during a 128 MB download of an earlier release, with page cache excluded.
 
 | | At rest | Rise during a transfer |
 |---|---|---|
@@ -233,31 +233,14 @@ Measured across the whole stack during a 128 MB download, with page cache exclud
 | Redis | 11 MB | 4 MB |
 | **Total** | **~260 MB** | **~40 MB** |
 
-So, for **any** file size:
+What a transfer adds does not depend on the size of the file.
 
-```
-total ≈ 260 MB  +  40 MB per transfer in flight
-```
-
-There is no longer a term in `F`. That is the whole point of the change, and it is why the table
-below asks a different question than it used to — "how many transfers", not "how large a file".
-
-| Available RAM | Concurrent transfers it supports |
-|---|---|
-| 500 MB | ~6 |
-| 1 GB | ~18 |
-| 2 GB | ~44 |
-| 4 GB | ~96 |
-
-Set `MAX_CONCURRENT_TRANSFERS` at or below the figure for the memory available; the default of 16
-suits 1 GB and above.
-
-**A caution on those rows:** they extrapolate one measured point, and run-to-run spread on this
-host reaches 11%. They are also of an earlier release: the vault has grown since. Measured with 0.41.0, on two
+The vault has grown since. Measured with 0.41.0, on two
 processor cores and without the file cache, its container rests at 203 to 208 MiB with the web server alone and at
 315 to 322 MiB with the SFTP server beside it, and the administration's own process takes about 140 MiB more while
-it runs on demand. So count about 100 MB more at rest than the table does. Transfers cost less than it says: sixteen
-downloads at once added about 75 MiB in all, four uploads about 60 MiB.
+it runs on demand. Transfers cost less than the table says: sixteen
+downloads at once added about 75 MiB in all, four uploads about 60 MiB. **Give a vault with the SFTP server 512 MiB
+or more** (Signing in, below).
 
 **Concurrency is now enforced, not merely described.** `MAX_CONCURRENT_TRANSFERS` (16 by default)
 caps how many transfers are carried at once, counting downloads, upload assembly, copies of files
@@ -277,13 +260,11 @@ came for it. The `503` says "Too many of your transfers are running" to somebody
 are what is in the way. An account that has no transfer here also finds a place to wait when
 another's requests fill the queue. Public links have no account: each link counts by itself, and all
 of them together stay out of the last quarter. What a link receives has the slots of its own named
-below, and a freed one goes to the link that holds the fewest. One gap is left: while nobody else is
-there, one person's downloads that never end can hold every slot, and whoever comes next waits for
-one of them.
+below, and a freed one goes to the link that holds the fewest. Whoever comes while somebody alone uses
+every slot waits for the first one that comes free.
 
 **One account's copies hold at most a quarter of the slots.** A copy, a move to another vault and a
-folder copy need no slow client to last: one account's folder copies of a large tree held every slot
-for minutes. So one account holds at most a quarter of the ceiling with them (at least one: 4 at the
+folder copy can last long. So one account holds at most a quarter of the ceiling with them (at least one: 4 at the
 default ceiling). One more waits for one of the account's own to end, in a waiting room of the
 account's own, as large as the deployment's, so it takes no place in the deployment's room either. It
 is turned away once that room is full or the wait expires, with a `429` and `Retry-After`: the
@@ -292,8 +273,7 @@ page's "Now" panel and the metrics count those waiting copies with the waiting t
 
 **A transfer also holds a database connection while it runs.** Upload assembly, a copy and a move
 run in threads of their own, each on its request's connection, and a download holds one while it
-streams; a transfer waiting for a slot holds none (a download, a preview or a public link's download
-waited holding one, and 16 streaming with 32 waiting held the whole pool: nobody was answered). Once a
+streams; a transfer waiting for a slot holds none. Once a
 download, a preview, a copy, a move to another vault or a folder copy that waited has its slot, what
 let it in is asked again (by a copy, in the thread it runs in): the session, the account, a temporary
 credential's scope, each vault's access and its password (a changed password refuses it), the item's
@@ -303,8 +283,7 @@ stands); a public link's download asks its link's gates again. A move
 within one vault copies no bytes and takes no slot. The API's connection pool is
 therefore sized from the ceiling: one connection for each transfer the two ceilings admit (this one
 and the upload links' quarter of it), 8 for sign-ins, and 10 more: 38 at the default ceiling, never
-fewer than 30. Before copies and moves were admitted, a burst of them could hold every connection,
-and every other request then waited for one, up to 30 seconds. A request now waits for one only in
+fewer than 30. A request waits for one only in
 a thread; on the event loop it is answered busy at once (see Signing in, below).
 
 Those 10 are for everything else together, which the pool does not count: the requests the server
@@ -327,8 +306,7 @@ PostgreSQL's `max_connections` raised as well, leaving room for a backup or an a
 `psql` beside the pools. The web server checks this at start and says so in its log, with the
 highest ceiling that fits, when the pools may open more than the role may.
 
-At the default ceiling the transfer memory is about 16 × 40 MB = 640 MB on top of the ~260 MB
-resting, which is why a deployment with less memory than that should lower it. **Open SFTP handles
+**Open SFTP handles
 are not counted by this ceiling** — they are not transfers, they are held state, they are bounded
 separately by two record-sizes each, and SFTP runs as its own process, so an in-process ceiling
 could not cover them in any case.
@@ -341,40 +319,29 @@ its own holds what all of them take together (see Request bodies below). The res
 browser uses does not have this property: its chunks
 are written straight to disk by the application itself.
 
-**What the ceiling costs, stated plainly.** A slot is held for as long as its transfer takes, and a
-transfer has no deadline. A client that opens a download and then stops reading holds its slot
-until it disconnects, so sixteen such clients will make the deployment answer `503` to everyone
-else until they hang up — measured. Nor does cancelling the request necessarily help: a slot comes back
-when the server next tries to write to a connection that has gone (up to about a minute, measured),
-and never at all while the client keeps the connection open and simply declines to read. That is a
-trade, not an oversight: the alternative was attempting every transfer at once, which ends in the
-process being killed rather than in callers being asked to come back. Recovery is immediate once the
-stalled clients disconnect, and a proxy with a response timeout in front of the deployment removes
-the exposure entirely. Bounding how long
-a slot may be held with no forward progress is the proper fix and is not in this change.
+**What the ceiling costs.** A slot is held for as long as its transfer takes, and a
+transfer has no deadline. The rule above keeps room for other accounts. A proxy in front of the
+deployment that enforces a response timeout ends a download nobody reads.
 
 **A download does not outlive its session.** Somebody who signs out, or whose account is switched off
 or deleted, has a download that is still being read end within about 15 seconds: the server asks
 every 15 seconds while it sends, in one short query. "Stay signed in" is no end: it puts a new session
-in the old one's place, and the download goes on with that one. This ends no stalled download either:
-where the client has stopped reading, nothing is sent and nothing is asked.
+in the old one's place, and the download goes on with that one. Where the client has stopped reading,
+nothing is sent.
 
 **A rendered preview has a time limit of 5 seconds.** Rendering a Markdown, HTML or source file for
 the preview's Render view runs in a short-lived Python process of its own, started for that one
 render. A plain Markdown file at the renderer's 512 KiB cap renders in about a second, but some
-files within the cap took the parser far longer (many links on one line: above 90 seconds, measured
-with Markdown 3.10 and 3.11; one link per line or many images: 7 to 25 seconds with 3.10, above 90
-with 3.11), and a render in a thread of the server cannot be stopped: a few of them held every
-worker thread. The process is killed at the limit, the worker is free again, and the preview answers `400`
+files within the cap take the parser far longer, and a render in a thread of the server cannot be
+stopped. So the process is killed at the limit, the worker is free again, and the preview answers `400`
 "Rendered preview is not available for this file." (the raw text stays on the page); the server's
 log says so once, without the file's content or name. A render process gets none of the server's
 environment, and ends itself 5 seconds after its limit should the server go away.
 
 At most one render runs for each CPU the server may use: its CPU affinity, and in a container with a
 CPU limit that limit (`cpus: 2.0` in the compose files: two renders at once), in each server process.
-More renders than CPUs shared them, so ordinary files that render well within the limit alone passed
-it once a few ran together (measured on two CPUs: of 16 previews of a 128 KiB file at once, 7 were
-answered; with one render per CPU, 14). A render beyond that waits for a place, at most 5 seconds, and
+More renders than CPUs would share them, and ordinary files that render well within the limit alone
+would pass it. A render beyond that waits for a place, at most 5 seconds, and
 then answers the same `400`; its time limit starts with its own process, so a preview request waits at
 most 10 seconds in all. A vault's previews also hold a transfer slot while they wait and render.
 
@@ -557,17 +524,10 @@ the person tries again.
 The same vault in 512 MiB, where four hashes then ran at once, had 4, 8 and 25 people in within 0.7, 1.5 and 3.9 seconds.
 It was no faster than one at a time: one hash already uses several of the processor's cores.
 
-**A request on the event loop never waits for a database connection.** Once, 25 people signing in at the same
-moment, their pages loading, kept a vault from answering for ten minutes: all of its 38 database connections were
-"idle in transaction" in PostgreSQL, the vault used no CPU, and it answered again only when PostgreSQL's
-`idle_in_transaction_session_timeout` (ten minutes) ended them. A connection goes back to the pool when the request
-holding it ends, on the event loop; a request that asked for one on the event loop waited for it there, up to the
-pool's 30 seconds, and held the loop meanwhile, so none of the requests holding a connection could end and give it
-back, and the next such request did the same. Reproduced with 30 people and a small thread pool (4): 39 of 43 health
-checks failed and a request waited up to 211 seconds. Now a request on the event loop that finds no connection free
-is answered `503` with `Retry-After` at once (`LoopSafeQueuePool` in `app/core/database.py`), and a thread still
-waits up to the pool's timeout. The same reproduction afterwards: no health check failed, the slowest request took
-2.5 seconds, and a fifth of the requests were answered busy. The log says so in one line every 10 seconds for each
+**A request on the event loop never waits for a database connection.** A connection goes back to the pool when the
+request holding it ends, on the event loop, and waiting there would keep those requests from ending. So one that finds
+no connection free is answered `503` with `Retry-After` at once (`LoopSafeQueuePool` in `app/core/database.py`), and a
+thread still waits up to the pool's timeout. The log says so in one line every 10 seconds for each
 cause, with how many more were answered busy since the last.
 
 "On the event loop" is the web server's own, recorded as it begins to serve: a loop a thread runs for itself, and
@@ -650,11 +610,12 @@ trace; Docker starts the container again (`restart: unless-stopped`) and its res
 
 ## The page itself
 
-The web app is 5.5 MB of pages, scripts and styles, and nearly all of it is loaded with the sign-in page. The image
-holds a gzip copy of each such file, made when the image is built, and a browser that takes gzip is sent the copy: 114
-files, 5.52 MB plain and 1.41 MB as copies. The copies make the image 1.4 MB larger to download.
+The web app is about 5.7 MB of pages, scripts and styles, and nearly all of it is loaded with the sign-in page. The
+image holds a gzip copy of each such file, made when the image is built, and a browser that takes gzip is sent the copy:
+114 files, about 5.7 MB plain and 1.5 MB as copies. The copies make the image 1.5 MB larger to download.
 
-A first visit over a line of 1 Mbit/s with 200 ms there and back, two rounds in each browser:
+A first visit over a line of 1 Mbit/s with 200 ms there and back, two rounds in each browser, measured when the files
+were 5.5 MB:
 
 | | Bytes received | Page complete |
 |---|---|---|
@@ -663,7 +624,7 @@ A first visit over a line of 1 Mbit/s with 200 ms there and back, two rounds in 
 
 Signing in after that took about 2 s and 0.1 MB either way.
 
-On a reload the browser asks for each of the 96 scripts and styles it has kept, and is told that it is still the same.
+On a reload the browser asks for each of the scripts and styles it has kept, and is told that it is still the same.
 On that line this takes 4 s and 0.13 MB, most of it the page itself and the headers. Before, everything was loaded again
 at every visit.
 
@@ -689,8 +650,7 @@ answered `503`: "try again". A request that has saved something is never given u
 would end half done.
 
 `PAUSE_ON_LOCK_WAIT=false` in `.env`, and a new start of the web container, turns the pause off. Try it only to find out
-whether the pause is behind a problem you see, and report it if it is: without it, one request that waits for a lock
-holds up every other one until its wait ends.
+whether the pause is behind a problem you see, and report it if it is. Turn the pause on again afterwards.
 
 ## Request bodies
 
@@ -718,11 +678,10 @@ checks the route's own authentication makes (`app/core/live_session.py`). Anyone
 each read only once the link is checked): a caller with no token is held to it, and a token whose session has ended
 (signed out or revoked, a deactivated account or one an administrator locked, a temporary credential
 switched off, finished or past its time) is answered `401` before any of its body is read. A body
-that declares no more than 64 KiB goes in without the check. Measured on this change: a 20 MB chunked
-body to `/auth/login` is refused in 0.2 s and the API's memory rises by under 2 MiB, where it used to
-be read whole; 48 MiB of chunked multipart with a token for a session that does not exist is answered
-`401` with nothing read (it used to be spooled whole to `/tmp` first); 1 MiB of JSON to `/groups`
-with no token is refused at 64 KiB, where it used to be parsed before the `401`.
+that declares no more than 64 KiB goes in without the check. Measured: a 20 MB chunked
+body to `/auth/login` is refused in 0.2 s and the API's memory rises by under 2 MiB; 48 MiB of chunked
+multipart with a token for a session that does not exist is answered
+`401` with nothing read; 1 MiB of JSON to `/groups` with no token is refused at 64 KiB.
 
 The check costs one lookup per session every 5 seconds, and only for a body over 64 KiB: measured in
 the container, about 5 ms when the database is asked (a Redis read and two small queries, off the
@@ -739,11 +698,10 @@ are held in memory, before the route has checked that the caller may upload to t
 So its body is held to a cap of its own, `MAX_SINGLE_REQUEST_UPLOAD_MB` (64 MiB by default), or to
 the largest file the deployment accepts right now when that is smaller (the file-size ceiling,
 lowered by the administrators' setting, read once every 5 seconds and again as soon as the setting
-is saved), plus 1 MiB for the form. It used to have no limit here, so any signed-in session could
-fill the tmpfs, and the file-size ceiling alone is no bound on memory: it is 10 GB by default, more
-than the whole container is given. A batch larger than the cap, and any large file, goes through the
+is saved), plus 1 MiB for the form. The file-size ceiling alone is no bound on memory: it is 10 GB by
+default, more than the whole container is given. A batch larger than the cap, and any large file, goes through the
 resumable path, whose chunks are checked before they are read. The web app (also the copy inside
-the desktop app, which carries the 0.27.0 web app) and the upload-link page always use that path,
+the desktop app) and the upload-link page always use that path,
 whatever the file's size, so no shipped client sends a multipart file upload at all; the cap only
 meets a script that sends one, which is answered `413` with a pointer to the resumable uploader. The
 default matches the resumable chunk cap, so no single request to a vault carries more than a chunk may.
@@ -918,9 +876,7 @@ are not counted by address, and the limit for each person is the proxy's to set
 The page's live socket (`/ws/monitor`) is opened by anyone and learns who is calling from its first
 message, so its messages are bounded too (`app/core/websocket_guard.py`):
 
-- the server takes a message of at most 16 KiB and offers no per-message compression (uvicorn's
-  defaults were 16 MiB and on, so about 16 KB on the wire could become a 16 MiB message, parsed
-  before the caller was known);
+- the server takes a message of at most 16 KiB and offers no per-message compression;
 - the application closes the socket with 1009 on any message over 4 KiB, before parsing it (the page
   sends one message, its sign-in, well under 1 KiB);
 - one address may open `RATE_LIMIT_WS_CONNECT` sockets (120 by default) per
@@ -968,13 +924,10 @@ message, so its messages are bounded too (`app/core/websocket_guard.py`):
 
 Measured on the shared subscription, offline, one process, sessions in SQLite: 500 signed-in
 sockets open and each receives its own frames over one Redis connection, with one statement per
-check; before it, the 101st socket of a process was refused and its tab came back every five
-seconds, and the 100 subscribed sockets kept 16 threads of the default pool polling, so other work
-sent to that pool waited about half a second.
+check.
 
-Measured on this change: a 15 MiB first message is closed with 1009 in 0.1 s on its header, the API's
-memory rises by 0.4 MiB and `/health` keeps answering within 0.07 s. Before it, one 16 MiB message
-held the event loop for about a second and raised the process's memory by about 400 MiB.
+Measured: a 15 MiB first message is closed with 1009 in 0.1 s on its header, the API's
+memory rises by 0.4 MiB and `/health` keeps answering within 0.07 s.
 
 ## Calls
 
@@ -1122,18 +1075,19 @@ host's cgroups and Docker).
 ## On the 500 MB target
 
 **Reached, and no longer dependent on file size — on either protocol.** With the vault's container at 336 MiB it is
-reached without the SFTP server only: with it the vault needs about 398 MiB to sign people in. A 500 MB deployment fits
-the stack at rest with room for several concurrent transfers, whatever the files weigh, and an idle
+reached without the SFTP server only: with it the vault needs about 398 MiB to sign people in, and its container is
+best given 512 MiB for itself. An idle
 SFTP handle costs one or two records rather than the file. Size the SFTP side by concurrent handles
-times two record-sizes, as above, and remember that nothing enforces either count. The default `MAX_FILE_SIZE_MB` of 1024 no
-longer implies a multi-gigabyte peak, so the API container's 4 GB `mem_limit` is now generous
-rather than necessary.
+times two record-sizes, as above, and remember that nothing enforces either count. The default `MAX_FILE_SIZE_MB` of 10240 no
+longer implies a multi-gigabyte peak, so the API container runs with less than its 4 GB `mem_limit`. More memory still
+gives more: more people sign in at once, and more connections find a place.
 
 Two numbers moved. Download: **267.9 MB for a 128 MB file, now 15.2 MB — and 13.5 MB for a file
 four times larger.** An open SFTP handle: **100.2 MB for a 96 MB file, now 1.0 MB** — with the caveat above about the writer's record size.
 
 Calls fit too (Calls, above), and so do people signing in at the same moment: each holds 64 MiB while its password is
-checked, and they take turns, one at a time within 512 MiB, where 25 at once were all in within about 11 seconds.
+checked, and they take turns. With 512 MiB for all four containers and no SFTP server they went one at a time, and 25 at
+once were all in within about 11 seconds.
 
 **Nothing here was tuned to reach the target.** The instruction was to report the honest floor, and
 the floor moved because the code did.

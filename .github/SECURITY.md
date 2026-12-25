@@ -275,7 +275,8 @@ Hybrid wraps, ML-KEM-1024 combined with P-384, are specified with frozen test ve
 [docs/design/vault-zk-hybrid-wrap-v3.md](../docs/design/vault-zk-hybrid-wrap-v3.md). The web app's crypto
 module reads and writes them from 0.41.0 on, and no vault stores one yet. Their suites are those such as
 `dv-wrap-direct-mlkem1024-p384-v3` (`allowed`), and their key type is `dv-key-mlkem1024-p384-cg`
-(`allowed`).
+(`allowed`). From 0.41.0 on a person may have a key pair of that type beside the one in the table: the server
+keeps its public key, and its private part only inside the person's envelope (below).
 
 What this means, and its limits:
 
@@ -292,7 +293,8 @@ What this means, and its limits:
   (host full-disk encryption, encrypted backups), and destroyed when no longer needed.
 - **The passphrase bounds every wrap.** A person's private key is on the server only inside an
   envelope encrypted under their zero-knowledge passphrase, with PBKDF2-HMAC-SHA256 at 600,000
-  iterations for a new envelope (`dv-envelope-legacy` (`preferred`)). Whoever has a copy can try to
+  iterations for a new envelope (`dv-envelope-legacy` (`preferred`), or `dv-envelope-v2` (`allowed`)
+  for a person who has a post-quantum key). Whoever has a copy can try to
   guess a weak passphrase offline with ordinary computers, today, and a guessed passphrase opens every
   wrap made to that person, whatever algorithm wraps it. This is not a quantum problem, and a
   post-quantum wrap will not change it: use a long passphrase (see "What this does not cover" above).
@@ -304,8 +306,9 @@ What this means, and its limits:
 
 ### Formats read before they are written
 
-A new stored format is read by a release before any release writes it, so a release that starts writing
-it can still be rolled back to one that reads it. 0.41.0 reads three such formats:
+A new stored format is read by a release before any release writes it, so that a release that starts
+writing it can be rolled back to one that reads it. The private-key envelope below is the exception.
+0.41.0 reads three such formats:
 
 - **The server's sealed secrets.** The server keeps a few secrets it must read back: a mail relay's
   password, authenticator seeds, a sign-in provider's client secret and the ID token it keeps to end a
@@ -323,7 +326,8 @@ it can still be rolled back to one that reads it. 0.41.0 reads three such format
   (`dv-envelope-v2` (`allowed`),
   [docs/design/vault-private-key-envelope-v2.md](../docs/design/vault-private-key-envelope-v2.md))
   and writes none. The web app of 0.41.0 writes one for a person who has a post-quantum key, where the
-  server keeps such keys; 0.40.0 still opens the account key in it.
+  server keeps such keys. From the first such key on, 0.40.0 does not start on the data, and going back
+  needs a backup taken before it.
 - **The key wraps of version 3**, sealed to a key that combines ML-KEM-1024 with P-384
   ([docs/design/vault-zk-hybrid-wrap-v3.md](../docs/design/vault-zk-hybrid-wrap-v3.md)). The web app's library
   reads and writes them, and nothing in the web app asks it to yet: every wrap a vault is given is still the

@@ -106,8 +106,8 @@ deployment has run; `update --tag` does, after its checks.
 
 Setup creates the first admin account from the `ADMIN_USERNAME` / `ADMIN_PASSWORD` it writes to
 `.env` (a blank password auto-generates a strong one, shown once). Then open
-`https://<your-domain>` and log in with those credentials — change the password from Settings after
-the first login. No license key, no activation.
+`https://<your-domain>` and log in with those credentials. After the first login, change the password
+under **Your account**, **Sign-in**. No license key, no activation.
 
 A one-time secret the tool shows (a generated admin password, a recovery key, a password reset link)
 goes to the controlling terminal, never to standard output, which a log of the run keeps. With no
@@ -1078,6 +1078,18 @@ it never replaces a published image with a local build. The `build:` path stays 
 files, so you can always build your own (modified) image, which the AGPL license requires you be
 able to do.
 
+### Upgrading to 0.41.0
+
+- **Take a backup before the update, in the folder your vault runs from, and keep it: it is the way back.** As soon as
+  one person has a post-quantum key beside their encryption key, 0.40.0 does not start on the data and
+  `dockvault.py update` refuses to go back. To keep every key as it is, put `CRYPTO_REWRAP=off` into `.env` before the
+  update.
+- **With SFTP turned on, give the vault's container at least 512 MB of memory.**
+- **Behind a reverse proxy,** check the vault's address in `ALLOWED_HOSTS` and name the proxy in `TRUSTED_PROXIES`.
+
+More may matter to you: read "Before you upgrade" and "Going back" in the
+[release notes](docs/release-notes/0.41.0.md) first.
+
 ### Upgrading to 0.40.0
 
 - **Encrypted connections to the database and the cache:** update the checkout first (`git pull`, or
@@ -1622,8 +1634,8 @@ them, but a README-only reader can miss them (the off-host key backup is always 
 ## Configuration
 
 Every setting lives in `.env`. Copy `.env.example`, which documents each key — database,
-Redis, encryption/JWT secrets, SFTP, rate limits, and more. (Email/SMTP is configured in the
-admin UI → Settings, not in `.env`.)
+Redis, encryption/JWT secrets, SFTP, rate limits, and more. (Email is set up in Settings, or on
+the host with `mail-server set`, not in `.env`.)
 
 ## License
 

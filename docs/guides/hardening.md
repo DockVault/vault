@@ -278,9 +278,10 @@ sign-on needs an `https` address, and an IP address serves it where the provider
 - **Count a provider's second factor only on purpose** (off by default), and only with the `amr` or `acr` values
   you list. The Second factor page shows what the last test sign-in carried.
 - **Take phone numbers only if you want them in the vault** (**Take phone number**, off by default). Administrators
-  see every number, and other people see it on the card with a person's details only while Settings, Accounts &
-  Access, **What people see about each other** shows it (off by default too). The vault never treats a number, or the
-  provider's word that it was verified, as proof of who somebody is.
+  see every number, except a temporary administrator under the personal profile. Other people see it on the card with
+  a person's details only while Settings, Accounts & Access, **What people see about each other** shows it (off by
+  default too). The vault never treats a number, or the provider's word that it was verified, as proof of who
+  somebody is.
 - **Administrators keep their password.** No administrator, and no holder of an auditor right in force (not one
   that is proposed or suspended), is held to a provider. When a provider cannot be reached, an administrator signs
   in with the password (and the second factor), and can turn the provider off.
@@ -580,7 +581,8 @@ When someone other than the owner gives another person access to a vault (a gran
 department, adding them to a department, removing their own access row so their departments' wider access applies),
 the vault's owner is told at once in the app, and by email too when that someone could not open the vault themselves
 (an administrator who is not one of its members), this server sends email and the owner has an address. The notice
-says who the person is, how old their account is, who created it and whether its password was set by someone else.
+names the person; where the vault does not show the owner that name, it says "someone" and the start of the account's
+id. It also says how old the account is, who created it and whether its password was set by someone else.
 This is how an owner learns that an administrator made an account and gave it their vault.
 
 ### A data protection impact assessment
@@ -600,8 +602,9 @@ It does not read a stored file's own bytes: a download, a preview and a rendered
 file shown in a compliance case and its rendered preview, and a compliance case's export (an archive of the case's
 files, fetched once by the auditor who prepared it). Each is decrypted with that file's own key as it is read, so a
 path that reached anything else would fail rather than print it. A copy of `.env` or of a database dump that someone
-keeps in a vault is theirs to download, and the filter does not report it as a leak each time it goes out. Every other
-answer is read, and so are those routes' refusals and errors.
+keeps in a vault is theirs to download, and the filter does not report it as a leak each time it goes out. Nor does it
+read the web app's own pages, scripts and styles where they go out as the compressed copies in the image: they are the
+same for everybody and hold nobody's data. Every other answer is read, and so are those routes' refusals and errors.
 
 The Decoys card (Settings, Activity and records) shows what the detector counted since the web server last started:
 what went wrong (fields of a detection refused, outputs that failed, the filter's faults, reports dropped while too
@@ -638,8 +641,9 @@ The web process's CPU for each answer, in ms, and the filter's own read of the s
 | A download, exempt, not read | 112 | 104 | 116 | not read |
 | A WebSocket ping and pong | 0.091 | 0.119 | 0.139 | 0.011 ms a frame |
 
-The filter's own read costs about 3 ms for each MB of text; end to end it adds about 1 ms to the page, 3 to 5 ms to a
-file of 0.5 to 1.5 MB, and a few hundredths of a millisecond to a WebSocket frame. A download it does not read costs
+The filter's own read costs about 3 ms for each MB of text; end to end it added about 1 ms to the page, 3 to 5 ms to a
+file of 0.5 to 1.5 MB, and a few hundredths of a millisecond to a WebSocket frame. From 0.41.0 on it does not read the
+page and `app.js` where the browser takes them compressed. A download it does not read costs
 nothing measurable. The two long answers vary from one run to the next by more than the filter costs; for them the
 last column is the clean number.
 
