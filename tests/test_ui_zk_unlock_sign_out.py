@@ -45,13 +45,19 @@ HOLD_DERIVE = """() => {
 }"""
 
 
+def _faults(page):
+    """The page's own errors. WebKit also reports a measured part that changed once more, which is none."""
+    errors = []
+    page.on("pageerror", lambda exc: None if "ResizeObserver loop" in str(exc) else errors.append(str(exc)))
+    return errors
+
+
 @pytest.mark.parametrize("how", SIGN_OUT_STANDS)
 def test_an_unlock_that_ends_after_a_sign_out_keeps_no_key_for_the_next_person(browser, zk, how):
     ada, _ada_c = zk()
     ben, _ben_c = zk()
     page = browser.new_context(base_url=BASE_URL).new_page()
-    errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    errors = _faults(page)
     try:
         _login(page, ada["_username"], ada["_password"])
         set_up_a_key(page, PASSPHRASE)
@@ -148,8 +154,7 @@ def test_a_passphrase_change_that_ends_after_a_sign_out_leaves_the_next_person_t
     ben, ben_c = zk()
     _keyed(ben_c)
     page = browser.new_context(base_url=BASE_URL).new_page()
-    errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    errors = _faults(page)
     try:
         _login(page, ada["_username"], ada["_password"])
         set_up_a_key(page, PASSPHRASE)
@@ -210,8 +215,7 @@ def test_a_recovery_key_export_that_ends_after_a_sign_out_downloads_nothing(brow
     button is not left turned off."""
     ada, _ada_c = zk()
     page = browser.new_context(base_url=BASE_URL, accept_downloads=True).new_page()
-    errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    errors = _faults(page)
     downloads = []
     page.on("download", lambda d: downloads.append(d.suggested_filename))
     try:
@@ -284,8 +288,7 @@ def test_transfers_waiting_for_the_key_at_a_sign_out_leave_the_next_person_room(
     ada, ada_c = zk("admin")
     ben, ben_c = zk("admin")
     page = browser.new_context(base_url=BASE_URL, accept_downloads=True).new_page()
-    errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    errors = _faults(page)
     landed = []
     page.on("download", lambda d: landed.append(d.suggested_filename))
     zk_vault = own_vault = None
