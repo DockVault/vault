@@ -928,6 +928,101 @@ def test_with_the_cache_down_a_name_that_is_no_account_meets_the_same_budget_in_
     assert checked.running["most"] == 1, "two checks ran at once"
 
 
+# --------------------------------------------------------------------------- a vault that keeps no addresses
+
+@pytest.fixture
+def places(clocked, limits, monkeypatch):
+    """KEEP_NO_ADDRESSES=true: what was counted by address is counted by a place's stand-in, whose key is new every day
+    (app/core/addresses.py), here on the clock of the locks. A lock lasts longer than the hour a key is kept after its
+    day."""
+    from types import SimpleNamespace
+    from app.core import addresses
+    from app.core.config import settings
+    limits["lockout_duration"] = 180
+    began = clocked.t
+    monkeypatch.setattr(settings, "keep_no_addresses", True)
+    monkeypatch.setattr(addresses, "time", SimpleNamespace(
+        monotonic=lambda: (clocked.t - began).total_seconds(), sleep=lambda _s: None))
+    for name, value in (("_held", None), ("_made_here", True), ("_asked_for", False), ("_ask_after", 0.0)):
+        monkeypatch.setattr(addresses, name, value)
+    return clocked
+
+
+def test_a_place_stays_locked_out_across_the_change_of_the_key(places):
+    """Locked out ten minutes before the day's new key: the place meets its lock under the new key too, for the account
+    and for a name that is none alike, for as long as the key before is kept; the hour after, neither can be met."""
+    from app.core.addresses import KEY_GRACE_SECONDS, KEY_SECONDS, throttle_subject, throttle_subjects
+    names = ("real-person", "nobody-here")
+    assert [places.attempt(n, HOME) for n in names] == ["wrong", "wrong"]
+    places.t += timedelta(seconds=KEY_SECONDS - 600)
+    before = throttle_subject(ATTACKER)
+    for name in names:
+        assert [places.attempt(name) for _ in range(THRESHOLD)] == ["wrong"] * THRESHOLD
+        assert places.attempt(name) == (L.SCOPE_ADDRESS, 180 * 60)
+    places.t += timedelta(minutes=20)
+    assert throttle_subjects(ATTACKER) == [throttle_subject(ATTACKER), before] and throttle_subject(ATTACKER) != before
+    assert [places.attempt(n) for n in names] == [(L.SCOPE_ADDRESS, 160 * 60)] * 2, "the new key let the place in"
+    assert [places.attempt(n, HOME) for n in names] == ["wrong", "wrong"], "another place is held for this one"
+    places.t += timedelta(seconds=KEY_GRACE_SECONDS)
+    assert throttle_subjects(ATTACKER) == [throttle_subject(ATTACKER)]
+    assert [places.attempt(n) for n in names] == ["wrong", "wrong"], "the account and the name part ways"
+
+
+def test_a_lock_by_place_is_pruned_once_no_key_can_give_its_stand_in(places, Session):
+    """Not before: a place locked out hours ago is still refused. And whatever end the lock has: nobody can meet it."""
+    from app.core.addresses import STAND_IN_PREFIX
+    uid = _add_user(Session)
+    s = Session()
+    for hours, end in ((2, None), (24, None), (26, None), (27, timedelta(days=3))):
+        at = places.t - timedelta(hours=hours, minutes=30)
+        s.add(SignInLockout(user_id=uid, source=f"{STAND_IN_PREFIX}{hours:032x}", failed_attempts=THRESHOLD,
+                            window_start=at, last_failure_at=at, locked_at=at, locked_until=end and places.t + end))
+    s.add(SignInLockout(user_id=uid, source=ATTACKER, failed_attempts=THRESHOLD, window_start=places.t,
+                        last_failure_at=places.t - timedelta(days=9), locked_at=places.t - timedelta(days=9)))
+    s.commit()
+    assert L.prune_stale(s) == 2
+    s.commit()
+    left = {r.source for r in s.query(SignInLockout).all()}
+    s.close()
+    assert left == {ATTACKER, f"{STAND_IN_PREFIX}{2:032x}", f"{STAND_IN_PREFIX}{24:032x}"}
+
+
+def test_a_start_drops_what_was_counted_by_place_before_it(places, Session, monkeypatch):
+    """The keys are made anew at every start, so a lock by place of the start before holds nobody, and the Users page
+    does not show it. The account's own lock and a name's own count stay."""
+    from contextlib import contextmanager
+    from app.api import api_server
+    from app.core import address_removal, database
+    for name, address in (("real-person", ATTACKER), ("nobody-here", ATTACKER)):
+        for _ in range(THRESHOLD):
+            places.attempt(name, address)
+    s = Session()
+    uid = s.query(User.id).filter(User.username == "real-person").scalar()
+    s.add(SignInLockout(user_id=uid, source=ATTACKER, failed_attempts=THRESHOLD, window_start=places.t,
+                        last_failure_at=places.t, locked_at=places.t))
+    s.commit()
+    assert L.blocks_by_user(s, [uid])[uid]["addresses"] == 2
+    before = {r.source for r in s.query(SignInLockout).all()}
+    counted = {r.key for r in s.query(SignInPhantom).all()}
+
+    @contextmanager
+    def of_the_test():
+        with Session() as db:
+            yield db
+            db.commit()
+    monkeypatch.setattr(database, "get_db_context", of_the_test)
+    for recorded in (None, {"keeps": False}):       # a vault that never kept none is left alone
+        monkeypatch.setattr(address_removal, "recorded", lambda db: recorded)
+        api_server._drop_the_places_of_an_earlier_start()
+        s.expire_all()
+        left = {r.source for r in s.query(SignInLockout).all()}
+        names = {r.key for r in s.query(SignInPhantom).all()}
+        assert (left == before and names == counted) if recorded is None else left == {L.ACCOUNT_WIDE, ATTACKER}
+        assert L.blocks_by_user(s, [uid])[uid]["addresses"] == (2 if recorded is None else 1)
+    assert names == {k for k in counted if k.startswith(f"{L.PHANTOM_PREFIX}:{L.ACCOUNT_WIDE}|")}
+    s.close()
+
+
 def _phantom_rows(Session):
     s = Session()
     try:

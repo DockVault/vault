@@ -69,12 +69,13 @@ class LinkAttempts:
         except Exception:  # noqa: BLE001 -- not counted: answered as the one that locks the link
             return self.limit
 
-    def forget_own(self, token_hash: str, address: str) -> None:
-        """A right answer from ``address``: take back its own wrong ones, and nobody else's. Best effort."""
+    def forget_own(self, token_hash: str, *names: str) -> None:
+        """A right answer from the place that ``names`` name (its address; in a vault that keeps none, its stand-ins:
+        app/core/addresses.py throttle_subjects): take back its own wrong ones, and nobody else's. Best effort."""
         r = self._client()
         if r is None:
             return
         try:
-            redis_guard.timed_redis("LinkAttempts.forget_own", lambda: r.hdel(self._key_of(token_hash), address))
+            redis_guard.timed_redis("LinkAttempts.forget_own", lambda: r.hdel(self._key_of(token_hash), *names))
         except Exception:  # noqa: BLE001 -- they expire on their own
             pass

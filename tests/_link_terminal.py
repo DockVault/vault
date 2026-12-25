@@ -67,8 +67,9 @@ class Redis:
     def hvals(self, key):
         return [str(n).encode() for n in self.hashes.get(key, {}).values()]
 
-    def hdel(self, key, field):
-        self.hashes.get(key, {}).pop(field, None)
+    def hdel(self, key, *fields):
+        for field in fields:
+            self.hashes.get(key, {}).pop(field, None)
 
     def eval(self, script, keys, key, address, seconds):
         """The one script a link's count is kept with (app/core/link_attempts.py)."""

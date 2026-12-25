@@ -75,7 +75,7 @@ from app.core import opened_note
 from app.core import one_at_a_time
 from app.core.link_attempts import LOCKED_DETAIL, LinkAttempts
 from app.core.addresses import (address_for_record, current_address_for_record, is_bound_to, place_to_bind,
-                                throttle_subject)
+                                throttle_subject, throttle_subjects)
 from app.core import zero_knowledge_rules as zk_rules
 from app.core import redis_guard
 from app.core import removal_notes
@@ -20130,7 +20130,7 @@ async def redeem_note_link(
                                 detail={"error": "wrong_secret", "secret_kind": secret_kind})
         # Again: guesses sent at the same moment all passed the look above, and were counted while this one was checked.
         _refuse_a_locked_link(_notelink_attempts, _presented_hash, _audit, link_id)
-        _notelink_attempts.forget_own(_presented_hash, throttle_subject(client_ip))
+        _notelink_attempts.forget_own(_presented_hash, *throttle_subjects(client_ip))
 
     if peek:
         # A link with no secret, peeked at: the page shows its "Show note" button, nothing is spent.
@@ -21406,7 +21406,7 @@ async def _publiclink_open(token: str, secret: Optional[str], request, db,
                                 detail={"error": "wrong_secret", "secret_kind": link.secret_kind})
         # Again: guesses sent at the same moment all passed the look above, and were counted while this one was checked.
         _refuse_a_locked_link(_publiclink_attempts, token_hash, _audit, link.id)
-        _publiclink_attempts.forget_own(token_hash, throttle_subject(client_ip))
+        _publiclink_attempts.forget_own(token_hash, *throttle_subjects(client_ip))
 
     return _OpenPublicLink(link, vault, _publiclink_target(db, link, vault, _audit), client_ip, _audit)
 
@@ -23287,7 +23287,7 @@ async def _receiver_admit(token: str, secret: Optional[str], request, db,
                                 detail={"error": "wrong_secret", "secret_kind": receiver.secret_kind})
         # Again: guesses sent at the same moment all passed the look above, and were counted while this one was checked.
         _refuse_a_locked_link(_receiver_attempts, token_hash, _audit, receiver.id)
-        _receiver_attempts.forget_own(token_hash, throttle_subject(client_ip))
+        _receiver_attempts.forget_own(token_hash, *throttle_subjects(client_ip))
         secret_proof = _receiver_token_hash(secret)   # a stored proof the link secret was satisfied
     else:
         secret_proof = None
@@ -37996,6 +37996,21 @@ def _record_whether_addresses_are_kept(bootstrap_status):
               "say")
 
 
+def _drop_the_places_of_an_earlier_start():
+    """In a vault that keeps no addresses, or did before: the counts and locks by place an earlier start left, which the
+    keys of this one can no longer meet (app/core/sign_in_lockout.py drop_places). Never stops the start: the pruner
+    drops them within a day."""
+    from app.core import address_removal
+    from app.core.database import get_db_context
+    from app.core.sign_in_lockout import drop_places
+    try:
+        with get_db_context() as db:
+            if address_removal.recorded(db) is not None:
+                drop_places(db)
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ The counts by place of an earlier start were not dropped ({type(e).__name__})")
+
+
 def _close_an_administration_left_open():
     """A run of the administration on demand never outlives the launcher's start that ran it: at the start, close a
     run's record another start left open, with its Activity row and the end of its sessions (app/core/admin_run.py).
@@ -38655,6 +38670,7 @@ async def lifespan(app: FastAPI):
             # Whether this vault keeps client addresses is recorded, and a change of it said in Activity
             # (app/core/address_removal.py).
             _record_whether_addresses_are_kept(_admin_bootstrap_status)
+            _drop_the_places_of_an_earlier_start()
             # A run of the administration on demand another start left open is closed (app/core/admin_run.py).
             _close_an_administration_left_open()
             # While this release holds state an earlier one would open again (the records just written, .env, the

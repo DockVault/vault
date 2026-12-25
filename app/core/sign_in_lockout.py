@@ -503,6 +503,17 @@ def prune_stale(db, *, now=None) -> int:
     return removed
 
 
+def drop_places(db) -> int:
+    """At a start of the web process, which makes the keys of the stand-ins (app/core/addresses.py) and has none of an
+    earlier start's: drop every count and lock under a stand-in. No key is left that could give it again, so such a lock
+    holds nobody, and the Users page would show it for a day more. In the caller's transaction. Returns how many."""
+    dropped = db.query(SignInLockout).filter(SignInLockout.source.like(f"{STAND_IN_PREFIX}%")).delete(
+        synchronize_session=False)
+    dropped += db.query(SignInPhantom).filter(SignInPhantom.key.like(f"{PHANTOM_PREFIX}:{STAND_IN_PREFIX}%")).delete(
+        synchronize_session=False)
+    return dropped
+
+
 def clear_for_user(db, user_id) -> int:
     """An administrator's unlock: every count and automatic lock on the account goes. Returns how many
     automatic locks were in force."""

@@ -46,11 +46,12 @@ class _Redis:
         self._reach()
         return [str(n).encode() for n in self.hashes.get(key, {}).values()]
 
-    def hdel(self, key, field):
+    def hdel(self, key, *fields):
         self._reach()
-        fields = self.hashes.get(key, {})
-        fields.pop(field, None)
-        if not fields:
+        held = self.hashes.get(key, {})
+        for field in fields:
+            held.pop(field, None)
+        if not held:
             self.hashes.pop(key, None)
             self.expiry.pop(key, None)
 
@@ -183,6 +184,32 @@ def test_an_address_is_counted_by_its_throttle_subject(kind, guess, token_of, re
     (counts,) = redis.hashes.values()
     assert list(counts.values()) == [2]
     assert guess(kind, token, RIGHT, "2001:db8:1:2::c") == 200 and redis.hashes == {}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_right_answer_takes_back_the_places_own_across_the_change_of_the_key(kind, guess, token_of, redis, monkeypatch):
+    """In a vault that keeps no addresses a place's count stands under a stand-in whose key is new every day: its wrong
+    answers of a minute before the change are its own too."""
+    from types import SimpleNamespace
+    from app.core import addresses
+    from app.core.config import settings
+    clock = SimpleNamespace(at=0.0)
+    monkeypatch.setattr(settings, "keep_no_addresses", True)
+    monkeypatch.setattr(addresses, "time", SimpleNamespace(monotonic=lambda: clock.at, sleep=lambda _s: None))
+    for name, value in (("_held", None), ("_made_here", True), ("_asked_for", False), ("_ask_after", 0.0)):
+        monkeypatch.setattr(addresses, name, value)
+    token = token_of(kind)
+    addresses.throttle_subject(HOME)                                      # the first question makes the first key
+    clock.at = addresses.KEY_SECONDS - 60
+    assert [guess(kind, token, "a-wrong-one", a) for a in (HOME, HOME, ELSEWHERE)] == [WRONG] * 3
+    elsewhere = addresses.throttle_subject(ELSEWHERE)
+    clock.at += 120                                                       # today's key is another
+    assert guess(kind, token, "a-wrong-one", HOME) == WRONG
+    (counts,) = redis.hashes.values()
+    assert sorted(counts.values()) == [1, 1, 2] and HOME not in str(counts) and ELSEWHERE not in str(counts)
+    assert guess(kind, token, RIGHT, HOME) == 200
+    (counts,) = redis.hashes.values()
+    assert counts == {elsewhere: 1}, "a wrong answer of the one who knew it is held against the link"
 
 
 @pytest.mark.parametrize("kind", KINDS)
