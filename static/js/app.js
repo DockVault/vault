@@ -4351,8 +4351,9 @@ function renderVerifyCard(box, opts) {
     if (passkey) box.appendChild(passkey);
     if (!hasCode) {
         // Nothing but the passkey goes on from here: whoever lost it, or never added the one that is asked for, reads
-        // whom to ask. The page does not know yet whether this is the only administrator, so it names both.
-        const lost = _el('p', 'text-secondary text-sm mt-md', 'Lost it, or never added one? Ask an administrator, or '
+        // whom to ask. The page does not know yet whether this is the only administrator, so it names both. No <p>:
+        // the sign-in screen sets those in capitals.
+        const lost = _el('div', 'text-secondary text-sm mt-md', 'Lost it, or never added one? Ask an administrator, or '
             + 'whoever runs this vault, to reset your second factor.');
         lost.id = 'sf-passkey-lost';
         box.appendChild(lost);
