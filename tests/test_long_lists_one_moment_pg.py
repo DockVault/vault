@@ -157,6 +157,15 @@ def _answer(w, monkeypatch, ask, at_once=IN_A_THREAD):
     return answer
 
 
+def _none_held(w):
+    """Whether every connection comes back: a list's own are back once it is made, and the vault's writer of who was
+    there last (app/core/vault_access.py) has one for a moment after a request."""
+    until = time.monotonic() + 5
+    while w.engine.pool.checkedout() and time.monotonic() < until:
+        time.sleep(0.005)
+    return not w.engine.pool.checkedout()
+
+
 def _short(w, monkeypatch, ask):
     return _got(_answer(w, monkeypatch, ask, ON_THE_LOOP))
 
@@ -182,7 +191,7 @@ def test_a_folder_in_which_something_changes_is_listed_as_it_stands_after_it(bus
     got = _got(_answer(w, monkeypatch, _folder(w)))
     assert len(steps) == 5, "two parts and one look: the one row that is new is made in it"
     assert got == _short(w, monkeypatch, _folder(w))
-    assert not w.engine.pool.checkedout()
+    assert _none_held(w)
 
 
 def _within_the_look(answer, after, *, rows=3):

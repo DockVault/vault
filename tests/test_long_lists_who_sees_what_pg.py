@@ -19,7 +19,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from test_host_accounts import _file, _insert, _person  # noqa: E402
-from test_long_lists_one_moment_pg import (_answer, _at, _cards, _named, _run, _share,  # noqa: E402
+from test_long_lists_one_moment_pg import (_answer, _at, _cards, _named, _none_held, _run, _share,  # noqa: E402
                                            _shares, _short, busy_folder, server, world)  # noqa: F401
 from test_long_lists_whole import _got, _raw, _request, _viewer, folder, places, signed_in  # noqa: E402,F401
 
@@ -125,6 +125,13 @@ def _asked(w, **headers):
         x_vault_password=None)
 
 
+def test_the_steps_are_those_the_changes_are_made_at(office, monkeypatch):
+    """One more part, and what is changed "before the last look" would be changed before the last part."""
+    office.who = "max"
+    steps = _at(monkeypatch, {})
+    assert _got(_answer(office, monkeypatch, _asked(office)))[0] == 200 and len(steps) == BEFORE_THE_LOOK + 1
+
+
 @pytest.mark.parametrize("known", (False, True), ids=("asked for the first time", "with the list of before at hand"))
 @pytest.mark.parametrize("step", (BETWEEN_THEM, BEFORE_THE_LOOK), ids=("between two parts", "before the last look"))
 @pytest.mark.parametrize("change", LESS)
@@ -139,9 +146,7 @@ def test_what_somebody_may_not_see_any_more_is_not_sent(office, monkeypatch, cha
     got = _got(_answer(w, monkeypatch, _asked(w, **headers)))
     after = _short(w, monkeypatch, _asked(w))
     assert got == after and got[0] == 200 and got[2] != before[2]
-    assert len(steps) > BEFORE_THE_LOOK and not w.engine.pool.checkedout()
-    if step == BEFORE_THE_LOOK:
-        assert len(steps) > BEFORE_THE_LOOK + 1, "it was changed after the last part: the look asks for them again"
+    assert len(steps) > step and _none_held(w)
 
 
 @pytest.mark.parametrize("change", LESS)
@@ -197,7 +202,7 @@ def test_who_sees_what_changing_all_the_time_is_busy_and_not_one_long_step(offic
     """All of a list that is missing at its last look is made in that one step. A row can be missing there again and
     again only by being written again; all of them at once by one word about who sees them."""
     w = office
-    less, more = _narrowed(w)
+    less, more = _no_contact(w)
     monkeypatch.setattr(ll, "PART_ROWS", 1)
     turn = [less, more]
 
@@ -209,7 +214,7 @@ def test_who_sees_what_changing_all_the_time_is_busy_and_not_one_long_step(offic
     steps = _at(monkeypatch, {2 + (look + 1) * (parts + 1) - 1: [other] for look in range(ll.LOOKS)})
     with pytest.raises(hash_slots.Busy):
         _got(_answer(w, monkeypatch, _asked(w)))
-    assert len(steps) == 2 + ll.LOOKS * (parts + 1) and not w.engine.pool.checkedout()
+    assert len(steps) == 2 + ll.LOOKS * (parts + 1) and _none_held(w)
 
 
 # ---------------------------------------------------------------------------------- the shares somebody was given
