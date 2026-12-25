@@ -223,7 +223,8 @@ def test_one_question_has_its_limits(w):  # noqa: F811
             assert _refused(busy.read, db, _me(db, w.ada), people, first, last, scope=SCOPE) == (422, "too_long")
 
 
-def test_the_fullest_answer_is_not_longer_than_what_is_kept_free_for_it(w):  # noqa: F811
+def test_the_fullest_answer_is_not_longer_than_what_is_kept_free_for_it(w, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(busy, "MOST_TIMES", 1000)           # so two organisers are enough here
     times = tuple((DAY + timedelta(minutes=30 * n), DAY + timedelta(minutes=30 * n + 15), 0)
                   for n in range(busy.MOST_DAYS * 48))
     for n in range(0, len(times), cal.MOST_TIMES):
@@ -236,34 +237,67 @@ def test_the_fullest_answer_is_not_longer_than_what_is_kept_free_for_it(w):  # n
     assert len(json.dumps(got, separators=(",", ":"))) <= busy.answer_size(1)
 
 
-def test_who_has_more_times_than_a_life_has_is_busy_throughout(w, monkeypatch):  # noqa: F811
-    """Somebody who fills others' calendars would else make each question for a time with them a slow one."""
-    monkeypatch.setattr(busy, "MOST_TIMES", 3)
-    first, last = _at(0), _at(24, 13)
+THROUGHOUT = [[_at(0), _at(24, 13)]]
+
+
+def test_who_has_more_times_of_their_own_than_a_life_has_is_busy_throughout(w, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(busy, "MOST_TIMES", 2)
+    last = _at(24, 13)
+    _create(w, w.bob, times=[_time(9, 10, day) for day in range(2)])
+    assert len(_of(w, w.dan, w.bob, last=last)["busy"]) == 2
+    _create(w, w.bob, times=(_time(9, 10, 5),))
+    assert _of(w, w.dan, w.bob, last=last) == {"busy": THROUGHOUT}
+    assert _of(w, w.dan, w.bob, first=_at(0, 4), last=last) == {"busy": [[_at(9, 5), _at(10, 5)]]}, "days asked for"
+
+
+def test_nobody_makes_somebody_else_busy_by_filling_their_calendar(w, monkeypatch):  # noqa: F811
+    """At most "maybe", and what others say stands. Mutation: busy throughout, whoever made the events: caught."""
+    monkeypatch.setattr(busy, "MOST_TIMES", 2)
+    last, nine = _at(24, 13), [[_at(9, 7), _at(10, 7)]]
     three = _create(w, w.ada, w.bob, times=[_time(9, 10, day) for day in range(3)])
-    assert len(_of(w, w.cyd, w.bob, last=last)["maybe"]) == 3
-    other = _create(w, w.cyd, w.bob, times=(_time(9, 10, 5),))
-    assert _of(w, w.dan, w.bob, last=last) == {"busy": [[first, last]]}
-    assert len(_of(w, w.dan, w.ada, last=last)["busy"]) == 3, "nobody else is"
-    assert _of(w, w.dan, w.bob, first=_at(0, 4), last=last) == {"maybe": [[_at(9, 5), _at(10, 5)]]}, "days asked for"
-    # What they said no to is none of it, but where they said something else to one of its times.
+    assert _of(w, w.dan, w.bob, last=last) == {"maybe": THROUGHOUT}
+    assert len(_of(w, w.dan, w.ada, last=last)["busy"]) == 1, "ada, who has more of her own"
+    sure = _create(w, w.cyd, w.bob, times=(_time(9, 10, 7),))
+    _answer(w, w.bob, sure.id, 1, "yes")
+    assert _of(w, w.dan, w.bob, last=last) == {
+        "busy": nine, "maybe": [[_at(0), _at(9, 7)], [_at(10, 7), last]]}
+    # A no makes it right again, but where they said something else to one of its times.
     _answer(w, w.bob, three.id, 1, "no")
-    assert _of(w, w.dan, w.bob, last=last) == {"maybe": [[_at(9, 5), _at(10, 5)]]}
+    assert _of(w, w.dan, w.bob, last=last) == {"busy": nine}
     _answer(w, w.bob, three.id, 1, "yes", time_at=DAY + timedelta(hours=9))
-    assert _of(w, w.dan, w.bob, last=last) == {"busy": [[first, last]]}
-    with w.factory() as db:
-        cal.cancel(db, _me(db, w.cyd), other.id)
-    assert _of(w, w.dan, w.bob, last=last) == {"busy": [[_at(9), _at(10)]]}
+    assert _of(w, w.dan, w.bob, last=last)["busy"] == nine and _of(w, w.dan, w.bob, last=last)["maybe"]
+
+
+def test_nobodys_own_times_say_how_many_somebody_else_has_there(w, monkeypatch):  # noqa: F811
+    """Whoever fills a calendar up to the bound and adds one by one would else read there how many the others made.
+    Mutation: one count for all organisers together: caught."""
+    monkeypatch.setattr(busy, "MOST_TIMES", 4)
+    last, seen = _at(24, 13), []
+    nine = _create(w, w.ada, w.bob, times=(_time(9, 10),))
+    _answer(w, w.bob, nine.id, 1, "yes")
+    for others in (0, 3):
+        for _ in range(others):                          # at the same hour, which one stretch says already
+            _answer(w, w.bob, _create(w, w.ada, w.bob, times=(_time(9, 10),)).id, 1, "yes")
+        turned = []
+        for more in range(6):
+            made = [_create(w, w.dan, w.bob, times=(_time(14, 15, 1 + n),)).id for n in range(more)]
+            turned.append(_of(w, w.dan, w.bob, last=last))
+            with w.factory() as db:
+                for id_ in made:
+                    cal.delete(db, _me(db, w.dan), id_)
+        seen.append(turned)
+    assert seen[0] == seen[1] and seen[0][5]["maybe"] != seen[0][4]["maybe"]
+    assert all(one["busy"] == [[_at(9), _at(10)]] for one in seen[0])
 
 
 def test_a_no_to_other_times_than_it_has_now_counts_for_nothing(w, monkeypatch):  # noqa: F811
     monkeypatch.setattr(busy, "MOST_TIMES", 2)
-    first, last = _at(0), _at(24, 13)
+    last = _at(24, 13)
     id_ = _create(w, w.ada, w.bob, times=[_time(9, 10, day) for day in range(3)]).id
     _answer(w, w.bob, id_, 1, "no")
     assert _of(w, w.dan, w.bob, last=last) == {}
     _change(w, w.ada, id_, 1, w.bob, times=[_time(11, 12, day) for day in range(3)])
-    assert _of(w, w.dan, w.bob, last=last) == {"busy": [[first, last]]}
+    assert _of(w, w.dan, w.bob, last=last) == {"maybe": THROUGHOUT}
 
 
 # --------------------------------------------------------------------------- the route

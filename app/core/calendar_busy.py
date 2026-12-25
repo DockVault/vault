@@ -9,19 +9,24 @@ to the times it has now. Of a vote each proposed time is "maybe" for its organis
 nothing for the others.
 
 Who asks is asked for as anybody would be, whatever power they have (calendar.in_reach): an administrator sees nobody's
-days who would not let a person see them. Somebody with more than MOST_TIMES times in those days, which nobody's life
-has, is busy throughout: so no question is slow because somebody filled a calendar."""
+days who would not let a person see them.
+
+No question is slow because somebody filled a calendar: of the events one organiser made, at most MOST_TIMES times are
+read for one person in those days, which is more than a life has. Where there are more, that person is busy throughout
+if the events are their own, and else "maybe" throughout, besides what the events of others say: what somebody else put
+into a calendar never makes its person busy as long as they did not say yes. Each organiser is counted alone. One
+number for all of them would say how much of it the others have used, so whoever fills a calendar could count them."""
 from __future__ import annotations
 
 import uuid
 from datetime import timedelta
-from typing import Dict, List, Optional, Sequence, Set
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from app.core import calendar as cal
 
 MOST_PEOPLE = 50
 MOST_DAYS = 14
-MOST_TIMES = 2000                   # of one person, in the days asked for
+MOST_TIMES = 500                    # of one organiser, for one person, in the days asked for
 STEP = 15 * 60
 DAY = 24 * 3600
 # What one stretch and one person take of an answer, at most.
@@ -106,10 +111,11 @@ def _in_those_days(rows, begin, end, without):
     return rows if without is None else rows.filter(CalendarEvent.id != without)
 
 
-def _too_many(db, people, begin, end, without) -> Set[uuid.UUID]:
-    """Who of ``people`` has more than MOST_TIMES times then. An event they said no to as a whole is none of them. The
-    database stops counting there, so what somebody else put into a calendar costs no more than that."""
-    from sqlalchemy import and_, exists, func, literal, not_
+def _too_many(db, people, begin, end, without) -> Set[Tuple[uuid.UUID, uuid.UUID]]:
+    """Of whom of ``people`` somebody has more than MOST_TIMES times then: (person, whose events). An event they said no
+    to as a whole is none of them. The database stops counting there, so what somebody put into a calendar costs no
+    more than that."""
+    from sqlalchemy import and_, exists, not_
     from sqlalchemy.orm import aliased
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson
     to_all, to_one = aliased(CalendarAnswer), aliased(CalendarAnswer)
@@ -119,17 +125,19 @@ def _too_many(db, people, begin, end, without) -> Set[uuid.UUID]:
                               one.revision >= CalendarEvent.asked_revision, *more)
     no = and_(said(to_all, to_all.time_at == cal.ALL_TIMES, to_all.answer == "no"),
               not_(said(to_one, to_one.time_at != cal.ALL_TIMES)))
-    found = set()
-    for id_ in people:
-        rows = _in_those_days(db.query(literal(1).label("one")).select_from(CalendarPerson), begin, end, without)
-        some = rows.filter(CalendarPerson.user_id == id_, not_(no)).limit(MOST_TIMES + 1).subquery()
-        if db.query(func.count()).select_from(some).scalar() > MOST_TIMES:
-            found.add(id_)
-    return found
+    place, event = aliased(CalendarPerson), aliased(CalendarEvent)
+    pairs = db.query(place.user_id, event.made_by).join(event, event.id == place.event_id).filter(
+        place.user_id.in_(people), place.shows_as == "busy", event.state != cal.CANCELLED,
+        event.month_from <= cal.month_of(end), event.month_to >= cal.month_of(begin)).distinct().subquery()
+    one_more = _in_those_days(db.query(CalendarPerson.event_id), begin, end, without).filter(
+        CalendarPerson.user_id == pairs.c.user_id, CalendarEvent.made_by == pairs.c.made_by, not_(no)).offset(
+        MOST_TIMES).limit(1)
+    return {(cal.as_id(person), cal.as_id(maker)) for person, maker in db.query(
+        pairs.c.user_id, pairs.c.made_by).filter(one_more.exists())}
 
 
 def _taken(db, people, first: int, last: int, without) -> Dict[uuid.UUID, dict]:
-    from sqlalchemy import and_, or_
+    from sqlalchemy import and_, or_, tuple_
     from app.core.models import CalendarEvent, CalendarPerson, CalendarTime
     # Whole days begin up to fourteen hours earlier, and end up to twelve later, than those of UTC.
     days = (first // DAY - 1) * DAY, -(-last // DAY) * DAY + DAY
@@ -137,15 +145,16 @@ def _taken(db, people, first: int, last: int, without) -> Dict[uuid.UUID, dict]:
                    "busy_days": _Steps(*days, DAY), "maybe_days": _Steps(*days, DAY)} for id_ in people}
     begin, end = (cal.EPOCH + timedelta(seconds=moment) for moment in days)
     full = _too_many(db, people, begin, end, without)
-    for id_ in full:
-        steps[id_]["busy"].take(first, last)
+    for id_, maker in full:
+        steps[id_]["busy" if id_ == maker else "maybe"].take(first, last)
     word, with_answers = cal.answers()
     comes = or_(CalendarEvent.organiser_id == CalendarPerson.user_id, word == "yes")
     rows = with_answers(_in_those_days(db.query(
         CalendarPerson.user_id, CalendarEvent.all_day, CalendarTime.starts_at, CalendarTime.ends_at,
         and_(comes, CalendarEvent.state == cal.PLANNED)).select_from(CalendarPerson), begin, end, without)).filter(
-        CalendarPerson.user_id.in_([id_ for id_ in people if id_ not in full]),
-        or_(CalendarEvent.state == cal.PLANNED, comes), word != "no")
+        CalendarPerson.user_id.in_(people), or_(CalendarEvent.state == cal.PLANNED, comes), word != "no")
+    if full:
+        rows = rows.filter(tuple_(CalendarPerson.user_id, CalendarEvent.made_by).notin_(full))
     for user_id, all_day, starts, ends, sure in rows.yield_per(1000):
         kind = ("busy" if sure else "maybe") + ("_days" if all_day else "")
         steps[user_id][kind].take(int((starts - cal.EPOCH).total_seconds()), int((ends - cal.EPOCH).total_seconds()))
