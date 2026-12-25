@@ -22,7 +22,7 @@ import uuid
 from urllib.parse import urlparse
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, TimeoutError as PlaywrightTimeout, expect
 
 from _chat_settings_live import put_chat_setting
 from conftest import ApiClient, BASE_URL, personal, unique
@@ -970,48 +970,119 @@ def _every_strip_shown(page: Page):
     page.route("**/chat/config", lambda route: told(route, calls))
 
 
+# A phone upright with its browser's bars in view, and turned sideways: the window, and the least height of messages.
+SHORT_WINDOWS = [(390, 640, 120), (360, 600, 120), (740, 360, 48), (667, 375, 48), (844, 390, 48), (932, 430, 48),
+                 (390, 640, 120)]
+LONG_NAME = "Low room for the northern quay freight and pallet talks"
+
+# What is wrong in a short window with a conversation open, in words; nothing when all is well.
+WRONG_IN_A_SHORT_WINDOW = """([at, least]) => {
+    const q = (s) => document.querySelector(at + s), box = (n) => n.getBoundingClientRect(), wrong = [];
+    const list = box(q(' .chat-scroll')), write = box(q(' .chat-composer')), bar = box(q(' .group-call-bar'));
+    const texts = document.querySelectorAll(at + ' .chat-text'), newest = box(texts[texts.length - 1]);
+    if (scrollY) wrong.push('the page is scrolled');
+    if (list.height < least) wrong.push(`${list.height} px of messages`);
+    if (write.height < 40 || write.bottom > innerHeight) wrong.push(`the message box ends at ${write.bottom}`);
+    // Whole, and not behind the day that stays at the top of the list.
+    const behind = Array.from(document.querySelectorAll(at + ' .chat-day'))
+        .some((day) => box(day).bottom > newest.top + 1 && box(day).top < newest.bottom);
+    if (behind || newest.top < list.top || newest.bottom > list.bottom) {
+        wrong.push(`the newest message: ${newest.top} to ${newest.bottom}, the list: ${list.top} to ${list.bottom}`);
+    }
+    // A phone's keyboard covers the lower part of the window and leaves about 300 px of it, moved to the message box.
+    if (innerHeight > innerWidth && innerHeight - newest.top > 300) wrong.push('the newest message is far up');
+    if (bar.height < 20 || bar.height > 42) wrong.push(`what is said about a group call is ${bar.height} px high`);
+    for (const n of q(' .group-call-bar').querySelectorAll('button')) {
+        if (box(n).right > bar.right || box(n).width < 20) wrong.push(`${n.textContent} is off the bar`);
+    }
+    const words = q(' .group-call-card-words');
+    if (words && box(words).width < 50) wrong.push(`${box(words).width} px for the words about the call`);
+    if (box(document.getElementById('key-line')).height) wrong.push('the line about the key takes height');
+    if (!box(document.getElementById('profile-key-mark')).height) wrong.push('no mark on the picture');
+    const name = document.querySelector(at + ' .rooms-room-name');
+    if (name) {
+        const role = document.querySelector('.rooms-room-head .rooms-chip');
+        const { width, height } = box(name);
+        if (height > 34 || width < 90) wrong.push(`the name is ${width} x ${height}`);
+        if (role.scrollWidth > role.clientWidth) wrong.push('the role is cut');
+    }
+    return wrong; }"""
+
+
 @pytest.mark.parametrize("skin", ["v1", "v2"])
-def test_a_short_window_keeps_the_message_box_in_view(page: Page, people, errors, skin):
-    """A phone turned sideways, or upright with the room's head on several lines, leaves the channel's frame little
-    height. Its floor was above that, so the message box sat below the window. On a short window the floor is low, and
-    the room's head, the channel's actions and the strip that offers a group call take less: the box is in view without
-    scrolling the page, with the end of the newest message above it, and with two lines of messages or more once the
-    line about the encryption key is put aside."""
+@pytest.mark.parametrize("where", ["a room's channel", "a chat"])
+def test_a_short_window_leaves_room_to_read_and_to_write(page: Page, people, errors, where, skin):
+    """A phone turned sideways, or upright with its browser's bars in view, leaves a conversation little height. With
+    everything shown that can be (the key still to be set up, a long name, the strip that offers a group call or the
+    card of one that is going on) there are messages to read, the newest one whole above the message box, and the box is
+    in view without scrolling the page: after every turn of the phone too. The line about the encryption key waits: it
+    is back once the conversation is left, or the window is higher."""
     ada, ada_u = people("ada")
-    room = _ok(ada.post("/rooms", json={"name": "Low room for the northern quay freight and pallet talks"}))
-    rid = room["id"]
-    cid = _channel(ada, rid, "Pricing")
+    in_room = where == "a room's channel"
+    if in_room:
+        cid = _channel(ada, _ok(ada.post("/rooms", json={"name": LONG_NAME}))["id"], "Pricing")
+    else:
+        others = [people(name)[1]["id"] for name in ("bob", "cy")]
+        made = _ok(ada.post("/chat/conversations", json={"people": others, "title": LONG_NAME}))
+        cid = made["conversation"]["id"]
     for i in range(20):
         _ok(ada.post(f"/chat/conversations/{cid}/messages", json={"text": f"line {i} about the made-up freight rate"}))
-    in_view = """(least) => { const c = document.querySelector('#rooms-section .chat-composer');
-        const frame = document.querySelector('.rooms-split').getBoundingClientRect();
-        const messages = document.querySelector('#rooms-section .chat-scroll').getBoundingClientRect();
-        return !!c && c.getClientRects().length > 0 && messages.height >= least
-            && c.getBoundingClientRect().bottom <= Math.min(innerHeight, frame.bottom); }"""
+    _ok(ada.post(f"/chat/conversations/{cid}/messages", json={"text": "agreed"}))
     _every_strip_shown(page)
-    page.set_viewport_size({"width": 844, "height": 390})
+    call = {"call": None}
+    page.route(f"**/chat/conversations/{cid}/group-call", lambda route: route.fulfill(json=call))
+    page.set_viewport_size({"width": 390, "height": 640})
     page.goto("/")
     page.evaluate("(ui) => localStorage.setItem('ui', ui)", skin)
     _login(page, ada_u["_username"], ada_u["_password"])
-    page.evaluate("() => navigateToSection('rooms')")
-    page.locator(".rooms-card", has_text="Low room").click()
-    page.locator(".rooms-channel-item", has_text="Pricing").click()
-    expect(page.locator("#rooms-section .chat-text", has_text="line 19 about")).to_be_attached(timeout=10000)
-    expect(page.locator(".key-line")).to_be_visible()
-    expect(page.locator("#rooms-section .group-call-start-btn").first).to_be_visible()
+    at = "#rooms-section" if in_room else "#chats-section"
+    line = page.locator("#key-line")
+    page.evaluate("(name) => navigateToSection(name)", "rooms" if in_room else "chats")
+    if in_room:
+        page.locator(".rooms-card", has_text="Low room").click()
+        # The room's list of channels: no conversation is open, the name is read whole and the line stands there.
+        name = page.locator(".rooms-room-name")
+        assert name.bounding_box()["height"] > 40, "the name should wrap onto more lines here"
+        page.locator(".rooms-channel-item", has_text="Pricing").wait_for()
+    expect(line).to_be_visible()
+    opens = page.locator(".rooms-channel-item", has_text="Pricing") if in_room \
+        else page.locator(f'.chat-item[data-conversation-id="{cid}"]')
+    opens.click()
+    expect(page.locator(f"{at} .chat-text", has_text="agreed")).to_be_attached(timeout=10000)
 
-    def every_size(least):
-        for width, height in ((844, 390), (740, 360), (667, 375), (932, 430), (390, 640)):
+    right = f"(told) => !({WRONG_IN_A_SHORT_WINDOW})(told).length"
+
+    def every_window():
+        for width, height, least in SHORT_WINDOWS:
             page.set_viewport_size({"width": width, "height": height})
-            page.evaluate("() => scrollTo(0, 0)")       # the page as it opens: a click may have scrolled it
-            page.wait_for_function(in_view, arg=least, timeout=5000)
-        # The last one is upright, with the room's long name on several lines above the channel.
-        expect(page.locator("section.rooms-channel")).to_be_visible()
-        assert page.locator(".rooms-room-head").bounding_box()["height"] > 60, "the head should wrap onto more lines"
-    every_size(24)
-    page.click("#key-line-not-now")
-    expect(page.locator(".key-line")).to_be_hidden()
-    every_size(60)
+            try:
+                page.wait_for_function(right, arg=[at, least], timeout=5000)
+            except PlaywrightTimeout:
+                raise AssertionError((width, height, page.evaluate(WRONG_IN_A_SHORT_WINDOW, [at, least]))) from None
+    expect(page.locator(f"{at} .group-call-start-btn").first).to_be_visible()
+    every_window()
+    call["call"] = {"id": "made-up", "kind": "audio", "max_people": 6, "people": [
+        {"user_id": "somebody", "device": "one"}, {"user_id": "somebody else", "device": "two"}]}
+    page.evaluate("([at, cid]) => GroupCalls.attach(document.querySelector(at + ' .group-call-bar'), cid)", [at, cid])
+    expect(page.locator(f"{at} .group-call-card")).to_be_visible()
+    every_window()
+    if in_room:
+        expect(name).to_have_attribute("title", LONG_NAME)
+        assert name.evaluate("n => n.scrollWidth > n.clientWidth"), "the name should be cut here"
+        # More to say beside it, as for an overseer in a room that asks for a second factor: one line all the same.
+        page.set_viewport_size({"width": 360, "height": 600})
+        head = page.locator(".rooms-room-head")
+        head.evaluate("""(n) => { const role = n.querySelector('.rooms-chip'), more = role.cloneNode();
+            role.textContent = 'Member · overseer'; more.textContent = 'Second factor'; n.append(more); }""")
+        size = head.evaluate("n => [n.offsetHeight, n.scrollWidth - n.clientWidth]")
+        assert size[0] <= 34 and size[1] <= 0 and name.bounding_box()["width"] >= 60, size
+    # A higher window has a place for the line, and so has the list once the conversation is left.
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(line).to_be_visible()
+    page.set_viewport_size({"width": 390, "height": 640})
+    expect(line).to_be_hidden()
+    page.get_by_role("button", name="Back to the channels" if in_room else "Back to conversations").click()
+    expect(line).to_be_visible()
     assert errors == []
 
 

@@ -49,6 +49,27 @@
 @media (max-width: 640px) {
     .group-call-card-actions { width: 100%; justify-content: flex-end; }
 }
+/* A short window (as in rooms.css and chat.css): over a conversation the bar is one low row. The words about
+   a call that is going on end in "..." where they are long, and the button with video gives way before the other. */
+@media (max-height: 700px) and (max-width: 760px), (max-height: 500px) {
+    :is(#rooms-section, #chats-section) .group-call-bar { padding: 2px 10px; }
+    :is(#rooms-section, #chats-section) .group-call-start { align-items: center; gap: 4px; flex-wrap: nowrap; }
+    :is(#rooms-section, #chats-section) .group-call-start-btn { min-height: 28px; padding: 2px 7px; min-width: 0; }
+    :is(#rooms-section, #chats-section) .group-call-start-btn:first-child { flex: none; }
+    :is(#rooms-section, #chats-section) .group-call-bar .btn > span { overflow: hidden; text-overflow: ellipsis; }
+    :is(#rooms-section, #chats-section) .group-call-start > .group-call-preview { flex: none; margin-left: 0; }
+    :is(#rooms-section, #chats-section) .group-call-card { flex-wrap: nowrap; gap: 8px; padding: 0 4px 0 10px; }
+    :is(#rooms-section, #chats-section) .group-call-card-icon { display: none; }
+    :is(#rooms-section, #chats-section) .group-call-card-words {
+        flex: 1 1 0; min-width: 5.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    :is(#rooms-section, #chats-section) .group-call-card-words > div { display: inline; margin-right: .5rem; }
+    :is(#rooms-section, #chats-section) .group-call-card-actions { width: auto; min-width: 0; flex-shrink: 1; }
+    :is(#rooms-section, #chats-section) .group-call-card-actions .btn {
+        min-height: 28px; min-width: 0; padding: 2px 7px;
+    }
+    :is(#rooms-section, #chats-section) .group-call-card-actions :is(.btn-primary, .btn-danger) { flex: none; }
+}
 
 /* The stage: a grid that keeps each tile 16:9 and fills the space for 1 to 6 people. */
 .group-call-main { padding: .75rem; }

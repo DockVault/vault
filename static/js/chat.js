@@ -1592,6 +1592,7 @@
                 // Someone at the newest message stays there when the list gets shorter (a call's card above it, a
                 // message of several lines being written below it); someone reading further up is left where they are.
                 this.scrollerSize = new ResizeObserver(() => {
+                    this.widthSeen = this.scroller.clientWidth;
                     if (this.stuckToBottom) this.scroller.scrollTop = this.scroller.scrollHeight;
                 });
                 this.scrollerSize.observe(this.scroller);
@@ -1611,6 +1612,10 @@
                 this.closedLine, this.closedDraft, this.announcer);
             this.scroller.addEventListener('scroll', () => {
                 const s = this.scroller;
+                // The list has a width the observer above has not seen yet (a phone turned): the browser moved it by itself,
+                // as its lines wrap otherwise, and that says nothing of where the person was reading. Another height
+                // alone wraps nothing: a move at that moment is the person's.
+                if (this.widthSeen && this.widthSeen !== s.clientWidth) return;
                 this.stuckToBottom = s.scrollHeight - s.scrollTop - s.clientHeight < 48;
                 this.jump.hidden = this.stuckToBottom;
                 if (this.stuckToBottom && this.id && visibleIn(this.id)) markRead(this.id);

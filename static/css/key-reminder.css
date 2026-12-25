@@ -35,6 +35,13 @@
 .key-line-action:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 #key-line-not-now { font-weight: 500; }
 
+/* A short window (a phone turned sideways, or upright with the browser's own bars) has no height to spare over an open
+   conversation (key-reminder.js says that one is): the line is not shown there. The mark on the account button stays,
+   and the line is back once the conversation is left or the window is higher. */
+@media (max-height: 700px) and (max-width: 760px), (max-height: 500px) {
+    .key-line.over-conversation { display: none; }
+}
+
 @media (max-width: 640px) {
     .key-line { flex-wrap: wrap; padding: .4rem .75rem; }
     .key-line-text { flex: 1 1 0; }

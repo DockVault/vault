@@ -194,8 +194,9 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
     .rooms-body.rooms-split { min-height: 120px; }
 }
 /* What stands above the messages takes less of such a window: the room's name, the channel's actions in rows close
-   together, and the strip that offers a group call. With the line about the encryption key on top, they left the
-   message box no place, and no message. */
+   together, and the strip that offers a group call (group_calls.css). While a channel is open the name takes one line,
+   cut with "..." where it is long: it is whole in its title and on the room's other pages. The line about the
+   encryption key is not shown over an open channel in such a window (key-reminder.css). */
 @media (max-height: 700px) and (max-width: 760px), (max-height: 500px) {
     .rooms-room-head { margin-bottom: 8px; }
     .rooms-room-name { font-size: 1.1rem; }
@@ -203,9 +204,15 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
     .rooms-channel-bar { gap: 2px 8px; padding: 6px 10px; }
     .rooms-channel-bar .rooms-actions { gap: 0 2px; }
     .rooms-channel-bar .rooms-actions .btn { min-height: 28px; padding: 3px 7px; }
-    #rooms-section .group-call-bar { padding: 2px 10px; }
-    #rooms-section .group-call-start { align-items: center; gap: 0 4px; }
-    #rooms-section .group-call-start-btn { min-height: 28px; padding: 2px 7px; }
+    .rooms-room-head:has(~ .rooms-split.is-picked .chat-conv) { flex-wrap: nowrap; }
+    .rooms-room-head:has(~ .rooms-split.is-picked .chat-conv) > .btn { flex: none; }
+    .rooms-room-head:has(~ .rooms-split.is-picked .chat-conv) > :is(.rooms-room-name, .rooms-chip) {
+        display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    /* The name takes what is left beside the rest, so that what a person is in the room is read whole beside it. */
+    .rooms-room-head:has(~ .rooms-split.is-picked .chat-conv) > .rooms-room-name {
+        flex: 1 1 0; min-width: 4rem; max-width: max-content;
+    }
 }
 @media (max-height: 500px) {
     .main-content:has(> #rooms-section.active) { padding-top: 6px; padding-bottom: 0; }

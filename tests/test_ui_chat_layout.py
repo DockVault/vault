@@ -8,7 +8,8 @@
   * the bar that offers a group call ends in a line, with room under its buttons: messages go under the line, not
     right under the buttons;
   * someone at the newest message stays at it when a call's card comes above the list or their own message grows to
-    several lines below it; someone reading further up is not moved.
+    several lines below it; someone reading further up is not moved, nor is someone who goes up at that
+    moment.
 """
 import base64
 from datetime import datetime, timedelta
@@ -291,3 +292,28 @@ def test_the_newest_message_stays_in_view_when_the_list_gets_shorter(page: Page,
         assert errors == []
     finally:
         admin.delete_user(cyd["id"])
+
+
+def test_a_move_at_the_moment_the_list_gets_shorter_is_the_persons(page: Page, pair, errors):  # noqa: F811
+    """Someone goes up from the newest message just as the list gets shorter: they are not taken back down.
+
+    Mutation: a list of another height taken for a phone that was turned, where the browser moves it by itself: caught."""
+    ada, bob = pair
+    bob_c = _client(bob)
+    _three_days(page, bob_c, _direct(bob_c, ada))
+    _login(page, ada["_username"], ada["_password"])
+    _open(page, bob["_username"])
+    page.wait_for_function(f"() => ({PLACE})().left < 2", timeout=10000)
+    page.wait_for_timeout(300)
+    start = page.evaluate(PLACE)
+    page.evaluate("""() => {
+        const box = document.querySelector('.chat-main .chat-input');
+        box.value = 'one\\ntwo\\nthree\\nfour\\nfive\\nsix';
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('.chat-main .chat-scroll').scrollTop -= 400;
+    }""")
+    page.wait_for_function(f"(h) => ({PLACE})().height < h - 40", arg=start["height"], timeout=10000)
+    page.wait_for_timeout(300)
+    now = page.evaluate(PLACE)
+    assert abs(start["top"] - 400 - now["top"]) < 2, f"taken from {start['top'] - 400} to {now['top']}"
+    assert errors == []

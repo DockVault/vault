@@ -691,7 +691,7 @@
         R.room = room;
         const name = page().querySelector('.rooms-room-name');
         if (name.textContent !== room.name) {
-            name.textContent = room.name;
+            name.textContent = name.title = room.name;
             if (!mine) announce(`This room is now called ${called(room)}.`);
         }
         const rules = (r) => JSON.stringify([r.role, !!r.overseer, !!r.require_second_factor]);
@@ -1409,7 +1409,9 @@
     function roomHead(room) {
         const head = el('div', 'rooms-room-head');
         head.appendChild(btn('btn btn-ghost btn-sm', '← Rooms', () => showList(), 'Back to the rooms'));
-        head.appendChild(el('h2', 'rooms-room-name', room.name));
+        const name = el('h2', 'rooms-room-name', room.name);
+        name.title = room.name;                      // a low window cuts a long one (rooms.css)
+        head.appendChild(name);
         if (room.state === 'closed') head.appendChild(el('span', 'rooms-chip', 'Closed'));
         head.appendChild(el('span', 'rooms-chip', roleName(room.role) + (room.overseer ? ' · overseer' : '')));
         if (room.require_second_factor) head.appendChild(el('span', 'rooms-chip', 'Second factor'));

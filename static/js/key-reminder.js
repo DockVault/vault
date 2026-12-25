@@ -13,7 +13,8 @@
  *
  * "Not now" hides the line for this sign-in, in every tab of it and after a reload; the marks stay. The next sign-in
  * shows it again. The line waits while a dialog, a call or a file is open, so nothing on the screen moves under one,
- * and while a notice the person has to read stands there.
+ * and while a notice the person has to read stands there. In a low window (a phone) it waits over an open conversation
+ * too.
  */
 window.KeyReminder = (function () {
     'use strict';
@@ -73,6 +74,17 @@ window.KeyReminder = (function () {
         document.documentElement.style.setProperty('--key-line-height', height + 'px');
     }
 
+    // Whether a chat or a room's channel is open on the page in front: a low window has no height for the line then
+    // (key-reminder.css). Said by a class: a style rule that found it out by itself would search the whole page at
+    // every press.
+    function overConversation() {
+        const chats = $('chats-section'), rooms = $('rooms-section'), head = $('chat-main-head');
+        const chat = chats.classList.contains('active') && !!head && !head.hidden;
+        const channel = rooms.classList.contains('active')
+            && !!rooms.querySelector('.rooms-split.is-picked .chat-conv');
+        $('key-line').classList.toggle('over-conversation', chat || channel);
+    }
+
     function notNow() {
         const mine = signIn();
         hiddenHere = true;
@@ -110,6 +122,11 @@ window.KeyReminder = (function () {
     if ($('key-line-not-now')) $('key-line-not-now').addEventListener('click', notNow);
     window.addEventListener('storage', (e) => { if (e.key === HIDDEN_KEY && state === 'missing') draw(); });
     if (window.ResizeObserver && $('key-line')) new ResizeObserver(measure).observe($('key-line'));
+    if ($('key-line') && $('chats-section') && $('rooms-section')) {
+        const opened = new MutationObserver(overConversation);
+        ['chats-section', 'rooms-section'].forEach((id) => opened.observe($(id),
+            { attributes: true, attributeFilter: ['class', 'hidden'], childList: true, subtree: true }));
+    }
 
     return { update, asks: () => state !== 'set', reset };
 })();
