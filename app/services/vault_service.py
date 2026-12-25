@@ -138,16 +138,26 @@ def _seal_vault_description(vault, description):
     vault.description = None
 
 
+def name_is(model, vault_id, name: str, *also):
+    """The rows of `model` (File|Folder) called `name` in a vault whose names the server knows: by the per-vault blind
+    index, and, among rows from before names were sealed, by the name in the clear (and by ``also``, more columns that
+    may hold it). A sealed row has none in the clear, so only rows without an index are asked for one: with a plain
+    "or" no index can answer, and every row of the folder is read to look up one name."""
+    from app.core.security import name_blind_index
+    clear = model.original_name if model is File else model.name
+    return or_(model.name_bi == name_blind_index(vault_id, name),
+               and_(model.name_bi.is_(None), or_(*(column == name for column in (clear, *also)))))
+
+
 def _name_match_filter(model, vault, name: str):
     """SQLAlchemy filter matching `model` (File|Folder) rows whose name equals `name`.
 
     STANDARD vaults store the plaintext name NULL and match on the per-vault blind index;
-    we also OR the plaintext column so a not-yet-backfilled legacy row still matches.
+    a not-yet-backfilled legacy row still matches on its plaintext column (name_is).
     Non-standard (ZK/legacy) vaults match on the plaintext column directly."""
     plain_col = model.original_name if model is File else model.name
     if getattr(vault, 'type', 'standard') == 'standard':
-        from app.core.security import name_blind_index
-        return or_(model.name_bi == name_blind_index(vault.id, name), plain_col == name)
+        return name_is(model, vault.id, name)
     return plain_col == name
 
 
@@ -162,12 +172,10 @@ def name_as_kept(db, vault_id, folder_id, name: Optional[str]) -> str:
     kept = item_names.as_given(name)
     if not name or kept == name or '\0' in name:            # the database can store no NUL, so nothing has one
         return kept
-    from app.core.security import name_blind_index
-    bi = name_blind_index(vault_id, name)
     there = (db.query(File.id).filter(File.vault_id == vault_id, File.folder_id == folder_id,
-                                      or_(File.name_bi == bi, File.original_name == name)).first()
+                                      name_is(File, vault_id, name)).first()
              or db.query(Folder.id).filter(Folder.vault_id == vault_id, Folder.parent_folder_id == folder_id,
-                                           or_(Folder.name_bi == bi, Folder.name == name)).first())
+                                           name_is(Folder, vault_id, name)).first())
     return name if there is not None else kept
 
 

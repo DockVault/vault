@@ -75,6 +75,7 @@ from app.services.vault_service import (
     folder_is_navigable,
     made_way,
     name_as_kept,
+    name_is,
     StorageLimitExceeded,
 )
 from app.services.vault_service import FileNotFoundError as VaultFileNotFoundError
@@ -86,7 +87,6 @@ from app.sftp.upload_assembler import UploadAssembler, AssemblerError
 from app.core.session_hash_utils import hash_session_token
 from app.core.safe_log import safe_event
 from app.core.temp_scope import is_scoped, effective_vault_caps, scope_ids
-from app.core.security import name_blind_index
 from app.core import durable_write
 from app.core import upload_marker
 from app.core import file_expiry
@@ -96,7 +96,6 @@ from app.core import admin_access
 from app.core import run_admins
 from app.core import hash_slots
 from app.core import tripwire_heartbeat
-from sqlalchemy import or_
 
 # Global registry of active transports: the session token's stored hash -> transport
 active_transports: Dict[str, paramiko.Transport] = {}
@@ -1536,9 +1535,9 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             folder = db.query(Folder).filter(
                 Folder.vault_id == vault_id,
                 Folder.parent_folder_id == parent,
-                # Names are encrypted at rest (Standard vaults); match the per-vault
-                # blind index, OR plaintext for any not-yet-backfilled legacy row.
-                or_(Folder.name_bi == name_blind_index(vault_id, seg), Folder.name == seg),
+                # Names are encrypted at rest (Standard vaults); a not-yet-backfilled legacy row
+                # still has its own in the clear.
+                name_is(Folder, vault_id, seg),
             ).first()
             if not folder:
                 raise _PathNotFound(seg)
@@ -1560,11 +1559,10 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         # Newest-first: if a name somehow has duplicate rows (the data model
         # doesn't enforce per-folder name uniqueness), SFTP reads/removes should
         # act on the MOST RECENT upload, never silently serve a stale copy.
-        # Names are encrypted at rest (Standard vaults): match the per-vault blind index,
-        # OR the plaintext columns for any not-yet-backfilled legacy row.
-        bi = name_blind_index(vault_id, name)
+        # Names are encrypted at rest (Standard vaults); a not-yet-backfilled legacy row still
+        # has its own in the clear, in one column or the other.
         f = q.filter(
-            or_(File.name_bi == bi, File.original_name == name, File.name == name)
+            name_is(File, vault_id, name, File.name)
         ).order_by(File.created_at.desc()).first()
         return f
 
@@ -1923,8 +1921,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                 clash = db.query(File).filter(
                     File.vault_id == vault_id,
                     File.folder_id == folder_id,
-                    or_(File.name_bi == name_blind_index(vault_id, filename),
-                        File.original_name == filename),
+                    name_is(File, vault_id, filename),
                     file_expiry.live_clause(),
                 ).first()
                 if clash is not None:
@@ -2292,8 +2289,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                 folder = db.query(Folder).filter(
                     Folder.vault_id == vault.id,
                     Folder.parent_folder_id == folder_id,
-                    or_(Folder.name_bi == name_blind_index(vault.id, folder_name),
-                        Folder.name == folder_name),
+                    name_is(Folder, vault.id, folder_name),
                 ).first()
                 if folder is None:
                     return paramiko.SFTP_NO_SUCH_FILE

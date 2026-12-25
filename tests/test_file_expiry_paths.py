@@ -79,7 +79,7 @@ def test_a_file_share_whose_file_expired_cannot_be_claimed(monkeypatch, state):
 
 
 def test_sftp_does_not_find_an_expired_file(monkeypatch, state):
-    monkeypatch.setattr(SFTP, "name_blind_index", lambda vault_id, name: f"bi:{name}")
+    monkeypatch.setattr("app.core.security.name_blind_index", lambda vault_id, name: f"bi:{name}")
     vid = uuid.uuid4()
     now = file_expiry.utc_now()
 
