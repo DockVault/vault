@@ -3628,12 +3628,25 @@ async function _ssoResume(back, fell) {
     }
 }
 
+// "Sign in with a passkey" before "Sign in", as the strong one of the two: in a browser where a passkey was used.
+function _passkeyButtonLeads(on) {
+    const button = document.getElementById('passkey-sign-in-btn');
+    const submit = document.getElementById('login-submit');
+    if (!button || !submit) return;
+    if (on) submit.before(button); else submit.after(button);
+    [[button, on], [submit, !on]].forEach(([one, strong]) => {
+        one.classList.toggle('btn-primary', strong);
+        one.classList.toggle('btn-secondary', !strong);
+    });
+}
+
 async function _initPasskeySignIn(policy) {
     const button = document.getElementById('passkey-sign-in-btn');
     const offered = !!(policy && policy.methods && policy.methods.passkeys);
     if (!window.Sso) _noteSignInOrigin(policy, offered ? ['a passkey'] : []);     // else written with the providers
     const on = offered && !_signInOriginElsewhere(policy) && !!window.Passkeys && Passkeys.supported();
     if (button) button.style.display = on ? '' : 'none';
+    _passkeyButtonLeads(on && !_passwordStage && _passkeyUsedHere());
     if (!on) return;
     if (button && _passwordStage) { button.dataset.wasShown = '1'; button.style.display = 'none'; }    // as above
     if (button && !button.dataset.wired) {
@@ -3888,6 +3901,7 @@ function _beginPasswordStage(data, how) {
     if (input) { input.value = _passwordStage.username; input.readOnly = true; }
     const button = document.getElementById('passkey-sign-in-btn');
     if (button) { button.dataset.wasShown = button.style.display === 'none' ? '' : '1'; button.style.display = 'none'; }
+    _passkeyButtonLeads(false);     // the password's button is the only one now
     _loginNote(how === 'provider'
         ? 'You are signed in through your organisation. Enter your password to finish signing in.'
         : 'Your passkey was accepted. Enter your password to finish signing in.');
@@ -3923,7 +3937,7 @@ function _cancelPasswordStage() {
     const pw = document.getElementById('password');
     if (pw) pw.value = '';
     const button = document.getElementById('passkey-sign-in-btn');
-    if (button && button.dataset.wasShown) button.style.display = '';
+    if (button && button.dataset.wasShown) { button.style.display = ''; _passkeyButtonLeads(_passkeyUsedHere()); }
     const errorDiv = document.getElementById('login-error');
     if (errorDiv) errorDiv.style.display = 'none';
 }

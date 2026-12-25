@@ -7,6 +7,7 @@ Needs the vault at a localhost address that is its configured address, as tests/
 PASSKEY_OFFER_SHOTS names a folder for pictures of the card, when set."""
 import json
 import os
+import re
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -128,7 +129,12 @@ def test_one_press_sets_it_up_and_the_password_alone_still_signs_in_elsewhere(
     expect(row.locator(".passkey-asked input")).not_to_be_checked()
     expect(page.locator("#us-2fa-body")).to_contain_text("Two-factor authentication is off.")
     _sign_out(page)
-    # Next time: one touch, with no name and no password.
+    # Next time: one touch, with no name and no password, and that button stands first.
+    first = page.locator(".login-actions .btn").first
+    expect(first).to_have_id("passkey-sign-in-btn")
+    expect(first).to_have_class(re.compile(r"\bbtn-primary\b"))
+    expect(page.locator("#login-submit")).to_have_class(re.compile(r"\bbtn-secondary\b"))
+    _shot(page, "sign-in-page-after")
     page.click("#passkey-sign-in-btn")
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     # On a device without it: the password, and nothing after it. No card there either: it could make none.
