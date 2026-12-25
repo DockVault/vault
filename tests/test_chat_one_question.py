@@ -299,7 +299,7 @@ ctx.errorKind = () => 'busy';
 let n = 0;
 ctx.apiRequest = async (path, o) => { if (path.replace(C1, 'C1') !== '%s') return real(path, o);
     n += 1; throw Object.assign(new Error('busy'), { status: 503 }); };
-ctx.setTimeout = (fn, ms) => setTimeout(fn, ms > 90000 ? ms : Math.min(ms || 0, 5));
+ctx.setTimeout = (fn, ms) => setTimeout(fn, Math.min(ms || 0, 5));
 on(...('%s' === 'a chat' ? ['dockvault:chat', { chat_event: 'read', conversation_id: C1, actor_id: 'me' }]
     : ['dockvault:chat-invitation']));
 await new Promise((r) => setTimeout(r, 200));
@@ -411,6 +411,7 @@ def test_a_read_of_ones_own_asks_only_where_the_event_does_not_say_it_all():
 await list(group(C1, 9, 6, 6, 0), group(C2, 9, 6, 3, 3));
 log.length = 0;
 on('dockvault:chat', { chat_event: 'read', conversation_id: C1, actor_id: 'me', seq: 6 });      // this page's
+on('dockvault:chat', { chat_event: 'read', conversation_id: C1, actor_id: 'me', seq: 4 });      // an older one
 await rest();
 const here = questions();
 answers[C2] = group(C2, 9, 6, 4, 2);
