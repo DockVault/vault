@@ -21,6 +21,7 @@
     const FIXED = 32;
     const BEFORE = FIXED + 1 + 8 + 4;
     const MOST_SAVED_AT = 8640000000000000;
+    const DAY = 86400;
     const DEEPEST = 8;                          // lists and objects within each other, the words themselves the first
     const KINDS = {
         event: { magic: 'DVC1', most: 40 * 1024, copies: [0, 1] },
@@ -72,8 +73,9 @@
         every: isText, step: from(1), days: listOf(from(1, 7), 1), weekStart: from(1, 7), on: from(1, 31),
         nth: one(-1, 1, 2, 3, 4), weekday: from(1, 7), month: from(1, 12), until: isDay, count: from(1),
     };
+    // Each name is looked at by itself too: one name can hold a comma.
     const named = (v, order, tests) => isObject(v) && order.test(Object.keys(v).join())
-        && Object.entries(v).every(([name, value]) => tests[name](value));
+        && Object.entries(v).every(([name, value]) => Object.hasOwn(tests, name) && tests[name](value));
     function isRule(v) {
         return isObject(v) && Object.hasOwn(RULE_ORDER, v.every) && named(v, RULE_ORDER[v.every], RULE);
     }
@@ -85,7 +87,8 @@
             || (isObject(v.rule) && isText(v.rule.every) && !Object.hasOwn(RULE_ORDER, v.rule.every)))));
     }
 
-    const isKind = (v) => isObject(v) && Object.keys(v).join() === 'id,name,colour' && Object.values(v).every(isText);
+    const isKind = (v) => named(v, /^id,name,colour$/, { id: isText, name: isText, colour: isText });
+    const isWholeDays = ([start, end]) => start % DAY === 0 && end % DAY === 0 && end > start;
     const STATES = ['planned', 'vote', 'cancelled'];
     const ANSWERS = ['yes', 'no', 'maybe'];
 
@@ -102,7 +105,7 @@
         },
         own: {
             kinds: (v) => listOf(isKind)(v) && new Set(v.map((kind) => kind.id)).size === v.length,
-            of: (v) => isObject(v) && Object.entries(v).every(([event, kind]) => isId(event) && isText(kind))
+            of: (v) => isObject(v) && Object.values(v).every(isText)
                 && rising(Object.keys(v), (event) => event),
         },
         list: {
@@ -116,6 +119,7 @@
         event: (w) => w.people_visible === (w.people !== null)          // everybody invited opens the text
             && (w.series === null) === (w.replaces === null)
             && w.when.every((entered) => w.all_day === Object.hasOwn(entered, 'allDay'))
+            && (!w.all_day || w.times.every(isWholeDays))
             && (w.state !== 'planned' || w.when.length === 1)
             && (w.state === 'vote'
                 ? w.when.length === w.times.length && w.when.every((entered) => !entered.rule)
@@ -159,14 +163,16 @@
     }
 
     // Whether everything in `value` has one spelling: whole numbers, no half of a surrogate pair, and names that begin
-    // with a letter, since JavaScript puts one that is a number before the others. The names in `ids` are ids.
+    // with a letter, since JavaScript puts one that is a number before the others. The names in `ids` are ids. What
+    // spells itself (toJSON) would be written as something else than it was looked at as.
     function plain(value, ids) {
         if (isText(value)) return !/[\uD800-\uDFFF]/u.test(value);
         if (value === null || isFlag(value)) return true;
         if (typeof value === 'number') return isWhole(value);
+        if (typeof value.toJSON === 'function') return false;
         if (Array.isArray(value)) return value.every((v) => plain(v));
-        return Object.entries(value).every(([name, v]) => plain(name) && (value === ids || /^[A-Za-z]/.test(name))
-            && plain(v, ids));
+        return Object.entries(value).every(([name, v]) => plain(name)
+            && (value === ids ? isId(name) : /^[A-Za-z]/.test(name)) && plain(v, ids));
     }
     // How many lists and objects stand within each other in JSON, without calling itself: how deep a call may go is
     // another number in every browser.

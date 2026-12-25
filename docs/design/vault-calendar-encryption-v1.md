@@ -7,7 +7,7 @@ refused until the wraps of section 4 are in the browser's library and in the reg
 What people write in an event, in a note to their answer and in their own calendar is encrypted in their browser,
 under a new key at every save. The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. What
 `vault-note-encryption-v1.md` says of a page that was changed (section 1), of quantum computers (section 1), of saving
-(8.1), of older states (8.2) and of memory (8.4) holds here too; section 6 says how.
+(8.1), of older states (8.2) and of memory (8.5) holds here too; section 6 says how.
 
 ## 1. What the server knows beside the texts
 
@@ -97,7 +97,7 @@ reader writes what it read again and compares the bytes. So two readers never se
 |---|---|---|
 | `title`, `text`, `place` | text | at most 12,000 bytes together, as JSON spells them with their quotes |
 | `when` | a list of what the organiser entered (below), at least one; exactly one where `state` is `"planned"`, and in a vote one for each of `times` and without `rule` | |
-| `times` | every time of the event, at least one: `[start, end, what]`, in ascending order of `start` and no two with the same. `start` and `end` are seconds since 1970-01-01T00:00Z, from 0 on, `end` not before `start`; for whole days midnight UTC of the first day and of the day after the last. `what`: `0` it takes place, `1` it is left out, `2` it has an event of its own. In a vote always `0` | at most 400, in a vote 10 |
+| `times` | every time of the event, at least one: `[start, end, what]`, in ascending order of `start` and no two with the same. `start` and `end` are seconds since 1970-01-01T00:00Z, from 0 on, `end` not before `start`; for whole days midnight UTC of the first day and of the day after the last: multiples of 86,400, `end` after `start`. `what`: `0` it takes place, `1` it is left out, `2` it has an event of its own. In a vote always `0` | at most 400, in a vote 10 |
 | `months` | `null`, or a list of two where the server is told no times: the first and the last month, each as year times 100 plus month, 190001 to 219912. `null` in a vote. Where it is not `null`, no time has an event of its own | |
 | `all_day`, `people_visible`, `may_propose` | `true` or `false`: whole days (then every entry of `when` is of whole days, else none is); everybody sees who is invited; the invited may propose another time | |
 | `state` | `"planned"`, `"vote"` or `"cancelled"` | |
@@ -128,6 +128,11 @@ A `rule` has `every` (`"day"`, `"week"`, `"month"` or `"year"`) and `step` (from
 (at least one of 1, Monday, to 7) and [`weekStart`] (1 to 7, else 1); for a month `on` (1 to 31, or the last day of a
 shorter month) or `nth` (1 to 4, or -1 for the last) and `weekday` (1 to 7); for a year `month` (1 to 12) and then the
 same as for a month. Last comes `until` (a day) or `count` (from 1). `static/js/calendar_time.js` works with them.
+
+A reader looks at the form of a day, of `zone` and of `without` only: it opens the 30th of February, a zone it does not
+know, an empty one, and days left out where there is no rule. The days of a week's rule and those of `without` stand in
+any order, also twice. A page that cannot work with an entry shows the event from `times`, and does not let anybody
+change when it is.
 
 ### 3.2 A note to an answer
 
@@ -169,7 +174,8 @@ hidden from the invited, and whose key was exchanged.
    *unsupported*.
 3. *Copies* it does not know, or `01` in a person's own calendar or a list: *unsupported*.
 4. A time or a length out of bounds, or a byte other than zero after the words: *damaged*.
-5. Lists and objects too deep, then words that are not JSON in the one spelling: *damaged*.
+5. Lists and objects too deep, then words that are not JSON in the one spelling, a name in `of` that is no id among
+   them: *damaged*.
 6. All the fields of the text and at least one more, in any order and whatever stands in them: *unsupported*. Any other
    difference in the fields or their order: *damaged*.
 7. A text in `state`, in `answer`, or in the `every` of a rule that is none of the words above; a name in an entry of
@@ -183,7 +189,14 @@ damaged or was changed", since one byte changed on the way makes either.
 be, a field of a kind) also adds a field at the top, or takes a new fourth byte. Else an older page reads it without
 seeing that something is missing.
 
-**A writer** reads back what it made before it hands it over. A save takes the place of what was there.
+A new field keeps to today's spelling as well: names begin with a letter, so ids stand in lists of pairs and not as
+names; whole numbers only; at most eight deep. What cannot, takes a new fourth byte.
+
+An older page opens nothing of a text with a field it does not know, not even the title. So what comes later for calls,
+rooms and files goes into sealed texts of its own beside the event, never into a new field of the event.
+
+**A writer** refuses what would come back as something else, and reads back what it made before it hands it over. A save
+takes the place of what was there.
 
 **What a page could not open it does not write over**, whichever word it uses, unless the person says so and was told
 that what was there is lost.

@@ -40,6 +40,7 @@ MOST_NUMBER = 2 ** 53 - 1
 DEEPEST = 8                         # lists and objects within each other, the words themselves the first
 EVENT_FIELDS = ("title", "text", "place", "when", "times", "months", "all_day", "people_visible", "may_propose",
                 "state", "vote_ends", "people", "series", "replaces")
+DAY = 86_400
 NOTE_FIELDS = ("answer", "time", "revision", "text", "proposes")
 
 # The content format, version 2, with one chunk: its header, then a nonce, the block and a tag.
@@ -133,6 +134,17 @@ def open_event(key: bytes, text: bytes, beside: dict) -> None:
         "people": sorted(str(person) for person in beside["people"]) if beside["people_visible"] else None,
         "series": str(beside["series"]) if beside["series"] else None,
         "replaces": None if beside["replaces"] is None else seconds(beside["replaces"])})
+    if beside["all_day"]:
+        _whole_days(words["times"])
+
+
+def _whole_days(times) -> None:
+    """Whole days run from midnight UTC of the first to midnight UTC of the one after the last. Looked at in the text
+    itself, since the server is not told the times where only the months are."""
+    if not isinstance(times, list) or not times or not all(
+            isinstance(time, list) and len(time) == 3 and all(type(value) is int for value in time)
+            and time[0] % DAY == time[1] % DAY == 0 and time[0] < time[1] for time in times):
+        raise DoesNotFit("times")
 
 
 def open_note(key: bytes, text: bytes, beside: dict) -> None:

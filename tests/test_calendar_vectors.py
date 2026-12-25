@@ -183,7 +183,10 @@ NOT_LOOKED_AT = {
     "a title that is a number", "nothing in when", "an empty entry in when", "an entry that is no object",
     "an entry in another order", "a clock there is not", "an entry of whole days in an event of hours",
     "a rule without an end", "a rule with two ends", "a fifth Monday", "two entries in a planned event",
-    "a proposal that ends before it begins"}
+    "a week without days", "an eighth day of the week", "a week that starts on day 0", "a rule for no times",
+    "every 0 weeks", "a rule whose word is a list", "an eighth weekday", "the 32nd of a month",
+    "the 13th month of a year", "a clock with one digit", "minutes below nothing", "nothing in the days left out",
+    "two names in one, in an entry", "a proposal that ends before it begins", "a proposal before 1970"}
 
 
 def test_the_server_refuses_every_other_one_but_for_what_it_was_never_told():

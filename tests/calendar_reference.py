@@ -105,7 +105,7 @@ ENTRY_TESTS = {"day": matches(DAY), "clock": matches(CLOCK), "minutes": whole(0)
 
 
 def is_rule(value) -> bool:
-    if not isinstance(value, dict) or value.get("every") not in RULE_NAMES:
+    if not isinstance(value, dict) or not is_text(value.get("every")) or value["every"] not in RULE_NAMES:
         return False
     orders = [["every", "step", *middle, end] for middle in RULE_NAMES[value["every"]] for end in ("until", "count")]
     return list(value) in orders and all(RULE_TESTS[name](v) for name, v in value.items())
@@ -137,6 +137,8 @@ def is_event(words) -> bool:
         (words["people"] is not None) == words["people_visible"],
         (words["series"] is None) == (words["replaces"] is None),
         all(("allDay" in entry) == words["all_day"] for entry in words["when"]),
+        not words["all_day"] or all(start % 86400 == end % 86400 == 0 and start < end
+                                    for start, end, _what in words["times"]),
         words["state"] != "planned" or len(words["when"]) == 1,
         not vote or (len(words["when"]) == len(words["times"]) and what == {0} and words["months"] is None
                      and not any("rule" in entry for entry in words["when"])),
@@ -156,7 +158,7 @@ def is_own(words) -> bool:
                     and all(is_text(v) for v in kind.values()) for kind in kinds)):
         return False
     ids = [kind["id"] for kind in kinds]
-    return (len(set(ids)) == len(ids) and rising(of) and all(map(matches(UUID), of))
+    return (len(set(ids)) == len(ids) and rising(of)
             and all(is_text(kind) and kind in ids for kind in of.values()))
 
 
@@ -252,7 +254,8 @@ def _refuse_number(_text):
 
 def _well_named(value, *, ids_in=None) -> bool:
     if isinstance(value, dict):
-        return all((value is ids_in or re.match("[A-Za-z]", name)) and _well_named(v, ids_in=ids_in)
+        named = matches(UUID) if value is ids_in else re.compile("[A-Za-z]").match
+        return all(named(name) and _well_named(v, ids_in=ids_in)
                    for name, v in value.items())
     if isinstance(value, list):
         return all(_well_named(v, ids_in=ids_in) for v in value)

@@ -9,7 +9,7 @@ import struct
 import subprocess
 import threading
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -53,7 +53,8 @@ def _node(calls):
     script = "globalThis.window = globalThis;\n" + SCRIPT.read_text(encoding="utf-8") + r"""
 const out = JSON.parse(require('fs').readFileSync(0, 'utf8')).map(([what, kind, value, copies, savedAt]) => {
     try {
-        if (what === 'block') {
+        if (what === 'itself') Object.setPrototypeOf(value.when[0], { toJSON: () => ({ ...value.when[0], days: 2 }) });
+        if (what === 'block' || what === 'itself') {
             return Buffer.from(CalendarText.block(kind, value, { copies, savedAt })).toString('base64');
         }
         const got = CalendarText.read(kind, new Uint8Array(Buffer.from(value, 'base64')));
@@ -125,7 +126,37 @@ def test_a_series_a_vote_and_an_event_that_tells_only_its_months():
     assert _refused(base64.b64decode(made[1]), {**BESIDE, "times": [], "months": (202703, 202705)}) == "months"
 
 
+def test_what_spells_itself_as_something_else_is_not_written():
+    days = {**WORDS, "all_day": True, "when": [{"day": "2027-03-01", "days": 1, "allDay": True}],
+            "times": [[1_803_859_200, 1_803_945_600, 0]]}
+    assert _node([(what, "event", days, 0, SAVED) for what in ("block", "itself")])[1:] == ["INVALID_INPUT"]
+    assert _node([("block", "event", days, 0, SAVED)]) != ["INVALID_INPUT"]
+
+
 # --------------------------------------------------------------------------- the server's look from inside
+
+@pytest.mark.parametrize("told", [True, False])
+def test_whole_days_are_days_also_where_the_server_is_told_only_the_months(told):
+    first, last = 1_803_859_200, 1_804_032_000                                      # 1 and 2 March 2027
+    months = None if told else (202703, 202703)
+
+    def look(*times):
+        words = {**WORDS, "all_day": True, "times": [list(time) for time in times], "months": months and list(months),
+                 "when": [{"day": "2027-03-01", "days": 2, "allDay": True}]}
+        beside = {**BESIDE, "all_day": True, "months": months, "times": [
+            (datetime(1970, 1, 1) + timedelta(seconds=a), datetime(1970, 1, 1) + timedelta(seconds=b), what)
+            for a, b, what in times] if told else []}
+        return _refused(_block(words), beside)
+    assert look((first, last, 0)) is None and look((first, last, 0), (last, last + 86400, 1)) is None
+    for wrong in ((first - 7200, last - 7200, 0), (first, last + 1, 0), (first + 1, last, 0), (first, first, 0)):
+        assert look(wrong) == look((first - 86400, first, 0), wrong) == "times", wrong
+
+
+@pytest.mark.parametrize("times", [None, [], [5], [["a", "b", 0]], [[0, 86400]], [[True, 86400, 0]], {"a": 1}])
+def test_whole_days_in_another_shape_are_no_crash(times):
+    words = {**WORDS, "all_day": True, "months": [202703, 202703], "times": times}
+    assert _refused(_block(words), {**BESIDE, "all_day": True, "months": (202703, 202703), "times": []}) == "times"
+
 
 def test_only_the_key_of_this_text_in_this_place_opens_it():
     block = _block(WORDS)

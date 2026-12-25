@@ -72,6 +72,9 @@ OWN = {"kinds": [{"id": "a", "name": "Home", "colour": "teal"}, {"id": "b", "nam
 LIST = {"revision": 3, "text": hashlib.sha384(b"a text").hexdigest(),
         "people": [[ADA, hashlib.sha384(b"a key").hexdigest()], [BOB, None]]}
 WORDS = {"event": LUNCH, "note": NOTE, "own": OWN, "list": LIST}
+DAYS = [[1_803_859_200, 1_804_032_000, 0]]             # 1 and 2 March 2027
+TOLD = {**LUNCH, "all_day": True, "when": [{"day": "2027-03-01", "days": 2, "allDay": True}], "times": DAYS,
+        "months": [202703, 202703]}
 MONTH = {"day": "2027-03-31", "clock": "23:59", "minutes": 0, "zone": "UTC"}
 
 
@@ -117,9 +120,13 @@ def _good() -> list:
                             "times": [[START, START + 3600, 0], [START + 86400, START + 90000, 0]]})
     add("a cancelled event whose people are hidden", "event", {**ONE, "state": "cancelled", "people_visible": False,
                                                                "people": None, "may_propose": False})
-    add("whole days, and only the months told", "event", {
-        **LUNCH, "all_day": True, "when": [{"day": "2027-03-01", "days": 2, "allDay": True}],
-        "times": [[1803859200, 1804032000, 0]], "months": [202703, 202703]})
+    add("whole days, and only the months told", "event", TOLD)
+    add("the first and the last month there is", "event", {**TOLD, "months": [190001, 219912]})
+    add("ten brackets, a quote and a backslash in a title", "event", {**LUNCH, "title": "[[{{[[{{[[\"\\"})
+    add("days in an entry that a page cannot work with", "event", {
+        **ONE, "when": [{**ONE["when"][0], "day": "2027-02-30", "zone": "", "without": ["2027-99-99"]}]})
+    add("the days of a week in another order, one of them twice", "event", {
+        **LUNCH, "when": [{**WEEKLY, "rule": {**WEEKLY["rule"], "days": [5, 1, 5]}}]})
     for name, rule in (("every day until a day", {"every": "day", "step": 2, "until": "2027-04-01"}),
                        ("a month by its date", {"every": "month", "step": 1, "on": 31, "count": 3}),
                        ("a month by its last Friday", {"every": "month", "step": 1, "nth": -1, "weekday": 5,
@@ -149,6 +156,10 @@ def _good() -> list:
     add("a note in a larger block than it needs", "note", NOTE, size=2048, reader_only=True)
     many = [[_uuid(n), LIST["people"][0][1]] for n in range(1, 251)]
     add("a list of 250 people", "list", {**LIST, "people": many}, reader_only=True)
+    lists = [_spelt({**LIST, "people": [[_uuid(n), LIST["text"] if n < 292 else None] for n in range(1, most)]})
+             for most in range(280, 330)]
+    add("the largest list there is", "list", [[one for one in lists if len(one) <= 40960 - ref.WORDS_AT][-1]],
+        reader_only=True)
     return out
 
 
@@ -186,6 +197,7 @@ def _bad() -> list:
     add("larger than a writer may take", "event", LUNCH, "unsupported", size=45056)
     add("a note larger than a writer may take", "note", NOTE, "unsupported", size=8192)
     add("an own calendar larger than a writer may take", "own", OWN, "unsupported", size=528384)
+    add("a list larger than a writer may take", "list", LIST, "unsupported", size=45056)
     add("copies it does not know", "event", LUNCH, "unsupported", copies=2)
     add("copies it does not know, and a time out of bounds", "event", LUNCH, "unsupported", copies=2,
         saved_at=ref.LAST_MOMENT + 1)
@@ -250,6 +262,19 @@ def _bad() -> list:
                                                                           "allDay": True}])
     event("a rule without an end", "damaged", when=[{**entry, "rule": {k: v for k, v in rule.items() if k != "count"}}])
     event("a rule with two ends", "damaged", when=[{**entry, "rule": {**rule, "until": "2027-04-01"}}])
+    for name, fields in (("a week without days", {"days": []}), ("an eighth day of the week", {"days": [8]}),
+                         ("a week that starts on day 0", {"weekStart": 0}), ("a rule for no times", {"count": 0}),
+                         ("every 0 weeks", {"step": 0}), ("a rule whose word is a list", {"every": ["week"]})):
+        event(name, "damaged", when=[{**entry, "rule": {**rule, **fields}}])
+    for name, its in (("an eighth weekday", {"every": "month", "step": 1, "nth": 1, "weekday": 8, "count": 2}),
+                      ("the 32nd of a month", {"every": "month", "step": 1, "on": 32, "count": 2}),
+                      ("the 13th month of a year", {"every": "year", "step": 1, "month": 13, "on": 1, "count": 2})):
+        event(name, "damaged", when=[{**entry, "rule": its}])
+    event("a clock with one digit", "damaged", when=[{**entry, "clock": "9:00"}])
+    event("minutes below nothing", "damaged", when=[{**entry, "minutes": -1}])
+    event("nothing in the days left out", "damaged", when=[{**entry, "without": []}])
+    event("two names in one, in an entry", "unsupported", when=[
+        {"day,clock": "2027-03-01", "minutes": 60, "zone": "Europe/Athens"}])
     event("a fifth Monday", "damaged", when=[{**entry, "rule": {"every": "month", "step": 1, "nth": 5, "weekday": 1,
                                                                 "count": 2}}])
     event("two entries in a planned event", "damaged", when=[entry, entry])
@@ -262,13 +287,25 @@ def _bad() -> list:
     event("a fourth thing a time can be", "damaged", times=[[START, START, 3]])
     event("a time left out that says true", "damaged", times=[[START, START, True]])
     event("a time without its third value", "damaged", times=[[START, START]])
-    event("a thirteenth month", "damaged", months=[202713, 202801])
-    event("months in another order", "damaged", months=[202704, 202703])
-    event("one month", "damaged", months=[202703])
+    whole = {**TOLD, "months": None}
+    (first, last, _takes_place), = DAYS
+    event("whole days that begin at 05:00", "damaged", start=whole, times=[[first + 18000, last, 0]])
+    event("whole days that end at 05:00", "damaged", start=whole, times=[[first, last + 18000, 0]])
+    event("whole days that end as they begin", "damaged", start=whole, times=[[first, first, 0]])
+    event("local midnights where only the months are told", "damaged", start=TOLD,
+          times=[[first - 7200, last - 7200, 0]])
+    event("none of the whole days", "damaged", start=TOLD, when=[{**TOLD["when"][0], "days": 0}])
+    event("a thirteenth month", "damaged", start=TOLD, months=[202701, 202713])
+    event("a month 0", "damaged", start=TOLD, months=[202700, 202703])
+    event("a month before 1900", "damaged", start=TOLD, months=[189912, 202703])
+    event("a month after 2199", "damaged", start=TOLD, months=[202703, 220001])
+    event("months in another order", "damaged", start=TOLD, months=[202704, 202703])
+    event("one month", "damaged", start=TOLD, months=[202703])
     event("an own event where only the months are told", "damaged", months=[202703, 202703])
     event("a one for a yes", "damaged", all_day=1)
     event("an end of a vote where there is none", "damaged", vote_ends=START)
     vote = {**ONE, "state": "vote"}
+    event("a vote that ends before 1970", "damaged", start=vote, vote_ends=-1)
     event("a vote with one entry too many", "damaged", start=vote, when=[ONE["when"][0]] * 2)
     event("a vote whose time is left out", "damaged", start=vote, times=[[START, START, 1]])
     event("a vote that repeats", "damaged", start=vote, when=[entry])
@@ -282,6 +319,7 @@ def _bad() -> list:
     event("an id and a letter", "damaged", people=[ADA + "a", BOB])
     event("a series without its time", "damaged", series=SERIES)
     event("a time without its series", "damaged", replaces=START)
+    event("a series whose time is before 1970", "damaged", series=SERIES, replaces=-1)
 
     def note(name, answer, /, **fields):
         add(name, "note", {**NOTE, **fields}, answer)
@@ -292,13 +330,19 @@ def _bad() -> list:
     note("a revision of 0", "damaged", revision=0)
     note("a proposal that ends before it begins", "damaged", proposes=[START, START - 1])
 
+    note("a proposal before 1970", "damaged", proposes=[-1, START])
+
     def own(name, **fields):
         add(name, "own", {**OWN, **fields}, "damaged")
 
-    own("two kinds with one id", kinds=[OWN["kinds"][0], {**OWN["kinds"][1], "id": "a"}])
+    own("two kinds with one id", kinds=[OWN["kinds"][0], {**OWN["kinds"][1], "id": "a"}], of={EVENT: "a"})
+    own("a kind whose first two names are one", kinds=[{"id,name": "a", "colour": "red"}], of={})
+    own("a kind whose names are one", kinds=[{"id,name,colour": "a"}], of={})
     own("a kind there is not", of={EVENT: "c"})
     own("a kind with a field more", kinds=[{**OWN["kinds"][0], "icon": "x"}, OWN["kinds"][1]])
     own("an event that is no id", of={"x": "a"})
+    own("an event that is no id, and one field more", of={"x": "a"}, reminders=None)
+    own("an event that is a number, and one field more", of={"1": "a"}, reminders=None)
     own("events in another order", of={SERIES: "b", EVENT: "a"})
 
     def listed(name, **fields):
