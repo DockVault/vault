@@ -410,6 +410,26 @@ def test_an_event_moved_at_once_is_said_and_goes_back_with_one_press(people, by)
     assert people.page.evaluate("() => window.said") == []
 
 
+@pytest.mark.parametrize("field", ["<input aria-label=field>", "<textarea aria-label=field></textarea>",
+                                   "<div contenteditable aria-label=field role=textbox></div>"])
+def test_where_one_writes_the_keys_take_back_the_words_and_not_the_move(people, field):  # noqa: F811
+    """No such field stands beside the calendar today. One that comes later is the browser's own from the first day."""
+    people.save("ada", people.new("ada"))
+    page = Page(people, "ada").open()
+    _by_a_day(page, "Lunch")
+    toast = _corner(page, MOVED)
+    page.event("Lunch").evaluate("(node, field) => node.parentNode.insertAdjacentHTML('beforeend', field)", field)
+    box = page.root.get_by_role("textbox", name="field")
+    box.focus()
+    page.page.keyboard.type("word")
+    page.page.keyboard.press("Control+z")
+    assert "word" not in box.evaluate("node => node.value ?? node.textContent")
+    expect(toast).to_have_count(1)
+    expect(page.event("Lunch")).to_have_attribute("aria-label", re.compile("Tuesday 2 March, 09:00 to 10:00"))
+    page.settled()
+    expect(toast).to_have_count(1)
+
+
 def test_whoever_has_gone_on_to_undo_is_not_called_back_to_the_event(people):  # noqa: F811
     people.save("ada", people.new("ada"))
     page = Page(people, "ada").open()

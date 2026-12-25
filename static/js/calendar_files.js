@@ -565,7 +565,6 @@
                 }
                 const entered = entry(event, home, names);
                 day = entered.day;
-                if (T.problem(entered)) throw new Out('times');
                 const inZone = (has) => {
                     const point = pointOf(has, entered.zone || home, names);
                     return !point.clock || entered.allDay ? point.day : T.local(point.at, entered.zone).day;

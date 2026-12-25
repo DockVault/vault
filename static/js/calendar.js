@@ -392,6 +392,8 @@
         const asked = (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey
             && event.key.toLowerCase() === 'z';
         if (!asked || !C.undo || !C.undo.isConnected) return;
+        // Where one writes, the keys take back what was written: that is the browser's, always.
+        if (event.target.closest('input, textarea, select, [contenteditable]')) return;
         event.preventDefault();
         C.undo.click();
     }

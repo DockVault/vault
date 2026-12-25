@@ -113,6 +113,7 @@ END:VALARM""")
     ("DTSTART:20271031T013000Z\nDTEND:20271031T020000Z",
      {"day": "2027-10-31", "clock": "01:30", "zone": "UTC", "minutes": 30}),
     ("DTSTART:20270301T100000Z\nDTEND:20270301T090000Z", "times"),
+    ("DTSTART;VALUE=DATE:20270302\nDTEND;VALUE=DATE:20270301", "times"),
     ("DTSTART:20270230T100000Z", "times"), ("DTSTART:20270301T250000Z", "times"), ("DTSTART:tomorrow", "times"),
     ("DTEND:20270301T090000Z", "times"), ("DTSTART:20270301T100000Z\nDTEND;VALUE=DATE:20270302", "times"),
     ("DTSTART:20270301T100000Z\nDURATION:-PT1H", "times"), ("DTSTART:20270301T100000Z\nDURATION:1 hour", "times"),
@@ -431,6 +432,32 @@ def test_words_that_are_too_long_are_shortened_and_said():
     assert other["title"] == "No title" and other["cut"] is False
 
 
+def test_one_time_that_was_changed_is_one_event_also_where_it_names_the_rule_again():
+    first = "UID:a\nDTSTART:20270301T090000Z\nRRULE:FREQ=WEEKLY;COUNT=3"
+    got = _read(first, "UID:a\nRECURRENCE-ID:20270308T090000Z\nDTSTART:20270309T090000Z\nRRULE:FREQ=WEEKLY;COUNT=3")
+    assert [(one["when"][0]["day"], "rule" in one["when"][0]) for one in got["events"]] == [
+        ("2027-03-01", True), ("2027-03-09", False)]
+
+
+def test_an_old_series_with_what_is_over_goes_as_far_as_a_series_may():
+    """Ten years from its own first time, and not from today."""
+    got = _read("DTSTART;VALUE=DATE:20200301\nRRULE:FREQ=YEARLY", past=True)
+    [one] = got["events"]
+    assert one["when"][0]["day"] == "2020-03-01" and one["last"] == "2029-03-01"
+
+
+def test_one_field_that_is_too_long_is_enough_to_say_so():
+    for long in (f"SUMMARY:{'t' * 301}", f"SUMMARY:One\nLOCATION:{'p' * 501}", f"SUMMARY:One\nDESCRIPTION:{'d' * 12001}"):
+        assert [one["cut"] for one in _read(f"{long}\nDTSTART:20270301T090000Z")["events"]] == [True], long[:12]
+
+
+def test_an_address_the_text_names_already_is_not_added_again():
+    link = "https://example.org/meet"
+    for text, whole in ((f"Come to {link} at nine", f"Come to {link} at nine"), ("Come", f"Come\n\n{link}")):
+        [one] = _read(f"DESCRIPTION:{text}\nURL:{link}\nDTSTART:20270301T090000Z")["events"]
+        assert one["text"] == whole
+
+
 def test_its_words_stay_words_and_hold_nothing_unseen():
     got = _read("SUMMARY:<img src=x onerror=alert(1)>\\n\x00\x1b[31mred\x7f\nDESCRIPTION:a\x08b\tc\n"
                 "URL:javascript:alert(1)\nLOCATION:=cmd|' /C calc'!A0\nDTSTART:20270301T090000Z")
@@ -438,9 +465,9 @@ def test_its_words_stay_words_and_hold_nothing_unseen():
     assert one["title"] == "<img src=x onerror=alert(1)> [31mred" and one["text"] == "ab\tc"
     assert one["place"] == "=cmd|' /C calc'!A0"
     # Half a letter is none, and the event could not be saved with it.
-    broken = _js("out((await read(given.replace('HALF', '\\ud83d'))).events[0].title);",
-                 _file("SUMMARY:x HALF y\nDTSTART:20270301T090000Z"))
-    assert broken == "x \ufffd y"
+    broken = _js("const { title } = (await read(given.replace('HALF', '\\ud83d'))).events[0];"
+                 "out([title, title === 'x \\ufffd y']);", _file("SUMMARY:x HALF y\nDTSTART:20270301T090000Z"))
+    assert broken == ["x \ufffd y", True]          # asked in the page's language: half a letter is lost on the way here
 
 
 def test_a_file_that_is_cut_off_or_nested_wrongly():
