@@ -243,11 +243,12 @@ ones collected on Linux.
 
 **The other browser engines.** The shards install Chromium alone. `browser-engines.yml` installs Firefox and
 WebKit as well and runs `test_ui_crypto_engines.py` in the three, on every run of the Tests workflow; an engine that
-was skipped fails it. What needs Firefox and a vault (the calls between Chromium and Firefox above all) runs in the
-job `firefox` of `tests.yml`, and its calls through a media server in the scenarios; both fail if one of those tests
-was skipped. A new test file that asks for Firefox goes into one of them: `test_browser_engines_contract.py` names it
-until it does. Without Firefox on your machine these tests are skipped, and say so. `test_ui_crypto_engines.py` needs no
-vault, so without a stack run it as that job does:
+was skipped fails it. It then starts a vault and runs `test_ui_notes_encrypted.py` in Firefox and WebKit. What else
+needs Firefox and a vault (the calls between Chromium and Firefox above all) runs in the job `firefox` of `tests.yml`,
+and its calls through a media server in the scenarios; both fail if one of those tests was skipped. A new test file that
+asks for Firefox goes into one of them: `test_browser_engines_contract.py` names it until it does. Without Firefox on
+your machine these tests are skipped, and say so. `test_ui_crypto_engines.py` needs no vault, so without a stack run it
+as that job does:
 
 ```powershell
 python -m playwright install chromium firefox webkit

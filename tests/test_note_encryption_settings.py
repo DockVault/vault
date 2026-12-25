@@ -37,9 +37,9 @@ def _as_shipped(monkeypatch):
     monkeypatch.setattr(nes, "HELD", False)
 
 
-def test_nothing_is_offered_while_the_format_is_not_settled(monkeypatch):
-    """What ships: neither a setting nor a new deployment's first start offers it. Mutation: the hold not asked."""
-    assert HELD_AS_SHIPPED is True
+def test_what_ships_can_offer_it_and_a_build_that_is_held_never_does(monkeypatch):
+    """Held, neither a setting nor a new deployment's first start offers it. Mutation: the hold not asked."""
+    assert HELD_AS_SHIPPED is False
     monkeypatch.setattr(nes, "HELD", True)
     monkeypatch.setattr(settings, "notes_encryption", "offer")
     assert nes.offered() is False

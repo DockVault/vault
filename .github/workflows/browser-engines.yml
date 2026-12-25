@@ -11,6 +11,9 @@ name: Browser engines
 # Playwright's WebKit is not Safari (it runs on another system's cryptography), so Apple's Safari
 # is asked in a job of its own, on a Mac.
 #
+# Notes that are encrypted in the browser are asked of Firefox and WebKit through the whole app, on a
+# vault of their own: the suite's shards ask Chromium.
+#
 # The Tests workflow calls it on every run: a pull request, a push to main or a release line, a
 # release candidate, and inside a release. An engine that is missing, or a test that was skipped,
 # fails here.
@@ -32,7 +35,7 @@ jobs:
   playwright:
     name: Chromium, Firefox and WebKit
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,6 +103,53 @@ jobs:
           python .github/scripts/pytest_result_audit.py webkit-press.xml
           --expected-total 6 --max-skip-ratio 0
 
+      # A vault of this commit, of throwaway credentials, without limits a test would run into.
+      - name: Start a vault for the encrypted notes
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --force-reinstall --require-hashes -r requirements.lock
+          ADMIN_PASSWORD="$(openssl rand -base64 24)"
+          echo "::add-mask::${ADMIN_PASSWORD}"
+          {
+            echo "ENCRYPTION_KEY=$(python -c 'import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())')"
+            echo "JWT_SECRET_KEY=$(openssl rand -hex 32)"
+            echo "VAULT_DB_PASSWORD=$(openssl rand -hex 16)"
+            echo "REDIS_PASSWORD=$(openssl rand -hex 24)"
+            echo "ADMIN_USERNAME=admin"
+            echo "ADMIN_EMAIL=admin@dockvault-ci.com"
+            echo "ADMIN_PASSWORD=${ADMIN_PASSWORD}"
+            echo "API_USE_HTTPS=false"
+            echo "ENVIRONMENT=development"
+            echo "ALLOWED_HOSTS=http://localhost:8200,vault-api"
+            echo "INTERNAL_TLS=off"
+            echo "RATE_LIMIT_LOGIN_ATTEMPTS=2000"
+            echo "RATE_LIMIT_API_DEFAULT=100000"
+            echo "RATE_LIMIT_API_AUTH=100000"
+            echo "RATE_LIMIT_API_POLL=100000"
+          } > .env
+          {
+            echo "VAULT_ADMIN_USER=admin"
+            echo "VAULT_ADMIN_PASS=${ADMIN_PASSWORD}"
+          } >> "$GITHUB_ENV"
+          docker compose up -d --build --wait --wait-timeout 300 || {
+            docker compose ps
+            docker compose logs --no-color --tail=200
+            exit 1
+          }
+
+      - name: Ask Firefox and WebKit about encrypted notes
+        timeout-minutes: 35
+        run: >-
+          python -m pytest tests/test_ui_notes_encrypted.py -k "firefox or webkit" --junitxml=encrypted-notes.xml
+          -o faulthandler_timeout=300
+
+      - name: Refuse an engine that was not asked about the notes
+        run: >-
+          python .github/scripts/pytest_result_audit.py encrypted-notes.xml
+          --expected-total 30 --max-skip-ratio 0
+
       - name: Keep the engines' report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -108,6 +158,7 @@ jobs:
           path: |
             browser-engines.xml
             webkit-press.xml
+            encrypted-notes.xml
           if-no-files-found: warn
           retention-days: 14
 

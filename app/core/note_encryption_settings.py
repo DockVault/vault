@@ -28,9 +28,9 @@ KEYS = (KEY,)
 # "later".
 CHOICE = "notes_encryption_choice"
 
-# While True nothing is encrypted whatever the setting says, and a new deployment starts with "off": the format is not
-# settled yet, and a note written in one that changes could not be opened again.
-HELD = True
+# While True nothing is encrypted whatever the setting says, and a new deployment starts with "off". For a build that
+# must not write encrypted notes; what is encrypted already stays readable and can be saved.
+HELD = False
 
 registry.register(registry.SettingSpec(
     key=KEY, kind="enum", default=OFF, env=KEY, choices=CHOICES, group=GROUP, page=PAGE, since=SINCE,

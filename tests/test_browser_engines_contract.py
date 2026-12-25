@@ -51,7 +51,7 @@ def test_the_tests_workflow_asks_the_engines_on_every_run():
     assert _ENGINES["permissions"] == {"contents": "read"}
     for name, job in _ENGINES["jobs"].items():
         assert not {"if", "needs", "continue-on-error", "permissions", "strategy"} & set(job), name
-        assert job["timeout-minutes"] <= 15 and "secrets" not in str(job), name
+        assert job["timeout-minutes"] <= {"playwright": 60, "safari": 15}[name] and "secrets" not in str(job), name
         # It asks about the commit it was given, and proves that this is the one it has.
         first, second = job["steps"][:2]
         assert first["with"]["ref"] == "${{ inputs.expected_sha || github.sha }}", name
@@ -81,7 +81,8 @@ def test_the_three_engines_are_installed_and_each_is_asked():
     (libraries,) = [step["run"] for step in job["steps"] if "install-deps webkit" in step.get("run", "")]
     assert re.search(r"^for try in 1 2 3; do\n.*^done\necho [^\n]+\nexit 1\n?\Z", libraries, re.M | re.S), libraries
     # The lock pins Playwright, and Playwright the build of each engine.
-    assert _command(job, "pip", "install") == ["python", "-m", "pip", "install", "-r", "tests/requirements-test.lock"]
+    assert _command(job, "pip", "tests/requirements-test.lock") == [
+        "python", "-m", "pip", "install", "-r", "tests/requirements-test.lock"]
     assert re.search(r"^playwright==\d+\.\d+\.\d+$",
                      (ROOT / "tests/requirements-test.lock").read_text(encoding="utf-8"), re.M)
     # With the suite's conftest.py the tests would skip: no vault runs there.
@@ -100,7 +101,33 @@ def test_webkit_is_asked_about_every_test_of_a_press():
         "python", ".github/scripts/pytest_result_audit.py", "webkit-press.xml",
         "--expected-total", str(len(tests)), "--max-skip-ratio", "0"]
     (kept,) = [step["with"]["path"] for step in job["steps"] if "upload-artifact" in step.get("uses", "")]
-    assert kept.split() == ["browser-engines.xml", "webkit-press.xml"]
+    assert kept.split() == ["browser-engines.xml", "webkit-press.xml", "encrypted-notes.xml"]
+
+
+def test_encrypted_notes_are_asked_of_the_two_engines_the_shards_do_not_have():
+    """Through the whole app on a vault of this commit, and as many as the file has: a test that was skipped, or an
+    engine taken off its list, fails the job. The shards run the same file in Chromium."""
+    job, path = _ENGINES["jobs"]["playwright"], "tests/test_ui_notes_encrypted.py"
+    names = [step.get("name", "") for step in job["steps"]]
+    assert names.index("Start a vault for the encrypted notes") > names.index("Refuse an engine that was not asked")
+    # A YAML fold makes one line of the command, so its words are the shell's.
+    asked = _command(job, path)
+    assert asked[:6] == ["python", "-m", "pytest", path, "-k", "firefox or webkit"]
+    assert "--junitxml=encrypted-notes.xml" in asked and "--noconftest" not in asked
+    audit = _command(job, "encrypted-notes.xml")
+    assert audit[-2:] == ["--max-skip-ratio", "0"]
+    tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
+    count = 0
+    for test in tree.body:
+        if isinstance(test, ast.FunctionDef) and test.name.startswith("test_"):
+            cases = 1
+            for mark in test.decorator_list:
+                assert ast.unparse(mark.func) == "pytest.mark.parametrize", test.name
+                cases *= len(mark.args[1].elts)
+            count += cases
+    engines = [node for node in ast.walk(tree) if isinstance(node, ast.keyword) and node.arg == "params"]
+    assert [ast.literal_eval(node.value) for node in engines] == [["chromium", "firefox", "webkit"]]
+    assert audit[audit.index("--expected-total") + 1] == str(2 * count)
 
 
 def test_safari_is_asked_the_page_that_was_just_written():
@@ -268,7 +295,8 @@ def _report(path: Path, tests: int, skipped: int = 0, failures: int = 0) -> None
 ])
 def test_an_engine_that_was_not_asked_fails_the_job(tmp_path, report, status):
     """The job's own command, on a report of each kind."""
-    python, *command = _command(_ENGINES["jobs"]["playwright"], ".github/scripts/pytest_result_audit.py", "3")
+    python, *command = _command(_ENGINES["jobs"]["playwright"], ".github/scripts/pytest_result_audit.py",
+                                "browser-engines.xml")
     assert python == "python" and command[1] == "browser-engines.xml"
     if report is not None:
         _report(tmp_path / "browser-engines.xml", **report)

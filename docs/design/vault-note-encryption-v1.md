@@ -1,8 +1,8 @@
 # Notes encrypted in the browser: the format
 
-**Status: format fixed, not stored yet.** The browser's library (`static/js/ecc_crypto.js`) reads and writes it and the
-vectors in `tests/fixtures/crypto/note-v1/` pin it. The page and the routes for notes are there and held back: nothing
-is encrypted with it until a release turns it on (`HELD` in `app/core/note_encryption_settings.py`).
+**Status: format fixed, in use from 0.42.0 on** where a deployment offers it (`NOTES_ENCRYPTION`) and a person chooses
+it. The browser's library (`static/js/ecc_crypto.js`) reads and writes it and the vectors in
+`tests/fixtures/crypto/note-v1/` pin it.
 
 A note's title and text are encrypted together in the browser, under a new key at every save. That key is wrapped by
 the note's owner for themselves. The server keeps both and can open neither. A public link to a note holds a copy,
