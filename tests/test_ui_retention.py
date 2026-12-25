@@ -57,7 +57,8 @@ def _serve_managed(page: Page, edit):
     def handle(route):
         if route.request.method != "GET":
             return route.continue_()
-        response = route.fetch()
+        # The whole answer, whatever the page has already: what is edited here is not what the vault gave a tag to.
+        response = route.fetch(headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"})
         data = response.json()
         edit(data)
         route.fulfill(response=response, body=json.dumps(data))
