@@ -19,8 +19,8 @@
  *   form      of 'post-quantum': 'choice', 'working', 'again' after a try that failed, or 'unlock' and 'finish',
  *             which ask for the passphrase; of 'file': 'new', 'saved', or 'export', which asks for it too
  *   parts     what became of { key, 'post-quantum', file }: 'done' or 'later'; of the post-quantum key also 'begun',
- *             and 'cannot', whose reason is ``why``; of the file also 'old', saved before the post-quantum key was
- *             made, and 'unknown'
+ *             and 'cannot', whose reason is ``why``; of the file also 'given' to the browser and not yet said to be
+ *             in a safe place, 'old', saved before the post-quantum key was made, and 'unknown'
  *   from      the first day on which the server takes a post-quantum key without being asked, where it has named one
  *   says      { kind, text }: what is about none of the fields
  *   failed    true after a try that failed: what is stored all the same is listed under it (#key-window-stands)
@@ -206,6 +206,8 @@
             file: { done: ['Recovery file', 'Saved. Keep it apart from its passphrase.'],
                 later: ['Recovery file', 'Not saved yet. Without it, nobody can help you if you forget your '
                     + 'passphrase.', 'Save it now'],
+                given: ['Recovery file', 'You have not confirmed yet that the file is in a safe place.',
+                    'Save it again'],
                 old: ['Recovery file', 'The file you saved does not hold your post-quantum key.', 'Save a new one'],
                 unknown: ['Recovery file', 'DockVault does not know whether you saved one.', 'Save one now'] },
         };
@@ -314,12 +316,13 @@
 
         done: (view) => {
             const open = Object.values(view.parts).some(state => state !== 'done');
+            const still = view.parts.file === 'later' ? 'There is no recovery file yet. You can save one'
+                : 'What is still open can be done';
             return {
                 main: view.back || 'Close',
                 body: [heading(open ? 'Your encryption key is ready' : 'Everything is ready'),
-                    words(open ? 'You can use zero-knowledge vaults now. What is still open can be done here, or '
-                        + 'later in the account menu at the top right, under Encryption key.'
-                        : 'You can use zero-knowledge vaults now.'),
+                    words(`You can use zero-knowledge vaults now.${open ? ` ${still} here, or later in the account `
+                        + 'menu at the top right, under Encryption key.' : ''}`),
                     partList(view, 'key-window-done')],
             };
         },

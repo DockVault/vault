@@ -256,7 +256,7 @@ def test_what_is_left_out_can_be_done_from_the_last_step(page: Page, opened):
     opened()
     _to_the_file(page)
     page.click(OTHER)
-    at(page, "done")
+    expect(at(page, "done")).to_contain_text("There is no recovery file yet. You can save one here, or later in the")
     assert _parts(page) == {"key": "done", "post-quantum": "later", "file": "later"}
     page.locator(f"{WINDOW}-done").get_by_role("button", name="Save it now").click()
     at(page, "file", "export")          # the passphrase is not kept to the last step

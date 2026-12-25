@@ -22,7 +22,7 @@ HARNESS = """
 const fs = require('fs'), vm = require('vm');
 const settle = async () => { for (let i = 0; i < 40; i += 1) await new Promise((done) => setImmediate(done)); };
 const later = () => { const it = {}; it.promise = new Promise((yes) => { it.yes = yes; }); return it; };
-const drawn = [], timers = [];
+const drawn = [], timers = [], told = [];
 let act = null;
 const begun = { wait: { state: 'converted' } };      // a post-quantum key that is there and not finished
 const flows = {
@@ -40,7 +40,9 @@ const page = {
     zkPassphraseProblem: () => null, zkFetchPrivateEnvelope: async () => ({}),
     zkRegisterNewKeypair: async (passphrase) => passphrase, apiRequest: async () => ({ has_keypair: true }),
     eccLib: nothing, refreshEncryptionKeyStatus: nothing,
-    showToast: nothing, showInfo: nothing, showError: nothing, showSuccess: nothing, showWarning: nothing,
+    showToast: text => told.push(text), showInfo: text => told.push(text), showError: text => told.push(text),
+    showSuccess: text => told.push(text), showWarning: text => told.push(text),
+    zkHybridRemindOfTheFile: () => told.push('a new file'),
 };
 vm.createContext(page);
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), page);
@@ -130,3 +132,52 @@ def test_an_answer_from_before_does_not_undo_what_the_window_has_seen(second, pa
     assert (out["looks"], out["tries"]) == (2, 2)
     assert out["before"] == part
     assert (out["end"]["at"], out["end"]["parts"]["post-quantum"]) == ("done", part)
+
+
+NO_FILE = (" There is no recovery file yet. You can save one in the account menu at the top right, under Encryption "
+           "key.")
+SET_UP = "Your encryption key is set up. You can use zero-knowledge vaults now." + NO_FILE
+BOTH = "Your encryption key and your post-quantum key are ready." + NO_FILE
+TO_THE_CHOICE = """
+flows.status = async () => ({ wait: { state: 'waiting' } }); flows.mayChooseEarly = async () => true;
+made.yes('secret'); await settle();
+"""
+
+
+@pytest.mark.parametrize("does, says", [
+    ("page.KeyWindow.close(); made.yes('secret'); await settle();", [SET_UP]),
+    (TO_THE_CHOICE + "page.KeyWindow.close(); await settle();", [SET_UP]),
+    (TO_THE_CHOICE + """const added = later(); flows.chooseEarly = async () => {}; flows.setUp = () => added.promise;
+        await press({ press: 'main', choice: 'now' }); page.KeyWindow.close(); added.yes({ state: 'active' });
+        await settle();""", [BOTH]),
+    (TO_THE_CHOICE + "await press({ press: 'main', choice: 'later' }); page.KeyWindow.close(); await settle();", []),
+    (TO_THE_CHOICE + """await press({ press: 'main', choice: 'later' }); await press({ press: 'other' });
+        await press({ press: 'main' });""", []),
+], ids=["the first step at work", "the second step", "the second step at work", "the file's step", "the last step"])
+def test_whoever_closes_the_window_before_the_file_hears_once_that_there_is_none(does, says):
+    """At the file's step and in the last one the window has said so itself. (mutations: nothing said at the close, or
+    said a second time -> red.)"""
+    assert _node(FIRST_STEP + does + "console.log(JSON.stringify(told));") == says
+
+
+def test_somebody_who_has_a_key_already_is_not_told_so():
+    """Whether they saved a file is not known here."""
+    assert _node("keys.open(); await settle(); page.KeyWindow.close(); await settle();"
+                 "console.log(JSON.stringify(told));") == []
+
+
+@pytest.mark.parametrize("then, part", [("", "given"), ("""
+await press({ press: 'part', part: 'post-quantum' }); await press({ press: 'main', current: 'secret' });
+await press({ press: 'other' });""", "old")], ids=["as it is", "a post-quantum key after it"])
+def test_a_file_nobody_has_said_to_be_safe_is_one_that_was_given(then, part):
+    """The page gave it a moment ago. (mutations: "unknown" for it, or a file from before a post-quantum key is not old
+    -> red.)"""
+    assert _node(FIRST_STEP + """
+Object.assign(page, { Blob: class {}, URL: { createObjectURL: () => '', revokeObjectURL: nothing }, document: {
+    createElement: () => ({ click: nothing, remove: nothing }), body: { appendChild: nothing } },
+    zkExportRecoveryKey: async () => ({ text: '{}', fingerprint: 'abc', saved: null }) });
+made.yes('secret'); await settle();
+await press({ press: 'other' });
+await press({ press: 'main', new: 'another', again: 'another' });
+await press({ press: 'later' });
+""" + then + "console.log(JSON.stringify(last().parts.file));") == part

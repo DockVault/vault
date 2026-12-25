@@ -37,6 +37,9 @@
     const NOT_ADDED = 'Your encryption key is ready, but a post-quantum key could not be added to it.';
     const NOT_FINISHED = 'Your post-quantum key is not finished yet.';
     const NOT_YOURS = 'This is not your encryption passphrase. Try again.';
+    const SET_UP = 'Your encryption key is set up. You can use zero-knowledge vaults now.';
+    const NO_FILE = 'There is no recovery file yet. You can save one in the account menu at the top right, under '
+        + 'Encryption key.';
 
     let run = null;     // the window's work, from its opening until it is closed and nothing of it goes on
 
@@ -57,6 +60,7 @@
             working: false,
             drawn: null,
             says: null,             // said with the next step
+            toldOfTheFile: false,   // that there is none yet, by the file's own step or by ready()
             answer: null,
             idle: null,
         };
@@ -108,7 +112,7 @@
             r.passphrase = null;
             r.passphraseMayStay = false;
             clearTimeout(r.idle);
-            if (!r.working) end(r);
+            if (!r.working) over(r);
             refreshEncryptionKeyStatus();
             return;
         }
@@ -118,10 +122,24 @@
         if (answer) answer(did);
     }
 
+    /** Behind a closed window: what there is now, and once that the file is missing, for no page shows it later. */
+    function ready(r, what) {
+        if (r.toldOfTheFile) return;
+        r.toldOfTheFile = true;
+        showSuccess(`${what} ${NO_FILE}`);
+    }
+
+    /** The window is closed, and nothing of it goes on. */
+    function over(r) {
+        const { key, file } = r.parts;
+        end(r);
+        if (key === 'done' && file === 'later') ready(r, SET_UP);
+    }
+
     /** What the person does next. Where the window was closed while something went on, that was the end of it. */
     function pressed(r) {
         if (!r.shown) {
-            end(r);
+            over(r);
             return NEVER;
         }
         return new Promise((resolve) => { r.answer = resolve; });
@@ -241,7 +259,7 @@
             known(r);
             r.parts['post-quantum'] = 'done';
             if (kitSavedAt) r.parts.file = 'done';
-            else if (r.parts.file === 'done') r.parts.file = 'old';
+            else if (r.parts.file === 'done' || r.parts.file === 'given') r.parts.file = 'old';
             return true;
         } finally {
             zkHybridMakingEnds();
@@ -287,9 +305,7 @@
                 r.tries.length = 0;
                 r.parts.key = 'done';
                 refreshEncryptionKeyStatus();
-                if (behind(r) && !r.says) {
-                    showSuccess('Your encryption key is set up. You can use zero-knowledge vaults now.');
-                }
+                if (behind(r) && !r.says) ready(r, SET_UP);
                 await work(r, () => look(r));
                 return undefined;
             }
@@ -346,7 +362,9 @@
                         return undefined;
                     }
                     if (r.passphraseMayStay) r.passphrase = passphrase;     // it was right, and the file needs it
-                    if (behind(r)) zkHybridRemindOfTheFile();
+                    if (behind(r) && r.parts.file === 'later') {
+                        ready(r, 'Your encryption key and your post-quantum key are ready.');
+                    } else if (behind(r)) zkHybridRemindOfTheFile();
                     return undefined;
                 } catch (e) {
                     zkHybridNote('set-up', e);
@@ -379,6 +397,7 @@
 
         async file(r) {
             if (typeof zkHybridFileAsked === 'function') zkHybridFileAsked();
+            if (r.shown) r.toldOfTheFile = true;
             let { says } = r;
             let errors = null;
             r.says = null;
@@ -469,12 +488,14 @@
     async function given(r, { text, fingerprint, lacksKeyInUse, saved }) {
         const name = `dockvault-recovery-key-${fingerprint || 'key'}.json`;
         handOver(name, text);
+        r.parts.file = 'given';
         if (behind(r)) {
             showInfo(`Your browser was given your recovery file, ${name}. Keep it apart from its passphrase.`);
         }
         let safe = false;
-        let says = !lacksKeyInUse ? null : { kind: 'warning', text: 'This recovery file does not hold your post-quantum '
-            + 'key, because your stored encryption key no longer does. Keep your earlier recovery files too.' };
+        let says = !lacksKeyInUse ? null : { kind: 'warning', text: 'This recovery file does not hold your '
+            + 'post-quantum key, because your stored encryption key no longer does. Keep your earlier recovery files '
+            + 'too.' };
         for (;;) {
             show(r, { form: 'saved', file: name, says });
             const got = await pressed(r);
@@ -484,7 +505,7 @@
                 continue;
             }
             if (got.press === 'later') {
-                r.parts.file = safe ? 'done' : 'unknown';
+                r.parts.file = safe ? 'done' : 'given';
                 return undefined;
             }
             if (got.press !== 'main') continue;

@@ -82,7 +82,7 @@ def test_a_set_up_asks_for_the_new_key_only_where_there_can_be_one(page, name, s
     assert got["format"] == ("v2" if rows else "earlier")
     assert got["kit"] == (2 if files else None)
     # The last step names what there is and what there is not.
-    parts = {"key": "done", "file": "done" if acknowledged else "unknown" if files else "later"}
+    parts = {"key": "done", "file": "done" if acknowledged else "given" if files else "later"}
     assert got["parts"] == (parts if name in ("off", "older server")
                             else {**parts, "post-quantum": "done" if rows else "later"})
 
@@ -685,7 +685,7 @@ def test_a_newer_file_is_not_taken_by_an_older_server(page):
 
 
 @pytest.mark.parametrize("name, kit, acknowledged, file", [
-    ("saved", 2, True, "done"), ("held back", 2, True, "done"), ("not saved", 2, False, "unknown"),
+    ("saved", 2, True, "done"), ("held back", 2, True, "done"), ("not saved", 2, False, "given"),
     ("no post-quantum key", 1, False, "done"), ("older server", 1, False, "done"),
     ("key in use missing", 2, False, "old"),
 ])
