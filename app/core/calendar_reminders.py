@@ -13,7 +13,7 @@ Where an event gave the server only its months nobody is reminded.
   the server cannot know their day and does not remind them of it.
 - Once: what is told is written down first (the notice ledger, one row for each person, time and choice) and sent after
   that is saved. Two processes, a restart or a slow minute never tell anybody twice; a process that ends between the
-  two loses the word.
+  two loses the word. That is meant: a reminder is lost rather than sent twice (docs/resource-budgets.md).
 - Not late: after a pause what was missed is told while it is of use: at most LATE after its moment, and not later than
   AFTER_BEGIN after the event began. An event made or moved after its moment is not told: those in it learn that it
   was.

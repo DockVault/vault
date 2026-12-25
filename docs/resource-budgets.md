@@ -1263,3 +1263,14 @@ The harness refuses to report rather than reporting something misleading. It fai
 errors, if a download does not return what was uploaded, if it recorded fewer transfers than it
 started, or if any container yielded too few samples to call anything a peak. Every one of those
 is a state an earlier version printed a confident table for.
+
+## Reminders of events
+
+Once a minute one process looks which events begin so soon that somebody wants to be told. With 500 people reminded of
+events in the same minute, on a vault in 512 MiB, a sign-in meanwhile took 84 ms (half of them) and 369 ms at most,
+against 85 and 270 ms with nothing due. The container held 247 MiB at most, against 238. The first notice went out after
+0.3 seconds and the last after 21: they are spread over the minute on purpose, and have threads of their own.
+
+**A reminder is lost rather than sent twice.** Each is written down in the database before it is sent. A web server that
+ends between the two leaves it unsent, and nothing sends it later. That is the side chosen: sending first and writing
+down afterwards would tell people twice after a restart.
