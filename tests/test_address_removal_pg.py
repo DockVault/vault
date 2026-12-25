@@ -7,6 +7,7 @@ stood there, and VACUUM FULL left them. Each job that takes them out ends with t
 of a table left empty, and of a column whose sample names an address still, they are dropped. An index over a part of a
 column (audit_logs.recorded) has a sample of its own, which goes only with the index: it is built again.
 """
+import re
 import secrets
 import shutil
 import socket
@@ -15,6 +16,7 @@ import threading
 import time
 import uuid
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -35,6 +37,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.docker]
 _PG_NAME = "dvhx-pg-noaddresses-" + secrets.token_hex(4)
 _PG_PW = secrets.token_hex(16)
 NOW = datetime(2026, 12, 25, 9, 0)
+GUIDE = Path(__file__).resolve().parents[1] / "docs" / "guides" / "hardening.md"
 
 
 @pytest.fixture(scope="module")
@@ -214,6 +217,28 @@ def test_one_row_of_the_log_that_holds_an_address_all_the_same_is_found(full, jo
         c.execute(text("UPDATE audit_logs SET ip_address = NULL, recorded = NULL, details = NULL"))
     jobs(gone.run_recorded)
     assert jobs.asked == [1] and jobs.record()["cleared_at"]
+
+
+def test_the_guides_own_lines_list_and_delete_the_events_no_removal_reaches(full, jobs):
+    """One dated far ahead and one with no time: what Settings then say sends the reader to the guide."""
+    look, delete = re.findall(r'-U sftp_user -d sftp_db -c "((?:SELECT|DELETE) [^"]+)"$',
+                              GUIDE.read_text(encoding="utf-8"), re.M)
+    jobs(gone.run_stored)
+    _removed_from_the_audit_log(full)
+    with full.begin() as c:
+        ids = [str(i) for (i,) in c.execute(text("SELECT id FROM audit_logs ORDER BY id LIMIT 2"))]
+        for row_id, at in zip(ids, (datetime(2099, 1, 2, 3, 4), None)):
+            c.execute(text("UPDATE audit_logs SET ip_address = '203.0.113.7', details = '{\"n\" \\: \"203.0.113.7\"}', "
+                           "timestamp = :at WHERE id = :id"), {"at": at, "id": row_id})
+    jobs(gone.run_recorded)
+    assert jobs.asked == [] and jobs.record()["waits"] == [
+        gone.DATED_AHEAD.format(rows=1, latest="2099-01-02 03:04"), gone.UNDATED.format(rows=1)]
+    with full.begin() as c:
+        assert sorted(str(row.id) for row in c.exec_driver_sql(look)) == ids
+        for row_id in ids:
+            assert c.exec_driver_sql(delete.replace("<the id>", row_id)).rowcount == 1
+    jobs(gone.run_recorded)
+    assert jobs.asked == [] and jobs.record()["cleared_at"]
 
 
 def test_the_index_over_the_shortened_addresses_is_built_again_only_where_its_sample_names_one(full, jobs):

@@ -763,16 +763,53 @@ def test_a_row_written_late_into_an_hour_already_gone_through_goes_too(env):
     assert env.get(late).ip_address is None and len(_requests(env)) == 2
 
 
-def test_a_row_no_removal_reaches_is_named_and_asks_for_none(env):
-    """A row with no time is in no hour of the chain. Mutation: a removal asked for all the same, for ever: caught."""
-    _asked(env)
-    undated = env.put(None, ip_address=V4)
+def _with_no_time(env, **values):
+    row_id = env.put(None, **values)
     with env.session() as db:                                             # the column's default would give it one
-        db.query(AuditLog).filter(AuditLog.id == undated).update({AuditLog.timestamp: None})
+        db.query(AuditLog).filter(AuditLog.id == row_id).update({AuditLog.timestamp: None})
         db.commit()
+    return row_id
+
+
+FAR_OFF = datetime(2099, 1, 2, 3, 4)
+
+
+@pytest.mark.parametrize("ahead, undated, waits", [
+    ([{"ip_address": V4}], 0, ["1 events of the activity log dated ahead, the latest 2099-01-02 03:04 UTC: "]),
+    ([], 2, ["2 events of the activity log with no time: "]),
+    # Each once, wherever it names one, and the latest whichever of them comes first.
+    ([{"ip_address": V4, "details": {"client_ip": V4}}, {"ip_address": None, "details": {"client_ip": V4}},
+      {"ip_address": None, "recorded": {"ip": "203.0.113.0/24", "details": {"client_ip": "203.0.113.0/24"}}}], 1,
+     ["3 events of the activity log dated ahead, the latest 2099-01-02 03:04 UTC: ",
+      "1 events of the activity log with no time: "]),
+], ids=["one-ahead", "with-no-time", "both"])
+def test_events_no_removal_reaches_are_named_and_ask_for_none_until_they_are_deleted(env, ahead, undated, waits):
+    """One the clock dated far ahead, and one with no time, which is in no hour of the chain. Settings say how many
+    there are and until when, and the guide what to do: no seal covers them, so the log checks out without them.
+    Mutations: a removal asked for all the same, for ever, and an event counted twice: caught."""
+    _asked(env)
+    rows = [env.put(FAR_OFF - timedelta(days=n), **values) for n, values in enumerate(ahead)]
+    rows += [_with_no_time(env, ip_address=V4) for _ in range(undated)]
     env.passes(24, step=1)
-    assert status(env)["cleared_at"] is None and status(env)["waits"] == [gone.UNREACHED]
-    assert len(_requests(env)) == 1 and _holding_one(env) == [undated]
+    state = status(env)
+    assert state["cleared_at"] is None and len(state["waits"]) == len(waits)
+    for said, begins in zip(state["waits"], waits):
+        assert said.startswith(begins) and "the hardening guide says what to do" in said
+    assert len(_requests(env)) == 1 and sorted(_holding_one(env)) == sorted(rows)
+    with env.session() as db:                                             # by hand, as the guide has it
+        db.query(AuditLog).filter(AuditLog.id.in_(rows)).delete(synchronize_session=False)
+        db.commit()
+    _said_gone_once_it_is(env)
+    assert len(_requests(env)) == 1 and failures(env.verify()) == []
+
+
+def test_an_event_dated_some_hours_ahead_goes_once_its_time_has_come(env):
+    _asked(env)
+    env.put(env.clock() + timedelta(hours=6), ip_address=V4)
+    env.passes(5, step=1)
+    assert "1 events of the activity log dated ahead" in status(env)["waits"][0] and len(_requests(env)) == 1
+    _said_gone_once_it_is(env)
+    assert len(_requests(env)) == 2 and failures(env.verify()) == []
 
 
 def test_the_switch_leaves_the_chains_inputs_as_they_were_while_it_is_off(monkeypatch):

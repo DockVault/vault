@@ -58,7 +58,10 @@ RESTORE_OPEN = ("{step}: a restore of a backup is not finished, and nothing reco
 RESTORED = "in the days after a restore nothing recorded is deleted or changed"
 CHAIN_STOPPED = ("the audit log's integrity chain does not check out ({kind}); the integrity status on the Activity "
                  "page says what to do")
-UNREACHED = "rows of the audit log that no removal reaches hold one: they have no time, or one that is still to come"
+# Events that hold an address and that no removal reaches (_unreached); the hardening guide has each case.
+DATED_AHEAD = ("{rows} events of the activity log dated ahead, the latest {latest} UTC: each goes once its time has "
+               "come, and the hardening guide says what to do where that is far off")
+UNDATED = "{rows} events of the activity log with no time: the hardening guide says what to do"
 AUDIT_WAITS = "the audit log's addresses are being taken out"
 STORED_WAITS = "sessions, counts and notices are being gone through"
 STATISTICS_WAIT = "the database's statistics on the values that were taken out are being made again"
@@ -796,6 +799,14 @@ def _audit_rows_left(p) -> List[str]:
         if db.get_bind().dialect.name == "postgresql":
             db.execute(text(f"SET LOCAL statement_timeout = {_LOOK_SECONDS * 1000}"))
         left = removal.address_left(db, st.view, p.now, removal_scope(st.view.requests[seq])[1])
-    if left is None:
-        return []
-    return [_ask_for_a_removal(p, st) if left else UNREACHED]
+    return [_ask_for_a_removal(p, st)] if left.at is not None else _unreached(left)
+
+
+def _unreached(left) -> List[str]:
+    """The events that hold an address and that no removal reaches (audit_value_removal.Left), in words."""
+    out = []
+    if left.ahead:
+        out.append(DATED_AHEAD.format(rows=left.ahead, latest=left.latest.strftime("%Y-%m-%d %H:%M")))
+    if left.undated:
+        out.append(UNDATED.format(rows=left.undated))
+    return out

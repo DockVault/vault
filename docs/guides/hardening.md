@@ -496,7 +496,19 @@ waits:
   retention counts (`RETENTION_REDUCTION_DELAY_DAYS`) that the vault knows of. Settings and the start's log name the
   day. What is beside sessions, counts and notices goes in the first passes all the same;
 - while the activity log's integrity chain does not check out: the integrity status on the Activity page says what to
-  do.
+  do;
+- for an event dated ahead, because the server's clock was wrong when it was written, until its time has come. Settings
+  say how many there are and name the latest time. Some hours or days need nothing but patience. Where the time is far
+  off, or an event has no time at all, only its deletion by hand ends the wait: make a backup, look at these events,
+  and delete each by its id.
+
+  ```bash
+  docker exec vault-db psql -U sftp_user -d sftp_db -c "SELECT id, timestamp, action, username FROM audit_logs WHERE timestamp IS NULL OR timestamp > now() + interval '1 day'"
+  docker exec vault-db psql -U sftp_user -d sftp_db -c "DELETE FROM audit_logs WHERE id = '<the id>'"
+  ```
+
+  The log still checks out afterwards. Only an event with no time that is older than the integrity chain itself was
+  counted in it, and the check then names it as missing.
 
 **What no switch reaches.** Look after these yourself:
 

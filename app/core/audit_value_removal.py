@@ -49,7 +49,7 @@ from __future__ import annotations
 import time
 import uuid
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional
+from typing import Dict, List, NamedTuple, Optional
 
 from app.core import addresses
 from app.core import audit_chain_format as fmt
@@ -317,25 +317,40 @@ def asked_for_no_addresses(view, request_id) -> Optional[int]:
     return None if seq in view.cancels else seq
 
 
-def address_left(db, view, now: datetime, read_to: datetime) -> Optional[bool]:
-    """Whether a row of audit_logs still holds an address: True when a removal asked for at ``now`` takes one out, False
-    when only rows hold one that none reaches (with no time, or one after this hour), None when no row does. It ends at
-    the first that removal reaches. An address in its own column, or its shortened form, is looked for in the whole
-    table: less than a second for three million rows. One among the details, which takes ten times as long, only in the
-    rows from ``read_to`` on, the end of what the last completed removal read."""
-    from sqlalchemy import or_
+class Left(NamedTuple):
+    """What address_left finds: ``at``, the time of a row that a removal takes the address out of, and no more is known
+    then; or how many rows hold one that no removal reaches: ``ahead`` dated after this hour, the latest at ``latest``,
+    and ``undated`` with no time."""
+    at: Optional[datetime] = None
+    ahead: int = 0
+    latest: Optional[datetime] = None
+    undated: int = 0
+
+
+def address_left(db, view, now: datetime, read_to: datetime) -> Left:
+    """The rows of audit_logs that still hold an address, as Left says it. It ends at the first that a removal asked for
+    at ``now`` reaches. An address in its own column, or its shortened form, is looked for in the whole table: less than
+    a second for three million rows. One among the details, which takes ten times as long, only in the rows from
+    ``read_to`` on, the end of what the last completed removal read."""
+    from sqlalchemy import and_, or_
     from app.core.models import AuditLog as A
     levels, ctx, end = rw.no_address_levels(), rw.Context(), scope_end(now)
-    unreached = False
-    for conditions in ([or_(A.ip_address.isnot(None), A.recorded.op("->>")("ip").isnot(None))],
-                       [*rw.prefilter(A, levels), A.timestamp >= read_to]):
+    ahead, latest, undated = 0, None, 0
+    shortened = A.recorded.op("->>")("ip")
+    for conditions in ([or_(A.ip_address.isnot(None), shortened.isnot(None))],
+                       # Each row once: those above were read whole, their details as well.
+                       [and_(A.ip_address.is_(None), shortened.is_(None)), *rw.prefilter(A, levels),
+                        A.timestamp >= read_to]):
         for row_id, at, values in rw._address_rows(db, *conditions, at_once=500):
             if str(row_id) in view.erased_rows or rw.reduced(values, levels, ctx) is None:
                 continue
-            if at is not None and at < end:
-                return True
-            unreached = True
-    return False if unreached else None
+            if at is None:
+                undated += 1
+            elif at < end:
+                return Left(at=at)
+            else:
+                ahead, latest = ahead + 1, max(at, latest or at)
+    return Left(ahead=ahead, latest=latest, undated=undated)
 
 
 def request_no_addresses(w, *, now: Optional[datetime] = None) -> Optional[dict]:
