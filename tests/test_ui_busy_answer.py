@@ -329,7 +329,9 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     error); the sign-in form, on the one 429 that says many sign-ins come from the network (_whenSignInsAreTaken); and
     _fetchWhenFree, for an upload's requests and the reads of a vault with a password alone. The steps of an account's
     keys wait too, all in one place (afterTheWait), and so does what the page asks as it opens, before a sign-in, on a
-    429 (askAgainWhenTold; brand.js, ask), ten times at most. No other 503 leads to a wait, and nothing after one
+    429 (askAgainWhenTold; brand.js, ask), ten times at most. The page of a link (public-link.js, redeemWhenFree) asks
+    again too, five times at most and after no wait over 30 seconds: a busy answer there has spent no use of the link,
+    and whoever opened it has no account and no other page to go to. No other 503 leads to a wait, and nothing after one
     sends a request again, nor goes round a loop that does, unless the person asks for it. (What a function does with
     an error that one inside it has judged is not read here: for the set-up of an account's key, which looks at what is
     stored after any failure, test_zk_hybrid_page_js.py counts what is sent.)"""
@@ -342,7 +344,7 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
             seen.append((path.name, name, m.group(1)))
             if "setTimeout(" in body or "setInterval(" in body or "_signOutAgain(" in body:
                 resends.add((path.name, name))
-            if m.group(1) == "503" and name != "_fetchWhenFree":
+            if m.group(1) == "503" and name not in ("_fetchWhenFree", "redeemWhenFree"):
                 assert "setTimeout(" not in body and "setInterval(" not in body, (path.name, name)
                 after = body[body.index(m.group(0)):]
                 sends = [s.start() for s in
@@ -350,7 +352,8 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
                 if sends:
                     assert "showConfirm(" in after[:min(sends)], (path.name, name, after[:400])
     assert resends == {("app.js", "_pasteOne"), ("app.js", "_sendSignOut"), ("app.js", "_fetchWhenFree"),
-                       ("app.js", "_whenSignInsAreTaken"), ("brand.js", "ask")}, resends
+                       ("app.js", "_whenSignInsAreTaken"), ("brand.js", "ask"),
+                       ("public-link.js", "redeemWhenFree")}, resends
     assert [s for s in seen if s[1] == "_whenSignInsAreTaken"] == [("app.js", "_whenSignInsAreTaken", "429")]
     # Who asks through it: the two previews, the reads of apiRequest, and the uploads' one way out (_send).
     users = [path.name for path in sorted((ROOT / "static" / "js").glob("*.js"))
@@ -358,6 +361,9 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     assert users == ["app.js"] * 4, users
     assert [s for s in seen if s[1] == "_pasteOne"] == [("app.js", "_pasteOne", "429")]
     assert any(s[2] == "503" for s in seen)          # the scan reads what it is meant to
+    link = strip_comments((ROOT / "static" / "js" / "public-link.js").read_text(encoding="utf-8"))
+    assert "BUSY_RETRIES = 5, BUSY_WAIT_MOST_SECONDS = 30;" in link and link.count("setTimeout(resolve, ") == 1
+    assert "if (!(wait > 0) || wait > BUSY_WAIT_MOST_SECONDS || asked >= BUSY_RETRIES) { return resp; }" in link
     keys = strip_comments((ROOT / "static" / "js" / "zk-hybrid-keys.js").read_text(encoding="utf-8"))
     assert [s for s in seen if s[0] == "zk-hybrid-keys.js"] == [("zk-hybrid-keys.js", "waits", n) for n in ("429", "503")]
     assert keys.count("pause(") == 1, "one place waits"

@@ -21080,6 +21080,48 @@ class _OpenPublicLink(NamedTuple):
     audit: Any
 
 
+def _publiclink_usable(db, token_hash: str, _audit, via: Optional[str] = None):
+    """The public link of ``token_hash`` and its vault, while it may be used; else the uniform 404. Everything but its
+    secret and what it is of (_publiclink_target)."""
+    # Kill switch: turning the feature off stops already-minted links from serving too.
+    blob = _global_settings_blob(db)
+    if not note_link_policy.public_file_links_enabled(blob) \
+            or (via and not note_link_policy.link_terminal_enabled(blob)):
+        _audit("failure", reason="feature_disabled")
+        raise HTTPException(status_code=404, detail="This link is not available.")
+
+    link = db.query(PublicLink).filter(PublicLink.token_hash == token_hash).first()
+    if not link or _notelink_status(link) != "active":
+        _audit("failure", reason="not_available", link_id=(link.id if link else None))
+        raise HTTPException(status_code=404, detail="This link is not available.")
+
+    # Live vault/owner re-validation (revoke of access, vault password added, owner removed → 404).
+    live = _publiclink_resolve_live(db, link)
+    if live is None:
+        _audit("failure", reason="not_available", link_id=link.id)
+        raise HTTPException(status_code=404, detail="This link is not available.")
+    return link, live[0]
+
+
+def _publiclink_target(db, link, vault, _audit):
+    """The file or folder ``link`` is of."""
+    # The target must still exist. A missing target → 404.
+    if link.target_type == "file":
+        # An expired target is gone: the link answers exactly as for a deleted file.
+        found = db.query(File).filter(File.id == link.target_file_id, File.vault_id == vault.id,
+                                      file_expiry.live_clause()).first()
+        if not found or found.password_hash:
+            _audit("failure", reason="not_available", link_id=link.id)
+            raise HTTPException(status_code=404, detail="This link is not available.")
+    else:  # folder
+        found = db.query(Folder).filter(Folder.id == link.target_folder_id,
+                                        Folder.vault_id == vault.id).first()
+        if not found or found.password_hash:
+            _audit("failure", reason="not_available", link_id=link.id)
+            raise HTTPException(status_code=404, detail="This link is not available.")
+    return found
+
+
 async def _publiclink_open(token: str, secret: Optional[str], request, db,
                            via: Optional[str] = None) -> _OpenPublicLink:
     """Every gate of a public file/folder link, in the order each way of using one asks them; the one place that
@@ -21113,25 +21155,8 @@ async def _publiclink_open(token: str, secret: Optional[str], request, db,
 
     _audit = _link_audit(db, "public_link_redeem", "public_link", client_ip, via)
 
-    # Kill switch: turning the feature off stops already-minted links from serving too.
-    blob = _global_settings_blob(db)
-    if not note_link_policy.public_file_links_enabled(blob) \
-            or (via and not note_link_policy.link_terminal_enabled(blob)):
-        _audit("failure", reason="feature_disabled")
-        raise HTTPException(status_code=404, detail="This link is not available.")
-
     token_hash = _publiclink_token_hash(token)
-    link = db.query(PublicLink).filter(PublicLink.token_hash == token_hash).first()
-    if not link or _notelink_status(link) != "active":
-        _audit("failure", reason="not_available", link_id=(link.id if link else None))
-        raise HTTPException(status_code=404, detail="This link is not available.")
-
-    # Live vault/owner re-validation (revoke of access, vault password added, owner removed → 404).
-    live = _publiclink_resolve_live(db, link)
-    if live is None:
-        _audit("failure", reason="not_available", link_id=link.id)
-        raise HTTPException(status_code=404, detail="This link is not available.")
-    vault, _owner = live
+    link, vault = _publiclink_usable(db, token_hash, _audit, via)
 
     if link.secret_kind != "none":
         _refuse_a_locked_link(_publiclink_attempts, token_hash, _audit, link.id)
@@ -21152,21 +21177,7 @@ async def _publiclink_open(token: str, secret: Optional[str], request, db,
         _refuse_a_locked_link(_publiclink_attempts, token_hash, _audit, link.id)
         _publiclink_attempts.forget_own(token_hash, source_of(client_ip))
 
-    # The target must still exist (and, for a folder, resolve its children). A missing target → 404.
-    if link.target_type == "file":
-        # An expired target is gone: the link answers exactly as for a deleted file.
-        found = db.query(File).filter(File.id == link.target_file_id, File.vault_id == vault.id,
-                                      file_expiry.live_clause()).first()
-        if not found or found.password_hash:
-            _audit("failure", reason="not_available", link_id=link.id)
-            raise HTTPException(status_code=404, detail="This link is not available.")
-    else:  # folder
-        found = db.query(Folder).filter(Folder.id == link.target_folder_id,
-                                        Folder.vault_id == vault.id).first()
-        if not found or found.password_hash:
-            _audit("failure", reason="not_available", link_id=link.id)
-            raise HTTPException(status_code=404, detail="This link is not available.")
-    return _OpenPublicLink(link, vault, found, client_ip, _audit)
+    return _OpenPublicLink(link, vault, _publiclink_target(db, link, vault, _audit), client_ip, _audit)
 
 
 def _publiclink_spend(opened: _OpenPublicLink, db) -> str:
@@ -21223,7 +21234,7 @@ async def redeem_public_link(
     GRANT bound to (link, client IP) is returned. Returns file metadata (file link) or the one-level
     listing (folder link)."""
     opened = await _publiclink_open(token, payload.secret if payload else None, request, db)
-    link, vault, _audit = opened.link, opened.vault, opened.audit
+    link, vault, peek = opened.link, opened.vault, bool(getattr(payload, "peek", False))
 
     # Build the response metadata now (no grant yet); a peek returns it without spending a use.
     if link.target_type == "file":
@@ -21232,27 +21243,74 @@ async def redeem_public_link(
                 "file_id": str(f.id)}
     else:
         folder = opened.target
-        child_files = db.query(File).filter(File.vault_id == vault.id,
-                                            File.folder_id == folder.id,
-                                            file_expiry.live_clause()).all()
-        child_dirs = db.query(Folder).filter(Folder.vault_id == vault.id,
-                                             Folder.parent_folder_id == folder.id).all()
-        entries = [{"id": str(d.id), "name": d.name or "", "size": 0, "is_folder": True} for d in child_dirs]
-        entries += [{"id": str(x.id), "name": x.name or "", "size": x.size_bytes or 0,
-                     "is_folder": False} for x in child_files]
-        meta = {"kind": "folder", "name": folder.name or "", "entries": entries}
+        if not long_lists.goes_at_once(db, *_listed_texts(db, vault.id, folder.id)):
+            who = long_lists.Visitor(f"{link.id} {source_of(opened.client_ip)}")
+            db.close()
+            return _publiclink_long_folder(token, who, peek, opened.client_ip)
+        folders, files = (query.all() for query in _rows_in(db, vault.id, folder.id))
+        meta = {"kind": "folder", "name": folder.name or "", "entries": _publiclink_entries(folders, files)}
+    return {**meta, **_publiclink_redeemed(db, opened, peek)}
 
-    if bool(getattr(payload, "peek", False)):
+
+def _publiclink_entries(folders, files) -> list:
+    """What a folder's link shows of what is in it. Names are the Standard vault's in-memory-decrypted plaintext (the
+    ORM load event restores it)."""
+    return ([{"id": str(d.id), "name": d.name or "", "size": 0, "is_folder": True} for d in folders]
+            + [{"id": str(x.id), "name": x.name or "", "size": x.size_bytes or 0, "is_folder": False} for x in files])
+
+
+def _publiclink_redeemed(db, opened: _OpenPublicLink, peek: bool) -> dict:
+    """What stands beside the file or the folder in a redeem's answer. One use is spent for it here, last of all:
+    what is read for the answer is read before it, so no answer "busy" follows a use that is gone."""
+    link_id, beside = opened.link.id, {"message": getattr(opened.link, "message", None) or None,
+                                       "brand": _brand_name(db)}
+    if peek:
         # A visit is not a download: return metadata only, consuming no use and minting no grant.
-        _audit("success", reason="peek", link_id=link.id)
-        return {**meta, "message": getattr(link, "message", None) or None, "brand": _brand_name(db), "grant": None,
+        opened.audit("success", reason="peek", link_id=link_id)
+        return {**beside, "grant": None,
                 "terminal": note_link_policy.link_terminal_enabled(_global_settings_blob(db))}
-
     grant = _publiclink_spend(opened, db)
+    opened.audit("success", link_id=link_id)
+    return {**beside, "grant": grant}
 
-    # Names are the Standard vault's in-memory-decrypted plaintext (the ORM load event restores it).
-    _audit("success", link_id=link.id)
-    return {**meta, "message": getattr(link, "message", None) or None, "brand": _brand_name(db), "grant": grant}
+
+LINKED_FOLDER_TOO_LONG = ("This folder is too large to be shown here. The person who sent you the link can share a "
+                          "smaller one.")
+
+
+def _publiclink_long_folder(token: str, who, peek: bool, client_ip: str):
+    """The answer of redeem_public_link for a folder of many files (app/core/long_lists.py), whose secret was right.
+    Whether the link may still be used is asked again in every part. The use is spent once the whole list is there, so
+    a vault that was too busy, a folder too long to be shown and a visitor who left meanwhile cost the link nothing."""
+    token_hash = _publiclink_token_hash(token)
+    written = JsonList()
+
+    def let_in(session):
+        audit = _link_audit(session, "public_link_redeem", "public_link", client_ip)
+        link, vault = _publiclink_usable(session, token_hash, audit)
+        folder = _publiclink_target(session, link, vault, audit)
+        return vault.id, folder.id, _OpenPublicLink(link, vault, folder, client_ip, audit)
+
+    def rows(session, of):
+        for table, (query, texts) in zip((Folder, File), _listed_texts(session, *of[:2])):
+            for one, version, size in query.with_entities(table.id, long_lists.version_of(table),
+                                                          long_lists.bytes_of(*texts)).yield_per(1000):
+                yield (table, one), version, size
+
+    def read(session, of, ids):
+        folders, files = (_still_in(session, table, [one for its, one in ids if its is table], *of[:2])
+                          for table in (Folder, File))
+        key = {str(one): (its, one) for its, one in ids}
+        return {key[entry["id"]]: entry for entry in _publiclink_entries(folders, files)}
+
+    def redeem(session, of):
+        opened = of[2]
+        written.goes_in({"kind": "folder", "name": opened.target.name or ""}, "entries",
+                        _publiclink_redeemed(session, opened, peek))
+
+    # Everybody the link lets in sees every row of the one folder it is of: nothing else decides (let_in).
+    return long_lists.WholeList(who, let_in, rows, read, written, last=redeem, too_long=LINKED_FOLDER_TOO_LONG,
+                                view=lambda session, of: of[:2])
 
 
 @app.post("/p/{token}", openapi_extra={"requestBody": {"required": True, "content": {

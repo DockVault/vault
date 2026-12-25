@@ -336,7 +336,9 @@ def _code(fn):
 
 
 def test_the_page_and_the_terminal_ask_a_link_through_the_same_functions():
-    page, terminal = _code(api.redeem_public_link), _code(api.download_from_a_terminal)
+    # The page's route, and what it answers a short and a long folder with.
+    page = "\n".join(map(_code, (api.redeem_public_link, api._publiclink_redeemed, api._publiclink_long_folder)))
+    terminal = _code(api.download_from_a_terminal)
     for shared in ("_publiclink_open(", "_publiclink_spend("):
         assert page.count(shared) == 1 and terminal.count(shared) == 1, shared
     assert terminal.count("_serve_public_link_download(") == 1

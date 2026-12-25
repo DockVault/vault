@@ -291,9 +291,12 @@ def test_the_page_downloads_by_navigation_and_never_into_its_own_memory():
 def test_a_download_click_redeems_for_real_then_starts_the_download():
     code = _code(PAGE_JS)
     body = code[code.index("function download(fileId, btn) {"):code.index("function fileRow(")]
-    assert body.count("redeem(false)") == 1 and "redeem(true)" not in body
+    assert body.count("redeemWhenFree(false, ") == 1 and "redeem(" not in body and "WhenFree(true" not in body
     assert body.count("startDownload(fileId, data.grant);") == 1
-    assert body.index("redeem(false)") < body.index("startDownload(fileId, data.grant);")
+    assert body.index("redeemWhenFree(false, ") < body.index("startDownload(fileId, data.grant);")
     # The listing and the unlock only ever peek.
     rest = code.replace(body, "")
-    assert "redeem(false)" not in rest and rest.count("redeem(true)") == 2
+    assert "WhenFree(false" not in rest and rest.count("redeemWhenFree(true, stillComing)") == 2
+    # One function asks, with what it was given, again too while the vault is busy.
+    for once in ("return redeem(peek)", "return redeemWhenFree(peek, waiting, asked + 1);"):
+        assert rest.count(once) == 1, once

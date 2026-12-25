@@ -57,6 +57,30 @@
     });
   }
 
+  // A vault that is busy answers 503 and when to ask again (Retry-After). Nothing was spent then, so the page asks
+  // again by itself; `waiting` is told at the first such answer. The last one is the caller's.
+  var BUSY_RETRIES = 5, BUSY_WAIT_MOST_SECONDS = 30;
+
+  function redeemWhenFree(peek, waiting, asked) {
+    asked = asked || 0;
+    return redeem(peek).then(function (resp) {
+      var wait = resp.status === 503 ? Number(resp.headers.get("Retry-After")) : 0;
+      if (!(wait > 0) || wait > BUSY_WAIT_MOST_SECONDS || asked >= BUSY_RETRIES) { return resp; }
+      if (!asked) { waiting(); }
+      return new Promise(function (resolve) {
+        setTimeout(resolve, wait * 1000 * (1 + Math.random() / 2));
+      }).then(function () { return redeemWhenFree(peek, waiting, asked + 1); });
+    });
+  }
+
+  function stillComing() {
+    hide("secret-form");
+    $("loading").textContent = "The service is busy. This page opens as soon as it answers.";
+    show("loading");
+  }
+
+  var TOO_LONG = "This folder is too large to be shown here. The person who sent you the link can share a smaller one.";
+
   function promptSecret(secretKind, errorText) {
     hide("loading"); hide("content"); hide("notice");
     $("secret-label").textContent = secretKind === "pin"
@@ -110,6 +134,7 @@
   function refusedText(status) {
     if (status === 429) { return "Too many attempts. Please wait a minute and try again."; }
     if (status === 503) { return "The service is busy. Please try again shortly."; }
+    if (status === 413) { return TOO_LONG; }
     return "That file is no longer available.";
   }
 
@@ -120,7 +145,7 @@
     errBox.classList.add("hidden");
     hide("refused");
     btn.disabled = true;
-    redeem(false).then(function (resp) {
+    redeemWhenFree(false, function () { btn.textContent = "Waiting\u2026"; }).then(function (resp) {
       if (resp.status !== 200) {
         errBox.textContent = refusedText(resp.status);
         errBox.classList.remove("hidden");
@@ -134,6 +159,7 @@
       errBox.textContent = "Network error. Please try again.";
       errBox.classList.remove("hidden");
     }).then(function () {
+      btn.textContent = "Download";
       // Kept off for a moment, so a double click does not spend a second use on the same file.
       setTimeout(function () { btn.disabled = false; }, 1500);
     });
@@ -240,6 +266,7 @@
     }
     if (resp.status === 429) { notice("Too many attempts. Please wait a few minutes and try again."); return; }
     if (resp.status === 404) { notice("This link is not available. It may have expired, been used up, or been revoked."); return; }
+    if (resp.status === 413) { notice(TOO_LONG); return; }
     if (resp.status === 503) { notice("The service is temporarily unavailable. Please try again shortly."); return; }
     notice("Something went wrong opening this link.");
   }
@@ -249,7 +276,7 @@
     var btn = $("secret-submit"); var input = $("secret-input");
     secret = input.value;
     btn.disabled = true;
-    redeem(true).then(handle)
+    redeemWhenFree(true, stillComing).then(handle)
       .catch(function () { notice("Network error. Please try again."); })
       .then(function () { btn.disabled = false; });
   }
@@ -260,7 +287,7 @@
     $("secret-form").addEventListener("submit", submitSecret);
     // First try with no secret: a public link renders immediately; a protected one returns 401 with
     // its secret_kind and we prompt (no use consumed, no failed attempt recorded).
-    redeem(true).then(handle).catch(function () { notice("Network error. Please try again."); });
+    redeemWhenFree(true, stillComing).then(handle).catch(function () { notice("Network error. Please try again."); });
   }
 
   if (document.readyState === "loading") {

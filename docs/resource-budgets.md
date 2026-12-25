@@ -625,6 +625,15 @@ of their names and descriptions, the sealed ones too. Its vaults come in the sam
 that an unchanged list is recognised by its ETag. A right that is given or taken away while the list is made counts for
 all of it.
 
+The folder a public link is of is such a list too, for whoever has the link, without an account
+(`POST /public-links/{token}/redeem`). It is counted for the link and the address together: many can sit behind one
+address, and one of them does not keep a link's other visitors out. The visitors of all links together have half of
+the 16 MB, one answer above 4 MB at a time (beside one of somebody signed in where the memory allows both) and the
+place of one account in the lines, so whoever is signed in waits for one of them at most. Their longest list is half as
+long as that of somebody signed in; a longer one is answered 413 with the reason `too_long`. The use of the link is
+spent once the whole list is there, before its first byte: an answer "busy" or "too long" and a visitor who leaves
+meanwhile cost the link nothing.
+
 The page does not ask for the open folder again while its last question waits, and after an answer that took long it
 leaves the same folder alone for ten times as long.
 

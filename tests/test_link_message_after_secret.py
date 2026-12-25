@@ -25,6 +25,20 @@ def _function(name):
 ASKED_IN = {"redeem_public_link": "_publiclink_open", "redeem_note_link": "redeem_note_link"}
 
 
+# And where a public link's message is answered: a short folder's or a file's in the route, a long folder's in the
+# function that makes its list, both through the one that spends the use.
+ANSWERED_IN = {"redeem_public_link": ("_publiclink_redeemed", "_publiclink_long_folder")}
+
+
+def _calls(fn, names):
+    return [n for n in ast.walk(fn) if isinstance(n, ast.Call) and ast.unparse(n.func) in names]
+
+
+def _answers(fn):
+    return [n for n in ast.walk(fn) if isinstance(n, ast.Dict)
+            and any(isinstance(k, ast.Constant) and k.value == "message" for k in n.keys)]
+
+
 def _secret_block(route):
     """The `if link.secret_kind != "none":` block of the redeem route: what is answered before the secret."""
     blocks = [n for n in ast.walk(_function(ASKED_IN[route])) if isinstance(n, ast.If)
@@ -56,8 +70,14 @@ def test_the_message_is_answered_only_after_the_secret_block(route):
                     and n.value == "message"], ASKED_IN[route]
         (call,) = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and ast.unparse(n.func) == ASKED_IN[route]]
         asked = call.end_lineno
-    late = [n for n in ast.walk(fn) if isinstance(n, ast.Dict)
-            and any(isinstance(k, ast.Constant) and k.value == "message" for k in n.keys)]
+    late = _answers(fn)
+    if route in ANSWERED_IN:
+        redeemed, long_folder = ANSWERED_IN[route]
+        assert _answers(_function(redeemed)) and not _answers(_function(long_folder)) and not late
+        late = _calls(fn, ANSWERED_IN[route])
+        assert len(late) == 2 and len(_calls(_function(long_folder), (redeemed,))) == 1
+        # Nothing else in the file answers it.
+        assert len(_calls(ast.parse(SOURCE), (redeemed,))) == 2 and len(_calls(ast.parse(SOURCE), (long_folder,))) == 1
     assert late, route
     for d in late:
         # A peek of a link with no secret answers the message too; it sits after the secret block as well.

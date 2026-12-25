@@ -626,7 +626,7 @@ SERVICE = _code((ROOT / "app" / "services" / "vault_service.py").read_text(encod
 
 # (source, function head, how many times it must consult the rule)
 _READ_PATHS = [
-    (API, "def _rows_in(", 1),                      # what a folder holds, for its list
+    (API, "def _rows_in(", 1),                      # what a folder holds, for its list and a link's page
     (API, "async def _serve_file(", 1),             # the body of both the download and the preview route
     (API, "async def get_file_info(", 1),
     (API, "async def preview_render_file(", 1),
@@ -634,8 +634,7 @@ _READ_PATHS = [
     (API, "async def move_file_endpoint(", 1),
     (API, "async def delete_file(", 1),              # an expired file answers 404 here too
     (API, "async def create_public_link(", 1),
-    (API, "async def _publiclink_open(", 1),        # a file target, for each way of using a link
-    (API, "async def redeem_public_link(", 1),      # a folder's children
+    (API, "def _publiclink_target(", 1),            # a file target, for each way of using a link
     (API, "async def _serve_public_link_download(", 1),   # the download route's body, for both grant forms
     (API, "async def create_share(", 1),
     (API, "def _claim_resolved_share(", 1),
@@ -657,6 +656,19 @@ def test_each_read_path_consults_the_rule(src, head, times):
     body = _function(src, head)
     uses = body.count("file_expiry.live_clause()") + body.count("file_expiry.is_expired(")
     assert uses == times, f"{head.strip()} consults file expiry {uses} time(s), expected {times}"
+
+
+def test_a_links_page_takes_a_folders_files_from_the_path_that_consults_the_rule():
+    """At once or in parts, what a link to a folder shows comes from _rows_in, above, and a part asks once more; and
+    every way of using a link finds what it is of through _publiclink_target."""
+    assert _function(API, "async def redeem_public_link(").count("in _rows_in(db, vault.id, folder.id)") == 1
+    parts = _function(API, "def _publiclink_long_folder(")
+    assert "_listed_texts(session, *of[:2])" in parts and "_still_in(session, table, " in parts
+    assert "File)" not in parts.replace("(Folder, File)", "")
+    assert "_rows_in(db, vault_id, folder_uuid)" in _function(API, "def _listed_texts(")
+    assert _function(API, "def _still_in(").count("file_expiry.is_expired(row)") == 1
+    assert "_publiclink_target(db, link, vault, _audit)" in _function(API, "async def _publiclink_open(")
+    assert "_publiclink_target(session, link, vault, audit)" in parts
 
 
 def test_a_shares_card_takes_its_names_from_the_paths_that_consult_the_rule():

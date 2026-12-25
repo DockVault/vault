@@ -211,6 +211,7 @@ class JsonList:
     def __init__(self, shape=(ITEMS,)):
         self._begin, self._end = _around_the_items(self.text(shape).decode("utf-8"))
         self._pieces, self._piece, self._empty = [], bytearray(self._begin), True
+        self._around = b"", b""
 
     def text(self, item) -> bytes:
         """What ``item`` is in the answer."""
@@ -235,8 +236,15 @@ class JsonList:
             self._pieces.append(bytes(self._piece))
             self._piece.clear()
 
+    def goes_in(self, before: dict, name: str, after: dict) -> None:
+        """The list is not the whole answer but ``name`` in an object, between ``before`` and ``after``."""
+        first, rest = self.text({**before, name: None}), self.text(after)
+        self._around = first[:-len(b"null}")], b"," + rest[1:] if after else b"}"
+
     def _all(self) -> List[bytes]:
-        return [*self._pieces, bytes(self._piece + self._end)]
+        first, rest = self._around
+        pieces = [*self._pieces, bytes(self._piece + self._end + rest)]
+        return [first, *pieces] if first else pieces
 
     def answer(self) -> Response:
         return InPieces(self._all())

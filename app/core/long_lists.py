@@ -67,6 +67,7 @@ TAKEN_BYTES = 32 * KiB
 TOGETHER = 16 * 1024 * KiB
 ONE_ACCOUNT = 4 * 1024 * KiB
 OPEN_OF_ONE = 3                                          # a page asks for its three lists at once
+NOT_SIGNED_IN = TOGETHER // 2                            # of TOGETHER, for all lists of links' visitors (Visitor)
 MOST_WAITING_OF_ONE = 16
 WAIT_SECONDS = 20.0
 STILL_SECONDS = 60.0
@@ -106,6 +107,15 @@ def parts_of(rows: Sized) -> List[Tuple[list, int]]:
 def _json(value) -> bytes:
     """As the server's other answers are written (starlette's JSONResponse)."""
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
+class Visitor(str):
+    """The account of somebody who is not signed in: a link, and the address it is opened from. All of them together
+    stand in the lines as one account does and have a part of the room, so those who are signed in keep the rest."""
+
+
+def _whose(account: str) -> str:
+    return "visitors" if isinstance(account, Visitor) else account
 
 
 class GoingOut:
@@ -182,6 +192,7 @@ class Lists:
     def __init__(self, places: Optional[Callable[[], forms_in_memory.FormsInMemory]] = None):
         self._places = places or forms_in_memory.forms
         self._making = asyncio.Lock()
+        self._visitors = asyncio.Lock()                  # one of them alone stands in the line for it
         self._makers = {}                                # account -> [its own turn, how many wait for it or have it]
         self._out: List[GoingOut] = []
         self._line: List[tuple] = []                     # (account, size, its event), the first to come first
@@ -189,23 +200,32 @@ class Lists:
         self._turns = 0
 
     def _of(self, account: str) -> List[GoingOut]:
-        return [out for out in self._out if out.account == account]
+        return [out for out in self._out if account in (out.account, _whose(out.account))]
 
     def _its_account_lets(self, account: str, size: int) -> bool:
         mine = self._of(account)
         return not mine or (len(mine) < OPEN_OF_ONE and sum(out.size for out in mine) + size <= ONE_ACCOUNT)
 
-    def _fits(self, size: int, without: Sequence[GoingOut] = ()) -> bool:
-        """Whether there is room for ``size`` more, ``without`` some of those that are on their way."""
-        out = [one.size for one in self._out if one not in without]
-        if size > ONE_ACCOUNT and any(one > ONE_ACCOUNT for one in out):
+    def _fits(self, account: str, size: int, without: Sequence[GoingOut] = ()) -> bool:
+        """Whether there is room for ``size`` more of ``account``, ``without`` some of those that are on their way. Of
+        the large ones there is one at a time, and beside it one of a visitor where this vault can hold both."""
+        out = [(isinstance(one.account, Visitor), one.size) for one in self._out if one not in without]
+        visitor = isinstance(account, Visitor)
+        if size > ONE_ACCOUNT:
+            large = [(theirs, one) for theirs, one in out if one > ONE_ACCOUNT]
+            if any(theirs == visitor for theirs, _ in large):
+                return False
+            if large and (most := most_at_once()) is not None and size + sum(one for _, one in large) > most:
+                return False
+        if visitor and sum(min(one, ONE_ACCOUNT) for theirs, one in [*out, (True, size)] if theirs) > NOT_SIGNED_IN:
             return False
-        return sum(min(one, ONE_ACCOUNT) for one in [*out, size]) <= TOGETHER
+        return sum(min(one, ONE_ACCOUNT) for _, one in [*out, (visitor, size)]) <= TOGETHER
 
     def _next(self) -> Optional[tuple]:
         """Whose turn it is, of those there is room for: ``min`` keeps the first to come among equals."""
-        return min((me for me in self._line if self._its_account_lets(me[0], me[1]) and self._fits(me[1])),
-                   default=None, key=lambda me: (len(self._of(me[0])), self._served.get(me[0], 0)))
+        return min((me for me in self._line if self._its_account_lets(me[0], me[1]) and self._fits(me[0], me[1])),
+                   default=None, key=lambda me: [at for one in (_whose(me[0]), me[0])
+                                                 for at in (len(self._of(one)), self._served.get(one, 0))])
 
     def others_wait_for(self, out: GoingOut) -> bool:
         """Whether somebody else waits for whom ``out`` has to go."""
@@ -214,23 +234,27 @@ class Lists:
 
     def _to_go_for(self, account: str, size: int) -> List[GoingOut]:
         """Those that have to go for ``account`` to have room for ``size``: of the others' that are taken too slowly
-        the slowest, and no more than it needs. None where all of them would not do."""
-        slow, go = sorted((one for one in self._out if one.account != account and one.is_slow()), key=GoingOut.pace), []
-        while slow and not self._fits(size, go):
+        the slowest, and no more than it needs. None where all of them would not do, and for a visitor none of somebody
+        who is signed in."""
+        slow, go = sorted((one for one in self._out if one.account != account and one.is_slow()
+                           and (isinstance(one.account, Visitor) or not isinstance(account, Visitor))),
+                          key=GoingOut.pace), []
+        while slow and not self._fits(account, size, go):
             go.append(slow.pop(0))
-        if not self._fits(size, go):
+        if not self._fits(account, size, go):
             return []
         for one in go[::-1]:                             # a larger one that came after it may do alone
             without_it = [other for other in go if other is not one]
-            if self._fits(size, without_it):
+            if self._fits(account, size, without_it):
                 go = without_it
         return go
 
     def _served_now(self, account: str) -> None:
         self._turns += 1
-        self._served[account] = self._turns
-        self._served.move_to_end(account)
-        if len(self._served) > _REMEMBERED:
+        for one in (account, _whose(account)):
+            self._served[one] = self._turns
+            self._served.move_to_end(one)
+        while len(self._served) > _REMEMBERED:
             self._served.popitem(last=False)
 
     def _wake(self) -> None:
@@ -277,7 +301,7 @@ class Lists:
     @contextlib.asynccontextmanager
     async def _turn(self, account: str):
         """Around the making of one part, one at a time in the process. Of one account one alone stands in the line for
-        it, so many lists of one person come between two of another as one would."""
+        it, so many lists of one person come between two of another as one would. So do those of all visitors."""
         its = self._makers.setdefault(account, [asyncio.Lock(), 0])
         if its[1] > MOST_WAITING_OF_ONE:
             raise hash_slots.Busy("too many long lists of one account waited to be made")
@@ -287,6 +311,8 @@ class Lists:
                 try:
                     async with asyncio.timeout(WAIT_SECONDS):
                         await has.enter_async_context(its[0])
+                        if isinstance(account, Visitor):
+                            await has.enter_async_context(self._visitors)
                         await has.enter_async_context(self._making)
                 except TimeoutError:
                     raise hash_slots.Busy("no turn came to make a part of a long list") from None
@@ -491,6 +517,11 @@ def _on_its_own_session(work, *args):
 # answer of its own. One that is more than this vault could ever hold (most_at_once) is not made at all, and is told
 # so (TooLong) while its rows are counted. A list of at most AT_ONCE_ROWS rows and SHORT_BYTES of names is answered
 # on the event loop, as it always was.
+#
+# The folder a link is of is such a list for whoever has the link, without an account (Visitor). Counted are the link
+# and the address together: many may sit behind one address, and one of them must not keep a link's other visitors out.
+# All visitors together have half of the room, one large list at a time and in the lines the place of one account, and
+# their longest list is half as long. So however many addresses ask, somebody who is signed in waits for one of them.
 
 AT_ONCE_ROWS = 100
 LOOKS = 4
@@ -629,6 +660,8 @@ class WholeList(Response):
     made while somebody might see more must not be sent once they may see less.
     ``beside(session, who)``: items after those of the rows, which are not in the database; asked before the last look,
     so that what becomes a row meanwhile is not missing from both.
+    ``last(session, who)``: what is done once the whole list is made and before its first byte, and may commit: where
+    the list costs somebody something, it costs them nothing until it is there.
     All raise what the route would. ``too_long``: what somebody is told whose list this vault can never hold (TooLong).
     ``written`` puts the items together and gives the answer
     (app/core/response_hash_utils.py). The route closes its own session: nothing of it may be used in any of them, which
@@ -636,15 +669,18 @@ class WholeList(Response):
 
     def __init__(self, account, let_in: Callable, rows: Callable, read: Callable, written,
                  beside: Optional[Callable] = None, lists: Optional[Lists] = None, *, view: Callable,
-                 too_long: str = TOO_LONG):
+                 too_long: str = TOO_LONG, last: Optional[Callable] = None):
         super().__init__()
-        self._account, self._let_in, self._rows, self._read = str(account), let_in, rows, read
+        self._account = account if isinstance(account, Visitor) else str(account)
+        self._let_in, self._rows, self._read, self._last = let_in, rows, read, last
         self._written, self._beside = written, beside or (lambda session, who: [])
         self._lists = lists or _of_this_process()
         self._view, self._seen = view, None                # what every text that is kept was made under
         self._made = {}                                    # key -> (the version its text is of, the text or None)
         self._bytes = 0                                    # of those texts
         self._too_long, self._most = too_long, most_at_once()
+        if self._most is not None and isinstance(account, Visitor):
+            self._most //= 2                               # the other half is for those who are signed in
 
     async def __call__(self, scope, receive, send) -> None:
         gone = asyncio.ensure_future(_left(receive))
@@ -652,6 +688,9 @@ class WholeList(Response):
             text = await self._step(functools.partial(_on_its_own_session, self._size), 0, gone)
             async with self._lists.going_out(self._account, text, gone) as out:
                 await self._make_all(out, gone)
+                if self._last is not None:
+                    _go_on(gone)
+                    await off_loop.run_to_end(functools.partial(_on_its_own_session, self._at_the_end))
                 answer = self._written.answer()
                 if isinstance(answer, InPieces):
                     await answer(scope, receive, send, out)
@@ -725,6 +764,9 @@ class WholeList(Response):
             text = None if item is None else self._written.text(item)
             self._bytes += len(text or "") - len(self._made.get(key, (None, None))[1] or "")
             self._made[key] = (version, text)
+
+    def _at_the_end(self, session) -> None:
+        self._last(session, self._let_in(session))
 
     def _look(self, last: bool) -> Optional[list]:
         """The rows as they stand now, where too much of them is missing still; None once all is put together."""
