@@ -398,7 +398,7 @@
 
     const stillOpen = (into) => isOpenVault(into.vault) && (state.currentFolderId || null) === (into.folderId || null);
 
-    async function paste(entries, into, settled) {
+    async function paste(entries, into, settled, underWay = () => {}) {
         const failures = [];
         let going = [];
         await learn();
@@ -428,6 +428,7 @@
                 + 'again.');
             return { begun: 0, failures };
         }
+        if (files.length) underWay();                  // allowed and begun; the answer comes once they are through
         return { begun: files.length ? await uploadFiles(files) : 0, failures };
     }
 

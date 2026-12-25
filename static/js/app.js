@@ -7924,6 +7924,7 @@ async function toggleVaultFavorite(vaultId) {
 // the chooser is replaced by a static note but the (hidden) select still carries
 // the effective 'zero_knowledge' value.
 function effectiveVaultType() {
+    if (createVaultFor) return 'zero_knowledge';
     const grp = document.getElementById('vault-type-group');
     const sel = document.getElementById('vault-type');
     if (!grp || grp.style.display === 'none') return 'standard';
@@ -7954,18 +7955,21 @@ function syncCreateVaultForm() {
     // constraint validation (a too-short value on a display:none, non-focusable input
     // would otherwise silently block "Create Vault") and is never submitted.
     if (pwInput) pwInput.disabled = isZk;
-    if (hierWrap) hierWrap.style.display = isZk ? '' : 'none';
+    if (hierWrap) hierWrap.style.display = isZk && !createVaultFor ? '' : 'none';
     // Zero-knowledge: the name is sealed in the browser, so surface the non-secret "label" field
     // (shown while locked, in the password's place below the typed fields) and say so under the
     // name. The name's help line is always one line, so the switch moves nothing that holds text.
     const labelGroup = document.getElementById('vault-label-group');
     const zkNameHelp = document.getElementById('vault-name-zk-help');
     const nameLabel = document.getElementById('vault-name-label');
-    if (labelGroup) labelGroup.style.display = isZk ? '' : 'none';
-    if (zkNameHelp) zkNameHelp.textContent = isZk
-        ? 'Encrypted in your browser; unseen by the server.'
-        : 'Readable by the server, which shows it to members.';
-    if (nameLabel) nameLabel.textContent = isZk ? 'Vault Name (encrypted)' : 'Vault Name';
+    if (labelGroup) labelGroup.style.display = isZk && !createVaultFor ? '' : 'none';
+    if (zkNameHelp) zkNameHelp.textContent = createVaultFor
+        ? 'Only you and the people you add can see it.'
+        : isZk
+            ? 'Encrypted in your browser; unseen by the server.'
+            : 'Readable by the server, which shows it to members.';
+    if (nameLabel) nameLabel.textContent = createVaultFor ? 'Name of the new vault'
+        : isZk ? 'Vault Name (encrypted)' : 'Vault Name';
 }
 
 // The create-vault size hint, with the "you can change this later" clause only for a reader who
@@ -8078,7 +8082,24 @@ async function renderVaultSizeAvailability(noteId, inputEl, excludeVaultId, base
     if (inputEl) inputEl.max = String(Math.max(0.1, availGb));
 }
 
-async function showCreateVault() {
+// What the window makes a vault for, where "Share" on a file of a zero-knowledge vault opened it (shareInNewVault):
+// {name, size, made}. It then asks for a name and a size only. Null for any other new vault.
+let createVaultFor = null;
+
+function _createVaultWords() {
+    const modal = document.getElementById('create-vault-modal');
+    const own = createVaultFor;
+    modal.querySelector('.modal-header h3').textContent = own ? 'Share this file' : 'Create New Vault';
+    modal.querySelector('button[type="submit"]').textContent = own ? 'Continue' : 'Create Vault';
+    document.getElementById('vault-desc').closest('.form-group').style.display = own ? 'none' : '';
+    const about = document.getElementById('create-vault-about');
+    about.hidden = !own;
+    about.textContent = own ? `A copy of "${own.name}" goes into a new vault, and next you choose the people for it. `
+        + 'Only you and they can open it. The file you have here stays as it is.' : '';
+}
+
+async function showCreateVault(options) {
+    createVaultFor = (options && options.forFile) || null;
     // Clear whatever a previous, abandoned open left behind. Only a SUCCESSFUL create reset the
     // form, so cancelling and reopening used to show the old name, description and password.
     // reset() restores the markup defaults (the size input's own value attribute among them), so
@@ -8096,6 +8117,9 @@ async function showCreateVault() {
     const choice = document.getElementById('vault-type-choice');
     const forcedNote = document.getElementById('vault-type-forced-note');
 
+    _createVaultWords();
+    if (createVaultFor && !await _newVaultForAFile()) { createVaultFor = null; return; }
+
     // Reset to the fail-safe default (standard only, real chooser, no notes) so a
     // re-open never inherits a previous session's forced/hidden state.
     if (sel) { sel.disabled = false; sel.value = 'standard'; }
@@ -8103,7 +8127,9 @@ async function showCreateVault() {
     if (forcedNote) forcedNote.style.display = 'none';
     if (note) note.style.display = 'none';
 
-    if (grp) {
+    if (createVaultFor) {
+        if (grp) grp.style.display = 'none';                // it is of one kind, whatever else may be made here
+    } else if (grp) {
         try {
             const f = await apiRequest('/zk-enabled', { silent: true });
             setZkIdleLockMinutes(f && f.zk_idle_lock_minutes);  // keep the idle-lock policy fresh
@@ -8160,6 +8186,10 @@ async function showCreateVault() {
     // under the default would leave the form refusing to submit with nothing said.
     const sizeInput = document.getElementById('vault-size-gb');
     if (sizeInput) sizeInput.value = String(CREATE_VAULT_PREFILL_GB);
+    if (sizeInput && createVaultFor) {                       // that file and a tenth over, where it is a large one
+        const needs = Math.ceil((createVaultFor.size || 0) / GIB_BYTES * 11) / 10;
+        if (needs > CREATE_VAULT_PREFILL_GB) sizeInput.value = String(needs);
+    }
     renderVaultSizeAvailability('vault-size-avail', sizeInput, null, createVaultSizeHintBase())
         .then(() => clampVaultSizePrefill(sizeInput))
         .catch(() => {});
@@ -8170,6 +8200,53 @@ async function showCreateVault() {
     document.getElementById('create-vault-modal').classList.add('active');
 }
 
+// Whether a zero-knowledge vault may be made here at all, asked before the window opens for a file; it says so if not.
+async function _newVaultForAFile() {
+    try {
+        const f = await apiRequest('/zk-enabled', { silent: true });
+        const allowed = Array.isArray(f && f.allowed_vault_types) ? f.allowed_vault_types : [];
+        if (f && (f.zero_knowledge_enabled || f.must_use_zk) && f.max_zk_vaults !== 0
+                && (!allowed.length || allowed.includes('zero_knowledge'))) {
+            document.getElementById('vault-name').value = createVaultFor.name.replace(/(.)\.[^.]{1,8}$/, '$1');
+            return true;
+        }
+        showError('Sharing this file takes a new vault for it, and a vault of that kind cannot be made here. '
+            + 'An administrator can tell you more.');
+    } catch (e) {
+        showError(`Could not begin to share the file: ${(e && e.message) || 'no answer'}. Try again.`);
+    }
+    return false;
+}
+
+// Share a file of a zero-knowledge vault. What such a file is encrypted with opens its whole vault, so a person is
+// never given one file of it: a copy goes into a vault of its own, and the people are added there.
+function mayShareInNewVault() {
+    const v = state.currentVault;
+    return isZkVault(v) && !v.room_id && !isScopedTemp && hasPermission('VAULT_CREATE')
+        && vaultCapAllowed('file.download') && !viaShareViewOnly(v);
+}
+
+function shareInNewVault(id, name) {
+    const entry = _stagedEntry(id, name, 'file', 'copy');
+    return showCreateVault({ forFile: { name, size: entry.size, made: (vault) => _fileIntoNewVault(entry, vault) } });
+}
+
+async function _fileIntoNewVault(entry, vault) {
+    const missed = (why) => showError(`The new vault is there, but "${entry.name}" is not in it: ${why}`);
+    try {
+        await openVault(vault.id);
+        const here = state.currentVault && String(state.currentVault.id) === String(vault.id);
+        const into = here ? _pasteInto() : null;
+        if (!into) { missed('it could not be opened just now. Copy the file into it with Copied Items.'); return; }
+        // The people are chosen while the copy runs: a large file takes minutes, and shows in the uploads as any other.
+        const choose = () => { if (isOpenVault(into.vault)) openVaultGrantModal({ sharing: entry.name }); };
+        const { failures } = await BetweenVaults.paste([entry], into, () => {}, choose);
+        if (failures.length) missed(failures[0].slice(entry.name.length + 2));
+    } catch (e) {
+        missed((e && e.message) || 'the copy could not begin.');
+    }
+}
+
 document.getElementById('create-vault-form').addEventListener('submit', async (e) => {
     e.preventDefault();
 
@@ -8178,6 +8255,7 @@ document.getElementById('create-vault-form').addEventListener('submit', async (e
     const password = document.getElementById('vault-password').value;
     const vaultType = effectiveVaultType();
     const sizeGb = parseFloat(document.getElementById('vault-size-gb').value);
+    const forFile = createVaultFor;
 
     try {
         const payload = {
@@ -8342,6 +8420,7 @@ document.getElementById('create-vault-form').addEventListener('submit', async (e
         document.getElementById('create-vault-form').reset();
         window.VaultGroups?.unfold(created && created.group);      // so that the vault just made is seen
         loadVaults();
+        if (forFile) forFile.made(created);
     } catch (error) {
         showError(isCodedCryptoError(error)
             ? safeMessageForCode(error.code, 'unlock')
@@ -18801,6 +18880,7 @@ function fileActionButtons(item, canWrite, opts) {
         `<button type="button" class="action-btn action-more" data-action="more" aria-haspopup="menu" aria-expanded="false" aria-label="More actions" title="More actions">${iconSvg('more', 'icon-sm')}</button>`,
     ];
     if (vaultShareable()) buttons.push(btn(isFolder ? 'share-folder' : 'share-file', 'link', 'Share'));
+    else if (!isFolder && mayShareInNewVault()) buttons.push(btn('share-in-vault', 'link', 'Share'));
     if (!isFolder && vaultCapAllowed('file.download')) buttons.push(btn('download', 'download', 'Download'));
     return buttons.join('');
 }
@@ -18944,6 +19024,7 @@ function runFileAction(action, id, name) {
     else if (action === 'rename-file' || action === 'rename-folder') renameVaultItem(id, name, action === 'rename-folder' ? 'folder' : 'file');
     else if (action === 'delete-file' || action === 'delete-folder') deleteVaultItem(id, name, action === 'delete-folder' ? 'folder' : 'file');
     else if (action === 'share-file' || action === 'share-folder') openCreateShareModal(action === 'share-folder' ? 'folder' : 'file', id, name);
+    else if (action === 'share-in-vault') shareInNewVault(id, name);
     else if (action === 'publiclink-file' || action === 'publiclink-folder') openPublicFileLink((state.currentVault || {}).id, action === 'publiclink-folder' ? 'folder' : 'file', id, name);
     else if (action === 'file-info') openFileInfo(id, name);
     else if (action === 'copy-sha256') copyFileHash(id, name);
@@ -19052,6 +19133,7 @@ function openContextMenu(item, x, y, opener) {
         if (_mayStage(item, 'copy')) add(clipHas ? 'Add to copy list' : 'Copy', 'copy', 'copy-file');
         if (canWrite && vaultCapAllowed('file.delete')) add(clipHas ? 'Add to move list' : 'Move', 'move', 'move-file');
         if (vaultShareable()) add('Share', 'link', 'share-file');
+        else if (mayShareInNewVault()) add('Share', 'link', 'share-in-vault');
         if (state._pflEnabled && vaultShareable()) add('Public link', 'globe', 'publiclink-file');
         else if (pflFeatureOn && vaultShareable()) add('Public link', 'globe', null, false, true, pflHintTitle);
         if (canDownload) add('Download', 'download', 'download');
@@ -19275,10 +19357,10 @@ function _ciCurrentPath() {
     return ['Root'].concat((state.currentPath || []).map(f => f.name || '…')).join(' / ');
 }
 
-function stageForMoveCopy(id, name, type, action, opts) {
-    const clip = _moveCopyClip();
+// An item of the open vault as Copied Items keeps it, and as between-vaults.js takes it.
+function _stagedEntry(id, name, type, action) {
     const src = (state.currentFiles || []).find(e => e.id === id) || {};
-    const meta = {
+    return {
         id, name, type, action, sealed: isZkVault(state.currentVault),
         sourceVaultId: state.currentVaultId,
         sourceVaultName: vaultDisplayName(state.currentVault) || '',
@@ -19288,6 +19370,11 @@ function stageForMoveCopy(id, name, type, action, opts) {
         modified: src.modified || null,
         mime: src.mime_type || '',
     };
+}
+
+function stageForMoveCopy(id, name, type, action, opts) {
+    const clip = _moveCopyClip();
+    const meta = _stagedEntry(id, name, type, action);
     // Re-staging the same item refreshes its action + metadata; keepAfter resets to the action's
     // default (copy keeps so you can paste into many folders; move leaves once relocated).
     const existing = clip.find(e => e.id === id);
@@ -29034,10 +29121,15 @@ function onVaultGrantSearchInput() {
     vaultGrantSearchTimer = setTimeout(runVaultGrantSearch, 250);
 }
 
-async function openVaultGrantModal() {
+async function openVaultGrantModal(options) {
     if (!state.currentVault) return;
     const modal = document.getElementById('vault-grant-modal');
     if (!modal) return;
+    const sharing = (options && options.sharing) || null;     // the file this vault was made for, a moment ago
+    const about = document.getElementById('vault-grant-about');
+    about.hidden = !sharing;
+    about.textContent = sharing ? `Choose who can open "${sharing}". It is being copied into this new vault, which `
+        + 'holds nothing else. You can add more people later, or take somebody out again.' : '';
     document.getElementById('vault-grant-search').value = '';
     vaultGrantSearchSeq++;   // invalidate any in-flight search from a previous open
     vaultGrantState.excluded = null;   // not known yet who has access: nobody is offered before it is
@@ -29050,7 +29142,7 @@ async function openVaultGrantModal() {
     const levelSel = document.getElementById('vault-grant-level');
     const mgrOpt = levelSel ? levelSel.querySelector('option[value="manage"]') : null;
     if (mgrOpt) mgrOpt.hidden = !isOwnerOrAdmin;
-    if (levelSel && levelSel.value === 'manage' && !isOwnerOrAdmin) levelSel.value = 'read';
+    if (levelSel && (sharing || (levelSel.value === 'manage' && !isOwnerOrAdmin))) levelSel.value = 'read';
     modal.classList.add('active');
     try {
         // Non-admins can't read the admin-only /users list; the recipient picker searches the
@@ -33682,7 +33774,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Create vault button
     const createVaultBtn = document.getElementById('create-vault-btn');
     if (createVaultBtn) {
-        createVaultBtn.addEventListener('click', showCreateVault);
+        createVaultBtn.addEventListener('click', () => showCreateVault());
     }
     
     // Generate temp creds button — opens the validity/expiry chooser modal

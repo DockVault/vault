@@ -3681,6 +3681,7 @@
                         </div>
                         <form id="create-vault-form" autocomplete="off" method="post">
                             <div class="modal-body">
+                                <p class="text-secondary mb-md" id="create-vault-about" hidden></p>
                                 <!-- The type comes first, so the form below it is laid out before anything is
                                      typed: switching the type changes only what follows the size field, and
                                      never moves a field that already holds text (the name's label says whether
@@ -4613,6 +4614,7 @@
                         <button class="close-modal-btn modal-close" aria-label="Close">×</button>
                     </div>
                     <div class="modal-body">
+                        <p class="text-secondary mb-md" id="vault-grant-about" hidden></p>
                         <div class="grant-toolbar">
                             <div class="toolbar-search">
                                 <svg class="icon icon-sm"><use href="#i-search"/></svg>
@@ -5020,8 +5022,8 @@
     <!-- What the page has in place of a vault's password; app.js uses it as it loads. -->
     <script src="/static/js/vault-receipts.js?v=20261226a" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
     <script src="/static/js/side-menu.js?v=20261226a" integrity="sha384-OH+uNCxqkQ/8/6xkaI2ywoDkG5pYM3xPhndrQvjqOVAhLx3BZxUqNdoL1nHH0MdA"></script>
-    <script src="/static/js/app.js?v=20261228a" integrity="sha384-KFDAaQltz2q+K/PuMjZ29Hrh2jY0hLKntGW0bfj5vc+tJdWCtstgXut7Esmdgy5o"></script>
-    <script src="/static/js/between-vaults.js?v=20261225a" integrity="sha384-dDf44mTEnQv0teVmpaZSZ0qaKPQQa/nqtsuLT+NAWiwuWyw0TKWWySI8ewFTAuEz"></script>
+    <script src="/static/js/app.js?v=20261228a" integrity="sha384-JhgW6VUgAtGRmUySPj1WsFrQnEzz1Fytey/rPp3h56XVmgx4DUo1VarRy3pRZebr"></script>
+    <script src="/static/js/between-vaults.js?v=20261225a" integrity="sha384-zjZhxIEXHsUIwJcqCpODzNGBHt0D1qhmQfUdUf4828i4ZEqiSfnfHnUrtLZyKscc"></script>
     <script src="/static/js/follow.js?v=20261228a" integrity="sha384-mswvtxgQU/AkiGE0lGoHQH0NjmvbjvT83zT5zB/FoFUxzAqHSS/BhfofMnsA89Mx"></script>
     <script src="/static/js/dashboard-actions.js?v=20261228a" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
     <script src="/static/js/session-watch.js?v=20261228a" integrity="sha384-L2hnPmYmDJQTOdukGLd4AUXumhOXTJ0UlxNVrh5yPdDEh5R5NUyga5XTayB1pjuP"></script>
