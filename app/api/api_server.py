@@ -20339,8 +20339,9 @@ def _may_extend(db, current_user, owner_id) -> bool:
 
 
 async def _in_a_worker_thread(db, fn, /, *args):
-    """``fn(*args)``, a route's work on its database session ``db`` that waits for row locks, in a worker thread, as
-    the sign-in renewal waits for its turn: a wait for a lock never holds the event loop. Run to its end once started.
+    """``fn(*args)``, a route's work on its database session ``db`` that waits for row locks or reads a whole table, in
+    a worker thread, as the sign-in renewal waits for its turn: it never holds the event loop. Run to its end once
+    started.
     When it raises, ``db`` is rolled back in that thread first, so no lock it took outlives it."""
     from starlette.concurrency import run_in_threadpool
 
@@ -36288,23 +36289,21 @@ async def get_dashboard_stats(
     """
     Get dashboard statistics (admin only).
     """
+    # Every file is read for this: once for both numbers, and never on the event loop.
+    return await _in_a_worker_thread(db, _dashboard_stats, db)
+
+
+def _dashboard_stats(db) -> DashboardStats:
     from app.core.models import Vault, File, ActiveSession
     from sqlalchemy import func
-    
-    total_users = db.query(func.count(User.id)).scalar()
-    total_vaults = db.query(func.count(Vault.id)).scalar()
-    total_files = db.query(func.count(File.id)).scalar()
-    total_storage = db.query(func.sum(File.size_bytes)).scalar() or 0
-    active_sessions = db.query(func.count(ActiveSession.id)).filter(
-        ActiveSession.is_active == True
-    ).scalar()
-    
+
+    total_files, total_storage = db.query(func.count(File.id), func.sum(File.size_bytes)).one()
     return DashboardStats(
-        total_users=total_users,
-        total_vaults=total_vaults,
+        total_users=db.query(func.count(User.id)).scalar(),
+        total_vaults=db.query(func.count(Vault.id)).scalar(),
         total_files=total_files,
-        total_storage_bytes=total_storage,
-        active_sessions=active_sessions
+        total_storage_bytes=total_storage or 0,
+        active_sessions=db.query(func.count(ActiveSession.id)).filter(ActiveSession.is_active == True).scalar()
     )
 
 
@@ -36877,8 +36876,8 @@ async def get_monitoring_metrics(
         from app.core import live_feed as _live_feed
         live_sockets = _live_feed.stats()
 
-        # Total files
-        total_files = db.query(func.count(File.id)).scalar() or 0
+        # Total files: each is counted, so not on the event loop.
+        total_files = await _in_a_worker_thread(db, lambda: db.query(func.count(File.id)).scalar()) or 0
         
         metrics_data = {
             "activeUsers": active_users,

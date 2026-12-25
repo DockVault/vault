@@ -7,6 +7,8 @@ Every list is made here as a short one is; those that are made in a thread once 
 at a time (tests/test_made_aside.py).
 tests/test_lists_constant_pg.py does the same on PostgreSQL, with the plans of the indexes and the storage sums.
 """
+import asyncio
+import json
 import re
 import uuid
 from collections import Counter
@@ -179,3 +181,32 @@ def test_a_page_of_events_about_fifty_vaults_takes_as_many_statements_as_one_abo
         assert body.count(b'"Vault ') == limit, body[:600]
         counts[limit] = len(seen)
     assert counts[5] == counts[50], counts
+
+
+@pytest.mark.parametrize("path", ("/dashboard/stats", "/api/monitoring/metrics"))
+def test_what_reads_every_file_reads_them_once_and_not_on_the_event_loop(deployment, path):
+    """Both routes count every file of the deployment, and the first adds up their sizes. Nobody else waits for it:
+    not a request that is answered meanwhile. (mutation: counted in the route itself)"""
+    d, on_the_loop = deployment, []
+    now = datetime.utcnow()
+    with d.engine.begin() as c:
+        for size in (3, 4):
+            d._ins(c, "files", name=f"f{size}", original_name=f"File {size}", vault_id=d.group_vault, size_bytes=size,
+                   storage_path=f"p{size}", is_encrypted=True, created_at=now, updated_at=now)
+
+    def record(_conn, _cursor, statement, *_a):
+        if "FROM files" in statement:
+            try:
+                asyncio.get_running_loop()
+                on_the_loop.append(True)
+            except RuntimeError:
+                on_the_loop.append(False)
+    sa.event.listen(d.request_engine, "before_cursor_execute", record)
+    try:
+        status, _headers, body, *_ = lw.answer(d, d.admin, "GET", path)
+    finally:
+        sa.event.remove(d.request_engine, "before_cursor_execute", record)
+    said = json.loads(body)
+    assert status == 200 and said.get("total_files", said.get("totalFiles")) == 2
+    assert said.get("total_storage_bytes", 7) == 7
+    assert on_the_loop == [False]
