@@ -309,7 +309,7 @@ def test_an_administrators_account_keeps_the_stricter_password_attempt_limit_whe
 def test_an_administrators_own_permissions_say_what_this_surface_grants(on, monkeypatch):
     from app.api import api_server
     admin = _admin(id=uuid.uuid4(), email=None)
-    monkeypatch.setattr(endpoint_permissions, "get_user_permissions", lambda user_id, db: [])
+    monkeypatch.setattr(endpoint_permissions, "granted_groups", lambda user_id, db: [])
 
     def granted():
         return run_coroutine(api_server.get_user_permissions(admin.id, current_user=admin, db=_Rows(admin))).granted_groups
