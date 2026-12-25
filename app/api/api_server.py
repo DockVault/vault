@@ -23980,17 +23980,18 @@ async def list_my_shares(
     return _long_list_of_shares(
         request, who, lambda session: given(session).with_entities(Share.id, long_lists.version_of(Share)).all(),
         lambda session, ids: {uuid.UUID(card["id"]): card
-                              for card in _my_shares(session, _these(given(session), Share, ids))})
+                              for card in _my_shares(session, _these(given(session), Share, ids))},
+        view=long_lists.its_own)
 
 
-def _long_list_of_shares(request, who, ids, cards):
+def _long_list_of_shares(request, who, ids, cards, *, view):
     """The answer of a list of the account ``who`` whose cards are ``cards(session, ids)``, {id: card}, of the ids and
     versions ``ids(session)`` (app/core/long_lists.py). Their names are of vaults that are not zero-knowledge, so none
-    is long. Whether the session still stands is asked before each part."""
+    is long. ``view`` as there. Whether the session still stands is asked before each part."""
     return long_lists.WholeList(
         who, lambda session: _user_for_token(_bearer_credentials(request).credentials, session, let_in_before=True),
         lambda session, _user: [(*one, 0) for one in ids(session)],
-        lambda session, _user, some: cards(session, some), JsonList())
+        lambda session, _user, some: cards(session, some), JsonList(), view=view)
 
 
 def _my_shares(db: Session, shares) -> list:
@@ -24399,11 +24400,24 @@ async def list_shared_with_me(
 
     def ids(session):
         _gids, claimed, pushed = _shares_to(session, who)
-        claims = claimed.with_entities(ShareClaim.id, Share.id, long_lists.version_of(ShareClaim, Share)).all()
-        have = {share for _claim, share, _version in claims}
-        return ([((ShareClaim, claim), version) for claim, _share, version in claims]
+        now = datetime.utcnow()                             # a share that has run out names nothing any more
+        claims = claimed.with_entities(ShareClaim.id, Share.id, long_lists.version_of(ShareClaim, Share),
+                                       Share.expires_at).all()
+        have = {share for _claim, share, _version, _until in claims}
+        return ([((ShareClaim, claim), f"{version} {until is not None and until <= now}")
+                 for claim, _share, version, until in claims]
                 + [((Share, one), version) for one, version in
                    pushed.with_entities(Share.id, long_lists.version_of(Share)) if one not in have])
+
+    def offers(session, _user):
+        """What decides, beside the shares, which of those addressed to them are offered: their departments, and how
+        the vaults and files stand (_shared_available_dict)."""
+        from sqlalchemy import and_
+        gids, _claimed, pushed = _shares_to(session, who)
+        stand = pushed.order_by(None).outerjoin(Vault, Vault.id == Share.vault_id).outerjoin(
+            File, and_(Share.target_type == "file", File.id == Share.target_file_id, file_expiry.live_clause())
+        ).with_entities(Vault.id, Vault.is_active, Vault.type, Vault.password_hash.is_(None), File.id).distinct()
+        return sorted(gids), {tuple(one) for one in stand}
 
     def cards(session, some):
         gids, claimed, pushed = _shares_to(session, who)
@@ -24414,7 +24428,7 @@ async def list_shared_with_me(
         return {key[card["claim_id"] or card["share_id"]]: card for card in _shares_received(
             session, who, gids, [found[one] for one in wanted if one in found],
             _these(pushed, Share, [one for of, one in some if of is Share]))}
-    return _long_list_of_shares(request, who, ids, cards)
+    return _long_list_of_shares(request, who, ids, cards, view=offers)
 
 
 def _shares_to(db: Session, who):
@@ -24743,7 +24757,7 @@ def _answer_long(db, name: str, query, model, texts, page, as_rows, account_id, 
         there = {row.id: row for row in query.with_session(session).order_by(None).filter(model.id.in_(ids))}
         return as_rows(session, [there[one] for one in ids if one in there])
     return long_lists.answer(db, name, [tuple(row) for row in rows], read, rest, account_id,
-                             ended=asked_in and asked_in.ended)
+                             ended=asked_in and asked_in.ended, view=long_lists.its_own)
 
 
 def _get_owned_note(db, current_user, note_id):
@@ -28615,7 +28629,23 @@ async def list_vault_files(
         with _listing_refusals():
             return _uploads_under_way(session, *who)
 
-    return long_lists.WholeList(account, admitted, rows, read, ItemsWithETag(request), beside=under_way)
+    return long_lists.WholeList(account, admitted, rows, read, ItemsWithETag(request), beside=under_way,
+                                view=lambda session, who: _listed_as(session, *who))
+
+
+def _listed_as(db, vault, user, vault_id, folder_uuid) -> tuple:
+    """What decides which of a folder's rows ``user`` is shown, and what of them and beside them (_listed_items), but
+    the rows themselves: how much of the vault their credential or share is for, and the way to it; whether they are a
+    member; and by what rule a member is told who changed a file."""
+    from app.core.temp_scope import scope_ids
+    from app.services.vault_service import _scope_nav_folder_ids
+    scope, member, way, named = scope_ids(user, vault_id), _member_grade_principal(user, vault_id), None, None
+    if scope is not None:
+        scope = {kind: sorted(map(str, ids or ())) for kind, ids in scope.items()}
+        way = folder_ancestry(db, vault_id, folder_uuid), _scope_nav_folder_ids(db, vault_id, scope)
+    if member:
+        named = contacts.names_shown_by(db, user, contacts.policy(db), scope=_directory_search_scope(db))
+    return str(vault.owner_id), scope, way, member, named
 
 
 def _still_in(db, table, ids, vault_id, folder_uuid) -> list:

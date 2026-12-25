@@ -41,7 +41,7 @@ def _body(sent):
 
 def _whole(rows, read, account="ada", lists=None):
     return ll.WholeList(account, lambda s: None, lambda s, who: [(key, "", size) for key, size in rows],
-                        lambda s, who, keys: read(keys), R.JsonList(), lists=lists)
+                        lambda s, who, keys: read(keys), R.JsonList(), lists=lists, view=ll.its_own)
 
 
 @pytest.fixture
@@ -142,9 +142,34 @@ def test_a_page_of_a_long_list_says_how_many_there_are(world, monkeypatch):
 
 def test_the_answer_hands_on_whether_the_session_ended():
     db = SimpleNamespace(close=lambda: None)
-    long = ll.answer(db, "notes", _rows(3, ll.SHORT_BYTES), lambda s, ids: [], {}, "ada", ended=lambda: True)
+    long = ll.answer(db, "notes", _rows(3, ll.SHORT_BYTES), lambda s, ids: [], {}, "ada", ended=lambda: True,
+                     view=ll.its_own)
     with pytest.raises(ConnectionError):
         run_coroutine(_sent(long))
+
+
+def test_a_list_sent_as_it_is_made_ends_where_who_sees_what_of_it_changes(no_database):
+    """Busy before its first byte, and broken off after: a part that is sent cannot be taken back."""
+    seen, db = ["much"], SimpleNamespace(close=lambda: None)
+
+    def ask(read):
+        seen[0] = "much"
+        return ll.answer(db, "notes", _rows(3, ll.PART_BYTES), read, {}, "ada", view=lambda session: seen[0])
+    whole = run_coroutine(_sent(ask(lambda s, ids: [{"id": i} for i in ids])))
+    assert len(json.loads(_body(whole))["notes"]) == 3
+    waited = ask(None)
+    seen[0] = "little"
+    with pytest.raises(hash_slots.Busy):
+        run_coroutine(_sent(waited))
+    parts = []
+
+    def narrowed(_session, ids):
+        parts.append(ids)
+        seen[0] = "little"
+        return [{"id": i} for i in ids]
+    with pytest.raises(ConnectionError):
+        run_coroutine(_sent(ask(narrowed)))
+    assert len(parts) == 1
 
 
 @pytest.mark.parametrize("route", ("list_notes", "list_received_notes", "list_note_links"))
@@ -374,7 +399,7 @@ def test_who_waits_for_room_keeps_no_rows(no_database):
     async def go():
         lists._out = [ll.GoingOut(lists, "ada", 1) for _ in range(3)]
         long = [ll.WholeList("ada", lambda s: None, lambda s, who: Rows([(1, "", 1)]), lambda s, who, keys: {1: 1},
-                             R.JsonList(), lists=lists) for _ in range(5)]
+                             R.JsonList(), lists=lists, view=ll.its_own) for _ in range(5)]
         waiting = [asyncio.ensure_future(_sent(one)) for one in long]
         while len(lists._line) < 5:
             await asyncio.sleep(0.01)

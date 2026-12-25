@@ -690,6 +690,25 @@ def emails_shown(db, viewer, member_ids, pol: Policy, *, scope: Optional[str] = 
     return shown
 
 
+def _names_everyone(viewer, pol: Policy, scope: Optional[str]) -> bool:
+    return (_acts_as_admin(viewer) or pol.contacts_only or pol.discovery == OFF
+            or (pol.discovery == PREFIX and scope != "same_department"))
+
+
+def names_shown_by(db, viewer, pol: Policy, *, scope: Optional[str] = None):
+    """What names_shown goes by on the side of ``viewer``, to compare with another time: the policy, whom they have as
+    a contact and their departments; None where it names everyone."""
+    if _names_everyone(viewer, pol, scope):
+        return None
+    from sqlalchemy import case, or_
+    from app.core.models import Contact, user_groups
+    other = case((Contact.user_a_id == viewer.id, Contact.user_b_id), else_=Contact.user_a_id)
+    return (pol, scope, str(viewer.role),
+            sorted(str(r[0]) for r in db.query(other).filter(
+                or_(Contact.user_a_id == viewer.id, Contact.user_b_id == viewer.id))),
+            sorted(str(r[0]) for r in db.query(user_groups.c.group_id).filter(user_groups.c.user_id == viewer.id)))
+
+
 def names_shown(db, viewer, member_ids, pol: Policy, *, scope: Optional[str] = None):
     """Whose usernames a vault's member list shows ``viewer`` (ids as strings), or None for everyone's. Every member's,
     as always, but one whom ``viewer`` could give a vault's access by their account id (reach_conditions, as a grant
@@ -701,9 +720,7 @@ def names_shown(db, viewer, member_ids, pol: Policy, *, scope: Optional[str] = N
     temporary credential has no contacts."""
     from sqlalchemy import and_, func, not_, or_
     from app.core.models import User
-    if _acts_as_admin(viewer):
-        return None
-    if pol.contacts_only or pol.discovery == OFF or (pol.discovery == PREFIX and scope != "same_department"):
+    if _names_everyone(viewer, pol, scope):
         return None
     ids = _read_ids(member_ids)
     if not ids:

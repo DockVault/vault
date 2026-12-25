@@ -369,6 +369,7 @@ def test_the_requests_own_session_is_closed_only_for_a_long_list(monkeypatch):
             self.closed += 1
     db = Db()
     short = ll.answer(db, "notes", _rows(3, 10), lambda session, ids: [(session is db, i) for i in ids],
-                      {"total": 3}, "ada")
+                      {"total": 3}, "ada", view=ll.its_own)
     assert short == {"notes": [(True, 0), (True, 1), (True, 2)], "total": 3} and not db.closed
-    assert isinstance(ll.answer(db, "notes", _rows(3, ll.SHORT_BYTES), None, {}, "ada"), ll.LongList) and db.closed == 1
+    assert isinstance(ll.answer(db, "notes", _rows(3, ll.SHORT_BYTES), None, {}, "ada", view=ll.its_own), ll.LongList)
+    assert db.closed == 1

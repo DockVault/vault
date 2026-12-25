@@ -1,0 +1,266 @@
+"""Who sees what of a long list is that of its one moment too (WholeList, app/core/long_lists.py), on a real PostgreSQL.
+
+What decides it is no row of the list: a temporary credential's scope, a share, a membership, a setting. The texts are
+made at different moments, so one that was made while somebody saw more must not be sent once they see less, though its
+own row never changed; and one left out while they saw less must be there once they see all of it again. So each is
+changed here at a given moment of the making, and what the client gets must be, byte for byte, what a short list says
+after the change.
+"""
+import json
+import uuid
+from datetime import datetime, timedelta
+
+import pytest
+import sqlalchemy as sa
+
+from _async_run import run_coroutine
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_host_accounts import _file, _insert, _person  # noqa: E402
+from test_long_lists_one_moment_pg import (_answer, _at, _cards, _named, _run, _share,  # noqa: E402
+                                           _shares, _short, busy_folder, server, world)  # noqa: F401
+from test_long_lists_whole import _got, _raw, _request, _viewer, folder, places, signed_in  # noqa: E402,F401
+
+from app.api import api_server as api  # noqa: E402
+from app.core import contacts, hash_slots, settings_store  # noqa: E402
+from app.core import long_lists as ll, models as m  # noqa: E402
+
+pytestmark = [pytest.mark.unit, pytest.mark.docker]
+BEFORE_THE_PARTS, BETWEEN_THEM, BEFORE_THE_LOOK = 2, 4, 5            # of the office's five rows, which are three parts
+
+
+# ---------------------------------------------------------------------------------- the files of a folder
+
+@pytest.fixture
+def office(busy_folder):
+    """In olga's folder, of which sam has a share, a file of kim's too, whom max has as a contact."""
+    w = busy_folder
+    w.kim = _person(w, "kim")
+    _file(w, w.V, 8, folder=w.top, uploaded_by=w.kim)
+    w.one = _named(w, "f3.txt")["id"]
+    w.tell = _discovery(w, directory_discovery="exact_username", share_with_contacts_only=False)
+    w.befriend = lambda: _run(w, m.Contact.__table__.insert().values(
+        **dict(zip(("user_a_id", "user_b_id"), contacts.ordered(w.max, w.kim)))))
+    w.befriend()
+    return w
+
+
+def _discovery(w, **values):
+    def put(**more):
+        with w.factory() as db:
+            settings_store.write(db, "global", {**settings_store.global_settings(db), **values, **more})
+            db.commit()
+    put()
+    return put
+
+
+def _claimed(w, share, who):
+    return _insert(w, "share_claims", share_id=share, user_id=who, claimed_at=datetime.utcnow(), download_count=0,
+                   preview_count=0, revoked=False)
+
+
+def _narrowed(w):
+    w.who, w.scope = "credential", None
+    return (lambda: setattr(w, "scope", {"files": [str(w.one)], "folders": []}),
+            lambda: setattr(w, "scope", None))
+
+
+def _taken_back(w):
+    w.who = "sam"
+    _claimed(w, _share(w, "file", target_file_id=w.one), w.sam)
+    claims = m.ShareClaim.__table__
+
+    def put(revoked):
+        _run(w, claims.update().where(claims.c.id == w.claim).values(revoked=revoked))
+    return lambda: put(True), lambda: put(False)
+
+
+def _taken_out(w):
+    """Where a member is told every name and somebody with a share none: the membership alone decides."""
+    w.who = "max"
+    w.tell(directory_discovery="prefix")
+    _claimed(w, _share(w, target_type="vault", target_folder_id=None,
+                       audience_user_ids=[str(w.max)]), w.max)
+    members = m.vault_members
+    return (lambda: _run(w, members.delete().where(members.c.user_id == w.max)),
+            lambda: _insert(w, "vault_members", vault_id=w.V, user_id=w.max, read_permission=True))
+
+
+def _found_by_fewer(w):
+    w.who = "max"
+    _run(w, m.Contact.__table__.delete())
+    w.tell(directory_discovery="prefix")
+    return lambda: w.tell(directory_discovery="exact_username"), lambda: w.tell(directory_discovery="prefix")
+
+
+def _no_contact(w):
+    w.who = "max"
+    return lambda: _run(w, m.Contact.__table__.delete()), w.befriend
+
+
+def _given_to_another(w):
+    """The owner's name is always told: kim's is while the vault is hers, and nobody's contact needs to be."""
+    w.who = "max"
+    _run(w, m.Contact.__table__.delete())
+    vaults = m.Vault.__table__
+
+    def owned_by(who):
+        _run(w, vaults.update().where(vaults.c.id == w.V).values(owner_id=who))
+    owned_by(w.kim)
+    return lambda: owned_by(w.olga), lambda: owned_by(w.kim)
+
+
+LESS = {"a credential narrowed to one file": _narrowed,
+        "a folder's share taken back, one of its files' not": _taken_back,
+        "a member taken out who has a share too": _taken_out, "who finds whom made narrower": _found_by_fewer,
+        "a contact ended": _no_contact,
+        "the vault given to another": _given_to_another}
+
+
+def _asked(w, **headers):
+    return lambda db: _raw(api.list_vault_files)(
+        request=_request(**headers), vault_id=w.V, folder_id=str(w.top), current_user=_viewer(w, db, w.who), db=db,
+        x_vault_password=None)
+
+
+@pytest.mark.parametrize("known", (False, True), ids=("asked for the first time", "with the list of before at hand"))
+@pytest.mark.parametrize("step", (BETWEEN_THEM, BEFORE_THE_LOOK), ids=("between two parts", "before the last look"))
+@pytest.mark.parametrize("change", LESS)
+def test_what_somebody_may_not_see_any_more_is_not_sent(office, monkeypatch, change, step, known):
+    """(mutation: the texts kept whatever the view is -> the whole folder, or the names; with the list of before at
+    hand "not modified")"""
+    w = office
+    less, _more = LESS[change](w)
+    before = _short(w, monkeypatch, _asked(w))
+    headers = {"If-None-Match": dict(before[1])[b"etag"].decode()} if known else {}
+    steps = _at(monkeypatch, {step: [less]})
+    got = _got(_answer(w, monkeypatch, _asked(w, **headers)))
+    after = _short(w, monkeypatch, _asked(w))
+    assert got == after and got[0] == 200 and got[2] != before[2]
+    assert len(steps) > BEFORE_THE_LOOK and not w.engine.pool.checkedout()
+    if step == BEFORE_THE_LOOK:
+        assert len(steps) > BEFORE_THE_LOOK + 1, "it was changed after the last part: the look asks for them again"
+
+
+@pytest.mark.parametrize("change", LESS)
+def test_what_was_taken_and_given_back_meanwhile_leaves_nothing_out(office, monkeypatch, change):
+    w = office
+    less, more = LESS[change](w)
+    before = _short(w, monkeypatch, _asked(w))
+    _at(monkeypatch, {BEFORE_THE_PARTS: [less], BEFORE_THE_LOOK: [more]})
+    assert _got(_answer(w, monkeypatch, _asked(w))) == before
+
+
+def test_a_folder_that_leads_nowhere_any_more_is_not_shown(office, monkeypatch):
+    """A credential for a folder sees the folders on the way to it. That folder is moved: neither its way of before nor
+    the one of now is another row. (mutation: the way left out of the view -> Photos, and not Letters)"""
+    w = office
+    folders = m.Folder.__table__
+    w.who, deep = "credential", _run(w, sa.select(folders.c.id).where(folders.c.name == "2026")).scalar()
+    w.scope = {"files": [], "folders": [str(deep)]}
+
+    def ask(db):
+        return _raw(api.list_vault_files)(request=_request(), vault_id=w.V, folder_id=None, db=db,
+                                          current_user=_viewer(w, db, w.who), x_vault_password=None)
+    assert [one["name"] for one in json.loads(_short(w, monkeypatch, ask)[2])["items"]] == ["Photos"]
+    _at(monkeypatch, {3: [lambda: _run(w, folders.update().where(folders.c.id == deep).values(
+        parent_folder_id=w.other))]})
+    got = _got(_answer(w, monkeypatch, ask))
+    assert got == _short(w, monkeypatch, ask)
+    assert [one["name"] for one in json.loads(got[2])["items"]] == ["Letters"]
+
+
+def test_a_part_is_read_in_the_moment_it_says_it_is_of(office, monkeypatch):
+    """Taken between the question who sees what and the reading, and given back before the last look: nothing says so
+    any more. (mutation: a part read as things stand at each statement -> kim's name is missing.)"""
+    w = office
+    less, more = _no_contact(w)
+    before = _short(w, monkeypatch, _asked(w))
+    assert b'"kim"' in before[2]
+    answer = _answer(w, monkeypatch, _asked(w))
+    view, asked = answer._view, []
+
+    def taken_after_it(*args):
+        seen = view(*args)
+        asked.append(seen)
+        if len(asked) == 3:                                # the third part: kim's file is the last of five rows
+            less()
+        return seen
+    answer._view = taken_after_it
+    _at(monkeypatch, {BEFORE_THE_LOOK: [more]})
+    assert _got(answer) == before and len(asked) == 4
+
+
+def test_who_sees_what_changing_all_the_time_is_busy_and_not_one_long_step(office, monkeypatch):
+    """All of a list that is missing at its last look is made in that one step. A row can be missing there again and
+    again only by being written again; all of them at once by one word about who sees them."""
+    w = office
+    less, more = _narrowed(w)
+    monkeypatch.setattr(ll, "PART_ROWS", 1)
+    turn = [less, more]
+
+    def other():
+        turn.reverse()
+        turn[1]()
+    before = _short(w, monkeypatch, _asked(w))
+    parts = len(json.loads(before[2])["items"])
+    steps = _at(monkeypatch, {2 + (look + 1) * (parts + 1) - 1: [other] for look in range(ll.LOOKS)})
+    with pytest.raises(hash_slots.Busy):
+        _got(_answer(w, monkeypatch, _asked(w)))
+    assert len(steps) == 2 + ll.LOOKS * (parts + 1) and not w.engine.pool.checkedout()
+
+
+# ---------------------------------------------------------------------------------- the shares somebody was given
+
+def _vault(w, **values):
+    vaults = m.Vault.__table__
+    return lambda: _run(w, vaults.update().where(vaults.c.id == w.V).values(**values))
+
+
+def _file_ran_out(w):
+    files = m.File.__table__
+    _run(w, files.update().where(files.c.original_name == "f6.txt").values(
+        expires_at=datetime.utcnow() - timedelta(seconds=1)))
+
+
+@pytest.mark.parametrize("change", ("switched off", "given a password", "the file ran out"))
+def test_a_share_that_cannot_be_had_any_more_is_not_offered(signed_in, monkeypatch, change):
+    """Its own row says nothing of it. (mutation: the version of the share alone -> a card to claim, with the names)"""
+    w = signed_in
+    w.who = "sam"
+    _run(w, m.ShareClaim.__table__.delete(), m.Share.__table__.delete())
+    _share(w, "file")
+    ask = _shares(w, "list_shared_with_me", "sam")
+    assert b'"f6.txt"' in _cards(w, monkeypatch, ask)
+    _at(monkeypatch, {3: [{"switched off": _vault(w, is_active=False), "given a password": _vault(w, password_hash="x"),
+                           "the file ran out": lambda: _file_ran_out(w)}[change]]})
+    assert _got(_answer(w, monkeypatch, ask))[2] == _cards(w, monkeypatch, ask) == b"[]"
+
+
+def test_a_claimed_share_that_runs_out_meanwhile_names_nothing(signed_in, monkeypatch):
+    """Nobody writes its row when it does; another of the same folder goes on."""
+    w = signed_in
+    w.who = "sam"
+    _claimed(w, _share(w, expires_at=datetime.utcnow() + timedelta(days=9)), w.sam)
+    ask = _shares(w, "list_shared_with_me", "sam")
+    assert b'"Photos"' in _cards(w, monkeypatch, ask)
+
+    class Later(datetime):
+        @classmethod
+        def utcnow(cls):
+            return datetime.utcnow() + timedelta(days=2)
+    _at(monkeypatch, {3: [lambda: monkeypatch.setattr(api, "datetime", Later)]})
+    got = _got(_answer(w, monkeypatch, ask))[2]
+    assert got == _cards(w, monkeypatch, ask) and got.count(b'"expired"') == got.count(b'"Photos"') == 1
+
+
+def test_an_offer_that_ends_and_comes_back_is_there(signed_in, monkeypatch):
+    w = signed_in
+    w.who = "sam"
+    _share(w, "file")
+    ask = _shares(w, "list_shared_with_me", "sam")
+    before = _cards(w, monkeypatch, ask)
+    _at(monkeypatch, {2: [_vault(w, is_active=False)], 3: [_vault(w, is_active=True)]})
+    assert _got(_answer(w, monkeypatch, ask))[2] == before

@@ -186,7 +186,7 @@ def _viewer(w, db, who):
     user = db.get(m.User, w.olga)
     user._is_temp_session, user._temp_scope, user._temp_vault_mode = True, {"vault_caps_default": []}, "selected"
     user._temp_vault_caps = {str(w.V): w.caps}
-    user._temp_vault_scope = {str(w.V): {"files": [], "folders": [str(w.may)]}}
+    user._temp_vault_scope = {str(w.V): getattr(w, "scope", None) or {"files": [], "folders": [str(w.may)]}}
     return user
 
 
@@ -334,7 +334,15 @@ def _whole(account, parts=1, read=None, size=0):
     """A list of ``account`` in so many parts, one row each, of ``size`` bytes."""
     read = read or (lambda s, ids: list(ids))
     return ll.WholeList(account, lambda s: None, lambda s, who: [(n, "", size or ll.PART_BYTES) for n in range(parts)],
-                        lambda s, who, ids: {one: one for one in read(s, ids)}, R.JsonList())
+                        lambda s, who, ids: {one: one for one in read(s, ids)}, R.JsonList(), view=ll.its_own)
+
+
+def test_a_list_that_does_not_say_what_decides_who_sees_what_is_not_made():
+    """Texts made while somebody might see more would go out after they may not, and nobody would notice."""
+    with pytest.raises(TypeError, match="view"):
+        ll.WholeList("ada", None, None, None, R.JsonList())
+    with pytest.raises(TypeError, match="view"):
+        ll.answer(None, "notes", [], None, {}, "ada")
 
 
 VERY_LONG = 1 + ll.ONE_ACCOUNT // ll.PART_BYTES

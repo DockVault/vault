@@ -31,7 +31,8 @@ What it takes, and what keeps anybody from taking it all:
   else waits for room: after SLOW_AFTER_SECONDS, less than SLOW_BYTES_A_SECOND over the last SLOW_WINDOW_SECONDS, or
   than the whole of a large one needs to be through in LARGE_THROUGH_SECONDS. All of these are seconds in which the
   server waited for the client. As many of them go as the one who waits needs, the slowest first;
-- whoever is signed out or switched off meanwhile gets no further part: the answer breaks off.
+- whoever is signed out or switched off meanwhile gets no further part: the answer breaks off. So it does when what
+  decides who sees what of the rows became another (``view``).
 
 A list that waits WAIT_SECONDS for its room, for its turn or for a place in memory is answered busy (hash_slots.Busy:
 503 with Retry-After and the reason "busy") before its first byte, and the page asks again. While it waits it holds no
@@ -426,15 +427,29 @@ async def _to_nobody(scope, receive, send) -> None:
     await Response(status_code=499)(scope, receive, send)
 
 
-def answer(db, name: str, rows: Sized, read: Callable, rest: dict, account, ended=None):
+def its_own(session, who=None):
+    """The ``view`` of a list of a person's own rows: nothing but whose they are decides what is shown of them."""
+    return None
+
+
+def answer(db, name: str, rows: Sized, read: Callable, rest: dict, account, ended=None, *, view: Callable):
     """The answer of a route with ``rows``, the whole list or the page asked for. ``read(session, ids)``: the rows with
     those ids that are still there and still in the list, as they are answered, in the order of ``ids``. ``db``, the
     request's own session, is closed where the list is long: nothing may be asked of it afterwards. ``ended()``:
-    whether the session of who asked has ended, asked in a thread before each part."""
+    whether the session of who asked has ended, asked in a thread before each part. ``view(session)``: what decides who
+    sees what of the rows, but the rows (WholeList). Where that is another when a part is made, the list is asked for
+    again: it is busy before its first byte, and breaks off after."""
     if is_short(rows):
         return {name: read(db, [one for one, _ in rows]), **rest}
+    seen = view(db)
     db.close()
-    return LongList(name, rows, lambda ids: _on_its_own_session(read, ids), rest, account, ended=ended)
+
+    def part(session, ids):
+        with _one_moment(session):
+            if view(session) != seen:
+                raise hash_slots.Busy("who sees what of a long list changed while it was made")
+            return read(session, ids)
+    return LongList(name, rows, lambda ids: _on_its_own_session(part, ids), rest, account, ended=ended)
 
 
 def _new_session():
@@ -463,9 +478,12 @@ def _on_its_own_session(work, *args):
 # added, changed or replaced since its part was read, by the rows' versions. That transaction is one step in a thread:
 # no connection is held in a wait. Only where more changed than fits a part are more parts made first, and after LOOKS
 # such looks the last one makes all that is missing, so a list in which something changes all the time gets done too.
-# So which rows there are, their order and what is their own is of that moment. What stands beside a row, as the name
-# of who changed a file or how many have claimed a share, is of the moment its part was read. An upload that ends just
-# then may be in one answer as a file and as under way, and is never in neither.
+# So which rows there are, their order and what is their own is of that moment. So is who sees what of them: what
+# decides that is no row of the list, so every list says what it is (``view``), it is asked in every step, and texts
+# made under another view are not kept. What else stands beside a row, as a name somebody changed or how many have
+# claimed a share, is of the moment its part was read. An upload that ends just then may be in one answer as a file
+# and as under way. One from the web app is never in neither; one over SFTP may be, until the page asks again: it
+# stops being under way as its client closes it, before the file is finished and becomes a row.
 #
 # What let the request in is asked again in every part, on its session: the list may have waited, and nothing that was
 # read on the event loop is touched in the thread. Nothing is sent before the last part, so a refusal is an answer of
@@ -575,6 +593,10 @@ class WholeList(Response):
     commit, the others may not.
     ``rows(session, who)``: its rows in their order, each (a key, its ``version_of``, the bytes of its texts).
     ``read(session, who, keys)``: what is answered for those of them that are still there, {key: item}.
+    ``view(session, who)``: all that decides which of the rows are shown to ``who``, and what of them and beside them,
+    but the rows themselves: as plain values that can be compared, cheap to ask, for it is asked in every step. A list
+    has to say it, also where it is nothing (``its_own``): the texts are made at different moments, and one that was
+    made while somebody might see more must not be sent once they may see less.
     ``beside(session, who)``: items after those of the rows, which are not in the database; asked before the last look,
     so that what becomes a row meanwhile is not missing from both.
     All raise what the route would. ``written`` puts the items together and gives the answer
@@ -582,11 +604,12 @@ class WholeList(Response):
     run in a thread."""
 
     def __init__(self, account, let_in: Callable, rows: Callable, read: Callable, written,
-                 beside: Optional[Callable] = None, lists: Optional[Lists] = None):
+                 beside: Optional[Callable] = None, lists: Optional[Lists] = None, *, view: Callable):
         super().__init__()
         self._account, self._let_in, self._rows, self._read = str(account), let_in, rows, read
         self._written, self._beside = written, beside or (lambda session, who: [])
         self._lists = lists or _of_this_process()
+        self._view, self._seen = view, None                # what every text that is kept was made under
         self._made = {}                                    # key -> (the version its text is of, the text or None)
         self._bytes = 0                                    # of those texts
 
@@ -635,7 +658,19 @@ class WholeList(Response):
         return _text_of(self._first(session))
 
     def _part(self, session, part: list) -> None:
-        self._make(session, self._let_in(session), part)
+        who = self._let_in(session)
+        with _one_moment(session):                         # the view and what is read under it
+            self._seen_now(session, who)
+            self._make(session, who, part)
+
+    def _seen_now(self, session, who) -> bool:
+        """Lets go of the texts that were made under another view than the one of now. Whether there were any."""
+        now, had = self._view(session, who), bool(self._made)
+        if now == self._seen:
+            return False
+        self._seen, self._bytes = now, 0
+        self._made.clear()
+        return had
 
     def _make(self, session, who, part: list) -> None:
         # The version is the one the rows were asked for with, before they are read here. One that is written between
@@ -653,10 +688,12 @@ class WholeList(Response):
             who = self._let_in(session)
             beside = self._beside(session, who)
             with _one_moment(session):
-                rows = self._rows(session, who)
+                rows, another = self._rows(session, who), self._seen_now(session, who)
                 missing = self._missing(rows)
                 if len(missing) > 1 and not last:
                     return rows
+                if len(missing) > 1 and another:           # not all of it in one step, while others wait
+                    raise hash_slots.Busy("who sees what of a long list changed again and again")
                 for part, _ in missing:
                     self._make(session, who, part)
         for key, _, _ in rows:
