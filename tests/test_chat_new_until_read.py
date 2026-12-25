@@ -418,14 +418,12 @@ Chat._acts.askSoon(C1, 0);
 await settle();
 const hidden = S.unseen.size;
 log.length = 0;
-const view = [...S.views][0];
-const draws = view.changed;
-view.changed = () => {};                                // the messages are here, and not drawn yet
-go.shift()({ messages: [line(7)] });
+go.shift()({ messages: [] });                           // written before the new one was there
 await rest();
 const front = paths('/conversations/' + C1).filter(([p]) => !p.endsWith('/read')).length;
-view.changed = draws;
-Chat._acts.markRead(C1);
+Chat._acts.loadThread(C1, { after: 6 });
+await settle();
+go.shift()({ messages: [line(7)] });
 await rest();
 log.length = 0;
 leave();
@@ -529,6 +527,26 @@ await rest();
 out([S.byId.has(C1), S.listFailed]);
 """)
     assert out == [True, 0]
+
+
+def test_who_comes_back_to_a_large_group_does_not_wait_for_what_was_given_up():
+    """Mutation: it waits its turn with all the others (askWaiting): caught."""
+    out = _page("""
+await list(group(C1, 200, 6, 6, 0));
+window_(C1);
+S.threads.get(C1).messages.push(line(6));
+let dead = true;
+vault = { 'messages/m6': () => (dead ? busy() : { message: line(6, { text: null, deleted: true }) }),
+          'conversations/C1': () => (dead ? busy() : { messages: [] }) };
+on('dockvault:chat', { chat_event: 'update', conversation_id: C1, actor_id: 'p1', message_id: 'm6' });
+await new Promise((r) => setTimeout(r, 250));
+dead = false;
+ctx.setTimeout = () => 0;                               // nothing that waits comes due
+on('dockvault:front');
+await settle();
+out(!!S.threads.get(C1).messages[0].deleted);
+""")
+    assert out is True
 
 
 def test_a_read_elsewhere_up_to_before_a_message_only_heard_of_leaves_it_new():
