@@ -438,8 +438,8 @@ accounts gives a query that finds them.
 `KEEP_NO_ADDRESSES=true` in `.env` (`dockvault.py setup` asks for it; restart the vault after a change) makes a vault
 that writes down no IP address anybody connected from, and no part of one: not in the database or the cache, not in
 the web, SFTP, administration or call relay log, not in a notice, an email, an export or the log-access file. The
-browser's description is not an address; its own recording level decides it. An administrator sees in Settings, under
-"What is recorded", that it is on, and cannot turn it off there.
+browser's description is not an address; its own recording level decides it. An administrator sees in Settings, at the
+top of Activity and records, that it is on, and cannot turn it off there.
 
 **What you give up.** After an attack nothing in the vault says where it came from. No event can be searched by
 address, no detection can be marked expected by its address, and "one place" in an alert is all it says. If you must be
@@ -449,11 +449,11 @@ number of days (`AUDIT_MAX_IP`, `AUDIT_IP_FULL_DAYS`).
 **What works as before.** Wrong passwords, codes and links are limited by place, `TRUSTED_PROXIES` and the networks the
 administration may be used from are read from the live connection, and the call relay gives its permits. The page where
 an administrator sets those networks still shows them the address they ask from, so that they do not lock themselves
-out: it is read from that request and kept nowhere. A limit that
-asks "the same place as before?" compares a code: 128 bits of HMAC-SHA256 of the address (of an IPv6 address, its /64)
-under a random key. The key is made in the web process, is new every day, and stands in no file, setting, table, cache
-or log. The key before it is kept for one more hour, in memory, for what was locked under it. Without the key a code
-cannot be tried against a list of addresses, by the server's operator either. Two things follow from that:
+out: it is read from that request and kept nowhere. A limit that asks "the same place as before?" compares a code: 128
+bits of HMAC-SHA256 of the address (of an IPv6 address, its /64) under a random key. The key is made in the web
+process, is new every day, and stands in no file, setting, table, cache or log. The key before it is kept for one more
+hour, in memory, for what was locked under it. Without the key a code cannot be tried against a list of addresses, by
+the server's operator either. Two things follow from that:
 
 - a restart of the web server, and each daily change of the key, begins the counts by place again; a lock by place ends
   with a restart, and at the latest with its key. The count for one account from all places together, and a lock an
@@ -463,8 +463,9 @@ cannot be tried against a list of addresses, by the server's operator either. Tw
 **What was stored before** goes too when a vault that kept addresses is told to keep none. Sessions, counts, locks,
 notices, saved searches, security alerts and the log-access file are cleaned in the first passes of the timer that
 deletes old records (`LOG_PRUNE_INTERVAL_MINUTES`). The activity log's addresses are taken out through its integrity
-chain, which then still verifies: about two hours and a half as shipped, and always within a day of the start. The
-container's log and "What is recorded" in Settings say when it is done, or what it waits for. It waits:
+chain, which then still verifies: about two hours and a half as shipped, and always within a day of the start. Until
+then no page and no export of events shows them. The container's log and the same place in Settings say when it is
+done, or what it waits for. It waits:
 
 - while the hold switch is on (`RETENTION_HOLD`, or the panel);
 - for each row that a legal hold or an open compliance case keeps, until it is let go;
