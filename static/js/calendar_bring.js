@@ -260,7 +260,8 @@
                 out.length ? folded(`Left out: ${some(out.length, 'event', 'events')}`, out) : null);
             box.setAttribute('role', 'status');
             const done = button('btn btn-primary', () => W.back(), 'Done');
-            return { title: got.stopped ? 'Stopped' : rest ? 'Not all of them came in' : 'Your events are here', box, foot: [done], focus: done };
+            return { title: got.stopped ? 'Stopped' : rest ? 'Not all of them came in' : 'Your events are here', box,
+                foot: [done], focus: done };
         }
 
         // ---- out ----

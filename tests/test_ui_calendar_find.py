@@ -1,5 +1,7 @@
 """UI: the window that finds a time (static/js/calendar_find.js) on the vault's own page and styles, with invented
 answers. No server is asked, so a browser is all that is needed."""
+import re
+
 import pytest
 from playwright.sync_api import expect
 
@@ -121,6 +123,17 @@ def test_what_somebody_chose_stays_when_the_length_or_the_people_change(opened):
     page.get_by_label("Only working hours").uncheck()
     expect(_lane(page, "Ana Reyes")).to_have_attribute(         # the whole day is shown then
         "aria-label", "Ana Reyes: outside working hours 00:00 to 09:00, outside working hours 17:00 to 00:00")
+
+
+def test_the_word_on_the_button_is_replaced_only_by_another_one(opened):  # noqa: F811
+    """Safari forgets a press on a button whose text is replaced while it is held down."""
+    page = opened()
+    show_find(page, PEOPLE, ANSWERS)
+    page.get_by_role("slider").press("ArrowRight")               # chosen by hand, so it stays
+    take = page.get_by_role("button", name=re.compile("^Take [A-Z]"))
+    take.evaluate("(button) => { window.word = button.firstChild; }")
+    page.get_by_label("How long").select_option("25")
+    assert take.evaluate("(button) => button.firstChild === window.word")
 
 
 def test_another_day_is_asked_for_only_where_it_is_not_known(opened):  # noqa: F811

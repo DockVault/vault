@@ -5,6 +5,7 @@ static/js/calendar_files.js, which tests/test_calendar_files.py tries."""
 import re
 
 import pytest
+from _calendar_page import at
 from _calendar_people import plain, r, w, world  # noqa: F401
 from playwright.sync_api import expect
 from test_ui_calendar_page import Page, browser_context_args, people  # noqa: F401
@@ -127,6 +128,8 @@ def test_the_last_day_of_a_series_without_an_end_can_be_another(people):  # noqa
     box = _look(page, _file(_event("Choir", "20270304", "RRULE:FREQ=WEEKLY")))
     day = box.get_by_label("Last day of Choir")
     expect(day).to_have_value("2029-03-01")
+    # How far a series may go on is the calendar's to say.
+    assert (day.get_attribute("min"), day.get_attribute("max")) == ("2027-03-04", "2037-01-29")
     day.fill("2027-03-20")
     day.press("Tab")
     expect(box.get_by_role("group", name="Until when these go on")).to_contain_text(
@@ -163,6 +166,49 @@ def test_a_lost_answer_doubles_nothing(people, lost):  # noqa: F811
     _bring(page, "Bring in 25 events")
     expect(_count(page)).to_have_text("25 events came in.")
     assert _kept(people) == 25 and _sent(people) == ([201] * 3 if lost == "after" else [201] * 2)
+
+
+def test_stop_after_a_lost_answer_waits_for_what_became_of_it(people):  # noqa: F811
+    page = Page(people, "ada").open()
+    _look(page, _many(25))
+    people.lose = "after"
+    people.page.evaluate("""() => {
+        const { api } = window.parts.ada;
+        window.parts.ada.api = (...a) => api(...a).catch((e) => {
+            document.querySelector('.cal-stop').click();
+            throw e;
+        });
+    }""")
+    _bring(page)
+    page.titled("Stopped")
+    expect(_count(page)).to_have_text("20 events came in.")
+    expect(page.window).to_contain_text("5 events are not saved.")
+    assert _kept(people) == 20
+
+
+def test_it_waits_five_seconds_where_the_server_does_not_say_how_long(people, monkeypatch):  # noqa: F811
+    from fastapi import HTTPException
+    was, left = cal.bring_in, [1]
+
+    def busy(*args, **more):
+        if left:
+            left.pop()
+            raise HTTPException(503, "Busy.")
+        return was(*args, **more)
+    monkeypatch.setattr(calendar_router.cal, "bring_in", busy)
+    page = Page(people, "ada").open()
+    _look(page, _file(_event("Dentist")))
+    people.page.evaluate("""() => {
+        const { setTimeout } = window;
+        window.waited = 0;
+        window.setTimeout = (go, ms, ...more) => {
+            if (ms === 250) window.waited += ms;
+            return setTimeout.call(window, go, ms === 250 ? 0 : ms, ...more);
+        };
+    }""")
+    _bring(page)
+    expect(_count(page)).to_have_text("1 event came in.")
+    assert people.page.evaluate("() => window.waited") >= 5000
 
 
 def test_it_waits_where_the_server_says_there_were_too_many(people, monkeypatch):  # noqa: F811
@@ -274,6 +320,37 @@ def test_what_a_file_says_is_shown_as_text_and_fetches_nothing(people):  # noqa:
     assert not [one for one in asked if "evil.test" in one]
 
 
+def test_a_file_that_is_too_large_is_not_even_read(people):  # noqa: F811
+    page = Page(people, "ada").open()
+    _open(page)
+    people.page.evaluate("""() => {
+        const { arrayBuffer } = Blob.prototype;
+        window.read = 0;
+        Blob.prototype.arrayBuffer = function read() { window.read += 1; return arrayBuffer.call(this); };
+    }""")
+    _choose(page, b"x" * (1024 * 1024 + 1))
+    expect(page.window).to_contain_text("This file is larger than 1 MB.")
+    assert people.page.evaluate("() => window.read") == 0
+    _choose(page, _file(_event("Dentist")))
+    page.titled("What is in the file")
+    assert people.page.evaluate("() => window.read") == 1
+
+
+def test_an_event_of_ones_own_that_cannot_be_opened_does_not_stop_it(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", title="Dentist", when=[{
+        "day": "2027-03-03", "clock": "14:00", "minutes": 60, "zone": "Europe/Athens"}]))
+
+    def lie(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            if event["id"] == id_ and "text" in event:
+                event["text"] = event["text"][:-8] + "AAAAAAA="
+        return answer
+    people.change = lie
+    page = Page(people, "ada").open()
+    _look(page, _file(_event("Dentist")))
+    expect(_count(page)).to_have_text("1 event")
+
+
 def test_an_old_program_s_letters_are_read(people):  # noqa: F811
     page = Page(people, "ada").open()
     _open(page)
@@ -354,14 +431,16 @@ def test_ones_own_events_come_back_from_a_file_as_they_were(people):  # noqa: F8
         "rule": {"every": "week", "step": 1, "days": [2], "weekStart": 1, "count": 4}}]))
     gone = people.save("ada", people.new("ada", title="Not this one"))
     people.do("ada", "desk.readOne(a).then((s) => desk.cancel(s, b))", gone)
+    called_off = people.save("ada", people.new("ada", title="Called off"))
+    people.run("ada", "window.parts.ada.api('POST', `/calendar/events/${a}/cancel`)", called_off)
     people.save("bob", people.new("bob", "ada", title="Bob's"))
     page = Page(people, "ada").open()
     page.root.get_by_role("button", name="Calendar settings").click()
     expect(page.window).to_contain_text("Whoever has the file can read it, also events that nobody else can open here.")
     name, text = _saved(people, page.window.get_by_role("button", name="Save my events as a file").click)
     assert name == "calendar-2027-03-01.ics" and text.count("BEGIN:VEVENT") == 2
-    assert "Bob" not in text and "Not this one" not in text and "bob" not in text
-    expect(page.window).to_contain_text("2 events are in the file. Votes and cancelled events are left out: 1.")
+    assert not [word for word in ("Bob", "bob", "Not this one", "Called off") if word in text]
+    expect(page.window).to_contain_text("2 events are in the file. Votes and cancelled events are left out: 2.")
     page.shut()
 
     people.page.evaluate("() => Calendar.reset()")
@@ -375,6 +454,28 @@ def test_ones_own_events_come_back_from_a_file_as_they_were(people):  # noqa: F8
     one = next(words for words in theirs if words["title"] == ours["title"])
     assert [one[key] for key in ("text", "place", "times")] == [ours[key] for key in ("text", "place", "times")]
     assert len(next(words for words in theirs if words["title"] == "Every week")["times"]) == 4
+
+
+def test_a_time_that_was_moved_and_what_shows_as_free_come_back_from_a_file(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", title="Every week", when=[{
+        "day": "2027-03-02", "clock": "10:00", "minutes": 45, "zone": "Europe/Athens",
+        "rule": {"every": "week", "step": 1, "days": [2], "weekStart": 1, "count": 3}}]))
+    second = at("2027-03-09", "10:00") // 1000
+    alone = people.new("ada", title="Every week", when=[{
+        "day": "2027-03-10", "clock": "11:00", "minutes": 45, "zone": "Europe/Athens"}])
+    people.do("ada", "desk.readOne(a).then((s) => desk.save({ ...b, series: { sheet: s, start: c } }, d))",
+              id_, alone, second)
+    page = Page(people, "ada").open()
+    _look(page, _file(_event("On duty", "20270303", "TRANSP:TRANSPARENT")))
+    _bring(page)
+    page.window.get_by_role("button", name="Done").click()
+    page.shut()
+    with people.w.factory() as db:
+        assert sorted(one.shows_as for one in db.query(m.CalendarPerson)) == ["busy", "busy", "free"]
+    page.root.get_by_role("button", name="Calendar settings").click()
+    _name, text = _saved(people, page.window.get_by_role("button", name="Save my events as a file").click)
+    assert text.count("TRANSP:TRANSPARENT") == 1
+    assert text.count(f"UID:{id_}") == 2 and "RECURRENCE-ID;TZID=Europe/Athens:20270309T100000" in text
 
 
 def test_one_event_is_saved_as_a_file_from_its_window(people):  # noqa: F811

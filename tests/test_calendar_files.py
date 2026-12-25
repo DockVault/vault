@@ -231,7 +231,7 @@ def test_the_last_time_begins_by_the_end_of_a_series(until, last):
 @pytest.mark.parametrize("rule", [
     "FREQ=HOURLY", "FREQ=WEEKLY;BYHOUR=9", "FREQ=MONTHLY;BYMONTHDAY=1,15", "FREQ=MONTHLY;BYDAY=MO",
     "FREQ=YEARLY;BYDAY=20MO", "FREQ=YEARLY;BYDAY=2TU", "FREQ=MONTHLY;BYMONTHDAY=5;BYSETPOS=2",
-    "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=0",
+    "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=0", "FREQ=MONTHLY;BYMONTHDAY=28,29,30", "FREQ=MONTHLY;BYMONTHDAY=28,29;BYSETPOS=1",
     "FREQ=MONTHLY;BYDAY=5FR", "FREQ=MONTHLY;BYMONTHDAY=-2", "FREQ=MONTHLY;BYMONTH=6", "FREQ=YEARLY;BYWEEKNO=20",
     "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", "FREQ=DAILY;INTERVAL=2;BYDAY=MO", "FREQ=DAILY;INTERVAL=0",
     "FREQ=DAILY;INTERVAL=1000", "FREQ=DAILY;COUNT=0", "FREQ=DAILY;COUNT=2;UNTIL=20280101", "FREQ=DAILY;COUNT=two",
@@ -264,6 +264,13 @@ def test_another_last_day_for_a_series():
     assert got[2] == "A series can have at most 400 times and go on for 10 years."
     assert got[4] == got[5] == "The last day is before the first one."
     assert got[6] == "An event can be at most 10 years ahead."
+
+
+def test_a_series_whose_next_time_is_far_away_says_that_it_ends_sooner():
+    """29 February every 25 years: the next one is in 2128."""
+    for count in ("", ";COUNT=2"):
+        event, days = _days_of(f"DTSTART;VALUE=DATE:20280229\nRRULE:FREQ=YEARLY;INTERVAL=25{count}")
+        assert (days, event["last"], event["endless"]) == (["2028-02-29"], "2028-02-29", not count)
 
 
 def test_a_series_begun_long_ago_goes_on_with_its_next_time():

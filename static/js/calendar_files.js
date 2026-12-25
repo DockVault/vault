@@ -467,7 +467,6 @@
         const given = its.until ? lastDay(its.until, entered, home, names) : null;
         const ahead = furthest(today);
         // A 29 February can be far away, and a 30 February never comes.
-        const beyond = yearsAfter(ahead, 40);
         const usual = yearsAfter(today > entered.day ? today : entered.day, ENDLESS[rule.every]);
 
         function make(last) {
@@ -478,10 +477,7 @@
             const counted = n;
             let [more, full] = [false, false];
             for (const day of daysFrom(rule, from)) {
-                if (strict && Number(day.slice(8)) !== strict) {
-                    if (day > (given || beyond) || day > beyond) break;
-                    continue;
-                }
+                if (strict && Number(day.slice(8)) !== strict) continue;
                 n += 1;
                 if ((count && n > count) || (given && day > given)) break;
                 if (count && n - counted > MOST_COUNTED) throw new Out('repeat');
