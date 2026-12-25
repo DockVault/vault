@@ -110,10 +110,13 @@ The ID token a sign-in provider gave, kept to end the person's session at the pr
   (`carry_renewed_provider_session` in `app/services/sign_in.py`).
 - Row: none. The value moves verbatim between the three stores and between session rows, so it binds only the
   purpose.
-- Sealed by `begin_pending` and `_record_provider_session` in `app/services/sign_in.py`, and by `_encrypted` in
-  `app/core/sign_in_codes.py`.
-- Opened by `provider_session_of` in `app/services/sign_in.py`, by `_decrypted` in `app/core/sign_in_codes.py`
-  and by `provider_logout_url` in `app/services/sso_sign_in.py`.
+- In a vault that keeps no addresses (`KEEP_NO_ADDRESSES`), `-` is sealed in the place of an ID token that names one:
+  the provider's sign-out then goes without it.
+- Sealed by `begin_pending` and `_record_provider_session` in `app/services/sign_in.py`, by `_encrypted` in
+  `app/core/sign_in_codes.py`, and by `_provider_tokens` in `app/core/address_removal.py`.
+- Opened by `provider_session_of` in `app/services/sign_in.py`, by `_decrypted` in `app/core/sign_in_codes.py`,
+  by `provider_logout_url` in `app/services/sso_sign_in.py` and by `_provider_tokens` in
+  `app/core/address_removal.py`.
 
 ### 2.6 `registration-challenge-key`
 

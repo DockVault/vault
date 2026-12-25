@@ -573,7 +573,7 @@ def held_invitation(row, answer: ProviderAnswer, *, invitation_id, provider_id, 
         provider_mfa_trusted=bool(mfa_trusted(row, answer)), purpose=purpose, verifier_hash=verifier_hash,
         code_challenge=code_challenge, browser_hash=browser_hash, provider_sid=answer.sid,
         provider_sub=answer.subject,
-        provider_logout_hint_enc=sign_in_codes._encrypted(answer.id_token if policy_of(row)["sso_idp_logout"] else None),
+        provider_logout_hint_enc=sign_in_codes._encrypted(logout_hint(answer, policy_of(row))),
         provider_auth_time=int(answer.auth_time.timestamp()) if answer.auth_time is not None else None,
         provider_answered_at=began_at,
         invitation={"invitation_id": str(invitation_id), "answer": kept,
@@ -1522,7 +1522,7 @@ def pipeline_result(db, row, user, answer: ProviderAnswer, *, provider_id: str, 
                         provider_mfa_trusted=mfa_trusted(row, answer) and not on_the_providers_word,
                         provider_auth_time=answer.auth_time,
                         provider_sid=answer.sid, provider_sub=answer.subject, provider_answered_at=counted_from,
-                        provider_logout_hint=answer.id_token if policy["sso_idp_logout"] else None)
+                        provider_logout_hint=logout_hint(answer, policy))
 
 
 def linked_on_the_providers_word(db, user, identity) -> bool:
@@ -1847,9 +1847,43 @@ def renewal_refusal(db, user, provider_id, *, methods=(), subject: Optional[str]
     return None
 
 
+# Kept where an ID token would be that names an address (hint_to_keep): the sign-out at the provider goes without it.
+NO_HINT = "-"
+
+
+def logout_hint(answer, policy) -> Optional[str]:
+    """What is kept of the provider's answer for signing the person out there too: its ID token, while that option is
+    on (hint_to_keep says when only that there was one)."""
+    return hint_to_keep(answer.id_token) if policy["sso_idp_logout"] else None
+
+
+def hint_to_keep(id_token: Optional[str]) -> Optional[str]:
+    """``id_token``, or NO_HINT for one that names an address in a vault that keeps none: a provider can be set up to
+    put into its token where the person signed in from, and the token is kept with the session."""
+    from app.core import addresses
+    if not id_token or addresses.keeps_addresses() or not _names_an_address(id_token):
+        return id_token
+    return NO_HINT
+
+
+def _names_an_address(id_token: str) -> bool:
+    """Whether an address stands in what ``id_token`` says of the person. Whom it is from and whom it is for name the
+    provider and this vault. One that cannot be read may name one."""
+    import base64
+    import json
+    from app.core.address_text import holds_address
+    try:
+        part = id_token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        return holds_address(json.dumps({k: v for k, v in claims.items() if k not in ("iss", "aud", "azp")}))
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def provider_logout_url(db, session_row) -> Optional[str]:
     """Where the browser goes after a vault sign-out when the session's provider wants its own logout: the
     provider's end-session address with the ID token as the hint and the vault's sign-in page to come back to.
+    Without a hint (NO_HINT) the vault names itself instead, and the provider may ask the person whether to sign out.
     None when the session was not a provider's, the option is off, the provider has no such address or one the
     endpoint rule refuses, the vault has no configured address to come back to, or anything fails: the vault's
     sign-out stands on its own.
@@ -1885,8 +1919,8 @@ def provider_logout_url(db, session_row) -> Optional[str]:
         # rule's last look at it, and this is an address the vault sends a browser to.
         oc.check_endpoint(discovery.end_session_endpoint, private_network=config.private_network)
         import secrets
-        query = urlencode({"id_token_hint": hint,
-                           "post_logout_redirect_uri": come_back_to, "state": secrets.token_urlsafe(16)})
+        who = {"client_id": config.client_id} if hint == NO_HINT else {"id_token_hint": hint}
+        query = urlencode({**who, "post_logout_redirect_uri": come_back_to, "state": secrets.token_urlsafe(16)})
         separator = "&" if "?" in discovery.end_session_endpoint else "?"
         return f"{discovery.end_session_endpoint}{separator}{query}"
     except Exception:  # noqa: BLE001

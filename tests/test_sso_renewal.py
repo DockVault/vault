@@ -441,20 +441,23 @@ def test_a_logout_that_comes_after_the_renewal_ends_the_new_session(db):
     assert _row_of(db, new_plain).revoked and _live_named_by_the_provider(db, p) == []
 
 
-def test_a_sign_out_with_the_token_before_the_renewal_goes_on_to_the_providers_own(db, monkeypatch):
+@pytest.mark.parametrize("hint,named", [("enc:hint", "id_token_hint=hint&"), ("enc:-", "client_id=the-vault&")])
+def test_a_sign_out_with_the_token_before_the_renewal_goes_on_to_the_providers_own(db, monkeypatch, hint, named):
     """The new session is ended, and the browser is still sent to the provider, whose sign-in is over as well: the hint
-    it is sent with went to the new session, and is forgotten once it was used. Mutation: the hint forgotten as the
-    session ends: no address, caught."""
+    it is sent with went to the new session, and is forgotten once it was used. Where the token was not kept, for it
+    named an address, the vault names itself instead. Mutation: the hint forgotten as the session ends: no address,
+    caught."""
     from app.core import security
     p = _provider(db, sso_idp_logout=True)
-    user, identity, old = _through(db, p)
+    user, identity, old = _through(db, p, hint=hint)
     renewed = sign_in.renew(db, user, old, client_ip="127.0.0.1")
     new_plain = jwt.decode(renewed.access_token, options={"verify_signature": False})["session_token"]
     for name, answer in (("log_logout", None), ("log_action", None)):
         monkeypatch.setattr(api.AuditLogger, name, lambda *a, **k: answer)
     monkeypatch.setattr(api, "broadcast_event", lambda *a, **k: None)
     monkeypatch.setattr(sso_sign_in, "post_logout_address", lambda: "https://vault.example/")
-    monkeypatch.setattr(sso_sign_in, "provider_config", lambda row: SimpleNamespace(private_network=False))
+    monkeypatch.setattr(sso_sign_in, "provider_config",
+                        lambda row: SimpleNamespace(private_network=False, client_id="the-vault"))
     monkeypatch.setattr(security, "decrypt_secret_strict", lambda sealed, purpose: sealed.removeprefix("enc:"))
     monkeypatch.setattr(sso_sign_in.oc, "discover", lambda config, fetch: SimpleNamespace(
         end_session_endpoint="https://idp.example/end"))
@@ -467,7 +470,8 @@ def test_a_sign_out_with_the_token_before_the_renewal_goes_on_to_the_providers_o
         response=Response(), db=db, keep_notices=False,
         credentials=HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))
     assert answer["session_ended"] is True and _row_of(db, new_plain).revoked
-    assert answer["provider_logout_url"].startswith("https://idp.example/end?id_token_hint=hint&")
+    assert answer["provider_logout_url"].startswith(
+        f"https://idp.example/end?{named}post_logout_redirect_uri=https%3A%2F%2Fvault.example%2F&state=")
     assert [r.id_token_enc for r in _records(db).values()] == [None, None]
 
 

@@ -9,14 +9,19 @@ never turned the switch on has no such row.
 What was stored goes with the pruner's passes (app/core/retention.py, every 15 minutes as shipped), in two jobs:
 
 - run_stored (``stored_addresses``): what is no record: the address beside a session, a sign-in under way and an
-  anonymous upload; counts and locks kept under an address, in the database and in the cache; the words of a notice; a
-  saved search's address; a detection marked expected by its address (the entry goes: it could match nothing again).
+  anonymous upload; an identity provider's token that names one, kept with a session for signing out there too; counts
+  and locks kept under an address, in the database and in the cache (whose copy on the disk is written again); the
+  words of a notice; a saved search's address; a detection marked expected by its address (the entry goes: it could
+  match nothing again).
 - run_recorded (``recorded_addresses``): the security alerts and the failed sign-ins kept in full, and the audit log.
   The hold switch stops it, and a row that a legal hold or a compliance case keeps stays as it is until it is let go.
   The audit log's addresses are taken out by a removal of recorded values (app/core/audit_value_removal.py) that this
   job asks for in the server's name: of addresses only, sealed in the audit log's chain like any other, and without
   the waiting time an administrator's has, because .env asks for it and not an account. It begins once the hour it was
   asked in is sealed, so it is done within about two hours and a half where nothing is held.
+
+Each ends with PostgreSQL's own statistics on its tables (``_statistics``): a sample of a column's values, which the
+server keeps apart from the rows and which would name addresses that are gone from them.
 
 The files of the log pull are cleaned when they are opened (app/services/log_sink.py). ``status`` says how far it is,
 for the Settings page and the start's lines: done, or what it waits for. What none of this reaches is in
@@ -41,6 +46,7 @@ NOTICE_TYPES = ("temp_login", "second_factor_recovery_used")
 HELD = "the hold switch is on"
 AUDIT_WAITS = "the audit log's addresses are being taken out"
 STORED_WAITS = "sessions, counts and notices are being gone through"
+STATISTICS_WAIT = "the database's statistics on the values that were taken out are being made again"
 
 
 def _utcnow() -> datetime:
@@ -210,6 +216,34 @@ def _searches_and_expected(p) -> int:
     return done + len(gone)
 
 
+def _provider_tokens(p) -> int:
+    """An identity provider's token kept with a session for signing out there too, where it names an address: the mark
+    that there was one takes its place (app/services/sso_sign_in.py hint_to_keep). One the vault cannot open goes: it
+    could not be sent either."""
+    from app.core.models import SsoSession as S
+    from app.core.retention import JobResult
+    from app.core.security import SecretPurpose, decrypt_secret_strict, encrypt_secret
+    from app.services.sso_sign_in import NO_HINT, hint_to_keep
+    found = {}
+    with p.transaction() as db:
+        for key, sealed in db.query(S.session_id, S.id_token_enc).filter(S.id_token_enc.isnot(None)).yield_per(1000):
+            try:
+                hint = decrypt_secret_strict(sealed, SecretPurpose.SSO_ID_TOKEN)
+            except Exception:  # noqa: BLE001
+                found[key] = (sealed, None)
+                continue
+            if hint != NO_HINT and hint_to_keep(hint) == NO_HINT:
+                found[key] = (sealed, encrypt_secret(NO_HINT))
+    keys = sorted(found, key=str)
+    for start in range(0, len(keys), p.batch_rows):
+        with p.transaction() as db:
+            # A session that ended or was renewed since has given its token up: only what was read is replaced.
+            done = sum(db.query(S).filter(S.session_id == key, S.id_token_enc == found[key][0]).update(
+                {S.id_token_enc: found[key][1]}, synchronize_session=False) for key in keys[start:start + p.batch_rows])
+            p.record(db, JobResult(cleared=done), S.__tablename__)
+    return len(keys)
+
+
 def _cache(redis) -> int:
     """Delete the cache's counts kept under an address: a key named after one, and a field of a link's wrong answers.
     What else the cache holds of an address (a sign-in under way) is gone within minutes on its own."""
@@ -224,6 +258,33 @@ def _cache(redis) -> int:
     return gone
 
 
+def _cache_copies(redis) -> None:
+    """What else the cache holds of the keys _cache deleted: its copy on the disk, written again now where it keeps one
+    (it would be only once enough has changed), and the commands it noted as slow. A cache run elsewhere may refuse to
+    be asked: its keeper sees to its copies. Raises while an older copy is still being written: the next pass asks
+    again."""
+    from redis.exceptions import ResponseError
+    asked = {}
+    try:
+        for name in ("save", "appendonly"):
+            asked.update({_text(k): _text(v) for k, v in (redis.config_get(name) or {}).items()})
+    except ResponseError:
+        pass
+    for wanted, write in ((asked.get("appendonly") == "yes", redis.bgrewriteaof),
+                          (bool(asked.get("save")), lambda: redis.bgsave(schedule=True))):
+        if not wanted:
+            continue
+        try:
+            write()
+        except ResponseError as exc:
+            if "in progress" in str(exc).lower():
+                raise
+    try:
+        redis.slowlog_reset()
+    except ResponseError:
+        pass
+
+
 def _text(value) -> str:
     return value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
 
@@ -233,11 +294,65 @@ def _cache_cleared() -> bool:
     try:
         from app.core.database import redis_client
         _cache(redis_client)
+        _cache_copies(redis_client)
         return True
     except Exception as exc:  # noqa: BLE001 -- asked again by the next pass
         retention._say(f"Warning: the cache's counts under an address could not be cleared ({type(exc).__name__}); "
                        "the next pass tries again")
         return False
+
+
+# The columns the two jobs empty that PostgreSQL samples (it takes none of a JSON value's), and whether any address
+# still in a sample is one left behind: a person's own words may name one, and a sealed or packed value says nothing.
+_SAMPLED_STORED = {"active_sessions": {"ip_address": True}, "receiver_upload_sessions": {"client_ip": True},
+                   "pending_logins": {"client_ip": True}, "sign_in_lockouts": {"source": True},
+                   "sign_in_phantoms": {"key": True}, "rate_limit_records": {"identifier": True},
+                   "notifications": {"body": False}, "sso_sessions": {"id_token_enc": False}}
+_SAMPLED_RECORDED = {"security_alerts": {"ip_address": True, "message": True}, "security_records": {"address": True},
+                     "audit_logs": {"ip_address": True}, "audit_archive_blocks": {"payload": False}}
+_ANALYZE_SECONDS, _LOCK_SECONDS = 300, 2
+
+
+def _statistics(p, tables) -> bool:
+    """Make PostgreSQL's statistics on ``tables`` ({table: {column: whether an address in its sample is one left}})
+    again from the rows as they are now. It takes no sample of a table with no rows and keeps the one it had: there,
+    and where one still names an address, the column's is dropped by giving the column the type it has, which writes no
+    row. False when it could not be done now: the next pass tries again."""
+    from sqlalchemy import text
+    done = True
+    for table, columns in tables.items():
+        try:
+            with p.transaction() as db:
+                if db.get_bind().dialect.name != "postgresql":
+                    return True
+                db.execute(text(f"SET LOCAL statement_timeout = {_ANALYZE_SECONDS * 1000}"))
+                db.execute(text(f"SET LOCAL lock_timeout = {_LOCK_SECONDS * 1000}"))
+                db.execute(text(f"ANALYZE {table}"))
+            for column in _still_sampled(p, table, columns):
+                with p.transaction() as db:
+                    db.execute(text(f"SET LOCAL lock_timeout = {_LOCK_SECONDS * 1000}"))
+                    kind = db.execute(text("SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = "
+                                           "to_regclass(:t) AND attname = :c"), {"t": table, "c": column}).scalar_one()
+                    db.execute(text(f"ALTER TABLE {table} ALTER COLUMN {column} TYPE {kind}"))
+        except Exception as exc:  # noqa: BLE001 -- asked again by the next pass
+            from app.core import retention
+            retention._say(f"Warning: the database's statistics on {table} could not be made again "
+                           f"({type(exc).__name__}); the next pass tries again")
+            done = False
+    return done
+
+
+def _still_sampled(p, table, columns) -> List[str]:
+    """The ``columns`` of ``table`` whose sample is an old one: any there is while the table has no rows, and one that
+    holds an address where none may be left."""
+    from sqlalchemy import text
+    with p.transaction() as db:
+        empty = db.execute(text(f"SELECT 1 FROM {table} LIMIT 1")).first() is None
+        samples = db.execute(text(
+            "SELECT attname, most_common_vals::text, histogram_bounds::text FROM pg_stats "
+            "WHERE schemaname = current_schema() AND tablename = :t"), {"t": table}).all()
+    return [name for name, common, bounds in samples if name in columns
+            and (empty or (columns[name] and (holds_address(common) or holds_address(bounds))))]
 
 
 # --------------------------------------------------------------------------- the two jobs
@@ -269,9 +384,12 @@ def run_stored(p):
     result.deleted += _dropped(p, m.RateLimitRecord, "identifier")
     result.cleared += _notices(p)
     result.cleared += _searches_and_expected(p)
+    result.cleared += _provider_tokens(p)
     if _cache_cleared():
         with p.transaction() as db:
-            if not _left(db, _STORED):
+            over = not _left(db, _STORED)
+        if over and _statistics(p, _SAMPLED_STORED):
+            with p.transaction() as db:
                 _note(db, stored=True)
     return result
 
@@ -319,6 +437,9 @@ def run_recorded(p):
     with p.transaction() as db:
         waits = [] if (recorded(db) or {}).get("stored") else [STORED_WAITS]
         waits += _left(db) + _alerts_left(db) + ([audit] if audit else [])
+    if not waits and not _statistics(p, _SAMPLED_RECORDED):
+        waits = [STATISTICS_WAIT]
+    with p.transaction() as db:
         _note(db, waits=waits, cleared_at=None if waits else _iso(p.now))
     if not waits:
         retention._say("KEEP_NO_ADDRESSES: the addresses this vault stored before are gone")

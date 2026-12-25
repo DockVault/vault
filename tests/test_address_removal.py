@@ -4,17 +4,22 @@ throwaway SQLite database with a chain of its own (tests/_removal_env.py).
 - The record: none in a vault that never turned the switch on; one Activity row for each change; a new database has
   nothing to take out and says nothing of it.
 - What is no record goes with the first pass: beside sessions, uploads and sign-ins under way, counts and locks under
-  an address in the database and in the cache, the words of notices, a saved search, a detection marked expected.
+  an address in the database and in the cache, the words of notices, a saved search, a detection marked expected, a
+  provider's token that names one. The cache's copy on the disk is written again and its slow commands are forgotten.
 - Alerts and failed sign-ins kept in full go in the held job, but for those a rule keeps, which are named.
 - The audit log's go through a removal the server asks for, and the chain still verifies: no waiting time, of
   addresses alone, only while .env keeps none, and nobody cancels it on a page.
 - With the switch off nothing of all this runs.
+
+What PostgreSQL keeps of the values apart from the rows is in tests/test_address_removal_pg.py.
 """
+import base64
 import json
 import uuid
 from datetime import timedelta
 
 import pytest
+from redis.exceptions import ResponseError
 
 from _audit_chain_env import T0, failures
 from _erase_env import add_tables
@@ -28,7 +33,9 @@ from app.core import retention
 from app.core.config import settings
 from app.core.models import (ActiveSession, ActivitySavedSearch, AuditLog, Notification, PendingLogin, RateLimitRecord,
                              ReceiverUploadSession, SecurityAlert, SecurityRecord, SignInLockout, SignInPhantom,
-                             TripwireExpected)
+                             SsoSession, TripwireExpected)
+from app.core.security import SecretPurpose, decrypt_secret_strict, encrypt_secret
+from app.services.sso_sign_in import NO_HINT
 
 pytestmark = pytest.mark.unit
 
@@ -41,6 +48,26 @@ class Cache:
 
     def __init__(self, texts=(), hashes=None):
         self.texts, self.hashes = set(texts), dict(hashes or {})
+        self.config = {"save": "3600 1 300 100", "appendonly": "no"}
+        self.asked, self.refuses = [], {}
+
+    def _ask(self, name):
+        self.asked.append(name)
+        if name in self.refuses:
+            raise ResponseError(self.refuses[name])
+
+    def config_get(self, name):
+        self._ask("config")
+        return {name: self.config[name]} if name in self.config else {}
+
+    def bgsave(self, schedule=True):
+        self._ask("save")
+
+    def bgrewriteaof(self):
+        self._ask("rewrite")
+
+    def slowlog_reset(self):
+        self._ask("slowlog")
 
     def scan_iter(self, count=None, _type=None, match=None):
         names = list(self.hashes) if _type == "HASH" else [*self.texts, *self.hashes]
@@ -76,7 +103,7 @@ def env(monkeypatch, tmp_path, cache):
     monkeypatch.setattr(settings, "keep_no_addresses", False)
     e = RemovalEnv(monkeypatch, tmp_path, audit_archive_start_after_days=0)
     add_tables(e.engine, (ActiveSession, PendingLogin, RateLimitRecord, ReceiverUploadSession, SignInLockout,
-                          SignInPhantom, TripwireExpected))
+                          SignInPhantom, SsoSession, TripwireExpected))
     e.said = []
     monkeypatch.setattr(retention, "_say", e.said.append)
     yield e
@@ -202,6 +229,74 @@ def test_what_is_no_record_goes_with_the_first_pass(env, cache):
         assert gone.recorded(db)["stored"] is True
     add(env, ActiveSession(id=uuid.uuid4(), user_id=uuid.uuid4(), session_token="u", ip_address=V4))
     assert _pass(env, gone.run_stored).cleared == 0                      # over: nothing is read again
+
+
+def _token(**claims):
+    """An identity provider's token with ``claims``, as far as the vault reads one it checked before."""
+    body = {"iss": "https://203.0.113.5/realm", "aud": "https://198.51.100.9", "sub": "subject-1", **claims}
+    return "eyJh." + base64.urlsafe_b64encode(json.dumps(body).encode()).decode().rstrip("=") + ".sig"
+
+
+def test_a_providers_token_that_names_an_address_goes_and_any_other_stays(env, cache):
+    plain = _token(email="a@example.com")
+    kept = {name: uuid.uuid4() for name in ("plain", "names one", "in a list", "unreadable", "gone before", "none")}
+    sealed = {"plain": encrypt_secret(plain), "names one": encrypt_secret(_token(ipaddr=V4)),
+              "in a list": encrypt_secret(_token(ctx={"seen": ["x", V6]})), "unreadable": encrypt_secret("eyJh.%%.x"),
+              "gone before": "not one of ours", "none": None}
+    add(env, *(SsoSession(session_id=kept[k], provider_id=uuid.uuid4(), auth_time=T0, idp_sid=k, id_token_enc=sealed[k])
+               for k in kept))
+    switch(env, True)
+    start(env)
+    _pass(env, gone.run_stored)
+
+    def opened(value):
+        return value and decrypt_secret_strict(value, SecretPurpose.SSO_ID_TOKEN)
+    now = {r.idp_sid: r.id_token_enc for r in all_of(env, SsoSession)}
+    assert now["plain"] == sealed["plain"] and opened(now["plain"]) == plain, "the vault's and the provider's own names"
+    assert [opened(now[k]) for k in ("names one", "in a list", "unreadable")] == [NO_HINT] * 3
+    assert now["gone before"] is None and now["none"] is None
+
+
+@pytest.mark.parametrize("config,asked", [
+    ({"save": "3600 1", "appendonly": "no"}, ["save"]), ({"save": "", "appendonly": "yes"}, ["rewrite"]),
+    ({"save": "3600 1", "appendonly": "yes"}, ["rewrite", "save"]), ({"save": "", "appendonly": "no"}, []),
+])
+def test_the_caches_copy_on_the_disk_is_written_again_where_it_keeps_one(env, cache, config, asked):
+    """Else it holds the keys that were deleted until enough of them changed for the cache to save by itself. A cache
+    that keeps nothing on the disk is not made to."""
+    cache.texts.add(f"rate:{V4}:login")
+    cache.config = config
+    switch(env, True)
+    start(env)
+    _pass(env, gone.run_stored)
+    assert cache.asked == ["config", "config", *asked, "slowlog"] and cache.texts == set()
+    with env.session() as db:
+        assert gone.recorded(db)["stored"] is True
+
+
+def test_a_copy_being_written_as_the_keys_went_is_not_taken_for_a_new_one(env, cache):
+    cache.refuses = {"save": "Background save already in progress"}
+    switch(env, True)
+    start(env)
+    _pass(env, gone.run_stored)
+    with env.session() as db:
+        assert not gone.recorded(db).get("stored")
+    assert "the next pass tries again" in env.said[0]
+    cache.refuses = {}
+    _pass(env, gone.run_stored)
+    with env.session() as db:
+        assert gone.recorded(db)["stored"] is True
+
+
+def test_a_cache_run_elsewhere_that_answers_none_of_this_holds_nothing_up(env, cache):
+    cache.refuses = {k: "unknown command, or not permitted" for k in ("config", "save", "rewrite", "slowlog")}
+    cache.texts.add(f"rate:{V4}:login")
+    switch(env, True)
+    start(env)
+    _pass(env, gone.run_stored)
+    assert cache.texts == set() and env.said == []
+    with env.session() as db:
+        assert gone.recorded(db)["stored"] is True
 
 
 def test_a_cache_that_cannot_be_read_is_asked_again(env, cache, monkeypatch):

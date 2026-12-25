@@ -151,6 +151,27 @@ def test_a_provider_sign_in_remembers_the_providers_session_and_subject(monkeypa
             assert "eyJ" not in value or "enc:eyJ" in value
 
 
+@pytest.mark.parametrize("names_one", [True, False], ids=["an-address", "none"])
+@pytest.mark.parametrize("none_kept", [True, False], ids=["keeps-none", "as-shipped"])
+def test_a_token_that_names_an_address_is_not_kept_where_none_may_be(monkeypatch, none_kept, names_one):
+    """A provider can be told to put into its ID token where the person signed in from, and the token is kept with the
+    session for the provider's own sign-out. There a mark takes its place; any other token is kept as before."""
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "keep_no_addresses", none_kept)
+    alice, p = _user(), _provider(policy={"sso_idp_logout": True})
+    h = Sessions(monkeypatch, [alice], [p], identities=[_identity(alice, p)])
+    claims = {"ipaddr": "203.0.113.77"} if names_one else {}
+    location, _ = _sign_in(h, p, sid="s-1", **claims)
+    waiting = [v for k, v in h.redis.rows.items() if k.startswith("signin:code:")]
+    assert waiting and any("enc:eyJ" in v for v in waiting) is not (none_kept and names_one), "the one-time code's too"
+    assert h.finish(location)[0] == 200
+    (record,) = h.sso_sessions()
+    if none_kept and names_one:
+        assert record.id_token_enc == "enc:-"
+    else:
+        assert record.id_token_enc.startswith("enc:eyJ")
+
+
 def test_the_providers_session_is_remembered_in_the_commit_that_writes_the_session(monkeypatch):
     """A turn-off of the provider, and a logout the provider sends, find the sessions to end by this record, and
     wait for a sign-in that is being written. So the record is written with the session, in one commit: written
