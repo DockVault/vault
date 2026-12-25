@@ -23707,13 +23707,16 @@ function filesSignature(items) {
 // FILE_WATCH_REST times t, at most FILE_WATCH_REST_MOST_MS. Only the watch's own answered question counts: one that
 // failed leaves the rest as it was, and the list read after a change (with a passphrase it may ask for) is not part of
 // it. Coming back to the tab asks at once, unless an answer came within FILE_WATCH_FRESH_MS. What the person does here
-// themselves is shown at once all the same (loadVaultFiles).
+// themselves is shown at once all the same (loadVaultFiles). While the tab is hidden nobody is asked anything.
+// The server is asked whether the list is still the one whose tag it gave (``tag``), and says so in a few bytes. The
+// tag is that of the list with the signature ``tagOf``: once the page shows another one, read or not by this watch,
+// the tag is not sent, or a change that was taken back would be missed.
 const FILE_WATCH_MS = 6000;
 const FILE_WATCH_REST = 10;
 const FILE_WATCH_REST_MOST_MS = 120000;
 const FILE_WATCH_FRESH_MS = 5000;
 function _freshFileWatch() {
-    return { asking: false, folder: null, notBefore: 0, rest: 0, answered: -Infinity };
+    return { asking: false, folder: null, notBefore: 0, rest: 0, answered: -Infinity, tag: null, tagOf: null };
 }
 function startVaultFileWatch() {
     stopVaultFileWatch();
@@ -23728,7 +23731,7 @@ function stopVaultFileWatch() {
 // ``how.byTheClock``: the watch's own turn, which keeps the rest. Without it (the tab is back in front) the folder is
 // asked for at once.
 async function refreshFilesIfChanged(how = {}) {
-    if (!state.currentVault || state.vaultCovered || _leavingGone) return;
+    if (!state.currentVault || state.vaultCovered || _leavingGone || document.hidden) return;
     const view = document.getElementById('vault-view-section');
     const filesTab = document.getElementById('vault-files-tab');
     // Only poll while the Files tab of the vault view is actually showing.
@@ -23745,13 +23748,16 @@ async function refreshFilesIfChanged(how = {}) {
     watch.asking = true;
     const q = listQuestion('watch', 'vault-view');
     const here = () => !q.gone && state.currentVault === vault && (state.currentFolderId || null) === folder;
-    let took = null;
+    let took = null, tag = null, tagOf = null;
     try {
         let url = `${API_BASE}/vaults/${vault.id}/files`;
         if (folder) url += `?folder_id=${folder}`;
         const headers = { ...authHeaders(authToken) };
         if (vault.has_password && state.vaultPassword) {
             headers['X-Vault-Password'] = state.vaultPassword;
+        }
+        if (watch.tag && watch.tagOf === state.lastFilesSignature) {
+            headers['If-None-Match'] = watch.tag;
         }
         // Refused for the password, the vault is covered and this watch ends (coverVault): sent again every few
         // seconds, the old password would lock the person out of the vault in half a minute.
@@ -23770,12 +23776,18 @@ async function refreshFilesIfChanged(how = {}) {
             }
             return;
         }
+        if (resp.status === 304) {              // the same list still
+            took = performance.now() - asked;
+            return;
+        }
         if (!resp.ok) return;
         const data = await resp.json();
         if (!here() || !data || !Array.isArray(data.items)) return;
         took = performance.now() - asked;
         q.over();
         const sig = filesSignature(data.items);
+        tag = resp.headers.get('ETag');
+        tagOf = sig;
         // Something changed (another person): the list is read again, and it notes the new signature once it is drawn.
         // A list that could not be read leaves the old one, so the next turn reads it again.
         if (state.lastFilesSignature === null) state.lastFilesSignature = sig;
@@ -23784,6 +23796,7 @@ async function refreshFilesIfChanged(how = {}) {
         q.over();
         watch.asking = false;
         if (watch.folder !== folder) Object.assign(watch, _freshFileWatch(), { folder });
+        if (tag) Object.assign(watch, { tag, tagOf });
         if (took !== null) {
             watch.rest = Math.min(FILE_WATCH_REST * took, FILE_WATCH_REST_MOST_MS);
             watch.answered = asked + took;

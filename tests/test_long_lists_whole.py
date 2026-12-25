@@ -730,6 +730,65 @@ def test_the_page_asks_every_six_seconds_and_rests_ten_times_as_long_as_an_answe
     assert got["elsewhere"] == [True, 1]
 
 
+# A server that marks each list and answers 304 to whoever has it, as the vault does (ItemsWithETag).
+PAGE_WITH_MARKS = """
+    const plain = globalThis.fetch, asks = [];
+    globalThis.fetch = async (url, opts) => {
+        const said = await plain(url, opts);
+        if (said.status !== 200) return said;
+        const mark = JSON.stringify(server.items), had = ((opts && opts.headers) || {})['If-None-Match'] || null;
+        asks.push([had === null ? 'whole' : 'anything new', had === mark ? 304 : 200]);
+        if (had === mark) return { status: 304, ok: false, headers: { get: () => null },
+                                   json: async () => { throw new Error('nothing to read'); } };
+        return { ...said, headers: { get: (h) => (h === 'ETag' ? mark : said.headers.get(h)) } };
+    };
+    const A = [{ id: 'f', type: 'file', name: 'a.txt' }], B = [...A, { id: 'g', type: 'file', name: 'b.txt' }];
+    server.password = null; server.items = A;
+    await open(null);
+    const turns = async (n) => { asks.length = 0; for (let i = 0; i < n; i += 1) await tick(); return asks.slice(); };
+"""
+
+
+def test_the_page_asks_whether_anything_is_new():
+    got = _node(PAGE_WITH_MARKS + """
+    const quiet = await turns(4);
+    server.items = B;                            // another person adds a file
+    const added = [await turns(1), drawn], then = await turns(2);
+    const marked = globalThis.fetch;             // "nothing new" takes a long folder's server as long as the list does
+    globalThis.fetch = async (url, opts) => { const said = await marked(url, opts); clock += 3000; return said; };
+    await turns(1);
+    out({ quiet, added, then, rest: state.fileWatch.rest, rested: (await turns(3)).length });""")
+    assert got["quiet"] == [["whole", 200]] + [["anything new", 304]] * 3
+    assert got["added"] == [[["anything new", 200], ["whole", 200]], ["a.txt", "b.txt"]]
+    assert got["then"] == [["anything new", 304]] * 2
+    assert (got["rest"], got["rested"]) == (30000, 0)
+
+
+def test_a_list_read_another_way_takes_its_mark_away():
+    """Mutation: the mark sent though the page shows another list: a change taken back is never shown, caught."""
+    got = _node(PAGE_WITH_MARKS + """
+    await turns(2);                              // the mark of A
+    server.items = B; await loadVaultFiles();    // the person's own change: B is on the page
+    server.items = A;                            // another person takes it back
+    const back = [await turns(1), drawn];
+    state.currentFolderId = 'another'; server.items = B; await loadVaultFiles(); server.items = A;
+    const elsewhere = [await turns(1), drawn];
+    out({ back, elsewhere });""")
+    assert got["back"] == [[["whole", 200], ["whole", 200]], ["a.txt"]]
+    assert got["elsewhere"] == [[["whole", 200], ["whole", 200]], ["a.txt"]]
+
+
+def test_a_hidden_tab_asks_nothing_and_asks_at_once_when_it_is_back():
+    got = _node(PAGE_WITH_MARKS + """
+    await turns(2);
+    document.hidden = true; server.items = B;
+    const hidden = await turns(5);
+    document.hidden = false; asks.length = 0;
+    await refreshFilesIfChanged();               // what the page does as the tab is shown again
+    out({ hidden, back: [asks.length, drawn] });""")
+    assert got == {"hidden": [], "back": [2, ["a.txt", "b.txt"]]}
+
+
 def test_the_page_does_not_ask_again_while_its_last_question_waits():
     got = _node(PAGE_WITH_A_SLOW_SERVER + """
     let come;
