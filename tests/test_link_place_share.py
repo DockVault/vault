@@ -213,3 +213,23 @@ def test_a_room_of_one_lets_nobody_wait_twice():
 
     run_coroutine(run())
 
+
+def test_the_anonymous_upload_takes_its_place_under_the_address_too():
+    """An anonymous upload over a link holds its completion place under the address it comes from, by the same rule,
+    so one address cannot hold every anon-upload place while others wait."""
+    tree = ast.parse(inspect.getsource(api_server))
+
+    def is_link_true(call):
+        return any(kw.arg == "link" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+                   for kw in call.keywords)
+
+    receiver_calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "acquire"
+        and isinstance(node.func.value, ast.Name) and node.func.value.id == "receiver_transfer_admission"
+        and is_link_true(node)
+    ]
+    assert len(receiver_calls) == 1, "expected exactly one anonymous-upload acquire"
+    holder = receiver_calls[0].args[0]
+    assert isinstance(holder, ast.Call) and isinstance(holder.func, ast.Name) and holder.func.id == "_link_place_key", \
+        "the anonymous upload must take its place under the address too"
