@@ -216,12 +216,9 @@ def test_a_passkey_that_is_not_asked_for_is_no_answer_to_a_reset(monkeypatch):
     assert o.h.register()[0] == 201 and o.person.second_factor_reset_at is None
 
 
-def test_a_ticket_brought_to_a_held_sign_in_changes_nothing(monkeypatch):
-    """The vault demands a second factor and the sign-in is held until one is set up. A passkey made there is that
-    factor, and is asked for from then on, whatever the request says of an offer."""
-    o = Offered(monkeypatch)
-    S = o.S
-    ticket = o.ask()["ticket"]
+def _held_until_it_sets_one_up(o):
+    """The vault demands a second factor from now on, and the person's sign-in is held until one is set up."""
+    S, monkeypatch = o.S, o.patch
     monkeypatch.setattr(S, "_second_factor_effective", lambda db, user, **kw: {"required": True, "in_effect": True})
     pending = types.SimpleNamespace(id=uuid.uuid4(), user_id=o.person.id, enrollment_required=True)
     monkeypatch.setitem(S.app.dependency_overrides, S.get_enrolling_principal, lambda: (o.person, pending))
@@ -232,12 +229,40 @@ def test_a_ticket_brought_to_a_held_sign_in_changes_nothing(monkeypatch):
     for name in ("methods_so_far", "provider_of", "provider_mfa_of", "ended_of"):
         monkeypatch.setattr(S.sign_in, name, lambda pending: [])
     monkeypatch.setattr(S.sign_in, "finish", lambda db, result: S.sign_in.PendingStep(stage="x", body={}))
-    status, started = o.begin(ticket)
+
+
+@pytest.mark.parametrize("said", [{}, {"asked_after_password": False}], ids=["a ticket", "not asked for"])
+def test_what_is_said_at_a_held_sign_in_changes_nothing(monkeypatch, said):
+    """A passkey made at a sign-in that is held until a factor is set up is that factor, and is asked for from then on,
+    whatever the request says: of an offer, or that it need not be asked for. The password alone would else go on
+    leading to the set-up, for anybody who knows it."""
+    o = Offered(monkeypatch)
+    ticket = o.ask()["ticket"]
+    _held_until_it_sets_one_up(o)
+    status, started = o.begin(ticket, **said)
     assert status == 200
+    assert started["options"]["publicKey"]["authenticatorSelection"]["residentKey"] == "preferred"
     assert started["options"]["publicKey"]["authenticatorSelection"].get("authenticatorAttachment") is None
     status, body = o.finish(started)
     assert status == 201 and body["passkey"]["asked_after_password"] is True, body
     assert o.h.rows()[-1].asked_after_password is None and o.factors().owed_after_password is True
+
+
+def test_a_passkey_begun_before_the_demand_and_finished_at_the_held_sign_in_is_the_factor(monkeypatch):
+    """Begun from the card, or as one that need not be asked for, in an open session. Then a factor is demanded, the same
+    person signs in, is held at the set-up, and finishes that passkey there. It is what the sign-in was held for.
+    Mutation: the held sign-in not asked about: stored as not asked for."""
+    for begin in (lambda o: o.begin(o.ask()["ticket"]),
+                  lambda o: _call_h(o.S, "POST", OPTIONS, {"current_password": "pw", "asked_after_password": False},
+                                    o.token())):
+        with monkeypatch.context() as patch:
+            o = Offered(patch)
+            status, started = begin(o)
+            assert status == 200, started
+            _held_until_it_sets_one_up(o)
+            status, body = o.finish(started)
+            assert status == 201 and body["passkey"]["asked_after_password"] is True, body
+            assert o.h.rows()[-1].asked_after_password is None and o.factors().owed_after_password is True
 
 
 # --------------------------------------------------------------------------- the ticket

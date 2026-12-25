@@ -15983,9 +15983,11 @@ async def passkey_register_verify(
             "message": "Your role needs a passkey bound to one device: this one is synced between devices."})
     now = datetime.utcnow()
     # A passkey from the offer, or chosen so, is one its owner may use and need not: the password goes on being enough by
-    # itself. An account that owes a factor after its password keeps to that, with this key among what it can show.
+    # itself. An account that owes a factor after its password keeps to that, with this key among what it can show; and
+    # so does a sign-in held until it sets one up, which this key is, though it was begun in an open session before.
     from app.core.active_factors import active_factors
-    asked = False if challenge.alone and not active_factors(db, user.id).owed_after_password else None
+    asked = (False if challenge.alone and pending is None
+             and not active_factors(db, user.id).owed_after_password else None)
     label = _passkey_label(body.label)
     if challenge.alone:
         label = _passkey_label_apart(label, existing)
