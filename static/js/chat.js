@@ -31,8 +31,8 @@
     const PEOPLE = 'people';             // or who is in it, or what they are in it
     // Everybody in a chat is told of a change at the same moment. Whoever does not have it in front of them asks after
     // a random wait, longer the more people there are, so that the questions do not come all at once either.
-    const SPREAD_EACH_MS = 15;
-    const SPREAD_MOST_MS = 3000;
+    const SPREAD_EACH_MS = 40;
+    const SPREAD_MOST_MS = 8000;
     // A question the vault did not answer (too busy) is asked again: after 2 to 4 seconds, then twice that, and so on.
     // After the last of them the next change asks, or the connection as it comes back.
     const AGAIN_MS = 2000;

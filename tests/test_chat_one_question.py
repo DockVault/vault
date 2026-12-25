@@ -11,18 +11,24 @@ again for each person who read it. Now:
   * the number, the line about it and the sound come with the event and do not wait; the answer corrects the number and
     tells nothing twice.
 """
+import uuid
+
 import pytest
+from fastapi import HTTPException
 
 from test_chat_core import (  # noqa: F401 -- the vault's own accounts and chats
     _db, _direct, _group, _list, _me, _page, _say, chat, room, world,
 )
 from test_chat_page_reads import _node
+from test_chat_privacy import _set, told  # noqa: F401
+
+from app.api import chat_router as routes  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
 START = """
 const waits = [];
-ctx.setTimeout = (fn, ms) => { if (ms > 20 && ms < 5000) waits.push(ms); return setTimeout(fn, Math.min(ms || 0, 5)); };
+ctx.setTimeout = (fn, ms) => { if (ms > 20 && ms < 10000) waits.push(ms); return setTimeout(fn, Math.min(ms || 0, 5)); };
 const answers = {};                                     // what the vault says of a chat, by its id; else as it was
 const held = [];
 let hold = false;
@@ -106,8 +112,8 @@ luck = 0.5;
 out([...longest, await of(200)]);
 """)
     assert out[0] == 0
-    assert 140 <= out[1] <= 150 and 1490 <= out[2] <= 1500 and 2990 <= out[3] <= 3000 and out[4] == out[3]
-    assert out[5] == 1500                   # by chance: not everybody's the same
+    assert 390 <= out[1] <= 400 and 3990 <= out[2] <= 4000 and 7980 <= out[3] <= 8000 and out[4] == out[3]
+    assert out[5] == 4000                   # by chance: not everybody's the same
 
 
 def test_what_comes_meanwhile_is_one_question_and_what_comes_during_it_one_more():
@@ -209,6 +215,46 @@ await rest();
 out([number(C1), rang]);
 """ % what)
     assert out == [number, rang]
+
+
+def test_a_message_deleted_for_everybody_before_it_was_asked_for_goes_from_the_number_without_a_sound():
+    """The chat is answered with its number and what is deleted out of the count, whatever came first. The next message
+    rings as any other. Mutation: what was heard of stays counted whatever the answer says (lastCounted): caught."""
+    out = _run("""
+await list(group(C1, 200, 6, 6, 0), group(C2, 9, 3, 3, 0));
+const badge = [];
+ctx.Live.setCount = (what, n) => badge.push(n);
+wrote(C1, 7);
+wrote(C1, 7, { chat_event: 'update' });
+answers[C1] = group(C1, 200, 7, 6, 0, { last_message: { seq: 7, deleted: true } });
+await rest();
+const gone = { number: number(C1), rang, badge: badge.slice(), heard: S.heard.size };
+answers[C1] = group(C1, 200, 8, 6, 1);
+wrote(C1, 8);
+await rest();
+out({ gone, next: [number(C1), rang, news.length], badge: badge.at(-1) });
+""")
+    assert out["gone"]["number"] == 0 and out["gone"]["rang"] == 1 and out["gone"]["heard"] == 0
+    assert out["gone"]["badge"][0] == 1 and sorted(out["gone"]["badge"], reverse=True) == out["gone"]["badge"]
+    assert out["next"] == [1, 2, 2] and out["badge"] == 1
+
+
+def test_a_chat_one_deleted_for_oneself_comes_back_with_the_next_message_and_rings_once():
+    """It is in no list, so the page does not know it: the list says how it stands. Mutations: not asked for (changed),
+    or told again by the next answer (setConversations): caught, each."""
+    out = _run("""
+await list(group(C2, 9, 3, 3, 0));
+log.length = 0;
+shown.lists.push([group(C1, 9, 7, 6, 1), group(C2, 9, 3, 3, 0)], [group(C1, 9, 7, 6, 1), group(C2, 9, 3, 3, 0)]);
+wrote(C1, 7);
+await new Promise((r) => setTimeout(r, 60));
+const back = { asked: questions(), number: number(C1), rang };
+on('dockvault:chat-invitation');
+await new Promise((r) => setTimeout(r, 60));
+out({ back, after: [number(C1), rang] });
+""")
+    assert out["back"] == {"asked": ["/chat/conversations"], "number": 1, "rang": 1}
+    assert out["after"] == [1, 1]
 
 
 def test_the_chat_moves_to_the_top_with_its_answer():
@@ -531,6 +577,34 @@ def test_the_answer_for_one_chat_is_the_lists_own_row(kinds):
     assert said["last deleted for oneself"]["last_message"]["text"] == "first"
     assert said["muted"]["muted"] is True and "invited" in said["one's own"]
     assert said["cleared, then written in"]["last_message"]["text"] == "new"
+
+
+def test_whom_a_message_is_told_and_that_a_refused_one_is_told_to_nobody(told, monkeypatch):
+    """There is no list of blocked people in the chat: who may write to whom is asked before a message is kept, so one
+    that was refused is told to nobody. In a group the people in it are told, and not the ones only asked to join.
+    Mutation: told before it is kept, or to whoever is asked to join (send_message): caught, each."""
+    w = told
+    monkeypatch.setattr(routes.push_notices, "after_message", lambda *a: None)
+    monkeypatch.setattr(routes.push_notices, "after_read", lambda *a: None)
+    monkeypatch.setattr(routes.push_notices, "session_of", lambda *a: None)
+    direct, _ = _direct(w, w.ada, w.bob)
+    _set(w, w.cy, group_addable_by="nobody")
+    with _db(w) as db:
+        made = routes.start_conversation(routes.NewConversation(title="Plans", people=[str(w.bob), str(w.cy)]), None,
+                                         current_user=_me(db, w.ada), db=db)
+
+    def say(cid):
+        del w.nudges[:]
+        with _db(w) as db:
+            routes.send_message(uuid.UUID(str(cid)), routes.NewMessage(text="hello", client_id=str(uuid.uuid4())), None,
+                                current_user=_me(db, w.ada), db=db)
+        return w.nudges
+    assert say(direct) == [("message", ["ada", "bob"])]
+    assert say(made["conversation"]["id"]) == [("message", ["ada", "bob"])]
+    _set(w, w.bob, reachable_by="contacts")
+    with pytest.raises(HTTPException) as refused:
+        say(direct)
+    assert refused.value.status_code == 403 and w.nudges == []
 
 
 def test_only_a_member_is_answered_and_never_a_temporary_credential(kinds):
