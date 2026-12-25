@@ -95,13 +95,21 @@ Object.assign(global, {
     _svgIcon: name => _el('i', null, name),
     showError: text => t.said.push(['error', text]), showSuccess: text => t.said.push(['success', text]),
     showWarning: text => t.said.push(['warning', text]), clientTasksAt: at => t.said.push(['tasks', at]),
+    closeModal: () => t.said.push(['closed']),
+    navigateToSection: (name) => t.said.push(['to', name]),
     openEncryptionKeyModal: () => t.said.push(['key page']),
     showConfirm: async (text, title) => { t.asked.push(title); t.words = text; return t.answers[title] === true; },
     Dialogs: { build: ({ title, actions, body }) => {
         t.asked.push(title);
         t.words = body.map(e => (e.children.length ? e.children : [e]).map(c => c.textContent).join('|')).join(' ');
         const one = actions.find(a => a.label === t.answers[title]);
-        return { result: Promise.resolve(one ? one.value : null) };
+        let close;
+        const result = new Promise(done => { close = done; });
+        setTimeout(() => {              // a button in the text, or one of the answers
+            const inside = body.find(e => e.tagName === 'BUTTON' && e.textContent === t.answers[title]);
+            if (inside) inside.click(); else close(one ? one.value : null);
+        }, 0);
+        return { result, close };
     } },
     _el: (tag, cls, text) => {
         const e = document.createElement(tag);
@@ -675,6 +683,34 @@ const SCENARIOS = {
         const tasks = t.said.filter(([kind]) => kind === 'tasks').length;
         button(box, 'I made them readable').click();
         return { shown, again, tasks, said: t.said, after: cards(), hidden: box.hidden };
+    },
+
+    async a_person_can_look_at_the_notes_before_they_say_yes() {
+        const LOOK = 'Something here you did not write? Look at it before you go on.';
+        server.policy.choice = null;
+        for (let i = 1; i <= 7; i++) note('note ' + i, '', randomUUID());
+        t.answers['Encrypt your notes?'] = LOOK;
+        await loadNotes();
+        const words = t.words;
+        const first = { said: t.said.slice(), choice: server.policy.choice, yes: agreed(), asked: t.asked.length };
+        await loadNotes();                                      // asked again at the next visit
+        const again = t.asked.length;
+        const box = await keyPage();
+        by('notes-section').classList.remove('active');
+        button(box, 'Encrypt my notes').click();                // from elsewhere: brought there, and not asked over it
+        await rest();
+        await rest();
+        by('notes-section').classList.add('active');
+        await loadNotes();
+        box.remove();
+        const elsewhere = { said: t.said.slice(), asked: t.asked.length };
+        server.policy.choice = 'on';
+        t.answers['Encrypt 7 more notes?'] = LOOK;
+        await loadNotes();
+        await zkEnsureUnlocked('x');
+        await rest();
+        await rest();
+        return { words, first, again, elsewhere, more: t.asked.slice(-1), yes: agreed(), last: server.sent.length };
     },
 
     // The server's data was put back from before the choice. And the list the question needs did not come at first.

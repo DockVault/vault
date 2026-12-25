@@ -400,8 +400,8 @@ standing, so what it may take is bound to a person's yes:
 - **A note that this browser remembers as encrypted is never taken over**, whatever the server now says of it. It is
   shown as section 8.2 says.
 - **Only what was there at the yes is taken over**, with the very words it had then. The question says how many notes
-  that is. A readable note found later, or one whose words have changed, waits for a yes of its own, which says how
-  many there are and names the first of them.
+  that is, names the first of them, and lets the person look at them before they answer. A readable note found later,
+  or one whose words have changed, waits for a yes of its own, asked in the same way.
 
 The page keeps the yes in the browser: the id of each readable note there was, and the SHA-256 of its title and text.
 It is **not** kept on the server, not even sealed: a server that holds the list can leave it out or send an older one,
@@ -410,7 +410,7 @@ Where the browser keeps nothing, the yes holds for the open page. The hash of a 
 gone, and all of them at sign-out, since a short text can be guessed from its hash.
 
 What this does not do: a note that the server put among the readable ones **before** the yes is taken over with them.
-Until then every word in them was the server's to change, and no page can tell afterwards.
+Until then every word in them was the server's to change, and no page can tell afterwards. The person may: that is why the question names them.
 
 A person who chose encryption in this browser is asked before a note goes out readable, also where the server says that
 they changed their mind or that it no longer offers it.

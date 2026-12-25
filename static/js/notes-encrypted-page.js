@@ -459,21 +459,46 @@ const NotesPage = (() => {
 
     const paragraph = (words) => _el('p', null, words);
 
+    // A question about these readable notes, which it names: only the person can tell one that is not theirs. The
+    // answer is an action's value, 'look' where they want to see the notes first, or null.
+    function asked(notes, { before, after, ...rest }) {
+        const names = notes.slice(0, 5).map((n) => n.title || 'Untitled note');
+        if (notes.length > names.length) names.push(`and ${notes.length - names.length} more`);
+        const list = _el('ul', 'notes-encrypt-names');
+        list.append(...names.map((name) => _el('li', null, name)));
+        const link = _el('button', 'btn btn-ghost btn-sm notes-encrypt-look',
+            'Something here you did not write? Look at it before you go on.');
+        link.type = 'button';
+        const dialog = Dialogs.build({ ...rest, body: [...before, ...(notes.length ? [list, link] : []), ...after] });
+        link.addEventListener('click', () => dialog.close('look'));
+        return dialog.result;
+    }
+
+    function look() {
+        if (onPage()) return;
+        closeModal();
+        navigateToSection('notes');
+    }
+
     // `old`: the readable notes there are. The yes is for these and for what is written from now on.
     async function ask(old) {
         const many = old.length;
-        const answer = await Dialogs.build({
+        const answer = await asked(old, {
             id: 'notes-encrypt-modal', title: 'Encrypt your notes?',
-            body: [paragraph('Your browser encrypts them before they are saved. The server then cannot read them.'),
+            before: [paragraph('Your browser encrypts them before they are saved. The server then cannot read them.'),
                 ...(many ? [paragraph(`${count(many, 'The note you have is', `The ${many} notes you have are`)} `
-                    + 'encrypted too. Backups made before still hold what is in them.')] : []),
-                paragraph('If you lose your passphrase and your recovery key, your notes are lost.')],
+                    + 'encrypted too:')] : [])],
+            after: [...(many ? [paragraph(`Backups made before still hold what is in ${count(many, 'it', 'them')}.`)]
+                : []), paragraph('If you lose your passphrase and your recovery key, your notes are lost.')],
             actions: [{ label: 'Not now', value: 'later' }, { label: 'Save a recovery key first', value: 'recovery' },
                 { label: 'Encrypt my notes', value: 'on', primary: true }],
-        }).result;
+        });
         if (answer === 'recovery') {
             askedToEncrypt = false;         // asked again at the next visit to Notes
             openEncryptionKeyModal();
+        } else if (answer === 'look') {
+            askedToEncrypt = !onPage();     // the same, but not over the list they are sent to
+            look();
         } else if (answer) {
             await turn(answer, old);
         }
@@ -549,6 +574,7 @@ const NotesPage = (() => {
         }
         const answer = await askForOthers(others);
         if (answer === 'later') await EncryptedNotes.putOff(others);
+        if (answer === 'look') look();
         if (answer !== 'on') return true;
         await EncryptedNotes.sayYes(others);
         await startAgain();
@@ -557,20 +583,15 @@ const NotesPage = (() => {
 
     function askForOthers(notes) {
         const many = notes.length;
-        const names = notes.slice(0, 5).map((n) => n.title || 'Untitled note');
-        if (many > names.length) names.push(`and ${many - names.length} more`);
-        const list = _el('ul', 'notes-encrypt-names');
-        list.append(...names.map((name) => _el('li', null, name)));
-        return Dialogs.build({
+        return asked(notes, {
             id: 'notes-encrypt-more-modal',
             title: count(many, 'Encrypt 1 more note?', `Encrypt ${many} more notes?`),
-            body: [paragraph(count(many, 'This note is not encrypted, so the server can read it:',
-                'These notes are not encrypted, so the server can read them:')), list,
-            paragraph('If you do not know one of them, look at it first. Once encrypted, a note counts as written by '
-                + 'you.')],
+            before: [paragraph(count(many, 'This note is not encrypted, so the server can read it:',
+                'These notes are not encrypted, so the server can read them:'))],
+            after: [paragraph('Once encrypted, a note counts as written by you.')],
             actions: [{ label: 'Not now', value: 'later' },
                 { label: count(many, 'Encrypt it', `Encrypt ${many} notes`), value: 'on', primary: true }],
-        }).result;
+        });
     }
 
     // Notes were encrypted in the background: the lists show it.

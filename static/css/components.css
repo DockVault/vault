@@ -1159,6 +1159,8 @@ body.settings-mode .sidebar > .sidebar-nav:not(.sidebar-settings-nav) { display:
 .note-card .card-body { display: flex; flex-direction: column; flex: 1; gap: var(--space-xs); }
 .note-card .note-title { min-width: 0; margin: 0; display: flex; align-items: center; gap: var(--space-xs); }
 .note-card .note-title .note-open-title { min-width: 0; }
+.notes-encrypt-names { margin: 0 0 var(--space-sm); padding-left: var(--space-lg); overflow-wrap: anywhere; }
+.notes-encrypt-look { white-space: normal; text-align: left; padding-left: 0; margin-bottom: var(--space-md); }
 .note-encrypted-mark { display: inline-flex; flex: none; color: var(--text-secondary); }
 .note-open-title {
     background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit;

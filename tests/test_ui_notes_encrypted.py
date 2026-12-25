@@ -64,7 +64,8 @@ class Device:
         self.sent, self.failed = [], []
         self.page = self.context.new_page()
         self.context.on("request", self._note)
-        self.page.on("pageerror", lambda e: self.failed.append(str(e)))
+        # A layout notice that WebKit calls an error; nothing is wrong and nothing is lost.
+        self.page.on("pageerror", lambda e: None if "ResizeObserver loop" in str(e) else self.failed.append(str(e)))
         self.page.goto("/")
         self.page.fill("#username", name)
         self.page.fill("#password", password)
@@ -100,6 +101,13 @@ class Device:
         expect(self.page.locator(PROMPT)).to_be_visible(timeout=15000)
         self.page.fill(PROMPT, PASSPHRASE)
         self.page.click("#confirm-modal-confirm-btn")
+
+    def new(self):
+        """The editor for another note, once no message that this browser's pointer holds open lies over the button."""
+        self.page.mouse.move(2, 400)
+        expect(self.page.locator("#toast-container .toast")).to_have_count(0, timeout=20000)
+        self.page.click("#note-new-btn")
+        expect(self.page.locator(EDITOR)).to_be_visible(timeout=10000)
 
     def card(self, text):
         return self.page.locator("#notes-list .card", has_text=text)
@@ -211,8 +219,7 @@ def test_a_note_is_written_and_changed_encrypted(ann, device):
     one.key()
     chosen(one)
     title = unique("new")
-    one.page.click("#note-new-btn")
-    expect(one.page.locator(EDITOR)).to_be_visible(timeout=10000)
+    one.new()
     one.saved(title=title, body=f"{WORDS}, first")
     expect(one.card(title)).to_contain_text(f"{WORDS}, first", timeout=10000)
     one.edit(title)
@@ -237,7 +244,7 @@ def test_two_devices_in_one_note_lose_neither_text(ann, device, keep):
     first.key()
     chosen(first)
     title = unique("both")
-    first.page.click("#note-new-btn")
+    first.new()
     first.saved(title=title, body=f"{WORDS} as it was")
     expect(first.card(title)).to_be_visible(timeout=10000)
     second = device()
@@ -378,7 +385,8 @@ def test_an_encrypted_note_sent_readable_is_said_and_left_alone(ann, device):
     one = device()
     one.key()
     chosen(one)
-    one.page.click("#note-new-btn")
+    one.page.mouse.move(2, 400)
+    one.page.evaluate("() => openNoteEditor()")                     # at once, while the choice is on its way
     expect(one.page.locator("#note-editor-who")).to_contain_text("The server cannot read this note.", timeout=10000)
     one.saved(title=(title := unique("mine")), body=WORDS)
     expect(one.card(title)).to_be_visible(timeout=10000)
