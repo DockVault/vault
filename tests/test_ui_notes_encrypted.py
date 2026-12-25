@@ -13,7 +13,7 @@ import pytest
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import expect
 
-from _ui_encryption_key import without_a_post_quantum_key
+from _ui_encryption_key import set_up_a_key
 from conftest import ApiClient, BASE_URL, unique
 
 from app.core import note_encryption as ne
@@ -79,21 +79,7 @@ class Device:
             self.sent.append((request.method, request.url, request.post_data or ""))
 
     def key(self):
-        page = self.page
-        page.click("#profile-btn")
-        page.click("#encryption-key-btn")
-        expect(page.locator("#encryption-key-modal")).to_be_visible(timeout=10000)
-        page.click("#encryption-key-setup-btn")
-        expect(page.locator("#confirm-modal")).to_be_visible(timeout=10000)
-        page.click("#confirm-modal-confirm-btn")
-        for _ in range(2):
-            expect(page.locator(PROMPT)).to_be_visible(timeout=10000)
-            page.fill(PROMPT, PASSPHRASE)
-            page.click("#confirm-modal-confirm-btn")
-        without_a_post_quantum_key(page)
-        expect(page.locator("#encryption-key-status")).to_contain_text("set up and active", timeout=30000)
-        page.locator("#encryption-key-modal .close-modal-btn").first.click()
-        expect(page.locator("#encryption-key-modal")).to_be_hidden(timeout=10000)
+        set_up_a_key(self.page, PASSPHRASE)
 
     def notes(self):
         self.page.click('.sidebar-item[data-section="notes"]')
