@@ -109,7 +109,9 @@ PLACES = {
     (API, "_ask_for_the_passkey_a_demand_was_met_with"): THE_KEY,
     (API, "login._finish"): THE_KEY,                          # the one the held sign-in began with
     # what an administrator, or the server's operator, does to somebody's factors
-    (API, "_make_credential_change"): BOTH,             # a reset takes every key; a removal asks what was owed
+    (API, "_make_credential_change"): BOTH,             # a removal asks what was owed
+    (API, "_take_the_second_factors"): EVERY_KEY,       # a reset takes every key, also with a password or a link
+    (API, "_the_factors_held"): ONLY_SHOWS,             # what such a change takes, for whoever approves it
     (API, "admin_reset_second_factor"): EVERY_KEY,
     (API, "admin_list_passkeys"): ONLY_SHOWS,
     (API, "list_users"): ONLY_SHOWS,

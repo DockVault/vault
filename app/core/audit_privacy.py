@@ -182,8 +182,9 @@ _IDENTIFIER_KEYS = (
     # revealed, the auditor who asked for it (the id of the account)
     "grant_id", "proposed_by", "auditor_id",
     # a passkey: its row id, whether it was registered soon after an administrator changed the account, and whether
-    # its owner set it to be asked for after the password
-    "passkey_id", "provisional", "asked",
+    # its owner set it to be asked for after the password; and whether a new password, or a reset link, took the
+    # account's passkeys and other second factors with it
+    "passkey_id", "provisional", "asked", "second_factors_too",
     # single sign-on: the provider and identity rows, what the sign-in was for, how an identity was linked
     "provider_id", "identity_id", "purpose", "linked_by", "ends_sign_in", "confirmed_at_provider",
     # a provider an administrator changed: the preset it was made from, the names of the fields that changed (what

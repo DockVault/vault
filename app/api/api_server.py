@@ -1704,6 +1704,9 @@ class UserUpdate(BaseModel):
     # change to someone's sign-in details like the address itself; never one's own (the code is for that).
     confirm_email: Optional[str] = Field(None, max_length=320)
     password: Optional[str] = Field(None, min_length=8)
+    # With ``password``, for somebody else's account: their passkeys, authenticator app and recovery codes go with it,
+    # in the same change to their sign-in details.
+    remove_second_factors: Optional[bool] = None
     role: Optional[RoleEnum] = None
     is_active: Optional[bool] = None
     is_locked: Optional[bool] = None
@@ -1871,6 +1874,8 @@ class UserResponse(BaseModel):
     # The passkeys that go on signing the account in without the password ({label, created_at} each), oldest first.
     # Only in the answer to a change that set a new password, and only where there are any.
     passkeys_that_stay: Optional[List[Dict[str, Any]]] = None
+    # A new password took the account's passkeys and other second factors with it. Only in the answer to that change.
+    second_factors_removed: Optional[bool] = None
 
     @model_validator(mode="after")
     def _held_off_only_while_off(self):
@@ -7977,6 +7982,12 @@ class ResetPasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=8, max_length=1024)
 
 
+class ResetLinkOptions(BaseModel):
+    """What an administrator asks for with a password reset link. ``remove_second_factors``: the account's passkeys,
+    authenticator app and recovery codes go too, when the link is made and again when it is used."""
+    remove_second_factors: bool = False
+
+
 class ResetLinkRequest(BaseModel):
     """A reset link's token, in the body (POST /reset/check), never in an address."""
     token: str
@@ -8023,7 +8034,7 @@ def _resolve_reset_user(db: Session, identifier: str):
 
 
 def _mint_reset_link(db: Session, user, base_url: str, *, created_by_id,
-                     made_by_other: bool = False) -> Optional[str]:
+                     made_by_other: bool = False, removes_factors: bool = False) -> Optional[str]:
     """Mint a single-use reset token for `user` (invalidating any prior unconsumed one) and return the
     plaintext reset LINK exactly once. Does NOT email and does NOT require the user to have an email, so
     an admin can reset an email-less account by copying the link. The token row is identical to the
@@ -8031,41 +8042,60 @@ def _mint_reset_link(db: Session, user, base_url: str, *, created_by_id,
     also revokes the target's sessions). Returns None only when the reset pepper is unconfigured (no
     token can be minted). The plaintext is returned to the caller and never logged. ``made_by_other``:
     another account (``created_by_id``) made it for this one, so its authority is judged again when the
-    link is used (_reset_link_refusal)."""
+    link is used (_reset_link_refusal). ``removes_factors``: as _add_reset_token takes it."""
     from app.core.password_reset import pepper_ok
     if not pepper_ok(_reset_pepper()):
         return None
     _, ttl = _password_reset_policy(db)
     _sessions_turn(db, user.id)               # of two made at once the later ends the earlier, as one after the other
     plaintext = _add_reset_token(db, user, created_by_id=created_by_id,
-                                 expires_at=datetime.utcnow() + timedelta(minutes=ttl), made_by_other=made_by_other)
+                                 expires_at=datetime.utcnow() + timedelta(minutes=ttl), made_by_other=made_by_other,
+                                 removes_factors=removes_factors)
     db.commit()
     return f"{(base_url or '').rstrip('/')}/?reset={plaintext}"
 
 
 def _add_reset_token(db: Session, user, *, created_by_id, expires_at: datetime,
-                     made_by_other: bool = False) -> Optional[str]:
+                     made_by_other: bool = False, removes_factors: bool = False) -> Optional[str]:
     """Add the row of a single-use reset token for ``user`` that ends at ``expires_at`` (naive UTC), in the caller's
     transaction, deleting any earlier one not yet used, and return the token's plaintext, once; nothing is committed
     and nothing logged, and only the token's hash is stored. None, with nothing added, when the reset pepper is not
-    configured. ``created_by_id`` and ``made_by_other`` as _mint_reset_link takes them."""
+    configured. ``created_by_id`` and ``made_by_other`` as _mint_reset_link takes them. ``removes_factors``: the
+    account's passkeys and other second factors go when the link is used. A link that takes the place of one still
+    open which does that does it too: anybody can ask for a link of their own, and what an administrator had asked
+    for would be gone with the first."""
     from app.core.password_reset import mint_reset_token, hash_reset_token, pepper_ok
     from app.core.models import PasswordResetToken
     pepper = _reset_pepper()
     if not pepper_ok(pepper):
         return None
+    removes_factors = bool(removes_factors) or _an_open_link_takes_the_factors(db, user)
     db.query(PasswordResetToken).filter(
         PasswordResetToken.user_id == user.id,
         PasswordResetToken.consumed_at.is_(None)).delete(synchronize_session=False)
     plaintext, prefix = mint_reset_token()
     db.add(PasswordResetToken(
         user_id=user.id, token_prefix=prefix, token_hash=hash_reset_token(plaintext, pepper),
-        expires_at=expires_at, created_by=created_by_id, made_by_other=bool(made_by_other)))
+        expires_at=expires_at, created_by=created_by_id, made_by_other=bool(made_by_other),
+        removes_factors=removes_factors))
     return plaintext
 
 
+# Said where a link is asked for and the vault can make none.
+NO_RESET_LINKS_HERE = "Password reset is not configured on this deployment (LOG_TOKEN_PEPPER is unset)."
+
+
+def _an_open_link_takes_the_factors(db, user) -> bool:
+    """Whether a reset link for ``user`` is open that removes the account's second factors when it is used."""
+    from app.core.models import PasswordResetToken
+    return db.query(PasswordResetToken.id).filter(
+        PasswordResetToken.user_id == user.id, PasswordResetToken.consumed_at.is_(None),
+        PasswordResetToken.expires_at > datetime.utcnow(),
+        PasswordResetToken.removes_factors.is_(True)).first() is not None
+
+
 def _mint_and_send_reset(db: Session, user, base_url: str, *, created_by_id, to: Optional[str] = None,
-                         note_html: str = "", made_by_other: bool = False) -> bool:
+                         note_html: str = "", made_by_other: bool = False, removes_factors: bool = False) -> bool:
     """Mint a single-use reset token (invalidating any prior unconsumed one), email it through the
     password_reset action with the freshly-minted {{action.link}}, and return whether it was sent.
     Never raises — the caller (public or admin) must not fail on mail trouble. Requires an email.
@@ -8078,7 +8108,8 @@ def _mint_and_send_reset(db: Session, user, base_url: str, *, created_by_id, to:
     if not email or not (base_url or "").strip():
         return False
     try:
-        link = _mint_reset_link(db, user, base_url, created_by_id=created_by_id, made_by_other=made_by_other)
+        link = _mint_reset_link(db, user, base_url, created_by_id=created_by_id, made_by_other=made_by_other,
+                                removes_factors=removes_factors)
     except Exception:
         db.rollback()
         return False
@@ -8368,7 +8399,8 @@ def _apply_credential_change(db, kind, target, payload, *, actor_id, actor_name,
 
     Once the change is made, an auditor right the account holds follows it in the same transaction
     (app/core/auditor_rights.py, after_credential_change): whoever made it joins the grant's list of
-    changers, and the grant is suspended, or ended for a second-factor reset. A change by someone else is
+    changers, and the grant is suspended, or ended for a second-factor reset (one that came with a password or
+    a reset link too: credential_changes.takes_the_factors). A change by someone else is
     also kept on every compliance case the account started (app/core/legal_holds.py, after_starter_change)."""
     from app.core import auditor_rights, legal_holds
     from app.core import credential_changes as cc
@@ -8377,8 +8409,9 @@ def _apply_credential_change(db, kind, target, payload, *, actor_id, actor_name,
 
     def follow_ups():
         auditor_rights.after_credential_change(
-            db, target, kind, actor_id=actor_id, actor_name=actor_name, someone_else=someone_else,
-            approved=approved, approver_id=link_maker_id if approved else None)
+            db, target, cc.SECOND_FACTOR if cc.takes_the_factors(kind, payload) else kind, actor_id=actor_id,
+            actor_name=actor_name, someone_else=someone_else, approved=approved,
+            approver_id=link_maker_id if approved else None)
         if someone_else:
             legal_holds.after_starter_change(db, target, kind)
 
@@ -8417,12 +8450,40 @@ def _signs_in_only_through_its_provider_now(db, account) -> bool:
     return bool(getattr(account, "sso_only", False))
 
 
+def _take_the_second_factors(db, target, *, for_someone_else) -> dict:
+    """Take every second factor from ``target``'s account, in the caller's transaction and in the account's turn at
+    its sessions: its authenticator app and recovery codes are deleted, and its passkeys retired. What ends its
+    sessions is the caller's. Returns whether it held one (``had_second_factor``) and how many passkeys went
+    (``passkeys_retired``)."""
+    from app.core.models import WebAuthnCredential
+    had_factor = db.query(SecondFactorEnrollment.id).filter(
+        SecondFactorEnrollment.user_id == target.id,
+        SecondFactorEnrollment.status == "active").first() is not None
+    db.query(SecondFactorEnrollment).filter(
+        SecondFactorEnrollment.user_id == target.id).delete(synchronize_session=False)
+    db.query(SecondFactorRecoveryCode).filter(
+        SecondFactorRecoveryCode.user_id == target.id).delete(synchronize_session=False)
+    # The account's passkeys stop being accepted too (retired, deleted 30 days later), so the reset
+    # leaves no factor whoever planted one; the person sets a new factor up with their own password.
+    # Written to the rows this session has read as well: what is told afterwards names the passkeys that stay.
+    retired = db.query(WebAuthnCredential).filter(
+        WebAuthnCredential.user_id == target.id, WebAuthnCredential.retired_at.is_(None)).update(
+        {"retired_at": datetime.utcnow()}, synchronize_session="fetch")
+    had_factor = had_factor or bool(retired)
+    if had_factor and for_someone_else:
+        # The user signs in with their own password and sets the factor up again, whether the
+        # deployment's policy requires a second factor or leaves it optional.
+        target.second_factor_reset_at = datetime.utcnow()
+    return {"had_second_factor": had_factor, "passkeys_retired": int(retired or 0)}
+
+
 def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, request=None,
                             for_someone_else=True, link_maker_id=_LINK_MAKER_IS_ACTOR) -> dict:
     """The change itself, for _apply_credential_change, which every caller uses."""
     from app.core import credential_changes as cc
     payload = payload or {}
-    if kind in (cc.PASSWORD, cc.SECOND_FACTOR, cc.PASSKEY):
+    takes_factors = cc.takes_the_factors(kind, payload)
+    if kind in (cc.PASSWORD, cc.SECOND_FACTOR, cc.PASSKEY) or takes_factors:
         # The account's turn at its sessions, before anything of the account is read: a sign-in held for a
         # set-up writes its factor in that turn (sign_in.refuse_a_factor_the_sign_in_could_not_finish). So this
         # change finds that factor (a reset retires it, a removal counts it among the others), or the sign-in
@@ -8451,11 +8512,16 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
         # A stolen session must not outlive the response to a suspected compromise.
         _revoke_sessions(db, user_id=target.id, actor_username=actor_name, why="password")
         sign_in.spend_sign_ins_under_way(db, target.id)
+        taken = {}
+        if takes_factors:
+            # In the same change: after a password alone, whoever added a passkey still signs in with it.
+            taken = _take_the_second_factors(db, target, for_someone_else=for_someone_else)
+            taken[cc.SECOND_FACTORS_REMOVED] = taken["had_second_factor"]
         if for_someone_else:
             # The sessions end; the account's passkeys and SSH keys do not, and sign in as before. The person is told.
             _remind_of_ssh_keys_once_committed(db, target)
         # And whoever set or approved it is told which passkeys go on signing the account in without it.
-        return _passkeys_that_stay(db, target)
+        return {**taken, **_passkeys_that_stay(db, target)}
     if kind == cc.RESET_LINK:
         # Asked while the account could hold a password and approved after its provider stopped that (a request
         # held for a second administrator), or made by a caller that did not look: no link is made for an account
@@ -8468,6 +8534,20 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
         # approved a held request): judged again when it is used. Not one the server's operator makes.
         maker_id = actor_id if link_maker_id is _LINK_MAKER_IS_ACTOR else link_maker_id
         made_by_other = maker_id is not None and maker_id != target.id
+
+        def take_the_factors():
+            # Now, whoever is signed in is out, and the passkeys sign nobody in; and once more when the link is used
+            # (do_reset): until then the old password works, and could set another factor up. In the transaction
+            # that makes the link.
+            if not takes_factors:
+                return {}
+            from app.core.password_reset import pepper_ok
+            if not pepper_ok(_reset_pepper()):
+                raise HTTPException(status_code=400, detail=NO_RESET_LINKS_HERE)
+            taken = _take_the_second_factors(db, target, for_someone_else=for_someone_else)
+            _revoke_sessions(db, user_id=target.id, actor_username=actor_name, why="sign_in")
+            sign_in.spend_sign_ins_under_way(db, target.id)
+            return {**taken, cc.SECOND_FACTORS_REMOVED: True}
         if payload.get("delivery") == "email":
             if not (target.email or "").strip():
                 raise HTTPException(status_code=400,
@@ -8477,39 +8557,27 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
                                     "profile in Settings -> Email first.")
             if not base_url:
                 raise HTTPException(status_code=400, detail=NO_PUBLIC_ADDRESS_FOR_EMAILED_LINKS)
-            return {"email_sent": bool(_mint_and_send_reset(db, target, base_url, created_by_id=maker_id,
-                                                            made_by_other=made_by_other))}
+            taken = take_the_factors()
+            sent = bool(_mint_and_send_reset(db, target, base_url, created_by_id=maker_id,
+                                             made_by_other=made_by_other, removes_factors=takes_factors))
+            if taken and not sent and not _an_open_link_takes_the_factors(db, target):
+                taken = {}          # no link was made, and what was to go with it was rolled back with it
+            return {**taken, "email_sent": sent}
         # Copied, not emailed: with no public address configured the link is relative, and the
         # administrator's page completes it from its own address.
-        link = _mint_reset_link(db, target, base_url, created_by_id=maker_id, made_by_other=made_by_other)
+        taken = take_the_factors()
+        link = _mint_reset_link(db, target, base_url, created_by_id=maker_id, made_by_other=made_by_other,
+                                removes_factors=takes_factors)
         if not link:
-            raise HTTPException(status_code=400, detail="Password reset is not configured on this "
-                                "deployment (LOG_TOKEN_PEPPER is unset).")
+            raise HTTPException(status_code=400, detail=NO_RESET_LINKS_HERE)
         _, ttl = _password_reset_policy(db)
-        return {"reset_link": link, "expires_in_minutes": ttl, "username": target.username}
+        return {**taken, "reset_link": link, "expires_in_minutes": ttl, "username": target.username}
     if kind == cc.SECOND_FACTOR:
-        had_factor = db.query(SecondFactorEnrollment.id).filter(
-            SecondFactorEnrollment.user_id == target.id,
-            SecondFactorEnrollment.status == "active").first() is not None
-        db.query(SecondFactorEnrollment).filter(
-            SecondFactorEnrollment.user_id == target.id).delete(synchronize_session=False)
-        db.query(SecondFactorRecoveryCode).filter(
-            SecondFactorRecoveryCode.user_id == target.id).delete(synchronize_session=False)
-        # The account's passkeys stop being accepted too (retired, deleted 30 days later), so the reset
-        # leaves no factor whoever planted one; the person sets a new factor up with their own password.
-        from app.core.models import WebAuthnCredential
-        retired = db.query(WebAuthnCredential).filter(
-            WebAuthnCredential.user_id == target.id, WebAuthnCredential.retired_at.is_(None)).update(
-            {"retired_at": datetime.utcnow()}, synchronize_session=False)
-        had_factor = had_factor or bool(retired)
-        if had_factor and for_someone_else:
-            # The user signs in with their own password and sets the factor up again, whether the
-            # deployment's policy requires a second factor or leaves it optional.
-            target.second_factor_reset_at = datetime.utcnow()
+        taken = _take_the_second_factors(db, target, for_someone_else=for_someone_else)
         # A change to how the account authenticates should not leave standing sessions.
         _revoke_sessions(db, user_id=target.id, actor_username=actor_name, why="sign_in")
         sign_in.spend_sign_ins_under_way(db, target.id)
-        return {"had_second_factor": had_factor, "passkeys_retired": int(retired or 0)}
+        return taken
     if kind == cc.EMAIL and payload.get("confirm"):
         # Only the mark: an administrator vouches for the address the account holds. Asked for one address; an
         # account that holds another by now (the request waited for an approval meanwhile) is not confirmed by it.
@@ -8686,7 +8754,8 @@ def _credential_change(db, actor, target, kind, *, summary, payload, request=Non
                   f"sign-in details on {_cc_date(refused.last_change.applied_at)}. A second change within 14 "
                   "days needs another administrator's approval, and no other administrator may approve it: "
                   f"{_no_approver_text(refused.refusals, target.username)}. The person who runs the server can "
-                  "make this change on the host with: python dockvault.py accounts")
+                  "make this change on the host with: python dockvault.py accounts."
+                  + (LOCK_THE_ACCOUNT if kind in cc.AGAINST_A_STRANGER else ""))
         _refuse_credential_change(db, actor, target, kind, detail,
                                   reason="no other administrator can approve a second change",
                                   approver_refusals=sorted({reason for _name, reason in refused.refusals}))
@@ -8703,7 +8772,8 @@ def _credential_change(db, actor, target, kind, *, summary, payload, request=Non
         # code that releases the encryption-key envelope goes there (app/core/envelope_hold.py). A reset link's
         # helpers commit on their own: its record goes into that commit (nothing of it depends on the result).
         if kind == cc.RESET_LINK:
-            change.payload = cc.applied_payload(kind, email_before, {})
+            change.payload = cc.applied_payload(
+                kind, email_before, {cc.SECOND_FACTORS_REMOVED: cc.takes_the_factors(kind, payload)})
         result = _apply_credential_change(db, kind, target, payload, actor_id=requester_id,
                                           actor_name=requester_name, request=request)
         if kind != cc.RESET_LINK:
@@ -8715,7 +8785,8 @@ def _credential_change(db, actor, target, kind, *, summary, payload, request=Non
         action="credential_change_held", status="success", user=actor,
         resource_type="user", resource_id=str(target.id),
         details={"kind": kind, "change_id": str(change.id), "target_username": target.username,
-                 "expires_at": change.expires_at.isoformat() + "Z"}))
+                 "expires_at": change.expires_at.isoformat() + "Z",
+                 **({"second_factors_too": True} if cc.takes_the_factors(kind, payload) else {})}))
     return _CredentialOutcome(change, True, last=last)
 
 
@@ -8744,21 +8815,37 @@ def _confirmation_refusal(db, user, *, is_self: bool, is_admin: bool, named, bec
     return None
 
 
-def _request_summary(kind, *, delivery=None, new_email=None, key_name=None, fingerprint=None, confirm=False):
+def _the_factors_held(db, user) -> str:
+    """What ``user``'s account holds that a removal of its second factors takes, for the line an approver reads: its
+    passkeys, those that sign nobody in now too, each by its name and day, and its authenticator app."""
+    keys = _passkeys_by_name(db, user, every_one=True)
+    app = db.query(SecondFactorEnrollment.id).filter(
+        SecondFactorEnrollment.user_id == user.id, SecondFactorEnrollment.status == "active").first() is not None
+    held = [_passkeys_in_words(keys)] if keys else []
+    said = ", and ".join(held + (["an authenticator app"] if app else []))
+    if len(said) > 400:                                       # the line is kept in 500 letters
+        said = f"{len(keys)} passkeys" + (", and an authenticator app" if app else "")
+    return f"The account has {said}." if said else "The account has no passkey and no other second factor now."
+
+
+def _request_summary(kind, *, delivery=None, new_email=None, key_name=None, fingerprint=None, confirm=False,
+                     factors=None):
     """The line a request's row shows under its heading ("Change the email address for carol"): only
     what the heading does not already say, or None when it says it all. It used to repeat the heading
-    ("Change the email address to ...")."""
+    ("Change the email address to ..."). ``factors``: what goes with a password or a reset link that takes the
+    account's second factors (_the_factors_held)."""
     from app.core import credential_changes as cc
     if kind == cc.EMAIL and confirm:
         return f"The address stays {new_email}: it is confirmed as theirs"
     if kind == cc.EMAIL:
         return f"New address: {new_email}" if new_email else "The address is removed"
     if kind == cc.RESET_LINK:
-        return "Sent to their email address" if delivery == "email" else "A link to copy"
+        return (("Sent to their email address" if delivery == "email" else "A link to copy")
+                + (f". {factors}" if factors else ""))
     if kind == cc.SSH_KEY:
         return f"Key \"{key_name}\" ({fingerprint})"
     if kind == cc.PASSWORD:
-        return "A password the administrator chose"
+        return "A password the administrator chose" + (f". {factors}" if factors else "")
     if kind == cc.PASSKEY:
         return f"Passkey \"{key_name}\"" if key_name else "An unnamed passkey"
     return None
@@ -8891,6 +8978,11 @@ def _credential_request_dict(change, target_username, viewer_id=None, db=None) -
     }
 
 
+# What an administrator can do at once, said wherever a change against somebody who may be in the account has to wait or
+# is refused: a lock is no change to the sign-in details, waits for nobody, and ends every sign-in.
+LOCK_THE_ACCOUNT = " If a stranger may be signed in, lock the account now. That throws them out at once."
+
+
 def _held_body(outcome, target, viewer_id) -> dict:
     """The response to a request whose change was held: what is waiting, and why, in words. `previous`
     is the change that opened the window, for the page to say it in the viewer's own date format."""
@@ -8904,7 +8996,8 @@ def _held_body(outcome, target, viewer_id) -> dict:
         "message": (f"{_earlier_changer(last, viewer_id)} already changed {target.username}'s sign-in details "
                     f"on {_cc_date(last.applied_at)}, and a second change within 14 days needs another "
                     f"administrator's approval. Your request to {cc.phrase(*cc.what_of(change))} is waiting for "
-                    f"approval, and expires on {_cc_date(change.expires_at)} if nobody decides."),
+                    f"approval, and expires on {_cc_date(change.expires_at)} if nobody decides."
+                    + (LOCK_THE_ACCOUNT if change.kind in cc.AGAINST_A_STRANGER else "")),
     }
 
 
@@ -8979,26 +9072,36 @@ def _credential_change_notice(kind, result, by_host=False, *, mask_new_email=Fal
     from app.core import credential_changes as cc
     who = "The server's operator" if by_host else "An administrator"
     result = result or {}
+    # A reset retires every passkey of the account too (_take_the_second_factors): someone who signs in with
+    # one alone is told it stopped working, not left to meet "That passkey was not accepted".
+    retired = int(result.get("passkeys_retired") or 0)
+    keys = ("" if retired <= 0 else
+            " Your passkey no longer signs you in or proves a step-up: add a new one after your next sign-in."
+            if retired == 1 else
+            f" Your {retired} passkeys no longer sign you in or prove a step-up: add new ones after your next "
+            "sign-in.")
+    # The same reset, made in one change with the password or the link.
+    taken = bool(result.get("had_second_factor")) and kind in (cc.PASSWORD, cc.RESET_LINK)
     if kind == cc.PASSWORD:
+        if taken:
+            return ("Your password was changed and your second factor reset",
+                    f"{who} set a new password for your account, removed its passkeys and other second factors, and "
+                    f"signed it out everywhere. You will set up a new second factor at your next sign-in.{keys}")
         return ("Your password was changed",
                 f"{who} set a new password for your account and signed it out everywhere.")
     if kind == cc.RESET_LINK:
+        too = ("" if not taken else
+               " They also removed your account's passkeys and other second factors and signed it out everywhere. "
+               "Use the link now: until then your old password still works. You will set up a new second factor at "
+               f"your next sign-in.{keys}")
         if "email_sent" in result:
-            return ("A password reset link was sent to you", f"{who} emailed you a password reset link.")
+            return ("A password reset link was sent to you", f"{who} emailed you a password reset link.{too}")
         return ("A password reset link was created for your account",
                 f"{who} created a password reset link for your account. Whoever uses it can set a new "
-                "password.")
+                f"password.{too}")
     if kind == cc.SECOND_FACTOR:
         how = ("a new one, with your own password, at your next sign-in." if own_password
                else "a new one at your next sign-in through your organisation.")
-        # The reset retires every passkey of the account too (_apply_credential_change): someone who signs in with
-        # one alone is told it stopped working, not left to meet "That passkey was not accepted".
-        retired = int(result.get("passkeys_retired") or 0)
-        keys = ("" if retired <= 0 else
-                " Your passkey no longer signs you in or proves a step-up: add a new one after your next sign-in."
-                if retired == 1 else
-                f" Your {retired} passkeys no longer sign you in or prove a step-up: add new ones after your next "
-                "sign-in.")
         return ("Your second factor was reset",
                 f"{who} reset your second factor and signed your account out everywhere. You will set up {how}{keys}")
     if kind == cc.EMAIL and result.get("confirmed_only"):
@@ -9800,14 +9903,27 @@ def _refuse_change_above_caller(db, actor, target, *, what) -> None:
     raise HTTPException(status_code=403, detail=account_authority.DETAILS[reason])
 
 
+def _refuse_the_factors_too(actor, target) -> None:
+    """Refuse ``actor`` a reset link that takes ``target``'s second factors too, unless a reset of them alone would be
+    theirs to make: an administrator, signed in as themselves (admin_reset_second_factor), for somebody else. A user
+    who manages users makes a link, and resets no second factor."""
+    if actor.id == target.id:
+        raise HTTPException(status_code=400, detail="Remove your own passkeys and second factors under Your account.")
+    if not acts_as_interactive_admin(actor):
+        raise HTTPException(status_code=403, detail=(
+            "Only an administrator removes somebody's passkeys and other second factors."))
+
+
 @app.post("/users/{user_id}/send-reset-link")
 @require_endpoint_permission("USER_MANAGE")
 @require_step_up("admin.user.manage")
-async def admin_send_reset_link(user_id: uuid.UUID, request: Request,
+async def admin_send_reset_link(user_id: uuid.UUID, request: Request, options: Optional[ResetLinkOptions] = None,
                                 current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Email a password-reset link to a user. Always available (independent of the public self-service
     switch). An administrator, or a user given the permission to manage users, who may not send one to
-    an administrator nor to anyone whose role is above theirs (_refuse_change_above_caller)."""
+    an administrator nor to anyone whose role is above theirs (_refuse_change_above_caller). With
+    ``remove_second_factors``, an administrator's only, the account's passkeys and other second factors go with it,
+    in the same change to its sign-in details."""
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="Temporary credentials cannot manage users.")
     user = db.query(User).filter(User.id == user_id).first()
@@ -9816,6 +9932,9 @@ async def admin_send_reset_link(user_id: uuid.UUID, request: Request,
     if getattr(user, "sso_only", False):
         raise _no_reset_link_for_a_provider_only_account(db, user)
     _refuse_change_above_caller(db, current_user, user, what="reset_link")
+    factors_too = bool(options and options.remove_second_factors)
+    if factors_too:
+        _refuse_the_factors_too(current_user, user)
     if user.id != current_user.id:
         # Refused before what sending needs is checked, as every other route refuses first: a temporary
         # administrator's own link is its only way to a password, and a temporary administrator does not change the
@@ -9836,8 +9955,9 @@ async def admin_send_reset_link(user_id: uuid.UUID, request: Request,
     # A reset link for someone else is a credential change: the second one within 14 days waits for
     # another administrator (app/core/credential_changes.py).
     outcome = _credential_change(db, current_user, user, "reset_link",
-                                 summary=_request_summary("reset_link", delivery="email"),
-                                 payload={"delivery": "email"},
+                                 summary=_request_summary("reset_link", delivery="email", factors=(
+                                     _the_factors_held(db, user) if factors_too else None)),
+                                 payload={"delivery": "email", **_factors_too(factors_too)},
                                  request=request)
     if outcome.held:
         db.commit()
@@ -9847,18 +9967,21 @@ async def admin_send_reset_link(user_id: uuid.UUID, request: Request,
     try:
         AuditLogger(db).log_action(action="password_reset_link_sent", status="success", user=current_user,
                                    ip_address=get_client_ip(request),
-                                   details={"target_user_id": str(user_id), "email_sent": sent})
+                                   details={"target_user_id": str(user_id), "email_sent": sent,
+                                            **({"second_factors_too": True} if _factors_taken(outcome.result)
+                                               else {})})
     except Exception:  # noqa: BLE001
         pass
+    _record_the_factors_taken(db, current_user, user, outcome.result, via="reset_link", request=request)
     if user.id != current_user.id:
         _notify_credential_change(db, "reset_link", user, outcome.result, by_name=current_user.username)
-    return {"email_sent": sent}
+    return {"email_sent": sent, **_factors_taken(outcome.result)}
 
 
 @app.post("/users/{user_id}/reset-link")
 @require_endpoint_permission("USER_MANAGE")
 @require_step_up("admin.user.manage")
-async def admin_mint_reset_link(user_id: uuid.UUID, request: Request,
+async def admin_mint_reset_link(user_id: uuid.UUID, request: Request, options: Optional[ResetLinkOptions] = None,
                                 current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """MINT a password-reset link for a user and return it ONCE to copy — no email required, so an
     email-less account can still be reset. The link carries a single-use, hash-at-rest, TTL-bounded
@@ -9867,7 +9990,7 @@ async def admin_mint_reset_link(user_id: uuid.UUID, request: Request,
     password-reset primitive, not a lockout change, so there is no self-target / last-admin restriction.
     An administrator, or a user given the permission to manage users, who may not make one for an
     administrator nor for anyone whose role is above theirs: whoever holds the link can take the account
-    (_refuse_change_above_caller)."""
+    (_refuse_change_above_caller). ``remove_second_factors`` as for a link that is emailed."""
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="Temporary credentials cannot manage users.")
     user = db.query(User).filter(User.id == user_id).first()
@@ -9876,18 +9999,21 @@ async def admin_mint_reset_link(user_id: uuid.UUID, request: Request,
     if getattr(user, "sso_only", False):
         raise _no_reset_link_for_a_provider_only_account(db, user)
     _refuse_change_above_caller(db, current_user, user, what="reset_link")
+    factors_too = bool(options and options.remove_second_factors)
+    if factors_too:
+        _refuse_the_factors_too(current_user, user)
     if not getattr(user, "is_active", True):
         raise HTTPException(status_code=400,
                             detail="That account is inactive; reactivate it before issuing a reset link.")
     from app.core.password_reset import pepper_ok
     if not pepper_ok(_reset_pepper()):
-        raise HTTPException(status_code=400,
-                            detail="Password reset is not configured on this deployment (LOG_TOKEN_PEPPER is unset).")
+        raise HTTPException(status_code=400, detail=NO_RESET_LINKS_HERE)
     # A reset link for someone else is a credential change: the second one within 14 days waits for
     # another administrator (app/core/credential_changes.py).
     outcome = _credential_change(db, current_user, user, "reset_link",
-                                 summary=_request_summary("reset_link", delivery="copy"),
-                                 payload={"delivery": "copy"},
+                                 summary=_request_summary("reset_link", delivery="copy", factors=(
+                                     _the_factors_held(db, user) if factors_too else None)),
+                                 payload={"delivery": "copy", **_factors_too(factors_too)},
                                  request=request)
     if outcome.held:
         db.commit()
@@ -9898,12 +10024,41 @@ async def admin_mint_reset_link(user_id: uuid.UUID, request: Request,
         # Audit the ACT (who reset whom) — never the token/link, which would defeat single-use secrecy.
         AuditLogger(db).log_action(action="password_reset_link_minted", status="success", user=current_user,
                                    ip_address=get_client_ip(request),
-                                   details={"target_user_id": str(user_id), "ttl_minutes": ttl})
+                                   details={"target_user_id": str(user_id), "ttl_minutes": ttl,
+                                            **({"second_factors_too": True} if factors_too else {})})
     except Exception:  # noqa: BLE001
         pass
+    _record_the_factors_taken(db, current_user, user, outcome.result, via="reset_link", request=request)
     if user.id != current_user.id:
         _notify_credential_change(db, "reset_link", user, outcome.result, by_name=current_user.username)
-    return {"reset_link": link, "expires_in_minutes": ttl, "username": user.username}
+    return {"reset_link": link, "expires_in_minutes": ttl, "username": user.username,
+            **_factors_taken(outcome.result)}
+
+
+def _factors_too(asked: bool) -> dict:
+    """What a password or a reset link's payload says when it takes the account's second factors with it."""
+    from app.core import credential_changes as cc
+    return {cc.REMOVE_SECOND_FACTORS: True} if asked else {}
+
+
+def _factors_taken(result) -> dict:
+    """For the answer to whoever made or approved a password or a reset link: that the account's second factors went
+    with it, or nothing at all."""
+    return {"second_factors_removed": True} if (result or {}).get("second_factors_removed") else {}
+
+
+def _record_the_factors_taken(db, actor, target, result, *, via, request=None) -> None:
+    """The activity log's row of a reset of ``target``'s second factor that came with a new password or a reset link
+    (``via``), as a reset by itself writes one. After the commit; the change stands without it."""
+    if not _factors_taken(result):
+        return
+    try:
+        AuditLogger(db).log_action(action="second_factor_admin_reset", status="success", user=actor,
+                                   resource_type="user", resource_id=str(target.id),
+                                   ip_address=get_client_ip(request),
+                                   details={"target_username": target.username, "via": via})
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # The two routes that take a reset link's token in the body, declared before the routes that take it in the path so
@@ -9978,15 +10133,16 @@ def _passkeys_that_sign_in_alone(db, user) -> list:
                              and _passkey_signs_in_alone(db, user, key))
 
 
-def _passkeys_by_name(db, user, wanted=lambda key: True) -> list:
+def _passkeys_by_name(db, user, wanted=lambda key: True, *, every_one=False) -> list:
     """The account's passkeys that can be used, of them the ``wanted`` ones, oldest first, each as {label,
-    created_at}: what a person needs to tell the one that is not theirs."""
+    created_at}: what a person needs to tell the one that is not theirs. ``every_one``: those that cannot be used
+    now as well."""
     from app.core import webauthn_settings
-    if not webauthn_settings.usable_passkeys(db, user.id):
+    if not every_one and not webauthn_settings.usable_passkeys(db, user.id):
         return []
     return [{"label": getattr(key, "label", None) or "", "created_at": _passkey_time(getattr(key, "created_at", None))}
             for key in _passkeys_of(db, user.id)
-            if key.retired_at is None and webauthn_settings.why_a_key_is_no_factor(db, key) is None
+            if key.retired_at is None and (every_one or webauthn_settings.why_a_key_is_no_factor(db, key) is None)
             and wanted(key)]
 
 
@@ -10192,6 +10348,7 @@ async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db:
     # Whose password it now is: a link another account made could have been used by its maker, so the
     # password counts as theirs; one the person asked for (or the host operator made) is the person's own.
     made_by_other = _reset_link_made_by_other(r)
+    factors_too = bool(getattr(r, "removes_factors", None))
     if made_by_other:
         password_origin.set_by_other(user, r.created_by)
         # Kept on the compliance cases the account started, after the flag above clears.
@@ -10205,6 +10362,10 @@ async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db:
         # Everyone signs in again, everywhere.
         _revoke_sessions(db, user_id=user.id, actor_username="password-reset", why="password")
         sign_in.spend_sign_ins_under_way(db, user.id)                             # and what was on its way to one
+        if factors_too:
+            # The administrator who made the link asked for it. They went when it was made; the old password worked
+            # until now, and whoever knew it may have set another up since.
+            _take_the_second_factors(db, user, for_someone_else=True)
         db.commit()
     except Exception as exc:  # noqa: BLE001
         try:
@@ -10217,11 +10378,14 @@ async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db:
                             detail=f"The password was not changed: try the link again (error {error_id}).")
     try:
         AuditLogger(db).log_action(action="password_reset_completed", status="success", user=user,
-                                   ip_address=ip, details={"link_made_by_other": bool(made_by_other)})
+                                   ip_address=ip, details={"link_made_by_other": bool(made_by_other),
+                                                           **({"second_factors_too": True} if factors_too else {})})
     except Exception:  # noqa: BLE001
         pass
     _remind_of_ssh_keys(db, user)
-    return {"ok": True, **_passkeys_that_stay(db, user)}
+    # The next sign-in sets a new factor up, where one was taken with the password.
+    removed = factors_too and user.second_factor_reset_at is not None
+    return {"ok": True, **({"second_factors_removed": True} if removed else {}), **_passkeys_that_stay(db, user)}
 
 
 @app.post("/auth/signup")
@@ -14023,6 +14187,8 @@ async def list_users(
         if change is not None:
             item.credential_change = {
                 "kind": change.kind, "label": cc.label(*cc.what_of(change)), "by": change.requested_by_name,
+                # A new password, or a reset link, that took the account's second factors with it.
+                "second_factors_removed": cc.takes_the_factors(*cc.what_of(change)),
                 # An administrator's confirmation of the address the account holds: recorded as an email change,
                 # it moved no address, and the page says it was confirmed.
                 "confirmed": cc.is_confirmation(*cc.what_of(change)),
@@ -16750,8 +16916,8 @@ def _ask_for_the_passkey_a_demand_was_met_with(db, user, row, request) -> None:
                     "it is that second factor now. Your password alone no longer signs you in.",
                     what_to_do="If the passkey is yours, add an authenticator app, or a passkey on a security key or "
                                "another device, under Your account while you are still signed in. If you did not add "
-                               "it, tell an administrator at once, even if you can no longer sign in. They can remove "
-                               "it and set a new password for you.")
+                               "it, tell an administrator at once, even if you can no longer sign in. They can lock "
+                               "your account at once, and then set a new password for you and remove the passkey.")
 
 
 @app.post("/auth/passkeys/sign-in/verify")
@@ -17692,6 +17858,10 @@ async def update_user(
                                 detail="Cannot lock your own account")
 
     password_hash = None
+    if user_update.remove_second_factors and user_update.password is None:
+        raise HTTPException(status_code=400, detail=(
+            "Their passkeys and other second factors are removed here with a new password. Reset the second factor "
+            "to remove them alone."))
     if user_update.password is not None:
         # Setting your OWN password here would sidestep the re-proof its sibling requires.
         # PATCH /users/me demands the current password before a password or email change,
@@ -17839,9 +18009,11 @@ async def update_user(
             raise HTTPException(status_code=409, detail=(
                 "This account signs in only through its organisation's provider and holds no password; allow "
                 "password sign-in on the provider first."))
+        factors_too = bool(user_update.remove_second_factors)
         outcome = _credential_change(
-            db, current_user, user, "password", summary=_request_summary("password"),
-            payload={"password_hash": password_hash}, request=request)
+            db, current_user, user, "password", summary=_request_summary("password", factors=(
+                _the_factors_held(db, user) if factors_too else None)),
+            payload={"password_hash": password_hash, **_factors_too(factors_too)}, request=request)
         if outcome.held:
             held.append(outcome)
         else:
@@ -18008,6 +18180,7 @@ async def update_user(
     # The user hears of every change an administrator made to their credentials or standing.
     if not is_self:
         for kind, outcome in made:
+            _record_the_factors_taken(db, current_user, user, outcome.result, via=kind, request=request)
             _notify_credential_change(db, kind, user, outcome.result, by_name=current_user.username)
     if is_admin and not is_self:
         def _pair(key):
@@ -18024,6 +18197,7 @@ async def update_user(
 
     # A new password is no answer to a passkey somebody made with the old one: whoever set it is told which there are.
     stay = next((o.result.get("passkeys_that_stay") for kind, o in made if kind == "password"), None)
+    taken = any(_factors_taken(o.result) for _kind, o in made) or None
     if held:
         # Everything else in the request was saved; the held credential changes wait. 202 with the
         # account as it now stands, plus what is waiting and why.
@@ -18031,14 +18205,14 @@ async def update_user(
             _announce_held_change(db, outcome.change, user)
         answer = _with_details(db, current_user, UserResponse.model_validate(user), user.id)
         answer.promotion_password_reset = handed_over
-        answer.passkeys_that_stay = stay
+        answer.passkeys_that_stay, answer.second_factors_removed = stay, taken
         body = answer.model_dump(mode="json")
         body["held_changes"] = [_held_body(o, user, current_user.id) for o in held]
         body["message"] = " ".join(h["message"] for h in body["held_changes"])
         return JSONResponse(status_code=202, content=body)
     answer = _with_details(db, current_user, UserResponse.model_validate(user), user.id)
     answer.promotion_password_reset = handed_over
-    answer.passkeys_that_stay = stay
+    answer.passkeys_that_stay, answer.second_factors_removed = stay, taken
     return answer
 
 
@@ -18397,6 +18571,7 @@ def _approve_credential_change(db, change, target, *, approver, request=None) ->
             resource_type="user", resource_id=str(target.id),
             details={"kind": kind, "change_id": str(change.id), "target_username": target.username,
                      "requested_by": requested_by, "approved_by": approver_name,
+                     **({"second_factors_too": True} if cc.takes_the_factors(kind, payload) else {}),
                      # A passkey removed on approval writes no passkey_admin_removed row: this one names the key.
                      **({"passkey_id": payload.get("passkey_id")} if kind == cc.PASSKEY else {})}))
 
@@ -18406,7 +18581,7 @@ def _approve_credential_change(db, change, target, *, approver, request=None) ->
         # that commit, so a failure after it (a lock wait that runs out, a lost connection) cannot leave a link
         # made under an approval nothing records. Nothing a reset link's record keeps depends on what applying
         # it returns.
-        record({})
+        record({cc.SECOND_FACTORS_REMOVED: cc.takes_the_factors(kind, payload)})
     try:
         # A reset link is handed to the approver, not to the one who asked: its maker is the approver.
         result = _apply_credential_change(db, kind, target, payload, actor_id=requested_by_id,
@@ -18432,8 +18607,8 @@ def _approve_credential_change(db, change, target, *, approver, request=None) ->
         record(result)
     db.commit()
     _announce_decided_change(db, change, target, cc.APPROVED, result)
-    return {k: result[k] for k in ("reset_link", "expires_in_minutes", "email_sent", "passkeys_that_stay")
-            if k in result}
+    return {**{k: result[k] for k in ("reset_link", "expires_in_minutes", "email_sent", "passkeys_that_stay")
+               if k in result}, **_factors_taken(result)}
 
 
 @app.get("/admin/credential-requests")
@@ -38199,6 +38374,7 @@ END $$;""",
             # again when it is used (_reset_link_refusal). Nullable: a row from before it is read from
             # created_by, and an older release ignores the column.
             "ALTER TABLE password_reset_tokens ADD COLUMN IF NOT EXISTS made_by_other BOOLEAN",
+            "ALTER TABLE password_reset_tokens ADD COLUMN IF NOT EXISTS removes_factors BOOLEAN",
             # Who added an SSH key, by name, kept when that account is deleted (UserSSHKey.created_by_name).
             # Nullable: an older release ignores it. The two statements after it fill it, for a key that
             # has no name yet, from the account that added it, or when that account is gone from the audit

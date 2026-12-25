@@ -2047,7 +2047,10 @@ class PasswordResetToken(Base):
     made the link for this one: its maker's authority is judged again when it is used. It is kept apart
     from ``created_by`` because deleting the maker sets that to NULL, and such a link must not then pass
     for one the person asked for themselves. NULL on a row from before the column: read from
-    ``created_by``."""
+    ``created_by``.
+    ``removes_factors`` (added the same way in 0.42.0) is True when the administrator who made the link asked for
+    the account's passkeys and other second factors to go with the password: they go when the link is made, and
+    once more when it is used, since the old password still sets one up in between."""
     __tablename__ = 'password_reset_tokens'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -2062,6 +2065,7 @@ class PasswordResetToken(Base):
     created_by = Column(UUID(as_uuid=True),
                         ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
     made_by_other = Column(Boolean, nullable=True)
+    removes_factors = Column(Boolean, nullable=True)
 
     __table_args__ = (
         Index('idx_pwreset_prefix', 'token_prefix'),

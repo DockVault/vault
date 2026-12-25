@@ -624,7 +624,15 @@ several administrator accounts and waits 14 days can approve their own changes t
 view of those notices; and, until 0.34.0, an administrator whose current password someone else set
 can still approve another administrator's change, so whoever set it can approve through that account.
 On a deployment with one administrator, or when no administrator may approve,
-whoever runs the server acts from the host instead:
+whoever runs the server acts from the host instead.
+
+**When somebody else is in an account:** lock the account first, under Users. That ends every
+sign-in to it at once, and it is no change to its sign-in details. Then use **Change Password**, or
+**Copy reset link**, and tick **Also remove their passkeys and other second factors**: a new password
+alone removes no passkey. Both together are one change, so one administrator is enough. Look at the
+account's SSH keys too, then unlock it.
+
+From the host:
 
 ```bash
 python dockvault.py accounts   # reset a password or a second factor, approve a waiting change

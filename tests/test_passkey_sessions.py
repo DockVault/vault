@@ -7,25 +7,21 @@ allows. A session now says with which passkey it was made. The ones a passkey ma
 sign-in it was shown, and so do the ones that do not say, written by an earlier release. The session she removes it in
 stays.
 """
-import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
-import sqlalchemy as sa
 from fastapi import HTTPException, Request
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
-from sqlalchemy.orm import sessionmaker
 
 from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
+from _vault_on_sqlite import every_table
 
 set_bare_api_env()
 
 from app.api import api_server as api  # noqa: E402
 from app.core import passkey_sessions, session_end, webauthn_settings  # noqa: E402
-from app.core.models import (ActiveSession, AuditLog, Base, PendingLogin, RoleEnum, User,  # noqa: E402
+from app.core.models import (ActiveSession, AuditLog, PendingLogin, RoleEnum, User,  # noqa: E402
                              WebAuthnCredential)
 from app.core.session_hash_utils import hash_session_token  # noqa: E402
 from app.services import auth_service, sign_in  # noqa: E402
@@ -56,20 +52,9 @@ def db(monkeypatch):
     monkeypatch.setattr(webauthn_settings, "address_now", lambda: "vault.example.test")
     monkeypatch.setattr(api, "_notify_users", lambda *a, **k: None)
     monkeypatch.setattr(api, "_email_about_the_sign_in", lambda *a, **k: None)
-    with tempfile.TemporaryDirectory() as tmp:
-        engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'sessions.db'}")
-        copies = sa.MetaData()
-        for table in Base.metadata.sorted_tables:
-            sa.Table(table.name, copies, *[
-                sa.Column(c.name, sa.JSON() if isinstance(c.type, (ARRAY, JSONB)) else c.type,
-                          primary_key=c.primary_key)
-                for c in table.columns])
-        copies.create_all(engine)
-        session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
+    with every_table() as session:
         session.cache = cache
         yield session
-        session.close()
-        engine.dispose()
 
 
 def _account(db, name="anna"):

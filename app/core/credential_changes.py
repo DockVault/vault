@@ -5,7 +5,10 @@ These changes count, each as one change:
   * a password reset link, copied or emailed;
   * a second-factor reset;
   * an email address change;
-  * an SSH key added to the account.
+  * an SSH key added to the account;
+  * a passkey removed from it.
+A password and a reset link may take the account's passkeys and other second factors with them
+(takes_the_factors): that is one change still.
 
 One such change may be made to an account within 14 days. A second change in that window, by the same
 administrator or any other, is not made: it is held as a request that a DIFFERENT administrator must
@@ -53,10 +56,16 @@ an administrator is created or promoted, and the user is told of every change to
 details, held or made. A stricter rule (no maker in common) would leave a deployment whose first
 administrator made all the others with no approver but the host tool.
 
-Why: taking over an account takes two credential changes (move its email, then reset its password;
-reset its password, then its second factor). One administrator acting alone, or one whose session was
-stolen, can no longer make both. A lock is deliberately not part of it: the account keeps working while
-a request waits, because a hostile administrator could otherwise lock anyone out by asking.
+Why: moving an account's email address and then resetting its password takes two credential changes. One
+administrator acting alone, or one whose session was stolen, can no longer make both. A lock is deliberately
+not part of it: the account keeps working while a request waits, because a hostile administrator could
+otherwise lock anyone out by asking.
+
+A new password and the second factors are one change where the administrator asks for both in one step. In
+two steps the second waited for somebody else, and where there is one administrator it was refused: whoever
+had stolen a password and added a passkey stayed in the account after either step alone. So one administrator
+can open an account that has a second factor. The person is told at once, in the app and by email, the
+account's key for zero-knowledge vaults is held (app/core/envelope_hold.py), and the change is on record.
 
 A person changing their own credentials is not affected, and nothing here is consulted for it.
 
@@ -159,6 +168,25 @@ def is_confirmation(kind: str, payload) -> bool:
     return kind == EMAIL and bool(payload.get("confirm") or payload.get("confirmed_only"))
 
 
+# A new password, or a reset link, that takes the account's passkeys and other second factors with it: what a
+# request says, and what an applied change keeps.
+REMOVE_SECOND_FACTORS = "remove_second_factors"
+SECOND_FACTORS_REMOVED = "second_factors_removed"
+
+
+# The changes an administrator makes to put out somebody who has got into the account: beside each that waits or is
+# refused, the page and the server name what works at once, a lock.
+AGAINST_A_STRANGER = (PASSWORD, RESET_LINK, SECOND_FACTOR, PASSKEY)
+
+
+def takes_the_factors(kind: str, payload) -> bool:
+    """Whether a change of ``kind`` with ``payload`` is a password or a reset link that also removes the account's
+    passkeys and other second factors: one change to its sign-in details, counted, held and approved as one."""
+    payload = payload or {}
+    return kind in (PASSWORD, RESET_LINK) and bool(payload.get(REMOVE_SECOND_FACTORS)
+                                                   or payload.get(SECOND_FACTORS_REMOVED))
+
+
 def what_of(change) -> tuple:
     """(kind, payload) of a recorded change, for :func:`label`, :func:`phrase` and :func:`request_label`."""
     return change.kind, getattr(change, "payload", None)
@@ -167,7 +195,8 @@ def what_of(change) -> tuple:
 def label(kind: str, payload=None) -> str:
     if is_confirmation(kind, payload):
         return "Email address confirmed"
-    return KIND_LABELS.get(kind, kind)
+    named = KIND_LABELS.get(kind, kind)
+    return f"{named}, second factors removed" if takes_the_factors(kind, payload) else named
 
 
 def phrase(kind: str, payload=None) -> str:
@@ -175,7 +204,8 @@ def phrase(kind: str, payload=None) -> str:
     caller has it, tells a confirmation of the address from a change of it."""
     if is_confirmation(kind, payload):
         return "confirm the email address"
-    return KIND_PHRASES.get(kind, "change sign-in details")
+    said = KIND_PHRASES.get(kind, "change sign-in details")
+    return f"{said} and remove the passkeys and other second factors" if takes_the_factors(kind, payload) else said
 
 
 def request_label(kind: str, payload=None) -> str:
@@ -227,7 +257,8 @@ def applied_email_payload(result: dict) -> dict:
 def applied_payload(kind: str, email_before, result: dict) -> dict:
     """What an applied change keeps for the window, from the account's address just before it was applied
     and what applying it returned. An email change keeps the address before and after
-    (applied_email_payload); any other change, the address the account had (``email_at_change``).
+    (applied_email_payload); any other change, the address the account had (``email_at_change``), and whether it
+    took the account's second factors with it (takes_the_factors).
 
     The address before the change is where the code that releases the account's encryption-key envelope
     goes during the hold the change starts (app/core/envelope_hold.py), and where a notice about the
@@ -235,7 +266,10 @@ def applied_payload(kind: str, email_before, result: dict) -> dict:
     change could have moved through the account's own settings, with the password they set."""
     if kind == EMAIL:
         return applied_email_payload(result)
-    return {"email_at_change": email_before}
+    kept = {"email_at_change": email_before}
+    if (result or {}).get(SECOND_FACTORS_REMOVED):
+        kept[SECOND_FACTORS_REMOVED] = True
+    return kept
 
 
 def address_before(change: CredentialChange) -> Optional[str]:

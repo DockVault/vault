@@ -483,7 +483,7 @@ def test_the_administrators_dialog_says_the_keys_stay_and_where_to_remove_them()
     assert "signs this person out everywhere" in said
     assert "Their SSH keys stay valid and still sign in to SFTP" in said
     assert "in their row under Users, SSH keys" in said
-    assert "Their passkeys stay valid too: remove them there, or reset the second factor" in said
+    assert "Their passkeys stay valid too, unless you also remove them below." in said
     # Inside the form, above the fields, and shown: not the hidden note the dialog fills for some accounts.
     assert dialog.index('id="change-password-keys-note"') < dialog.index('id="change-password-new"')
     assert "hidden" not in note.group(0) and "display" not in note.group(0)

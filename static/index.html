@@ -4132,8 +4132,8 @@
                                 <p id="change-password-keys-note" class="form-help">A new password signs this
                                     person out everywhere. Their SSH keys stay valid and still sign in to SFTP:
                                     remove any that should not, in their row under Users, SSH keys. Their passkeys
-                                    stay valid too: remove them there, or reset the second factor, which ends them
-                                    all. They are told of the keys they keep.</p>
+                                    stay valid too, unless you also remove them below. They are told of the keys they
+                                    keep.</p>
                                 <div class="form-group">
                                     <label for="change-password-new">New Password</label>
                                     <input type="password" id="change-password-new" class="form-control" required minlength="8" autocomplete="one-time-code" aria-describedby="change-password-note change-password-hint">
@@ -4144,6 +4144,8 @@
                                     <label for="change-password-confirm">Confirm Password</label>
                                     <input type="password" id="change-password-confirm" class="form-control" required minlength="8" autocomplete="one-time-code">
                                 </div>
+                                <!-- Whether their second factors go too (factorsTooChoice in app.js). -->
+                                <div id="change-password-factors"></div>
                             </div>
                             <div class="modal-footer">
                                 <button type="button" class="close-modal-btn btn btn-secondary">Cancel</button>
@@ -5012,7 +5014,7 @@
     <!-- What the page has in place of a vault's password; app.js uses it as it loads. -->
     <script src="/static/js/vault-receipts.js?v=20261226a" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
     <script src="/static/js/side-menu.js?v=20261226a" integrity="sha384-OH+uNCxqkQ/8/6xkaI2ywoDkG5pYM3xPhndrQvjqOVAhLx3BZxUqNdoL1nHH0MdA"></script>
-    <script src="/static/js/app.js?v=20261228a" integrity="sha384-Mq/yOlR7FvAd7vlIconzM//6Q0OEf4uXb36wKGrV69osxcPEWT+MhrEixDHfBPgm"></script>
+    <script src="/static/js/app.js?v=20261228a" integrity="sha384-halGfuqMa/538zFZ9qVTnYGG0b2Pd0MImc623nnxu8ajK1Tqkc+cXIC6sD+ikrcp"></script>
     <script src="/static/js/follow.js?v=20261228a" integrity="sha384-mswvtxgQU/AkiGE0lGoHQH0NjmvbjvT83zT5zB/FoFUxzAqHSS/BhfofMnsA89Mx"></script>
     <script src="/static/js/dashboard-actions.js?v=20261228a" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
     <script src="/static/js/session-watch.js?v=20261228a" integrity="sha384-L2hnPmYmDJQTOdukGLd4AUXumhOXTJ0UlxNVrh5yPdDEh5R5NUyga5XTayB1pjuP"></script>

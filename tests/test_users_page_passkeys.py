@@ -30,8 +30,8 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
 _SHIPPED = ("_el", "parseServerTime", "formatDayMonth", "_changedBy", "pendingApproval", "confirmCredentialChange",
             "_passkeysShownFor", "loadUserPasskeys", "renderUserPasskeys", "_passkeyWhen", "_passkeyStateText",
-            "_zkKeyHoldSays", "passkeysInWords", "passkeysThatStay", "removeUserPasskey", "_passkeysCounted", "_passkeysHeld",
-            "renderUserDetail", "serverSaid")
+            "_zkKeyHoldSays", "passkeysInWords", "passkeysThatStay", "_allInOneChange", "removeUserPasskey",
+            "_passkeysCounted", "_passkeysHeld", "renderUserDetail", "serverSaid")
 
 
 def _function(js, name):
@@ -183,6 +183,9 @@ out({ declined, confirm: confirms[1], deletes: asked.filter((a) => a.method === 
                               "confirms it is them. All of carol’s sessions end, everywhere,")
     assert "if it was the last second factor it held, they set one up again at their next sign-in" in message
     assert "It counts as a change to their sign-in details: for 14 days another change needs a second administrator" in message
+    # A stranger who knows the password adds the next one: the step that takes both is named before this one is spent.
+    assert (" If a stranger knows their password, use Change Password. It can remove their passkeys and other second "
+            "factors in the same change. It counts") in message
     assert got["deletes"] == ["/users/u-carol/passkeys/k-1"]
     assert got["toasts"] == [["success", "Passkey removed. carol was signed out everywhere."]]
     assert got["reloads"] == 1
@@ -215,15 +218,20 @@ out({ one: await said([key('k-1', 'phone'), key('k-2', 'Windows computer', quiet
       six: passkeysInWords(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((label) => ({ label }))) });
 """)
     day = got["day"]
-    one = (f"carol’s account keeps 1 passkey: “Windows computer” (added on {day}). It signs in without the password. "
-           "If carol does not know it, remove it too.")
+    one = f"carol’s account keeps 1 passkey: “Windows computer” (added on {day}). It signs in without the password. "
+    # Before the change: the step that takes everything in one. After it a removal is a second change, which waits for
+    # another administrator, or is refused where there is none: what works at once comes first.
+    change = "use Change Password. It can remove their passkeys and other second factors in the same change."
+    lock = ("lock the account now. That throws a stranger out at once. To remove a passkey is then a second change to "
+            "these sign-in details: another administrator approves it, or the person who runs the server makes it.")
     two = (f"carol’s account keeps 2 passkeys: one without a name (added on {day}) and “Mac”")
-    assert one in got["one"]["before"]
+    assert one + "If carol does not know it, " + change + " It counts" in got["one"]["before"]
     assert got["one"]["after"] == ["warning", "Passkey removed. carol was signed out everywhere and holds no second "
-                                              "factor now. " + one, 30000]
-    assert two + f" (added on {day}). They sign in without the password. If carol does not know one of them, remove " \
-        "it too." in got["two"]["before"]
-    assert two + ". They sign in" in got["two"]["after"][1]
+                                              "factor now. " + one + "If carol does not know it, " + lock, 30000]
+    assert (two + f" (added on {day}). They sign in without the password. If carol does not know one of them, " + change
+            in got["two"]["before"])
+    assert (two + ". They sign in without the password. If carol does not know one of them, " + lock
+            in got["two"]["after"][1])
     assert "keeps" not in got["none"]["before"]
     assert got["none"]["after"] == ["success", "Passkey removed. carol was signed out everywhere."]
     assert got["six"] == "7 passkeys: “a”, “b”, “c”, “d”, “e” and 2 more"
@@ -403,12 +411,14 @@ out({
                        "organisation.")
     assert got["both"]["toasts"] == [["success", "Second factor reset and 2 passkeys retired. carol sets one up "
                                                  "again at the next sign-in."]]
+    both = (" If a stranger knows their password, use Change Password. It can remove their passkeys and other second "
+            "factors in the same change.")
     assert got["app"]["confirm"][0] == ("carol will be signed out everywhere. Their authenticator app and its "
                                         "recovery codes stop working. They set up a new second factor at their next "
-                                        "sign-in, with their own password.")
+                                        "sign-in, with their own password." + both)
     assert got["app"]["toasts"] == [["success", "Second factor reset. carol sets one up again at the next sign-in."]]
     assert got["one"]["confirm"][0] == ("carol will be signed out everywhere. Their passkey stops working. They set "
-                                        "up a new second factor at their next sign-in, with their own password.")
+                                        "up a new second factor at their next sign-in, with their own password." + both)
     assert got["one"]["toasts"] == [["success", "Second factor reset and 1 passkey retired. carol sets one up again "
                                                 "at the next sign-in."]]
     assert got["keys"]["confirm"][0].startswith("carol will be signed out everywhere. Their 3 passkeys stop working.")
@@ -435,7 +445,9 @@ out({ confirm: confirms[0], toasts, button: renderUserRow(dave).includes('reset-
     assert got["confirm"][0] == ("carol will be signed out everywhere. Their authenticator app and its recovery codes "
                                  "stop working, and their 2 passkeys are retired: passkeys are turned off on this "
                                  "vault now, and they do not count again when passkeys are turned back on. They set "
-                                 "up a new second factor at their next sign-in, with their own password.")
+                                 "up a new second factor at their next sign-in, with their own password. If a stranger "
+                                 "knows their password, use Change Password. It can remove their passkeys and other "
+                                 "second factors in the same change.")
     assert got["toasts"] == [["success", "Second factor reset and 2 passkeys retired. carol sets one up again at the "
                                          "next sign-in."]]
     assert got["button"] is True

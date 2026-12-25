@@ -25,12 +25,13 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from app.api import api_server as api  # noqa: E402
+from app.core import credential_changes as cc  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
 APP_JS = Path(__file__).resolve().parent.parent / "static" / "js" / "app.js"
 _SHIPPED = ("parseServerTime", "formatDayMonth", "_changedBy", "pendingApproval", "confirmCredentialChange",
-            "_heldText")
+            "_heldText", "_lockNow")
 
 
 def _function(js, name):
@@ -58,7 +59,9 @@ def _run(scenario):
     js = APP_JS.read_text(encoding="utf-8")
     harness = (_FIXED_CLOCK + "let currentUser = { id: 'me', username: 'alice' };\n"
                "const asked = [];\n"
-               "const showConfirm = async (...args) => { asked.push(args); return true; };\n"
+               "const showConfirm = async (...args) => {\n"
+               "  while (args.length && args[args.length - 1] == null) args.pop();\n"
+               "  asked.push(args); return true; };\n"
                + "".join(_function(js, n) for n in _SHIPPED)
                + "(async () => { const out = {};\n" + scenario
                + "\nprocess.stdout.write(JSON.stringify(out)); })();\n")
@@ -87,6 +90,10 @@ out.held = _heldText({ message: 'fallback', request: { target_username: 'carol',
 out.heldOther = _heldText({ message: 'fallback', request: { target_username: 'carol', expires_at: soon },
                             previous: { by: 'bob', at } });
 out.heldOld = _heldText({ message: 'the server said so' });
+out.heldKinds = ['password', 'reset_link', 'second_factor', 'passkey', 'email', 'ssh_key'].filter((kind) => _heldText({
+    request: { target_username: 'carol', expires_at: soon, kind }, previous: { by: 'bob', at } })
+    .endsWith(' if nobody decides. If a stranger may be signed in, lock the account now. That throws them out at '
+        + 'once.'));
 """
 
 
@@ -110,6 +117,8 @@ def test_the_warning_after_a_held_change_says_who_and_when_in_words():
                            f"{out['expires']} if nobody decides.")
     assert out["heldOther"].startswith("Waiting for approval. bob already changed carol’s")
     assert out["heldOld"] == "the server said so"          # an older server's reply: its own words
+    # A change made against somebody who may be in the account waits for days: what works at once is named beside it.
+    assert out["heldKinds"] == ["password", "reset_link", "second_factor", "passkey"] == list(cc.AGAINST_A_STRANGER)
 
 
 def _outcome(last_by_id, last_by_name):

@@ -878,7 +878,7 @@ def changing(monkeypatch):
     out: a reset link is made without the reset machinery, no session is ended, nothing is told."""
     from app.api import api_server as api
     monkeypatch.setattr(api, "_mint_reset_link",
-                        lambda db_, user, base_url, *, created_by_id, made_by_other=False: "https://v.test/?reset=x")
+                        lambda db_, user, base_url, **kw: "https://v.test/?reset=x")
     monkeypatch.setattr(api, "_password_reset_policy", lambda db_: (True, 30))
     monkeypatch.setattr(api, "_revoke_sessions", lambda db_, **kw: 0)
     monkeypatch.setattr(auditor_rights, "deliver", lambda notices: None)

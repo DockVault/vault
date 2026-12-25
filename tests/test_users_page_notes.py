@@ -218,6 +218,7 @@ for (const cls of ['copy-reset-link-btn', 'send-reset-link-btn']) {
     b.setAttribute('data-username', 'carol');
     document.body.appendChild(b);
 }
+currentUser = { id: 'me', username: 'alice', role: 'user' };          // one who manages users, and resets no factor
 attachUserListeners();
 document.querySelector('.copy-reset-link-btn').click();
 await tick();
@@ -237,7 +238,7 @@ document.querySelector('.send-reset-link-btn').click();
 await tick();
 out({ confirms: confirms.slice(0, 3), stay: confirms.slice(3).map((c) => c[0]), asked: asked.map((a) => a.path) });
 """, ("_changedBy", "pendingApproval", "confirmCredentialChange", "fillSsoStandingBadges", "_passkeysStay",
-      "attachUserListeners"))
+      "attachUserListeners", "askForResetLink", "_passkeysShownFor"))
     copy, send, held = got["confirms"]
     assert copy[0].startswith("Create a one-time password-reset link for carol? Anyone with the link can set a new "
                               "password for this account.")

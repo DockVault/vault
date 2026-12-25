@@ -277,6 +277,11 @@ sign-on needs an `https` address, and an IP address serves it where the provider
   under the requirement, their password alone still leads to setting a factor up. A person whose password alone signs
   them in chooses the same when they add a passkey by hand: untick **Also ask for a passkey after my password**, and it
   is no second factor either.
+- **When a password was stolen, look for a passkey.** Whoever knows a password can add a passkey under the offer, and a
+  new password does not remove it. Under Users, lock the account first: that ends every sign-in to it at once. Then
+  **Change Password**, or a reset link, with **Also remove their passkeys and other second factors** ticked: one change,
+  which one administrator can make. Its passkeys are named there with the day each was added. A person who still can
+  sign in removes a passkey they do not know under Your account; every sign-in made with it ends.
 - **Roles whose passkeys must be device-bound** refuses a synced passkey for those roles when one is added and in
   a compliance step-up. Without direct attestation the authenticator's own word is taken for whether a key is
   synced.

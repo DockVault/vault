@@ -81,6 +81,13 @@ def _an_administrators_password(db, ada, alice, monkeypatch):
     db.commit()
 
 
+def _a_link_that_takes_the_factors(db, ada, alice, monkeypatch):
+    """Made, and not used yet: the old password still works, so nothing begun with it may be finished."""
+    api._apply_credential_change(db, cc.RESET_LINK, alice, {"delivery": "copy", cc.REMOVE_SECOND_FACTORS: True},
+                                 actor_id=ada.id, actor_name="ada")
+    db.commit()
+
+
 def _promoted(route):
     def promote(db, ada, alice, monkeypatch):
         po.set_by_other(alice, ada.id)             # a password somebody else set: taken back at the promotion
@@ -120,6 +127,7 @@ ENDS = {
     "a reset link used": _a_reset_link_used,
     "the account's own change of its password": _its_own_change,
     "an administrator's new password": _an_administrators_password,
+    "a reset link that takes the second factors": _a_link_that_takes_the_factors,
     "a lock, PATCH /users/{id}": _patched(is_locked=True),
     "a deactivation, PATCH /users/{id}": _patched(is_active=False),
     "a deactivation, PUT /api/user-management/users/{id}": _turned_off_in_user_management,

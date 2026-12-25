@@ -1125,7 +1125,8 @@ function writeConfirmProblem(problem) {
     why.hidden = !problem;
 }
 
-function showConfirm(message, title = 'Confirm Action', requireInput = null, confirmLabel = null) {
+// `choice`: an element that stands under the message, a tick with its words (factorsTooChoice).
+function showConfirm(message, title = 'Confirm Action', requireInput = null, confirmLabel = null, choice = null) {
     return new Promise((resolve) => {
         const modal = document.getElementById('confirm-modal');
         const inputEl = document.getElementById('confirm-modal-input');
@@ -1140,6 +1141,7 @@ function showConfirm(message, title = 'Confirm Action', requireInput = null, con
         settleConfirmModal();
         
         writeConfirmModal(title, message, confirmLabel);
+        if (choice) document.getElementById('confirm-modal-message').after(choice);
         
         // Show/hide input
         if (requireInput) {
@@ -1188,6 +1190,7 @@ function showConfirm(message, title = 'Confirm Action', requireInput = null, con
             if (confirmModalResolver === cancelHandler) confirmModalResolver = null;
             modal.classList.remove('active');
             writeConfirmModal('', '');           // what was asked about often has a file's name in it
+            if (choice) choice.remove();
             // Clear here as well as in showPrompt, so "the field is empty once a dialog closes"
             // holds for both primitives rather than one. Today's requireInput callers pass a
             // username to type back, not a secret — but the two functions share one input, and an
@@ -2894,7 +2897,8 @@ function _renderResetForm(token, info) {
             refused(typeof data.detail === 'string' && data.detail ? data.detail : _RESET_GENERIC_ERROR); return;
         }
         const answer = await res.json().catch(() => null);
-        _resetDone(info && info.username, answer && answer.passkeys_that_stay);
+        _resetDone(info && info.username, answer && answer.passkeys_that_stay,
+            !!(answer && answer.second_factors_removed));
     });
     body.appendChild(form); pw.focus();
 }
@@ -2903,8 +2907,10 @@ function _renderResetForm(token, info) {
 // answered with) is named, since nobody types such a name from memory and the sign-in that follows asks for a code
 // too; that screen stays until its button is pressed. So does the one that names passkeys the account keeps (`keys`,
 // as the vault answered), which sign it in without the new password: somebody else may have made one with the old
-// password. Any other account sees the screen it always saw, which goes to the sign-in by itself after a moment.
-function _resetDone(username, keys) {
+// password. And so does the one that says the account's second factors went with the old password (`factorsRemoved`),
+// since the next sign-in sets a new one up. Any other account sees the screen it always saw, which goes to the sign-in
+// by itself after a moment.
+function _resetDone(username, keys, factorsRemoved) {
     if (window.QuietSignIn) QuietSignIn.forget();      // the sign-in that follows is the new password's
     try { history.replaceState(null, '', location.pathname); } catch (_) {}
     document.documentElement.removeAttribute('data-reset');
@@ -2926,11 +2932,15 @@ function _resetDone(username, keys) {
         }
         const stay = myPasskeysThatStay(keys);
         if (stay) body.appendChild(_el('p', 'alert alert-warning mb-lg', stay));
+        if (factorsRemoved) {
+            body.appendChild(_el('p', 'text-secondary mb-lg', 'An administrator had your passkeys and other second '
+                + 'factors removed. You set up a new second factor when you sign in.'));
+        }
         const go = _el('button', 'btn btn-primary btn-block', 'Go to sign in');
         go.addEventListener('click', _reloadToSignIn);
         body.appendChild(go);
     }
-    if (!named && !myPasskeysThatStay(keys)) setTimeout(_reloadToSignIn, 2500);
+    if (!named && !factorsRemoved && !myPasskeysThatStay(keys)) setTimeout(_reloadToSignIn, 2500);
 }
 
 // A hash the page was loaded with on the sign-in screen, kept out of the address until the sign-in opens it.
@@ -9963,14 +9973,19 @@ function pendingApproval(u) {
 
 // Confirm a change to someone's sign-in details. When it will be held, say so BEFORE it is sent, in
 // place of a confirmation that reads as if it will happen: `outcome` finishes "... only when another
-// administrator approves it" ("This link is created"); `after` is said last.
-function confirmCredentialChange(u, outcome, message, title, after) {
+// administrator approves it" ("This link is created"); `after` is said last. `choice` as showConfirm takes it.
+function confirmCredentialChange(u, outcome, message, title, after, choice) {
     const c = pendingApproval(u);
-    if (!c) return showConfirm(message, title);
+    if (!c) return showConfirm(message, title, null, null, choice);
     const who = _changedBy(c.by);
     return showConfirm(who + ' already changed ' + u.username + '’s sign-in details on ' + formatDayMonth(c.at)
         + '. ' + outcome + ' only when another administrator approves it.' + (after ? ' ' + after : ''),
-        'Ask for approval?', null, 'Send for approval');
+        'Ask for approval?', null, 'Send for approval', choice);
+}
+
+// What works at once, whatever has to wait: said wherever a change against somebody who may be in the account waits.
+function _lockNow() {
+    return ' If a stranger may be signed in, lock the account now. That throws them out at once.';
 }
 
 // Say plainly that a change was held and why, then show it in the waiting list. Worded here, in the
@@ -9981,7 +9996,8 @@ function _heldText(h) {
     const target = req.target_username || 'this account';
     return 'Waiting for approval. ' + _changedBy(prev.by) + ' already changed ' + target + '’s sign-in details on '
         + formatDayMonth(prev.at) + ', so another administrator must approve this change. It expires on '
-        + formatDayMonth(req.expires_at) + ' if nobody decides.';
+        + formatDayMonth(req.expires_at) + ' if nobody decides.'
+        + (['password', 'reset_link', 'second_factor', 'passkey'].includes(req.kind) ? _lockNow() : '');
 }
 
 function showHeldChange(r) {
@@ -10075,8 +10091,13 @@ async function decideCredentialRequest(req, action, btn) {
     try {
         const r = await apiRequest(path, { method: 'POST' });
         if (action === 'approve') {
-            if (r && r.reset_link) _showResetLinkModal(r.reset_link, who, r.expires_in_minutes);
-            else if (r && r.email_sent === false) showError('Approved, but the reset link could not be emailed. Check the email settings.');
+            const gone = r && r.second_factors_removed ? factorsGone(who, req.kind === 'reset_link') : '';
+            if (r && r.reset_link) {
+                _showResetLinkModal(r.reset_link, who, r.expires_in_minutes);
+                if (gone) showToast(gone, 'success', 15000);
+            } else if (r && r.email_sent === false) {
+                showError('Approved, but the reset link could not be emailed. Check the email settings. ' + gone);
+            } else if (gone) showToast('Approved. ' + gone, 'success', 15000);
             else if (r && r.passkeys_that_stay && r.passkeys_that_stay.length) {
                 showToast('Approved. ' + (req.kind === 'password' ? 'The new password is set. ' : 'The passkey is removed. ')
                     + passkeysThatStay(who, r.passkeys_that_stay), 'warning', 30000);
@@ -10295,7 +10316,82 @@ function _resetEnds(u) {
     return ends ? ' ' + ends.charAt(0).toUpperCase() + ends.slice(1) : '';
 }
 
-// A new password ends the person's sessions and leaves their passkeys: said before a reset link is made.
+// Where an administrator sets somebody's password, or makes them a reset link, the person's passkeys, authenticator app
+// and recovery codes can go in the same step. That is one change to the account's sign-in details. After the password
+// alone whoever added a passkey signs in as before, and a second change waits for another administrator, or is refused
+// where there is none. Never ticked by itself. `el` goes into the dialog, `wanted()` says whether it was ticked.
+const NEW_PASSKEY_DAYS = 30;
+
+function factorsTooChoice(u, forALink) {
+    const name = (u && u.username) || 'this person';
+    const el = _el('div', 'form-group factors-too');
+    const label = _el('label', 'checkbox-label');
+    const box = _el('input', 'factors-too-box');
+    box.type = 'checkbox';
+    label.append(box, _el('span', null, 'Also remove their passkeys and other second factors'));
+    const held = _el('p', 'form-help factors-too-held', 'Reading which passkeys ' + name + ' has…');
+    const recent = _el('p', 'form-help text-warning factors-too-recent');
+    recent.hidden = true;
+    const ends = _el('p', 'form-help', 'It is one change, together with the '
+        + (forALink ? 'link' : 'new password') + '. All of them stop working at once, and every sign-in of ' + name
+        + ' ends, on the web and over SFTP. They set up a new second factor when they sign in again. SSH keys, '
+        + 'registered devices and temporary credentials stay.'
+        + (forALink ? ' The old password still works until the link is used.' : ''));
+    const lock = _el('p', 'form-help factors-too-lock', u && u.is_locked
+        ? 'This account is locked. Unlock it when ' + name + ' can sign in again.'
+        : 'If a stranger may be signed in, lock the account first. That throws them out at once.');
+    el.append(label, held, recent, ends, lock);
+    box.setAttribute('aria-describedby', [held, recent, ends, lock].map((p, i) => {
+        p.id = 'factors-too-' + (forALink ? 'link-' : '') + i;
+        return p.id;
+    }).join(' '));
+    apiRequest('/users/' + encodeURIComponent(u.id) + '/passkeys', { silent: true }).then((answer) => {
+        const keys = answer.passkeys;
+        const all = keys.length ? [passkeysInWords(keys)] : [];
+        if (u.second_factor_enabled) all.push('an authenticator app');
+        held.textContent = name + ' has ' + (all.join(', and ') || 'no passkey and no other second factor now') + '.';
+        const fresh = keys.filter((key) => {
+            const added = parseServerTime(key.created_at);
+            return added && Date.now() - added.getTime() < NEW_PASSKEY_DAYS * 86400000;
+        });
+        if (!fresh.length) return;
+        const one = fresh.length === 1;
+        recent.textContent = (one ? (fresh[0].label ? '“' + fresh[0].label + '” was' : 'A passkey without a name was')
+            : fresh.length + ' of them were') + ' added in the last ' + NEW_PASSKEY_DAYS + ' days. If ' + name
+            + ' does not know ' + (one ? 'it' : 'one of them')
+            + ', tick this. A new password alone does not remove a passkey.';
+        recent.hidden = false;
+    }, () => {
+        held.textContent = 'Which passkeys ' + name + ' has could not be read. You can tick this all the same.';
+    });
+    return { el, wanted: () => !!box.checked };
+}
+
+// The same, done.
+function factorsGone(name, forALink) {
+    return 'The passkeys and other second factors of ' + name + ' are removed, and every sign-in has ended.'
+        + (forALink ? ' The old password still works until the link is used.' : '');
+}
+
+// Ask before a reset link is made. {factors}: whether the person's second factors go with it, or null when no link is
+// to be made. Only an administrator is asked, and only for somebody else: nobody else resets a second factor.
+async function askForResetLink(u, outcome, message, title) {
+    // A password set through the link means for an account that never had one what any other does.
+    const note = (u && u.password_set_note) || '';
+    const choice = _passkeysShownFor(u) ? factorsTooChoice(u, true) : null;
+    const yes = await confirmCredentialChange(u, outcome,
+        message + (choice ? '' : _passkeysStay(u)) + (note ? ' ' + note : ''), title, note || undefined,
+        choice && choice.el);
+    return yes ? { factors: !!(choice && choice.wanted()) } : null;
+}
+
+// What the request for a link says, for apiRequest.
+function _resetLinkRequest(ask) {
+    return { method: 'POST', ...(ask.factors ? { body: JSON.stringify({ remove_second_factors: true }) } : {}) };
+}
+
+// A new password ends the person's sessions and leaves their passkeys: said before a reset link is made to whoever has
+// no choice about them (askForResetLink).
 function _passkeysStay(u) {
     const n = Number(u && u.passkey_count) || 0;
     if (!n) return '';
@@ -10333,7 +10429,8 @@ async function resetUserSecondFactor(userId, btn) {
         ? ' They set up a new second factor at their next sign-in through your organisation.'
         : ' They set up a new second factor at their next sign-in, with their own password.';
     if (!await confirmCredentialChange(u, 'The second factor is reset',
-        name + ' will be signed out everywhere.' + _resetEnds(u) + how,
+        name + ' will be signed out everywhere.' + _resetEnds(u) + how
+            + (u && u.password_to_type === false ? '' : ' If a stranger knows their password, ' + _allInOneChange()),
         'Reset the second factor?')) return;
     if (btn) btn.disabled = true;
     try {
@@ -10365,7 +10462,9 @@ const _CHANGE_MADE = {
 function credentialChangeNoteText(c) {
     const who = (currentUser && c.by === currentUser.username) ? 'you'
         : (c.by === 'operator@host' ? 'the server’s operator' : c.by);
-    return (_CHANGE_MADE[c.confirmed ? 'email_confirmed' : c.kind] || c.label) + ' by ' + who + ' on ' + formatDayMonth(c.at) + '. Until '
+    return (_CHANGE_MADE[c.confirmed ? 'email_confirmed' : c.kind] || c.label)
+        + (c.second_factors_removed ? ', with the passkeys and other second factors removed,' : '')
+        + ' by ' + who + ' on ' + formatDayMonth(c.at) + '. Until '
         + formatDayMonth(c.window_ends) + ', another change to this account’s sign-in details needs a second administrator’s approval.';
 }
 
@@ -10969,13 +11068,23 @@ function myPasskeysThatStay(keys) {
         + ', sign in and remove it under Your account.';
 }
 
-// What an administrator is told of the passkeys an account keeps, which sign it in without its password.
-function passkeysThatStay(name, keys) {
+// What takes a stranger's password and passkeys away in one change, named wherever a step by itself would leave the
+// other for a second one.
+function _allInOneChange() {
+    return 'use Change Password. It can remove their passkeys and other second factors in the same change.';
+}
+
+// What an administrator is told of the passkeys an account keeps, which sign it in without its password. `before` the
+// change: how to take them with it. After it, a removal is a second change, so what works at once is named first.
+function passkeysThatStay(name, keys, before) {
     if (!keys || !keys.length) return '';
     const one = keys.length === 1;
+    const unknown = 'If ' + name + ' does not know ' + (one ? 'it' : 'one of them') + ', ';
     return name + '’s account keeps ' + passkeysInWords(keys) + '. ' + (one ? 'It signs' : 'They sign')
-        + ' in without the password. If ' + name + ' does not know ' + (one ? 'it, remove it' : 'one of them, remove it')
-        + ' too.';
+        + ' in without the password. ' + unknown + (before ? _allInOneChange()
+            : 'lock the account now. That throws a stranger out at once. To remove a passkey is then a second change '
+                + 'to these sign-in details: another administrator approves it, or the person who runs the server '
+                + 'makes it.');
 }
 
 // Before somebody is made an administrator: the passkeys their account has already. One that a stranger added to an
@@ -11081,13 +11190,15 @@ async function removeUserPasskey(userId, key, btn, keys = []) {
     const name = u ? u.username : 'this user';
     // The passkeys never asked for after the password go on signing the account in when this one is gone. Whose they
     // are, only the person can say.
-    const stay = passkeysThatStay(name, keys.filter((k) => k.id !== key.id && k.usable && k.asked_after_password === false));
+    const alone = keys.filter((k) => k.id !== key.id && k.usable && k.asked_after_password === false);
+    const stay = passkeysThatStay(name, alone, true)
+        || 'If a stranger knows their password, ' + _allInOneChange();
     const which = key.label ? 'the passkey “' + key.label + '”' : 'this passkey';
     if (!await confirmCredentialChange(u, 'The passkey is removed',
         'Remove ' + which + ' from ' + name + '’s account? It no longer signs them in or confirms it is them. All of '
         + name + '’s sessions end, everywhere, and they sign in again with what their account still has; if it was '
         + 'the last second factor it held, they set one up again at their next sign-in with the password. '
-        + (stay ? stay + ' ' : '') + 'It counts as a change to their '
+        + stay + ' It counts as a change to their '
         + 'sign-in details: for 14 days another change needs a second administrator, and, ' + _zkKeyHoldSays(u),
         'Remove the passkey?')) return;
     if (btn) btn.disabled = true;
@@ -11798,18 +11909,21 @@ function attachUserListeners() {
             const userId = btn.getAttribute('data-user-id');
             const username = btn.getAttribute('data-username') || 'this user';
             const u = (usersView.users || []).find(x => x.id === userId);
-            // A password set through the link means for an account that never had one what any other does.
-            const note = (u && u.password_set_note) || '';
-            if (!await confirmCredentialChange(u, 'The link is emailed',
-                'Email a password-reset link to ' + username + '?' + _passkeysStay(u) + (note ? ' ' + note : ''),
-                'Send reset link',
-                note || undefined)) return;
+            const ask = await askForResetLink(u, 'The link is emailed',
+                'Email a password-reset link to ' + username + '?', 'Send reset link');
+            if (!ask) return;
             btn.disabled = true;
             try {
-                const r = await apiRequest('/users/' + encodeURIComponent(userId) + '/send-reset-link', { method: 'POST' });
+                const r = await apiRequest('/users/' + encodeURIComponent(userId) + '/send-reset-link',
+                    _resetLinkRequest(ask));
+                const gone = r && r.second_factors_removed ? factorsGone(username, true) : '';
                 if (r && r.held) showHeldChange(r);
+                else if (r && r.email_sent && gone) {
+                    showToast('Reset link sent to ' + username + '. ' + gone, 'success', 15000);
+                }
                 else if (r && r.email_sent) showSuccess('Reset link sent to ' + username + '.');
-                else showError('Could not send the reset link (check email configuration).');
+                else showError('Could not send the reset link (check email configuration).'
+                    + (gone ? ' ' + gone + _lockNow() : ''));
             } catch (e) {
                 showError('Could not send the reset link: ' + (e.message || ''));
             } finally { btn.disabled = false; }
@@ -11822,17 +11936,20 @@ function attachUserListeners() {
             const userId = btn.getAttribute('data-user-id');
             const username = btn.getAttribute('data-username') || 'this user';
             const u = (usersView.users || []).find(x => x.id === userId);
-            const note = (u && u.password_set_note) || '';
-            if (!await confirmCredentialChange(u, 'This link is created',
-                'Create a one-time password-reset link for ' + username + '? Anyone with the link can set a new password for this account. It is shown once, expires, and can be used only once; using it signs the account out everywhere.'
-                    + _passkeysStay(u) + (note ? ' ' + note : ''),
-                'Create reset link', note || undefined)) return;
+            const ask = await askForResetLink(u, 'This link is created',
+                'Create a one-time password-reset link for ' + username + '? Anyone with the link can set a new '
+                    + 'password for this account. It is shown once, expires, and can be used only once; using it signs '
+                    + 'the account out everywhere.',
+                'Create reset link');
+            if (!ask) return;
             btn.disabled = true;
             try {
-                const r = await apiRequest('/users/' + encodeURIComponent(userId) + '/reset-link', { method: 'POST' });
+                const r = await apiRequest('/users/' + encodeURIComponent(userId) + '/reset-link',
+                    _resetLinkRequest(ask));
                 if (r && r.held) showHeldChange(r);
                 else if (r && r.reset_link) _showResetLinkModal(r.reset_link, r.username || username, r.expires_in_minutes);
                 else showError('Could not create a reset link.');
+                if (r && r.second_factors_removed) showToast(factorsGone(username, true), 'success', 15000);
             } catch (e) {
                 showError('Could not create a reset link: ' + (e.message || ''));
             } finally { btn.disabled = false; }
@@ -12189,7 +12306,8 @@ async function terminateUserSessions(userId) {
     }
 }
 
-// Show change password modal
+// Show change password modal. What it asks of the person's second factors: factorsTooChoice's, or null.
+let changePasswordFactors = null;
 function showChangePasswordModal(userId) {
     document.getElementById('change-password-user-id').value = userId;
     document.getElementById('change-password-new').value = '';
@@ -12203,6 +12321,13 @@ function showChangePasswordModal(userId) {
         note.textContent = said;
         note.hidden = !said;
         note.style.display = said ? '' : 'none';
+    }
+    const factors = document.getElementById('change-password-factors');
+    changePasswordFactors = null;
+    if (factors) {
+        const u = (usersView.users || []).find(x => x.id === userId);
+        if (_passkeysShownFor(u)) changePasswordFactors = factorsTooChoice(u);
+        factors.replaceChildren(...(changePasswordFactors ? [changePasswordFactors.el] : []));
     }
     document.getElementById('change-password-modal').classList.add('active');
     // The password rule is the deployment's, read when the dialog opens (static/js/password-policy.js).
@@ -33541,13 +33666,18 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             try {
+                const factorsToo = !!(changePasswordFactors && changePasswordFactors.wanted());
                 const r = await apiRequest(`/users/${userId}`, {
                     method: 'PATCH',
-                    body: JSON.stringify({ password: newPassword })
+                    body: JSON.stringify({
+                        password: newPassword, ...(factorsToo ? { remove_second_factors: true } : {}),
+                    })
                 });
 
                 if (r && r.held_changes) showHeldChange(r);
-                else showSuccess('Password changed successfully');
+                else if (r && r.second_factors_removed) {
+                    showToast('Password changed. ' + factorsGone(r.username), 'success', 15000);
+                } else showSuccess('Password changed successfully');
                 const stay = r && r.passkeys_that_stay;
                 if (stay) showToast(passkeysThatStay(r.username, stay), 'warning', 30000);
                 closeModal();
