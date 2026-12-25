@@ -1,4 +1,5 @@
-"""The calendar's long answers (the events of two months, fifty events whole), made beside the event loop.
+"""The calendar's long work: its long answers (the events of two months, fifty events whole), made beside the event
+loop, and the events of a calendar file, saved one request at a time.
 
 An answer is made, down to its JSON, in a thread and under a place in the memory that everything held whole shares
 (app/core/forms_in_memory.py). One is made at a time in a process, and of one account one alone stands in the line for
@@ -23,29 +24,38 @@ MiB = 1024 * 1024
 # What making an answer takes beside its size: its rows, its values and its text, each for a moment.
 ANSWER = forms_in_memory.Kind(1 * MiB, 5)
 
-_making = asyncio.Lock()
-_of_account = {}                                         # account -> [its own turn, how many wait for it or have it]
+
+class Line:
+    """One piece of work at a time in a process, and one of each account in the line for it."""
+
+    def __init__(self, what: str):
+        self.what = what
+        self.working = asyncio.Lock()
+        self.of_account = {}                             # account -> [its own turn, how many wait for it or have it]
+
+    @contextlib.asynccontextmanager
+    async def turn(self, account: str):
+        its = self.of_account.setdefault(account, [asyncio.Lock(), 0])
+        if its[1] >= MOST_WAITING_OF_ONE:
+            raise hash_slots.Busy(f"too many requests of one account waited to {self.what}")
+        its[1] += 1
+        try:
+            async with contextlib.AsyncExitStack() as has:
+                try:
+                    async with asyncio.timeout(WAIT_SECONDS):
+                        await has.enter_async_context(its[0])
+                        await has.enter_async_context(self.working)
+                except TimeoutError:
+                    raise hash_slots.Busy(f"no turn came to {self.what}") from None
+                yield
+        finally:
+            its[1] -= 1
+            if not its[1]:
+                del self.of_account[account]
 
 
-@contextlib.asynccontextmanager
-async def _turn(account: str):
-    its = _of_account.setdefault(account, [asyncio.Lock(), 0])
-    if its[1] >= MOST_WAITING_OF_ONE:
-        raise hash_slots.Busy("too many calendar answers of one account waited to be made")
-    its[1] += 1
-    try:
-        async with contextlib.AsyncExitStack() as has:
-            try:
-                async with asyncio.timeout(WAIT_SECONDS):
-                    await has.enter_async_context(its[0])
-                    await has.enter_async_context(_making)
-            except TimeoutError:
-                raise hash_slots.Busy("no turn came to make a calendar answer") from None
-            yield
-    finally:
-        its[1] -= 1
-        if not its[1]:
-            del _of_account[account]
+ANSWERS = Line("make a calendar answer")
+BROUGHT_IN = Line("bring in events")                     # beside the answers: who looks at a calendar waits for none
 
 
 async def answer(db, account, size: int, make: Callable[[], dict]) -> Response:
@@ -53,7 +63,7 @@ async def answer(db, account, size: int, make: Callable[[], dict]) -> Response:
     request's own session, gives its connection back for as long as this waits: what was read on it is read again."""
     account = str(account)
     db.rollback()
-    async with _turn(account):
+    async with ANSWERS.turn(account):
         try:
             place = await forms_in_memory.forms().take(size, f"calendar:{account}", ANSWER)
         except forms_in_memory.NoRoom:

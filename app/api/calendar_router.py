@@ -391,17 +391,23 @@ def create_event(body: NewEvent, current_user: User = Depends(get_current_user),
 
 
 @router.post("/calendar/events/bring-in", status_code=201)
-def bring_events_in(body: BroughtEvents, request: Request, current_user: User = Depends(get_current_user),
-                    db: Session = Depends(get_db)):
+async def bring_events_in(body: BroughtEvents, request: Request, current_user: User = Depends(get_current_user),
+                          db: Session = Depends(get_db)):
     """Up to 20 new events the caller has alone, as their page read them from a calendar file: all of them are saved, or
     none. The same request sent again, after an answer that was lost, is answered as the first was. ``ids``: the events,
-    as they were named."""
-    done = _run(db, current_user, BRING_IN_LIMIT, lambda: cal.bring_in(
-        db, current_user, [(one.id, one.save(), one.shows_as) for one in body.events], scope=_scope(db)))
-    if not done.again:
-        cal.nudge([str(current_user.id)])                       # one word for all of them
-        _record(db, request, current_user, "calendar_events_brought_in", {"events": len(done.ids)})
-    return {"ids": [str(id_) for id_ in done.ids]}
+    as they were named. One such request is worked on at a time, whoever sends it."""
+    account = str(current_user.id)
+
+    def save():
+        done = _run(db, current_user, None, lambda: cal.bring_in(
+            db, current_user, [(one.id, one.save(), one.shows_as) for one in body.events], scope=_scope(db)))
+        if not done.again:
+            cal.nudge([account])                                # one word for all of them
+            _record(db, request, current_user, "calendar_events_brought_in", {"events": len(done.ids)})
+        return {"ids": [str(id_) for id_ in done.ids]}
+    await off_loop.run_to_end(_run, db, current_user, BRING_IN_LIMIT, db.rollback)     # who waits holds no connection
+    async with calendar_lists.BROUGHT_IN.turn(account):
+        return await off_loop.run_to_end(save)
 
 
 def _record(db, request, user, action: str, details: dict) -> None:

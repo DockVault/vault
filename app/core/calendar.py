@@ -303,7 +303,10 @@ def _told(db, event, user) -> Set[str]:
 
 # --------------------------------------------------------------------------- keys
 
-def _points_of(db, ids) -> Dict[uuid.UUID, bytes]:
+Points = Mapping[uuid.UUID, bytes]
+
+
+def _points_of(db, ids) -> Points:
     """The public encryption key (its point) of each of ``ids`` who has one."""
     from app.core.models import UserKeyPair
     from app.services import zk_key_proof
@@ -316,22 +319,29 @@ def _points_of(db, ids) -> Dict[uuid.UUID, bytes]:
 
 def keys_of(db, ids) -> Dict[uuid.UUID, str]:
     """The SHA-384 of the encryption key of each of ``ids`` who has one."""
-    return {id_: hashlib.sha384(point).hexdigest() for id_, point in _points_of(db, ids).items()}
+    return _hashes(_points_of(db, ids))
 
 
-def _sender(db, user, named: str) -> str:
-    """The key ``user`` seals with now, for whoever opens what they sealed; it has to be the one their page named."""
-    point = _points_of(db, [user.id]).get(user.id)
+def _hashes(points: Points) -> Dict[uuid.UUID, str]:
+    return {id_: hashlib.sha384(point).hexdigest() for id_, point in points.items()}
+
+
+def _sender(db, user, named: str, points: Optional[Points] = None) -> str:
+    """The key ``user`` seals with now, for whoever opens what they sealed; it has to be the one their page named.
+    ``points``: _points_of them, where the caller has read it."""
+    point = (_points_of(db, [user.id]) if points is None else points).get(user.id)
     if point is None or hashlib.sha384(point).hexdigest() != named:
         raise CalendarError(409, KEYS_CHANGED, "keys_changed", people=[str(user.id)])
     return base64.b64encode(point).decode("ascii")
 
 
-def _check_keys(db, kind: str, wrapped: Mapping[uuid.UUID, Optional[Wrapped]]) -> None:
+def _check_keys(db, kind: str, wrapped: Mapping[uuid.UUID, Optional[Wrapped]],
+                points: Optional[Points] = None) -> None:
     """Every key is wrapped for the encryption key its person has now: with another one the event would look damaged to
     them. Who goes without one is the organiser's to say: they are asked before anything is wrapped for somebody new,
     or for somebody's new key."""
-    keys = keys_of(db, [id_ for id_, wrap in wrapped.items() if wrap])
+    points = _points_of(db, [id_ for id_, wrap in wrapped.items() if wrap]) if points is None else points
+    keys = _hashes(points)
     wrong = [str(id_) for id_, wrap in wrapped.items() if wrap and wrap[1] != keys.get(id_)]
     if wrong:
         raise CalendarError(409, KEYS_CHANGED, "keys_changed", people=wrong)
@@ -458,8 +468,10 @@ def _beside(event, save: Save) -> dict:
             "series": event.series_id, "replaces": event.replaces}
 
 
-def _write(db, user, event, book, save: Save, *, scope: str) -> Done:
-    """``save`` becomes ``event``, whose row is held or new and whose revision and readers are set."""
+def _write(db, user, event, book, save: Save, *, scope: str, together: Optional[Points] = None) -> Done:
+    """``save`` becomes ``event``, whose row is held or new and whose revision and readers are set. ``together``: it is
+    one of several, for ``user`` alone, whose caller looks around all of them at what their calendar may hold
+    (_within_their_space) and has read their key, given here."""
     from app.core.models import CalendarPerson, CalendarTime
     months = _check_times(save)
     if save.people.get(user.id) is None:
@@ -479,10 +491,11 @@ def _write(db, user, event, book, save: Save, *, scope: str) -> Done:
     if not may.issuperset(map(str, stay)):
         raise CalendarError(422, NOT_INVITED, "not_invited", people=[str(id_) for id_ in stay if str(id_) not in may])
     _check_invited(db, user, book, new, scope)
-    _check_keys(db, cf.EVENT, save.people)
-    sender = _sender(db, user, save.sender_key)
+    points = _points_of(db, [*save.people]) if together is None else together
+    _check_keys(db, cf.EVENT, save.people, points)
+    sender = _sender(db, user, save.sender_key, points)
     text = cf.text_of(cf.EVENT, save.text)
-    with _within_their_space(db, user):
+    with _within_their_space(db, user) if together is None else contextlib.nullcontext():
         before = [] if is_new else _times_of(db, event.id)
         if _asks_again(event, before, save, months):
             event.asked_revision = event.revision
@@ -493,20 +506,21 @@ def _write(db, user, event, book, save: Save, *, scope: str) -> Done:
         event.all_day, event.people_visible = save.all_day, save.people_visible
         event.month_from, event.month_to = months
         event.changed_at = datetime.utcnow()
-        _keep_list(db, user, event, save.list, sender)
+        _keep_list(db, user, event, save.list, sender, points)
         event.bytes = (AN_EVENT + len(text) + len(event.list_text) + len(save.people) * A_PERSON
                        + len(save.times) * A_TIME)
         db.add(event)
         db.flush()
         if before != list(save.times):
-            db.query(CalendarTime).filter(CalendarTime.event_id == event.id).delete(synchronize_session=False)
+            if before:
+                db.query(CalendarTime).filter(CalendarTime.event_id == event.id).delete(synchronize_session=False)
             db.add_all([CalendarTime(event_id=event.id, starts_at=start, ends_at=end, what=what)
                         for start, end, what in save.times])
         gone = [row for id_, row in standing.items() if id_ not in save.people]
         _out(db, gone)
         for id_, wrap in save.people.items():
             _wrap(standing.get(id_) or _place(db, event.id, id_, past.get(id_)), wrap, event.revision, sender)
-    _check_moved(db, event, save)
+    _check_moved(db, event, save, is_new)
     readers.settle(db, readers.Item(cs.EVENT, event.id, event.revision, text), event.readers, save.shown.key,
                    opens=lambda key, sealed: cf.open_event(key, sealed, _beside(event, save)), by=user.id)
     invited = {str(i) for i in new if i != user.id}
@@ -568,10 +582,10 @@ def _asks_again(event, before, save: Save, months) -> bool:
     return any(tuple(time[:2]) not in had for time in save.times if time[2] == TAKES_PLACE)
 
 
-def _keep_list(db, user, event, listed: Listed, sender: str) -> None:
+def _keep_list(db, user, event, listed: Listed, sender: str, points: Optional[Points] = None) -> None:
     if (listed.number, listed.before) != ((event.list_number or 0) + 1, event.list_sha384):
         raise CalendarError(409, CHANGED, "changed")
-    _check_keys(db, cf.LIST, {user.id: listed.key})
+    _check_keys(db, cf.LIST, {user.id: listed.key}, points)
     event.list_text = cf.text_of(cf.LIST, listed.text)
     event.list_sha384, event.list_number = cf.text_sha384(event.list_text), listed.number
     (event.list_key, event.list_key_sha384), event.list_sender_key = listed.key, sender
@@ -629,6 +643,7 @@ def create(db, user, event_id, save: Save, *, scope: str, series: Optional[Serie
         raise CalendarError(409, CHANGED, "changed")
     try:
         book = _turn(db, user)
+        _check_count(db, user, 1)
         done = _add(db, user, id_, book, save, scope=scope, whole=whole, replaces=replaces)
         if whole is not None:
             done.news = _news_of_its_own(db, whole.id, replaces, save, done.news)
@@ -651,14 +666,21 @@ def _check_new(db, user, id_, save: Save) -> None:
     readers.check_new(cs.EVENT, save.shown.readers, person=user)
 
 
-def _add(db, user, id_, book, save: Save, *, scope: str, whole=None, replaces: Optional[datetime] = None) -> Done:
+def _check_count(db, user, more: int) -> None:
+    """``user``'s calendar, which is held, has room for ``more`` events."""
+    from app.core.models import CalendarEvent
+    if db.query(CalendarEvent).filter(CalendarEvent.organiser_id == user.id).count() + more > MOST_EVENTS:
+        raise CalendarError(422, f"Your calendar holds {MOST_EVENTS:,} events. Delete some first.", "full")
+
+
+def _add(db, user, id_, book, save: Save, *, scope: str, whole=None, replaces: Optional[datetime] = None,
+         together: Optional[Points] = None) -> Done:
     """The new event ``id_``, while its organiser's calendar ``book`` is held."""
     from app.core.models import CalendarEvent
-    if db.query(CalendarEvent).filter(CalendarEvent.organiser_id == user.id).count() >= MOST_EVENTS:
-        raise CalendarError(422, f"Your calendar holds {MOST_EVENTS:,} events. Delete some first.", "full")
     return _write(db, user, CalendarEvent(
         id=id_, organiser_id=user.id, made_by=user.id, revision=1, asked_revision=1, open_since=1, list_number=0,
-        readers=save.shown.readers, series_id=whole and whole.id, replaces=replaces), book, save, scope=scope)
+        readers=save.shown.readers, series_id=whole and whole.id, replaces=replaces), book, save, scope=scope,
+        together=together)
 
 
 class Brought(NamedTuple):
@@ -687,12 +709,16 @@ def bring_in(db, user, events: Sequence[Tuple[uuid.UUID, Save, str]], *, scope: 
         if _stand_already(db, user, events):
             db.rollback()
             return Brought(ids, True)
-        for id_, save, shows_as in events:
-            _check_new(db, user, id_, save)
-            _add(db, user, id_, book, save, scope=scope)
-            if shows_as != "busy":
-                db.query(CalendarPerson).filter(CalendarPerson.event_id == id_).update(
-                    {"shows_as": shows_as}, synchronize_session=False)
+        _check_count(db, user, len(events))
+        points = _points_of(db, [user.id])
+        with _within_their_space(db, user):
+            for id_, save, shows_as in events:
+                _check_new(db, user, id_, save)
+                _add(db, user, id_, book, save, scope=scope, together=points)
+                if shows_as != "busy":
+                    db.flush()
+                    db.query(CalendarPerson).filter(CalendarPerson.event_id == id_).update(
+                        {"shows_as": shows_as}, synchronize_session=False)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -772,10 +798,11 @@ def _drop_note_copies(db, event_id) -> None:
     readers.drop_copies(db, cs.ANSWER, select(CalendarAnswer.id).where(CalendarAnswer.event_id == event_id))
 
 
-def _check_moved(db, series, save: Save) -> None:
+def _check_moved(db, series, save: Save, is_new: bool) -> None:
     """The times of ``series`` that say they have an event of their own are those that have one."""
     from app.core.models import CalendarEvent
-    moved = {row[0] for row in db.query(CalendarEvent.replaces).filter(CalendarEvent.series_id == series.id)}
+    moved = set() if is_new else {row[0] for row in db.query(CalendarEvent.replaces).filter(
+        CalendarEvent.series_id == series.id)}
     if moved != {start for start, _end, what in save.times if what == ON_ITS_OWN}:
         raise CalendarError(409, MOVED_TIMES, "moved_times")
 

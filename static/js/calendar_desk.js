@@ -721,9 +721,12 @@
                 for (let tries = 1; ; tries += 1) {
                     try {
                         // Once its answer was lost it is asked for until the server says what became of it.
+                        const began = performance.now();
                         await patient(() => api('POST', '/calendar/events/bring-in', body),
                             tries === 1 ? { stopped } : {});
                         got.in += some.length;
+                        // The server works for others too: a rest as long as the work was.
+                        await wait(Math.min(performance.now() - began, 2000));
                         return;
                     } catch (error) {
                         if (error.why === 'stopped') {

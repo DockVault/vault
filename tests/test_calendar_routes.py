@@ -1,8 +1,11 @@
 """The calendar's routes (app/api/calendar_router.py), offline through the app itself on a real database: what a body
 may hold, what an answer says, whose pages are told, and that nothing about single events is written down.
 tests/test_calendar_core.py covers the rules beneath them."""
+import asyncio
 import base64
 import json
+import threading
+import time
 import uuid
 
 import pytest
@@ -12,6 +15,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
+from _async_run import run_coroutine  # noqa: E402
 from test_calendar_core import (  # noqa: E402,F401
     KEY, NINE, Toy, _listed, _rows, _seen, w, world, wrap_for)
 from test_hybrid_key_routes import _asgi  # noqa: E402
@@ -514,6 +518,38 @@ def test_a_long_answer_is_counted_and_refused_before_it_waits_for_its_turn(r, mo
     for path, body in asked:
         assert r.ask(r.bob, "POST" if body else "GET", path, body)[0] == 429
     assert waited == []
+
+
+def test_events_are_brought_in_one_request_at_a_time_beside_the_event_loop(r, monkeypatch):
+    now, most, there = [], [], []
+
+    def slow(db, user, events, **_more):
+        assert threading.current_thread() is not threading.main_thread()
+        now.append(user.id)
+        most.append(len(now))
+        there.append(sum(session.in_transaction() for session in sessions))
+        time.sleep(0.05)
+        now.remove(user.id)
+        return cal.Brought([id_ for id_, _save, _as in events], True)
+    monkeypatch.setattr(cal, "bring_in", slow)
+    sessions = [r.factory() for _ in range(4)]
+
+    async def scene():
+        who = [r.ada, r.bob, r.cyd, r.ada]
+        return await asyncio.gather(*(calendar_router.bring_events_in(
+            calendar_router.BroughtEvents(events=_of_a_file(r, 1)), None, db.get(m.User, id_), db)
+            for db, id_ in zip(sessions, who)))
+    try:
+        assert [len(one["ids"]) for one in run_coroutine(scene())] == [1] * 4
+    finally:
+        for session in sessions:
+            session.close()
+    assert max(most) == 1 and len(most) == 4
+    # Those that wait hold no connection: only the one at work, and the ones that were answered.
+    assert there == [1, 2, 3, 4]
+    r.limiter = "spent"
+    monkeypatch.setattr(calendar_lists.BROUGHT_IN, "turn", lambda _account: pytest.fail("waited for a turn"))
+    assert r.ask(r.ada, "POST", "/calendar/events/bring-in", {"events": _of_a_file(r, 1)})[0] == 429
 
 
 def test_each_kind_of_request_has_a_limit_of_its_own(r):

@@ -28,8 +28,8 @@ class Session:
 @pytest.fixture(autouse=True)
 def places(monkeypatch):
     """A budget of 100 MiB, all of it free; and nothing left over from another test's event loop."""
-    monkeypatch.setattr(lists, "_making", asyncio.Lock())
-    monkeypatch.setattr(lists, "_of_account", {})
+    for line in ("ANSWERS", "BROUGHT_IN"):
+        monkeypatch.setattr(lists, line, lists.Line(line))
     made = forms_in_memory.FormsInMemory(100 * lists.MiB, free=lambda: 1000 * lists.MiB)
     monkeypatch.setattr(forms_in_memory, "forms", lambda: made)
     return made
@@ -74,7 +74,14 @@ def test_one_is_made_at_a_time_and_accounts_take_turns():
         await asyncio.sleep(0.005)
         await asyncio.gather(lists.answer(Session(), "bob", 10, make("bob")), *many)
     run_coroutine(scene())
-    assert max(most) == 1 and order.index("bob") <= 2 and len(order) == 7 and lists._of_account == {}
+    assert max(most) == 1 and order.index("bob") <= 2 and len(order) == 7 and lists.ANSWERS.of_account == {}
+
+
+def test_who_looks_waits_for_nobody_who_brings_events_in():
+    async def scene():
+        async with lists.BROUGHT_IN.turn("ada"):
+            return await asyncio.wait_for(lists.answer(Session(), "ada", 10, lambda: {"went": True}), 5)
+    assert json.loads(run_coroutine(scene()).body) == {"went": True} and lists.BROUGHT_IN.of_account == {}
 
 
 def test_who_waits_too_long_or_asks_for_too_many_is_told_to_come_back(monkeypatch):
@@ -92,7 +99,7 @@ def test_who_waits_too_long_or_asks_for_too_many_is_told_to_come_back(monkeypatc
     rest, first = run_coroutine(scene())
     assert [type(one) for one in rest] == [hash_slots.Busy] * 3 and made == []
     assert "too many" in rest[1].short_of and "no turn" in rest[0].short_of and "no turn" in rest[2].short_of
-    assert json.loads(first.body) == {"went": True} and lists._of_account == {}
+    assert json.loads(first.body) == {"went": True} and lists.ANSWERS.of_account == {}
 
 
 def test_without_memory_nothing_is_made(places, monkeypatch):
@@ -109,4 +116,4 @@ def test_a_failure_gives_the_place_and_the_turn_back(places):
     for _ in range(2):
         with pytest.raises(ValueError):
             run_coroutine(lists.answer(Session(), "ada", 10, fails))
-    assert places._given_back() == 0 and lists._of_account == {}
+    assert places._given_back() == 0 and lists.ANSWERS.of_account == {}
