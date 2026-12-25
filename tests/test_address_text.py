@@ -27,6 +27,29 @@ def test_an_address_is_found_wherever_it_stands(text, said):
     assert at.without_addresses(text) == said and not at.holds_address(said)
 
 
+# What a sentence may hold directly before an address and directly after it: none of them is a part of one.
+BESIDE = {"a line break": "\n", "a tab": "\t", "a hard space": "\u00a0", "a full-width bracket": "\uff08",
+          "a Japanese letter": "\u756a", "a Greek letter": "\u03b1", "a letter with an accent": "\u00e9",
+          "a quote": '"', "an emoji": "\U0001f512"}
+ADDRESSES = {"IPv4": "203.0.113.77", "IPv6": "2001:db8:aa:bb::77", "IPv4-mapped": "::ffff:203.0.113.77"}
+
+
+@pytest.mark.parametrize("address", ADDRESSES.values(), ids=list(ADDRESSES))
+@pytest.mark.parametrize("beside", BESIDE.values(), ids=list(BESIDE))
+def test_an_address_is_found_beside_any_character_that_is_no_part_of_it(beside, address):
+    """In the text itself, and in the same text written as JSON, as Python prints it and as a URL carries it, where the
+    character is an escape that ends in a letter or a digit. Mutation: the pattern taking a letter of any script, or the
+    end of an escape, for part of a word: caught."""
+    import json
+    from urllib.parse import quote
+    said = f"Last sign-in{beside}{address}{beside}Chrome"
+    for text in (said, json.dumps(said), json.dumps(said, ensure_ascii=False), repr(said), ascii(said), ascii([said]),
+                 quote(said, safe=":.")):
+        assert at.holds_address(text), text
+        assert address not in at.without_addresses(text) and "Chrome" in at.without_addresses(text), text
+    assert at.without_addresses(said) == f"Last sign-in{beside}-{beside}Chrome"
+
+
 @pytest.mark.parametrize("text", [
     "", "no address", "127.0.0.1:8000", "listening on 0.0.0.0:443", "[::1]:6379", "::",
     "Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0.0.0 Safari/537.36", "3.14.8", "1.2.3.4.5", "v1.2.3.4x",

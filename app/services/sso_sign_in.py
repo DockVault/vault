@@ -1867,15 +1867,16 @@ def hint_to_keep(id_token: Optional[str]) -> Optional[str]:
 
 
 def _names_an_address(id_token: str) -> bool:
-    """Whether an address stands in what ``id_token`` says of the person. Whom it is from and whom it is for name the
-    provider and this vault. One that cannot be read may name one."""
+    """Whether an address stands in what ``id_token`` says of the person, looked for in the claims' own values. Whom it
+    is from and whom it is for name the provider and this vault. One that cannot be read may name one."""
     import base64
     import json
-    from app.core.address_text import holds_address
+    from app.core.address_text import value_without_addresses
     try:
         part = id_token.split(".")[1]
         claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
-        return holds_address(json.dumps({k: v for k, v in claims.items() if k not in ("iss", "aud", "azp")}))
+        said = {k: v for k, v in claims.items() if k not in ("iss", "aud", "azp")}
+        return value_without_addresses(said) != said
     except Exception:  # noqa: BLE001
         return True
 

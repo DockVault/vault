@@ -340,6 +340,20 @@ def test_alerts_and_failed_sign_ins_lose_theirs(env):
     assert [r.address for r in all_of(env, SecurityRecord)] == [None]
 
 
+@pytest.mark.parametrize("address", [V4, V6, f"::ffff:{V4}"])
+@pytest.mark.parametrize("before", ["\n", "\t", "\u00a0", "\uff08", "\u756a", " "],
+                         ids=["line-break", "tab", "hard-space", "full-width-bracket", "japanese", "space"])
+def test_an_address_in_an_alerts_details_is_found_beside_any_character(env, before, address):
+    """The details are looked through value by value. Mutation: turned into JSON first, where a line break ends in the
+    letter "n": caught."""
+    add(env, SecurityAlert(id=uuid.uuid4(), event_type="a", severity="warning", ip_address=None, message="m",
+                           details={"said": [f"twice{before}{address}\nx"], "n": 3}))
+    switch(env, True)
+    start(env)
+    _pass(env, gone.run_recorded)
+    assert all_of(env, SecurityAlert)[0].details == {"said": [f"twice{before}-\nx"], "n": 3}
+
+
 def test_a_row_a_rule_keeps_stays_and_is_named(env, monkeypatch):
     kept, free = uuid.uuid4(), uuid.uuid4()
     monkeypatch.setattr(retention, "deletable", lambda model, now, *also: [*also, model.id != kept])

@@ -13,11 +13,16 @@ from typing import List, Optional, Tuple
 # What stands where an address stood.
 GONE = "-"
 
+# What stands before an address is not a Latin letter, a digit, "_" or "." (a letter of another script is no part of
+# one), or it is the end of a character written as an escape: "\\n", "\\xa0" and "\\u00a0" in JSON and in Python's own
+# words for a text, "%0A" in a URL.
+_BEFORE = (r"(?:(?<![0-9A-Za-z_.])|(?<=\\[abfnrtv])|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4})"
+           r"|(?<=\\U[0-9A-Fa-f]{8})|(?<=%[0-9A-Fa-f]{2}))")
 # Not a version ("Chrome/131.0.0.0", "3.14.8.1-r0") and not the middle of a longer run of digits and dots.
-_V4 = re.compile(r"(?<![\w.])(?<![A-Za-z]/)(?:\d{1,3}\.){3}\d{1,3}(?![\w]|\.\d)")
+_V4 = re.compile(_BEFORE + r"(?<![A-Za-z]/)(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9A-Za-z_]|\.[0-9])")
 # A run that may hold one IPv6 address, or several, or none: digits, letters a to f and colons, two of them at least,
 # and the dotted end an IPv4 address inside one has.
-_V6_RUN = re.compile(r"(?<![0-9A-Za-z_.])[0-9A-Fa-f]{0,4}:[0-9A-Fa-f:]*:[0-9A-Fa-f:]*(?:\.\d{1,3}){0,3}")
+_V6_RUN = re.compile(_BEFORE + r"[0-9A-Fa-f]{0,4}:[0-9A-Fa-f:]*:[0-9A-Fa-f:]*(?:\.[0-9]{1,3}){0,3}")
 _SHORTEST_V6 = 3                 # "::1"
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 

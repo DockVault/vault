@@ -4,6 +4,7 @@ the row written at the sign-in with the provider's session id and subject (the I
 provider logout option is on), also for an administrator who adds the password; a back-channel logout token ending
 the sessions it names by sid, else by subject, and no others, honoured once, every bad token the same 400; the
 provider's logout address answered at the vault's sign-out when the option is on. Offline."""
+import jwt
 import time
 import types
 import uuid
@@ -170,6 +171,26 @@ def test_a_token_that_names_an_address_is_not_kept_where_none_may_be(monkeypatch
         assert record.id_token_enc == "enc:-"
     else:
         assert record.id_token_enc.startswith("enc:eyJ")
+
+
+@pytest.mark.parametrize("address", ["203.0.113.77", "2001:db8:aa:bb::77", "::ffff:203.0.113.77"])
+@pytest.mark.parametrize("before", ["\n", "\t", "\u00a0", "\uff08", "\u756a", " ", "("],
+                         ids=["line-break", "tab", "hard-space", "full-width-bracket", "japanese", "space", "bracket"])
+def test_a_token_whose_sentence_names_an_address_is_not_kept(monkeypatch, before, address):
+    """A claim may be a sentence, in any language. Mutation: the claims turned into JSON before the search, where a line
+    break is written "\\n" and a hard space "\\u00a0", and the pattern knowing no escapes: caught."""
+    from app.core.config import settings
+    from app.services.sso_sign_in import NO_HINT, hint_to_keep
+    monkeypatch.setattr(settings, "keep_no_addresses", True)
+
+    def token(**claims):
+        return jwt.encode({"iss": "https://203.0.113.1/idp", "aud": "203.0.113.2", **claims}, None, algorithm="none")
+    said = f"Last sign-in{before}{address}\nChrome"
+    assert hint_to_keep(token(note=said)) == NO_HINT
+    assert hint_to_keep(token(seen=[{"where": said}])) == NO_HINT
+    assert hint_to_keep(token(**{said: 1})) == NO_HINT
+    other = token(note=f"Last sign-in{before}Chrome/131.0.0.0")
+    assert hint_to_keep(other) == other, "the provider's own address and this vault's are no person's"
 
 
 def test_the_providers_session_is_remembered_in_the_commit_that_writes_the_session(monkeypatch):

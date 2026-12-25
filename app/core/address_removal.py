@@ -30,7 +30,6 @@ a container kept, a proxy, the host.
 """
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from typing import List, Optional
 
@@ -399,7 +398,7 @@ def _with_one(db, conditions=()) -> list:
     from app.core.models import SecurityAlert as A
     return [k for k, address, message, details
             in db.query(A.id, A.ip_address, A.message, A.details).filter(*conditions).yield_per(1000)
-            if address or holds_address(message) or (details and holds_address(json.dumps(details)))]
+            if address or holds_address(message) or value_without_addresses(details) != details]
 
 
 def _alerts(p) -> int:
