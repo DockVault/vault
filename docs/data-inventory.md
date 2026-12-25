@@ -522,9 +522,9 @@ plain HTTP; with `_<port>` after it when the vault's address names a port, and w
 sign-in before it had the name without). While someone signs in through an identity provider, a second
 cookie of the same kind (`dv_sign_in`, `__Host-Http-dv_sign_in` over HTTPS, SameSite=Lax, 15 minutes) holds
 a random value that ties the sign-in to this browser; it names nobody. The page keeps the session's marker
-(whom the session is for, when it began and ends, an id for it; nothing secret) and the signed-in account's
-basic details in the browser's local storage (session storage in a private window), the tab's vault unlock
-state in session storage, and
+(whom the session is for, when it began and ends, an id for it; nothing secret), the signed-in account's
+basic details and what it may do in the browser's local storage (session storage in a private window), what one tab
+keeps for a reload in its session storage (see below), and
 display choices (theme, skin, layout; and a copy of the table sorts and the density the account keeps, see
 `user_preferences`). While a renewal the vault refused during a call runs the session to its end, it also
 keeps the vault's sentence for that refusal and the last 24 characters of the session's marker, so that a tab opened
@@ -536,7 +536,7 @@ ids of the upload, the vault and the files, no name), until the vault's list no 
 signs out.
 When the same person signs in over a running session, local storage keeps the ids of the sign-ins that one replaced
 (at most eight), until another sign-in. Signing out removes the cookie, the marker, the account details, that refusal
-and the unlock state. The browser keeps the cookie up to 24 hours after the session's end, where it
+and what the tab kept for a reload. The browser keeps the cookie up to 24 hours after the session's end, where it
 opens nothing. **New in 0.34.0:** it also ends the session on the server at once (its row in
 `active_sessions` is marked ended, and its token is refused everywhere from then on), and signs out the
 other tabs of the same browser that hold the same token; before, a session signed out of in the web app
@@ -549,6 +549,31 @@ before, and ends nothing: the session is refused only when the server says so.
 the page could read it. A page that finds one there ends its session on the server and drops it; the person
 signs in once more. Scripts and other API clients are not affected: they still receive the token in the
 answer and send it in an Authorization header. Signing out removes the cookie as well.
+
+**What a tab keeps for a reload.** Its session storage holds, so that a reload asks for nothing:
+
+- `dv_remembered`: the password of each ordinary vault the person unlocked in this tab, in the clear, until the time
+  the vault sets for it is over ("Remember unlock for (minutes)", 15 as shipped). Nothing is kept where the
+  person or an administrator turned this off. The passphrase and the keys of zero-knowledge vaults are never kept there.
+- `dv_nav`: the vault or the page that was open, as ids, and for an ordinary vault the names of the folders on the way
+  to the open one. In a zero-knowledge vault it holds no names.
+- `dockvault.chat.active`, `dockvault.chat.float` and `dv_room`: which chat, chat window and room were open, as ids.
+- **New in 0.41.0:** `dv_kept_by`, the id of the sign-in all this belongs to. A browser gives a tab that was closed and
+  is opened again its session storage back, also after a sign-out in another tab. The page now empties it before it
+  does anything else when nobody is signed in, or somebody else, and a password goes when its time is over, also with
+  nobody at the page. Before, the next person at that browser could find it there.
+
+Browsers write session storage to their own files on the disk. Signing out removes it for the page at once; in the
+browser's files a copy may stay until the browser has been closed and started again.
+
+**Uploads into zero-knowledge vaults.** So that an upload can go on after a reload, the browser's database
+(`dockvault-zk-uploads` in IndexedDB) keeps each unfinished upload's encrypted bytes and its sealed name, with the ids
+of the upload and the vault. No readable name or content is in it. A record goes when the upload is done or cancelled,
+at sign-out, and at the next opening of the page once it is 25 hours old.
+
+**What the browser keeps by itself.** A preview of a large file of an ordinary vault may be written to the browser's
+own files while it is looked at. A notice the browser shows may name a person or a chat, as far as the settings allow
+it, and stays in the device's list as described below.
 
 **New in 0.37.0:** when a person closes the welcome tour and the server has not answered that it kept the time
 (`welcome_tour_seen_at`), the browser keeps `welcome-tour-closed:` and the account's id, with the time it was
@@ -596,7 +621,10 @@ one. Signing out removes it. Which of a person's own groups are folded on the Va
 
 **New in 0.41.0:** a message half written in a chat or in a room is kept while the page is open, with the files chosen
 for it, so that it is there again when the person comes back to the conversation; so is a change begun to a message
-sent before. It is kept in the page's memory only, never in the browser's storage and never on the server. It goes when
+sent before. It is kept in the page's memory only, never in the browser's storage and never on the server. A browser
+by itself also remembers what stands in a page's fields, with the tab and on the disk. The page tells it not to for
+everything people write (messages in chats, rooms and links, notes and their titles, the names and descriptions of
+vaults, reasons); the fields of the settings and of an administrator's lists of accounts are not covered by that. It goes when
 it is sent, when the person is no longer in the conversation, at sign-out and when the page is closed or loaded again.
 In a room that was closed meanwhile the text stays on the page, to be copied, until then.
 
