@@ -527,7 +527,11 @@ def test_events_are_brought_in_one_request_at_a_time_beside_the_event_loop(r, mo
         assert threading.current_thread() is not threading.main_thread()
         now.append(user.id)
         most.append(len(now))
-        there.append(sum(session.in_transaction() for session in sessions))
+        # Whoever has just come lets go of the connection their limit was counted with.
+        until = time.monotonic() + 5
+        while (held := sum(session.in_transaction() for session in sessions)) > len(most) and time.monotonic() < until:
+            time.sleep(0.01)
+        there.append(held)
         time.sleep(0.05)
         now.remove(user.id)
         return cal.Brought([id_ for id_, _save, _as in events], True)
