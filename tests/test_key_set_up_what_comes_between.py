@@ -1,9 +1,11 @@
-"""The window that sets up an encryption key, and what comes while it works: a lock of the key (static/js/key-set-up.js,
-the SHIPPED file run under Node; the window, the vault and the key's own flows are stand-ins that answer when the test
-says so).
+"""The window that sets up an encryption key, and what comes while it works: a lock of the key, and an answer that was
+asked for earlier (static/js/key-set-up.js, the SHIPPED file run under Node; the window, the vault and the key's own
+flows are stand-ins that answer when the test says so).
 
   * A lock takes the passphrase out of the window. Work that was going on at that moment does not bring it back: the
     step of the recovery key file asks for it again.
+  * What the window has seen for itself, that the post-quantum key was made or cannot be made here, is not undone by an
+    answer that was asked for before.
 """
 import json
 import shutil
@@ -45,6 +47,7 @@ vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), page);
 const keys = page.window.KeySetUp;
 const press = async (did) => { act(did); await settle(); };
 const last = () => drawn[drawn.length - 1];
+const patienceEnds = async () => { timers.filter(([, ms]) => ms === 3000).pop()[0](); await settle(); };
 """
 
 
@@ -97,3 +100,33 @@ console.log(JSON.stringify({ first, asks, file: last() }));
     assert out["first"]["at"] == "passphrase"
     assert (out["asks"]["at"], out["asks"]["form"]) == ("post-quantum", "finish")
     assert (out["file"]["at"], out["file"]["form"]) == ("file", "new")
+
+
+SECOND_TRY = """
+let looks = 0, tries = 0;
+const old = later();
+flows.status = () => { looks += 1; return looks === 2 ? old.promise : Promise.resolve(begun); };
+keys.open(); await settle();
+flows.setUp = async () => { tries += 1; if (tries === 1) throw new TypeError('no answer'); return SECOND(); };
+await press({ press: 'main', current: 'secret' });
+await patienceEnds();
+await press({ press: 'main', current: 'secret' });
+const before = last().parts['post-quantum'];
+old.yes(begun); await settle();
+await press({ press: 'other' });
+console.log(JSON.stringify({ before, looks, tries, end: last() }));
+"""
+
+
+@pytest.mark.parametrize("second, part", [
+    ("() => ({ state: 'active' })", "done"),
+    ("() => { throw Object.assign(new Error('not here'), { problem: 'cannotMake' }); }", "cannot"),
+], ids=["made", "cannot be made here"])
+def test_an_answer_from_before_does_not_undo_what_the_window_has_seen(second, part):
+    """The first try got no answer, and neither did the look after it, in time. The second try went through; then the
+    old answer came, and the last step said "begun" beside a button to finish what was there. (mutation: a look on its
+    way still counts afterwards -> red.)"""
+    out = _node(f"const SECOND = {second};" + SECOND_TRY)
+    assert (out["looks"], out["tries"]) == (2, 2)
+    assert out["before"] == part
+    assert (out["end"]["at"], out["end"]["parts"]["post-quantum"]) == ("done", part)

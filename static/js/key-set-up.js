@@ -177,7 +177,7 @@
     /**
      * What the server says of it now, for as long as a person waits for a step. Where it does not answer, what was
      * known before stays; at the first look that is nothing, and then the step is not in the list: a later unlock makes
-     * the key. An answer that comes later still counts, until the next look.
+     * the key. An answer that comes later still counts, until the next look or until more is known here (known).
      */
     function look(r) {
         if (!hybridLoaded()) return undefined;
@@ -216,8 +216,14 @@
         if (keyed && r.offer) parts['post-quantum'] = r.offer === 'finish' ? 'begun' : 'later';
     }
 
-    function cannot(r, e) {
+    /** A look that is still on its way was asked before this, and must not undo it. */
+    function known(r) {
+        r.looks += 1;
         r.offer = null;
+    }
+
+    function cannot(r, e) {
+        known(r);
         r.parts['post-quantum'] = 'cannot';
         r.why = reason(e);
     }
@@ -232,7 +238,7 @@
                 return flows.setUp(passphrase);
             });
             if (state !== 'active') return false;
-            r.offer = null;
+            known(r);
             r.parts['post-quantum'] = 'done';
             if (kitSavedAt) r.parts.file = 'done';
             else if (r.parts.file === 'done') r.parts.file = 'old';
