@@ -113,12 +113,16 @@ class Event(Body):
     all_day: StrictBool = False
     people_visible: StrictBool = True
 
-    def save(self, out=()) -> cal.Save:
+    def takes_out(self) -> List[uuid.UUID]:
+        return []
+
+    def save(self) -> cal.Save:
         return cal.Save(text=self.text, sender_key=self.sender_key_sha384, shown=_shown(self.copies),
                         people=_wraps(self.people), list=self.list.listed(),
                         times=[(_moment(a), _moment(b), what) for a, b, what in self.times], months=self.months,
                         state=self.state, vote_ends=None if self.vote_ends is None else _moment(self.vote_ends),
-                        all_day=self.all_day, people_visible=self.people_visible, out=frozenset(out))
+                        all_day=self.all_day, people_visible=self.people_visible,
+                        out=frozenset(self.takes_out()))
 
 
 class SavedAgain(Event):
@@ -128,8 +132,8 @@ class SavedAgain(Event):
     text_sha384: Sha384
     out: List[uuid.UUID] = Field(default_factory=list, max_length=cal.MOST_PEOPLE)
 
-    def save(self) -> cal.Save:
-        return super().save(self.out)
+    def takes_out(self) -> List[uuid.UUID]:
+        return self.out
 
 
 class ChangedEvent(SavedAgain):

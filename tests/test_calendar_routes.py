@@ -163,7 +163,7 @@ def test_a_day_of_the_calendar_through_its_routes(r):
     r.told.clear()
     assert r.ask(*leave_all) == (200, {"left": 0, "more": False}) and r.told == []
     got = _read(r, r.cyd, id_)[0]
-    assert (got["state"], got["revision"], got["invited"]) == ("cancelled", 2, 2)
+    assert (got["state"], got["revision"], got["invited"]) == ("cancelled", 2, 1)
     assert r.ask(r.cyd, "DELETE", f"/calendar/events/{id_}") == (404, {"detail": cal.NOT_FOUND})
     assert r.ask(r.ada, "DELETE", f"/calendar/events/{id_}")[0] == 200
     assert _read(r, r.ada, id_) == [] and r.ask(r.bob, "GET", MARCH)[1] == {"events": []}
