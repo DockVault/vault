@@ -123,12 +123,14 @@ def test_what_is_over_comes_only_when_it_is_asked_for(people):  # noqa: F811
     assert _kept(people) == 1
 
 
-def test_what_was_before_1970_does_not_stop_the_rest(people):  # noqa: F811
+def test_what_is_far_too_old_does_not_stop_the_rest(people):  # noqa: F811
     page = Page(people, "ada").open()
     box = _look(page, _file(_event("Dentist"), _event("Born", "19650303")))
     box.get_by_label("Also bring in 1 event that is over").click()
     expect(box).to_contain_text("With what is over")
     expect(box.get_by_role("group", name="What comes in")).to_contain_text("Dentist")
+    box.get_by_text("Left out: 1 event").click()
+    expect(box.locator("details")).to_contain_text("it is from before the year 2000")
 
 
 def test_the_last_day_of_a_series_without_an_end_can_be_another(people):  # noqa: F811

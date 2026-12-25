@@ -659,7 +659,7 @@
         async function there(events, about = {}) {
             const starts = events.map((event) => timesOf(event.when)[0][0]);
             const has = new Map();                      // start -> the titles there
-            const all = [...new Set(starts)].filter((at) => at >= 0);
+            const all = [...new Set(starts)];
             for (let i = 0; i < all.length; i += FILE_AT_ONCE) {
                 const { ids } = await patient(() => api('POST', '/calendar/own', {
                     starts: all.slice(i, i + FILE_AT_ONCE) }), about);
