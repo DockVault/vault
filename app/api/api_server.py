@@ -23521,25 +23521,30 @@ async def _receiver_store_piece(token: str, session_id, chunk_index: int, stream
         #
         # The upload's turn, and the count before a connection or the row's lock is taken: see upload_chunk.
         async with upload_pieces.readings.turn(_sid):
-            _others, _others_bytes = await upload_pieces.readings.run(
-                _receiver_id, _had, _stored_beside, sdir, chunk_path, link=True)
+            _counted = upload_pieces.readings.counted(_sid)
+            if _counted:
+                _replaced = await off_loop.run_to_end(_stored_size, chunk_path)
+            else:
+                _others, _others_bytes = await upload_pieces.readings.run(
+                    _receiver_id, _had, _stored_beside, sdir, chunk_path, link=True)
             revalidated = _receiver_resolve_session(db, token, session_id)
             if revalidated is None or str(revalidated[1].id) != str(_sid) or str(revalidated[2].id) != _vault_id:
                 raise HTTPException(status_code=404, detail="This upload is not available.")
 
             # Publish under the per-session row lock (same reasoning as the authenticated chunk write): the
-            # rename + digest must be atomic against a concurrent re-send, and the counters are recomputed from
-            # the authoritative on-disk chunk set. The locked row is read again for its state: it was
-            # resolved above without a lock, and the lock is what makes "still active" hold through the
-            # publish.
+            # rename + digest must be atomic against a concurrent re-send. The locked row is read again for its
+            # state and its count: it was resolved above without a lock, and the lock is what makes "still
+            # active" hold through the publish.
             def still_open():
                 locked = db.query(ChunkedUploadSession).filter(
-                    ChunkedUploadSession.id == _sid).with_for_update().first()
+                    ChunkedUploadSession.id == _sid).populate_existing().with_for_update().first()
                 if locked is None or locked.status != 'active':
                     raise HTTPException(status_code=404, detail="This upload is not available.")
                 return locked
 
-            still_open()
+            locked = still_open()
+            if _counted:
+                _others, _others_bytes = _counted_beside(locked, _replaced)
             if _others_bytes + _written > _total_size:
                 raise HTTPException(status_code=413, detail="Chunk data exceeds the declared upload size")
             hash_path = _chunk_hash_path(sdir, chunk_index)
@@ -23547,6 +23552,7 @@ async def _receiver_store_piece(token: str, session_id, chunk_index: int, stream
                 hash_path.unlink()
             except OSError:
                 pass
+            upload_pieces.readings.changing(_sid)
             os.replace(tmp_path, chunk_path)
             try:
                 hash_path.write_text(chunk_digest, encoding='ascii')
@@ -23566,6 +23572,7 @@ async def _receiver_store_piece(token: str, session_id, chunk_index: int, stream
             locked.chunks_received = received
             locked.last_chunk_at = datetime.utcnow()
             db.commit()
+            upload_pieces.readings.agreed(_sid)
         return {'received': received, 'total': _total, 'bytes_received': _bytes,
                 'percent': round(received * 100 / _total, 1) if _total else 0,
                 'complete': received >= _total}
@@ -30938,6 +30945,18 @@ def _stored_beside(session_dir, chunk_path):
     return count, size
 
 
+def _stored_size(piece):
+    """The PLAINTEXT bytes of one stored piece, None when it is not there. In a thread: it opens it."""
+    return sealed_plaintext_size(piece) if piece.exists() else None
+
+
+def _counted_beside(upload, replaced):
+    """What _stored_beside gives, from the upload's locked row: all it counts, less the piece of ``replaced`` bytes the
+    new one takes the place of (None: it takes nobody's). For an upload counted already (app/core/upload_pieces.py)."""
+    count, size = upload.chunks_received or 0, upload.bytes_received or 0
+    return (count, size) if replaced is None else (count - 1, size - replaced)
+
+
 def _stored_and_hashes(session_dir):
     """What a client that goes on with its upload is told: the indices stored, in order, and the digest of each. In a
     thread, as above."""
@@ -31647,8 +31666,8 @@ async def upload_chunk(
     # generous, but it is the only size the session actually promises, and it now bounds transient
     # disk rather than memory.
     try:
-        # The byte count is not needed here: the counters below are recomputed from what is
-        # actually on disk, which is what stays right under a concurrent re-send. The chunk is
+        # The counters are not touched here: they are made in the upload's turn below, which is
+        # what stays right under a concurrent re-send. The chunk is
         # sealed as it streams (each 64 KiB record AES-GCM-encrypted under a per-session key, bound
         # to this session+index) so no raw chunk is ever readable on the staging volume; `remaining`
         # still bounds PLAINTEXT bytes and `chunk_digest` is still over the plaintext, so the
@@ -31702,16 +31721,15 @@ async def upload_chunk(
         # otherwise finish them interleaved and leave one request's bytes under the other's digest --
         # which tells a resuming client that a copy the server no longer holds still matches. Holding
         # the lock across the rename makes the pair atomic against the only writers that can collide,
-        # which are other requests in this same session. The counters are then recomputed from the
-        # AUTHORITATIVE on-disk chunk set, so concurrent PUTs -- even a same-index re-send -- converge
-        # to the true total instead of racing a read-modify-write (a blind += double-counts a
-        # same-index race; an absolute assignment clobbers a concurrent different-index write).
-        # Mirrors the disk-authoritative /complete and the ZK-path locking.
+        # which are other requests in this same session. The counters are written under it too: what is
+        # stored beside this piece, and this piece. A piece sent again takes the place of its earlier
+        # copy in the count as it does on the disk.
         #
         # THE UPLOAD'S TURN covers the count, the rename and the entry (app/core/upload_pieces.py): no other piece of
         # this upload is published between the count and the entry, so two that arrive together never pass on one
-        # count. The other pieces are counted first, off the event loop, before a connection or the row's lock is
-        # taken: nobody waits for that row while they are counted.
+        # count. The first piece this process stores of an upload counts the others on the disk, off the event loop,
+        # before a connection or the row's lock is taken: nobody waits for that row while they are counted. From then
+        # on the row's own count is right, and only the piece this one replaces is looked at.
         #
         # ---- The post-stream transaction: short by construction. ----
         # The world may have moved while the body streamed, so EVERY guard this request passed is
@@ -31723,22 +31741,28 @@ async def upload_chunk(
         # already published stays in its staging dir until _sweep_orphaned_upload_chunks reclaims the
         # abandoned session, so the bytes are accounted for.
         async with upload_pieces.readings.turn(_sid):
-            _others, _others_bytes = await upload_pieces.readings.run(
-                _user_id, _had, _stored_beside, sdir, chunk_path)
+            _counted = upload_pieces.readings.counted(_sid)
+            if _counted:
+                _replaced = await off_loop.run_to_end(_stored_size, chunk_path)
+            else:
+                _others, _others_bytes = await upload_pieces.readings.run(
+                    _user_id, _had, _stored_beside, sdir, chunk_path)
             await _reauthorize_after_body(db, request, vault_id, _folder_id, _vault_password_hash,
                                           "FILE_UPLOAD", "file.upload")
 
             def still_open():
                 """The upload's row, locked, or a refusal: whoever ends the upload locks it too."""
                 locked = db.query(ChunkedUploadSession).filter(
-                    ChunkedUploadSession.id == _sid).with_for_update().first()
+                    ChunkedUploadSession.id == _sid).populate_existing().with_for_update().first()
                 if locked is None or str(locked.user_id) != str(_user_id) or str(locked.vault_id) != str(vault_id):
                     raise HTTPException(status_code=404, detail="Upload session not found")
                 if locked.status != 'active':
                     raise HTTPException(status_code=409, detail=f"Upload session is {locked.status}")
                 return locked
 
-            still_open()
+            locked = still_open()
+            if _counted:
+                _others, _others_bytes = _counted_beside(locked, _replaced)
             # Asked again in the upload's turn, of what is stored now.
             if _others_bytes + _written > _total_size:
                 raise HTTPException(status_code=413, detail="Chunk data exceeds the declared upload size")
@@ -31752,6 +31776,7 @@ async def upload_chunk(
                 pass
             # Renamed only once it is whole, so a dropped connection cannot leave a truncated chunk
             # under the name the assembler reads.
+            upload_pieces.readings.changing(_sid)
             os.replace(tmp_path, chunk_path)
             # From what was actually written rather than from anything the client asserted, accumulated
             # while the body streamed past. Best effort: a missing digest makes a resuming client re-send
@@ -31782,6 +31807,7 @@ async def upload_chunk(
             locked.chunks_received = received
             locked.last_chunk_at = datetime.utcnow()
             db.commit()
+            upload_pieces.readings.agreed(_sid)
 
         return {
             'received': received,

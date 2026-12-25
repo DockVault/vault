@@ -218,11 +218,23 @@ def sending(request, monkeypatch, tmp_path):
             def get_vault(self, *a, **k):
                 self._db.query(S.Vault).first()
         monkeypatch.setattr(S, "VaultService", Vaults)
+    monkeypatch.setattr(upload_pieces, "readings", upload_pieces.Readings())
     monkeypatch.setattr(S, "seal_stream_to_file", _as_it_came)
     monkeypatch.setattr(S, "sealed_plaintext_size", upload_chunk_crypto.sealed_plaintext_size)
 
+    latest = {}
+
+    def rows(model, session):
+        """The upload's row keeps what a piece entered."""
+        row = db.provider(model, session)
+        if model is S.ChunkedUploadSession:
+            fields = object.__getattribute__(row, "_fields")
+            fields.update({name: latest["row"][name] for name in ("chunks_received", "bytes_received") if latest})
+            latest["row"] = fields
+        return row
+
     async def send(index, data):
-        own = _StandInSession(pool, db.provider)
+        own = _StandInSession(pool, rows)
         body = _Request(_body(data), headers={"authorization": "Bearer t"})
         if request.param == "upload link":
             return await S.receiver_upload_chunk("tok", sid, index, body, db=own)
@@ -279,11 +291,70 @@ def test_two_pieces_at_the_same_moment_never_pass_on_one_count(sending, monkeypa
     assert not list(sending.folder.glob(".chunk_*")), "the refused piece was left on the disk"
 
 
-def test_a_piece_sent_again_is_counted_once(sending):
+@pytest.fixture
+def gone_through(monkeypatch):
+    """How many times all the pieces of an upload were gone through."""
+    times, real = [], S._stored_beside
+    monkeypatch.setattr(S, "_stored_beside", lambda *args: times.append(1) or real(*args))
+    return times
+
+
+def test_a_piece_sent_again_is_counted_once(sending, gone_through):
+    """Mutation: the piece it replaces is not taken off the row's count, or not its bytes: caught."""
     assert run_coroutine(sending.send(0, b"a" * 30))["bytes_received"] == 30
     said = run_coroutine(sending.send(0, b"b" * 48))
-    assert (said["received"], said["bytes_received"]) == (1, 48)
+    assert (said["received"], said["bytes_received"], len(gone_through)) == (1, 48, 1)
     assert (sending.folder / "chunk_000000").read_bytes() == b"b" * 48
+
+
+def test_the_pieces_are_gone_through_once_and_not_for_every_piece(sending, gone_through):
+    """However many there are, one that arrives costs what the first one did. Mutation: the upload never counts as
+    counted: caught."""
+    said = [run_coroutine(sending.send(i, b"a" * 20)) for i in range(3)]
+    assert [(one["received"], one["bytes_received"], one["complete"]) for one in said] == [
+        (1, 20, False), (2, 40, False), (3, 60, True)]
+    assert len(gone_through) == 1
+
+
+def test_the_size_that_was_declared_holds_by_the_rows_count_too(sending, gone_through):
+    """64 bytes were declared. The one refused is not stored and not counted."""
+    for i in range(2):
+        run_coroutine(sending.send(i, b"a" * 30))
+    with pytest.raises(S.HTTPException) as refused:
+        run_coroutine(sending.send(2, b"b" * 5))
+    assert refused.value.status_code == 413 and not (sending.folder / "chunk_000002").exists()
+    said = run_coroutine(sending.send(2, b"b" * 4))
+    assert (said["received"], said["bytes_received"], len(gone_through)) == (3, 64, 1)
+
+
+def test_a_piece_stored_and_not_counted_is_counted_with_the_next(sending, gone_through, monkeypatch):
+    """The disk fails between the two: the row is behind, so the next piece goes through them all, once. Mutation: the
+    row still counts as right: caught."""
+    real, broke = S.durable_write.sync_directory, []
+
+    def breaks_once(folder):
+        if (sending.folder / "chunk_000001").exists() and not broke:
+            broke.append(1)
+            raise OSError(5, "the disk did not answer")
+        return real(folder)
+    monkeypatch.setattr(S.durable_write, "sync_directory", breaks_once)
+    run_coroutine(sending.send(0, b"a" * 20))
+    with pytest.raises(OSError):
+        run_coroutine(sending.send(1, b"b" * 20))
+    said = run_coroutine(sending.send(2, b"c" * 20))
+    assert (said["received"], said["bytes_received"], len(gone_through)) == (3, 60, 2)
+
+
+def test_what_is_remembered_of_uploads_does_not_grow_for_ever(monkeypatch):
+    """The one not heard of for longest is forgotten, and would be counted once more."""
+    monkeypatch.setattr(upload_pieces, "REMEMBERED", 2)
+    readings = upload_pieces.Readings()
+    for name in ("a", "b"):
+        readings.agreed(name)
+    readings.changing("a")
+    readings.agreed("a")
+    readings.agreed("c")
+    assert [readings.counted(name) for name in "abc"] == [True, False, True]
 
 
 def test_a_count_nobody_waits_for_leaves_nothing_behind(sending, monkeypatch):

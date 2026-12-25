@@ -90,6 +90,17 @@ def test_a_piece_that_replaces_one_is_entered_once(upload):
     assert _entered(upload) == (1, 1400)
 
 
+def test_a_server_that_starts_again_counts_what_is_on_the_disk(upload, monkeypatch):
+    """It was ended after a piece was stored and before the row counted it. Mutation: the row believed at once."""
+    run_coroutine(_send(upload, 1, b"b" * 900))
+    with upload.engine.begin() as c:
+        c.execute(text("UPDATE chunked_upload_sessions SET chunks_received = 1, bytes_received = 1000 WHERE id = :i"),
+                  {"i": upload.sid})
+    monkeypatch.setattr(api.upload_pieces, "readings", api.upload_pieces.Readings())
+    assert run_coroutine(_send(upload, 2, b"c" * 900))["bytes_received"] == 2800
+    assert run_coroutine(_send(upload, 1, b"d" * 1000))["bytes_received"] == 2900 and _entered(upload) == (3, 2900)
+
+
 async def _ended_by_a_cancel(w, db):
     route = inspect.unwrap(api.cancel_chunked_upload)
     said = await route(w.vault, w.sid, REQUEST, current_user=db.get(m.User, w.owner), db=db, x_vault_password=None)

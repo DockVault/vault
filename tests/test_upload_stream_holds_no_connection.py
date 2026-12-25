@@ -90,6 +90,9 @@ class _Query:
         self.session.locked = True
         return self
 
+    def populate_existing(self):
+        return self
+
     def first(self):
         return self.session.rows_for(self.models[0])
 

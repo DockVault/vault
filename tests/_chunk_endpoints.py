@@ -35,6 +35,9 @@ class _Db:
     def with_for_update(self, *a, **k):
         return self
 
+    def populate_existing(self):
+        return self
+
     def first(self):
         return self.world.session
 

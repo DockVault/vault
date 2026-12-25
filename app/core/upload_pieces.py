@@ -1,6 +1,6 @@
 """The pieces of an unfinished upload, read and removed off the event loop.
 
-Whatever goes through all the pieces of an upload (the count after each one that arrives, what a client that goes on
+Whatever goes through all the pieces of an upload (the count at the first one that arrives, what a client that goes on
 with its upload is told, their removal) runs here, in a few threads of its own, so uploads in very many pieces hold
 nobody else up:
 
@@ -16,8 +16,15 @@ where a transfer slot covers it. Who waits longer than WAIT_SECONDS is answered 
 client sends the piece again. What is running in a thread runs to its end, also when nobody waits for it any more
 (app/core/off_loop.py); its place is given back after that.
 
-The turn holds within one process, and only one process takes uploads. If a second web process ever does, the count
-needs the upload's row.
+**Counted once, and then kept in the upload's row** (``counted``). Going through them for every piece that arrives made
+an upload slower with each one it had. The first piece this process stores of an upload counts what is on the disk;
+each one after it takes the row's count, less the piece it replaces. A piece is on the disk a moment before the row
+counts it. Whatever ends in between (an error, a client that left, a server that stopped) leaves the two apart, so the
+upload is taken as not counted from before that moment until the row is written, and its next piece goes through them
+all again. What a client is told of its pieces, and whether a file is whole, still comes from the disk.
+
+The turn holds within one process, and only one process takes uploads. If a second web process ever does, that first
+count needs the upload's row.
 
 The folder of an upload that has ended is the last thing to go, after the record is written and whoever is told of the
 upload is told, and no answer waits for it (``leave``).
@@ -42,6 +49,8 @@ WAIT_SECONDS = 15.0
 WORK_SECONDS = 0.004
 REST_SECONDS = 0.002
 _LINKS = "upload links"
+# Of how many uploads it is remembered that their row counts them right. One that is forgotten is counted once more.
+REMEMBERED = 5000
 
 _pool = None
 _pool_lock = threading.Lock()
@@ -132,6 +141,7 @@ class Readings:
     def __init__(self):
         self._short, self._long = _Places(SHORT_PLACES), _Places(LONG_PLACES)
         self._uploads = {}              # an upload's id -> [its turn, how many have it or wait for it]
+        self._counted = {}              # the uploads whose row counts what is on the disk, the latest last
         self._left = set()              # the removals nobody waits for: a task nobody holds may be collected
 
     @contextlib.asynccontextmanager
@@ -153,6 +163,20 @@ class Readings:
             turn[1] -= 1
             if not turn[1]:
                 del self._uploads[str(upload_id)]
+
+    def counted(self, upload_id) -> bool:
+        """Whether the upload's row counts its pieces as they are on the disk. Asked, and changed, in its turn."""
+        return str(upload_id) in self._counted
+
+    def changing(self, upload_id) -> None:
+        """A piece is about to be put in its place: until ``agreed`` the row may be behind the disk."""
+        self._counted.pop(str(upload_id), None)
+
+    def agreed(self, upload_id) -> None:
+        """The row counts it now."""
+        self._counted[str(upload_id)] = True
+        if len(self._counted) > REMEMBERED:
+            del self._counted[next(iter(self._counted))]
 
     async def run(self, whose, pieces, fn, /, *args, link: bool = False):
         """``fn(*args)``, which goes through about ``pieces`` pieces, in a thread. ``whose``: the account's id, or with
