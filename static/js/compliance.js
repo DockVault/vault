@@ -2658,7 +2658,12 @@
         watchSignIn();
         window.addEventListener('dockvault:compliance-access', checkAccessBanner);
         const btn = document.getElementById('my-access-btn');
-        if (btn) btn.addEventListener('click', () => openMyAccess());
+        if (btn) {
+            btn.addEventListener('click', () => {
+                if (window.AccountMenu) AccountMenu.close();
+                openMyAccess();
+            });
+        }
         try {
             if (typeof _NOTIF_TARGET_OPEN === 'object' && _NOTIF_TARGET_OPEN) {
                 _NOTIF_TARGET_OPEN['#my-access'] = () => openMyAccess();

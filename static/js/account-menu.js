@@ -55,5 +55,9 @@
         button.focus();
     }
 
+    // Privacy opens in a tab of its own: whoever comes back finds the menu closed, as after any other entry.
+    const privacy = document.getElementById('recording-notice-link');
+    if (privacy) privacy.addEventListener('click', close);
+
     window.AccountMenu = { close };
 })();
