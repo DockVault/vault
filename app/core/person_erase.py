@@ -230,8 +230,9 @@ def _server_steps(name: str) -> str:
     from app.core.legal_holds import SYSTEM
     form = server_name_form(name)
     for own, words in ((SYSTEM, "the steps compliance access takes on its own"),
-                       (SERVER_CONFIGURATION, "the recording levels it sets at its start" if addresses.keeps_addresses() else
-                "the recording levels it sets at its start and the removal of the addresses stored before"),
+                       (SERVER_CONFIGURATION,
+                        "the recording levels it sets at its start" if addresses.keeps_addresses() else
+                        "the recording levels it sets at its start and the removal of the addresses stored before"),
                        (SERVER_NAME, "a limit on the audit log's retention set in .env")):
         if form == server_name_form(own):
             return words

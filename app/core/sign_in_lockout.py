@@ -511,7 +511,8 @@ def prune_stale(db, *, now=None) -> int:
 def drop_places(db) -> int:
     """At a start of the web process, which makes the keys of the stand-ins (app/core/addresses.py) and has none of an
     earlier start's: drop every count and lock under a stand-in. No key is left that could give it again, so such a lock
-    holds nobody, and the Users page would show it until the next pass of prune_stale. In the caller's transaction. Returns how many."""
+    holds nobody, and the Users page would show it until the next pass of prune_stale. In the caller's transaction.
+    Returns how many."""
     dropped = db.query(SignInLockout).filter(SignInLockout.source.like(f"{STAND_IN_PREFIX}%")).delete(
         synchronize_session=False)
     dropped += db.query(SignInPhantom).filter(SignInPhantom.key.like(f"{PHANTOM_PREFIX}:{STAND_IN_PREFIX}%")).delete(

@@ -179,8 +179,8 @@ WITHOUT_ADDRESSES = {
     "rate_limit_records": f"What the request limits count when the cache is down: an account, or {_PLACE}.",
     "receiver_upload_sessions": "An upload through an upload link, without a word of who sends it.",
     "sso_sessions": "For a session signed in through an identity provider: the provider's session identifier and its "
-                    "identifier for you, when the provider signed you in, and, when the provider sign-out option is on, "
-                    "the provider's token for that sign-in, encrypted, unless it names an address.",
+                    "identifier for you, when the provider signed you in, and, when the provider sign-out option is "
+                    "on, the provider's token for that sign-in, encrypted, unless it names an address.",
     "activity_saved_searches": "Searches administrators saved on the Activity page: the account or text they search "
                                "for. A name typed at a failed sign-in is kept as the recording levels keep it.",
     "notifications": "Your notifications, including one telling you of a sign-in or a change to your account.",
@@ -188,8 +188,8 @@ WITHOUT_ADDRESSES = {
     "container_output": "The server's output, which shows each request's route.",
 }
 NO_ADDRESSES = ("This vault keeps no addresses: it does not write down where a sign-in or a request comes from. To "
-                "stop somebody who guesses passwords it counts by " + _PLACE + ". Once that key is gone, 25 hours after "
-                "it was made at the latest, nobody can turn the code back into an address.")
+                "stop somebody who guesses passwords it counts by " + _PLACE + ". Once that key is gone, 25 hours "
+                "after it was made at the latest, nobody can turn the code back into an address.")
 
 # Tables with an address or a name column that are not a store of personal data, and why.
 NOT_STORES = {

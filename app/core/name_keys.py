@@ -1,9 +1,9 @@
 """Keyed stand-ins for what a count is kept under: a name typed at sign-in, and the place an account is used from.
 
 The keys of the counts of failed sign-ins only have to tell one name from another, so they carry an HMAC-SHA256
-of the name, not the name. A name typed at sign-in can be anything, a password typed into the name box included, and anyone
-who can read the cache (it has no password by default) could otherwise list every one of them. Keyed,
-the stand-ins cannot be reversed or confirmed by hashing guesses without the deployment's secret.
+of the name, not the name. A name typed at sign-in can be anything, a password typed into the name box included,
+and anyone who can read the cache (it has no password by default) could otherwise list every one of them.
+Keyed, the stand-ins cannot be reversed or confirmed by hashing guesses without the deployment's secret.
 
 The key is LOG_TOKEN_PEPPER when it is set, else JWT_SECRET_KEY, each with a label of its own so the
 same secret never produces the same value for two purposes. Changing either starts the counts afresh,

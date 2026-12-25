@@ -345,7 +345,8 @@ class AccessLogRedactFilter(logging.Filter):
 class WebSocketLogRedactFilter(logging.Filter):
     """The same for a WebSocket handshake, which uvicorn writes to its error log (uvicorn.error), not the
     access log: the path and its query are the record's second argument, reduced as an access line's
-    target is, and the client its first. Other records on that log are left as they are. Never raises, never drops a line."""
+    target is, and the client its first. Other records on that log are left as they are. Never raises, never
+    drops a line."""
     def filter(self, record):  # noqa: A003
         try:
             args = record.args

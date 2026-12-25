@@ -23,7 +23,8 @@ BEGINNINGS = (
     "reset_do_prefix:", "reset_lookup_ip:", "room_change:", "room_create:", "room_invitation_ip:",
     "room_invitation_token:", "room_people:", "security:alert_places:", "security:failed_login:",
     "security:file_deletion:", "sf_login_verify:", "sf_step_up:", "sign_in_finish:", "signup_identifier:",
-    "signup_ip:", "sso_backchannel:", "sso_backchannel_refused:", "sso_finish:", "sso_start:", "step_up_not_possible:", "test_email:", "user_search:",
+    "signup_ip:", "sso_backchannel:", "sso_backchannel_refused:", "sso_finish:", "sso_start:",
+    "step_up_not_possible:", "test_email:", "user_search:",
     # What waits for a next step, or says that something is so for a while.
     "activity:transfers:", "chat:online:", "denylist:session:", "device_reuse_alert:", "operation:", "otp:",
     "publiclink:grant:", "push:closes:", "push:group:", "push:here:", "push:once:", "push:rang:", "push:rate:",

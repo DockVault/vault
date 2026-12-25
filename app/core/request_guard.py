@@ -633,7 +633,8 @@ class _Told:
             why = f"All {self.book.most} connections this server has room for are taken"
         else:
             from app.core.addresses import address_for_record
-            why = (f"{address_for_record(door.source) or 'One address'} has {self.book.of.get(door.source, 0)} connections, as many as one address may have"
+            why = (f"{address_for_record(door.source) or 'One address'} has {self.book.of.get(door.source, 0)} "
+                   "connections, as many as one address may have"
                    f"{' while little memory is free' if self.book.tight else ''}")
         self._begins("%s. New ones wait for a place.", why)
 

@@ -70,8 +70,8 @@ REMOVED_ACTION = "audit_values_removed"
 RESOURCE_TYPE = "value_removal"
 
 # What a cancel of the removal .env asks for (request_no_addresses) is told.
-NOT_CANCELLED_HERE = ("KEEP_NO_ADDRESSES=true in .env asked for this removal: this vault keeps no addresses, and nothing "
-                      "on this page stops that.")
+NOT_CANCELLED_HERE = ("KEEP_NO_ADDRESSES=true in .env asked for this removal: this vault keeps no addresses, and "
+                      "nothing on this page stops that.")
 
 # The email every administrator gets (app/core/email_actions.py); the in-app notice is a records notice.
 EMAIL_ACTION = "recorded_values_removal"

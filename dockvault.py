@@ -10124,7 +10124,7 @@ class DockVault:
             print(self.pal.paint("  Note: " + note, "yellow"))
 
     def _note_a_misspelt_no_addresses(self):
-        """At a start or a restart: a line of .env that is nearly KEEP_NO_ADDRESSES, which nothing else would tell of."""
+        """At a start or a restart: a line of .env that is nearly KEEP_NO_ADDRESSES, which nothing else tells of."""
         try:
             with open(self._env_path(), encoding="utf-8") as handle:
                 text = handle.read()
@@ -10134,8 +10134,8 @@ class DockVault:
             if key.upper() == KEEP_NO_ADDRESSES:      # the vault reads it so too, and so may not everything beside it
                 said = "write it in capitals, as .env.example does"
             else:
-                said = ("no setting has that name, so nothing reads it: if the vault is to keep no addresses, the line is "
-                        "KEEP_NO_ADDRESSES=true. As it stands %s" % (
+                said = ("no setting has that name, so nothing reads it: if the vault is to keep no addresses, the line "
+                        "is KEEP_NO_ADDRESSES=true. As it stands %s" % (
                             "another line says so already" if keeps_no_addresses(text)
                             else "it keeps them"))
             print(self.pal.paint("  WARNING: .env has a line %s: %s." % (key, said), "yellow"))
@@ -12492,12 +12492,13 @@ class DockVault:
                                 % ((restored_env.get("DOCKVAULT_IMAGE") or "").strip() or LOCAL_IMAGE,
                                    NO_ADDRESSES_SINCE, NO_ADDRESSES_SINCE), "red"))
             if is_downgrade(NO_ADDRESSES_SINCE, pinned):
-                print(pal.paint("  The restored .env starts vault %s, which does not know that setting: it writes addresses "
-                                "down until the vault runs %s or newer (python dockvault.py update)."
+                print(pal.paint("  The restored .env starts vault %s, which does not know that setting: it writes "
+                                "addresses down until the vault runs %s or newer (python dockvault.py update)."
                                 % (pinned, NO_ADDRESSES_SINCE), "red"))
         elif others_keep_none:
-            print(pal.paint("  The set this host was on, '%s', keeps no addresses; the restored set '%s' does (its .env has "
-                            "no KEEP_NO_ADDRESSES=true). Add the line and restart if it is to keep none either."
+            print(pal.paint("  The set this host was on, '%s', keeps no addresses; the restored set '%s' does (its "
+                            ".env has no KEEP_NO_ADDRESSES=true). Add the line and restart if it is to keep none "
+                            "either."
                             % (current_prefix, prefix), "yellow"))
         finish = ACCEPT_RESTORE
         rekey = "python dockvault.py audit rekey --old-key-file %s" % kept_here

@@ -1091,8 +1091,8 @@ async def start_reauth(
     _release_database(db)
     try:
         url = await _provider_call(
-            sso.start, view, purpose=sso_state.STEP_UP, source=addresses.throttle_subject(client_ip), client_ip=client_ip,
-            verifier_hash=body.verifier_hash, user_id=user_id, session_hash=session_hash,
+            sso.start, view, purpose=sso_state.STEP_UP, source=addresses.throttle_subject(client_ip),
+            client_ip=client_ip, verifier_hash=body.verifier_hash, user_id=user_id, session_hash=session_hash,
             step_up_action=body.action, reauthenticate=True, login_hint=login_hint, deadline=_provider_deadline())
     except (sso.Refusal, oc.OidcError, sso_state.TooManyAbandoned, sso_state.Unavailable) as exc:
         raise _refused_start(exc)
@@ -1356,8 +1356,9 @@ async def start_test(
     view, user_id, session_hash = _provider_view(row), current_user.id, api._current_session_hash(request)
     _release_database(db)
     try:
-        url = await _provider_call(sso.start, view, purpose=sso_state.TEST, source=addresses.throttle_subject(client_ip),
-                                   client_ip=client_ip, verifier_hash=body.verifier_hash, user_id=user_id,
+        url = await _provider_call(sso.start, view, purpose=sso_state.TEST,
+                                   source=addresses.throttle_subject(client_ip), client_ip=client_ip,
+                                   verifier_hash=body.verifier_hash, user_id=user_id,
                                    session_hash=session_hash, deadline=_provider_deadline(),
                                    extras={sso.FROM_THE_ADMINISTRATION: True} if here else None)
     except (sso.Refusal, oc.OidcError, sso_state.TooManyAbandoned, sso_state.Unavailable) as exc:
@@ -1897,8 +1898,9 @@ async def start_link(
     try:
         # The provider is asked to sign the person in again: what is linked is to be the identity of whoever is
         # here now, not of whoever was still signed in at the provider in this browser.
-        url = await _provider_call(sso.start, view, purpose=sso_state.LINK, source=addresses.throttle_subject(client_ip),
-                                   client_ip=client_ip, verifier_hash=body.verifier_hash, user_id=user_id,
+        url = await _provider_call(sso.start, view, purpose=sso_state.LINK,
+                                   source=addresses.throttle_subject(client_ip), client_ip=client_ip,
+                                   verifier_hash=body.verifier_hash, user_id=user_id,
                                    session_hash=session_hash, reauthenticate=True, deadline=_provider_deadline())
     except (sso.Refusal, oc.OidcError, sso_state.TooManyAbandoned, sso_state.Unavailable) as exc:
         raise _refused_start(exc)

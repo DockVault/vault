@@ -8227,8 +8227,8 @@ async def forgot_password(body: ForgotPasswordRequest, request: Request, db: Ses
     ip = get_client_ip(request)
     try:
         allowed, _, reset = _rl.check_rate_limit(
-            identifier=throttle_subject(ip), limit=settings.rate_limit_api_auth, window=settings.rate_limit_api_auth_window,
-            prefix="forgot_password_ip", fail_open=False)
+            identifier=throttle_subject(ip), limit=settings.rate_limit_api_auth,
+            window=settings.rate_limit_api_auth_window, prefix="forgot_password_ip", fail_open=False)
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail="Service temporarily unavailable. Please try again shortly.")
     if not allowed:
@@ -9847,8 +9847,8 @@ async def get_reset(token: str, request: Request, db: Session = Depends(get_db))
     ip = get_client_ip(request)
     try:
         allowed, _, _ = _rl.check_rate_limit(
-            identifier=throttle_subject(ip), limit=settings.rate_limit_api_auth, window=settings.rate_limit_api_auth_window,
-            prefix="reset_lookup_ip", fail_open=False)
+            identifier=throttle_subject(ip), limit=settings.rate_limit_api_auth,
+            window=settings.rate_limit_api_auth_window, prefix="reset_lookup_ip", fail_open=False)
     except RateLimiterUnavailable:
         raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
     if not allowed:
@@ -9977,7 +9977,8 @@ async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db:
     # Whole-space brute force is already infeasible against the 256-bit token and bounded by the per-IP cap.
     try:
         for ident, pfx, lim, win in (
-                (throttle_subject(ip), "reset_do_ip", settings.rate_limit_api_auth, settings.rate_limit_api_auth_window),
+                (throttle_subject(ip), "reset_do_ip", settings.rate_limit_api_auth,
+                 settings.rate_limit_api_auth_window),
                 (prefix or "none", "reset_do_prefix", 5, 60)):
             allowed, _, reset = _rl.check_rate_limit(identifier=ident, limit=lim, window=win, prefix=pfx, fail_open=False)
             if not allowed:
