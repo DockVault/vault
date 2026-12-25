@@ -746,6 +746,24 @@ def test_the_step_up_dialog_says_when_it_asks_and_when_it_was_answered():
     assert asked.index("SessionWatch.proofAsked();") < asked.index("return new Promise(")
 
 
+def test_the_sign_out_takes_away_what_the_browser_keeps_beside_the_token():
+    """Every name the page keeps in the browser for the session's time (static/js/session-watch.js), the sign-in that
+    owes a proof among them, goes with the token, in the page's own lines of the sign-out."""
+    app = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    watch = (ROOT / "static" / "js" / "session-watch.js").read_text(encoding="utf-8")
+    kept = re.findall(r"^    const [A-Z_]+_KEY = '(\w+)';", watch, re.M)
+    assert {"authTokenAt", "authRenewalRefused", "authProofOwed"} <= set(kept), kept
+    sign_out = app[app.index("function logout(how, reason) {"):]
+    lines = sign_out[sign_out.index("    if (!leaveStored) {\n        storage.removeItem('authToken');"):]
+    lines = lines[:lines.index("\n    }\n") + 6]
+    done = subprocess.run([shutil.which("node"), "-"], capture_output=True, text=True, encoding="utf-8", timeout=60,
+                          input="const held = new Set(%s);\nconst storage = { removeItem: (k) => held.delete(k) };\n"
+                                "const leaveStored = false;\n%s\nconsole.log(JSON.stringify([...held]));"
+                                % (json.dumps(["authToken", *kept]), lines))
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == []
+
+
 # ------------------------------------------------------------------ what was being written as the session ended
 
 def test_what_was_being_written_at_the_limit_is_kept_for_the_page_that_ended():

@@ -85,8 +85,8 @@ def _nothing_of_the_person(held, person, cookies):
     assert held["workers"] == [BASE_URL + "/download-sw.js"], held["workers"]
     assert held["local"].get(OWNER) == str(person["id"]) and held["local"].get("theme") == "dark", held["local"]
     assert held["uploads"] == 0 and held["caches"] == [] and held["name"] == "", held
-    for kept in ("authToken", "authTokenAt", "authRenewalRefused", "currentUser", "userPermissions", "isScopedTemp",
-                 "dv_remembered", "dv_nav"):
+    for kept in ("authToken", "authTokenAt", "authRenewalRefused", "authProofOwed", "currentUser", "userPermissions",
+                 "isScopedTemp", "dv_remembered", "dv_nav"):
         assert kept not in held["local"] and kept not in held["session"], kept
     everything = repr(held)
     assert SECRET not in everything and person["_username"] not in everything, everything
