@@ -435,7 +435,9 @@ def test_your_account_is_told_whether_there_is_a_choice_and_whether_one_press_do
 def test_your_account_says_what_a_removal_and_a_loss_would_cost(monkeypatch):
     """What the page says of the second factor is the vault's to know: that it goes with this key though others stay;
     that this one key is all there is; that the password signs in alone, or that a rule holds it at a set-up.
-    Mutations: the other keys left out; a synced one's device named; the password promised under a demand."""
+    Mutations: the other keys left out; a synced one's device named; the password promised under a demand, or beside an
+    authenticator app."""
+    from app.core.models import SecondFactorEnrollment
     o = Offered(monkeypatch)
     in_effect = {"demanded": False}
     monkeypatch.setattr(o.S, "_login_second_factor_in_effect",
@@ -467,6 +469,13 @@ def test_your_account_says_what_a_removal_and_a_loss_would_cost(monkeypatch):
     phone.asked_after_password = False
     in_effect["demanded"] = True                                      # a rule came: the password leads to a set-up
     assert told() == ([None], None, False)
+    in_effect["demanded"] = False
+    phone.asked_after_password = True
+    assert told()[0] == [alone]
+    o.h.db.rows_of(SecondFactorEnrollment).append(types.SimpleNamespace(
+        id=uuid.uuid4(), user_id=o.person.id, method="totp", status="active", created_at=datetime.utcnow(),
+        confirmed_at=datetime.utcnow()))
+    assert told() == ([None], None, False)                            # the sign-in goes on asking for its code
 
 
 def test_an_authenticator_set_up_since_is_asked_for(monkeypatch):
