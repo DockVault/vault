@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import expect
 
 from _ui_encryption_key import without_a_post_quantum_key
@@ -102,15 +103,22 @@ class Device:
         self.page.fill(PROMPT, PASSPHRASE)
         self.page.click("#confirm-modal-confirm-btn")
 
-    def no_messages(self):
-        """No message lies over a button: one stays for as long as this browser's pointer rests on it."""
-        self.page.mouse.move(2, 400)
-        expect(self.page.locator("#toast-container .toast")).to_have_count(0, timeout=20000)
+    def press(self, button):
+        """Press a button (a selector or a locator) that a message may lie over. One stays for as long as the pointer
+        rests on it, so the pointer goes away and comes back, as a person's does."""
+        button = self.page.locator(button) if isinstance(button, str) else button
+        for _ in range(5):
+            self.page.mouse.move(2, 400)
+            expect(self.page.locator("#toast-container .toast")).to_have_count(0, timeout=20000)
+            try:
+                return button.click(timeout=3000)
+            except PlaywrightTimeout:           # one came at that very moment
+                continue
+        pytest.fail("a message stayed over the button")
 
     def new(self):
         """The editor for another note."""
-        self.no_messages()
-        self.page.click("#note-new-btn")
+        self.press("#note-new-btn")
         expect(self.page.locator(EDITOR)).to_be_visible(timeout=10000)
 
     def card(self, text):
@@ -303,8 +311,7 @@ def test_a_lock_midway_stops_it_and_an_unlock_goes_on(ann, device):
     expect(one.page.locator("#notes-lock-btn")).to_contain_text("Unlock", timeout=10000)
     # What is encrypted is no longer on the page, what is not still is.
     assert one.page.locator("#notes-list .card", has_text=WORDS).count() == 12 - len(some)
-    one.no_messages()
-    one.page.click("#notes-lock-btn")
+    one.press("#notes-lock-btn")
     one.passphrase()
     until(lambda: all(n["encrypted"] for n in kept(client).values()) or one.page.wait_for_timeout(200), "the rest")
     for title in titles:
@@ -449,8 +456,7 @@ def test_a_link_to_an_encrypted_note_opens_only_with_its_whole_address(ann, devi
     one.new()
     one.saved(title=title, body=f"{WORDS}, <b>two</b>")
     page = one.page
-    one.no_messages()
-    one.card(title).get_by_role("button", name="Share", exact=True).click()
+    one.press(one.card(title).get_by_role("button", name="Share", exact=True))
     page.click("#note-share-public")
     expect(page.locator("#note-public-who")).to_have_text(
         "Encrypted in your browser. Whoever has the whole link can read it. The server cannot.")
