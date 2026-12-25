@@ -125,6 +125,8 @@ function scheduleUpdatePoll() {}
 const state = { currentFiles: [], currentVault: { id: 'v-1', has_password: false } };
 async function showRenameDialog() { return 'new name.txt'; }
 function isZkVault() { return false; }
+function mayChangeVault() { return true; }
+function vaultPasswordHeader() { return {}; }
 async function loadVaultFiles() {}
 """, "await renameVaultItem('f-1', 'old name.txt', 'file');"),
     "loadEmailProfiles": ("Could not load sending profiles.", r"""

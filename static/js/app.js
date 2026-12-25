@@ -256,7 +256,9 @@ const state = {
     currentVaultId: null,
     currentFolderId: null,
     currentPath: [],
-    vaultPassword: null,
+    // The password given for a vault, with the vault it was given for: it is the open vault's only while that one is
+    // open, so it is never kept for another vault, nor sent with a request about one.
+    heldVaultPassword: null,     // {vaultId, password}
     vaultPasswordTimestamp: null,
     token: authToken,
     
@@ -268,13 +270,19 @@ const state = {
         return (now - this.vaultPasswordTimestamp) <= fifteenMinutes;
     },
     
-    setVaultPassword(password) {
-        this.vaultPassword = password;
+    vaultPasswordOf(vaultId) {
+        const held = this.heldVaultPassword;
+        return held && vaultId && String(held.vaultId) === String(vaultId) ? held.password : null;
+    },
+    get vaultPassword() { return this.vaultPasswordOf(this.currentVault && this.currentVault.id); },
+
+    setVaultPassword(password, vaultId = this.currentVault && this.currentVault.id) {
+        this.heldVaultPassword = password ? { vaultId, password } : null;
         this.vaultPasswordTimestamp = password ? Date.now() : null;
     },
 
     clearVaultPassword() {
-        this.vaultPassword = null;
+        this.heldVaultPassword = null;
         this.vaultPasswordTimestamp = null;
     },
 
@@ -295,6 +303,7 @@ const state = {
     // per-user toggle is shown forced-on. Mirrors the server-side unlock_remember_minutes clamp.
     forceNoRememberVaultPassword: false,
     rememberVaultPassword(vaultId, password, minutes) {
+        if (!password) { this.forgetVaultPassword(vaultId); return; }
         // The deployment-wide org floor and the per-user opt-out both forbid remembering — a
         // stale/local unlock window from any call site can't override either.
         if (this.forceNoRememberVaultPassword || this.neverRememberVaultPassword) { delete this.rememberedVaults[vaultId]; this._persistRemembered(); return; }
@@ -5406,7 +5415,7 @@ function logout(how, reason) {
     state.currentVaultId = null;
     state.currentFolderId = null;
     state.currentPath = [];
-    state.vaultPassword = null;
+    state.clearVaultPassword();
     uncoverVault();
 
     // Drop the previous user's per-user CONTENT — in-memory AND its rendered DOM — so the NEXT user on
@@ -16932,9 +16941,10 @@ let vaultOpenings = 0;
 
 // The vault the page shows, with all that belongs to it; null on any other page. Another one opened from inside it may
 // fail to open: then this one stays, whole (putVaultBack), never one vault's name over another's files.
-const VAULT_ON_SCREEN = ['currentVault', 'currentVaultId', 'currentFolderId', 'currentPath', 'vaultPassword',
-    'unlockedVaultId', 'vaultCovered', 'canWriteCurrentVault', 'canManageCurrentVault', 'tempVaultCaps', 'currentFiles',
-    'listed', 'lastFilesSignature', 'vaultOpenedFrom', 'filesFilter', '_filesFilterKey'];
+const VAULT_ON_SCREEN = ['currentVault', 'currentVaultId', 'currentFolderId', 'currentPath', 'heldVaultPassword',
+    'vaultPasswordTimestamp', 'unlockedVaultId', 'vaultCovered', 'canWriteCurrentVault', 'canManageCurrentVault',
+    'tempVaultCaps', 'currentFiles', 'listed', 'lastFilesSignature', 'vaultOpenedFrom', 'filesFilter',
+    '_filesFilterKey'];
 function vaultOnScreen() {
     const view = document.getElementById('vault-view-section');
     if (!state.currentVault || !view || !view.classList.contains('active')) return null;
@@ -17121,7 +17131,7 @@ async function openVault(vaultId, options) {
         state.currentVaultId = vaultId;
         state.currentFolderId = null;  // Start at root
         state.currentPath = [];  // Empty path array (root)
-        state.setVaultPassword(password);
+        state.setVaultPassword(password, vaultId);
         state.canWriteCurrentVault = canWrite;
         state.canManageCurrentVault = canManage;
         // For a scoped temp credential, further restrict what's shown to the caps its
@@ -17165,7 +17175,7 @@ async function openVault(vaultId, options) {
             // What was typed is for this vault, not for one that was opened meanwhile.
             if (opening !== vaultOpenings) return;
             if (typed && state.currentVault === vault) {
-                state.setVaultPassword(typed);
+                state.setVaultPassword(typed, vaultId);
                 loaded = await loadVaultFiles({ stayedBusy });
                 if (opening !== vaultOpenings) return;
             } else {
@@ -17183,7 +17193,7 @@ async function openVault(vaultId, options) {
             // Remember the password for the unlock window so leaving and re-entering
             // (or a refresh) within that window doesn't re-prompt. We do NOT lock a
             // vault that's already open — the window only governs re-entry.
-            state.rememberVaultPassword(vaultId, state.vaultPassword, vault.unlock_remember_minutes);
+            state.rememberVaultPassword(vaultId, state.vaultPasswordOf(vaultId), vault.unlock_remember_minutes);
         }
 
         // Hide the controls the caller can't use (capabilities set above, before the files were drawn).
@@ -18450,11 +18460,8 @@ function _ciShowMixedModal() {
 }
 
 function _vaultPasswordFor(vaultId) {
-    // The current vault's live password, else any per-vault remembered unlock (null if neither).
-    if (vaultId && state.currentVaultId && String(vaultId) === String(state.currentVaultId)) {
-        return state.vaultPassword || state.getRememberedVaultPassword(vaultId) || null;
-    }
-    return state.getRememberedVaultPassword(vaultId) || null;
+    // The password given for this vault, else any per-vault remembered unlock (null if neither).
+    return state.vaultPasswordOf(vaultId) || state.getRememberedVaultPassword(vaultId) || null;
 }
 
 // Paste/move the selected staged items into the CURRENT vault+folder. verb: 'copy' (only the
@@ -18572,21 +18579,27 @@ function _moveToVaultTargets() {
     return (state.visibleFiles || state.currentFiles || []).filter(i => i.type !== 'folder' && !i.in_progress);
 }
 
+// What the open dialog is about: the vault it was opened in, and the files it counted.
+let _moveToVault = null;
+
 async function openMoveToVaultModal() {
     const targets = _moveToVaultTargets();
+    const from = state.currentVault;
     const summary = document.getElementById('mtv-summary');
     const dest = document.getElementById('mtv-dest');
     const err = document.getElementById('mtv-error');
     if (err) err.hidden = true;
-    if (!targets.length) { showWarning('There is nothing here to move.'); return; }
+    if (!from || !targets.length) { showWarning('There is nothing here to move.'); return; }
     const chosen = (state.selectedFileIds && state.selectedFileIds.size) > 0;
     if (summary) summary.textContent = `${targets.length} file${targets.length === 1 ? '' : 's'} ${chosen ? 'selected' : 'in this folder'} will move out of this drop vault.`;
     let vaults = [];
     try { vaults = await apiRequest('/vaults', { silent: true, whenFree: true }) || []; } catch (_) { vaults = []; }
-    const mine = vaults.filter(v => v.id !== (state.currentVault && state.currentVault.id)
+    const mine = vaults.filter(v => v.id !== from.id
         && v.type !== 'zero_knowledge' && !v.has_password
         && (v.is_owner || v.owner_id === (currentUser && currentUser.id) || v.can_write
             || ['write', 'admin', 'owner'].includes(String(v.permission_level || v.access_level || '').toLowerCase())));
+    if (!isOpenVault(from)) return;
+    _moveToVault = { from, targets };
     dest.replaceChildren();
     if (!mine.length) {
         const o = document.createElement('option'); o.value = ''; o.textContent = 'No vault of yours can take them (a standard vault without a password)';
@@ -18604,10 +18617,9 @@ async function runMoveToVault() {
     const dest = document.getElementById('mtv-dest');
     const err = document.getElementById('mtv-error');
     const destId = dest && dest.value;
-    if (!destId) return;
-    const targets = _moveToVaultTargets();
-    const srcVault = state.currentVault;
-    if (!srcVault || !targets.length) return;
+    if (!destId || !_moveToVault) return;
+    const { from: srcVault, targets } = _moveToVault;
+    if (!mayChangeVault(srcVault, 'move its files')) return;
     const btn = document.getElementById('mtv-move');
     btn.disabled = true;
     const headers = {};
@@ -18630,14 +18642,16 @@ async function runMoveToVault() {
     btn.disabled = false;
     if (gone) {
         closeModal();
-        if (state.selectedFileIds) state.selectedFileIds.clear();
         showSuccess(`Moved ${ok} file${ok === 1 ? '' : 's'}. ` + LINK_VAULT_DELETED);
+        if (!isOpenVault(srcVault)) return;
+        if (state.selectedFileIds) state.selectedFileIds.clear();
         closeVault();
         return;
     }
     if (failures.length && err) { err.textContent = `Could not move ${failures.length}: ${failures.slice(0, 3).join('; ')}`; err.hidden = false; }
     else closeModal();
     if (ok) showSuccess(`Moved ${ok} file${ok === 1 ? '' : 's'}`);
+    if (!isOpenVault(srcVault)) return;
     if (state.selectedFileIds) state.selectedFileIds.clear();
     await loadVaultFiles();
 }
@@ -18788,35 +18802,40 @@ async function bulkDownloadFiles() {
     }
 }
 
+// The password held for a vault, as the header its requests carry (none, when it has none or none is held).
+function vaultPasswordHeader(vault) {
+    const password = vault.has_password ? state.vaultPasswordOf(vault.id) : null;
+    return password ? { 'X-Vault-Password': password } : {};
+}
+
 async function bulkDeleteFiles() {
     const items = _selectedItems();
-    if (!items.length) return;
+    const vault = state.currentVault;
+    if (!items.length || !vault) return;
     const folders = items.filter(i => i.type === 'folder').length;
     const what = folders ? `item${items.length > 1 ? 's' : ''}` : `file${items.length > 1 ? 's' : ''}`;
     const ok = await showConfirm(
         `Delete ${items.length} selected ${what}?${folders ? ' A folder goes with everything in it.' : ''} This cannot be undone.`,
         'Confirm Delete');
-    if (!ok) return;
-    const headers = {};
-    if (state.currentVault && state.currentVault.has_password && state.vaultPassword) headers['X-Vault-Password'] = state.vaultPassword;
+    if (!ok || !mayChangeVault(vault, 'delete from it')) return;
+    const headers = vaultPasswordHeader(vault);
     showInfo(`Deleting ${items.length} ${what}…`);
     let failed = 0;
     for (const item of items) {
         const kind = item.type === 'folder' ? 'folders' : 'files';
         try {
-            const out = await apiRequest(`/vaults/${state.currentVault.id}/${kind}/${item.id}/delete`,
+            const out = await apiRequest(`/vaults/${vault.id}/${kind}/${item.id}/delete`,
                 { method: 'POST', headers });
             // The last of an ended upload link's files: the server deleted its vault, and the link with it.
             if (out && out.vault_deleted) {
-                state.selectedFileIds.clear();
                 showSuccess('Deleted. ' + LINK_VAULT_DELETED);
-                closeVault();
+                if (isOpenVault(vault)) { state.selectedFileIds.clear(); closeVault(); }
                 return;
             }
         }
         catch (_) { failed++; }
     }
-    state.selectedFileIds.clear();
+    if (isOpenVault(vault)) state.selectedFileIds.clear();
     if (failed) showError(`${failed} ${what.replace(/s$/, '')}(s) could not be deleted`); else showSuccess(`Deleted selected ${what}`);
     await loadVaultFiles();
 }
@@ -20406,8 +20425,7 @@ function zkRenderKeyDetails(vault, summary) {
 // someone else and something about it failed, the owner is offered to remove that person in the same step.
 async function zkOwnerResetFromDetails(vault, summary) {
     if (!vault || !zkIsCurrentVaultOwner(vault.id)) return;
-    const headers = {};
-    if (vault.has_password && state.vaultPassword) headers['X-Vault-Password'] = state.vaultPassword;
+    const headers = vaultPasswordHeader(vault);     // now: another vault may be open when it is sent
     const ok = await showConfirm(
         "Reset this vault's key? A new key is made and given to every remaining member, and the files already "
         + "in the vault stay readable. Use this when the vault's key check is damaged or a member's key does "
@@ -21491,6 +21509,7 @@ function _zkDecodeField(el) {
 async function zkSealLegacyNames(vault, items) {
     const legacy = (items || []).filter(it => !it.enc_name && it.name && !it.zkLocked);
     if (!legacy.length) return;
+    const headers = vaultPasswordHeader(vault);     // now: another vault may be open when it is sent
     const payload = [];
     for (const it of legacy) {
         try {
@@ -21518,8 +21537,6 @@ async function zkSealLegacyNames(vault, items) {
     try {
         // Send the vault password like every other vault-mutating call — without it a
         // password-protected ZK vault 401s and its legacy names would never get sealed.
-        const headers = {};
-        if (vault.has_password && state.vaultPassword) headers['X-Vault-Password'] = state.vaultPassword;
         await apiRequest(`/vaults/${vault.id}/zk/seal-names`, {
             method: 'POST', headers, body: JSON.stringify({ items: payload }), silent: true,
         });
@@ -21994,6 +22011,7 @@ async function _downloadFile(fileId, fileName) {
     if (_pageEnded) return;
     _downloadsOfThisSession.add(_dlAbort);
     _sinkUnavailableReason = null;   // a fresh download; only this run's sink attempt may set it
+    const vault = state.currentVault;    // the file's, to the end of the download
     const _finfo = (state.currentFiles || []).find(i => i.id === fileId) || {};
     const _fsize = Number(_finfo.size) || 0;
     const _fmime = _finfo.mime_type || 'application/octet-stream';
@@ -22012,7 +22030,7 @@ async function _downloadFile(fileId, fileName) {
         showInfo(`Downloading "${fileName}"…`);
         // Build headers with auth + vault password if needed
         const headers = { ...authHeaders(authToken) };
-        if (state.currentVault.has_password && state.vaultPassword) {
+        if (vault.has_password && state.vaultPassword) {
             headers['X-Vault-Password'] = state.vaultPassword;
         }
 
@@ -22043,7 +22061,7 @@ async function _downloadFile(fileId, fileName) {
             }
             // The closing clause is the only part that differs by vault kind: SFTP can serve a
             // Standard vault but never a zero-knowledge one, so the ZK ending must not name it.
-            const _tail = isZkVault(state.currentVault)
+            const _tail = isZkVault(vault)
                 ? `open the vault from a context that can stream downloads, or ask an administrator to enable streaming downloads`
                 : `ask an administrator to serve the site over https and enable streaming downloads, or use the SFTP sync path for very large files`;
             showError(`"${fileName}" is ${_sz} and this browser/context can't stream it to disk, so it is `
@@ -22057,12 +22075,12 @@ async function _downloadFile(fileId, fileName) {
 
         // Fetch file. Not const: a streaming attempt that cannot proceed has already consumed
         // this body, so the buffered fallback replaces it.
-        let response = await fetch(`${API_BASE}/vaults/${state.currentVault.id}/files/${fileId}/download`, {
+        let response = await fetch(`${API_BASE}/vaults/${vault.id}/files/${fileId}/download`, {
             headers, signal: _dlAbort.signal
         });
 
         if (!response.ok) {
-            throw await _downloadRefusal(response, headers);
+            throw await _downloadRefusal(response, headers, vault);
         }
         
         // Decrypting in-browser for zero-knowledge vaults, from the body rather than from a
@@ -22075,7 +22093,7 @@ async function _downloadFile(fileId, fileName) {
         // Standard vault (server already decrypted): stream the body straight into the download so
         // the tab never holds the whole file. Only when the resolved policy asks for streaming;
         // otherwise fall through to the (threshold-guarded) buffered path.
-        if (!isZkVault(state.currentVault) && state.downloadSink === 'streaming') {
+        if (!isZkVault(vault) && state.downloadSink === 'streaming') {
             const streamed = await dvTryStandardStreamedDownload(
                 response, fileName, _fsize, _fmime, _dlAbort);
             if (streamed === true) { showSuccess(`Downloading "${fileName}"`); return; }
@@ -22093,13 +22111,13 @@ async function _downloadFile(fileId, fileName) {
                 return;
             }
             response = await fetch(
-                `${API_BASE}/vaults/${state.currentVault.id}/files/${fileId}/download`, { headers, signal: _dlAbort.signal });
-            if (!response.ok) throw await _downloadRefusal(response, headers);
+                `${API_BASE}/vaults/${vault.id}/files/${fileId}/download`, { headers, signal: _dlAbort.signal });
+            if (!response.ok) throw await _downloadRefusal(response, headers, vault);
         }
 
-        if (isZkVault(state.currentVault) && state.downloadSink === 'streaming') {
+        if (isZkVault(vault) && state.downloadSink === 'streaming') {
             const streamed = await zkTryStreamedDownload(
-                response, state.currentVault, zkFileKeyVersion(fileId), fileId, fileName, _dlAbort);
+                response, vault, zkFileKeyVersion(fileId), fileId, fileName, _dlAbort);
             if (streamed === true) {
                 showSuccess(`Downloading "${fileName}"`);
                 return;
@@ -22120,9 +22138,9 @@ async function _downloadFile(fileId, fileName) {
                 return;
             }
             response = await fetch(
-                `${API_BASE}/vaults/${state.currentVault.id}/files/${fileId}/download`,
+                `${API_BASE}/vaults/${vault.id}/files/${fileId}/download`,
                 { headers, signal: _dlAbort.signal });
-            if (!response.ok) throw await _downloadRefusal(response, headers);
+            if (!response.ok) throw await _downloadRefusal(response, headers, vault);
         }
 
         // Final backstop: any remaining path here is a small file (the pre-fetch guard and the
@@ -22134,8 +22152,8 @@ async function _downloadFile(fileId, fileName) {
         }
 
         let blob;
-        if (isZkVault(state.currentVault)) {
-            try { blob = await zkMaybeDecryptResponse(response, state.currentVault,
+        if (isZkVault(vault)) {
+            try { blob = await zkMaybeDecryptResponse(response, vault,
                 zkFileKeyVersion(fileId), fileId); }
             catch (e) {
                 showError(isCodedCryptoError(e) ? safeMessageForCode(e.code, 'unlock')
@@ -22188,11 +22206,11 @@ async function _downloadFile(fileId, fileName) {
 
 // The error for a download response the server refused: carries the server's own reason (its `detail`)
 // when it gave one, so the person reads why rather than a generic failure.
-async function _downloadRefusal(response, headers) {
+async function _downloadRefusal(response, headers, vault) {
     const e = new Error('Download failed');
     try {
         const body = await response.json();
-        if (response.status === 401) await noteVaultRefusal(`/vaults/${state.currentVault.id}/`, headers || {}, body);
+        if (response.status === 401) await noteVaultRefusal(`/vaults/${vault.id}/`, headers || {}, body);
         if (body && typeof body.detail === 'string' && body.detail) e.refusal = body.detail;
     } catch (_) { /* no JSON body: the generic message */ }
     return e;
@@ -22981,28 +22999,27 @@ async function renameVaultItem(itemId, currentName, type) {
         showError("This item's name is encrypted under a key version you don't have, so it can't be renamed here.");
         return;
     }
+    const vault = state.currentVault;
     const newName = await showRenameDialog(currentName, type);
     if (newName === null || !newName.trim() || newName === currentName) {
         return;
     }
+    if (!mayChangeVault(vault, 'rename something in it')) return;
 
     try {
         showInfo('Renaming...');
 
         // Build headers with vault password if needed
-        const headers = {};
-        if (state.currentVault.has_password && state.vaultPassword) {
-            headers['X-Vault-Password'] = state.vaultPassword;
-        }
+        const headers = vaultPasswordHeader(vault);
 
         let body;
-        if (isZkVault(state.currentVault)) {
+        if (isZkVault(vault)) {
             // Zero-knowledge: encrypt the new name in the browser; the server never sees it.
             // A file keeps its CONTENT epoch (the name follows it); a folder keeps its own
             // name epoch — so we re-encrypt under that same epoch, which any member who can
             // currently read the item necessarily holds.
             try {
-                const vid = state.currentVault.id;
+                const vid = vault.id;
                 const item = (state.currentFiles || []).find(i => i.id === itemId);
                 const epoch = zkNameEpoch(item);
                 const dek = await zkGetWriteDek(vid, epoch);
@@ -23026,7 +23043,7 @@ async function renameVaultItem(itemId, currentName, type) {
             body = { new_name: newName.trim() };
         }
 
-        await apiRequest(`/vaults/${state.currentVault.id}/files/${itemId}/rename`, {
+        await apiRequest(`/vaults/${vault.id}/files/${itemId}/rename`, {
             method: 'PUT',
             headers,
             body: JSON.stringify(body)
@@ -23046,29 +23063,31 @@ async function renameVaultItem(itemId, currentName, type) {
 
 // Delete vault item (file or folder)
 async function deleteVaultItem(itemId, itemName, type) {
+    const vault = state.currentVault;
     const confirmed = await showConfirm(
         type === 'folder'
             ? `Delete the folder "${itemName}" and everything inside it? This cannot be undone.`
             : `Are you sure you want to delete "${itemName}"?`,
         'Confirm Delete'
     );
-    if (!confirmed) return;
+    if (!confirmed || !mayChangeVault(vault, 'delete from it')) return;
 
     try {
         showInfo('Deleting...');
 
         // Build headers with vault password if needed
-        const headers = {};
-        if (state.currentVault.has_password && state.vaultPassword) {
-            headers['X-Vault-Password'] = state.vaultPassword;
-        }
+        const headers = vaultPasswordHeader(vault);
 
         const path = type === 'folder'
-            ? `/vaults/${state.currentVault.id}/folders/${itemId}/delete`
-            : `/vaults/${state.currentVault.id}/files/${itemId}/delete`;
+            ? `/vaults/${vault.id}/folders/${itemId}/delete`
+            : `/vaults/${vault.id}/files/${itemId}/delete`;
         const out = await apiRequest(path, { method: 'POST', headers });
         // The last of an ended upload link's files: the server deleted its vault, and the link with it.
-        if (out && out.vault_deleted) { showSuccess('Deleted. ' + LINK_VAULT_DELETED); closeVault(); return; }
+        if (out && out.vault_deleted) {
+            showSuccess('Deleted. ' + LINK_VAULT_DELETED);
+            if (isOpenVault(vault)) closeVault();
+            return;
+        }
 
         showSuccess('Deleted successfully');
 
@@ -23633,7 +23652,7 @@ function closeVault() {
     state.currentVaultId = null;
     state.currentFolderId = null;
     state.currentPath = [];
-    state.vaultPassword = null;
+    state.clearVaultPassword();
     uncoverVault();
     // Back to the section this vault was opened FROM. It was hardcoded to the vault list, so
     // leaving a drop vault opened from Upload links dropped the person onto a page they had never
@@ -24277,6 +24296,7 @@ const uploadManager = {
     async _refreshResumableInner() {
         if (!state.currentVault) return;
         const vaultId = state.currentVault.id;
+        const zk = isZkVault(state.currentVault);   // of the vault asked about, whatever is open when it answers
         let sessions = [];
         const probe = this._transientRun();
         try {
@@ -24297,7 +24317,6 @@ const uploadManager = {
         const activeSessionIds = new Set(
             [...this.items.values()].filter(it => it.sessionId).map(it => it.sessionId)
         );
-        const zk = isZkVault(state.currentVault);
         const serverIds = new Set(sessions.map(s => s.session_id));
         // A row rebuilt from the server whose session the server no longer lists (it finished
         // elsewhere, expired, or was cancelled from another tab) cannot be continued any more. Left
@@ -26422,6 +26441,7 @@ async function prepareUploads(arr, _place, epoch, held) {
         return true;
     };
     if (_movedAway()) return 0;
+    const vault = state.currentVault;
     if (!listedHere()) {
         showError('The folder is being opened again. Drop the files once more when you see what is in it.');
         return 0;
@@ -26461,7 +26481,7 @@ async function prepareUploads(arr, _place, epoch, held) {
     //
     // Only when it can matter: a row dropped in this tab has its name in the clear, so an index is
     // needed only if the tray holds a RESTORED zero-knowledge row in this folder.
-    const _zkVault = isZkVault(state.currentVault);
+    const _zkVault = isZkVault(vault);
     const _named = (file) => nameAsStored(file.name) || 'download';
     const _picked = new Map();   // picked file -> { nameBi, nameBiCandidates }
     let _indexOf = null;         // name -> { nameBi, nameBiCandidates }, once the key is at hand
@@ -26469,7 +26489,7 @@ async function prepareUploads(arr, _place, epoch, held) {
         && uploadManager._samePlace(it, _place) && uploadManager._holdsName(it));
     if (_zkVault && _byIndexOnly) {
         try {
-            const vid = state.currentVault.id;
+            const vid = vault.id;
             const keyVersion = await withAnEnd(zkGetCurrentDekVersion(vid));
             const dek = await withAnEnd(zkGetVaultDek(vid, keyVersion));
             const lib = eccLib();
@@ -26578,14 +26598,14 @@ async function prepareUploads(arr, _place, epoch, held) {
     if (toUpload.length) {
         // Zero-knowledge vault: encrypt each file in the browser BEFORE it enters
         // the chunked uploader, so the server only ever receives ciphertext.
-        if (isZkVault(state.currentVault)) {
+        if (_zkVault) {
             try {
                 // Encrypt content AND the name/MIME under the CURRENT DEK epoch, and tag each
                 // entry with it; the server re-checks the epoch at finalize (rejecting a
                 // stale-epoch upload that raced a rotation) and stamps it onto the file. The
                 // name never leaves the browser in the clear — only enc_name/enc_mime + a
                 // client blind index (name_bi) are sent.
-                const vid = state.currentVault.id;
+                const vid = vault.id;
                 const keyVersion = await withAnEnd(zkGetCurrentDekVersion(vid));
                 const dek = await withAnEnd(zkGetWriteDek(vid, keyVersion, 'uploaded'));
                 const lib = eccLib();
@@ -26776,30 +26796,29 @@ async function createFolder() {
         return;
     }
     if (folderIsBeingOpened()) return;
+    const vault = state.currentVault;       // the vault and the folder the button stood in
+    const parent = state.currentFolderId;
     const folderName = await showPrompt(
         'Enter a name for the new folder.',
         'New folder',
         { placeholder: 'Folder name' }
     ).then((typed) => (typed || '').trim());
-    if (!folderName) return;
+    if (!folderName || !mayChangeVault(vault, 'add a folder to it')) return;
 
     try {
         // Build headers with vault password if needed
-        const headers = {};
-        if (state.currentVault.has_password && state.vaultPassword) {
-            headers['X-Vault-Password'] = state.vaultPassword;
-        }
+        const headers = vaultPasswordHeader(vault);
 
         const body = {};
-        if (state.currentFolderId) {
-            body.parent_folder_id = state.currentFolderId;
+        if (parent) {
+            body.parent_folder_id = parent;
         }
 
-        if (isZkVault(state.currentVault)) {
+        if (isZkVault(vault)) {
             // Zero-knowledge: encrypt the folder name in the browser under the current DEK
             // epoch and send only the ciphertext + blind index + epoch (never the name).
             try {
-                const vid = state.currentVault.id;
+                const vid = vault.id;
                 const epoch = await zkGetCurrentDekVersion(vid);
                 const dek = await zkGetWriteDek(vid, epoch);
                 const lib = eccLib();
@@ -26820,7 +26839,7 @@ async function createFolder() {
             body.name = folderName;
         }
 
-        await apiRequest(`/vaults/${state.currentVault.id}/folders`, {
+        await apiRequest(`/vaults/${vault.id}/folders`, {
             method: 'POST',
             headers,
             body: JSON.stringify(body)
@@ -26936,11 +26955,13 @@ function isOpenVault(vault) {
 
 // What is chosen beside a name, or in a dialog, is for the vault that was shown there (``vault``), never for the one that
 // happens to be open when it is pressed. With another one open nothing is sent, and the page says so.
-function mayChangeAccessOf(vault) {
+function mayChangeVault(vault, todo) {
     if (isOpenVault(vault)) return true;
-    showError(`"${vault.name}" is no longer the open vault, so nothing was changed. Open it again to change who has access.`);
+    showError(`"${vault.name}" is no longer the open vault, so nothing was changed. Open it again to ${todo}.`);
     return false;
 }
+
+function mayChangeAccessOf(vault) { return mayChangeVault(vault, 'change who has access'); }
 
 // ``box`` lists who has access to ``vault``: what stood there for another vault goes at once. What somebody chooses
 // beside a name is done to the vault that is open, so nobody of another one may stand there, not even for a moment.
@@ -27013,7 +27034,7 @@ async function loadVaultPermissions() {
         
         tbody.innerHTML = permissions.map(perm => {
             // The API returns booleans + added_at (not a "permission" string / granted_at).
-            const isOwnerOrAdmin = (state.currentVault.owner_id === currentUser.id) || currentUser.role === 'admin';
+            const isOwnerOrAdmin = (vault.owner_id === currentUser.id) || currentUser.role === 'admin';
             const isManagerRow = !!perm.manage_permission;
             const level = isManagerRow ? 'manage'
                 : (perm.delete_permission ? 'delete' : (perm.write_permission ? 'write' : 'read'));
@@ -27147,10 +27168,7 @@ async function revokeVaultPermission(userId, vault) {
     // somebody's removal goes with the removal.
     try {
         // Build headers with vault password if needed
-        const headers = {};
-        if (vault.has_password && state.vaultPassword) {
-            headers['X-Vault-Password'] = state.vaultPassword;
-        }
+        const headers = vaultPasswordHeader(vault);
 
         // Zero-knowledge, key holder: rotate the DEK FIRST (mint a new epoch, re-wrap for
         // remaining members, deactivate this user's keys) as a HARD step. If it fails, abort
@@ -27706,18 +27724,21 @@ async function loadVaultSettings() {
 function _gbFromBytes(bytes) { return (bytes || 0) / GIB_BYTES; }
 
 async function loadVaultStorageCard() {
-    if (!state.currentVault) return;
+    const vault = state.currentVault;
+    if (!vault) return;
     const editor = document.getElementById('vault-storage-editor');
     const list = document.getElementById('vault-storage-contributors');
     if (!editor && !list) return;
     let info;
     try {
-        info = await apiRequest(`/vaults/${state.currentVault.id}/storage`, { silent: true });
+        info = await apiRequest(`/vaults/${vault.id}/storage`, { silent: true });
     } catch (e) {
+        if (!isOpenVault(vault)) return;
         if (editor) editor.hidden = true;
         if (list) list.textContent = '';
         return;
     }
+    if (!isOpenVault(vault)) return;
 
     // Contributor breakdown — present only for people who administer the vault (the server
     // omits it for everyone else, so an absent list is a permission answer, not an error).
@@ -27779,11 +27800,11 @@ async function loadVaultStorageCard() {
     // Bound here rather than with the Settings-tab buttons: this card lives in the Info tab, which
     // a Manager can reach and Settings is not. Assigning onclick keeps it idempotent across reloads.
     const saveBtn = document.getElementById('vault-storage-save-btn');
-    if (saveBtn) saveBtn.onclick = saveVaultStorage;
+    if (saveBtn) saveBtn.onclick = () => saveVaultStorage(vault);
 }
 
-async function saveVaultStorage() {
-    if (!state.currentVault) return;
+async function saveVaultStorage(vault) {
+    if (!mayChangeVault(vault, 'change its storage')) return;
     const input = document.getElementById('vault-storage-input');
     const btn = document.getElementById('vault-storage-save-btn');
     if (!input) return;
@@ -27799,7 +27820,7 @@ async function saveVaultStorage() {
         : Math.round(gb * GIB_BYTES);
     if (btn) btn.disabled = true;
     try {
-        await apiRequest(`/vaults/${state.currentVault.id}/storage`, {
+        await apiRequest(`/vaults/${vault.id}/storage`, {
             method: 'PUT',
             body: JSON.stringify({ granted_bytes: bytes }),
         });
@@ -27808,9 +27829,10 @@ async function saveVaultStorage() {
         // later save read the value the server just settled on, then redraw the whole Info tab
         // (which owns the bar) rather than only the contribution controls.
         try {
-            state.currentVault = await apiRequest(`/vaults/${state.currentVault.id}`, { silent: true });
+            const now = await apiRequest(`/vaults/${vault.id}`, { silent: true });
+            if (isOpenVault(vault)) state.currentVault = now;
         } catch (_) { /* the card reload below still shows the authoritative numbers */ }
-        await loadVaultInfo();
+        if (isOpenVault(vault)) await loadVaultInfo();
     } catch (error) {
         // apiRequest surfaces the server's reason (quota exceeded, below stored bytes, ...).
     } finally {
@@ -27818,12 +27840,39 @@ async function saveVaultStorage() {
     }
 }
 
+// The vault each of the settings' forms was opened for. What is filled in is sent for that one, or not at all.
+const vaultForms = {};       // 'info' | 'password' | 'policies' -> vault
+
+function openVaultForm(form, vault) {
+    if (!mayChangeVault(vault, 'change its settings')) return false;
+    vaultForms[form] = vault;
+    return true;
+}
+
+// The vault a form is sent for, or null: none, or another one is open now (which has been said).
+function vaultOfForm(form) {
+    const vault = vaultForms[form];
+    return vault && mayChangeVault(vault, 'change its settings') ? vault : null;
+}
+
+// This page's own copies of a vault: the one a form was opened with, and the one open now if it is the same vault.
+function copiesOfVault(vault) {
+    return isOpenVault(vault) ? [vault, state.currentVault] : [vault];
+}
+
+// Saved: the form closes, unless it was opened for another vault meanwhile, and the open vault's settings are shown.
+async function vaultFormSaved(form, vault, modalId) {
+    if (vaultForms[form] === vault) { delete vaultForms[form]; closeModal(modalId); }
+    if (isOpenVault(vault)) await loadVaultSettings();
+}
+
 // Setup vault settings buttons with permission-based visibility
 function setupVaultSettingsButtons() {
-    if (!state.currentVault) return;
+    const vault = state.currentVault;       // the one these buttons are shown for
+    if (!vault) return;
     
     // Determine user permissions
-    const isOwner = state.currentVault.owner_id === currentUser.id;
+    const isOwner = vault.owner_id === currentUser.id;
     const isAdmin = currentUser.role === 'admin';
     const canManage = isOwner || isAdmin;
     
@@ -27835,9 +27884,10 @@ function setupVaultSettingsButtons() {
         } else {
             editVaultBtn.style.display = '';
             editVaultBtn.onclick = () => {
+                if (!openVaultForm('info', vault)) return;
                 // Pre-fill form with current vault data
-                document.getElementById('edit-vault-name').value = state.currentVault.name;
-                document.getElementById('edit-vault-description').value = state.currentVault.description || '';
+                document.getElementById('edit-vault-name').value = vault.name;
+                document.getElementById('edit-vault-description').value = vault.description || '';
                 openModal('edit-vault-info-modal');
             };
         }
@@ -27851,6 +27901,7 @@ function setupVaultSettingsButtons() {
         } else {
             changePasswordBtn.style.display = '';
             changePasswordBtn.onclick = () => {
+                if (!openVaultForm('password', vault)) return;
                 document.getElementById('change-vault-password-form').reset();
                 openModal('change-vault-password-modal');
             };
@@ -27865,16 +27916,17 @@ function setupVaultSettingsButtons() {
         } else {
             setExpiryBtn.style.display = '';
             setExpiryBtn.onclick = () => {
-                const currentExpiry = state.currentVault.expire_files_after_days || 0;
-                const currentUnit = state.currentVault.expire_files_unit || 'days';
+                if (!openVaultForm('policies', vault)) return;
+                const currentExpiry = vault.expire_files_after_days || 0;
+                const currentUnit = vault.expire_files_unit || 'days';
                 document.getElementById('expire-files-value').value = currentExpiry;
                 document.getElementById('expire-files-unit').value = currentUnit;
                 const urmEl = document.getElementById('unlock-remember-minutes');
-                if (urmEl) urmEl.value = (state.currentVault.unlock_remember_minutes ?? '');
+                if (urmEl) urmEl.value = (vault.unlock_remember_minutes ?? '');
                 // Current max size (bytes -> GB) + remaining account headroom (excluding this vault).
                 const sizeEl = document.getElementById('vault-size-limit-gb');
-                if (sizeEl) sizeEl.value = state.currentVault.size_limit ? _bytesToGb(state.currentVault.size_limit) : '';
-                renderVaultSizeAvailability('vault-size-limit-avail', sizeEl, state.currentVault.id,
+                if (sizeEl) sizeEl.value = vault.size_limit ? _bytesToGb(vault.size_limit) : '';
+                renderVaultSizeAvailability('vault-size-limit-avail', sizeEl, vault.id,
                     "The most this vault may hold. Can't go below what's already stored.");
                 showFileExpiryNotice('expire-files-not-enforced');
                 openModal('set-expiry-modal');
@@ -27891,7 +27943,7 @@ function setupVaultSettingsButtons() {
         } else {
             deleteVaultBtn.style.display = '';
             deleteVaultBtn.onclick = () => {
-                deleteVault(state.currentVault.id);
+                if (mayChangeVault(vault, 'delete it')) deleteVault(vault.id);
             };
         }
     }
@@ -27910,27 +27962,28 @@ function setupVaultSettingsButtons() {
 
 // Delete Vault
 async function deleteVault(vaultId) {
+    // Prefer the open vault when it's the target: it's kept in sync on an in-session password
+    // add/remove, whereas the state.allVaults snapshot is only refreshed by a full loadVaults().
+    const vault = isOpenVault({ id: vaultId }) ? state.currentVault
+        : (state.allVaults || []).find(v => v.id === vaultId);
     const confirmed = await showConfirm(
         'This action cannot be undone. All files and settings will be permanently deleted.',
-        'Delete this vault?'
+        vault && vault.name ? `Delete the vault "${vault.name}"?` : 'Delete this vault?'
     );
     if (!confirmed) return;
 
     // The real route is POST /vaults/{id}/delete (there is no DELETE /vaults/{id}).
     // A password-protected vault needs its password proven for the destructive delete; send it
     // via the X-Vault-Password header (matching every other password-gated vault route). Reuse
-    // the cached password when deleting the currently-open vault; otherwise (e.g. the card trash
-    // button on a vault we haven't unlocked) prompt for it.
-    // Prefer state.currentVault when it's the target: it's kept in sync on an in-session password
-    // add/remove, whereas the state.allVaults snapshot is only refreshed by a full loadVaults().
-    const vault = (state.currentVault && state.currentVault.id === vaultId ? state.currentVault : null)
-        || (state.allVaults || []).find(v => v.id === vaultId);
+    // the password held for this very vault; otherwise (e.g. the card trash button on a vault we
+    // haven't unlocked) prompt for it.
     const headers = {};
     if (vault && vault.has_password) {
-        let pw = (state.currentVault && state.currentVault.id === vaultId) ? state.vaultPassword : null;
+        let pw = state.vaultPasswordOf(vaultId);
         if (!pw) {
             pw = await showPrompt(
-                'This vault is password-protected. Enter its password to permanently delete it.',
+                `${vault.name ? `"${vault.name}"` : 'This vault'} is password-protected. Enter its password to `
+                    + 'permanently delete it.',
                 'Vault password',
                 { password: true }
             );
@@ -27954,6 +28007,8 @@ async function deleteVault(vaultId) {
 // Vault Settings Form Handlers
 async function handleEditVaultInfo(e) {
     e.preventDefault();
+    const vault = vaultOfForm('info');
+    if (!vault) return;
     
     const name = document.getElementById('edit-vault-name').value.trim();
     const description = document.getElementById('edit-vault-description').value.trim();
@@ -27964,8 +28019,7 @@ async function handleEditVaultInfo(e) {
     }
     
     try {
-        const cv = state.currentVault;
-        const isZk = cv && cv.type === 'zero_knowledge';
+        const isZk = vault.type === 'zero_knowledge';
         let body;
         let zkEpoch = null;
         if (isZk) {
@@ -27974,44 +28028,40 @@ async function handleEditVaultInfo(e) {
             // who joined after a rekey does NOT hold epoch 1) and send name_key_version so a later
             // read/retire uses the right epoch. The non-secret label (server-side `name`) is left
             // unchanged here.
-            zkEpoch = await zkGetCurrentDekVersion(cv.id);
-            const dek = await zkGetWriteDek(cv.id, zkEpoch);
+            zkEpoch = await zkGetCurrentDekVersion(vault.id);
+            const dek = await zkGetWriteDek(vault.id, zkEpoch);
             body = {
-                enc_name: await eccLib().encryptName(name, dek, cv.id, 'name', zkEpoch, cv.id),
+                enc_name: await eccLib().encryptName(name, dek, vault.id, 'name', zkEpoch, vault.id),
                 enc_description: description
-                    ? await eccLib().encryptName(description, dek, cv.id, 'description', zkEpoch, cv.id)
+                    ? await eccLib().encryptName(description, dek, vault.id, 'description', zkEpoch, vault.id)
                     : null,
                 name_key_version: zkEpoch,
             };
         } else {
             body = { name: name, description: description || null };
         }
-        const updatedVault = await apiRequest(`/vaults/${cv.id}`, {
+        const updatedVault = await apiRequest(`/vaults/${vault.id}`, {
             method: 'PATCH',
             body: JSON.stringify(body)
         });
 
         // Update local state. For a ZK vault the server echoes the label as `name`, so keep the
         // edited real name/description locally rather than overwriting them with the label.
-        if (isZk) {
-            cv.name = name;
-            cv.description = description || null;
-            cv.name_key_version = zkEpoch;   // keep local read epoch in lockstep with the re-seal
-        } else {
-            cv.name = updatedVault.name;
-            cv.description = updatedVault.description;
+        for (const copy of copiesOfVault(vault)) {
+            copy.name = isZk ? name : updatedVault.name;
+            copy.description = isZk ? (description || null) : updatedVault.description;
+            if (isZk) copy.name_key_version = zkEpoch;   // keep local read epoch in lockstep with the re-seal
         }
 
         // Update UI (show the real, edited values)
         const vaultTitle = document.getElementById('vault-view-title');
-        if (vaultTitle) vaultTitle.textContent = cv.name;
+        if (vaultTitle && isOpenVault(vault)) vaultTitle.textContent = vault.name;
 
         const vaultDesc = document.getElementById('vault-view-description');
-        if (vaultDesc) vaultDesc.textContent = cv.description || 'No description';
+        if (vaultDesc && isOpenVault(vault)) vaultDesc.textContent = vault.description || 'No description';
         
         showSuccess('Vault information updated successfully');
-        closeModal('edit-vault-info-modal');
-        await loadVaultSettings();
+        await vaultFormSaved('info', vault, 'edit-vault-info-modal');
         
     } catch (error) {
         // Do NOT log the raw error object: this path now performs zero-knowledge sealing, and a
@@ -28023,6 +28073,8 @@ async function handleEditVaultInfo(e) {
 
 async function handleChangeVaultPassword(e) {
     e.preventDefault();
+    const vault = vaultOfForm('password');
+    if (!vault) return;
     
     const currentPassword = document.getElementById('current-vault-password').value;
     const newPassword = document.getElementById('new-vault-password').value;
@@ -28035,7 +28087,7 @@ async function handleChangeVaultPassword(e) {
     }
     
     try {
-        await apiRequest(`/vaults/${state.currentVault.id}/password`, {
+        await apiRequest(`/vaults/${vault.id}/password`, {
             method: 'PUT',
             body: JSON.stringify({
                 current_password: currentPassword || null,
@@ -28045,23 +28097,18 @@ async function handleChangeVaultPassword(e) {
         
         // Update local state + the remembered password so the new one is reused
         // (and a removed password is forgotten).
-        state.currentVault.has_password = !!newPassword;
+        for (const copy of copiesOfVault(vault)) copy.has_password = !!newPassword;
         // Keep the vaults-grid snapshot in sync so a later card action (e.g. delete)
         // reads the correct has_password without a full reload.
-        const snap = (state.allVaults || []).find(v => v.id === state.currentVault.id);
+        const snap = (state.allVaults || []).find(v => v.id === vault.id);
         if (snap) snap.has_password = !!newPassword;
-        if (newPassword) {
-            state.setVaultPassword(newPassword);
-            state.rememberVaultPassword(state.currentVault.id, newPassword, state.currentVault.unlock_remember_minutes);
-        } else {
-            state.setVaultPassword(null);
-            state.forgetVaultPassword(state.currentVault.id);
-        }
+        if (isOpenVault(vault)) state.setVaultPassword(newPassword || null, vault.id);
+        if (newPassword) state.rememberVaultPassword(vault.id, newPassword, vault.unlock_remember_minutes);
+        else state.forgetVaultPassword(vault.id);
 
         showSuccess(newPassword ? 'Vault password changed successfully' : 'Vault password removed');
-        closeModal('change-vault-password-modal');
-        document.getElementById('change-vault-password-form').reset();
-        await loadVaultSettings();
+        if (vaultForms.password === vault) document.getElementById('change-vault-password-form').reset();
+        await vaultFormSaved('password', vault, 'change-vault-password-modal');
         
     } catch (error) {
         console.error('Failed to change password:', errorKind(error));
@@ -28099,6 +28146,8 @@ function describeFileExpiry(vault) {
 
 async function handleSetExpiry(e) {
     e.preventDefault();
+    const vault = vaultOfForm('policies');
+    if (!vault) return;
 
     const expireValue = parseInt(document.getElementById('expire-files-value').value) || 0;
     const expireUnit = document.getElementById('expire-files-unit').value;
@@ -28120,12 +28169,12 @@ async function handleSetExpiry(e) {
         let newSizeBytes = null;
         if (sizeGb != null && sizeGb > 0) {
             const candidate = Math.round(sizeGb * (1024 ** 3));
-            if (candidate !== (state.currentVault.size_limit || 0)) {
+            if (candidate !== (vault.size_limit || 0)) {
                 newSizeBytes = candidate;
                 body.size_limit = newSizeBytes;
             }
         }
-        const saved = await apiRequest(`/vaults/${state.currentVault.id}/settings`, {
+        const saved = await apiRequest(`/vaults/${vault.id}/settings`, {
             method: 'PATCH',
             body: JSON.stringify(body)
         });
@@ -28133,21 +28182,21 @@ async function handleSetExpiry(e) {
         const effectiveUrm = (saved && typeof saved.unlock_remember_minutes === 'number') ? saved.unlock_remember_minutes : urm;
 
         // Update local state + drop any remembered password so the new window applies.
-        state.currentVault.expire_files_after_days = expireValue > 0 ? expireValue : null;
-        state.currentVault.expire_files_unit = expireValue > 0 ? expireUnit : 'days';
-        state.currentVault.unlock_remember_minutes = effectiveUrm;
-        if (newSizeBytes != null) state.currentVault.size_limit = newSizeBytes;
+        for (const copy of copiesOfVault(vault)) {
+            copy.expire_files_after_days = expireValue > 0 ? expireValue : null;
+            copy.expire_files_unit = expireValue > 0 ? expireUnit : 'days';
+            copy.unlock_remember_minutes = effectiveUrm;
+            if (newSizeBytes != null) copy.size_limit = newSizeBytes;
+        }
         // Re-base the remember window on the new policy (applies to the next
         // re-entry; the currently-open vault stays open either way).
-        state.forgetVaultPassword(state.currentVault.id);
-        if (state.currentVault.has_password) {
-            state.rememberVaultPassword(state.currentVault.id, state.vaultPassword, effectiveUrm);
-        }
+        const password = _vaultPasswordFor(vault.id);
+        state.forgetVaultPassword(vault.id);
+        if (vault.has_password && password) state.rememberVaultPassword(vault.id, password, effectiveUrm);
 
         showSuccess('Vault policies saved');
 
-        closeModal('set-expiry-modal');
-        await loadVaultSettings();
+        await vaultFormSaved('policies', vault, 'set-expiry-modal');
 
     } catch (error) {
         console.error('Failed to save vault policies:', errorKind(error));
@@ -30970,7 +31019,7 @@ function cleanupPreviousView(newSection) {
         state.currentVaultId = null;
         state.currentFolderId = null;
         state.currentPath = [];
-        state.vaultPassword = null;
+        state.clearVaultPassword();
         uncoverVault();
     }
 }

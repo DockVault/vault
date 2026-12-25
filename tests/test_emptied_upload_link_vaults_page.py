@@ -24,7 +24,8 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
-_FUNCTIONS = ("deleteVaultItem", "bulkDeleteFiles", "runMoveToVault", "_pasteOne")
+_FUNCTIONS = ("isOpenVault", "mayChangeVault", "vaultPasswordHeader", "deleteVaultItem", "bulkDeleteFiles",
+              "runMoveToVault", "_pasteOne")
 _CONSTANTS = ("LINK_VAULT_DELETED", "PASTE_RETRIES")
 GONE = ("The upload link had ended and nothing was left in its vault, so the vault was deleted, and the link with "
         "it.")
@@ -34,9 +35,9 @@ const dom = require('./tests/js/mini_dom.js');
 const { document } = dom.install();
 const mk = (tag, id) => { const e = document.createElement(tag); e.id = id; document.body.appendChild(e); return e; };
 const dest = mk('select', 'mtv-dest'); const error = mk('p', 'mtv-error'); const moveButton = mk('button', 'mtv-move');
-const state = { currentVault: { id: 'drop-1', has_password: false }, selectedFileIds: new Set(['a']) };
+const state = { currentVault: { id: 'drop-1', name: 'Drop', has_password: false }, selectedFileIds: new Set(['a']) };
 const did = [];
-async function showConfirm() { return true; }
+async function showConfirm() { if (globalThis.meanwhile) globalThis.meanwhile(); return true; }
 function showInfo() {}
 function showSuccess(m) { did.push('success: ' + m); }
 function showError(m) { did.push('error: ' + m); }
@@ -46,7 +47,7 @@ async function loadVaultFiles() { did.push('reload files'); }
 function _vaultPasswordFor() { return null; }
 let selected = [];
 function _selectedItems() { return selected; }
-function _moveToVaultTargets() { return selected; }
+const _moveToVault = { from: state.currentVault, get targets() { return selected; } };
 const asked = [];
 let answers = {};
 global.apiRequest = async (path, options) => {
@@ -108,6 +109,26 @@ out(seen);
 """)
     assert got["gone"]["did"] == ["success: Deleted. " + GONE, "close vault"] and got["gone"]["selected"] == 0
     assert got["kept"]["did"] == ["success: Deleted selected files", "reload files"]
+
+
+def test_what_a_dialog_asked_about_one_vault_is_not_done_with_another_open():
+    """The question, or the dialog, stood while another vault was opened."""
+    got = page_node(r"""
+selected = FILES;
+dest.value = 'main-1';
+const drop = state.currentVault;
+const seen = {};
+for (const [name, step] of [['delete', () => deleteVaultItem('x', 'x.pdf', 'file')], ['bulk', bulkDeleteFiles],
+                            ['move', runMoveToVault]]) {
+    state.currentVault = name === 'move' ? { id: 'other', name: 'Other' } : drop;
+    globalThis.meanwhile = () => { state.currentVault = { id: 'other', name: 'Other' }; };
+    seen[name] = await run(step, {});
+}
+out(seen);
+""")
+    said = '"Drop" is no longer the open vault, so nothing was changed. Open it again to '
+    for name, todo in (("delete", "delete from it"), ("bulk", "delete from it"), ("move", "move its files")):
+        assert got[name] == {"asked": [], "did": [f"error: {said}{todo}."], "selected": 1}, name
 
 
 def test_a_move_whose_last_file_took_the_vault_says_why_and_leaves_it():

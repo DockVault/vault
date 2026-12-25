@@ -1,0 +1,311 @@
+"""In a real browser: a vault's settings, and what is done to the things in it, go to the vault they were chosen for or
+nowhere, and a vault's password is never sent about another vault, nor kept for one."""
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from conftest import unique
+from test_ui_e2e import _login
+
+pytestmark = pytest.mark.ui
+
+NOT_SENT = re.compile("is no longer the open vault, so nothing was changed")
+ONE, OTHER = "Pw-of-the-first-1!", "Pw-of-the-other-2!"
+NEW = "Pw-new-for-first-3!"
+
+
+@pytest.fixture
+def two(admin):
+    """Two vaults, each with a password and a folder."""
+    made = []
+    try:
+        for password in (ONE, OTHER):
+            v = admin.create_vault(name=unique("own"), password=password)
+            v["password"] = password
+            made.append(v)
+            r = admin.post(f"/vaults/{v['id']}/folders", json={"name": "Plans"},
+                           headers={"X-Vault-Password": password})
+            r.raise_for_status()
+            v["folder"] = r.json()["folder"]["id"]
+        yield made
+    finally:
+        for v in made:
+            for password in (v["password"], NEW, None):
+                if admin.delete_vault(v["id"], password).status_code in (200, 404):
+                    break
+
+
+@pytest.fixture
+def watched(page, two):
+    """Every change sent for a vault, as (method, path); and no request about one of the two carries the other's
+    password."""
+    sent, wrong = [], []
+    first, second = two
+    not_its = {first["id"]: {OTHER}, second["id"]: {ONE, NEW}}
+
+    def note(q):
+        path = q.url.split("/vaults/", 1)[1].split("?")[0] if "/vaults/" in q.url else None
+        if path is None:
+            return
+        if q.headers.get("x-vault-password") in not_its.get(path.split("/")[0], ()):
+            wrong.append((q.method, path))
+        if q.method != "GET":
+            sent.append((q.method, path))
+    page.on("request", note)
+    yield sent
+    assert wrong == [], "the password of another vault was sent"
+
+
+def _open(page, v):
+    page.evaluate("([id, password]) => { state.rememberVaultPassword(id, password, 15); openVault(id); }",
+                  [v["id"], v["password"]])
+    page.wait_for_function("(id) => state.unlockedVaultId === id && state.currentVault.id === id", arg=v["id"])
+
+
+def _still_its_own(page, v):
+    """The page is in this vault, with this vault's name and password."""
+    expect(page.locator("#vault-view-title")).to_have_text(v["name"])
+    now = page.evaluate("(id) => [state.currentVault.id, state.currentVault.has_password, state.vaultPassword, "
+                        "state.getRememberedVaultPassword(id)]", v["id"])
+    assert now == [v["id"], True, v["password"], v["password"]]
+
+
+def _wait_for(page, held):
+    for _ in range(200):
+        if held:
+            return held.pop()
+        page.wait_for_timeout(50)
+    raise AssertionError("nothing was sent")
+
+
+# Each form of a vault's settings: its button, what is filled in, the form, and what goes to the vault.
+FORMS = {
+    "name": ("#edit-vault-info-btn", {"#edit-vault-name": "Another name"}, "edit-vault-info-form", "PATCH", ""),
+    "password": ("#change-vault-password-btn",
+                 {"#current-vault-password": ONE, "#new-vault-password": NEW, "#confirm-new-vault-password": NEW},
+                 "change-vault-password-form", "PUT", "/password"),
+    "no password": ("#change-vault-password-btn", {"#current-vault-password": ONE}, "change-vault-password-form",
+                    "PUT", "/password"),
+    "policies": ("#set-expiry-btn", {"#expire-files-value": "7", "#unlock-remember-minutes": "30"}, "set-expiry-form",
+                 "PATCH", "/settings"),
+}
+SUBMIT = "(id) => document.getElementById(id).requestSubmit()"
+
+
+def _fill(page, v, form):
+    button, fields, form_id, method, path = FORMS[form]
+    page.click('[data-vault-tab="settings"]')
+    page.click(button)
+    for field, value in fields.items():
+        page.fill(field, value)
+    return form_id, (method, v["id"] + path)
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_form_filled_in_for_one_vault_is_not_sent_with_another_open(page, admin, admin_creds, two, watched, form):
+    first, second = two
+    _login(page, admin_creds["username"], admin_creds["password"])
+    _open(page, first)
+    form_id, _ = _fill(page, first, form)
+    _open(page, second)
+    page.evaluate(SUBMIT, form_id)
+    expect(page.get_by_text(NOT_SENT).first).to_be_visible()
+    page.wait_for_timeout(300)
+    assert watched == []
+    _still_its_own(page, second)
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_form_saved_while_another_vault_is_opened_changes_its_own(page, admin, admin_creds, two, watched, form):
+    """The answer comes when the other one is open. The control is in it: the change is there, in the first vault."""
+    first, second = two
+    held = []
+    _login(page, admin_creds["username"], admin_creds["password"])
+    _open(page, first)
+    form_id, change = _fill(page, first, form)
+    page.route(f"**/vaults/{change[1]}", lambda r: held.append(r) if r.request.method != "GET" else r.continue_())
+    page.evaluate(SUBMIT, form_id)
+    route = _wait_for(page, held)
+    _open(page, second)
+    route.continue_()
+    expect(page.locator(".toast-success").first).to_be_visible(timeout=10000)
+    page.wait_for_timeout(300)
+    assert watched == [change]
+    _still_its_own(page, second)
+    now, other = (admin.get(f"/vaults/{v['id']}").json() for v in two)
+    assert other["name"] == second["name"] and other["has_password"] and not other["expire_files_after_days"]
+    kept = page.evaluate("(id) => state.getRememberedVaultPassword(id)", first["id"])
+    if form == "name":
+        assert now["name"] == "Another name" and kept == ONE
+    elif form == "password":
+        assert now["has_password"] and kept == NEW
+        page.evaluate("(id) => { openVault(id); }", first["id"])
+        page.wait_for_function("(id) => state.unlockedVaultId === id && state.currentVault.id === id", arg=first["id"])
+        assert page.evaluate("() => state.vaultPassword") == NEW
+    elif form == "no password":
+        assert not now["has_password"] and kept is None
+    else:
+        assert now["expire_files_after_days"] == 7 and kept == ONE
+
+
+@pytest.mark.parametrize("button", ["#edit-vault-info-btn", "#change-vault-password-btn", "#set-expiry-btn",
+                                    "#delete-vault-from-settings-btn"])
+def test_a_button_of_the_settings_is_for_the_vault_they_were_shown_for(page, admin_creds, two, watched, button):
+    first, second = two
+    _login(page, admin_creds["username"], admin_creds["password"])
+    _open(page, first)
+    page.click('[data-vault-tab="settings"]')
+    expect(page.locator(button)).to_be_visible()
+    _open(page, second)
+    page.evaluate("(b) => document.querySelector(b).click()", button)
+    expect(page.get_by_text(NOT_SENT).first).to_be_visible()
+    assert page.locator(".modal.active").count() == 0
+    assert watched == []
+
+
+@pytest.mark.parametrize("when", ["its vault is open", "pressed with another open", "answered with another open"])
+def test_the_storage_given_to_a_vault_is_that_vaults(page, admin, admin_creds, two, watched, when):
+    first, second = two
+    held = []
+    _login(page, admin_creds["username"], admin_creds["password"])
+    _open(page, first)
+    page.click('[data-vault-tab="info"]')
+    expect(page.locator("#vault-storage-editor")).to_be_visible(timeout=10000)
+    page.fill("#vault-storage-input", "3")
+    page.route(f"**/vaults/{first['id']}/storage",
+               lambda r: held.append(r) if r.request.method == "PUT" else r.continue_())
+    if when == "pressed with another open":
+        _open(page, second)
+    page.evaluate("() => document.getElementById('vault-storage-save-btn').click()")
+    if when == "pressed with another open":
+        expect(page.get_by_text(NOT_SENT).first).to_be_visible()
+        page.wait_for_timeout(300)
+        assert watched == []
+        return
+    route = _wait_for(page, held)
+    if when == "answered with another open":
+        _open(page, second)
+    route.continue_()
+    expect(page.get_by_text("Vault storage updated").first).to_be_visible(timeout=10000)
+    page.wait_for_timeout(300)
+    assert watched == [("PUT", f"{first['id']}/storage")]
+    _still_its_own(page, first if when == "its vault is open" else second)
+    assert admin.get(f"/vaults/{first['id']}").json()["size_limit"] == 3 * 1024 ** 3
+
+
+def test_late_storage_numbers_are_not_drawn_in_another_vault(page, admin_creds, two, watched):
+    first, second = two
+    held = []
+    _login(page, admin_creds["username"], admin_creds["password"])
+    page.route(f"**/vaults/{first['id']}/storage", lambda r: held.append(r))
+    _open(page, first)
+    page.click('[data-vault-tab="info"]')
+    route = _wait_for(page, held)
+    _open(page, second)
+    page.click('[data-vault-tab="info"]')
+    expect(page.locator("#vault-storage-editor")).to_be_visible(timeout=10000)
+    page.fill("#vault-storage-input", "2.5")
+    with page.expect_event("requestfinished", lambda q: q.url == route.request.url):
+        route.continue_()
+    page.wait_for_timeout(300)
+    expect(page.locator("#vault-storage-input")).to_have_value("2.5")
+    page.click("#vault-storage-save-btn")
+    expect(page.get_by_text("Vault storage updated").first).to_be_visible(timeout=10000)
+    assert watched == [("PUT", f"{second['id']}/storage")]
+
+
+@pytest.mark.parametrize("switched", [False, True], ids=["its vault is open", "another vault is open"])
+def test_the_vault_the_question_names_is_deleted(page, admin, admin_creds, two, watched, switched):
+    first, second = two
+    _login(page, admin_creds["username"], admin_creds["password"])
+    _open(page, first)
+    page.click('[data-vault-tab="settings"]')
+    page.click("#delete-vault-from-settings-btn")
+    expect(page.locator("#confirm-modal")).to_contain_text(f'Delete the vault "{first["name"]}"?')
+    if switched:
+        _open(page, second)
+    page.click("#confirm-modal-confirm-btn")
+    if switched:                    # its password is not at hand any more: it is asked for, by the vault's name
+        expect(page.locator("#confirm-modal")).to_contain_text(first["name"])
+        page.fill("#confirm-modal-input", ONE)
+        page.click("#confirm-modal-confirm-btn")
+    expect(page.get_by_text("Vault deleted successfully").first).to_be_visible(timeout=10000)
+    assert watched == [("POST", f"{first['id']}/delete")]
+    assert admin.get(f"/vaults/{first['id']}").status_code == 404
+    assert admin.get(f"/vaults/{second['id']}").status_code == 200
+
+
+# What is done to the things in a vault: how it is asked for, how the question is answered, what goes to the vault.
+YES = "#confirm-modal-confirm-btn"
+ITEMS = {
+    "new folder": ("() => { createFolder(); }", ("#confirm-modal-input", "Drafts"), YES, "POST", "/folders"),
+    "rename": ("(id) => { renameVaultItem(id, 'Plans', 'folder'); }", ("#rename-name-input", "Drafts"), "#rename-save",
+               "PUT", "/files/{id}/rename"),
+    "delete": ("(id) => { deleteVaultItem(id, 'Plans', 'folder'); }", None, YES, "POST", "/folders/{id}/delete"),
+    "delete several": ("(id) => { state.selectedFileIds.add(id); bulkDeleteFiles(); }", None, YES, "POST",
+                       "/folders/{id}/delete"),
+}
+
+
+@pytest.mark.parametrize("act", ITEMS)
+@pytest.mark.parametrize("switched", [False, True], ids=["its vault is open", "another vault is open"])
+def test_what_is_asked_about_a_vaults_things_is_done_there_or_nowhere(page, admin_creds, two, watched, act, switched):
+    first, second = two
+    ask, typed, yes, method, path = ITEMS[act]
+    _login(page, admin_creds["username"], admin_creds["password"])
+    _open(page, first)
+    page.evaluate(ask, first["folder"])
+    if typed:
+        page.fill(*typed)
+    expect(page.locator(yes)).to_be_visible()
+    if switched:
+        _open(page, second)
+    page.click(yes)
+    if switched:
+        expect(page.get_by_text(NOT_SENT).first).to_be_visible()
+        page.wait_for_timeout(300)
+        assert watched == []
+        _still_its_own(page, second)
+        return
+    expect(page.locator(".toast-success").first).to_be_visible(timeout=10000)
+    assert watched == [(method, first["id"] + path.format(id=first["folder"]))]
+
+
+def test_while_a_vault_asks_for_its_password_the_one_held_is_not_sent_to_it(page, admin_creds, two, watched):
+    first, second = two
+    _login(page, admin_creds["username"], admin_creds["password"])
+    _open(page, first)
+    page.evaluate("(id) => { openVault(id); }", second["id"])
+    expect(page.locator("#confirm-modal")).to_contain_text(f'Unlock "{second["name"]}"')
+    with page.expect_request(re.compile("/files/.*/info")):
+        page.evaluate("(id) => { copyFileHash(id, 'x'); }", second["folder"])
+    page.fill("#confirm-modal-input", OTHER)
+    page.click("#confirm-modal-confirm-btn")
+    page.wait_for_function("(id) => state.unlockedVaultId === id && state.currentVault.id === id", arg=second["id"])
+    _still_its_own(page, second)
+
+
+@pytest.mark.parametrize("why", ["its password is refused", "its files do not come"])
+def test_a_vault_that_does_not_open_gives_the_one_before_back_with_its_password(page, admin_creds, two, watched, why):
+    """Mutation: the vault on screen kept without its password (VAULT_ON_SCREEN): caught."""
+    first, second = two
+    _login(page, admin_creds["username"], admin_creds["password"])
+    _open(page, first)
+    if why == "its files do not come":
+        page.route(re.compile(f"/vaults/{second['id']}/files"),
+                   lambda route: route.fulfill(status=500, content_type="application/json", body='{"detail": "No."}'))
+        page.evaluate("([id, password]) => { state.rememberVaultPassword(id, password, 15); window.__opened = "
+                      "openVault(id).then(() => 'done'); }", [second["id"], second["password"]])
+    else:
+        page.evaluate("(id) => { window.__opened = openVault(id).then(() => 'done'); }", second["id"])
+        page.fill(".modal.active input[type=password]", "neither of them")
+        page.keyboard.press("Enter")
+    assert page.evaluate("() => window.__opened") == "done"
+    _still_its_own(page, first)
+    # And it goes on working: its files are asked for with its password, and come.
+    with page.expect_request(re.compile(f"/vaults/{first['id']}/files")) as asked:
+        assert page.evaluate("() => loadVaultFiles()") is True
+    assert asked.value.headers.get("x-vault-password") == ONE
+    expect(page.locator("#vault-files-table-body")).to_contain_text("Plans")
+    assert watched == []

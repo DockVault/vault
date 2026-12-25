@@ -541,7 +541,9 @@ def test_the_page_says_why_a_folder_was_kept_and_shows_what_is_left():
     """A 409 from a folder delete carries what happened: the folder was kept, some of its files may
     be gone. The page shows that message and reloads the listing; any other failure keeps the old
     generic message, and so does a file delete's."""
-    js = _function(APP_JS.read_text(encoding="utf-8"), "deleteVaultItem")
+    page = APP_JS.read_text(encoding="utf-8")
+    js = "".join(_function(page, n) for n in ("isOpenVault", "mayChangeVault", "vaultPasswordHeader",
+                                              "deleteVaultItem"))
     out = _node("""
 const said = []; let reloaded = 0; let answer = null;
 const state = { currentVault: { id: 'V', has_password: false } };

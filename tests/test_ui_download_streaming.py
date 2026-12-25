@@ -38,7 +38,7 @@ def test_a_standard_vault_download_streams_into_the_sink_not_a_whole_blob():
 
 def test_downloadFile_prefers_the_standard_streaming_path_when_policy_streams():
     body = _download_fn()
-    assert "!isZkVault(state.currentVault) && state.downloadSink === 'streaming'" in body
+    assert "!isZkVault(vault) && state.downloadSink === 'streaming'" in body
     assert "dvTryStandardStreamedDownload(" in body
     # The three outcomes are handled: under way (return), failed part-way (return, no fallback),
     # false -> re-fetch for the buffered path.

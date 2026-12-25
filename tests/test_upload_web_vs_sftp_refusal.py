@@ -738,8 +738,8 @@ def test_no_zero_knowledge_refusal_path_names_the_sftp_sync_path():
     # instead of blaming the browser, the same as the upload twin. (mutation: delete this branch ->
     # red.)
     assert "state.downloadSink === undefined" in closure
-    assert "isZkVault(state.currentVault)" in closure
-    tail = closure[closure.index("isZkVault(state.currentVault)"):]
+    assert "isZkVault(vault)" in closure
+    tail = closure[closure.index("isZkVault(vault)"):]
     zk_arm = tail[tail.index("?"):tail.index(":")]
     std_arm = tail[tail.index(":"):tail.index("showError", tail.index(":"))]
     assert "SFTP" not in zk_arm, "the zero-knowledge download refusal names SFTP"

@@ -45,7 +45,7 @@ PAGE = _between(APP, "const state = {", "\n};\n") + REQUESTS + _between(
     "loadVaultFiles", "_listVaultFiles", "filesTooLongHere", "filesTooLongSays", "filesStillComing", "filesPlaceSays",
     "listedHere", "backToTheListed",
     "filesSignature", "_freshFileWatch", "startVaultFileWatch", "stopVaultFileWatch", "refreshFilesIfChanged",
-    "coverVault", "uncoverVault", "openCoveredVault")) + _between(
+    "coverVault", "uncoverVault", "openCoveredVault", "vaultPasswordHeader")) + _between(
     APP, "let _leavingGone = null;", "\n// ---- An open vault whose password changed")
 
 PRELUDE = r"""
@@ -168,6 +168,31 @@ def test_the_old_password_is_sent_once_and_the_new_one_opens_the_vault():
     assert got["after"] == {"sent": ["new", "new"], "wrong": 1, "cover": {**then["cover"], "shown": NEITHER},
                             "drawn": ["plan.txt"], "resumed": [VAULT], "password": "new", "remembered": "new",
                             "field": "", "said": []}
+
+
+def test_a_vaults_password_is_held_for_that_vault_alone():
+    """Another vault opened, or asking for its own password: the one held is not its. Nor is one typed for a vault that
+    is not the open one any more. Mutation: held without its vault: caught."""
+    got = _node("""
+    await open('old');
+    const mine = vaultPasswordHeader(state.currentVault);
+    const plans = state.currentVault;
+    state.currentVault = { id: OTHER, name: 'Other', has_password: true };
+    state.currentVaultId = OTHER;
+    const there = [state.vaultPassword, state.vaultPasswordOf(OTHER), vaultPasswordHeader(state.currentVault)];
+    const of_plans = [state.vaultPasswordOf(VAULT), vaultPasswordHeader(plans)];
+    state.setVaultPassword('typed late', VAULT);
+    const late = [state.vaultPassword, state.vaultPasswordOf(OTHER)];
+    state.setVaultPassword('its own');
+    const own = [state.vaultPassword, state.vaultPasswordOf(VAULT)];
+    state.currentVault = null;
+    out({ mine, there, of_plans, late, own, none: state.vaultPassword });""")
+    assert got["mine"] == {"X-Vault-Password": "old"}
+    assert got["there"] == [None, None, {}]
+    assert got["of_plans"] == ["old", {"X-Vault-Password": "old"}]
+    assert got["late"] == [None, None]
+    assert got["own"] == ["its own", None]
+    assert got["none"] is None
 
 
 def test_a_wrong_password_in_the_cover_is_sent_once_and_the_cover_stays():
@@ -415,7 +440,8 @@ def test_every_request_into_a_vault_goes_where_a_refused_password_is_noticed():
         assert found == expected, plain
         assert len(plain) == sum(expected.values()) + resumed, plain
     downloads = strip_comments(_function("_downloadFile"))
-    assert downloads.count("await fetch(") == downloads.count("throw await _downloadRefusal(response, headers)") == 3
+    refusals = downloads.count("throw await _downloadRefusal(response, headers, vault)")
+    assert downloads.count("await fetch(") == refusals == 3
     assert "noteVaultRefusal(" in strip_comments(_function("_downloadRefusal"))
     assert "if (next.status === 401) await noteVaultRefusal(" in strip_comments(APP)
     assert "if (resp.status === 401) await noteVaultRefusal(" in strip_comments(_function("_fetchWhenFree"))
