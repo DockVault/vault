@@ -360,13 +360,17 @@ def test_the_page_leaves_out_what_would_be_empty_and_says_so_once():
     ({"soon": False, "held": {"why": "run dockvault.py audit accept-restore: not finished", "until": None}},
      "failed sign-ins wait: run dockvault.py audit accept-restore: not finished. No page", "within a day"),
     ({"soon": False}, "are being taken out since 12/20/2026, 8:00:00 AM.", "within a day"),
-], ids=["nothing-holds-it", "waits", "after-a-restore", "a-restore-not-finished", "cannot-tell"])
+    ({"soon": False, "waits": ["the audit log"], "old_settings": address_removal.OLD_SETTINGS.format(at="x")},
+     "Still to do: the audit log. An event written since this was turned on, at x UTC, holds an address, so a part of "
+     "this vault still runs with the old settings (.env). Restart all of it (python dockvault.py restart), if you have "
+     "not done so since then.", "within a day"),
+], ids=["nothing-holds-it", "waits", "after-a-restore", "a-restore-not-finished", "cannot-tell", "old-settings"])
 def test_settings_name_the_day_and_the_reason(state, says, never):
     """The page's own script, under Node. Mutations: "within a day" said all the same, and the reason left out:
     caught."""
     from test_settings_save_only_changes import _LEVELS, _node
     answer = {"kept": False, "since": "2026-12-20T08:00:00Z", "fresh": False, "cleared_at": None, "held": None,
-              "waits": [], "beyond": None, **state}
+              "waits": [], "old_settings": None, "beyond": None, **state}
     got = _node(_LEVELS + f"""
 const card = document.createElement('div'); card.id = 'recording-no-addresses'; document.body.appendChild(card);
 server['/settings/recording'].addresses = {json.dumps(answer)};

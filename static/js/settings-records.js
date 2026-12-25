@@ -134,6 +134,8 @@
             said.appendChild(el('p', null, 'The addresses it stored before are being taken out' +
                 (state.since ? ` since ${when(state.since)}` : '') +
                 (waits || (state.soon ? ', within a day.' : '.'))));
+            // That a part of the vault still writes addresses, and what to do about it.
+            if (state.old_settings) said.appendChild(el('p', null, state.old_settings));
             // What a restore, or a chain that does not check out, holds back: why, and until when.
             if (state.held) {
                 said.appendChild(el('p', null, 'Those in events, security alerts and failed sign-ins wait' +

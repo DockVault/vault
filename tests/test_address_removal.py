@@ -50,6 +50,7 @@ pytestmark = pytest.mark.unit
 
 V4, V6 = "203.0.113.77", "2001:db8:aa:bb::1"
 PLACE = "place-" + "0a" * 16
+FAR_OFF = datetime(2099, 1, 2, 3, 4)
 
 
 class Cache:
@@ -751,6 +752,65 @@ def test_the_log_is_looked_through_for_one_address_left_before_gone_is_said(env,
     assert failures(env.verify()) == []
 
 
+def _server_removals_told(env):
+    return [facts for event, facts in env.removal_told if event == "completed"]
+
+
+@pytest.mark.parametrize("beside", [None, FAR_OFF], ids=["alone", "beside-one-far-ahead"])
+def test_a_part_that_still_runs_with_the_old_settings_is_named_and_the_administrators_are_told_once(env, beside):
+    """An SFTP server in a container of its own that kept its old .env: one event an hour. One may be of the moment of
+    the restart; from the second on Settings and the log say what is so and what to do. Mutations: said at the first or
+    never, and a notice for each removal, as before: caught."""
+    _asked(env)
+    if beside:
+        env.put(beside, ip_address=None)
+    said, removals = [], []
+    for _ in range(16):
+        env.put(env.clock(), ip_address=V4)
+        _quarter_hours(env, 4)
+        assert status(env)["cleared_at"] is None
+        removals.append(len(_requests(env)))
+        said.append(status(env)["old_settings"])
+    assert removals[-1] >= 5
+    for asked, words in zip(removals, said):                              # the first is the switch's own
+        assert (words is not None) is (asked >= 3), (asked, words)
+    warned = [line for line in env.said if "old settings" in line]
+    assert len(warned) == removals[-1] - 2 and warned[-1] == f"Warning: KEEP_NO_ADDRESSES: {said[-1]}"
+    at = datetime.fromisoformat(said[-1].split(", at ")[1].split(" UTC")[0])
+    assert timedelta() < env.clock() - at < timedelta(hours=5)
+    assert "Restart all of it (python dockvault.py restart)" in said[-1] and "old settings" not in gone.start_line(
+        status(env))
+    _said_gone_once_it_is(env)                                            # restarted: no such event any more
+    assert status(env)["old_settings"] is None and len(_server_removals_told(env)) == 1
+
+
+def test_the_administrators_are_told_again_only_when_the_switch_was_turned_on_again(env):
+    """And of a removal an administrator asked for each time (tests/test_audit_value_removal.py)."""
+    _asked(env)
+    _said_gone_once_it_is(env)
+    assert len(_server_removals_told(env)) == 1
+    switch(env, False)
+    start(env)
+    env.put(env.clock(), ip_address=V4)
+    switch(env, True)
+    start(env)
+    _said_gone_once_it_is(env)
+    assert len(_requests(env)) == 2 and len(_server_removals_told(env)) == 2
+
+
+def test_events_a_wrong_clock_dated_ahead_blame_no_part_of_the_vault(env):
+    """They go one after the other as their time comes, each by a removal the look asks for, though nothing writes an
+    address any more. Mutation: every removal the look asks for counted: caught."""
+    _asked(env)
+    for hours in (6, 10, 14, 18):
+        env.put(env.clock() + timedelta(hours=hours), ip_address=V4)
+    for _ in range(4 * 30):
+        _quarter_hours(env, 1)
+        assert status(env)["old_settings"] is None
+    assert status(env)["cleared_at"] and _holding_one(env) == [] and len(_requests(env)) >= 4
+    assert not any("old settings" in line for line in env.said)
+
+
 def test_a_row_written_late_into_an_hour_already_gone_through_goes_too(env):
     """One a process held on to: its hour lies behind the removal, and is one the chain still takes late rows of. One
     more removal is enough."""
@@ -770,9 +830,6 @@ def _with_no_time(env, **values):
         db.query(AuditLog).filter(AuditLog.id == row_id).update({AuditLog.timestamp: None})
         db.commit()
     return row_id
-
-
-FAR_OFF = datetime(2099, 1, 2, 3, 4)
 
 
 @pytest.mark.parametrize("ahead, undated, waits", [

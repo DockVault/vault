@@ -1634,7 +1634,9 @@ part of one. What that changes:
   setup messages of a call carry the browsers' own addresses from one browser to the other through the vault and its
   cache, which stores them nowhere.
 - `system_settings` holds the row `address_keeping`: whether addresses are kept, since when, and how far the removal of
-  those stored before has come: which removal the server asked for, and what holds it up. No person's data.
+  those stored before has come: which removal the server asked for, what holds it up, how many more it asked for because
+  of an event written since, with the time of the last such event, and the first and the last time of the events dated
+  ahead. No person's data.
 - `audit_logs` holds a row for each change of the setting (`address_keeping_changed`), and
   `audit_value_removals` one for the removal of the addresses recorded before, asked for by the server itself.
 

@@ -910,6 +910,7 @@ def _note_waiting(session_factory, request_id, why: Optional[str]) -> None:
 
 def run_job(p):
     """The pruner's audit_value_removal job. Returns a retention.JobResult (the rows changed, as cleared)."""
+    from app.core import address_removal
     from app.core import audit_chain_erase
     from app.core import retention
     ai = _ai()
@@ -939,15 +940,16 @@ def run_job(p):
             if outcome in (REWRITTEN, SCANNED) and done is None:
                 continue
             if done is not None:
-                finished.append(done)
+                finished.append((st.view.requests[seq].get("by"), done))
             break
         if seq not in st.view.pending_requests():
             for kept in (_cursors, _kept_rows, _kept_days):
                 kept.pop(_cursor_key(st, seq), None)
     if findings:
         ai.report_failures(st, p.session_factory, findings)
-    for done in finished:
-        tell_administrators("completed", done)
+    for by, done in finished:
+        if by != "server" or address_removal.first_to_tell(p):
+            tell_administrators("completed", done)
     if finished:
         audit_chain_erase.vacuum(engine, tables=VACUUM_TABLES)
     return result

@@ -162,7 +162,7 @@ def jobs(full, monkeypatch):
     monkeypatch.setitem(audit_integrity.state().view.requests, 1, {})
     monkeypatch.setattr(audit_rewrite, "removal_scope", lambda detail: (None, NOW))
     asked = []
-    monkeypatch.setattr(gone, "_ask_for_a_removal", lambda p, st: (asked.append(1), gone.AUDIT_WAITS)[1])
+    monkeypatch.setattr(gone, "_ask_for_a_removal", lambda p, st, *found: (asked.append(1), gone.AUDIT_WAITS)[1])
     said = []
     monkeypatch.setattr(retention, "_say", said.append)
     with sessions() as db:

@@ -62,6 +62,11 @@ CHAIN_STOPPED = ("the audit log's integrity chain does not check out ({kind}); t
 DATED_AHEAD = ("{rows} events of the activity log dated ahead, the latest {latest} UTC: each goes once its time has "
                "come, and the hardening guide says what to do where that is far off")
 UNDATED = "{rows} events of the activity log with no time: the hardening guide says what to do"
+# From the second such event on (_ask_for_a_removal), in Settings and in the log. Never at a start: that may be the one
+# it asks for.
+OLD_SETTINGS = ("An event written since this was turned on, at {at} UTC, holds an address, so a part of this vault "
+                "still runs with the old settings (.env). Restart all of it (python dockvault.py restart), if you "
+                "have not done so since then.")
 AUDIT_WAITS = "the audit log's addresses are being taken out"
 LOOK_NOT_ENDED = "the last look through the activity log for one left did not end in its time, and is tried again"
 STORED_WAITS = "sessions, counts and notices are being gone through"
@@ -198,7 +203,8 @@ def status(db) -> dict:
     """{"kept": bool} for the Settings page; and in a vault that keeps none: ``since``, ``fresh`` (it never kept any),
     ``cleared_at`` (None until what was stored before is gone), ``held`` (why nothing recorded changes now and until
     when, _why_held, or None), ``waits`` (what it still waits for besides, in words), ``soon`` (nothing holds it up: it
-    is done within a day) and ``beyond`` (what is left to whoever runs the cache, in words, or None)."""
+    is done within a day), ``old_settings`` (that a part of the vault still writes addresses, in words, or None) and
+    ``beyond`` (what is left to whoever runs the cache, in words, or None)."""
     if addresses.keeps_addresses():
         return {"kept": True}
     value = recorded(db) or {}
@@ -215,7 +221,27 @@ def status(db) -> dict:
         soon = back is not None and not held and not waits
     return {"kept": False, "since": value.get("since"), "fresh": bool(value.get("fresh")),
             "cleared_at": value.get("cleared_at"), "held": held, "waits": waits, "soon": soon,
+            "old_settings": None if value.get("cleared_at") else _old_settings(value),
             "beyond": CACHE_UNSEEN + "." if (value.get("cache") or {}).get("unseen") else None}
+
+
+def _old_settings(value: dict) -> Optional[str]:
+    """What the record ``value`` says of a part of the vault that still writes addresses, or None. One such event may be
+    of the moment the vault was restarted in."""
+    if int(value.get("again") or 0) < 2:
+        return None
+    return OLD_SETTINGS.format(at=str(value.get("again_at"))[:16].replace("T", " "))
+
+
+def first_to_tell(p) -> bool:
+    """Whether the administrators are still to be told that a removal the server asked for by itself is complete: of
+    the first since the switch went on, however many it asks for."""
+    with p.transaction() as db:
+        value = recorded(db)
+        if value is None or value.get("keeps"):
+            return True
+        _note(db, told=True)
+        return not value.get("told")
 
 
 def start_line(state: dict) -> Optional[str]:
@@ -770,20 +796,48 @@ def _audit_log(p) -> Optional[str]:
     return AUDIT_WAITS
 
 
-def _ask_for_a_removal(p, st) -> str:
+def _ask_for_a_removal(p, st, found: Optional[datetime] = None, ahead: Optional[list] = None) -> str:
     """Ask for a removal of the audit log's addresses unless one stands that is not over, and keep in the record which
     it is, in the transaction of its request seal. While the switch is not in the chain yet nothing is asked: the next
-    pass's sealing puts it there."""
+    pass's sealing puts it there. ``found``: the time of the event for which the look asks, ``ahead``: _dated_ahead as
+    it is now. The record counts those that a part of the vault wrote with the old settings; the second says so."""
     from app.core import audit_integrity as ai
     from app.core import audit_value_removal as removal
+    from app.core import retention
+    warning = None
     with ai.ChainWriter(ai._engine_of(p.session_factory), st) as w:
         value = recorded(w.db) or {}
         seq = removal.asked_for_no_addresses(w.st.view, value.get("asked"))
         if not value.get("keeps", True) and (seq is None or seq in w.st.view.finals):
             asked = removal.request_no_addresses(w)
             if asked is not None:
-                _note(w.db, removal=True, asked=asked["id"])
+                changes = {"removal": True, "asked": asked["id"]}
+                if found is not None:
+                    changes["ahead"] = ahead
+                    if _written_since(value, found):
+                        changes.update(again=int(value.get("again") or 0) + 1, again_at=_iso(found))
+                        warning = _old_settings(changes)
+                _note(w.db, **changes)
+    if warning:
+        retention._say(f"Warning: KEEP_NO_ADDRESSES: {warning}")
     return AUDIT_WAITS
+
+
+def _dated_ahead(db, now: datetime) -> Optional[list]:
+    """The first and the last time of the events dated after this hour, whatever they hold, or None."""
+    from sqlalchemy import func
+    from app.core import audit_value_removal as removal
+    from app.core.models import AuditLog as A
+    first, last = db.query(func.min(A.timestamp), func.max(A.timestamp)).filter(
+        A.timestamp >= removal.scope_end(now)).one()
+    return [_iso(first), _iso(last)] if first is not None else None
+
+
+def _written_since(value: dict, at: datetime) -> bool:
+    """Whether an event of ``at`` was written since the switch went on, as far as its time tells: one that the last look
+    saw dated ahead, by a clock that was wrong, is an old one whose time has come."""
+    ahead = value.get("ahead") or ["~", ""]
+    return str(value.get("since") or "") <= _iso(at) and not ahead[0] <= _iso(at) <= ahead[1]
 
 
 _LOOK_SECONDS = 300                               # as long as an ANALYZE of the same table may take
@@ -801,18 +855,22 @@ def _audit_rows_left(p) -> List[str]:
     st = ai.state()
     try:
         with p.transaction() as db:
-            seq = removal.asked_for_no_addresses(st.view, (recorded(db) or {}).get("asked"))
+            value = recorded(db) or {}
+            seq = removal.asked_for_no_addresses(st.view, value.get("asked"))
             if seq is None:
                 return [AUDIT_WAITS]
             if db.get_bind().dialect.name == "postgresql":
                 db.execute(text(f"SET LOCAL statement_timeout = {_LOOK_SECONDS * 1000}"))
             left = removal.address_left(db, st.view, p.now, removal_scope(st.view.requests[seq])[1])
+            ahead = _dated_ahead(db, p.now)
+            if left.at is None and value.get("ahead") != ahead:
+                _note(db, ahead=ahead)
     except DBAPIError as exc:
         if _pgcode(exc) != "57014":                                                # statement_timeout ran out
             raise
         retention._say(f"Warning: KEEP_NO_ADDRESSES: {LOOK_NOT_ENDED}")
         return [LOOK_NOT_ENDED]
-    return [_ask_for_a_removal(p, st)] if left.at is not None else _unreached(left)
+    return [_ask_for_a_removal(p, st, left.at, ahead)] if left.at is not None else _unreached(left)
 
 
 def _unreached(left) -> List[str]:
