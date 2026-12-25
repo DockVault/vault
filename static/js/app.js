@@ -4096,7 +4096,10 @@ function beginSecondFactor(data) {
         // An account that holds passkeys and sets a factor up all the same is told why.
         const again = data.set_up_again;
         const why = (typeof again === 'string' && Object.prototype.hasOwnProperty.call(_SET_UP_AGAIN, again))
-            ? _SET_UP_AGAIN[again] : '';
+            ? _SET_UP_AGAIN[again]
+            : data.passkey_signs_in === true && canMake
+            ? 'You have a passkey for this vault already. Where you can use it, go back and press "Sign in with a '
+                + 'passkey": it signs you in with nothing to set up.' : '';
         if (kinds.includes('passkey') && (canMake || !kinds.includes('totp'))) {
             // passkey_required false: no role asks for a passkey, it is one way to set the second factor up.
             renderPasskeyEnrollment(box, { preAuthToken: pre, password: pw, authenticatorToo: kinds.includes('totp'),

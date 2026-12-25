@@ -99,6 +99,23 @@ out(opened);
     assert got[len(WHY):] == [["authenticator", ""]] * 6, got
 
 
+def test_whoever_has_a_passkey_already_is_told_that_it_goes_straight_in():
+    """A vault that begins to demand a second factor sends the password to a set-up, and the passkey its owner took from
+    the offer goes in without one. Said only where this browser could use it, and not in place of another reason."""
+    got = sign_in_node(r"""
+const held = (more) => beginSecondFactor(Object.assign({ pre_auth_token: 'held-1', enrollment_required: true,
+    enrollment_methods: ['totp'] }, more));
+held({ passkey_signs_in: true });
+held({ passkey_signs_in: true, set_up_again: 'passkeys_turned_off' });
+held({ passkey_signs_in: false });
+Passkeys.supported = () => false;
+held({ passkey_signs_in: true });
+out(opened.map((o) => o[1]));
+""")
+    assert 'press "Sign in with a passkey": it signs you in with nothing to set up.' in got[0], got
+    assert got[1:] == [WHY["passkeys_turned_off"], "", ""], got
+
+
 def test_every_reason_the_server_can_give_has_its_words_on_the_page():
     """The reasons are the PASSKEYS_* values of app/core/webauthn_settings.py; each is a key of the page's table, and
     the table holds nothing else."""

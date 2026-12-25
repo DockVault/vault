@@ -25,6 +25,7 @@ class SignInStep(BaseModel):
     pre_auth_token: str
     username: str = ""                       # with stage password only
     set_up_again: str = ""                   # why an account that has passkeys sets a factor up
+    passkey_signs_in: bool = False           # it sets one up only after the password: its passkey goes straight in
     passkey_required: bool = False           # where the sign-in asks for one
 
 

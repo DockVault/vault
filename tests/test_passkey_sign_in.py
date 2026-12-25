@@ -286,6 +286,26 @@ def test_where_a_factor_is_demanded_the_offered_passkey_becomes_it_at_its_first_
     assert h.sign_in(auth, sign_count=2)[0] == 200 and len(told) == 1
 
 
+def test_sent_to_a_set_up_by_the_password_the_person_is_told_that_the_passkey_goes_in(monkeypatch):
+    """Only after the password, which somebody else may have typed, is anything said of the account; and not where a
+    passkey does not serve (the administration on demand) or is not the whole sign-in."""
+    from app.core import admin_run
+    from app.services import sign_in
+    h, alice, auth, row, told = _an_offered_key(monkeypatch)
+
+    def held(methods=("pwd",), **more):
+        step = sign_in.begin_pending(h.db, sign_in.SignInResult(alice, list(methods), "203.0.113.9"), "second_factor",
+                                     **{"enrollment_required": True, **more})
+        return step.body.get("passkey_signs_in")
+    assert held() is True
+    assert held(methods=("idp",)) is None and held(enrollment_required=False) is None
+    row.discoverable = False
+    assert held() is None
+    row.discoverable = True
+    monkeypatch.setattr(admin_run, "code_always_asked", lambda: True)
+    assert held() is None
+
+
 @pytest.mark.parametrize("why", ["nothing is demanded", "an ordinary passkey", "a code is asked for already"])
 def test_a_passkey_sign_in_changes_no_passkey_otherwise(monkeypatch, why):
     from app.core.models import SecondFactorEnrollment

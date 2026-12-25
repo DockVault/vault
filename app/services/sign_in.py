@@ -706,8 +706,10 @@ def begin_pending(db, result: SignInResult, stage: str, *, enrollment_required: 
     the account's role must hold one (True), or the passkey is one way to meet the second factor asked for (False).
     """
     from app.api import api_server as api
+    from app.core import admin_run
     if stage not in STAGES:
         raise ValueError(f"not a pending stage: {stage!r}")
+    codes_only = admin_run.code_always_asked()
     user = result.user
     # In the account's turn, in one transaction: the sign-in judged again, the pending login it continued spent,
     # the new one written.
@@ -764,6 +766,9 @@ def begin_pending(db, result: SignInResult, stage: str, *, enrollment_required: 
         why = api._why_a_factor_is_set_up_again(db, user)
         if why:
             body["set_up_again"] = why
+        elif PASSWORD in result.methods and not codes_only and api._passkeys_that_sign_in_alone(db, user):
+            # Whoever took the offer of a passkey is sent here by the password only: the passkey itself goes in.
+            body["passkey_signs_in"] = True
     if passkey_required is not None:
         body["passkey_required"] = bool(passkey_required)
     return PendingStep(stage=stage, body=body)
