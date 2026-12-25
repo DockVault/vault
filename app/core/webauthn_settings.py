@@ -605,11 +605,13 @@ def only_a_passkey(db) -> dict:
 # no passkeys (run for a while after going back to it) left them as they were, though the account's second factor
 # was taken from it for a reason (a lost device, an account taken over). A passkey made before the reset the
 # account has not answered yet is retired as of that reset; one made after it (its answer) is left. An account
-# with no reset has no such moment: nothing is earlier than it, and nothing of that account is touched.
+# with no reset has no such moment: nothing is earlier than it, and nothing of that account is touched. Nor is a
+# passkey its owner took from the offer: an administrator who removes the one passkey that was asked for sets the same
+# mark and leaves that one on purpose, and no release that keeps such passkeys resets a factor and leaves them.
 RETIRE_PASSKEYS_FROM_BEFORE_A_RESET = (
     "UPDATE webauthn_credentials SET retired_at = "
     "(SELECT u.second_factor_reset_at FROM users u WHERE u.id = webauthn_credentials.user_id) "
-    "WHERE retired_at IS NULL AND created_at < "
+    "WHERE retired_at IS NULL AND asked_after_password IS NOT FALSE AND created_at < "
     "(SELECT u.second_factor_reset_at FROM users u WHERE u.id = webauthn_credentials.user_id)"
 )
 # The same from the record of the reset. The mark above is gone once the account set a factor up again (the earlier
@@ -634,11 +636,14 @@ RETIRE_PASSKEYS_FROM_BEFORE_A_RECORDED_RESET = (
 )
 
 
+def role_is_named(user) -> bool:
+    """Whether the rule that a role must hold a passkey names ``user``'s role, lifted for the account or not."""
+    return mode() == REQUIRED_FOR_ROLES and role_name(user) in required_roles()
+
+
 def _role_rule_names(user) -> bool:
     """Whether the rule that a role must hold a passkey names ``user``'s role, and was not lifted for the account."""
-    if getattr(user, "passkey_requirement_cleared_at", None) is not None:
-        return False
-    return mode() == REQUIRED_FOR_ROLES and role_name(user) in required_roles()
+    return getattr(user, "passkey_requirement_cleared_at", None) is None and role_is_named(user)
 
 
 def must_hold(user) -> bool:
@@ -651,7 +656,7 @@ def must_hold(user) -> bool:
 
 # The server's operator may lift a role's requirement for one account (a person whose browser cannot make a
 # passkey): ``passkey_requirement_cleared_at``. It is for that account as it stands: it ends when the account adds
-# a passkey (it then meets the requirement like anyone) and when its role changes (what was lifted was that
+# a passkey that is asked for after the password (it then meets the requirement like anyone) and when its role changes (what was lifted was that
 # role's requirement; a user later made an administrator is not exempt from what administrators owe). The
 # operator can put it back. The person and the administrators are told of each, and administrators see who is
 # exempt on the Sign-in page and on the Users page.

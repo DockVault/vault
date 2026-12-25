@@ -89,6 +89,9 @@ def test_passkeys_from_before_a_reset_the_account_has_not_answered_are_retired_a
     before.created_at, after.created_at, others.created_at, already.created_at = earlier, later, earlier, earlier
     at_once = _passkey(db, lost)                         # made at the very moment of the reset: not from before it
     at_once.created_at = reset_at
+    # Left on purpose when an administrator removed the one passkey that was asked for: the same mark, no reset.
+    offered = _passkey(db, lost)
+    offered.created_at, offered.asked_after_password = earlier, False
     db.commit()
     for _ in range(2):                                   # run at every start: a second run changes nothing
         db.execute(sa.text(wss.RETIRE_PASSKEYS_FROM_BEFORE_A_RESET))
@@ -98,16 +101,17 @@ def test_passkeys_from_before_a_reset_the_account_has_not_answered_are_retired_a
         assert before.retired_at == reset_at
         assert after.retired_at is None and others.retired_at is None and already.retired_at == datetime(2026, 11, 1)
         db.refresh(at_once)
-        assert at_once.retired_at is None
-    assert S._passkey_counts(db, [lost.id, fine.id]) == {lost.id: 2, fine.id: 1}
+        db.refresh(offered)
+        assert at_once.retired_at is None and offered.retired_at is None
+    assert S._passkey_counts(db, [lost.id, fine.id]) == {lost.id: 3, fine.id: 1}
     # It is among the statements the server runs at start, after the table has its columns.
     source = inspect.getsource(S)
     assert source.count("_RETIRE_PASSKEYS_FROM_BEFORE_A_RESET,") == 1
     assert source.index("ADD COLUMN IF NOT EXISTS attested") < source.index("_RETIRE_PASSKEYS_FROM_BEFORE_A_RESET,")
-    # And after the column it reads: a database from before that column existed gets it in the same start, and
-    # the statement would fail (and the start report itself as incomplete) if it came first.
-    assert source.index("ADD COLUMN IF NOT EXISTS second_factor_reset_at") < source.index(
-        "_RETIRE_PASSKEYS_FROM_BEFORE_A_RESET,")
+    # And after the columns it reads: a database from before they existed gets them in the same start, and the
+    # statement would fail (and the start report itself as incomplete) if it came first.
+    for column in ("second_factor_reset_at", "asked_after_password"):
+        assert source.index(f"ADD COLUMN IF NOT EXISTS {column}") < source.index("_RETIRE_PASSKEYS_FROM_BEFORE_A_RESET,")
 
 
 def _change(db, user, kind, applied_at, status="made"):
@@ -218,17 +222,20 @@ def test_an_administrators_removal_of_the_only_passkey_marks_the_account_before_
 
 
 def test_the_statement_fails_on_a_database_that_has_not_got_the_column_yet(S):
-    """Why the order matters, shown: on a users table from before the reset column, the statement is an error."""
+    """Why the order matters, shown: on tables from before either column, the statement is an error."""
     from app.core import webauthn_settings as wss
     engine = sa.create_engine("sqlite://")
     with engine.begin() as con:
         con.execute(sa.text("CREATE TABLE users (id TEXT PRIMARY KEY)"))
         con.execute(sa.text("CREATE TABLE webauthn_credentials (id TEXT PRIMARY KEY, user_id TEXT, created_at TEXT, "
                             "retired_at TEXT)"))
-        with pytest.raises(sa.exc.OperationalError):
+    for missing in ("ALTER TABLE users ADD COLUMN second_factor_reset_at TEXT",
+                    "ALTER TABLE webauthn_credentials ADD COLUMN asked_after_password BOOLEAN"):
+        with engine.begin() as con, pytest.raises(sa.exc.OperationalError):
             con.execute(sa.text(wss.RETIRE_PASSKEYS_FROM_BEFORE_A_RESET))
+        with engine.begin() as con:
+            con.execute(sa.text(missing))
     with engine.begin() as con:
-        con.execute(sa.text("ALTER TABLE users ADD COLUMN second_factor_reset_at TEXT"))
         con.execute(sa.text(wss.RETIRE_PASSKEYS_FROM_BEFORE_A_RESET))
     engine.dispose()
 

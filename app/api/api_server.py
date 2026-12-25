@@ -15761,6 +15761,10 @@ async def passkey_register_options(
     # From the card after a sign-in. Its ticket stands in for the proof; where it is over, the proof is asked as at any
     # registration, and the passkey is still the one the card promised: used, and not asked for after the password.
     from_offer = pending is None and body.offer_ticket is not None
+    if from_offer and not _passkey_asked_is_the_owners(db, user):
+        # The role changed, or a rule came, since the card was shown: every passkey of theirs would be asked for.
+        raise HTTPException(status_code=409, detail="This offer is no longer for your account. Add a passkey under "
+                                                    "Your account.")
     if from_offer and _passkey_offer_stands_in(db, user, request, body.offer_ticket):
         hash_slots.let_go()                        # the sign-in a moment ago is the proof: no password is checked
     elif pending is None:
@@ -15885,13 +15889,15 @@ async def passkey_register_verify(
     # the requirement that asked for it, and the passkey a role must hold is held now (its grace is over; should
     # the account's last passkey leave it later, the time to set one up starts again, as for a new requirement).
     # Cleared after the commit, the mark read back could be that of a reset that came in between: its own.
-    if getattr(user, "second_factor_reset_at", None) is not None:
-        user.second_factor_reset_at = None
-    if getattr(user, "passkey_required_since", None) is not None:
-        user.passkey_required_since = None
-    # ...and a requirement the server's operator lifted for the account (its browser could make no passkey) is
-    # no longer needed: the account meets the requirement like anyone, and owes it again should the key go.
-    webauthn_settings.end_lifting(user)
+    # A key that is not asked for after the password is no factor and meets nothing: every mark stays.
+    if asked is not False:
+        if getattr(user, "second_factor_reset_at", None) is not None:
+            user.second_factor_reset_at = None
+        if getattr(user, "passkey_required_since", None) is not None:
+            user.passkey_required_since = None
+        # ...and a requirement the server's operator lifted for the account (its browser could make no passkey) is
+        # no longer needed: the account meets the requirement like anyone, and owes it again should the key go.
+        webauthn_settings.end_lifting(user)
     # A second factor of the person's own changed: the devices of their sign-ins that have ended get no more
     # notices (app/core/push_notices.py), in this transaction.
     from app.core import push_notices
@@ -15986,9 +15992,11 @@ async def rename_my_passkey(
 
 def _passkey_asked_is_the_owners(db, user) -> bool:
     """Whether ``user`` decides whether a passkey is asked for after the password: the account signs in with a password
-    of its own, and no rule asks for every key it holds (webauthn_settings.every_key_is_asked_for)."""
+    of its own, and no rule asks for every key it holds (webauthn_settings.every_key_is_asked_for), nor would on the day
+    a requirement that was lifted for this account applies again."""
     from app.core import webauthn_settings
-    return sign_in.has_a_password_it_can_type(user) and not webauthn_settings.every_key_is_asked_for(db, user)
+    return (sign_in.has_a_password_it_can_type(user) and not webauthn_settings.every_key_is_asked_for(db, user)
+            and not webauthn_settings.role_is_named(user))
 
 
 def _passkey_asked_refusal(db, user, row, asked: bool) -> Optional[str]:

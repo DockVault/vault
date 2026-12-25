@@ -184,6 +184,62 @@ def test_a_holder_who_becomes_an_administrator_is_asked_for_it(monkeypatch):
     assert o.factors().owed_after_password is True
 
 
+def test_where_the_requirement_of_the_role_was_lifted_nothing_is_offered(monkeypatch):
+    """The server's operator lifted it for somebody whose browser could make no passkey. A passkey taken from the card
+    ended the lifting, so every passkey was asked for, and the password alone signed in nowhere any more."""
+    from app.core import webauthn_settings
+    o = Offered(monkeypatch, passkey_requirement_cleared_at=datetime(2026, 11, 20), passkey_required_since=None)
+    ticket = o.ask()["ticket"]                                                # no rule names the role yet
+    status, started = o.begin(ticket)
+    assert status == 200
+    second = o.ask(sign_in="two")["ticket"]
+    monkeypatch.setattr(webauthn_settings, "mode", lambda: webauthn_settings.REQUIRED_FOR_ROLES)
+    monkeypatch.setattr(webauthn_settings, "required_roles", lambda: ("user",))
+    assert o.ask(sign_in="three") == {"offer": False}
+    status, refused = o.begin(second, current_password="pw")
+    assert status == 409 and "no longer for your account" in refused["detail"]
+    # One begun before the rule came is stored as what the card said, and the lifting stands.
+    status, shown = o.finish(started)
+    assert status == 201 and shown["asked_after_password"] is False
+    assert o.person.passkey_requirement_cleared_at is not None and o.factors().owed_after_password is False
+    assert _listed(o)[0]["asked_switch"] is False
+
+
+def test_a_passkey_that_is_not_asked_for_is_no_answer_to_a_reset(monkeypatch):
+    reset = datetime.utcnow() - timedelta(hours=1)
+    o = Offered(monkeypatch, second_factor_reset_at=reset)
+    status, started = o.begin("0" * 64, current_password="pw")
+    assert status == 200 and o.finish(started)[0] == 201
+    assert o.h.rows()[-1].asked_after_password is False and o.person.second_factor_reset_at == reset
+    assert o.S._second_factor_to_set_up_again(o.h.db, o.person) is True
+    # The one a sign-in asks for answers it, as before.
+    assert o.h.register()[0] == 201 and o.person.second_factor_reset_at is None
+
+
+def test_a_ticket_brought_to_a_held_sign_in_changes_nothing(monkeypatch):
+    """The vault demands a second factor and the sign-in is held until one is set up. A passkey made there is that
+    factor, and is asked for from then on, whatever the request says of an offer."""
+    o = Offered(monkeypatch)
+    S = o.S
+    ticket = o.ask()["ticket"]
+    monkeypatch.setattr(S, "_second_factor_effective", lambda db, user, **kw: {"required": True, "in_effect": True})
+    pending = types.SimpleNamespace(id=uuid.uuid4(), user_id=o.person.id, enrollment_required=True)
+    monkeypatch.setitem(S.app.dependency_overrides, S.get_enrolling_principal, lambda: (o.person, pending))
+    for name in ("refuse_a_passkey_at_the_administrations_hold", "refuse_a_factor_the_sign_in_could_not_finish",
+                 "refuse_enrollment_before_the_accounts_factor"):
+        monkeypatch.setattr(S.sign_in, name, lambda *a, **kw: None)
+    monkeypatch.setattr(S.sign_in, "SignInResult", lambda *a, **kw: None)
+    for name in ("methods_so_far", "provider_of", "provider_mfa_of", "ended_of"):
+        monkeypatch.setattr(S.sign_in, name, lambda pending: [])
+    monkeypatch.setattr(S.sign_in, "finish", lambda db, result: S.sign_in.PendingStep(stage="x", body={}))
+    status, started = o.begin(ticket)
+    assert status == 200
+    assert started["options"]["publicKey"]["authenticatorSelection"].get("authenticatorAttachment") is None
+    status, body = o.finish(started)
+    assert status == 201 and body["passkey"]["asked_after_password"] is True, body
+    assert o.h.rows()[-1].asked_after_password is None and o.factors().owed_after_password is True
+
+
 # --------------------------------------------------------------------------- the ticket
 
 def test_the_ticket_is_given_once_for_each_sign_in(monkeypatch):

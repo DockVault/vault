@@ -94,6 +94,8 @@ def for_account(db, user) -> bool:
             and not getattr(user, "_is_temp_session", False)
             and sign_in.has_a_password_it_can_type(user)
             and not webauthn_settings.every_key_is_asked_for(db, user)
+            # ...nor would, the day a requirement that was lifted for this account applies again.
+            and not webauthn_settings.role_is_named(user)
             and sso_freshness.held_to_a_provider(db, user) is None
             and not active_factors(db, user.id).owed_after_password)
 
