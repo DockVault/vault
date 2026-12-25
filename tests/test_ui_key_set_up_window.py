@@ -197,7 +197,7 @@ def test_the_buttons_are_in_sight_on_a_low_screen(page: Page, opened, skin, size
 
 @pytest.mark.parametrize("skin, size", [("v1", "desktop"), ("v2", "desktop"), ("v1", "phone"), ("v2", "phone")])
 def test_the_place_it_names_is_there(page: Page, opened, person, skin, size):  # noqa: F811
-    """Where the rest can be done later, as the window says it: for somebody with a photo, whose initials nobody sees."""
+    """Where the rest can be done later, as the window says it: also for somebody with a photo and no initials there."""
     account = person()
     client = ApiClient()
     client.login(account["_username"], account["_password"])
@@ -288,6 +288,24 @@ def test_enter_goes_on_and_twice_is_once(page: Page, opened):
     page.keyboard.press("Enter")
     at(page, "post-quantum", "choice")
     assert len(sent) == 1, sent
+
+
+@pytest.mark.parametrize("typed, says", [
+    (f" {PASSPHRASE}", " The space at the beginning counts too."),
+    (f"{PASSPHRASE} ", " The space at the end counts too."),
+    (f" {PASSPHRASE} ", " The space at the beginning and at the end counts too."), (PASSPHRASE, ""),
+], ids=["in front", "behind", "both", "none"])
+def test_a_space_nobody_sees_is_said_and_allowed(page: Page, opened, typed, says):
+    """Not while the passphrase is typed: a space may be the one before its next word. (mutations: nothing said, or said
+    while the person is in the field -> red.)"""
+    opened()
+    line = page.locator(f"{WINDOW}-new-help")
+    page.fill(f"{WINDOW}-new", typed)
+    expect(line).to_have_text("Long enough, and not a common one.")
+    page.focus(f"{WINDOW}-again")
+    expect(line).to_have_text("Long enough, and not a common one." + says)
+    enter(page, again=typed)
+    at(page, "post-quantum", "choice")
 
 
 def test_escape_asks_only_where_something_would_be_lost(page: Page, opened):

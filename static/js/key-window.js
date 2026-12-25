@@ -164,7 +164,14 @@
         const left = ZkPassphrase.MIN_LENGTH - text.length;
         if (!text) line.textContent = line.dataset.about;
         else if (left > 0) line.textContent = `${left} more character${left === 1 ? '' : 's'}.`;
-        else line.textContent = missing || 'Long enough, and not a common one.';
+        else line.textContent = missing || `Long enough, and not a common one.${spaces(text)}`;
+    }
+
+    // Where the person has left the field: while they type, a space may be the one before the next word.
+    function spaces(text) {
+        if (document.activeElement === el('new')) return '';
+        const at = [text !== text.trimStart() && 'beginning', text !== text.trimEnd() && 'end'].filter(Boolean);
+        return at.length ? ` The space at the ${at.join(' and at the ')} counts too.` : '';
     }
 
     // ---- each step -------------------------------------------------------------------------------------------------
@@ -440,6 +447,7 @@
                     typed(input.id.replace('key-window-', ''));
                     act({ press: 'typing' });
                 });
+                input.addEventListener('blur', () => { if (input === el('new')) follow('new'); });
             });
         }
 
