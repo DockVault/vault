@@ -280,6 +280,7 @@ def test_who_sees_the_name_in_a_chat_sees_the_photo_and_a_sign_out_leaves_none(p
     expect(page.locator("img.person-photo")).to_have_count(0)
 
 
+@pytest.mark.only_browser("chromium")            # what it asks the vault for is read with its own tools
 def test_the_browser_keeps_a_photo_without_asking_and_when_it_asks_is_told_304_or_refused(page: Page, pair):
     """What the browser itself does with the answer's headers: the next load asks nothing; made to ask, as it does
     after a day, it is told 304, and signed out it is refused, although the picture is still on its disk."""

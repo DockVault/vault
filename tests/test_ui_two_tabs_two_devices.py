@@ -23,7 +23,8 @@ from test_api_calls import TAB_A, calls_on  # noqa: F401 -- calls are off until 
 from test_ui_push import (FAKE_PUSH, _listed_worker, _notices, _turn_on, _until, notices_browser,  # noqa: F401
                           person)  # noqa: F401 -- notices_browser and person are fixtures
 
-pytestmark = pytest.mark.ui
+# In a Chromium started here (see notices_browser), whichever browser the run is for: another's run leaves them out.
+pytestmark = [pytest.mark.ui, pytest.mark.only_browser("chromium")]
 
 # Whether this tab rings now, and how often it began to: the page's own sounds, as it asks for them.
 RINGS = """(() => {

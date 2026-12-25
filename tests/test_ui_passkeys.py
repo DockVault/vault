@@ -32,10 +32,12 @@ def _a_stack_where_a_passkey_can_be_made(base_url):
 
 
 @pytest.fixture
-def authenticator(page: Page, base_url):
+def authenticator(page: Page, base_url, browser_name):
     """A platform authenticator that holds discoverable keys, verifies the person and answers at once. A test of
     another file that asks for it is skipped, as every test here is, where the vault offers no passkeys."""
     _skipped_where_no_passkey_can_be_made(base_url)
+    if browser_name != "chromium":
+        pytest.skip("only Chromium has an authenticator for tests")
     cdp = page.context.new_cdp_session(page)
     cdp.send("WebAuthn.enable")
     made = cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {

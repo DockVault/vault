@@ -29,7 +29,8 @@ from _ui_hand_over import replaced, sign_in_on_the_tab, sign_out
 from conftest import ApiClient, BASE_URL, unique
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 
-pytestmark = pytest.mark.ui
+# In a Chromium started here (see notices_browser), whichever browser the run is for: another's run leaves them out.
+pytestmark = [pytest.mark.ui, pytest.mark.only_browser("chromium")]
 
 
 def _b64(raw):
