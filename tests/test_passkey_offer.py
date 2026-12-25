@@ -710,7 +710,8 @@ def test_off_needs_the_proof_that_removing_the_key_needs_and_is_recorded_and_tol
         ("passkey_asked_changed", {"passkey_id": str(row.id), "asked": False})]
     (notice,) = o.h.notices
     assert notice["title"] == "A passkey is no longer asked for after your password"
-    assert "tell an administrator" in notice["body"] and len(o.h.emails) == 1
+    # This vault has no administrator to tell.
+    assert "tell the person who runs the server" in notice["body"] and len(o.h.emails) == 1
 
 
 def test_on_asks_for_the_password_and_for_something_to_fall_back_on(monkeypatch):
