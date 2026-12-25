@@ -192,6 +192,12 @@ def _reduce_details(value: dict, levels, moved: dict, prefix: str = "") -> Tuple
     return out, changed
 
 
+def details_without_addresses(details: dict) -> dict:
+    """``details`` with every value of the kind address taken out, as the removal of recorded addresses leaves them."""
+    ap = _ap()
+    return _reduce_details(details, {ap.IP: ap.NONE}, {})[0]
+
+
 def _dump(value) -> Optional[str]:
     return None if value is None else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 

@@ -463,9 +463,10 @@ the server's operator either. Two things follow from that:
 **What was stored before** goes too when a vault that kept addresses is told to keep none. Sessions, counts, locks,
 notices, saved searches, security alerts and the log-access file are cleaned in the first passes of the timer that
 deletes old records (`LOG_PRUNE_INTERVAL_MINUTES`). The activity log's addresses are taken out through its integrity
-chain, which then still verifies: about two hours and a half as shipped, and always within a day of the start. Until
-then no page and no export of events shows them. The container's log and the same place in Settings say when it is
-done, or what it waits for. It waits:
+chain, which then still verifies: about two hours and a half as shipped, and always within a day of the start. The
+container's log and the same place in Settings say when it is done, or what it waits for. The lists of events, their
+export and the alerts leave an address out from the start on, also one a hold keeps: turn the setting off to see that
+one. The removal waits:
 
 - while the hold switch is on (`RETENTION_HOLD`, or the panel);
 - for each row that a legal hold or an open compliance case keeps, until it is let go;

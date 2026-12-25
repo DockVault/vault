@@ -558,7 +558,7 @@ def row_view(r) -> dict:
         "user_agent": r.user_agent,
         "resource_type": r.resource_type,
         "resource_id": r.resource_id,
-        "details": r.details,
+        "details": addresses.details_to_show(r.details),
         "error_message": r.error_message,
     }
 

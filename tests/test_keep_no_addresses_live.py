@@ -11,7 +11,7 @@ network it is in and the other ways its bytes are written (tests/_address_search
   * every key and value of the cache, and every command the cache was sent during the day;
   * everything each container printed;
   * every file of every volume, the log pull's among them;
-  * every mail sent, and what an administrator read or exported from the pages.
+  * every mail sent, every answer anybody got, and what an administrator read or exported from the pages.
 
 A search that finds nothing proves nothing alone, so the same day is spent in a vault as shipped, where the same search
 must find each address in the database, the cache, the log and the volumes. The switch is then turned on over that
@@ -540,9 +540,23 @@ def _a_day(vault) -> SimpleNamespace:
     assert places[proxy]("cy").sftp(cy, PASSWORD) is not None, "another place was refused too"
 
     # And what an administrator looks at at the end of it.
-    told = []
-    admin.read = told
     time.sleep(6)                                    # the request log and the counts are written every few seconds
+    told = _the_administrators_pages(vault, admin)
+    a.get("/notifications", (200, 404)), a.get("/users/me/sessions", (200, 404))
+    collector = places[proxied6]("collector")
+    collector.read = told
+    for service in ("web", "sftp"):
+        pulled = collector.get(f"/logs?service={service}&tail=5000", headers={"Authorization": f"Bearer {puller}"})
+        lines = pulled.json()["lines"]
+        assert vault.layout == "split" and service == "sftp" or len(lines) > 20, (service, lines)
+    mails = json.loads(vault.inside_the_web_server(MAILS))
+    assert mails, "no mail was sent"
+    return SimpleNamespace(told=told, answers=read, mails=mails, me=me, notices=told_of)
+
+
+def _the_administrators_pages(vault, admin) -> list:
+    """(page, answer) of every page without a name in its path, asked by ``admin``, who comes through the proxy."""
+    admin.read = told = []
     pages = [route[4:] for route in surfaces.ROUTES if route.startswith("GET /") and "{" not in route
              and not route.startswith(("GET /logs", "GET /auth/sso"))]
     answers = {page: admin.get(page, (200, 204, 400, 401, 403, 404, 405, 409, 422, 503)).status_code
@@ -556,16 +570,7 @@ def _a_day(vault) -> SimpleNamespace:
     access = json.loads(told[at][1])
     assert access.pop("you")["address"] == vault.proxied4
     told[at] = (told[at][0], json.dumps(access).encode())
-    a.get("/notifications", (200, 404)), a.get("/users/me/sessions", (200, 404))
-    collector = places[proxied6]("collector")
-    collector.read = told
-    for service in ("web", "sftp"):
-        pulled = collector.get(f"/logs?service={service}&tail=5000", headers={"Authorization": f"Bearer {puller}"})
-        lines = pulled.json()["lines"]
-        assert vault.layout == "split" and service == "sftp" or len(lines) > 20, (service, lines)
-    mails = json.loads(vault.inside_the_web_server(MAILS))
-    assert mails, "no mail was sent"
-    return SimpleNamespace(told=told, mails=mails, me=me, notices=told_of)
+    return told
 
 
 MAILS = r'''
@@ -590,6 +595,8 @@ def _everything_kept(vault, day):
         yield f"mail {number}", mail.encode()
     for page, said in (day.told if day else ()):
         yield f"administrator's {page}", said
+    for page, said in (day.answers if day else ()):
+        yield f"answer to somebody's {page}", said
 
 
 def _where(vault, day=None, but=(), without=b""):
@@ -674,7 +681,9 @@ def _the_switch_takes_them_out(vault, day):
             tables[block.group(1).decode()] = got
     assert set(tables) <= {"audit_logs"}, _told({t: {n: f for n, f in g.items()} for t, g in tables.items()})
     assert "audit_logs" in tables, "the audit log's addresses are still to go at this point"
-    rest = _where(vault, but=("database", "volume vault_pg_data"))
+    # Nor does an administrator's page name one that is still there.
+    seen = SimpleNamespace(told=_the_administrators_pages(vault, admin), answers=[], mails=[])
+    rest = _where(vault, seen, but=("database", "volume vault_pg_data"))
     assert not rest, _told(rest)
 
     if not WAIT_MINUTES:
@@ -766,7 +775,7 @@ def test_the_administration_on_demand_goes_by_the_same(tmp_path, keeps):
         assert b"Traceback" not in said, said[-3000:]
         # A start says which address "gateway" stands for in ADMIN_ALLOWED_NETWORKS. It is the vault's own network, said
         # before anybody came; here it is also the address one of the two people comes from.
-        found = _where(vault, SimpleNamespace(told=told, mails=[]),
+        found = _where(vault, SimpleNamespace(told=told, answers=[], mails=[]),
                        without=f"the container's gateway ({vault.planted[inside]})".encode())
         if keeps:
             assert not found, _told(found)

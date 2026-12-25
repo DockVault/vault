@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, desc, select
 
 from app.api.route import api_router
+from app.core.addresses import address_to_show, details_to_show
 from app.core.admin_power import acts_as_interactive_admin, holds_admin_role
 from app.core.database import get_db
 from app.core.models import User, Vault, vault_members, TemporaryCredential, AuditLog, ActiveSession, RoleEnum
@@ -179,7 +180,7 @@ async def get_recent_events(
         query = hidden_from_their_own(query.filter(AuditLog.user_id == current_user.id))
 
     events = query.limit(limit).all()
-    details = [event.details for event in events]
+    details = [details_to_show(event.details) for event in events]
     if not acts_as_interactive_admin(current_user):
         # Their own rows name nobody whom a vault's member list would not name to them.
         from app.core import contacts
@@ -189,7 +190,6 @@ async def get_recent_events(
     # (activity_events.hidden_view). What people named their devices: not for a temporary administrator of a personal
     # deployment (run_admins.details_shown).
     from app.core import run_admins
-    from app.core.addresses import address_to_show
     from app.services.activity_events import HIDDEN_LABEL, hidden_among
     hidden = hidden_among(db, current_user, events)
 
@@ -257,7 +257,7 @@ async def get_active_connections(
             "id": str(session.id),
             "username": username if username is not None else "Unknown",
             "is_temporary": session.temp_credential_id is not None,
-            "ip_address": session.ip_address,
+            "ip_address": address_to_show(session.ip_address),
             "surface": session.surface,
             "created_at": session.started_at.isoformat() if session.started_at else None,
             "last_activity": session.last_activity.isoformat() if session.last_activity else None,

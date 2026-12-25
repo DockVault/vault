@@ -16,6 +16,7 @@ from collections import defaultdict, deque
 import time
 import logging
 from app.core import redis_guard
+from app.core.addresses import address_to_show
 import json
 
 from sqlalchemy.orm import Session
@@ -381,8 +382,9 @@ class SecurityMonitor:
             if log.status == 'failure':
                 analysis['failed_actions'] += 1
             
-            if log.ip_address:
-                analysis['ip_addresses'].add(log.ip_address)
+            address = address_to_show(log.ip_address)
+            if address:
+                analysis['ip_addresses'].add(address)
             
             if log.resource_type == 'vault' and log.resource_id:
                 analysis['vaults_accessed'].add(log.resource_id)
@@ -663,7 +665,7 @@ class SecurityMonitor:
                 'severity': alert.severity,
                 'message': render_message(alert),
                 'username': alert.username,
-                'ip_address': alert.ip_address,
+                'ip_address': address_to_show(alert.ip_address),
                 'timestamp': alert.timestamp.isoformat(),
                 'details': shown_details(alert)
             }

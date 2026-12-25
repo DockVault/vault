@@ -497,7 +497,7 @@ def who_is_online(db, now: datetime) -> dict:
         "online_total": int(people_total),
         "online_people": [{"username": u, "user_id": str(uid), "sessions": int(n),
                            "last_active": _iso(last) if last else None,
-                           "ip_address": latest_ip.get(u),
+                           "ip_address": addresses.address_to_show(latest_ip.get(u)),
                            "surfaces": [x for x in SESSION_SURFACES if x in surfaces_of.get(u, ())]}
                           for u, n, last, uid in people],
         "temp_in_use": [{"name": name, "owner": who, "last_active": _iso(last) if last else None}

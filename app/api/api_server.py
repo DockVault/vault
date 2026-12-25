@@ -3602,7 +3602,7 @@ def _audit_row_to_dict(r, viewer=None):
         "ip_address": addresses.address_to_show(r.ip_address or _recorded_value(r, "ip")),
         "resource_type": r.resource_type,
         "resource_id": r.resource_id,
-        "details": run_admins.details_shown(viewer, r.action, r.details),
+        "details": run_admins.details_shown(viewer, r.action, addresses.details_to_show(r.details)),
     }
 
 
@@ -11954,7 +11954,7 @@ def _temp_credential_items(db, current_user, temp_creds, now) -> list:
                 # NB: the raw session_token is deliberately NOT exposed here — it's a
                 # live, reusable credential. The session 'id' identifies the row for the UI.
                 'id': str(session.id),
-                'ip_address': session.ip_address,
+                'ip_address': addresses.address_to_show(session.ip_address),
                 'started_at': session.started_at.isoformat() + 'Z',
                 'last_activity': session.last_activity.isoformat() + 'Z'
             })
@@ -35598,7 +35598,7 @@ async def get_security_alerts(
                     "severity": alert.severity,
                     "message": render_alert_message(alert),
                     "username": alert.username,
-                    "ip_address": alert.ip_address,
+                    "ip_address": addresses.address_to_show(alert.ip_address),
                     "timestamp": alert.timestamp.isoformat(),
                     "resolved": alert.resolved,
                     "resolved_at": alert.resolved_at.isoformat() if alert.resolved_at is not None else None,

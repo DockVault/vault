@@ -26,7 +26,7 @@ from typing import Optional
 
 from sqlalchemy import or_
 
-from app.core import addresses
+from app.core import address_text, addresses
 from app.core import settings_registry as registry
 
 WINDOW_KEY = "security_record_days"
@@ -132,9 +132,11 @@ def render_message(alert) -> str:
     text = alert.message or ""
     if NAME_TOKEN in text:
         text = text.replace(NAME_TOKEN, alert.username if alert.username else CLEARED_NAME)
+    if not addresses.keeps_addresses():
+        # Also one an earlier release wrote into the words themselves, until the removal has come to it.
+        return address_text.without_addresses(text, ADDRESS_TOKEN).replace(ADDRESS_TOKEN, NO_ADDRESS)
     if ADDRESS_TOKEN in text:
-        cleared = CLEARED_ADDRESS if addresses.keeps_addresses() else NO_ADDRESS
-        text = text.replace(ADDRESS_TOKEN, alert.ip_address if alert.ip_address else cleared)
+        text = text.replace(ADDRESS_TOKEN, alert.ip_address if alert.ip_address else CLEARED_ADDRESS)
     return text
 
 
@@ -148,6 +150,8 @@ def shown_details(alert):
     details = alert.details
     if not isinstance(details, dict):
         return details
+    if not addresses.keeps_addresses():
+        details = address_text.value_without_addresses(details)
     return {key: value for key, value in details.items() if key not in CASE_KEYS}
 
 

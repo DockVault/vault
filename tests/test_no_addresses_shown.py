@@ -2,6 +2,7 @@
 once and leaves its column out, the recording page says the switch is .env's and what it changes, an alert's words say
 that none is kept, and no search or rule that would hold an address is stored. As shipped each answer is what it was.
 """
+import ast
 import pathlib
 import re
 import tempfile
@@ -92,6 +93,9 @@ def test_an_address_still_stored_from_before_is_not_shown(none_kept):
     assert activity_events.row_view(row)["ip_address"] == (None if none_kept else V4)
     assert activity_events.row_view(shortened)["ip_address"] == (None if none_kept else "203.0.113.0/24")
     assert api._audit_row_to_dict(row)["ip_address"] == (None if none_kept else V4)
+    told = AuditLog(id=uuid.uuid4(), action="login_success", status="success", details={"client_ip": V4, "reason": "x"})
+    for answer in (activity_events.row_view(told), api._audit_row_to_dict(told)):
+        assert answer["details"] == ({"reason": "x"} if none_kept else {"client_ip": V4, "reason": "x"})
     engine = sa.create_engine("sqlite://")
     AuditLog.__table__.create(engine)
     with sessionmaker(bind=engine)() as session:
@@ -102,9 +106,37 @@ def test_an_address_still_stored_from_before_is_not_shown(none_kept):
         found = activity_events.build_events_query(session.query(AuditLog), AuditLog, ip=V4)
         assert found.count() == (0 if none_kept else 1)
     engine.dispose()
-    for file in ("dashboard_api.py", "user_management_api.py"):
-        said = (ROOT / "app" / "api" / file).read_text(encoding="utf-8")
-        assert re.search(r"address_to_show\((event|log)\.ip_address\)", said), file
+
+
+def test_an_alert_from_before_names_none_while_its_own_is_still_there(none_kept):
+    alert = SimpleNamespace(message="Five from {ip_address}, then " + V4, username=None, ip_address=V4,
+                            details={"seen": V4, "count": 5})
+    hidden = "an address this vault does not keep"
+    assert security_records.render_message(alert) == (
+        f"Five from {hidden}, then {hidden}" if none_kept else f"Five from {V4}, then {V4}")
+    shown = security_records.shown_details(alert)
+    assert shown["count"] == 5 and (V4 in str(shown)) is not none_kept
+
+
+def _unasked(source: str) -> list:
+    """The lines that read ``x.ip_address`` of a row ``x`` (a lower-case name) outside a call of address_to_show."""
+    tree = ast.parse(source)
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+             and getattr(node.func, "attr", getattr(node.func, "id", "")) == "address_to_show"]
+    asked = {id(inner) for call in calls for inner in ast.walk(call)}
+    return [f"{node.lineno}: {ast.unparse(node)}" for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute) and node.attr == "ip_address" and isinstance(node.ctx, ast.Load)
+            and isinstance(node.value, ast.Name) and node.value.id.islower() and node.value.id != "ipaddress"
+            and id(node) not in asked]
+
+
+def test_every_answer_that_names_a_stored_address_asks_whether_it_may():
+    """What the routes, and what builds their answers, read of a row's address goes through address_to_show."""
+    control = "a = row.ip_address\nb = address_to_show(row.ip_address)\nc = Row.ip_address"
+    assert _unasked(control) == ["1: row.ip_address"]
+    for folder in ("api", "services"):
+        for path in sorted((ROOT / "app" / folder).glob("*.py")):
+            assert _unasked(path.read_text(encoding="utf-8")) == [], path.name
 
 
 def test_the_card_stands_where_the_advanced_settings_do_not_hide_it():
@@ -122,7 +154,8 @@ def test_the_page_leaves_out_what_would_be_empty_and_says_so_once():
     css = (ROOT / "static" / "css" / "activity.css").read_text(encoding="utf-8")
     assert page.count("This vault keeps no addresses") == 1 and 'id="act-no-addresses" hidden' in page
     assert "S.noAddresses = !!(info && info.keeps_no_addresses === true);" in script
-    assert "if (!S.noAddresses) head.appendChild(toggle);" in script and "if (!S.noAddresses) body.appendChild(addr);" in script
+    assert "if (!S.noAddresses) head.appendChild(toggle);" in script
+    assert "if (!S.noAddresses) body.appendChild(addr);" in script
     assert "return !S.noAddresses && storeGet('activity.mostActive') === 'addresses'" in script
     assert re.search(r"#activity-section\.no-addresses \.activity-table \.act-c-ip \{ display: none; \}", css)
     records = (ROOT / "static" / "js" / "settings-records.js").read_text(encoding="utf-8")

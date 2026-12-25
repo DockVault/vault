@@ -1257,7 +1257,7 @@ async def get_user_activity(
     
     # Limit results
     logs = query.limit(limit).all()
-    details = [log.details for log in logs]
+    details = [addresses.details_to_show(log.details) for log in logs]
     if not acts_as_admin(current_user):
         # Their own rows name nobody whom a vault's member list would not name to them.
         from app.core import contacts
