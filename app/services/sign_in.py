@@ -1359,7 +1359,9 @@ def _record_provider_session(db, result: SignInResult, session_token: Optional[s
     if result.provider_logout_hint:
         try:
             from app.core.security import encrypt_secret
-            sealed = encrypt_secret(result.provider_logout_hint)
+            from app.services.sso_sign_in import hint_to_keep
+            # Asked again here: the sign-in may have begun before a restart that turned KEEP_NO_ADDRESSES on.
+            sealed = encrypt_secret(hint_to_keep(result.provider_logout_hint))
         except Exception:  # noqa: BLE001 -- the provider's own logout is then not offered at the sign-out
             sealed = None
     db.add(SsoSession(session_id=row.id, provider_id=provider_id,

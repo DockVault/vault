@@ -173,6 +173,21 @@ def test_a_token_that_names_an_address_is_not_kept_where_none_may_be(monkeypatch
         assert record.id_token_enc.startswith("enc:eyJ")
 
 
+@pytest.mark.parametrize("names_one", [True, False], ids=["an-address", "none"])
+def test_a_token_that_waited_over_the_switch_is_looked_at_again_as_it_is_kept(monkeypatch, names_one):
+    """The vault is started again with the setting on while somebody's sign-in is under way: the removal may have been
+    over for a moment when the token comes to the database."""
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "keep_no_addresses", False)
+    alice, p = _user(), _provider(policy={"sso_idp_logout": True})
+    h = Sessions(monkeypatch, [alice], [p], identities=[_identity(alice, p)])
+    location, _ = _sign_in(h, p, sid="s-1", **({"ipaddr": "203.0.113.77"} if names_one else {}))
+    monkeypatch.setattr(settings, "keep_no_addresses", True)
+    assert h.finish(location)[0] == 200
+    (record,) = h.sso_sessions()
+    assert record.id_token_enc == "enc:-" if names_one else record.id_token_enc.startswith("enc:eyJ")
+
+
 @pytest.mark.parametrize("address", ["203.0.113.77", "2001:db8:aa:bb::77", "::ffff:203.0.113.77"])
 @pytest.mark.parametrize("before", ["\n", "\t", "\u00a0", "\uff08", "\u756a", " ", "("],
                          ids=["line-break", "tab", "hard-space", "full-width-bracket", "japanese", "space", "bracket"])
