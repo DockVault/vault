@@ -243,11 +243,11 @@ def test_a_chat_that_shows_until_another_one_is_there_is_not_read(page: Page, te
     page.wait_for_function("(id) => Chat._state.byId.get(id).unread === 1", arg=last)
     page.wait_for_timeout(500)
 
-    held = []
-    page.route(LIST, lambda r: held.append(r))
+    held, free = [], []
+    page.route(LIST, lambda r: r.continue_() if free else held.append(r))
     page.evaluate("(id) => { Chat.want(id); navigateToSection('chats'); }", wanted)
     page.wait_for_timeout(1500)
-    page.unroute(LIST)
+    free.append(True)
     for r in held:
         r.continue_()
     expect(page.locator("#chats-section .chat-bubble", has_text="first of 5")).to_be_visible(timeout=10000)
