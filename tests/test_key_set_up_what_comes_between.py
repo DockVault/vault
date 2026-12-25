@@ -1,0 +1,99 @@
+"""The window that sets up an encryption key, and what comes while it works: a lock of the key (static/js/key-set-up.js,
+the SHIPPED file run under Node; the window, the vault and the key's own flows are stand-ins that answer when the test
+says so).
+
+  * A lock takes the passphrase out of the window. Work that was going on at that moment does not bring it back: the
+    step of the recovery key file asks for it again.
+"""
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+
+HARNESS = """
+const fs = require('fs'), vm = require('vm');
+const settle = async () => { for (let i = 0; i < 40; i += 1) await new Promise((done) => setImmediate(done)); };
+const later = () => { const it = {}; it.promise = new Promise((yes) => { it.yes = yes; }); return it; };
+const drawn = [], timers = [];
+let act = null;
+const begun = { wait: { state: 'converted' } };      // a post-quantum key that is there and not finished
+const flows = {
+    mayChooseEarly: async () => false, status: async () => begun, setUp: async () => ({ state: 'active' }),
+};
+const nothing = () => {};
+const page = {
+    console, clearTimeout: nothing, setTimeout: (does, ms) => timers.push([does, ms]), window: {}, zkState: {},
+    _zkIdleLockMinutes: 0, _zkSteps: () => (does) => does(),
+    KeyWindow: {
+        draw(view, heard) { act = heard; drawn.push({ at: view.at, form: view.form, parts: { ...view.parts } }); },
+        wrong: nothing, empty: () => true, close: () => act({ press: 'close' }) },
+    zkHybrid: () => flows, ZkHybridKeys: {}, zkHybridDay: (day) => day, zkHybridNote: nothing,
+    zkHybridMakingBegins: nothing, zkHybridMakingEnds: nothing, isCodedCryptoError: () => false,
+    zkPassphraseProblem: () => null, zkFetchPrivateEnvelope: async () => ({}),
+    zkRegisterNewKeypair: async (passphrase) => passphrase, apiRequest: async () => ({ has_keypair: true }),
+    eccLib: nothing, refreshEncryptionKeyStatus: nothing,
+    showToast: nothing, showInfo: nothing, showError: nothing, showSuccess: nothing, showWarning: nothing,
+};
+vm.createContext(page);
+vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), page);
+const keys = page.window.KeySetUp;
+const press = async (did) => { act(did); await settle(); };
+const last = () => drawn[drawn.length - 1];
+"""
+
+
+def _node(body: str) -> dict:
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    script = f"{HARNESS}\n(async () => {{\n{body}\n}})();"
+    done = subprocess.run([node, "-", str(ROOT / "static" / "js" / "key-set-up.js")], input=script,
+                          capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize("lock, form", [("", "new"), ("keys.locked();", "export")], ids=["no lock", "locked"])
+def test_a_lock_while_the_post_quantum_key_is_added_leaves_no_passphrase(lock, form):
+    """"export" is the form of the file's step that asks for the passphrase, "new" the one that still has it.
+    (mutation: a lock does not say that nothing may stay -> red.)"""
+    out = _node(f"""
+const made = later();
+flows.setUp = () => made.promise;
+keys.open({{ at: 'post-quantum' }}); await settle();
+await press({{ press: 'main', current: 'secret' }});
+{lock}
+made.yes({{ state: 'active' }}); await settle();
+console.log(JSON.stringify(last()));
+""")
+    assert (out["at"], out["form"]) == ("file", form)
+
+
+FIRST_STEP = """
+const made = later();
+page.apiRequest = async () => ({ has_keypair: false });
+page.zkRegisterNewKeypair = () => made.promise;
+keys.open(); await settle();
+await press({ press: 'main', new: 'secret', again: 'secret' });
+"""
+
+
+def test_a_lock_while_the_key_is_made_leaves_none_either_and_one_typed_after_it_is_kept():
+    """The step after it asks, and what the person enters there serves for the file too. (mutation: nothing typed after
+    a lock is kept -> red.)"""
+    out = _node(FIRST_STEP + """
+const first = last();
+keys.locked();
+made.yes('secret'); await settle();
+const asks = last();
+await press({ press: 'main', current: 'secret' });
+console.log(JSON.stringify({ first, asks, file: last() }));
+""")
+    assert out["first"]["at"] == "passphrase"
+    assert (out["asks"]["at"], out["asks"]["form"]) == ("post-quantum", "finish")
+    assert (out["file"]["at"], out["file"]["form"]) == ("file", "new")

@@ -45,7 +45,7 @@
             step: _zkSteps(),       // a sign-out ends whatever goes on, here as everywhere with the account key
             back,
             passphrase,
-            passphraseMayStay: true,    // not after the window was closed
+            passphraseMayStay: false,   // from a press on, until the window is closed or the key is locked
             looks: 0,
             tries: [],              // the key pairs of the first step, see zkRegisterNewKeypair()
             parts: { key: 'later', file: 'later' },
@@ -112,6 +112,7 @@
             refreshEncryptionKeyStatus();
             return;
         }
+        r.passphraseMayStay = true;
         const { answer } = r;
         r.answer = null;
         if (answer) answer(did);
@@ -584,6 +585,7 @@
     function locked() {
         if (!run) return;
         run.passphrase = null;
+        run.passphraseMayStay = false;      // nor does work that goes on now bring it back
         if (!run.shown) return;
         KeyWindow.empty();
         const { answer } = run;
