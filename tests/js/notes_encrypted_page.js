@@ -790,6 +790,40 @@ const SCENARIOS = {
         return out;
     },
 
+    // The answer to a save names the note in capitals: the browser would remember it by that.
+    async an_answer_with_an_id_in_capitals_is_none() {
+        await loadNotes();
+        t.answers = {};
+        const real = server.shown.bind(server);
+        server.shown = (n) => ({ ...real(n), id: n.id.toUpperCase() });
+        const error = await refused(() => P.send(editorOf(null), { title: 'secret', body: '' }));
+        server.policy.choice = 'later';                 // and of a readable one
+        N.sayNo();
+        P.policyIs(server.settings());
+        const plain = await refused(() => P.send(editorOf(null), { title: 'plain', body: '' }));
+        return { error, plain, remembered: localStorage.getItem('dv-note-revisions:' + ME),
+            orderly: [[], [{ id: randomUUID() }], [{ id: randomUUID().toUpperCase() }], [{}], [null], [{ id: '' }]]
+                .map(N.orderly) };
+    },
+
+    // Which notes stayed readable when the others were encrypted.
+    async what_could_not_be_encrypted_is_named() {
+        const ids = Array.from({ length: 8 }, () => randomUUID());
+        ids.forEach((id, i) => note(i ? `plan ${i}` : 'nenc1:AAAA', 'words', id));
+        const why = new Map(ids.map((id, i) => [id, i ? 'refused' : 'unreadable']));
+        global.NotesTakeOver = { leftOut: () => why };
+        server.policy.choice = 'later';
+        await loadNotes();
+        const all = by('notes-state').textContent;
+        ids.slice(2).forEach((id) => why.delete(id));
+        renderNotes();
+        const two = by('notes-state').textContent;
+        why.clear();
+        renderNotes();
+        delete global.NotesTakeOver;
+        return { all, two, none: by('notes-state').hidden };
+    },
+
     // Saved while the yes is still on its way, while that gets lost, and before the page has heard what was chosen.
     async a_save_goes_by_the_answer_not_by_when_it_arrives() {
         const out = {};

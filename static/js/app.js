@@ -30783,6 +30783,16 @@ function _notesState() {
     }
 }
 
+// The rows of a list of notes or of their links, or an error: an id written another way is never an honest server's
+// (static/js/notes-encrypted.js, orderly()).
+function _inOrder(path, rows) {
+    if (/^\/note/.test(path) && typeof EncryptedNotes !== 'undefined' && !EncryptedNotes.orderly(rows)) {
+        const pageSays = 'The server sent ids of notes that are not in order. Nothing of them was used.';
+        throw Object.assign(new Error(pageSays), { pageSays });
+    }
+    return rows;
+}
+
 // A list that the server sends in parts when it is long (app/core/long_lists.py), whole: its rows, at most two tries.
 // One that broke off on its way, or came through a proxy that cut it, is no whole answer and is asked for once more,
 // after a pause; after that it is an error. It is never taken for an empty list or a shorter one. ``options.list``: the
@@ -30792,7 +30802,7 @@ async function wholeList(path, name, options = {}) {
     for (let again = false; ; again = true) {
         try {
             const got = await apiRequest(path, { ...options, whenFree: true });
-            if (got && Array.isArray(got[name])) return got[name];
+            if (got && Array.isArray(got[name])) return _inOrder(path, got[name]);
             throw listNotWhole();
         } catch (e) {
             if (again || !(e && e.unanswered) || isGivenUp(e)) throw e;
@@ -30840,11 +30850,11 @@ async function loadNotes() {
         if (isGivenUp(e)) return;
         if (had) {
             renderNotes();
-            showError('Your notes could not be loaded again. You see them as they were before.');
+            showError(`${e.pageSays || 'Your notes could not be loaded again.'} You see them as they were before.`);
             return;
         }
         coming.forEach((box) => box.replaceChildren(_el('div', 'alert alert-error',
-            listFailedWords(e, 'Your notes could not be loaded.'))));
+            e.pageSays || listFailedWords(e, 'Your notes could not be loaded.'))));
     } finally {
         q.over();
     }
@@ -31544,7 +31554,7 @@ async function _noteSaved(edited, saved, said) {
 
 // A note as the server has it now; null when it was deleted.
 async function _noteFromServer(id) {
-    try { return await apiRequest('/notes/' + id, { silent: true }); }
+    try { return _inOrder('/notes', [await apiRequest('/notes/' + id, { silent: true })])[0]; }
     catch (e) { if (e && e.status === 404) return null; throw e; }
 }
 

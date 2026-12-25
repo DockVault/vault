@@ -144,6 +144,8 @@ const paused = [];
 globalThis.setTimeout = ((real) => (fn, ms) => { paused.push(ms); return real(fn, 0); })(globalThis.setTimeout);
 const _noteShown = (n) => n;
 const _linkShown = (l) => l;
+let orderly = true;
+const EncryptedNotes = { orderly: () => orderly };
 const _noteCard = (n) => ({ text: n.title }), _noteLinkCard = _noteCard;
 let links = null, whole = true, tries = 0, shownError = null;
 const showError = (text) => { shownError = text; };
@@ -164,13 +166,16 @@ for (const how of [false, null]) {
     out['cut ' + how] = [tries, boxes['notes-list'].shown, shownError];
 }
 state.noteLinks = undefined; await loadNotes(); out.first = boxes['notes-list'].shown; out.paused = paused;
+whole = true; state.noteLinks = undefined; orderly = false; await loadNotes();
+out.disorderly = boxes['notes-list'].shown;
+state.noteLinks = []; await loadNotes(); out.disorderlyAgain = shownError;
 process.stdout.write(JSON.stringify(out)); })();
 """
 
 
 def test_the_lists_of_notes_wait_too_and_links_that_could_not_be_read_are_never_shown_as_none():
     done = subprocess.run([shutil.which("node"), "-"], capture_output=True, text=True, encoding="utf-8", timeout=60,
-                          input=NOTES_PAGE % (LIST_QUESTIONS + _function("wholeList") + _function("loadNotes")
+                          input=NOTES_PAGE % (LIST_QUESTIONS + _function("_inOrder") + _function("wholeList") + _function("loadNotes")
                                                        + _function("renderNotes")))
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
@@ -186,6 +191,8 @@ def test_the_lists_of_notes_wait_too_and_links_that_could_not_be_read_are_never_
         assert tries == 2 and shown == ["/notes"] and "as they were before" in said, how
     assert "could not be loaded" in out["first"][0], "never an empty list"
     assert out["paused"] and min(out["paused"]) >= 2000, "the second question after a cut list waits a moment"
+    assert "ids of notes that are not in order" in out["disorderly"][0]
+    assert "ids of notes that are not in order" in out["disorderlyAgain"] and "before" in out["disorderlyAgain"]
 
 
 # ---- The other lists that take turns -----------------------------------------------------------------------------

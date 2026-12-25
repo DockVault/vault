@@ -26868,9 +26868,11 @@ async def keep_note_beside(
     """Keep the encrypted version of a readable note's current revision beside its text, which stays the note until
     the browser read this back and confirmed it. Another one replaces it, and a change of the text drops it. Answers
     ``{"revision", "sha256"}``, the second of the encrypted text as it was stored. Refused as an encrypted new note is,
-    and 409 ``note_changed`` or ``note_already_encrypted``. How long it may be is not what the setting says now: a note
-    written under a higher limit can be encrypted too."""
+    and 409 ``note_changed``, ``note_already_encrypted`` or ``note_unreadable``: a text the server's own key does not
+    open is handed out as it is stored, and encrypting that would take the place of what another key may open. How long
+    it may be is not what the setting says now: a note written under a higher limit can be encrypted too."""
     from app.core import note_encryption
+    from app.core.security import is_note_sealed
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
     sealed = _checked_sealed(db, body.sealed, _NOTE_BODY_MAX_CEILING)
@@ -26879,6 +26881,9 @@ async def keep_note_beside(
         raise _note_refused("note_already_encrypted", "This note is encrypted already.", revision=n.revision)
     if n.revision != body.revision:
         raise _note_changed(n)
+    if is_note_sealed(n.title) or is_note_sealed(n.body):
+        raise _note_refused("note_unreadable", "The server cannot open this note itself. It was left as it is.",
+                            revision=n.revision)
     _refuse_encrypting_a_note(db, current_user)
     _refuse_another_key(db, current_user, body.sealed.key_sha384, revision=n.revision)
     n.sealed_key, n.sealed_text, n.sealed_key_sha384, n.sealed_revision = *sealed, n.revision

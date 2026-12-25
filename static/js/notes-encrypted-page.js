@@ -225,8 +225,24 @@ const NotesPage = (() => {
             : unlocked() ? 'Some notes could not be opened in this browser.'
                 : closed === 1 ? '1 note is encrypted. Unlock it to read and search it.'
                     : `${closed} notes are encrypted. Unlock them to read and search them.`;
-        if (said.textContent !== text) said.textContent = text;
-        said.hidden = !text;
+        const all = [text, sayLeftOut()].filter(Boolean).join(' ');
+        if (said.textContent !== all) said.textContent = all;
+        said.hidden = !all;
+    }
+
+    // The notes that could not be encrypted when the others were (static/js/notes-takeover.js), and which.
+    function sayLeftOut() {
+        if (typeof NotesTakeOver === 'undefined') return '';
+        const why = NotesTakeOver.leftOut();
+        const still = rows().filter((n) => !n.encrypted && why.has(n.id));
+        const closed = still.filter((n) => why.get(n.id) === 'unreadable').length;
+        const names = still.filter((n) => why.get(n.id) !== 'unreadable')
+            .map((n) => `\u201c${n.title || 'Untitled note'}\u201d`);
+        const more = names.length > 5 ? ` and ${names.length - 5} more` : '';
+        return [!names.length ? '' : `${count(names.length, '1 note', `${names.length} notes`)} could not be encrypted, `
+            + `so the server can still read ${count(names.length, 'it', 'them')}: ${names.slice(0, 5).join(', ')}${more}.`,
+        !closed ? '' : `${count(closed, '1 note was left as it is', `${closed} notes were left as they are`)}: the `
+            + `server cannot open ${count(closed, 'it', 'them')} itself. Tell your administrator.`].filter(Boolean).join(' ');
     }
 
     const cardOf = (id) => document.querySelector(`#notes-section [data-note-id="${CSS.escape(id)}"]`);
@@ -461,8 +477,10 @@ const NotesPage = (() => {
         try {
             answer = await apiRequest(isNew ? '/notes' : `/notes/${id}`,
                 { method: isNew ? 'POST' : 'PATCH', body: JSON.stringify(body) });
-            // An answer about another note or number than this was encrypted for says nothing of this save.
-            if (made && !(answer && answer.id === id && answer.revision === next)) {
+            // An answer about another note or number than this was encrypted for says nothing of this save, nor does
+            // one that names the note in another way.
+            if (!answer || !EncryptedNotes.orderly([answer])
+                || (made && !(answer.id === id && answer.revision === next))) {
                 throw new Error('The server gave no clear answer. Save again: what it has is looked up first.');
             }
         } catch (error) {

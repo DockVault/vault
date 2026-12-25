@@ -288,6 +288,26 @@ def test_an_answer_about_something_else_is_none(did):
         "number": unclear, "other": unclear, "revision": 4, "older": "older"}
 
 
+UNCLEAR = "The server gave no clear answer. Save again: what it has is looked up first."
+
+
+def test_an_id_in_capitals_is_not_remembered(did):
+    """The library opens a note by it all the same, and an older version would then come without a word."""
+    assert did["an_answer_with_an_id_in_capitals_is_none"] == {
+        "error": UNCLEAR, "plain": UNCLEAR, "remembered": None,
+        "orderly": [True, True, False, False, False, False]}
+
+
+def test_what_could_not_be_encrypted_is_named(did):
+    got = did["what_could_not_be_encrypted_is_named"]
+    closed = "1 note was left as it is: the server cannot open it itself. Tell your administrator."
+    names = ", ".join(f"\u201cplan {i}\u201d" for i in range(1, 6))
+    assert got == {"none": True, "two": "1 note could not be encrypted, so the server can still read it: "
+                                        f"\u201cplan 1\u201d. {closed}",
+                   "all": f"7 notes could not be encrypted, so the server can still read them: {names} and 2 more. "
+                          + closed}
+
+
 def test_the_question_waits_for_an_open_dialog_and_for_notes(did):
     assert did["the_question_waits_for_an_open_dialog_and_for_notes"] == {
         "without": 0, "under": 0, "asked": [QUESTION]}

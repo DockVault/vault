@@ -3,6 +3,9 @@
  * readable text, read back and opened, and only then the readable text is given up. The task "notes.encrypt"
  * (static/js/client_tasks.js, app/core/note_takeover.py) runs it in the background after an unlock.
  *
+ * A note that is refused, or that does not come back as it was, is left readable and the others go on; the Notes page
+ * says which (leftOut()).
+ *
  * Broken off anywhere, a note is readable as before or its encrypted version was opened here and found to hold the
  * same words. A note changed meanwhile, on this page or another device, is left to the next round.
  *
@@ -21,7 +24,21 @@ const NotesTakeOver = (() => {
     // Of one note: it is another one by now, or encrypted, or gone.
     const MOVED_ON = ['note_changed', 'note_already_encrypted', 'beside_changed', 'nothing_beside'];
 
+    // What went wrong with this one note: the others go on. A lost session, another key, a server that is busy: not so.
+    const OF_ONE = /^(?:readback\.failed|notes\.unreadable|notes\.refused-(?!401|429|503)\d+)$/;
+
     class Ended extends Error { }
+
+    let out = new Map();            // note id -> 'unreadable' or 'refused', of the last run
+
+    // Only notes with ids as this browser remembers them.
+    function rowsOf(ctx, answer) {
+        if (answer.status !== 200 || !answer.data || !Array.isArray(answer.data.notes)) {
+            ctx.fail(`notes.refused-${answer.status}`);
+        }
+        if (!EncryptedNotes.orderly(answer.data.notes)) ctx.fail('notes.disorderly');
+        return answer.data.notes;
+    }
 
     // The milliseconds of a time the server wrote, which is UTC where it names no zone; now where it is none.
     function timeOf(text) {
@@ -36,6 +53,7 @@ const NotesTakeOver = (() => {
         const reason = (answer.data && answer.data.reason) || '';
         if (ENDED.includes(reason)) throw new Ended(reason);
         if (answer.status === 404 || MOVED_ON.includes(reason)) return false;
+        if (reason === 'note_unreadable') ctx.fail('notes.unreadable');
         return ctx.fail(reason === 'note_key_changed' ? 'notes.other-key' : `notes.refused-${answer.status}`);
     }
 
@@ -88,15 +106,12 @@ const NotesTakeOver = (() => {
         let done = 0;
         let broken = null;          // the first note that did not come back as it was: the others go on
         const failed = new Set();
+        out = new Map();
         let left = 0;               // of the last round: changed meanwhile
         let others = [];            // and those nobody said yes to
         try {
             for (let round = 0; round < ROUNDS; round++) {
-                const answer = await ctx.call('GET', '/notes');
-                if (answer.status !== 200 || !answer.data || !Array.isArray(answer.data.notes)) {
-                    ctx.fail(`notes.refused-${answer.status}`);
-                }
-                const readable = answer.data.notes.filter((n) => n && !n.encrypted);
+                const readable = rowsOf(ctx, await ctx.call('GET', '/notes')).filter((n) => !n.encrypted);
                 const todo = (await EncryptedNotes.agreed(readable)).filter((n) => !failed.has(n.id));
                 others = readable.filter((n) => !todo.includes(n));
                 left = 0;
@@ -108,9 +123,10 @@ const NotesTakeOver = (() => {
                         if (await one(ctx, note, { done: before + done, total })) done += 1;
                         else left += 1;
                     } catch (error) {
-                        if (!error || error.code !== 'readback.failed') throw error;
+                        if (!error || !OF_ONE.test(error.code)) throw error;
                         broken = broken || error;
                         failed.add(note.id);
+                        out.set(note.id, error.code === 'notes.unreadable' ? 'unreadable' : 'refused');
                     }
                 }
             }
@@ -119,14 +135,14 @@ const NotesTakeOver = (() => {
             left = 0;
             others = [];
         } finally {
-            if (done) NotesPage.tookOver();
+            if (done || failed.size) NotesPage.tookOver();
         }
         if (broken) throw broken;
         if (left) ctx.fail('notes.changing');       // the next unlock goes on
         if (others.length) await ctx.leave();
     }
 
-    return Object.freeze({ run });
+    return Object.freeze({ run, leftOut: () => out });
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = NotesTakeOver;

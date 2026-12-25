@@ -46,6 +46,12 @@ const EncryptedNotes = (() => {
         return person;
     };
 
+    // Whether the rows of a list, or of an answer, name notes and links as this browser remembers them: a UUID has
+    // small letters. The library opens one in capitals all the same, so by another spelling a note would be one never seen,
+    // and an older version of it, or a readable one, would come without a word.
+    const orderly = (rows) => rows.every((row) => !!row && typeof row.id === 'string' && !!row.id
+        && row.id === row.id.toLowerCase());
+
     // ---- the revisions this browser has seen ------------------------------------------------------------------
 
     function readSeen(who) {
@@ -400,6 +406,7 @@ const EncryptedNotes = (() => {
     }
 
     return Object.freeze({
+        orderly,
         holdKey, forget, signedOut, view, isClosed, open, openParts, cleaned, canSeal, seal, saved, deleted, accept,
         hashOf, bytesOf, base64Of, wholeCharacters, nameOf, account: () => account, wasEncrypted,
         sayYes, sayNo, saidYes, agreed, stillOld, putOff, wasPutOff,

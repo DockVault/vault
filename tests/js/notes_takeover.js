@@ -77,7 +77,8 @@ async function unlock() {
         const answered = await request('GET', '/notes');
         const shown = answered.data.notes.map(N.view).map((n) => [n.title, n.body, n.sealedState, n.savedAt || null]);
         const left = (JSON.parse(kept.get('dv-note-yes:' + account) || 'null') || { old: [] }).old.map(([id]) => id);
-        answer = { ok: true, tasks, shown, tookOver, console: written, left };
+        answer = { ok: true, tasks, shown, tookOver, console: written, left,
+            leftOut: [...NotesTakeOver.leftOut()] };
     } catch (error) {
         answer = { ok: false, error: String((error && error.stack) || error), console: written };
     }

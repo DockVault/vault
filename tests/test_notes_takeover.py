@@ -20,6 +20,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization as _s
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import Depends
+from sqlalchemy import text
 
 import note_reference as reference
 from test_hybrid_key_routes import world  # noqa: F401  (a fixture)
@@ -257,6 +258,74 @@ def test_what_does_not_read_back_stays_readable_and_the_others_go_on(w, ann, tmp
     said, _ = page(w, ann, tmp_path)
     assert all_there(w, ann) == 4 and unit(w) == ("done", 4, 0, None)       # counted on from the three
     assert said["tasks"][0][0][2:] == [4, 4]
+
+
+@pytest.mark.parametrize("status", [400, 413, 500])
+def test_one_note_the_server_refuses_holds_none_of_the_others_back(w, ann, tmp_path, status):  # noqa: F811
+    """Refused each time, as by a proxy that takes no large body. Mutations: the refusal ending the run, the note not
+    named: each caught."""
+    first = next(iter(w.notes))
+
+    def refuse(method, path):
+        return (status, None) if path == f"/notes/{first}/beside" and method == "PUT" else None
+    for _ in range(2):
+        said, _ = page(w, ann, tmp_path, before=refuse)
+        assert all_there(w, ann) == 3 and row(w, first)["at"] is None
+        assert said["leftOut"] == [[first, "refused"]] and unit(w)[3] == f"notes.refused-{status}"
+        assert said["tookOver"] == 1
+        later(w)
+    said, _ = page(w, ann, tmp_path)
+    assert all_there(w, ann) == 4 and said["leftOut"] == [] and unit(w)[0] == "done"
+
+
+def test_a_note_refused_once_is_named_until_the_next_run_took_it(w, ann, tmp_path):            # noqa: F811
+    said, _ = page(w, ann, tmp_path, before=once("PUT", (400, None)), again=True)
+    assert all_there(w, ann) == 4 and said["leftOut"] == [] and unit(w)[0] == "done"
+
+
+@pytest.mark.parametrize("status", [401, 429, 503])
+def test_a_lost_session_or_a_busy_server_ends_the_run(w, ann, tmp_path, status):               # noqa: F811
+    """Not that one note's fault: the others would only be refused too."""
+    said, requests = page(w, ann, tmp_path, before=once("PUT", (status, None)))
+    assert all_there(w, ann) == 0 and said["leftOut"] == []
+    assert len([1 for method, path, _ in requests if method == "PUT" and "/beside" in path]) == 1
+
+
+@pytest.mark.parametrize("field", ["title", "body"])
+def test_what_the_server_itself_cannot_open_is_left_as_it_is(w, ann, tmp_path, field):         # noqa: F811
+    """A row from another vault, say: its text is handed out as it is stored. Encrypted, that would take the place of
+    what the right key still opens. Mutation: the server taking it."""
+    first = next(iter(w.notes))
+    stored = "nenc1:" + base64.b64encode(bytes(60)).decode("ascii")
+
+    def raw():
+        with w.factory() as db:
+            return [tuple(r) for r in db.execute(text("SELECT title, body, sealed_at, sealed_key FROM notes WHERE id "
+                                                      "IN (:a, :b)"), {"a": first, "b": first.replace("-", "")})]
+    with w.factory() as db:
+        db.execute(text(f"UPDATE notes SET {field} = :raw WHERE id IN (:a, :b)"),
+                   {"raw": stored, "a": first, "b": first.replace("-", "")})
+        db.commit()
+    before = raw()
+    assert len(before) == 1 and stored in before[0]
+    said, _ = page(w, ann, tmp_path)
+    assert raw() == before and said["leftOut"] == [[first, "unreadable"]]
+    assert unit(w) == ("failed", 3, 1, "notes.unreadable")
+
+
+def test_ids_written_another_way_are_not_taken(w, ann, tmp_path):                              # noqa: F811
+    """In capitals a note would be one that this browser never saw, and still be opened. Mutation: not looked at."""
+    listed_at = []
+
+    def capitals(method, path):
+        if path == "/notes":
+            listed_at.append(method)
+            if len(listed_at) == 2:
+                status, data = ask(w, ann, "GET", "/notes")
+                return status, {"notes": [{**n, "id": n["id"].upper()} for n in data["notes"]]}
+    said, requests = page(w, ann, tmp_path, before=capitals)
+    assert all_there(w, ann) == 0 and unit(w)[3] == "notes.disorderly"
+    assert not [path for _method, path, _body in requests if "/beside" in path]
 
 
 def as_another_page_might(who, note, title, body, *, at=None):
