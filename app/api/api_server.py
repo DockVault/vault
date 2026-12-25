@@ -152,7 +152,7 @@ from app.core.temp_scope import require_vault_cap, scope_denials_as_filter
 from app.api.answers import HeldChange, HeldChanges, SecondFactorAccepted, SignInStep
 from app.api.user_management_api import router as user_management_router
 from app.core.paths import PROJECT_ROOT
-from app.core.response_hash_utils import handle_conditional_response, ItemsWithETag, JsonList
+from app.core.response_hash_utils import handle_conditional_response, ItemsWithETag, JsonList, ListWithETag
 
 # Global tracking for active operations
 import threading
@@ -26281,10 +26281,70 @@ async def list_vaults(
     Performance: Supports ETag caching to reduce traffic.
     Returns 304 Not Modified if vault list unchanged since last request.
     """
+    listed = _vaults_listed(db, current_user)
+    if long_lists.goes_at_once(db, (listed, VAULT_TEXTS)):
+        answer = ListWithETag(request)
+        answer.add(_listed_vaults(db, current_user, listed.all()))
+        return answer.answer()
+    account = current_user.id
+    db.close()
+
+    def let_in(session):
+        from app.core.endpoint_permissions import check_endpoint_permission
+        user = _user_for_token(_bearer_credentials(request).credentials, session, let_in_before=True)
+        check_endpoint_permission(session, user, "VAULT_VIEW", {"db": session})
+        return user
+
+    def rows(session, user):
+        return _vaults_listed(session, user).with_entities(
+            Vault.id, long_lists.version_of(Vault), long_lists.bytes_of(*VAULT_TEXTS)).yield_per(1000)
+
+    def read(session, user, ids):
+        # By their ids alone: whom a vault is still listed for is asked with the rows, at the last look too.
+        return {item['id']: item for item in _listed_vaults(session, user, _these(session.query(Vault), Vault, ids))}
+
+    return long_lists.WholeList(account, let_in, rows, read, ListWithETag(request), view=_vaults_listed_as,
+                                too_long=VAULTS_TOO_LONG)
+
+
+VAULTS_TOO_LONG = "You have more vaults than this server can list at once. Give the server more memory."
+# The texts of a vault in the list that may be long (app/core/long_lists.py).
+VAULT_TEXTS = (Vault.name, Vault.description, Vault.enc_name, Vault.enc_description)
+
+
+def _vaults_listed(db, user):
+    """The query of the vaults list_vaults answers, in their order."""
+    return VaultService(db, PermissionService(db)).listed_vaults(user)
+
+
+def _vaults_listed_as(db, user) -> tuple:
+    """What decides what ``user`` is shown of the vaults they reach, but the vaults' own rows (app/core/long_lists.py):
+    what their temporary credential is for, whether they may see who has access to a vault, and what they may do in
+    each: their member rows and their departments' grants."""
+    import hashlib
+    from app.core.endpoint_permissions import endpoint_permission_denial
+    from app.core.models import user_groups, vault_group_access as grants, vault_members as members
+    from sqlalchemy import select
+    of_groups = grants.c.group_id.in_(select(user_groups.c.group_id).where(user_groups.c.user_id == user.id))
+    rights = hashlib.sha256()
+    for asked in (select(members.c.vault_id, members.c.read_permission, members.c.write_permission,
+                         members.c.delete_permission, members.c.manage_permission
+                         ).where(members.c.user_id == user.id).order_by(members.c.vault_id),
+                  select(grants.c.vault_id, grants.c.group_id, grants.c.permission
+                         ).where(of_groups).order_by(grants.c.vault_id, grants.c.group_id)):
+        for row in db.execute(asked.execution_options(yield_per=1000)):
+            rights.update(repr(tuple(row)).encode("utf-8"))
+        rights.update(b"/")
+    credential = [getattr(user, name, None) for name in ("_is_temp_session", "_temp_vault_mode", "_temp_scope",
+                                                         "_temp_vault_caps", "_temp_vault_scope")]
+    return (json.dumps(credential, sort_keys=True, default=str), user.role,
+            endpoint_permission_denial(db, user, "VAULT_PERMISSIONS") is None, rights.hexdigest())
+
+
+def _listed_vaults(db, current_user, vaults) -> list:
+    """The items list_vaults answers for these ``vaults``: all of a short list on the event loop, a part of a long one
+    in a thread (app/core/long_lists.py)."""
     permission_service = PermissionService(db)
-    vault_service = VaultService(db, permission_service)
-    
-    vaults = vault_service.list_vaults(current_user)
 
     # Which of these vaults has the caller starred? (one query, not N)
     from app.core.models import vault_favorites
@@ -26383,9 +26443,7 @@ async def list_vaults(
             'is_default': _my_default_id is not None and vault.id == _my_default_id,
         }
         result.append(vault_dict)
-    
-    # Use conditional response with ETag
-    return handle_conditional_response(request, result)
+    return result
 
 
 async def _hash_off_the_loop(fn, /, *args, **kwargs):

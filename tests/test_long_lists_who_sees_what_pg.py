@@ -18,7 +18,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from test_host_accounts import _file, _insert, _person  # noqa: E402
+from test_host_accounts import _file, _insert, _person, _vault as new_vault  # noqa: E402
 from test_long_lists_one_moment_pg import (_answer, _at, _cards, _named, _none_held, _run, _share,  # noqa: E402
                                            _shares, _short, busy_folder, server, world)  # noqa: F401
 from test_long_lists_whole import _got, _raw, _request, _viewer, folder, places, signed_in  # noqa: E402,F401
@@ -269,3 +269,82 @@ def test_an_offer_that_ends_and_comes_back_is_there(signed_in, monkeypatch):
     before = _cards(w, monkeypatch, ask)
     _at(monkeypatch, {2: [_vault(w, is_active=False)], 3: [_vault(w, is_active=True)]})
     assert _got(_answer(w, monkeypatch, ask))[2] == before
+
+
+# ---------------------------------------------------------------------------------- the vaults somebody reaches
+
+@pytest.fixture
+def vaults(signed_in, monkeypatch):
+    """max manages olga's Plans, and reaches Leaflets and Maps through a group."""
+    from app.core import endpoint_permissions
+    w = signed_in
+    w.who = "max"
+    monkeypatch.setattr(endpoint_permissions, "check_endpoint_permission", lambda *a, **k: None)
+    monkeypatch.setattr(endpoint_permissions, "endpoint_permission_denial", lambda *a, **k: None)
+    w.sales = _insert(w, "groups", name="Sales")
+    _run(w, m.user_groups.insert().values(user_id=w.max, group_id=w.sales, group_role="member"),
+         m.vault_members.delete().where(m.vault_members.c.user_id == w.max))
+    _insert(w, "vault_members", vault_id=w.V, user_id=w.max, read_permission=True, manage_permission=True)
+    w.leaflets, w.maps = (new_vault(w, w.olga, name) for name in ("Leaflets", "Maps"))
+    for one in (w.leaflets, w.maps):
+        _insert(w, "vault_group_access", vault_id=one, group_id=w.sales, permission="read")
+    monkeypatch.setattr(ll, "PART_ROWS", 1)                             # three vaults, three parts
+    return w
+
+
+def _vaults_of(w, **headers):
+    return lambda db: _raw(api.list_vaults)(request=_request(**headers), current_user=_viewer(w, db, w.who), db=db)
+
+
+def _mine(**values):
+    return lambda w: _run(w, m.vault_members.update().where(m.vault_members.c.user_id == w.max).values(**values))
+
+
+def _of_the_group(w):
+    return m.vault_group_access.c.vault_id == w.leaflets
+
+
+CHANGED = {
+    "no longer a manager": _mine(manage_permission=False),
+    "no longer a member": lambda w: _run(w, m.vault_members.delete().where(m.vault_members.c.user_id == w.max)),
+    "the group may write": lambda w: _run(w, m.vault_group_access.update().where(_of_the_group(w)).values(
+        permission="write")),
+    "taken from the group": lambda w: _run(w, m.vault_group_access.delete().where(_of_the_group(w))),
+    "no longer in the group": lambda w: _run(w, m.user_groups.delete().where(m.user_groups.c.user_id == w.max)),
+    "renamed": lambda w: _vault(w, name="Plans of 2027")(),
+    "one more": lambda w: _insert(w, "vault_members", vault_id=new_vault(w, w.olga, "Zebra"), user_id=w.max,
+                                  read_permission=True),
+}
+
+
+@pytest.mark.parametrize("known", (False, True), ids=("asked for the first time", "with the list of before at hand"))
+@pytest.mark.parametrize("step", (3, 5), ids=("between two parts", "before the last look"))
+@pytest.mark.parametrize("change", CHANGED)
+def test_the_list_of_vaults_is_that_of_its_end(vaults, monkeypatch, change, step, known):
+    """(mutations: the rights left out of the view, the version left out of the rows)"""
+    w = vaults
+    before = _short(w, monkeypatch, _vaults_of(w))
+    assert {v["name"]: v["member_count"] for v in json.loads(before[2])} == {"Plans": 2, "Leaflets": None, "Maps": None}
+    headers = {"If-None-Match": dict(before[1])[b"etag"].decode()} if known else {}
+    steps = _at(monkeypatch, {step: [lambda: CHANGED[change](w)]})
+    got = _got(_answer(w, monkeypatch, _vaults_of(w, **headers)))
+    after = _short(w, monkeypatch, _vaults_of(w))
+    assert got == after and got[0] == 200 and got[2] != before[2]
+    assert len(steps) > step and _none_held(w)
+
+
+def test_the_vaults_somebody_reaches_are_found_by_their_indexes(vaults):
+    """Among very many vaults of others the few of one person are not looked for in all of them, in any of the three
+    ways to one. (mutation: one condition with "or" -> every vault is read)"""
+    w = vaults
+    with w.engine.begin() as c:
+        c.exec_driver_sql(
+            "INSERT INTO vaults (id, name, owner_id, type, created_at, is_active) SELECT gen_random_uuid(), 'v' || n, "
+            "%s, 'standard', now(), true FROM generate_series(1, 20000) n", (str(w.olga),))
+    with w.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+        c.exec_driver_sql("ANALYZE")
+    with w.factory() as db:
+        query = api._vaults_listed(db, db.get(m.User, w.max))
+        text = str(query.statement.compile(db.get_bind(), compile_kwargs={"literal_binds": True}))
+        plan = "\n".join(row[0] for row in db.execute(sa.text("EXPLAIN " + text)))
+    assert "Seq Scan on vaults" not in plan, plan

@@ -256,6 +256,12 @@ class ItemsWithETag(JsonList):
         return InPieces(self._all(), headers={"ETag": f'"{etag}"', "Cache-Control": "no-cache"})
 
 
+class ListWithETag(ItemsWithETag):
+    """The same for an answer that is the list itself."""
+
+    _begin, _between, _end = b"[", b", ", b"]"
+
+
 # Convenience function combining hash check and response creation
 def handle_conditional_response(
     request: Request,

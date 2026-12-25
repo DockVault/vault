@@ -620,6 +620,11 @@ held and no list of rows, and the page asks again and keeps what it shows. One s
 made at once, up to twice as long: every part asks again what let the request in, and the others are answered in
 between.
 
+The list of the vaults somebody reaches is made the same way where it is long, by the number of the vaults and the bytes
+of their names and descriptions, the sealed ones too. Its vaults come in the same order each time, the oldest first, so
+that an unchanged list is recognised by its ETag. A right that is given or taken away while the list is made counts for
+all of it.
+
 The page does not ask for the open folder again while its last question waits, and after an answer that took long it
 leaves the same folder alone for ten times as long.
 

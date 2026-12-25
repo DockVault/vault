@@ -211,10 +211,10 @@ def _vault_groups(db, user, blob):
 def _has_another_vault(db, user) -> bool:
     """Whether the Vaults page lists a vault for ``user`` beside their main one (an upload link's is not on it)."""
     from app.core import default_vault
-    from app.core.models import Receiver
+    from app.core.models import Receiver, Vault
     from app.core.authorization import PermissionService
     from app.services.vault_service import VaultService
-    listed = {vault.id for vault in VaultService(db, PermissionService(db)).list_vaults(user)}
+    listed = {one for one, in VaultService(db, PermissionService(db)).listed_vaults(user).with_entities(Vault.id)}
     main = default_vault.find(db, user.id)
     listed -= {main.vault_id} if main else set()
     return bool(listed) and bool(

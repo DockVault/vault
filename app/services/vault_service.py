@@ -1154,54 +1154,38 @@ class VaultService:
         Returns:
             List of Vault objects
         """
-        # Get vaults owned by user
-        owned_vaults = self.db.query(Vault).filter(
-            Vault.owner_id == user.id
-        ).all()
-        
-        # Get vaults where user is a member
-        member_vaults = self.db.query(Vault).join(
-            Vault.members
-        ).filter(
-            User.id == user.id
-        ).all()
+        return self.listed_vaults(user).all()
 
-        # Get vaults accessible via the user's group memberships
-        from app.core.models import vault_group_access, user_groups
-        from sqlalchemy import select
-        group_ids = [
-            r[0] for r in self.db.execute(
-                select(user_groups.c.group_id).where(user_groups.c.user_id == user.id)
-            ).fetchall()
-        ]
-        group_vaults = []
-        if group_ids:
-            vids = [
-                r[0] for r in self.db.execute(
-                    select(vault_group_access.c.vault_id).where(vault_group_access.c.group_id.in_(group_ids))
-                ).fetchall()
-            ]
-            if vids:
-                # Zero-knowledge vaults are never reachable via a group (the grant
-                # endpoint blocks it — a group has no wrapped DEK). Exclude any stale
-                # group row defensively so a ZK vault the user can't open or decrypt
-                # never surfaces in their list. Owned/member ZK vaults are unaffected.
-                group_vaults = self.db.query(Vault).filter(
-                    Vault.id.in_(vids),
-                    Vault.type != 'zero_knowledge',
-                ).all()
+    def listed_vaults(self, user: User):
+        """The query of the vaults ``list_vaults`` answers, the oldest first: those the user owns, is a member of or
+        reaches through a group. Its order is the same each time, which a list answered by its ETag needs."""
+        from app.core.models import vault_group_access, vault_members, user_groups
+        from app.core.temp_scope import is_scoped
+        from sqlalchemy import select, union_all
 
-        # Combine and deduplicate
-        all_vaults = list(set(owned_vaults + member_vaults + group_vaults))
+        by_group = Vault.__table__.alias("by_group")
+        # Three questions that each go by an index, and not one with "or", which looks at every vault there is.
+        reached = union_all(
+            select(Vault.__table__.c.id).where(Vault.__table__.c.owner_id == user.id),
+            select(vault_members.c.vault_id).where(vault_members.c.user_id == user.id),
+            # Zero-knowledge vaults are never reachable via a group (the grant
+            # endpoint blocks it — a group has no wrapped DEK). Exclude any stale
+            # group row defensively so a ZK vault the user can't open or decrypt
+            # never surfaces in their list. Owned/member ZK vaults are unaffected.
+            select(by_group.c.id).join(
+                vault_group_access, vault_group_access.c.vault_id == by_group.c.id
+            ).join(user_groups, user_groups.c.group_id == vault_group_access.c.group_id).where(
+                user_groups.c.user_id == user.id, by_group.c.type != 'zero_knowledge'),
+        ).subquery("reached")
+        listed = self.db.query(Vault).filter(Vault.id.in_(select(reached)))
 
         # Scoped temp credential in 'selected' mode: restrict to its granted set
         # (intersection enforces "restrict, never expand"). 'all' / legacy: no-op.
-        from app.core.temp_scope import is_scoped
         if is_scoped(user) and getattr(user, '_temp_vault_mode', 'selected') == 'selected':
-            allowed = set((getattr(user, '_temp_vault_caps', {}) or {}).keys())
-            all_vaults = [v for v in all_vaults if str(v.id) in allowed]
+            granted = (getattr(user, '_temp_vault_caps', {}) or {}).keys()
+            listed = listed.filter(Vault.id.in_([uuid.UUID(str(one)) for one in granted]))
 
-        return all_vaults
+        return listed.order_by(Vault.created_at, Vault.id)
     
     def update_vault(
         self,
