@@ -99,6 +99,9 @@ PLACES = {
     (API, "_passkey_named_by"): THE_KEY,
     (API, "_passkey_challenge_for"): THE_KEY,
     (API, "passkey_sign_in_verify"): THE_KEY,
+    # a demand for a factor that the password alone would still lead to setting up: the offered key becomes it
+    (API, "_demand_left_open_beside"): OWED,
+    (API, "_ask_for_the_passkey_a_demand_was_met_with"): THE_KEY,
     # what an administrator, or the server's operator, does to somebody's factors
     (API, "_make_credential_change"): BOTH,             # a reset takes every key; a removal asks what was owed
     (API, "admin_reset_second_factor"): EVERY_KEY,

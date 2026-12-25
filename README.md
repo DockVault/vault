@@ -1500,14 +1500,15 @@ when they have one.
 - **The offer after a sign-in.** Somebody who signed in with a password, on a device that can check a fingerprint, a
   face or a PIN, is offered a passkey on a quiet card, and one press makes it. A passkey made there signs its owner in
   and is not asked for after the password, so a lost phone locks nobody out. It is therefore no second factor: where
-  the vault asks for one, a sign-in with the password alone still leads to setting one up. **Your account** has a
+  the vault asks for one, a sign-in with the password alone still leads to setting one up, until the person signs in
+  with such a passkey: it is then the second factor, asked for after the password from there on. **Your account** has a
   switch beside each passkey, **Also ask for a passkey after my password**. Turning it on needs the password, and
   turning it off needs the same proof as removing the passkey. A person's own steps (an SSH key, an email address)
   take one touch in place of the password where a passkey signs them in alone. Administrators, people who hold the
   auditor right, and people whose password alone does not sign them in (an authenticator app, a passkey asked for after
   it) get no offer: they add a passkey under **Your account**, with their code. Every passkey of an administrator or an
-  auditor is asked for. A new vault makes the offer; a vault updated
-  from a release before 0.42.0 does so once an administrator turns on **Offer passkeys**.
+  auditor is asked for. A new vault makes the offer; a vault updated from a release before 0.42.0 does so once an
+  administrator turns on **Offer passkeys**.
 - **Going back below 0.42.0.** An older release counts a passkey from the offer as a second factor, as it counts them
   all: it asks for that passkey after the password, and whoever does not have it at hand cannot sign in there with the
   password. An administrator resets the account's second factor.

@@ -15642,14 +15642,17 @@ def _count_a_try_at_a_passkey(user) -> None:
 
 
 def _passkey_notice(db, user, title: str, change: str, *, removed: bool = False,
-                    undo="remove it under Your account", target: str = account_targets.SIGN_IN) -> None:
+                    undo="remove it under Your account", target: str = account_targets.SIGN_IN,
+                    what_to_do: Optional[str] = None) -> None:
     """Tell the owner what was just done to the factors of their own account (a passkey added or removed, an
     authenticator app set up): in the app, and by email when the account has an address and email is configured.
     What to do if it was not them follows what was done (``removed``; ``undo``: how what was added is undone, or a
-    function that tells it) and whether the account has a password anybody can type (sso_router.owners_advice). Best-effort, after the commit."""
+    function that tells it) and whether the account has a password anybody can type (sso_router.owners_advice); where a
+    rule of the vault did it, ``what_to_do`` says that instead. Best-effort, after the commit."""
     try:
         from app.api import sso_router as sso_routes
-        said = f"{change} {sso_routes.owners_advice(user, removed=removed, undo=undo() if callable(undo) else undo)}"
+        said = f"{change} " + (what_to_do or sso_routes.owners_advice(
+            user, removed=removed, undo=undo() if callable(undo) else undo))
     except Exception as e:      # noqa: BLE001 -- told without the advice rather than not at all
         print(f"⚠ passkey notice advice skipped: {type(e).__name__}")
         said = change
@@ -16465,6 +16468,55 @@ async def passkey_sign_in_options(
     return {"challenge_id": challenge.id, "options": options, "expires_in": webauthn_challenges.TTL_SECONDS}
 
 
+def _demand_left_open_beside(db, user, row) -> bool:
+    """Whether a second factor is demanded of ``user`` that a sign-in with the password would still be sent to set up,
+    and ``row``, a passkey the person took from the offer, is what they hold in its place."""
+    from app.core.active_factors import active_factors
+    return (getattr(row, "asked_after_password", None) is False and row.retired_at is None
+            and not active_factors(db, user.id).owed_after_password and _login_second_factor_in_effect(db, user))
+
+
+def _ask_for_the_passkey_a_demand_was_met_with(db, user, row, request) -> None:
+    """After a sign-in with a passkey that checked the person, whole as ever: where a second factor is demanded of the
+    account (the vault's rule, its department's, one for this person, an administrator's reset) and the password alone
+    would still lead to setting one up, this passkey becomes that factor and is asked for after the password from now on.
+
+    Everybody else sets their factor up at the first sign-in under the demand, and the password alone opens nothing
+    after it. Whoever took the offer came in past that step, so the password alone could go on setting one up for
+    anybody who knew it, for ever. Until this first sign-in it still can, as for everybody: that is the way in for a
+    person who has lost the device.
+
+    In the account's turn, on the key and the account as they are there. Recorded, and told to the owner. The sign-in
+    stands whatever becomes of this: the next one tries again."""
+    from app.core.models import WebAuthnCredential
+    try:
+        if not _demand_left_open_beside(db, user, row):
+            return
+        user_id, key_id = user.id, row.id
+        _sessions_turn(db, user_id)
+        user = db.query(User).filter(User.id == user_id).populate_existing().first()
+        row = db.query(WebAuthnCredential).filter(WebAuthnCredential.id == key_id).populate_existing().first()
+        if user is None or row is None or not _demand_left_open_beside(db, user, row):
+            db.rollback()
+            return
+        row.asked_after_password = True
+        if getattr(user, "second_factor_reset_at", None) is not None:
+            user.second_factor_reset_at = None                     # a factor is set up again
+        label = row.label or ""
+        db.commit()
+    except Exception as e:      # noqa: BLE001 -- the person is signed in
+        db.rollback()
+        print(f"⚠ a passkey could not be made the factor a rule asks for: {type(e).__name__}")
+        return
+    _passkey_audit(db, user, request, "passkey_asked_changed",
+                   {"passkey_id": str(key_id), "asked": True, "reason": "second_factor_required"})
+    named = f"your passkey \"{label}\"" if label else "your passkey"
+    _passkey_notice(db, user, "A passkey is asked for after your password",
+                    f"A second factor is required for your account, so {named} is now asked for after your password too.",
+                    what_to_do="Before you sign in on another device, add a passkey there or an authenticator app, under "
+                               "Your account.")
+
+
 @app.post("/auth/passkeys/sign-in/verify")
 async def passkey_sign_in_verify(
     body: PasskeySignInVerifyRequest,
@@ -16569,6 +16621,7 @@ async def passkey_sign_in_verify(
     AuthService._give_back(throttle)
     if isinstance(outcome, sign_in.PendingStep):
         return JSONResponse(status_code=200, content=outcome.body)
+    _ask_for_the_passkey_a_demand_was_met_with(db, user, row, request)
     return _login_answer(request, outcome.access_token, user)
 
 

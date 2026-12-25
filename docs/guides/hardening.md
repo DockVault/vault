@@ -269,7 +269,10 @@ sign-on needs an `https` address, and an IP address serves it where the provider
   with a password. It replaces typed passwords with something that cannot be phished, and it is no second factor: a
   passkey made there is not asked for after the password, so the password alone still opens the account. Where that is
   not enough, require a second factor (Settings, Accounts & Access) or a passkey for the role: every passkey of a role
-  that must hold one is asked for, and so is every passkey of an administrator or a holder of the auditor right.
+  that must hold one is asked for, and so is every passkey of an administrator or a holder of the auditor right. Under
+  a required second factor, whoever signs in with the password sets one up at that sign-in, and whoever signs in with a
+  passkey from the offer has that passkey asked for after the password from then on. Until a person's first sign-in
+  under the requirement, their password alone still leads to setting a factor up.
 - **Roles whose passkeys must be device-bound** refuses a synced passkey for those roles when one is added and in
   a compliance step-up. Without direct attestation the authenticator's own word is taken for whether a key is
   synced.

@@ -255,6 +255,64 @@ def test_a_user_verified_passkey_of_a_user_is_the_whole_sign_in(monkeypatch):
     assert status == 200 and _claims(body["access_token"])["amr"] == ["hwk"] and row2.sign_count == 7
 
 
+def _an_offered_key(monkeypatch, *, demanded=True, asked=False, **user):
+    """Somebody who took the vault's offer (the key is not asked for after the password), and what they are told."""
+    alice = _user(**user)
+    h = Harness(monkeypatch, [alice])
+    auth, row = h.enroll(alice, label="Windows computer")
+    row.asked_after_password = asked
+    told = []
+    monkeypatch.setattr(h.S, "_login_second_factor_in_effect", lambda db, user: demanded)
+    monkeypatch.setattr(h.S, "_passkey_notice", lambda db, user, title, change, **kw: told.append((title, change, kw)))
+    return h, alice, auth, row, told
+
+
+def test_where_a_factor_is_demanded_the_offered_passkey_becomes_it_at_its_first_sign_in(monkeypatch):
+    """The vault begins to ask for a second factor. Everybody sets one up at their next sign-in; somebody who took
+    the offer signs in with the key, past that step, and their password alone could go on setting a factor up for
+    whoever knew it, for ever. The key that signed in is that factor from then on. The sign-in itself is whole."""
+    from app.core.active_factors import active_factors
+    h, alice, auth, row, told = _an_offered_key(monkeypatch, second_factor_reset_at=datetime(2026, 11, 20))
+    assert active_factors(h.db, alice.id).owed_after_password is False
+    status, body = h.sign_in(auth)
+    assert status == 200 and "access_token" in body, body
+    assert row.asked_after_password is True and alice.second_factor_reset_at is None
+    assert active_factors(h.db, alice.id).owed_after_password is True
+    assert ("action", "passkey_asked_changed") in h.audits
+    ((title, change, more),) = told
+    assert title == "A passkey is asked for after your password" and "Windows computer" in change
+    assert "another device" in more["what_to_do"]
+    # Once: it is an ordinary passkey now.
+    assert h.sign_in(auth, sign_count=2)[0] == 200 and len(told) == 1
+
+
+@pytest.mark.parametrize("why", ["nothing is demanded", "an ordinary passkey", "a code is asked for already"])
+def test_a_passkey_sign_in_changes_no_passkey_otherwise(monkeypatch, why):
+    from app.core.models import SecondFactorEnrollment
+    ordinary = why == "an ordinary passkey"
+    h, alice, auth, row, told = _an_offered_key(monkeypatch, demanded=why != "nothing is demanded",
+                                                asked=None if ordinary else False)
+    if why == "a code is asked for already":
+        h.db.rows_of(SecondFactorEnrollment).append(types.SimpleNamespace(
+            id=uuid.uuid4(), user_id=alice.id, method="totp", status="active", created_at=datetime(2026, 11, 1),
+            confirmed_at=datetime(2026, 11, 1)))
+    status, body = h.sign_in(auth)
+    assert status == 200 and "access_token" in body, body
+    assert row.asked_after_password is (None if ordinary else False) and told == []
+    assert ("action", "passkey_asked_changed") not in h.audits
+
+
+def test_the_person_is_signed_in_whatever_becomes_of_the_passkeys_change(monkeypatch):
+    h, alice, auth, row, told = _an_offered_key(monkeypatch)
+
+    def busy(db, user, row):
+        raise RuntimeError("the database did not answer")
+    monkeypatch.setattr(h.S, "_demand_left_open_beside", busy)
+    status, body = h.sign_in(auth)
+    assert status == 200 and "access_token" in body, body
+    assert row.asked_after_password is False and told == []
+
+
 @pytest.mark.parametrize("discoverable, alone", [(False, False), (True, True), (None, True)])
 def test_a_passkey_the_browser_said_is_not_discoverable_does_not_sign_in_alone(monkeypatch, discoverable, alone):
     """The setting promises that only a discoverable passkey signs in alone. The vault stored what the browser

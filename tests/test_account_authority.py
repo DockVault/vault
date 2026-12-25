@@ -316,6 +316,8 @@ OWN_ACCOUNT = {
     ("POST", "/auth/sign-out"): "the session of the token sent, which is the caller's own",
     ("POST", "/auth/second-factor/step-up"): "the caller's own second factor, used for a step-up",
     ("POST", "/auth/second-factor/verify"): "the second factor of the account signing in, after its password",
+    ("POST", "/auth/passkeys/sign-in/verify"): ("the account signing in with its passkey, which becomes its second "
+                                                "factor where one is demanded"),
 }
 
 # Routes that change the caller's own account through a row of the caller's own that the path names. The row is
