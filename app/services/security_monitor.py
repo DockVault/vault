@@ -34,6 +34,9 @@ _FOLD_CANDIDATES = 50
 # The class of a name's turn at its failed sign-ins (_take_the_names_turn); the classes of the app's advisory locks are
 # listed in app/core/one_at_a_time.py. The name's keyed stand-in, hashed, is the key.
 NAME_TURN_LOCK = 0x7361
+# How long a failure waits for it. One that waits keeps a place for signing in, and a cache that answers late makes each
+# turn long: so shorter than the connection's lock_timeout, which bounds every other wait of the failure.
+NAME_TURN_WAIT_MS = 1000
 
 logger = logging.getLogger(__name__)
 
@@ -246,13 +249,15 @@ class SecurityMonitor:
         told on one alert, whatever place they come from, and of several at the same moment each would open one of its
         own, or write over what another had just counted. Taken before the failure is counted, so that a place's
         failures come in the order of their numbers. PostgreSQL only; elsewhere one writer works at a time. Where the
-        turn does not come within the connection's lock_timeout, the failure is counted without it."""
+        turn does not come within NAME_TURN_WAIT_MS, the failure is counted without it."""
         try:
             if self.db.get_bind().dialect.name == "postgresql":
                 from app.core import settings_store
                 from app.core.name_keys import name_key
-                self.db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"),
-                                {"c": NAME_TURN_LOCK, "k": name_key(username)})
+                from app.services.sign_in import with_a_short_wait
+                with_a_short_wait(self.db, lambda: self.db.execute(
+                    text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"),
+                    {"c": NAME_TURN_LOCK, "k": name_key(username)}), NAME_TURN_WAIT_MS)
                 settings_store.forget(self.db)
         except Exception:  # noqa: BLE001 -- a number that is a little off is better than a failure nobody is told of
             self.db.rollback()

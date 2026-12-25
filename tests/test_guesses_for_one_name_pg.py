@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
 from test_no_addresses_shown import _Sets
@@ -23,6 +23,8 @@ from app.services import security_monitor
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
 
+# As shipped. The tests of many at once give each longer, so that a slow machine changes nothing in them.
+TURN_WAIT = security_monitor.NAME_TURN_WAIT_MS
 WARNED = "WARNING: Multiple failed login attempts - {} failures for mallory from {}"
 
 
@@ -30,23 +32,24 @@ class _Guesses:
     """Failures told as the sign-in's route tells them, each on a thread and in a session of its own."""
 
     def __init__(self, engine):
-        self.engine, self.counts, self.one = engine, Counter(), threading.Lock()
+        self.engine, self.counts, self.one, self.waits = engine, Counter(), threading.Lock(), []
 
-    def counted(self, _monitor, key, _window, _trail, amount=1):
+    def counted(self, monitor, key, _window, _trail, amount=1):
         """The cache's counter. The lower the number, the later it is told: what was counted last arrives first."""
         with self.one:
             self.counts[key] += amount
             n = self.counts[key]
+            self.waits.append(monitor.db.execute(text("SHOW lock_timeout")).scalar())
         if self.slow:
             time.sleep(0.02 * max(0, 10 - n))
         return n
 
     slow = False
 
-    def tell(self, address, name="mallory", engine=None):
+    def tell(self, address, name="mallory"):
         token = net_utils.set_client_ip(address)
         try:
-            with sessionmaker(engine or self.engine)() as db:
+            with sessionmaker(self.engine)() as db:
                 security_monitor.SecurityMonitor(db).record_failed_login(
                     name, addresses.current_address_for_record(), "wrong password")
         finally:
@@ -90,6 +93,7 @@ def guesses(engine, monkeypatch):  # noqa: F811
     monkeypatch.setattr(monitor, "_windowed_count", lambda *a, **k: made.counted(*a, **k))
     monkeypatch.setattr(monitor, "_broadcast_alert", lambda self, alert: None)
     monkeypatch.setattr(security_monitor, "redis_client", _Sets())
+    monkeypatch.setattr(security_monitor, "NAME_TURN_WAIT_MS", 7000)
     with engine.begin() as c:
         c.execute(text("TRUNCATE security_alerts CASCADE"))
     return made
@@ -128,21 +132,33 @@ def _another_is_counted(guesses, name):
         yield
 
 
-def test_a_name_waits_for_no_other_and_one_whose_turn_does_not_come_is_counted_all_the_same(guesses):
-    impatient = create_engine(guesses.engine.url, connect_args={"options": "-c lock_timeout=200"})
-    try:
-        with _another_is_counted(guesses, "mallory"):
-            begun = time.monotonic()
-            for _ in range(5):
-                guesses.tell(PLACES[0], name="ada")
-                assert time.monotonic() - begun < 6, "it waited for its lock_timeout, eight seconds"
-            assert [said for said, _n in guesses.told()] == [
-                WARNED.format(5, "an address this vault does not keep").replace("mallory", "ada")]
-            for _ in range(5):
-                guesses.tell(PLACES[0], engine=impatient)
-        assert WARNED.format(5, "an address this vault does not keep") in [said for said, _n in guesses.told()]
-    finally:
-        impatient.dispose()
+def test_a_name_waits_for_no_other_and_one_whose_turn_does_not_come_is_counted_all_the_same(guesses, monkeypatch):
+    with _another_is_counted(guesses, "mallory"):
+        begun = time.monotonic()
+        for _ in range(5):
+            guesses.tell(PLACES[0], name="ada")
+            assert time.monotonic() - begun < 6, "it waited for the other name's turn, seven seconds"
+        assert [said for said, _n in guesses.told()] == [
+            WARNED.format(5, "an address this vault does not keep").replace("mallory", "ada")]
+        monkeypatch.setattr(security_monitor, "NAME_TURN_WAIT_MS", 200)
+        for _ in range(5):
+            guesses.tell(PLACES[0])
+    assert WARNED.format(5, "an address this vault does not keep") in [said for said, _n in guesses.told()]
+
+
+def test_a_failure_waits_for_its_turn_for_a_second_only_and_for_the_rest_as_before(guesses, monkeypatch):
+    """Behind a cache that answers late each turn takes long, and whoever waits for one keeps a place for signing in.
+    Mutations: the connection's own wait for the turn, and the second kept for the rest of the failure: caught."""
+    monkeypatch.setattr(security_monitor, "NAME_TURN_WAIT_MS", TURN_WAIT)
+    with guesses.engine.connect() as c:
+        own = c.execute(text("SHOW lock_timeout")).scalar()
+    assert TURN_WAIT == 1000 and own == "8s"
+    guesses.tell(PLACES[0])                               # its turn is free
+    with _another_is_counted(guesses, "mallory"):
+        begun = time.monotonic()
+        guesses.tell(PLACES[0])
+        assert 0.9 < time.monotonic() - begun < 6
+    assert guesses.waits == [own, own] and sum(guesses.counts.values()) == 2
 
 
 def test_a_vault_that_keeps_addresses_asks_for_no_turn(guesses, monkeypatch):
@@ -151,5 +167,5 @@ def test_a_vault_that_keeps_addresses_asks_for_no_turn(guesses, monkeypatch):
         begun = time.monotonic()
         for _ in range(5):
             guesses.tell(PLACES[0])
-            assert time.monotonic() - begun < 6, "it waited for its lock_timeout, eight seconds"
+            assert time.monotonic() - begun < 6, "it waited for a turn, seven seconds"
         assert len(guesses.told()) == 1
