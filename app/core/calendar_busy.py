@@ -101,23 +101,32 @@ class _Steps:
 def _in_those_days(rows, begin, end, without):
     """``rows``, a query over CalendarPerson, of the times that lie between two moments of the events they are busy
     at."""
-    from app.core.models import CalendarEvent, CalendarPerson, CalendarTime
-    rows = rows.join(CalendarEvent, CalendarEvent.id == CalendarPerson.event_id).join(
-        CalendarTime, CalendarTime.event_id == CalendarEvent.id).filter(
-        CalendarPerson.shows_as == "busy", CalendarEvent.state != cal.CANCELLED, cal.takes_place(),
-        CalendarEvent.month_from <= cal.month_of(end), CalendarEvent.month_to >= cal.month_of(begin),
-        CalendarTime.starts_at < end, CalendarTime.ends_at > begin,
-        CalendarTime.starts_at > begin - timedelta(days=cal.MOST_DAYS_LONG + 1))
+    from app.core.models import CalendarEvent, CalendarTime
+    return _in_those_months(rows, begin, end, without).join(
+        CalendarTime, CalendarTime.event_id == CalendarEvent.id).filter(*_then(begin, end))
+
+
+def _in_those_months(rows, begin, end, without):
+    from app.core.models import CalendarEvent, CalendarPerson
+    rows = rows.join(CalendarEvent, CalendarEvent.id == CalendarPerson.event_id).filter(
+        CalendarPerson.shows_as == "busy", CalendarEvent.state != cal.CANCELLED,
+        CalendarEvent.month_from <= cal.month_of(end), CalendarEvent.month_to >= cal.month_of(begin))
     return rows if without is None else rows.filter(CalendarEvent.id != without)
+
+
+def _then(begin, end) -> tuple:
+    from app.core.models import CalendarTime
+    return (cal.takes_place(), CalendarTime.starts_at < end, CalendarTime.ends_at > begin,
+            CalendarTime.starts_at > begin - timedelta(days=cal.MOST_DAYS_LONG + 1))
 
 
 def _too_many(db, people, begin, end, without) -> Set[Tuple[uuid.UUID, uuid.UUID]]:
     """Of whom of ``people`` somebody has more than MOST_TIMES times then: (person, whose events). An event they said no
-    to as a whole is none of them. The database stops counting there, so what somebody put into a calendar costs no
-    more than that."""
-    from sqlalchemy import and_, exists, not_
+    to as a whole is none of them. The events of all of them are read once, and the times of each event once and not
+    past that number, however many of these people are in it."""
+    from sqlalchemy import and_, exists, func, literal, not_, select
     from sqlalchemy.orm import aliased
-    from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson
+    from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, CalendarTime
     to_all, to_one = aliased(CalendarAnswer), aliased(CalendarAnswer)
 
     def said(one, *more):
@@ -125,15 +134,16 @@ def _too_many(db, people, begin, end, without) -> Set[Tuple[uuid.UUID, uuid.UUID
                               one.revision >= CalendarEvent.asked_revision, *more)
     no = and_(said(to_all, to_all.time_at == cal.ALL_TIMES, to_all.answer == "no"),
               not_(said(to_one, to_one.time_at != cal.ALL_TIMES)))
-    place, event = aliased(CalendarPerson), aliased(CalendarEvent)
-    pairs = db.query(place.user_id, event.made_by).join(event, event.id == place.event_id).filter(
-        place.user_id.in_(people), place.shows_as == "busy", event.state != cal.CANCELLED,
-        event.month_from <= cal.month_of(end), event.month_to >= cal.month_of(begin)).distinct().subquery()
-    one_more = _in_those_days(db.query(CalendarPerson.event_id), begin, end, without).filter(
-        CalendarPerson.user_id == pairs.c.user_id, CalendarEvent.made_by == pairs.c.made_by, not_(no)).offset(
-        MOST_TIMES).limit(1)
+    theirs = _in_those_months(db.query(CalendarPerson.user_id, CalendarEvent.made_by, CalendarEvent.id).select_from(
+        CalendarPerson), begin, end, without).filter(CalendarPerson.user_id.in_(people), not_(no)).cte("theirs")
+    some = select(literal(1)).where(CalendarTime.event_id == CalendarEvent.id, *_then(begin, end)).limit(
+        MOST_TIMES + 1).correlate(CalendarEvent).subquery()
+    counted = select(CalendarEvent.id, select(func.count()).select_from(some).scalar_subquery().label("times")).where(
+        CalendarEvent.id.in_(select(theirs.c.id))).cte("counted").prefix_with(
+        "MATERIALIZED", dialect="postgresql")                   # else each is counted anew for everybody in it
     return {(cal.as_id(person), cal.as_id(maker)) for person, maker in db.query(
-        pairs.c.user_id, pairs.c.made_by).filter(one_more.exists())}
+        theirs.c.user_id, theirs.c.made_by).join(counted, counted.c.id == theirs.c.id).group_by(
+        theirs.c.user_id, theirs.c.made_by).having(func.sum(counted.c.times) > MOST_TIMES)}
 
 
 def _taken(db, people, first: int, last: int, without) -> Dict[uuid.UUID, dict]:

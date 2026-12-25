@@ -250,6 +250,14 @@ def test_who_has_more_times_of_their_own_than_a_life_has_is_busy_throughout(w, m
     assert _of(w, w.dan, w.bob, first=_at(0, 4), last=last) == {"busy": [[_at(9, 5), _at(10, 5)]]}, "days asked for"
 
 
+def test_an_event_that_is_being_moved_does_not_fill_its_organisers_days_either(w, monkeypatch):  # noqa: F811
+    """Mutation: it counts for whether there are too many: caught."""
+    monkeypatch.setattr(busy, "MOST_TIMES", 2)
+    id_ = _create(w, w.ada, times=[_time(9, 10, day) for day in range(3)]).id
+    assert _of(w, w.ada, w.ada, last=_at(24, 13))["busy"] == THROUGHOUT
+    assert _of(w, w.ada, w.ada, last=_at(24, 13), without=id_) == {}
+
+
 def test_nobody_makes_somebody_else_busy_by_filling_their_calendar(w, monkeypatch):  # noqa: F811
     """At most "maybe", and what others say stands. Mutation: busy throughout, whoever made the events: caught."""
     monkeypatch.setattr(busy, "MOST_TIMES", 2)
