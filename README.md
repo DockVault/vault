@@ -878,6 +878,7 @@ docker exec -i vault python -m app.core.host_operator settings set < rules.json
   - The name people sign in with, `login_identifier` (`username`, `email` or `either`), and whether an account needs an
     address, `email_requirement` (`required` or `optional`).
   - Which steps ask for more, `step_up_actions`: by the action's name, `require_otp` and `require_password`.
+  - Whether people are offered a passkey after a sign-in with their password, `passkey_offer`.
 
   What Settings refuses is refused here in the same words, and then nothing is changed. Any other setting is refused by
   its name.

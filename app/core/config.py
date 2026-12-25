@@ -525,6 +525,8 @@ class Settings(BaseSettings):
     webauthn_require_uv: bool = Field(default=True)
     webauthn_allowed_algs: str = Field(default="ES256,RS256,EdDSA")   # at least one of ES256, RS256, EdDSA
     webauthn_device_bound_roles: str = Field(default="")              # among user, external, admin
+    # Offer a passkey after a sign-in with a password. Off; a new vault's first start turns it on in Settings.
+    passkey_offer: bool = Field(default=False)
     rate_limit_vault_attempts: int = Field(default=5)  # Regular users
     rate_limit_vault_attempts_admin: int = Field(default=20)  # Admins get higher limit
     rate_limit_vault_window_seconds: int = Field(default=300)  # 5 minutes

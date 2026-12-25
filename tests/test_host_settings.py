@@ -34,7 +34,7 @@ UNSET = {
     "session_renewal_max_hours": api.SESSION_RENEWAL_DEFAULT_HOURS, "mfa_mode": "optional",
     "mfa_required_group_ids": [], "mfa_required_user_ids": [], "mfa_allowed_methods": ["totp"],
     "mfa_email_code_ttl_minutes": 5, "mfa_sftp_policy": "allow", "login_identifier": "username",
-    "email_requirement": "required"}
+    "email_requirement": "required", "passkey_offer": False}
 RULES = {key: {"require_otp": key in ("login", "account.second_factor"), "require_password": False}
          for key in ACTION_KEYS}
 # Another value of each, which the checks take.
@@ -42,7 +42,8 @@ OTHER = {
     "password_min_length": 14, "require_uppercase": True, "require_lowercase": True, "require_numbers": True,
     "require_special": True, "session_timeout": 45, "session_renewal_max_hours": 10, "mfa_mode": "required",
     "mfa_email_code_ttl_minutes": 9,
-    "mfa_sftp_policy": "temp_credential_only", "login_identifier": "either", "email_requirement": "optional"}
+    "mfa_sftp_policy": "temp_credential_only", "login_identifier": "either", "email_requirement": "optional",
+    "passkey_offer": True}
 
 
 def _set(monkeypatch, capsys, given):
@@ -104,6 +105,7 @@ def test_each_rule_is_set_and_applied(world, capsys, monkeypatch):  # noqa: F811
         other = {**OTHER, "mfa_required_group_ids": [str(group.id)],
                  "mfa_required_user_ids": [str(_person(world, "ada"))]}
     assert set(other) | {"mfa_allowed_methods"} == set(host_settings.KEYS), "one a rule, but the only method there is"
+    offered = other.pop("passkey_offer")            # a row of its own: the test after this one
     for key, value in other.items():
         answer, code, _err = _set(monkeypatch, capsys, {key: value})
         assert (code, answer["changed"], answer["settings"][key]) == (0, [key], value), key
@@ -118,6 +120,27 @@ def test_each_rule_is_set_and_applied(world, capsys, monkeypatch):  # noqa: F811
     assert [(who, status, d["by"], d["keys"]) for who, _a, status, d in rows] == [
         (HOST, "success", "host operator", [key]) for key in other]
     assert rows[0][3]["changes"] == {"password_min_length": {"old": None, "new": 14}}
+    assert _set(monkeypatch, capsys, {"passkey_offer": offered})[0]["changed"] == ["passkey_offer"]
+
+
+def test_whether_passkeys_are_offered_is_set_and_recorded_as_settings_records_it(  # noqa: F811
+        world, capsys, monkeypatch):
+    from app.core import settings_registry, webauthn_settings
+    answer, code, _err = _set(monkeypatch, capsys, {"passkey_offer": True, "password_min_length": 12})
+    assert (code, answer["changed"]) == (0, ["password_min_length", "passkey_offer"])
+    assert _stored(world) == {"password_min_length": 12}, "a managed setting has a row of its own"
+    settings_registry.refresh(world.factory)
+    assert webauthn_settings.offers() is True
+    (row,) = _audit(world, "setting_changed")
+    assert (row[0], row[3]["key"], row[3]["old"], row[3]["new"]) == (HOST, "passkey_offer", False, True)
+    # Refused in words, with nothing of the same request saved: no yes or no, and one the deployment holds.
+    answer, code, _err = _set(monkeypatch, capsys, {"passkey_offer": "yes", "password_min_length": 20})
+    assert code == 2 and "passkey_offer" in answer["error"] and answer["error"].endswith(NOTHING)
+    monkeypatch.setattr(settings, "settings_locked_keys", "webauthn")
+    assert _show(capsys)["passkey_offer"] is False
+    answer, code, _err = _set(monkeypatch, capsys, {"passkey_offer": True})
+    assert (code, answer["error"]) == (2, "passkey_offer is locked by the deployment." + NOTHING)
+    assert _show(capsys)["password_min_length"] == 12
 
 
 def test_which_steps_ask_for_more_is_set_and_applied(world, capsys, monkeypatch):  # noqa: F811

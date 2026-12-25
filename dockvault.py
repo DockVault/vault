@@ -456,7 +456,7 @@ RUN_ADMIN_LINK_PATH = re.compile(r"/#reset=[A-Za-z0-9_-]+")
 # SETTINGS_LOCKED_KEYS holds. Setup asks for none of them; each one the current .env sets is kept, as written, across a
 # fresh volume set. An empty line is kept too: for WEBAUTHN_SIGN_IN it says that no role signs in with a passkey alone.
 WEBAUTHN_ENV_KEYS = ("WEBAUTHN_MODE", "WEBAUTHN_REQUIRED_ROLES", "WEBAUTHN_ENROLLMENT_GRACE_DAYS", "WEBAUTHN_SIGN_IN",
-                     "WEBAUTHN_REQUIRE_UV", "WEBAUTHN_ALLOWED_ALGS", "WEBAUTHN_DEVICE_BOUND_ROLES")
+                     "WEBAUTHN_REQUIRE_UV", "WEBAUTHN_ALLOWED_ALGS", "WEBAUTHN_DEVICE_BOUND_ROLES", "PASSKEY_OFFER")
 # How people find each other and who may share with whom (see .env.example): the deployment's values, which
 # SETTINGS_LOCKED_KEYS holds when it names them (or the group discovery, or *). Setup asks for none of them; each one the
 # current .env sets is kept, as written, across a fresh volume set, and an install that never set them is written
@@ -9256,6 +9256,7 @@ class DockVault:
 
         server = a("server_name")
         if interactive and not server:
+            print("  Without a name, people here cannot use passkeys and are asked as often as before.")
             server = ask("Public DNS name or IP clients will use (e.g. vault.example.com)", pal)
         why = server_name_problem(server or "")
         if why:

@@ -481,6 +481,7 @@ SIGN_IN_AND_LINKS = frozenset((
     "mfa_email_code_ttl_minutes", "mfa_email_ttl", "mfa_sftp_policy", "step_up_actions", "webauthn_mode",
     "webauthn_sign_in", "webauthn_required_roles", "webauthn_enrollment_grace_days", "webauthn_require_uv",
     "webauthn_allowed_algs", "webauthn_attestation", "webauthn_allowed_aaguids", "webauthn_device_bound_roles",
+    "passkey_offer",
     "max_login_attempts", "rate_limit_login_window_seconds", "lockout_duration", "lockout_backstop_multiplier",
     "rate_limit_vault_attempts", "rate_limit_vault_attempts_admin", "rate_limit_vault_window_seconds",
     "rate_limit_sftp_key_attempts", "rate_limit_device_sync_attempts", "rate_limit_device_sync_window_seconds",

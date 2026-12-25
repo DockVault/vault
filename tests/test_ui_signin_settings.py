@@ -64,7 +64,7 @@ def test_the_page_says_where_passkeys_are_made_and_lists_the_settings(page: Page
     expect(box.locator('[data-setting="webauthn_allowed_algs"]')).to_be_hidden()
     show_advanced(page, "signin")
     expect(box.locator('[data-setting="webauthn_allowed_algs"]')).to_be_visible()
-    assert box.locator("[data-setting]").count() == 9
+    assert box.locator("[data-setting]").count() == 10
     # Nothing to save until something is changed.
     expect(page.locator(VERIFY).get_by_role("button", name="Save")).to_be_disabled()
     assert errors == [], errors

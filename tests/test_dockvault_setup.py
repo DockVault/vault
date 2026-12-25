@@ -18,7 +18,7 @@ _spec.loader.exec_module(dv)
 
 # The passkey settings that take a deployment value from .env under their own names (app/core/webauthn_settings.py).
 PASSKEY_ENV = ("WEBAUTHN_MODE", "WEBAUTHN_REQUIRED_ROLES", "WEBAUTHN_ENROLLMENT_GRACE_DAYS", "WEBAUTHN_SIGN_IN",
-               "WEBAUTHN_REQUIRE_UV", "WEBAUTHN_ALLOWED_ALGS", "WEBAUTHN_DEVICE_BOUND_ROLES")
+               "WEBAUTHN_REQUIRE_UV", "WEBAUTHN_ALLOWED_ALGS", "WEBAUTHN_DEVICE_BOUND_ROLES", "PASSKEY_OFFER")
 
 
 @pytest.fixture(autouse=True)
@@ -56,7 +56,7 @@ def test_the_example_file_lists_each_passkey_setting_and_the_lock_names_their_gr
         assert re.search(r"^# %s=" % name, text, re.M), name
     said = _comment_block(text, "# SETTINGS_LOCKED_KEYS=")
     assert ("The group webauthn (or each passkey setting by name, webauthn_mode and the others) locks the passkey "
-            "settings of Settings, Sign-in methods at their WEBAUTHN_* values above") in said
+            "settings of Settings, Sign-in methods at their WEBAUTHN_* and PASSKEY_OFFER values above") in said
     assert ("Attestation and the allowed authenticator makes have no .env value: locked, they stay at none and any "
             "make. * locks them, and the group sso, too.") in said
 
@@ -82,7 +82,7 @@ def test_the_attestation_roots_line_says_how_a_change_to_it_takes_effect():
 def test_a_fresh_volume_set_keeps_the_passkey_settings_the_old_env_gave():
     old = {"WEBAUTHN_MODE": "off", "WEBAUTHN_REQUIRED_ROLES": "admin, user", "WEBAUTHN_SIGN_IN": "",
            "WEBAUTHN_ENROLLMENT_GRACE_DAYS": "30", "WEBAUTHN_REQUIRE_UV": "false",
-           "WEBAUTHN_ALLOWED_ALGS": "ES256", "WEBAUTHN_DEVICE_BOUND_ROLES": "admin"}
+           "WEBAUTHN_ALLOWED_ALGS": "ES256", "WEBAUTHN_DEVICE_BOUND_ROLES": "admin", "PASSKEY_OFFER": "false"}
     lines = _lines(dv.new_set_config(old, "prefix-1", "dep-1"))
     written = dv.parse_env("\n".join(lines))
     for name, value in old.items():
@@ -93,14 +93,14 @@ def test_a_fresh_volume_set_keeps_the_passkey_settings_the_old_env_gave():
     one = dv.parse_env("\n".join(_lines(dv.new_set_config({"WEBAUTHN_MODE": "off"}, "prefix-1", "dep-1"))))
     assert one["WEBAUTHN_MODE"] == "off" and not [k for k in one if k.startswith("WEBAUTHN_") and k != "WEBAUTHN_MODE"]
     plain = _lines(dv.new_set_config({}, "prefix-1", "dep-1"))
-    assert not [line for line in plain if line.startswith("WEBAUTHN_")], plain
+    assert not [line for line in plain if line.startswith(("WEBAUTHN_", "PASSKEY_OFFER"))], plain
 
 
 def test_each_passkey_line_of_the_example_file_uncommented_keeps_its_value_in_a_fresh_volume_set():
     """An operator uncomments a line of the example file. The vault reads it as docker compose does, and a fresh
     volume set made from that .env must carry the same value, or the new set's vault refuses to start."""
     lines = [line for line in _example().splitlines()
-             if re.match(r"# WEBAUTHN_[A-Z_]+=", line) and not line.startswith("# WEBAUTHN_ATTESTATION_ROOTS=")]
+             if re.match(r"# (WEBAUTHN_[A-Z_]+|PASSKEY_OFFER)=", line) and not line.startswith("# WEBAUTHN_ATTESTATION_ROOTS=")]
     assert sorted(line[2:].split("=", 1)[0] for line in lines) == sorted(PASSKEY_ENV)
     # Each note stands on its own line, above its setting, never after a value.
     assert not [line for line in lines if "#" in line[1:]], lines
@@ -109,7 +109,8 @@ def test_each_passkey_line_of_the_example_file_uncommented_keeps_its_value_in_a_
     assert env == dv.compose_env_values(text, PASSKEY_ENV, environ={})
     assert env == {"WEBAUTHN_MODE": "optional", "WEBAUTHN_REQUIRED_ROLES": "", "WEBAUTHN_ENROLLMENT_GRACE_DAYS": "14",
                    "WEBAUTHN_SIGN_IN": "user,external", "WEBAUTHN_REQUIRE_UV": "true",
-                   "WEBAUTHN_ALLOWED_ALGS": "ES256,RS256,EdDSA", "WEBAUTHN_DEVICE_BOUND_ROLES": ""}
+                   "WEBAUTHN_ALLOWED_ALGS": "ES256,RS256,EdDSA", "WEBAUTHN_DEVICE_BOUND_ROLES": "",
+                   "PASSKEY_OFFER": "false"}
     written = "\n".join(_lines(dv.new_set_config(env, "prefix-1", "dep-1"))) + "\n"
     assert dv.compose_env_values(written, PASSKEY_ENV, environ={}) == env
 

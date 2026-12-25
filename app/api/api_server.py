@@ -36468,6 +36468,25 @@ def _seed_rooms_settings(bootstrap_status):
         print(f"⚠ Fresh-install room settings seeding skipped: {type(e).__name__}")
 
 
+def _seed_passkey_offer(bootstrap_status):
+    """A new deployment's first start writes that passkeys are offered (webauthn_settings.FRESH_INSTALL). Never on an
+    upgrade: there an administrator turns it on. Best-effort; never stops the start."""
+    from app.core import settings_bootstrap
+    if not settings_bootstrap.should_seed_settings(bootstrap_status):
+        return
+    try:
+        from app.core import settings_registry, webauthn_settings
+        from app.core.database import get_db_context
+        with get_db_context() as db:
+            written = webauthn_settings.seed_fresh(db)
+            db.commit()
+        if written:
+            settings_registry.refresh()
+            print("[OK] A new vault offers passkeys after a sign-in with a password")
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ The offer of passkeys was not turned on: {type(e).__name__}")
+
+
 def _seed_default_note_link_tags(bootstrap_status=None):
     """Seed the starter public-note-link tags (Open / Restricted / Confidential) on a fresh deployment
     only — no tags AND public links not already enabled — mirroring the share-tag seed. Inert until an
@@ -38847,6 +38866,7 @@ async def lifespan(app: FastAPI):
             # existing deployment is not touched — see _seed_default_settings.
             _seed_default_settings(_admin_bootstrap_status)
             _seed_rooms_settings(_admin_bootstrap_status)
+            _seed_passkey_offer(_admin_bootstrap_status)
             _seed_default_share_tags(_admin_bootstrap_status)  # after the admin exists, so seed tags can record it as creator
             _seed_default_note_link_tags(_admin_bootstrap_status)  # public-note-link starter tags (inert until enabled)
             _seed_default_receiver_tags(_admin_bootstrap_status)  # receiver (upload-link) starter tags (inert until enabled)

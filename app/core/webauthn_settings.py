@@ -55,8 +55,12 @@ ALLOWED_ALGS = "webauthn_allowed_algs"
 ATTESTATION = "webauthn_attestation"
 ALLOWED_AAGUIDS = "webauthn_allowed_aaguids"
 DEVICE_BOUND_ROLES = "webauthn_device_bound_roles"
-KEYS = (MODE, REQUIRED_ROLES, GRACE_DAYS, SIGN_IN_ROLES, REQUIRE_UV, ALLOWED_ALGS, ATTESTATION, ALLOWED_AAGUIDS,
-        DEVICE_BOUND_ROLES)
+OFFER = "passkey_offer"
+KEYS = (MODE, OFFER, REQUIRED_ROLES, GRACE_DAYS, SIGN_IN_ROLES, REQUIRE_UV, ALLOWED_ALGS, ATTESTATION,
+        ALLOWED_AAGUIDS, DEVICE_BOUND_ROLES)
+# What a new vault starts with, written at its first start (seed_fresh). The default stays off: an updated vault
+# offers nothing until an administrator turns it on.
+FRESH_INSTALL = {OFFER: True}
 
 OFF, OPTIONAL, REQUIRED_FOR_ROLES = "off", "optional", "required_for_roles"
 NONE, DIRECT = "none", "direct"
@@ -77,10 +81,11 @@ def _uuids(value) -> Optional[str]:
     return None
 
 
-def _spec(key: str, kind: str, default, label: str, help: str = "", level: str = registry.ESSENTIAL, **kw):
+def _spec(key: str, kind: str, default, label: str, help: str = "", level: str = registry.ESSENTIAL,
+          since: str = SINCE, **kw):
     return registry.register(registry.SettingSpec(
         key=key, kind=kind, default=default, editable=registry.ADMIN, lockable=True, group=GROUP, label=label,
-        help=help, since=SINCE, level=level, page=PAGE, step_up=STEP_UP_ACTION, **kw))
+        help=help, since=since, level=level, page=PAGE, step_up=STEP_UP_ACTION, **kw))
 
 
 _spec(MODE, "enum", OPTIONAL, "Passkeys", choices=(OFF, OPTIONAL, REQUIRED_FOR_ROLES), env=MODE,
@@ -88,6 +93,10 @@ _spec(MODE, "enum", OPTIONAL, "Passkeys", choices=(OFF, OPTIONAL, REQUIRED_FOR_R
            "passkey sets an authenticator app up at its next sign-in, and its passkeys count again when passkeys "
            "are turned back on. Optional lets people add one. Required for roles makes the roles chosen under "
            "'Roles that must have a passkey' set one up, within 'Days to set a required passkey up'.")
+_spec(OFFER, "bool", False, "Offer passkeys", since="0.42.0", env=OFFER,
+      help="After a sign-in with a password, offer to set up a fingerprint, face or PIN for next time. A passkey "
+           "made this way signs its owner in and is not asked for after the password. Administrators, and people "
+           "who hold the auditor right, are offered none.")
 _spec(REQUIRED_ROLES, "list", [], "Roles that must have a passkey", choices=ROLES, env=REQUIRED_ROLES,
       help="Applies with the mode 'required for roles'. No save-time check can know whether every person's "
            "browser can make a passkey: the grace period and the host tool (python dockvault.py accounts --action "
@@ -128,10 +137,28 @@ _spec(DEVICE_BOUND_ROLES, "list", [], "Roles whose passkeys must be device-bound
            "it is synced.")
 
 
+def seed_fresh(db, *, by_name: str = "first start") -> list:
+    """Write FRESH_INSTALL's values in ``db``'s transaction (the caller commits): a new vault's first start. A value
+    somebody stored, a line in .env and the deployment's lock each stay as they are. Returns the keys written."""
+    from app.core.models import ManagedSetting
+    written = []
+    for key, value in FRESH_INSTALL.items():
+        if (db.get(ManagedSetting, key) is None and not registry.is_locked(registry.spec_for(key))
+                and registry.deployment_value(registry.spec_for(key))[1] == registry.SOURCE_DEFAULT):
+            registry.store(db, key, value, by_name=by_name)
+            written.append(key)
+    return written
+
+
 # --------------------------------------------------------------------------- the values in force
 
 def mode() -> str:
     return registry.resolve(MODE)
+
+
+def offers() -> bool:
+    """Whether people are offered a passkey after a sign-in with their password (app/core/passkey_offer.py)."""
+    return bool(registry.resolve(OFFER))
 
 
 def enabled() -> bool:

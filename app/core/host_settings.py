@@ -5,7 +5,8 @@ An administrator changes them in Settings. On a personal deployment the administ
 run, which changes none of them (app/core/run_admins.py, refuse_settings), and there may be no other administrator: so
 the server's operator changes them here. The list is closed (KEYS, and STEP_UP): the password rules, how long a sign-in
 lasts, the second-factor rule with its SFTP part, which steps ask for a second factor or the password again, the name
-people sign in with, and whether an account needs an address. Everything else stays with the web.
+people sign in with, whether an account needs an address, and whether passkeys are offered. Everything else stays with
+the web.
 
 A change is checked, stored and recorded by the code Settings itself uses (api_server.check_step_up_rules,
 _validate_settings_payload and store_settings), so what is refused there is refused here in the same words, a setting
@@ -26,7 +27,10 @@ SESSION_TIME = ("session_timeout", "session_renewal_max_hours")
 SECOND_FACTOR = ("mfa_mode", "mfa_required_group_ids", "mfa_required_user_ids", "mfa_allowed_methods",
                  "mfa_email_code_ttl_minutes", "mfa_sftp_policy")
 ACCOUNTS = ("login_identifier", "email_requirement")
-KEYS = (*PASSWORD_RULES, *SESSION_TIME, *SECOND_FACTOR, *ACCOUNTS)
+# The managed settings among them (app/core/settings_registry.py): rows of their own, and a change of one is recorded as
+# Settings records it (setting_changes).
+MANAGED = ("passkey_offer",)
+KEYS = (*PASSWORD_RULES, *SESSION_TIME, *SECOND_FACTOR, *ACCOUNTS, *MANAGED)
 # Which steps ask for a second factor, or for the password again: ``{action: {"require_otp": bool,
 # "require_password": bool}}``. Kept in rows of its own (models.SecondFactorAction).
 STEP_UP = "step_up_actions"
@@ -42,7 +46,7 @@ NOT_RULES = (f"{STEP_UP} holds, by the action's name, an object with require_otp
 
 def in_force(db, api) -> dict:
     """Each of them as it is in force now, saved or not. What ``settings set`` takes, in the same shape."""
-    from app.core import settings_store
+    from app.core import setting_changes, settings_registry, settings_store
     from app.core.account_policy import effective_account_policy
     from app.core.password_policy import password_policy_view
     from app.core.second_factor_policy import effective_policy
@@ -53,7 +57,8 @@ def in_force(db, api) -> dict:
     out = {"password_min_length": password["min_length"], **{k: password[k] for k in PASSWORD_RULES[1:]},
            "session_timeout": int(timeout.total_seconds() // 60),
            "session_renewal_max_hours": math.ceil(renewal.total_seconds() / 3600),
-           **effective_policy(stored), **{k: account[k] for k in ACCOUNTS}}
+           **effective_policy(stored), **{k: account[k] for k in ACCOUNTS},
+           **{k: setting_changes.in_force(db, settings_registry.spec_for(k))[2] for k in MANAGED}}
     return {**{key: out[key] for key in KEYS}, STEP_UP: api.step_up_rules_in_force(db)}
 
 
@@ -95,7 +100,7 @@ def set_from(db, api, text) -> dict:
     is in force already is left as it is saved, so that what ``show`` answered can be sent back with one value changed.
     Answers what ``show`` answers, with ``changed``: the names of what is not as it was."""
     from fastapi import HTTPException
-    from app.core import one_at_a_time, settings_store
+    from app.core import one_at_a_time, setting_changes, settings_registry, settings_store
     from app.services.audit_logger import AuditLogger
     given = json_object(text, NO_INPUT)
     unknown = sorted(set(given) - set(KEYS) - {STEP_UP})
@@ -107,6 +112,7 @@ def set_from(db, api, text) -> dict:
     if not is_text(said) or "\\u0000" in said:
         raise Refused(NOT_TEXT)         # no database takes it: said here, not as a failure of the command
     rules = _rules(given.pop(STEP_UP)) if STEP_UP in given else []
+    managed = {key: given.pop(key) for key in MANAGED if key in given}
     one_at_a_time.before_a_settings_save(db)
     # The settings this merges into, locked until it commits: nothing it is checked against changes meanwhile.
     existing = settings_store.fresh_global_settings(db, lock=True)
@@ -120,6 +126,12 @@ def set_from(db, api, text) -> dict:
             keys = api.write_step_up_rules(db, asked)
             db.add(AuditLogger(db).build_row(action="second_factor_actions_bulk_updated", status="success", user=HOST,
                                              details={"keys": keys, "by": BY}))
+        for key, value in managed.items():
+            why = settings_registry.check_value(settings_registry.spec_for(key), value)
+            if why:
+                raise settings_registry.SettingRefused(why)
+            if value != before[key]:
+                setting_changes.request(db, key, value, actor=HOST)
         payload = {key: value for key, value in given.items() if value != before[key]}
         if payload:
             api.store_settings(db, payload, existing, user=HOST, by=BY)
@@ -128,5 +140,8 @@ def set_from(db, api, text) -> dict:
     except HTTPException as exc:
         db.rollback()
         raise _refused(exc)
+    except settings_registry.SettingRefused as exc:
+        db.rollback()
+        raise Refused(f"{str(exc).rstrip('.')}. {NOTHING_CHANGED}")
     after = in_force(db, api)
     return {"settings": after, "changed": [key for key in after if after[key] != before[key]]}

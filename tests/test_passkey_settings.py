@@ -48,11 +48,12 @@ def _resolving(monkeypatch, registry, values: dict):
 
 # --------------------------------------------------------------------------- the specs and the policy
 
-def test_the_nine_settings_live_on_the_sign_in_page_with_their_defaults():
+def test_the_settings_live_on_the_sign_in_page_with_their_defaults():
     registry, wss = _mod()
     specs = {s.key: s for s in registry.all_specs() if s.group == wss.GROUP}
-    assert set(specs) == set(wss.KEYS) and all(s.page == "signin" and s.since == "0.36.0" and s.editable == registry.ADMIN
+    assert set(specs) == set(wss.KEYS) and all(s.page == "signin" and s.editable == registry.ADMIN
                                               and s.lockable for s in specs.values())
+    assert {s.since for k, s in specs.items() if k != wss.OFFER} == {"0.36.0"} and specs[wss.OFFER].since == "0.42.0"
     assert specs[wss.MODE].default == "optional" and specs[wss.GRACE_DAYS].default == 14
     assert specs[wss.SIGN_IN_ROLES].default == ["user", "external"] and specs[wss.SIGN_IN_ROLES].choices == ("user", "external")
     assert specs[wss.REQUIRE_UV].default is True and specs[wss.ALLOWED_ALGS].default == ["ES256", "RS256", "EdDSA"]

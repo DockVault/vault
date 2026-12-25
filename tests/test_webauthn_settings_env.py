@@ -1,8 +1,8 @@
 """The passkey settings' deployment values, offline (app/core/webauthn_settings.py, app/core/config.py).
 
-Seven of the passkey settings take a value from .env under their own name (WEBAUTHN_MODE, WEBAUTHN_REQUIRED_ROLES,
-WEBAUTHN_ENROLLMENT_GRACE_DAYS, WEBAUTHN_SIGN_IN, WEBAUTHN_REQUIRE_UV, WEBAUTHN_ALLOWED_ALGS and
-WEBAUTHN_DEVICE_BOUND_ROLES), so SETTINGS_LOCKED_KEYS naming them, their group (webauthn) or everything holds
+Eight of the passkey settings take a value from .env under their own name (WEBAUTHN_MODE, WEBAUTHN_REQUIRED_ROLES,
+WEBAUTHN_ENROLLMENT_GRACE_DAYS, WEBAUTHN_SIGN_IN, WEBAUTHN_REQUIRE_UV, WEBAUTHN_ALLOWED_ALGS,
+WEBAUTHN_DEVICE_BOUND_ROLES and PASSKEY_OFFER), so SETTINGS_LOCKED_KEYS naming them, their group (webauthn) or everything holds
 the deployment's value, not only the shipped default. Unset, each resolves to that default. A value the setting
 cannot take is reported by the start's contract and the default stays in force. Without a lock, an
 administrator's saved value wins over the .env value, as for every other setting. Attestation and the allowed
@@ -22,7 +22,7 @@ from app.core.config import Settings  # noqa: E402
 pytestmark = pytest.mark.unit
 
 WITH_ENV = (wss.MODE, wss.REQUIRED_ROLES, wss.GRACE_DAYS, wss.SIGN_IN_ROLES, wss.REQUIRE_UV, wss.ALLOWED_ALGS,
-            wss.DEVICE_BOUND_ROLES)
+            wss.DEVICE_BOUND_ROLES, wss.OFFER)
 
 
 @pytest.fixture
@@ -46,7 +46,7 @@ def _row(key: str) -> dict:
     return reg.describe([key])[0]
 
 
-def test_seven_passkey_settings_name_their_own_env_line_and_unset_each_is_its_default(env):
+def test_eight_passkey_settings_name_their_own_env_line_and_unset_each_is_its_default(env):
     for key in WITH_ENV:
         spec = reg.spec_for(key)
         assert spec.env == key, key
@@ -56,7 +56,7 @@ def test_seven_passkey_settings_name_their_own_env_line_and_unset_each_is_its_de
         row = _row(key)
         assert (row["value"], row["source"], row["env"]) == (spec.default, reg.SOURCE_DEFAULT, key.upper()), key
     assert reg.resolve(wss.MODE) == "optional"
-    assert not [p for p in reg.check_contract() if "WEBAUTHN" in p]
+    assert not [p for p in reg.check_contract() if "WEBAUTHN" in p or "PASSKEY" in p]
 
 
 def test_a_lock_holds_the_deployments_value_and_drops_a_saved_one(env, monkeypatch):
@@ -111,3 +111,50 @@ def test_attestation_and_the_allowed_makes_keep_no_env_line_and_a_lock_holds_the
     env.settings_locked_keys = "webauthn"
     assert reg.resolve(wss.ATTESTATION) == "none" and reg.resolve(wss.ALLOWED_AAGUIDS) == []
     assert _row(wss.ATTESTATION)["source"] == reg.SOURCE_LOCKED and _row(wss.ATTESTATION)["env"] is None
+
+
+# --------------------------------------------------------------------------- a new vault offers passkeys
+
+@pytest.fixture
+def a_new_vault(env, monkeypatch):
+    import sqlalchemy as sa
+    from sqlalchemy.orm import Session
+    from app.core.models import ManagedSetting
+    engine = sa.create_engine("sqlite://")
+    ManagedSetting.__table__.create(engine)
+    with Session(engine) as db:
+        yield db
+
+
+def _written(db):
+    from app.core.models import ManagedSetting
+    return {row.key: row.value for row in db.query(ManagedSetting).all()}
+
+
+def test_a_new_vault_offers_passkeys_and_an_updated_one_does_not(env, a_new_vault):
+    """Mutation: the default turned on, so that an update begins to offer them: caught."""
+    assert wss.offers() is False and Settings.model_fields["passkey_offer"].default is False
+    assert wss.seed_fresh(a_new_vault) == [wss.OFFER]
+    _stored(_written(a_new_vault))
+    assert _written(a_new_vault) == {wss.OFFER: True} and wss.offers() is True
+    assert wss.seed_fresh(a_new_vault) == [], "a value that is stored stays as it is"
+
+
+@pytest.mark.parametrize("said", ["the line in .env", "a lock", "a stored value"])
+def test_what_somebody_chose_before_the_first_start_stays(env, a_new_vault, monkeypatch, said):
+    if said == "the line in .env":
+        monkeypatch.setenv("PASSKEY_OFFER", "false")
+    elif said == "a lock":
+        env.settings_locked_keys = "webauthn"
+    else:
+        reg.store(a_new_vault, wss.OFFER, False, by_name="root")
+    before = _written(a_new_vault)
+    assert wss.seed_fresh(a_new_vault) == [] and _written(a_new_vault) == before
+
+
+def test_the_first_start_alone_writes_it():
+    from app.api import api_server as api
+    source = open(api.__file__, encoding="utf-8").read()
+    seed = source.split("def _seed_passkey_offer(")[1].split("\n\n\n")[0]
+    assert seed.index("should_seed_settings(bootstrap_status)") < seed.index("webauthn_settings.seed_fresh(db)")
+    assert source.count("_seed_passkey_offer(_admin_bootstrap_status)") == 1
