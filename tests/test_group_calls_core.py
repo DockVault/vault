@@ -1544,9 +1544,10 @@ def test_the_calls_somebody_joined_are_asked_for_once_and_not_for_each_missed_on
         event.listen(engine, "before_cursor_execute", lambda _c, _cur, sql, args, *_: asked.append((sql, args)))
         chat._unread_counts(db, _me(db, team.cy), [team.gid])
         (sql, args), = [q for q in asked if "chat_group_call_participants" in q[0]]
-        plan = [row[-1] for row in db.connection().exec_driver_sql("EXPLAIN QUERY PLAN " + sql, args)]
-    assert any("chat_group_call_participants" in step for step in plan), plan
-    assert not [step for step in plan if "CORRELATED" in step], plan
+        plan = {row[0]: (row[1], row[-1]) for row in db.connection().exec_driver_sql("EXPLAIN QUERY PLAN " + sql, args)}
+    read = [parent for parent, step in plan.values() if "chat_group_call_participants" in step]
+    # Read as a list of its own, made once; asked anew for each line it would be a CORRELATED LIST SUBQUERY.
+    assert read and all(plan[parent][1].startswith("LIST SUBQUERY") for parent in read), plan
 
 
 def test_guests_and_suspended_members_are_told_nothing_of_a_group_call(team, monkeypatch):

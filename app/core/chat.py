@@ -977,9 +977,9 @@ def list_for(db, me, *, room_id=None, only=None) -> list:
     conversation ``me`` cleared leaves the list until something new is said in it. The Chats page's chats, or with
     ``room_id`` that room's channels ``me`` is in (the caller has checked that ``me`` is in the room). With ``only``,
     a conversation's id, that one alone, when it is in the list."""
-    from sqlalchemy import and_, func, select
+    from sqlalchemy import func, select
     from app.core import chat_presence, group_invites
-    from app.core.models import ChatMember, ChatMessage, ChatMessageHide, User
+    from app.core.models import ChatMember, ChatMessage, User
     rows = _listed(db, me, room_id=room_id, only=only)
     if not rows:
         return []
@@ -989,17 +989,10 @@ def list_for(db, me, *, room_id=None, only=None) -> list:
                                 .join(User, User.id == ChatMember.user_id)
                                 .filter(ChatMember.conversation_id.in_(ids)).all()):
         members.setdefault(m.conversation_id, []).append((m, username, active))
-    floor = _greater(ChatMember.cleared_seq, ChatMember.joined_seq)
-    hidden = db.query(ChatMessageHide.message_id).filter(ChatMessageHide.user_id == me.id)
     unread = _unread_counts(db, me, ids)
-    # The newest message each person may see in each chat: the greatest seq per chat (seq rises across every chat),
-    # read from the index on (conversation_id, seq).
-    newest = (db.query(func.max(ChatMessage.seq).label("seq"))
-              .join(ChatMember, and_(ChatMember.conversation_id == ChatMessage.conversation_id,
-                                     ChatMember.user_id == me.id))
-              .filter(ChatMessage.conversation_id.in_(ids), ChatMessage.seq > floor,
-                      ~ChatMessage.id.in_(hidden))
-              .group_by(ChatMessage.conversation_id)
+    # The newest message each person may see in each chat: the greatest seq per chat (seq rises across every chat).
+    newest = (db.query(_in_each(db, me, func.max(ChatMessage.seq), _cleared_or_joined()).scalar_subquery().label("seq"))
+              .select_from(ChatMember).filter(ChatMember.user_id == me.id, ChatMember.conversation_id.in_(ids))
               .subquery())
     # A subquery of its own (never correlated with the outer chat_messages): the seqs, then their rows.
     last_rows = db.query(ChatMessage).filter(ChatMessage.seq.in_(select(newest.c.seq))).all()
@@ -1143,32 +1136,46 @@ def unread_in_rooms(db, me, room_ids) -> dict:
 
 
 def _unread_counts(db, me, ids) -> dict:
-    """What is new for ``me`` in each of the conversations ``ids``: {id: Unread}. New are the messages others wrote and
-    the calls ``me`` missed (MISSED_CALL), after the last one read. A two-person call's line is its caller's, so it is
-    new to the other person alone; a group call's is new to whoever never joined it, unless they take no part in the
-    vault's calls (an account from outside it)."""
-    from sqlalchemy import String, and_, case, cast, func, literal, or_
-    from app.core.models import ChatGroupCallParticipant, ChatMember, ChatMessage, ChatMessageHide
+    """What is new for ``me`` in each of the conversations ``ids``: {id: Unread}, those with nothing new left out. New
+    are the messages others wrote and the calls ``me`` missed (MISSED_CALL), after the last one read. A two-person
+    call's line is its caller's, so it is new to the other person alone; a group call's is new to whoever never joined
+    it, unless they take no part in the vault's calls (an account from outside it).
+
+    Counted chat by chat (``_in_each``): a long chat that was read costs a look into the index, one that was not only
+    what is new in it."""
+    from sqlalchemy import String, cast, func, literal
+    from app.core.models import ChatGroupCallParticipant, ChatMember, ChatMessage
     if not ids:
         return {}
-    call = and_(ChatMessage.kind == "system", ChatMessage.client_id.like(MISSED_CALL + "%"))
     # Asked for once, not for each line: a question for each would look at every call ``me`` ever joined each time.
     joined = (db.query(literal(MISSED_CALL) + func.replace(cast(ChatGroupCallParticipant.call_id, String), "-", ""))
               .filter(ChatGroupCallParticipant.user_id == me.id))
-    missed = and_(call, ChatMessage.sender_id.isnot(None) if refusal(me) else ChatMessage.client_id.notin_(joined))
-    floor = _greater(ChatMember.cleared_seq, ChatMember.joined_seq)
+    new = (_in_each(db, me, func.count(ChatMessage.seq), _greater(ChatMember.last_read_seq, _cleared_or_joined()))
+           .filter(ChatMessage.sender_id.is_(None) | (ChatMessage.sender_id != me.id), ChatMessage.deleted_at.is_(None)))
+    messages = new.filter(ChatMessage.kind == "text")
+    missed = new.filter(ChatMessage.kind == "system", ChatMessage.client_id.like(MISSED_CALL + "%"),
+                        ChatMessage.sender_id.isnot(None) if refusal(me) else ChatMessage.client_id.notin_(joined))
+    rows = (db.query(ChatMember.conversation_id, messages.scalar_subquery(), missed.scalar_subquery())
+            .filter(ChatMember.user_id == me.id, ChatMember.conversation_id.in_(ids)).all())
+    return {conversation: Unread(int(said) + int(calls), int(calls)) for conversation, said, calls in rows
+            if said or calls}
+
+
+def _cleared_or_joined():
+    """The last message of a conversation that a member's row says they do not see."""
+    from app.core.models import ChatMember
+    return _greater(ChatMember.cleared_seq, ChatMember.joined_seq)
+
+
+def _in_each(db, me, what, after):
+    """``what`` of the messages after ``after`` that ``me`` did not hide, for the conversation of each ChatMember row of
+    the statement this stands in. Asked so, each conversation's messages are read from the index on (conversation_id,
+    seq), from the newest back to ``after``. Joined instead, PostgreSQL reads whole conversations: it does not know how
+    few of a long one's messages come after that."""
+    from app.core.models import ChatMember, ChatMessage, ChatMessageHide
     hidden = db.query(ChatMessageHide.message_id).filter(ChatMessageHide.user_id == me.id)
-    rows = (db.query(ChatMessage.conversation_id, func.count(ChatMessage.seq),
-                     func.sum(case((ChatMessage.kind == "text", 0), else_=1)))
-            .join(ChatMember, and_(ChatMember.conversation_id == ChatMessage.conversation_id,
-                                   ChatMember.user_id == me.id))
-            .filter(ChatMessage.conversation_id.in_(ids),
-                    ChatMessage.seq > _greater(ChatMember.last_read_seq, floor),
-                    or_(ChatMessage.sender_id.is_(None), ChatMessage.sender_id != me.id),
-                    or_(ChatMessage.kind == "text", missed), ChatMessage.deleted_at.is_(None),
-                    ~ChatMessage.id.in_(hidden))
-            .group_by(ChatMessage.conversation_id).all())
-    return {r[0]: Unread(int(r[1]), int(r[2])) for r in rows}
+    return (db.query(what).filter(ChatMessage.conversation_id == ChatMember.conversation_id, ChatMessage.seq > after,
+                                  ~ChatMessage.id.in_(hidden)).correlate(ChatMember))
 
 
 def unread_total(db, me) -> int:

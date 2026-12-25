@@ -383,6 +383,23 @@ def test_the_unread_count_opens_no_message_and_is_charged_on_the_reading_limit(r
     assert charged == [chat.READ_LIMIT]
 
 
+def test_what_is_new_is_counted_from_the_messages_whatever_the_conversation_says_its_last_one_is(room):
+    """A conversation carries the number of its newest message. The counts do not go by it: were it ever behind, what
+    was said since would be new in the list and counted nowhere. (mutation: only the conversations whose number is past
+    the last one read are counted)"""
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    _say(w, w.ada, cid, "one")
+    with _db(w) as db:
+        seq = chat.mark_read(db, _me(db, w.bob), cid, 10 ** 9)
+    _say(w, w.ada, cid, "two")
+    with _db(w) as db:
+        db.query(m.ChatConversation).filter(m.ChatConversation.id == cid).update({"last_seq": seq})
+        db.commit()
+        assert chat.unread_total(db, _me(db, w.bob)) == 1
+    assert _list(w, w.bob)[0]["unread"] == 1
+
+
 def test_a_retry_with_the_same_client_id_is_written_once(room):
     w = room
     cid, _ = _direct(w, w.ada, w.bob)
