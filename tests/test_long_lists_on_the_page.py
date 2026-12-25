@@ -206,6 +206,24 @@ def test_a_plain_list_takes_the_answer_of_one_asked_with_a_password_typed_just_n
     assert out == {"took": True, "shows": ["a.txt"], "password_kept": True, "cut_off": 0, "said": []}
 
 
+def test_a_list_the_vault_can_never_make_is_said_and_asked_for_again_only_by_the_person():
+    said = "This folder holds more files than this vault can list at once."
+    out = _scenario("too_long")
+    assert out["by_the_watch"] == {"asked": 1, "says": said}, out
+    # Neither the watch (by the clock or on focus) nor a finished upload asks again: each question costs seconds.
+    assert out["unasked"] == 0, out
+    assert out["while_finding"] == said, "a search in the folder keeps the sentence, never an empty folder"
+    assert out["opened_again"] == {"asked": 1, "says": said}, out
+    assert out["after_opening"] == 0, out
+    assert out["fits"] == ["a.txt", "b.txt"] and out["watch_again"], "once it fits, the folder is watched again"
+    assert out["whole_asked"] == 1 and out["whole_says"] == said and out["whole_too_long"], out
+    # A folder opened by the person: the sentence in the list's place, no toast, and nothing asks it again by itself.
+    assert out["opened"] == {"took": False, "says": said, "path": "big"}, out
+    assert out["big_unasked"] == 0, out
+    assert out["other_413"] is False, "a 413 of another kind is not this"
+    assert out["said"] == [], out
+
+
 def test_a_folder_being_opened_is_not_given_up_for_a_finished_upload():
     out = _scenario("folder_and_upload")
     assert out == {"ok": True, "after_ms": 3000, "shows": ["b.txt"]}

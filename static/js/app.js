@@ -1450,6 +1450,13 @@ function serverWords(e) {
     return own ? e.message : '';
 }
 
+// A list longer than the vault can ever make at once (413, reason too_long): waiting does not help, and each question
+// costs the vault seconds. Its sentence is shown as it came (serverWords), and the list is asked for again only when
+// the person asks.
+function listTooLong(e) {
+    return !!e && e.status === 413 && e.reason === 'too_long';
+}
+
 // Why a list is not shown: `what` (a sentence), then the server's words, or that it may be asked for again.
 function listFailedWords(e, what) {
     return `${what} ${serverWords(e) || 'Try again in a moment.'}`;
@@ -17123,6 +17130,7 @@ function filesAfterUpload(vaultId) {
 
 function _filesAfterUploadTurn(after) {
     if (state.filesAfterUpload !== after || after.waiting || after.timer || !after.marked) return;
+    if (filesTooLongHere()) { after.marked = false; return; }
     const vault = state.currentVault;
     const folder = state.currentFolderId || null;
     if (!vault || `${vault.id}/${folder || ''}` !== after.key) return;     // elsewhere now: its own list shows it
@@ -17187,6 +17195,7 @@ async function _listVaultFiles(how, q) {
             { headers, silent: !!how.refused || shown, whenFree: true, list: q, onBusy });
         if (!wanted()) return true;
         if (!data || !Array.isArray(data.items)) throw listNotWhole();
+        if (state.filesTooLong && state.filesTooLong.key === filesKeyOf(vault.id, folder)) state.filesTooLong = null;
         if (how.password && state.currentVault === vault) state.setVaultPassword(how.password);
         if (folder) goneLineOver();    // the line said the person is back at the top
 
@@ -17239,6 +17248,13 @@ async function _listVaultFiles(how, q) {
         if (isGivenUp(error)) {
             const newer = state.filesListing;
             return newer && newer.q !== q && newer.vaultId === vault.id ? newer.run : false;
+        }
+
+        // Longer than the vault can ever list at once: its sentence in the list's place, and the folder is asked for
+        // again only when the person opens it (filesTooLongHere).
+        if (listTooLong(error)) {
+            if (wanted() && filesTooLongSays(vault.id, folder, serverWords(error))) updateBreadcrumb();
+            return false;
         }
 
         // Return false so callers (openVault) know the load failed and can decide
@@ -17297,6 +17313,22 @@ function filesStillComing(vault) {
 }
 
 // One sentence in the place of the open folder's list, in the table and the grid alike.
+// The open folder's list is longer than the vault can make at once (listTooLong). Until the person opens it again,
+// neither the watch nor a finished upload asks for it, and the list's place keeps the server's sentence.
+const filesKeyOf = (vaultId, folder) => `${vaultId}/${folder || ''}`;
+
+function filesTooLongHere() {
+    const v = state.currentVault;
+    return !!(v && state.filesTooLong && state.filesTooLong.key === filesKeyOf(v.id, state.currentFolderId));
+}
+
+function filesTooLongSays(vaultId, folder, words) {
+    state.filesTooLong = { key: filesKeyOf(vaultId, folder), words: words || 'This folder cannot be listed now.' };
+    if (!filesTooLongHere()) return false;
+    state.currentFiles = [];
+    return filesPlaceSays(state.filesTooLong.words);
+}
+
 function filesPlaceSays(text) {
     const tbody = document.getElementById('vault-files-table-body');
     const grid = document.getElementById('vault-files-grid');
@@ -17502,6 +17534,7 @@ function renderFileInfo(body, info, fallbackName) {
 // state.currentFiles (set by loadVaultFiles) so the view can be re-rendered on
 // a view-switch without re-fetching. All dynamic text is escaped via escapeHtml.
 function renderVaultFiles() {
+    if (filesTooLongHere()) { filesPlaceSays(state.filesTooLong.words); return; }
     if (!state.filesView) {
         try { state.filesView = localStorage.getItem('filesView') || 'table'; } catch (_) { state.filesView = 'table'; }
     }
@@ -23146,6 +23179,7 @@ async function refreshFilesIfChanged(how = {}) {
     // Only poll while the Files tab of the vault view is actually showing.
     if (!view || !view.classList.contains('active')) return;
     if (!filesTab || !filesTab.classList.contains('active')) return;
+    if (filesTooLongHere()) return;         // rests until the person opens the folder again
     const vault = state.currentVault;
     const folder = state.currentFolderId || null;
     const watch = state.fileWatch || (state.fileWatch = _freshFileWatch());
@@ -23172,6 +23206,13 @@ async function refreshFilesIfChanged(how = {}) {
             const why = await resp.json();
             if (why && why.reason === 'folder_gone') folderIsGone(vault, folder);
             else await leaveVaultIfGone(vault.id);
+            return;
+        }
+        if (resp.status === 413) {
+            const why = await resp.json();
+            if (here() && why && why.reason === 'too_long') {
+                filesTooLongSays(vault.id, folder, typeof why.detail === 'string' ? why.detail : '');
+            }
             return;
         }
         if (!resp.ok) return;

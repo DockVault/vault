@@ -232,6 +232,52 @@ const S = {
         await pass(1000); loadVaultFiles().catch(() => {}); await pass(10000);
         return { took, shows: drawn(), password_kept: state.vaultPassword === 'right', cut_off: aborted.length, said };
     },
+    // A folder longer than the vault can ever list at once (413, too_long, no Retry-After): its sentence is shown as it
+    // came, and nothing asks again but the person. A whole list so refused is not asked for a second time either.
+    async too_long() {
+        await watching([file('a', 'a.txt')]);
+        const SAID = 'This folder holds more files than this vault can list at once.';
+        const REFUSED = { status: 413, takes: 2600, json: { detail: SAID, reason: 'too_long' } };
+        const tbody = document.getElementById('vault-files-table-body');
+        const place = () => tbody.textContent + (tbody.innerHTML ? '|' + tbody.innerHTML : '');
+        routes[FILES] = REFUSED; delete tbody.innerHTML;      // the small DOM keeps what was set, as a string
+        await pass(6000 + 2600 + 100);
+        const by_the_watch = { asked: ask(FILES).length, says: place() };
+        const lane = setInterval(() => filesAfterUpload(VAULT), 500);
+        window.dispatchEvent(new Event('focus'));
+        await pass(120000);
+        clearInterval(lane);
+        const unasked = ask(FILES).length - by_the_watch.asked;
+        delete tbody.innerHTML; state.filesFilter = 'a'; renderVaultFiles();
+        const while_finding = place(); state.filesFilter = '';
+        const before = ask(FILES).length;
+        loadVaultFiles(); await pass(3000);
+        const opened_again = { asked: ask(FILES).length - before, says: place() };
+        await pass(60000);
+        const after_opening = ask(FILES).length - before - 1;
+        routes[FILES] = { items: [file('a', 'a.txt'), file('b', 'b.txt')] };
+        await loadVaultFiles();
+        const fits = drawn();
+        const watched = ask(FILES).length;
+        await pass(30000);
+        routes['/shares'] = REFUSED;
+        let whole = null;
+        wholeList('/shares', 'shares').catch((e) => { whole = e; });
+        await pass(10000);
+        // A folder the person opens for the first time, and a 413 of another kind (what was sent was too large).
+        routes[FILES + '?folder_id=big'] = REFUSED;
+        state.currentFolderId = 'big'; delete tbody.innerHTML;
+        let big = null;
+        loadVaultFiles().then((v) => { big = v; }); await pass(3000);
+        const opened = { took: big, says: place(), path: state.currentFolderId };
+        const watchedBig = ask(FILES + '?folder_id=big').length;
+        filesAfterUpload(VAULT); await pass(60000);
+        const big_unasked = ask(FILES + '?folder_id=big').length - watchedBig;
+        return { by_the_watch, unasked, while_finding, opened_again, after_opening, fits,
+            watch_again: ask(FILES).length > watched, whole_asked: ask('/shares').length,
+            whole_says: whole && serverWords(whole), whole_too_long: listTooLong(whole), opened, big_unasked,
+            other_413: listTooLong(Object.assign(new Error('Too large'), { status: 413 })), said };
+    },
     // The person opens a folder; while its list is on the way, an upload into the vault ends.
     async folder_and_upload() {
         openVaultPage(); routes[FILES] = { items: [file('a', 'a.txt')] }; await loadVaultFiles();
