@@ -974,26 +974,27 @@ def as_listed(db, me, conv, member) -> dict:
     conversation_dict answers it: its numbers are the room's to tell."""
     if conv.room_id is not None:
         return conversation_dict(db, me, conv, member)
-    found = list_for(db, me, only=conv.id)
-    if found:
-        return {**found[0], "listed": True}
+    if _is_listed(me, conv, member):
+        # The caller has just read this seat (membership): it is not asked for a second time.
+        return {**next(one_by_one(db, me, rows=[(conv, member)])), "listed": True}
     return {**conversation_dict(db, me, conv, member), "listed": False}
 
 
-def list_for(db, me, *, room_id=None, only=None) -> list:
+def list_for(db, me, *, room_id=None) -> list:
     """``me``'s conversations, newest first, each with its members, last visible message and unread count. A
     conversation ``me`` cleared leaves the list until something new is said in it. The Chats page's chats, or with
-    ``room_id`` that room's channels ``me`` is in (the caller has checked that ``me`` is in the room). With ``only``,
-    a conversation's id, that one alone, when it is in the list."""
-    return list(one_by_one(db, me, room_id=room_id, only=only))
+    ``room_id`` that room's channels ``me`` is in (the caller has checked that ``me`` is in the room)."""
+    return list(one_by_one(db, me, room_id=room_id))
 
 
-def one_by_one(db, me, *, room_id=None, only=None):
-    """The conversations of ``list_for``, each made when it is asked for."""
+def one_by_one(db, me, *, room_id=None, rows=None):
+    """The conversations of ``list_for``, each made when it is asked for; with ``rows``, (conversation, ``me``'s
+    membership) of chats of that list the caller has read, those alone."""
     from sqlalchemy import func, select
     from app.core import chat_presence, group_invites
     from app.core.models import ChatMember, ChatMessage
-    rows = _listed(db, me, room_id=room_id, only=only)
+    if rows is None:
+        rows = _listed(db, me, room_id=room_id)
     if not rows:
         return
     ids = [c.id for c, _ in rows]
@@ -1008,7 +1009,7 @@ def one_by_one(db, me, *, room_id=None, only=None):
     # A subquery of its own (never correlated with the outer chat_messages): the seqs, then their rows.
     last_rows = db.query(ChatMessage).filter(ChatMessage.seq.in_(select(newest.c.seq))).all()
     last = {m.conversation_id: m for m in last_rows}
-    names = _names_for(db, last_rows)
+    names = _names_for(db, last_rows, {str(m.user_id): name for one in members.values() for m, name, _active in one})
     counts = _attachment_counts(db, me.id, [m.id for m in last_rows])
     # Whose read marks show, read once for every conversation (all of them the Chats page's, or all of one room).
     shown = chat_presence.activity_shown(db, me, {m.user_id for rows_ in members.values() for m, _u, _a in rows_},
@@ -1110,13 +1111,17 @@ def _system_out(body, names: dict) -> Optional[dict]:
     return out
 
 
-def _names_for(db, rows) -> dict:
-    """The usernames of the senders of ``rows`` and of the people their system lines name."""
+def _names_for(db, rows, known=None) -> dict:
+    """The usernames of the senders of ``rows`` and of the people their system lines name. ``known``, {id: username},
+    are those the caller has just read: only the others are asked for."""
     ids = {m.sender_id for m in rows if m.sender_id}
     for m in rows:
         if m.kind == "system":
             ids.update(_system_ids(_system_body(m)))
-    return _usernames(db, list(ids))
+    known = known or {}
+    names = {str(i): known[str(i)] for i in ids if str(i) in known}
+    names.update(_usernames(db, [i for i in ids if str(i) not in known]))
+    return names
 
 
 def _in_a_list(me) -> tuple:
@@ -1130,15 +1135,21 @@ def _in_a_list(me) -> tuple:
             or_(ChatMember.cleared_at.is_(None), ChatConversation.last_seq > ChatMember.cleared_seq))
 
 
-def _listed(db, me, *, room_id=None, only=None) -> list:
-    """The (conversation, ``me``'s membership) rows list_for lists, newest first, at most 500; with ``only`` that
-    conversation's alone, if it is one of them."""
+def _is_listed(me, conv, member) -> bool:
+    """_in_a_list for one row that has been read: whether it is in the list of ``me``'s it belongs to."""
+    if str(member.user_id) != str(me.id) or (conv.internal_only and _from_outside(me)):
+        return False
+    return member.cleared_at is None or conv.last_seq > member.cleared_seq
+
+
+def _listed(db, me, *, room_id=None) -> list:
+    """The (conversation, ``me``'s membership) rows list_for lists, newest first, at most 500."""
     from sqlalchemy import func
     from app.core.models import ChatConversation, ChatMember
     return (db.query(ChatConversation, ChatMember)
             .join(ChatMember, ChatMember.conversation_id == ChatConversation.id)
             .filter(ChatConversation.room_id.is_(None) if room_id is None else ChatConversation.room_id == room_id)
-            .filter(*_in_a_list(me), *([] if only is None else [ChatConversation.id == only]))
+            .filter(*_in_a_list(me))
             .order_by(func.coalesce(ChatConversation.last_message_at, ChatConversation.created_at).desc())
             .limit(500).all())
 
@@ -1242,15 +1253,18 @@ def page(db, me, conversation_id, *, before=None, after=None, limit=None) -> dic
         older = len(rows) > limit
         rows = list(reversed(rows[:limit]))
         more = False
-    return {"conversation": as_listed(db, me, conv, member), "messages": messages_out(db, me, rows),
+    conversation = as_listed(db, me, conv, member)
+    return {"conversation": conversation,
+            "messages": messages_out(db, me, rows, {p["id"]: p["username"] for p in conversation["members"]}),
             "has_older": bool(older), "has_newer": bool(more)}
 
 
-def messages_out(db, me, rows) -> list:
+def messages_out(db, me, rows, known=None) -> list:
+    """``rows`` as ``me`` reads them; ``known``: names the caller has just read (_names_for)."""
     if not rows:
         return []
     from app.core.models import ChatMember, ChatMessage, ChatMessageHide
-    names = _names_for(db, rows)
+    names = _names_for(db, rows, known)
     files = _attachments_for(db, me, [m.id for m in rows])
     reply_ids = [m.reply_to_id for m in rows if m.reply_to_id]
     replies = {}
@@ -1265,7 +1279,7 @@ def messages_out(db, me, rows) -> list:
             if r.id in hidden or r.seq <= floors.get(r.conversation_id, 1 << 62):
                 continue
             replies[r.id] = r
-    names.update(_names_for(db, list(replies.values())))
+    names.update(_names_for(db, list(replies.values()), known))
     out = []
     for m in rows:
         d = message_dict(m, names, files.get(m.id, []))

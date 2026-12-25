@@ -11,10 +11,14 @@ again for each person who read it. Now:
   * the number, the line about it and the sound come with the event and do not wait; the answer corrects the number and
     tells nothing twice.
 """
+import contextlib
 import uuid
+from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import event
 
 from test_chat_core import (  # noqa: F401 -- the vault's own accounts and chats
     _db, _direct, _group, _list, _me, _page, _say, chat, room, world,
@@ -23,6 +27,7 @@ from test_chat_page_reads import _node
 from test_chat_privacy import _set, told  # noqa: F401
 
 from app.api import chat_router as routes  # noqa: E402
+from app.core.models import RoleEnum  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -624,6 +629,107 @@ def test_the_answer_for_one_chat_is_the_lists_own_row(kinds):
     assert said["last deleted for oneself"]["last_message"]["text"] == "first"
     assert said["muted"]["muted"] is True and "invited" in said["one's own"]
     assert said["cleared, then written in"]["last_message"]["text"] == "new"
+
+
+@contextlib.contextmanager
+def _asked(db):
+    """Every statement the database is asked meanwhile, with its values."""
+    asked, engine = [], db.get_bind()
+
+    def heard(_conn, _cursor, statement, values, _context, _many):
+        asked.append((" ".join(statement.split()), repr(values)))
+    event.listen(engine, "before_cursor_execute", heard)
+    try:
+        yield asked
+    finally:
+        event.remove(engine, "before_cursor_execute", heard)
+
+
+def _reads(asked, what):
+    return [s for s, _values in asked if what in s]
+
+
+# How chat._usernames asks (the photos' and the marks' questions read no names).
+NAMES = "SELECT users.id AS users_id, users.username AS users_username FROM users WHERE users.id IN"
+
+
+@pytest.mark.parametrize("name, alone, with_messages", [("two people", 8, 10), ("muted", 9, 11), ("one's own", 9, 11)])
+def test_nothing_is_read_twice_for_one_chat(kinds, monkeypatch, name, alone, with_messages):
+    """The seat is read once and gives the answer, and nobody's name is asked for beside the members', who were just
+    read with theirs. Mutations: the seat read again (as_listed through the list), the names of the last line's or of
+    the messages' senders asked for again (known not given): caught, each."""
+    w, chats = kinds
+    cid = chats[name][0]
+    with _db(w) as db:
+        me = _me(db, w.bob)
+        with _asked(db) as one:
+            chat.as_listed(db, me, *chat.membership(db, cid, w.bob))
+    with _db(w) as db:
+        me = _me(db, w.bob)
+        with _asked(db) as page:
+            got = chat.page(db, me, cid)
+    assert got["messages"] and all(x["sender_name"] for x in got["messages"] if x["kind"] == "text")
+    for asked in (one, page):
+        assert len(set(asked)) == len(asked), [s for s in asked if asked.count(s) > 1]
+        assert len(_reads(asked, "FROM chat_conversations JOIN chat_members")) == 1
+        assert not _reads(asked, NAMES)
+    assert (len(one), len(page)) == (alone, with_messages)
+
+
+def test_somebody_who_is_gone_from_the_chat_keeps_their_name_in_it(room):  # noqa: F811
+    """Whoever is no member now, whose account is not active either, is asked for by their id, and by theirs alone.
+    Mutation: a name not among the members'
+    is left out (_names_for): caught."""
+    w = room
+    cid = _group(w, w.ada, "left", [w.bob, w.cy])
+    said = _say(w, w.cy, cid, "bye")
+    with _db(w) as db:
+        chat.leave(db, _me(db, w.cy), cid)
+        _me(db, w.cy).is_active = False
+        db.commit()
+    line = _one(w, w.bob, cid)["last_message"]
+    _say(w, w.ada, cid, "who was that", reply_to=said)
+    with _db(w) as db:
+        me = _me(db, w.bob)
+        with _asked(db) as asked:
+            got = chat.page(db, me, cid)["messages"]
+    text = {x["text"]: x for x in got if x["kind"] == "text"}
+    assert "cy" in repr(line)
+    assert text["bye"]["sender_name"] == "cy" and "cy" in repr(text["who was that"]["reply_to"])
+    assert text["who was that"]["sender_name"] == "ada"
+    names = [values for s, values in asked if NAMES in s]
+    assert names and not any(w.ada.hex in v or str(w.ada) in v for v in names)
+
+
+def test_a_seat_that_was_read_is_listed_exactly_when_the_list_has_it(room):  # noqa: F811
+    """_is_listed says of a row what _in_a_list says in the database, whatever was cleared and whoever asks.
+    Mutations: ">=" for ">", a chat never cleared not listed, the internal-only rule left out: caught, each."""
+    from sqlalchemy import update
+    from app.core.models import ChatConversation, ChatMember
+    w = room
+    cid = _group(w, w.ada, "seat", [w.bob])
+    seen = set()
+    for role in (RoleEnum.USER, RoleEnum.EXTERNAL):
+        for internal in (None, False, True):
+            for cleared_at in (None, datetime(2026, 12, 1)):
+                for cleared_seq in (4, 5, 6):
+                    with _db(w) as db:
+                        db.execute(update(ChatConversation).where(ChatConversation.id == cid)
+                                   .values(internal_only=internal, last_seq=5))
+                        db.execute(update(ChatMember).where(ChatMember.conversation_id == cid,
+                                                            ChatMember.user_id == w.bob)
+                                   .values(cleared_at=cleared_at, cleared_seq=cleared_seq))
+                        me = SimpleNamespace(id=w.bob, role=role)
+                        seat = (db.query(ChatConversation, ChatMember)
+                                .join(ChatMember, ChatMember.conversation_id == ChatConversation.id)
+                                .filter(ChatConversation.id == cid, ChatMember.user_id == w.bob).one())
+                        there = db.query(ChatMember).join(
+                            ChatConversation, ChatMember.conversation_id == ChatConversation.id).filter(
+                            ChatConversation.id == cid, *chat._in_a_list(me)).count() == 1
+                        assert chat._is_listed(me, *seat) is there, (role, internal, cleared_at, cleared_seq)
+                        seen.add(there)
+                        db.rollback()
+    assert seen == {True, False}
 
 
 def test_whom_a_message_is_told_and_that_a_refused_one_is_told_to_nobody(told, monkeypatch):
