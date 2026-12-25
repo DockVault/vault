@@ -3,7 +3,7 @@ asked for earlier (static/js/key-set-up.js, the SHIPPED file run under Node; the
 flows are stand-ins that answer when the test says so).
 
   * A lock takes the passphrase out of the window. Work that was going on at that moment does not bring it back: the
-    step of the recovery key file asks for it again.
+    step of the recovery file asks for it again.
   * What the window has seen for itself, that the post-quantum key was made or cannot be made here, is not undone by an
     answer that was asked for before.
 """

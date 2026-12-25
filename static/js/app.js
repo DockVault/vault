@@ -18644,15 +18644,15 @@ const ZK_MISMATCH_SENTENCE = {
     change: 'The stored key does not match this account\u2019s registered public key; '
           + 'passphrase not changed.',
     export: 'The stored key does not match this account\u2019s registered public key; '
-          + 'no recovery key was written.',
-    restore: 'That recovery key belongs to a different account; nothing was changed.',
+          + 'no recovery file was saved.',
+    restore: 'That recovery file belongs to a different account; nothing was changed.',
 };
 
 const ZK_AUTH_SENTENCE = {
     unlock: 'Incorrect passphrase (or the stored key is corrupt).',
     change: 'Incorrect current passphrase (or the stored key is corrupt).',
     export: 'Incorrect current passphrase (or the stored key is corrupt).',
-    restore: 'Incorrect recovery passphrase (or the recovery key is corrupt).',
+    restore: 'Incorrect recovery passphrase (or the recovery file is corrupt).',
 };
 
 // The codes are compared as literals rather than read off the library, deliberately. A classic
@@ -18709,15 +18709,15 @@ function safeMessageForCode(code, flow) {
                  + 'app. If that does not help, ask your administrator to update DockVault. Your '
                  + 'key itself is fine. Do not re-register your key.';
         case 'RECOVERY_KIT_UNSUPPORTED':
-            return 'This recovery key file was written by a newer version of DockVault than this '
+            return 'This recovery file was written by a newer version of DockVault than this '
                  + 'page. Reload the page to get the latest version, or update the DockVault '
                  + 'desktop app, then try again. If that does not help, ask your administrator to '
                  + 'update DockVault. Keep the file: it is fine.';
         case 'RECOVERY_KIT_INVALID':
-            return 'That file is not a valid DockVault recovery key.';
+            return 'That file is not a valid DockVault recovery file.';
         case 'ENVELOPE_INVALID':
             return 'Your stored encryption key is damaged and cannot be read. Restore it from a '
-                 + 'recovery key file.';
+                 + 'recovery file.';
         case 'WORK_FACTOR_REJECTED':
             return 'Your stored encryption key declares an unreasonable amount of work to open '
                  + 'and was refused.';
@@ -19109,7 +19109,7 @@ async function zkChangePassphrase() {
     zkArmIdleLock();
 }
 
-// Make a recovery key file: the private key, opened with the passphrase and wrapped again under a separate RECOVERY
+// Make a recovery file: the private key, opened with the passphrase and wrapped again under a separate RECOVERY
 // passphrase. The user stores it out-of-band; if they later forget their main passphrase they can restore access with
 // the recovery passphrase (zkRestoreFromRecoveryKey). Everything happens in the browser: the kit holds only ciphertext
 // the server never sees. The answer is { text, fingerprint, lacksKeyInUse, saved }: the file's text, whether it lacks
@@ -19191,9 +19191,9 @@ async function zkRestoreFromRecoveryKey(kitText) {
     // Fast pre-check on the kit's ASSERTED public key (untrusted metadata — a nicety so an
     // obviously-wrong kit is rejected before asking for the recovery passphrase).
     if (kit.public_key && kit.public_key.trim() !== pub.public_key.trim()) {
-        throw new Error('This recovery key is for a different account or keypair.');
+        throw new Error('This recovery file is for a different account or keypair.');
     }
-    const rec = await step(() => showPrompt('Enter the RECOVERY passphrase for this recovery key.', 'Restore access', { password: true }));
+    const rec = await step(() => showPrompt('Enter the RECOVERY passphrase for this recovery file.', 'Restore access', { password: true }));
     if (rec === null) throw new Error('Cancelled.');
     if (await step(() => beside.takes())) return step(() => zkHybridRestore(kit, rec));
     let pem;
@@ -19209,7 +19209,7 @@ async function zkRestoreFromRecoveryKey(kitText) {
     try { await step(() => eccLib().derivePublicKeyPEMFromPrivatePEM(pem)); }
     catch (e) {
         if (e && e.code === 'CRYPTO_UNAVAILABLE') throw new Error(safeMessageForCode(e.code, 'restore'));
-        throw new Error('The recovery key is corrupt or not a valid key.');
+        throw new Error('The recovery file is corrupt or holds no valid key.');
     }
     // Compare as canonical raw points, not as PEM text. A string comparison reports a mismatch
     // between two encodings of the SAME key — line endings, wrap width, a trailing newline — and
@@ -19222,7 +19222,7 @@ async function zkRestoreFromRecoveryKey(kitText) {
         throw new Error(safeMessageForCode(e && e.code, 'restore'));
     }
     if (!isAccounts) {
-        throw new Error("This recovery key does not match your account's encryption key and cannot be restored.");
+        throw new Error("The key in this recovery file is not your account's encryption key, so it cannot be restored.");
     }
     const next = await zkAskNewPassphrase(step, [
         'Set a NEW encryption passphrase. It replaces your forgotten one and CANNOT be recovered if lost.',
@@ -19408,7 +19408,7 @@ async function restoreFromRecoveryKeyFile(file) {
         if (!/cancelled/i.test(msg)) {
             showError(isCodedCryptoError(e)
                 ? safeMessageForCode(e.code, 'restore')
-                : (msg || 'Failed to restore from recovery key'));
+                : (msg || 'Failed to restore from the recovery file'));
         }
     } finally {
         await refreshEncryptionKeyStatus();

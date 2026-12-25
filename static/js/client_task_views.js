@@ -30,7 +30,7 @@ const ClientTaskViews = (() => {
         { action: 'sign-out', label: 'Sign out' },
     ];
     const KEEP_OPEN = 'Keep this tab open while it runs. You can also close it: we continue at your next sign-in.';
-    const RECOVERY_NOTE = 'Lost your passphrase and your recovery key? The vault\'s owner or your administrator can '
+    const RECOVERY_NOTE = 'Lost your passphrase and your recovery file? The vault\'s owner or your administrator can '
         + 'reset your access.';
 
     // ------------------------------------------------------------------------------------------------- the words

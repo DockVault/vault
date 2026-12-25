@@ -37,7 +37,7 @@ def open_the_set_up(page: Page):
 
 
 def leave_the_rest(page: Page):
-    """After the passphrase: no post-quantum key now (it comes at a later unlock) and no recovery key file."""
+    """After the passphrase: no post-quantum key now (it comes at a later unlock) and no recovery file."""
     at(page, "post-quantum", "choice")
     page.check(f"{WINDOW}-choose-later")
     page.click(MAIN)

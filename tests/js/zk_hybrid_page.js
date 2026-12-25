@@ -323,7 +323,7 @@ const formatOf = text => (JSON.parse(text).v === 2 ? 'v2' : 'earlier');
 const flowsOf = server => ZkHybridKeys.create({ lib: realLibrary(), request: (r, o) => server.request(r, o),
     pause() {}, release() {}, ask: {} });
 
-/** An account with its key; `hybrid` with a post-quantum key too, and the recovery key files the person saved. */
+/** An account with its key; `hybrid` with a post-quantum key too, and the recovery files the person saved. */
 let made = null;
 function originals() {
     made = made || (async () => {
@@ -619,14 +619,14 @@ const scenarios = {
         };
         let busy = 0;
         const bare = { text: (await originals()).plain.text };
-        const GO_ON = { 'Do you have a recovery key file?': true, 'Go on and lose access?': true, ...SAVE_KIT };
+        const GO_ON = { 'Do you have a recovery file?': true, 'Go on and lose access?': true, ...SAVE_KIT };
         const loss = { vaults: [{ vault_id: 'one', whole: true, files: 0, epochs: [1] }], links_lost: 0 };
         await Promise.all([
             from('changed', {}),
             from('the same passphrase', {}, { 'New passphrase': ['old', 'new'] }),
             from('the same passphrase, then cancelled', {}, { 'New passphrase': ['old', null] }),
             from('key in use missing, goes on', { ...bare, loss }, GO_ON),
-            from('key in use missing, has a file', { ...bare, loss }, { 'Do you have a recovery key file?': false }),
+            from('key in use missing, has a file', { ...bare, loss }, { 'Do you have a recovery file?': false }),
             from('key in use missing, not confirmed', { ...bare, loss }, { ...GO_ON, 'Go on and lose access?': false }),
             from('busy for a moment', { fault: (n, m) => (m === 'PUT' && !busy++
                 ? refusal(503, 'busy', 'Try again.', { retryAfterMs: 7000 }) : null) }),
@@ -674,7 +674,7 @@ const scenarios = {
     async restore() {
         const out = {};
         const KNOWN = 'Do you know your current passphrase?';
-        const NEWER = 'You have a newer recovery key';
+        const NEWER = 'You have a newer recovery file';
         const LOSS = 'Restore and lose access?';
         const vaults = [{ vault_id: 'one', whole: true, files: 12, epochs: [1] },
             { vault_id: 'two', whole: false, files: 0, epochs: [1] },
@@ -820,7 +820,7 @@ const scenarios = {
         server.vaults.push({ id: 'plain', name: 'Shared', type: 'standard' });
         server.loss = { links_lost: 0, vaults: [...ids, 'plain', 'nowhere'].map(
             (id, i) => ({ vault_id: id, whole: i % 2 === 0, files: [4, 0, 2, null, 0, 0][i], epochs: [1] })) };
-        const p = tab(server, { ...RESTORE, 'You have a newer recovery key': true,
+        const p = tab(server, { ...RESTORE, 'You have a newer recovery file': true,
             'Do you know your current passphrase?': true, 'Restore and lose access?': false });
         const got = await run(p, 'restore', () => p.zkRestoreFromRecoveryKey(files.early));
         const { vaultDeks, teamKeys, privateKey } = p.zkState;
@@ -1043,7 +1043,7 @@ const scenarios = {
 
     /** The person signs out at every dialog and every request of an operation. */
     async signedOut(name) {
-        const LOSS = { 'You have a newer recovery key': true, 'Do you know your current passphrase?': true,
+        const LOSS = { 'You have a newer recovery file': true, 'Do you know your current passphrase?': true,
             'Restore and lose access?': true };
         const operations = {
             setUp: [async () => ({ server: new Account(checks, { state: 'waiting', offered: true }) }),
@@ -1058,7 +1058,7 @@ const scenarios = {
             change: [account, { ...CHANGE, 'New passphrase': ['old', 'new'] }, p => p.zkChangePassphrase()],
             goOn: [async () => account({ text: (await originals()).plain.text,
                 loss: { vaults: [{ vault_id: 'one', whole: true, files: 1, epochs: [1] }], links_lost: 0 } }),
-            { ...CHANGE, 'Do you have a recovery key file?': true, 'Go on and lose access?': true, ...SAVE_KIT },
+            { ...CHANGE, 'Do you have a recovery file?': true, 'Go on and lose access?': true, ...SAVE_KIT },
             p => p.zkChangePassphrase()],
             exported: [account, EXPORT, p => p.setUp({ at: 'file' })],
             restore: [() => account({ loss: { links_lost: 0,

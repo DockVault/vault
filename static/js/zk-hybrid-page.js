@@ -1,5 +1,5 @@
 /*
- * The page's side of a person's post-quantum key: its questions, its sentences and its recovery key file. What is sent
+ * The page's side of a person's post-quantum key: its questions, its sentences and its recovery file. What is sent
  * and in which order is zk-hybrid-keys.js; the cryptography is ecc_crypto.js.
  *
  * app.js calls it, through zkBeside(), where it unlocks, sets up, changes, exports and restores the account key. A
@@ -84,7 +84,7 @@ function zkHybridMakingEnds() {
     refreshEncryptionKeyStatus();
 }
 
-// What app.js's flows ask of this file (zkBeside). `kitFormat`: the format of the recovery key file to restore from.
+// What app.js's flows ask of this file (zkBeside). `kitFormat`: the format of the recovery file to restore from.
 function zkHybridBeside(kitFormat = null) {
     const step = _zkSteps();
     const server = zkHybridServer();
@@ -113,7 +113,7 @@ function zkHybridBeside(kitFormat = null) {
         replaces: null,
         loadedFor() {},
         ask() { zkHybrid(true).learn(); },
-        // Whether the stored key, or the recovery key file, is one only the flows here can write. For a key in the
+        // Whether the stored key, or the recovery file, is one only the flows here can write. For a key in the
         // newer format (`v2`) the server must say, or this ends with the reason. For any other the flow goes on, and
         // asks again once the person has answered: by then the server mostly has too.
         async takes(v2 = false) {
@@ -129,13 +129,13 @@ function zkHybridBeside(kitFormat = null) {
             beside.replaces = sha256 || beside.replaces;
             return known && here;
         },
-        // Before a recovery key file is saved without a post-quantum key: one may have been made since the stored key
+        // Before a recovery file is saved without a post-quantum key: one may have been made since the stored key
         // `text` was read, and the file would lack it without a word.
         async stillStored(text) {
             if (!server.makes) return;
             const now = await step(() => zkFetchPrivateEnvelope());
             if (now.encrypted_private_key !== text) {
-                throw new Error('Your encryption key was changed meanwhile, so no recovery key file was saved. '
+                throw new Error('Your encryption key was changed meanwhile, so no recovery file was saved. '
                     + 'Try again.');
             }
         },
@@ -169,10 +169,10 @@ async function zkHybridAskCurrent(step, question, title) {
     return current;
 }
 
-// Which recovery key files hold the post-quantum key in use. Said before every loss: finding one averts it.
+// Which recovery files hold the post-quantum key in use. Said before every loss: finding one averts it.
 function zkHybridFilesWithTheKey({ madeAt }) {
-    return madeAt ? `Any recovery key file saved after that key was made, on ${zkHybridDay(madeAt)}, holds it.`
-        : 'Any recovery key file saved after that key was made holds it.';
+    return madeAt ? `Any recovery file saved after that key was made, on ${zkHybridDay(madeAt)}, holds it.`
+        : 'Any recovery file saved after that key was made holds it.';
 }
 
 // Said with every giving up: it is no help against somebody who has taken the key.
@@ -181,13 +181,13 @@ const ZK_GIVING_UP = 'Giving it up does not shut out somebody who has a copy of 
 
 // true: they no longer have the newer file.
 function zkHybridAskNewerKit({ kitSavedAt }) {
-    return showConfirm(`You saved a newer recovery key on ${zkHybridDay(kitSavedAt)}. It holds your post-quantum key, `
+    return showConfirm(`You saved a newer recovery file on ${zkHybridDay(kitSavedAt)}. It holds your post-quantum key, `
         + 'and this file does not. Cancel, and restore from the newer file if you still have it.',
-    'You have a newer recovery key', null, 'I no longer have it');
+    'You have a newer recovery file', null, 'I no longer have it');
 }
 
 async function zkHybridAskKnown(about) {
-    return !await showConfirm('This recovery key does not hold your post-quantum key, so restoring from it gives that '
+    return !await showConfirm('This recovery file does not hold your post-quantum key, so restoring from it gives that '
         + `key up. ${zkHybridFilesWithTheKey(about)} Look for one first. ${ZK_GIVING_UP} `
         + 'If you still know your current passphrase, cancel and unlock your key with it: DockVault then tells you if '
         + 'your post-quantum key is missing there too.',
@@ -199,7 +199,7 @@ function zkHybridAskGoOn(about) {
     return showConfirm('Your stored encryption key no longer holds your post-quantum key. '
         + `${zkHybridFilesWithTheKey(about)} If you have one, cancel and restore from it. Without one you can go on: `
         + `your post-quantum key is then given up, and a new one is made in its place. ${ZK_GIVING_UP}`,
-    'Do you have a recovery key file?', null, 'I have no such file');
+    'Do you have a recovery file?', null, 'I have no such file');
 }
 
 // What a vault that is lost is called: { full, short }. Names are sealed, and at a restore the page's key is locked.
@@ -252,9 +252,9 @@ async function zkHybridAskLoss(step, { vaults, links_lost: links, kitSavedAt, ma
     const called = v => names.get(v.vault_id);
     const gone = vaults.filter(v => v.files);
     const unsure = vaults.filter(v => v.files === null);
-    const said = [fromFile ? 'This recovery key does not hold your post-quantum key.'
+    const said = [fromFile ? 'This recovery file does not hold your post-quantum key.'
         : 'Your stored encryption key does not hold your post-quantum key.'];
-    if (kitSavedAt) said.push(`The recovery key you saved on ${zkHybridDay(kitSavedAt)} does.`);
+    if (kitSavedAt) said.push(`The recovery file you saved on ${zkHybridDay(kitSavedAt)} does.`);
     said.push(`${zkHybridFilesWithTheKey({ madeAt })} Look for one first: with it you lose nothing.`);
     if (vaults.length) {
         said.push(`If you go on, you lose for good what is in: ${vaults.map(
@@ -308,8 +308,8 @@ async function zkHybridAfterUnlock(passphrase) {
             flows.forget(got.privateKey);   // only looked at: no vault is opened with it yet
             if (!got.component.kit_acknowledged_at) zkHybridRemindOfTheFile();
         } else if (got.state === 'missing') {
-            const from = got.kitSavedAt ? `the recovery key you saved on ${zkHybridDay(got.kitSavedAt)}`
-                : `a recovery key file saved after that key was made, on ${zkHybridDay(got.madeAt)}`;
+            const from = got.kitSavedAt ? `the recovery file you saved on ${zkHybridDay(got.kitSavedAt)}`
+                : `a recovery file saved after that key was made, on ${zkHybridDay(got.madeAt)}`;
             showToast('Your stored encryption key no longer holds your post-quantum key. To get it back, open '
                 + `Encryption key in the account menu at the top right, and restore from ${from}. If you have no such `
                 + 'file, change your passphrase there: DockVault then goes on without that key.', 'warning', 20000);
@@ -344,7 +344,7 @@ function zkHybridFileAsked() { _zkFileReminded = _zkSignOuts; }
 function zkHybridRemindOfTheFile() {
     if (_zkFileReminded === _zkSignOuts) return;
     zkHybridFileAsked();
-    showToast('Your encryption key has a post-quantum key beside it. Export a new recovery key in the account '
+    showToast('Your encryption key has a post-quantum key beside it. Save a new recovery file in the account '
         + 'menu at the top right, under Encryption key: a file from before that key was made does not hold it.',
     'info', 15000);
 }
@@ -367,7 +367,7 @@ function zkHybridSaid(e, flow = 'unlock') {
     return isCodedCryptoError(e) ? safeMessageForCode(e.code, flow) : ((e && e.message) || 'Try again later.');
 }
 
-// --- The passphrase, the recovery key file and the restore -----------------------------------------------------------
+// --- The passphrase, the recovery file and the restore ---------------------------------------------------------------
 
 async function zkHybridKeep(step, pem) {
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));   // non-extractable
@@ -386,7 +386,7 @@ async function zkHybridChange(typed = null) {
     if (gaveUp) openKeySetUp({ at: 'post-quantum', passphrase });    // a new one in its place
 }
 
-// A recovery key file, for zkExportRecoveryKey().
+// A recovery file, for zkExportRecoveryKey().
 function zkHybridKit(current, recovery) {
     return zkHybrid().kit(current, async () => recovery);
 }
@@ -394,11 +394,11 @@ function zkHybridKit(current, recovery) {
 async function zkHybridRestore(kit, typed = null) {
     const step = _zkSteps();
     const recovery = typed === null ? await zkHybridAskCurrent(
-        step, 'Enter the RECOVERY passphrase for this recovery key.', 'Restore access') : typed;
+        step, 'Enter the RECOVERY passphrase for this recovery file.', 'Restore access') : typed;
     const { pem, passphrase, gaveUp, leftOut } = await step(() => zkHybrid().restore(kit.recovery, recovery));
     await zkHybridKeep(step, pem);
     if (leftOut) {
-        showToast('The post-quantum key in this recovery key file was left out: this server does not know it. Keep the '
+        showToast('The post-quantum key in this recovery file was left out: this server does not know it. Keep the '
             + 'file. It still restores your encryption key.', 'warning', 20000);
     }
     if (gaveUp) openKeySetUp({ at: 'post-quantum', passphrase });    // a new one in its place
@@ -417,7 +417,7 @@ async function zkHybridStatus(row) {
         if (active) {
             lines.push('Your post-quantum key is active.');
             if (!active.kit_acknowledged_at) {
-                lines.push('Export a recovery key: a file from before this key was made does not hold it.');
+                lines.push('Save a recovery file: one from before this key was made does not hold it.');
             }
         } else if (zkHybridWorksBeside(row) || before) {
             lines.push('DockVault is adding your post-quantum key now. This takes a few seconds.');

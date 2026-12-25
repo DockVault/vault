@@ -596,7 +596,7 @@ version-2 envelope of its own:
 - **A stored envelope without the key in use.** An older image's restore can leave one (section 9). The page says so
   at the next unlock and names the kits that would bring the key back. A person who has none is not left without a
   way on: a change of the passphrase gives the component up in the same steps, with the first question put as
-  "do you have a recovery key file?", and a new key is made after it.
+  "do you have a recovery file?", and a new key is made after it.
 - **The acknowledgement.** After a new kit has been read back with its recovery passphrase and saved, the
   page reports it with the identity key proof, as an account statement (operation `0x08`,
   `docs/design/vault-zk-key-proof-v1.md`, section 14.3), and the server records `kit_acknowledged_at` on

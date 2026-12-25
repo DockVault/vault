@@ -24,13 +24,13 @@ RESTORE = ["ask: Restore access", "ask: New passphrase", "ask: Confirm new passp
 FIRST, EARLY, AGAIN, FINISH = "passphrase", "post-quantum choice", "post-quantum again", "post-quantum finish"
 SAVED, LATER = ["file new", "file saved", "done"], ["file new", "done"]
 EXPORT = "file export"
-NEWER, KNOWN = "confirm: You have a newer recovery key", "confirm: Do you know your current passphrase?"
+NEWER, KNOWN = "confirm: You have a newer recovery file", "confirm: Do you know your current passphrase?"
 LOSS = "confirm: Restore and lose access?"
 NO_HELP = ("Giving it up does not shut out somebody who has a copy of it: they can still open what it opens "
            "now.")
-HAVE_FILE, GO_ON = "confirm: Do you have a recovery key file?", "confirm: Go on and lose access?"
+HAVE_FILE, GO_ON = "confirm: Do you have a recovery file?", "confirm: Go on and lose access?"
 UNLOCK_AGAIN = "ask: Unlock encryption key"
-REMINDER = "Your encryption key has a post-quantum key beside it. Export a new recovery key"
+REMINDER = "Your encryption key has a post-quantum key beside it. Save a new recovery file"
 PLACE = "in the account menu at the top right, under Encryption key"
 DAY = r"\d{1,2}[/.-]\d{1,2}[/.-]\d{4}"
 
@@ -172,7 +172,7 @@ def test_a_saved_file_whose_note_is_lost_is_still_good(page):
     for name, noted in (("the note of the file is lost", False), ("the note of the file is lost once", True)):
         got = page["setUp"][name]
         assert (got["got"], got["steps"]) == ("done", [FIRST, "file new", "file saved", "file saved", "done"])
-        assert [t.split(",")[0] for t in got["told"]] == ["Your recovery key file is good"]
+        assert [t.split(",")[0] for t in got["told"]] == ["Your recovery file is good"]
         assert (got["acknowledged"], len(got["files"]), got["parts"]["file"]) == (noted, 1, "done")
 
 
@@ -198,7 +198,7 @@ def test_an_unlock_with_nothing_wrong_says_nothing(page, name):
 
 @pytest.mark.parametrize("name", ["no post-quantum key", "a set-up broke off", "a set-up broke off before the answer"])
 def test_an_unlock_makes_the_key_that_is_due_and_finishes_one_that_broke_off(page, name):
-    """Without a question: the person is in the middle of something else. The recovery key file is spoken of once."""
+    """Without a question: the person is in the middle of something else. The recovery file is spoken of once."""
     got = page["unlock"][name]
     assert (got["got"], got["unlocked"], got["rows"], got["console"]) == ("done", True, ["1 active"], 0)
     assert got["titles"] == [] and [w[:len(REMINDER)] for w in got["warned"]] == [REMINDER]
@@ -221,8 +221,8 @@ def test_the_missing_recovery_key_file_is_spoken_of_once_for_a_sign_in(page):
 
 
 @pytest.mark.parametrize("name, file", [
-    ("missing", "restore from the recovery key you saved on DAY."),
-    ("missing, no file saved", "restore from a recovery key file saved after that key was made, on DAY."),
+    ("missing", "restore from the recovery file you saved on DAY."),
+    ("missing, no file saved", "restore from a recovery file saved after that key was made, on DAY."),
 ])
 def test_an_unlock_without_the_key_in_use_unlocks_and_says_where_it_is(page, name, file):
     got = page["unlock"][name]
@@ -281,7 +281,7 @@ def test_a_key_that_is_there_is_never_dropped_for_want_of_an_answer(page, operat
 
 @pytest.mark.parametrize("answer", ["refused by a firewall", "busy", "cannot", "no answer"])
 def test_a_restore_while_the_stored_key_is_held_back_does_not_hang_on_the_question_about_another(page, answer):
-    """Forgotten passphrase, new sign-in details, a recovery key file: the way back is not closed by a question whose
+    """Forgotten passphrase, new sign-in details, a recovery file: the way back is not closed by a question whose
     answer the server gives itself when it stores the key. It refuses the file that would lose a post-quantum key."""
     got = page["restore"][f"early file, held back, {answer}"]
     assert (got["got"], got["titles"], got["rows"], got["format"]) == ("done", RESTORE, [], "earlier")
@@ -342,7 +342,7 @@ def test_a_page_that_cannot_finish_a_key_begins_none_and_says_so_once(page):
 def test_no_file_is_saved_that_lacks_a_key_made_meanwhile(page):
     """(mutation: do not look at the stored key again before the file is made -> red.)"""
     got = page["exported"]["made meanwhile, after it is read"]
-    assert got["told"] == ["Your encryption key was changed meanwhile, so no recovery key file was saved. Try again."]
+    assert got["told"] == ["Your encryption key was changed meanwhile, so no recovery file was saved. Try again."]
     assert (got["got"], got["files"], got["steps"]) == ("done", 0, [EXPORT, EXPORT])
     holds = page["exported"]["made meanwhile, before it is read"]
     assert (holds["files"], holds["kit"], holds["told"]) == (1, 2, [])
@@ -627,8 +627,8 @@ def test_the_recovery_passphrase_does_not_become_the_passphrase_of_the_key(page)
 def test_what_is_lost_is_named_and_must_be_typed(page):
     """With the way to lose nothing first: which files hold the key."""
     said = {name: _undated(got["asked"]) for name, got in page["restore"].items() if got.get("asked")}
-    starts = ("This recovery key does not hold your post-quantum key. The recovery key you saved on DAY does. Any "
-              "recovery key file saved after that key was made, on DAY, holds it. Look for one first: with it you "
+    starts = ("This recovery file does not hold your post-quantum key. The recovery file you saved on DAY does. Any "
+              "recovery file saved after that key was made, on DAY, holds it. Look for one first: with it you "
               "lose nothing. If you go on, ")
     ends = " This cannot be undone. [LOSE ACCESS] <Restore anyway>"
     assert said["early file, not confirmed"] == (
@@ -672,14 +672,14 @@ def test_a_sealed_name_is_opened_for_the_question_and_what_cannot_be_opened_is_d
 def test_every_question_before_a_loss_says_which_files_avert_it(page):
     """Finding one is cheaper than anything that follows, so it is said each time and with the date."""
     newer, known, loss = (_undated(text) for text in page["names"]["read"])
-    assert "You saved a newer recovery key on DAY." in newer and "restore from the newer file" in newer
+    assert "You saved a newer recovery file on DAY." in newer and "restore from the newer file" in newer
     for text in (known, loss, _undated(page["change"]["key in use missing, has a file"]["read"][0])):
-        assert "Any recovery key file saved after that key was made, on DAY, holds it." in text
+        assert "Any recovery file saved after that key was made, on DAY, holds it." in text
 
 
 def test_a_newer_file_is_not_taken_by_an_older_server(page):
     got = page["restore"]["newest file, older server"]
-    assert got["got"].startswith("This recovery key file was written by a newer version") and got["same"]
+    assert got["got"].startswith("This recovery file was written by a newer version") and got["same"]
     assert got["titles"] == []
 
 
@@ -693,7 +693,7 @@ def test_an_exported_recovery_key(page, name, kit, acknowledged, file):
     assert (got["got"], got["steps"], got["files"]) == ("done", [EXPORT, "file saved", "done"], 1)
     assert (got["kit"], got["acknowledged"], got["parts"]["file"], got["warned"]) == (kit, acknowledged, file, [])
     assert [w[:59] for w in got["told"]] == (
-        ["This recovery key does not hold your post-quantum key, beca"] if name == "key in use missing" else [])
+        ["This recovery file does not hold your post-quantum key, beca"] if name == "key in use missing" else [])
 
 
 @pytest.mark.parametrize("name, wrong", [
@@ -721,7 +721,7 @@ def test_what_the_key_window_says(page):
     assert said["set"], "the badge, or a gap where nothing is said"
     assert said["in use"] == ["Your post-quantum key is active."]
     assert said["no file saved"][1:] == [
-        "Export a recovery key: a file from before this key was made does not hold it."]
+        "Save a recovery file: one from before this key was made does not hold it."]
     assert said["waiting"] == said["not begun"] == said["older server"] == said["no answer"] == []
 
 
@@ -802,7 +802,7 @@ def test_the_key_window_says_it_to_the_person_who_waits_and_to_nobody_else(page)
 
 
 ACTIVE = "Your post-quantum key is active."
-EXPORT_ONE = "Export a recovery key: a file from before this key was made does not hold it."
+SAVE_ONE = "Save a recovery file: one from before this key was made does not hold it."
 NOT_FINISHED = ["Your post-quantum key is not finished yet. Your encryption key works as before.", "Finish it now"]
 
 
@@ -815,14 +815,14 @@ def test_the_key_window_offers_nothing_while_an_unlock_finishes_the_key(page):
     """And says by itself that it is there. (mutations: do not ask whether an unlock is at it, or do not write the line
     again after it -> red.)"""
     assert page["working"]["unlock"]["lines"] == [
-        ["DockVault is adding your post-quantum key now. This takes a few seconds."], [ACTIVE, EXPORT_ONE]]
+        ["DockVault is adding your post-quantum key now. This takes a few seconds."], [ACTIVE, SAVE_ONE]]
 
 
 @pytest.mark.parametrize("name, says, steps", [
     ("finished", [ACTIVE], [FINISH, *SAVED]), ("held back", [ACTIVE], [FINISH, *SAVED]),
-    ("no recovery key now", [ACTIVE, EXPORT_ONE], [FINISH, "file new"]),
-    ("finished in another tab meanwhile", [ACTIVE, EXPORT_ONE], [FINISH, "file new"]),
-    ("wrong passphrase, then right", [ACTIVE, EXPORT_ONE], [FINISH, FINISH, "file new"]),
+    ("no recovery key now", [ACTIVE, SAVE_ONE], [FINISH, "file new"]),
+    ("finished in another tab meanwhile", [ACTIVE, SAVE_ONE], [FINISH, "file new"]),
+    ("wrong passphrase, then right", [ACTIVE, SAVE_ONE], [FINISH, FINISH, "file new"]),
 ])
 def test_the_button_opens_the_set_up_at_that_step_and_the_passphrase_finishes_the_key(page, name, says, steps):
     """The server may hold the stored key back until its code is entered: asked for first."""

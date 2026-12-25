@@ -3741,10 +3741,10 @@
                                 <strong>cannot be recovered</strong> if lost.
                             </p>
                             <div id="encryption-key-recovery" style="display:none; margin-top:12px; border-top:1px solid var(--border, #e5e7eb); padding-top:12px;">
-                                <small class="form-help">A recovery key lets you regain access if you forget your passphrase. Export one and store it safely (separately from your passphrase); if you're ever locked out, restore from it.</small>
+                                <small class="form-help">A recovery file lets you back in if you forget your passphrase. Save one and keep it apart from its passphrase; if you are ever locked out, restore from it.</small>
                                 <div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
-                                    <button type="button" id="encryption-key-export-recovery-btn" class="btn btn-secondary">Export recovery key</button>
-                                    <button type="button" id="encryption-key-restore-btn" class="btn btn-secondary">Restore from recovery key</button>
+                                    <button type="button" id="encryption-key-export-recovery-btn" class="btn btn-secondary">Save a recovery file</button>
+                                    <button type="button" id="encryption-key-restore-btn" class="btn btn-secondary">Restore from a recovery file</button>
                                 </div>
                                 <input type="file" id="encryption-key-restore-input" accept="application/json,.json" style="display:none;">
                             </div>
@@ -4947,7 +4947,7 @@
     <template id="pq-library"><script src="/static/js/vendor/noble/noble-pq.js?v=20261222a" integrity="sha384-RNGevq2ZfYLggnzFlGi5r7XG0WpH+2Lpd1b2SYhySG9z5zt9Mb2V4PMLBW92z9W5"></script></template>
     <script src="/static/js/zk-background.js?v=20261108a" integrity="sha384-Ictzj5/daPREz7/l0/QQuqjzqt8axlB9UWhdPOcvFUnMBtWVXv/q1dIZ5orjGO4D"></script>
     <script src="/static/js/zk-hybrid-keys.js?v=20261108a" integrity="sha384-SwHQNJm7wwoL04h0DjWIq3X4lG57s2YiglwgX0td7tuZ3OJff4R/qRf9DJgQ0eIO"></script>
-    <script src="/static/js/zk-hybrid-page.js?v=20261108a" integrity="sha384-sxy7UUODt9peBPwBg6hod+2Bd0DPfjnfzut6KAbQNZOTZvuQmY+CHmWsOYcfmCg4"></script>
+    <script src="/static/js/zk-hybrid-page.js?v=20261108a" integrity="sha384-9ijXaMLUfxMTyKhIYYC+sO4wvVoP9s2vJuUGD3dmjG83O3Y1YZcBFCJlnuuZyngu"></script>
     <script src="/static/js/zk_key_checks.js?v=20261108a" integrity="sha384-7unShueE7/kI+70uCNjJQu9b2TJ3MsI69w3gFVDzvnV7CHqKihptI0F9n9umDdTG"></script>
     <script src="/static/js/zk_passphrase.js?v=20261108a" integrity="sha384-KLJMS/DE24aA2kuCMVrH0586PIc5BQEQPU/xIw6dY7+ApXPod7erb355JlyhejUx"></script>
     <script src="/static/js/password-policy.js?v=20261113a" integrity="sha384-2NdcmK0movt1+cW7Ka0FcxAUQHv1fuU2e7w6ZtjXIOvLEvO2PaSm/OXHBKSHlvma"></script>
@@ -4961,12 +4961,12 @@
     <script src="/static/js/passkeys.js?v=20261126c" integrity="sha384-4N+07iKVNBYDvR/efz2aGpDN6tBMsbkudwXPx/iuKN3LKqT+v44m0TdQud12/rGt"></script>
     <script src="/static/js/sso.js?v=20261213a" integrity="sha384-590TLYiF2qchsbFUjHR5oPmN8RU/FVMF0Syk3R/i7+6P5X+D0H20OgNS+b2Cjx37"></script>
     <script src="/static/js/client_tasks.js?v=20261222a" integrity="sha384-LgM22sz4yuq6VvxIk3e0iJqZKU4/bnEUbkob1oNNMke0Fbi/QW3KEVTAjTRJVL80"></script>
-    <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-8u2MF4qfz0OvTGbjE+Gh95eraNER5hcaAASoeXGhRElQwqPg2K+HuGfNYPhRsB93"></script>
+    <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-7wlufwVKWNAdmKAslkq55OHZG/vgUpxSHp6YuQbt/qfu/496H3aL2u2zDkXj7Km2"></script>
     <script src="/static/js/client_task_admin.js?v=20261222a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
-    <script src="/static/js/key-window.js?v=20261224a" integrity="sha384-ihbiOlO2HDElRAvjEvVfYshFjTaNkngrEYrFuOxVU0fwB9GuT0XnSOeqA7b7px/d"></script>
-    <script src="/static/js/key-set-up.js?v=20261224a" integrity="sha384-F69nNPhHqHpZet14HWGHIldP3FBhYf+C0ZQeHP0+VoTRVXGe81NwIr/2IySHnRKJ"></script>
+    <script src="/static/js/key-window.js?v=20261224a" integrity="sha384-jxUFkg5YKaIUaT/AuljskUl2zKxSC3HBlSVFgsLcr2IXvtgoQk+2lOTvpQiiGV1e"></script>
+    <script src="/static/js/key-set-up.js?v=20261224a" integrity="sha384-BIS9HxqLr9KrJmW3eZBSJFP0AnMG0YkjCtrc9pUTvlTzCQnEAADW92mSrs9H4fdA"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-W1pqbM2UIheU9f14vpRpYeCnKXWGDLVHzzJvIwoDvFNIe6ZDQKCnKkMpcU9izoob"></script>
-    <script src="/static/js/app.js?v=20261223b" integrity="sha384-lUGkyrHhxLBASM9RkUssSDWCmbG+SeEMjVcyo24GU++IjFt5hyz/mc6TOORjZfpP"></script>
+    <script src="/static/js/app.js?v=20261223b" integrity="sha384-QMmEZnlzGT+QwH8s1goJ7Qam+ZEL192uV0/VitpDO9jU08iXXr3tu+MfF9SF4Vpk"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-FOBYaz1w18xRxz9N8Y6qW+ccl5H7WWf3cRljzeIsE+n8us85tOvxqRWrG1g7541D"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-c/4hkCv6MP5Nnwn9dR1rHVLPpxhK4iMaP9y4KX1KX2swokkBryA2a9Qqrb5qnt1L"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-kI0cupDBhFmGo+cKHCliWZE69MKlh9PuzITjGIdz2BlbuaJHzJUbiOxGRo3YZnOf"></script>

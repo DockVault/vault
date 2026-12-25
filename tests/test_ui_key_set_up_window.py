@@ -1,4 +1,4 @@
-"""In real browsers: "Set up your encryption key", one window from the passphrase to the recovery key file.
+"""In real browsers: "Set up your encryption key", one window from the passphrase to the recovery file.
 
 Every way into the set-up opens it. A mistake is said at its field and nothing else is lost; what is stored stays, so a
 closed window goes on where it was, and a lock, a sign-out, another tab or an answer that was lost leave a window that
@@ -136,7 +136,7 @@ def test_the_whole_way(page: Page, opened, skin, theme, size, tmp_path):
     at(page, "file", "new")
     expect(page.locator(f"{WINDOW}-new")).to_be_focused()
     assert _still_there(page) == []
-    look("the recovery key file")
+    look("the recovery file")
     enter(page, new=PASSPHRASE, again=PASSPHRASE)
     expect(page.locator(f"{WINDOW}-new-error")).to_have_text(
         "The recovery passphrase must be different from your encryption passphrase.")
@@ -626,7 +626,7 @@ def test_every_step_is_read_out(page: Page, opened):
     expect(page.locator(f"{WINDOW}-new")).to_have_accessible_name("Passphrase")
     expect(page.locator(f"{WINDOW}-new")).to_have_accessible_description(re.compile("At least 12 characters"))
     _to_the_file(page)
-    expect(now).to_contain_text("Recovery key file")
+    expect(now).to_contain_text("Recovery file")
     page.click(OTHER)
     at(page, "done")
     expect(page.locator(f"{WINDOW}-heading")).to_be_focused()

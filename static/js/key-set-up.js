@@ -1,7 +1,7 @@
 /*
  * What the window "Set up your encryption key" (static/js/key-window.js) does: which step comes when, what its buttons
  * do, and what it says when something goes another way. The cryptography and what is stored are not here: the account
- * key is zkRegisterNewKeypair() and the recovery key file zkExportRecoveryKey() in app.js, the post-quantum key is
+ * key is zkRegisterNewKeypair() and the recovery file zkExportRecoveryKey() in app.js, the post-quantum key is
  * zk-hybrid-page.js.
  *
  *   KeySetUp.open({ at, back, says, passphrase })  opens the window, or gives the open one back. It goes to the step
@@ -411,7 +411,7 @@
                     made = await work(r, () => zkExportRecoveryKey(current, got.new));
                 } catch (e) {
                     if (cancelled(e)) says = NO_CODE;
-                    else if (!wrongPassphrase(e)) says = failure(r, 'No recovery key file was saved.', e, 'export');
+                    else if (!wrongPassphrase(e)) says = failure(r, 'No recovery file was saved.', e, 'export');
                     else if (form === 'export') errors = { current: NOT_YOURS };
                     else {
                         r.passphrase = null;
@@ -465,16 +465,16 @@
         URL.revokeObjectURL(url);
     }
 
-    /** The recovery key file is made: the browser gets it, and the person says when it is in a safe place. */
+    /** The recovery file is made: the browser gets it, and the person says when it is in a safe place. */
     async function given(r, { text, fingerprint, lacksKeyInUse, saved }) {
         const name = `dockvault-recovery-key-${fingerprint || 'key'}.json`;
         handOver(name, text);
         if (behind(r)) {
-            showInfo(`Your browser was given your recovery key file, ${name}. Keep it apart from its passphrase.`);
+            showInfo(`Your browser was given your recovery file, ${name}. Keep it apart from its passphrase.`);
         }
         let safe = false;
-        let says = !lacksKeyInUse ? null : { kind: 'warning', text: 'This recovery key does not hold your post-quantum '
-            + 'key, because your stored encryption key no longer does. Keep your earlier recovery key files too.' };
+        let says = !lacksKeyInUse ? null : { kind: 'warning', text: 'This recovery file does not hold your post-quantum '
+            + 'key, because your stored encryption key no longer does. Keep your earlier recovery files too.' };
         for (;;) {
             show(r, { form: 'saved', file: name, says });
             const got = await pressed(r);
@@ -494,7 +494,7 @@
                 try {
                     await work(r, saved);
                 } catch (e) {
-                    says = { kind: 'warning', text: 'Your recovery key file is good, but DockVault could not note that '
+                    says = { kind: 'warning', text: 'Your recovery file is good, but DockVault could not note that '
                         + `you saved it. ${reason(e)}` };
                     continue;
                 }

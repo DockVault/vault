@@ -1,5 +1,5 @@
 /*
- * "Set up your encryption key": one window with steps, from the passphrase to the recovery key file. This file is what
+ * "Set up your encryption key": one window with steps, from the passphrase to the recovery file. This file is what
  * the person sees; what a button does is static/js/key-set-up.js.
  *
  *   KeyWindow.draw(view, act) -> draws the window as ``view`` says, and opens it where it is closed. While the step and
@@ -37,8 +37,7 @@
 (function () {
     'use strict';
 
-    const NAMES = { passphrase: 'Passphrase', 'post-quantum': 'Post-quantum key', file: 'Recovery key file',
-        done: 'Done' };
+    const NAMES = { passphrase: 'Passphrase', 'post-quantum': 'Post-quantum key', file: 'Recovery file', done: 'Done' };
     const PART_OF = { passphrase: 'key', 'post-quantum': 'post-quantum', file: 'file' };
     const WHAT_FOR = 'If you forget your passphrase, this file is the only way back into your zero-knowledge vaults. '
         + 'It has a passphrase of its own.';
@@ -197,11 +196,11 @@
                 begun: ['Post-quantum key', 'Not finished yet. DockVault finishes it the next time you unlock your '
                     + 'key.', 'Finish it now'],
                 cannot: ['Post-quantum key', view.why] },
-            file: { done: ['Recovery key file', 'Saved. Keep it apart from its passphrase.'],
-                later: ['Recovery key file', 'Not saved yet. Without it, nobody can help you if you forget your '
+            file: { done: ['Recovery file', 'Saved. Keep it apart from its passphrase.'],
+                later: ['Recovery file', 'Not saved yet. Without it, nobody can help you if you forget your '
                     + 'passphrase.', 'Save it now'],
-                old: ['Recovery key file', 'The file you saved does not hold your post-quantum key.', 'Save a new one'],
-                unknown: ['Recovery key file', 'DockVault does not know whether you saved one.', 'Save one now'] },
+                old: ['Recovery file', 'The file you saved does not hold your post-quantum key.', 'Save a new one'],
+                unknown: ['Recovery file', 'DockVault does not know whether you saved one.', 'Save one now'] },
         };
         const shown = (only || Object.keys(lines)).filter(part => view.parts[part]);
         return node('ul', { id, class: 'kw-done' }, ...shown.map((part) => {
@@ -229,7 +228,7 @@
                 field(view, 'again', 'The same passphrase again', { help: '' }),
                 node('div', { class: 'alert alert-warning kw-note' }, icon('alert-triangle'), node('p', {
                     text: 'Nobody can recover this passphrase, your administrator included. If you forget it, only a '
-                        + 'recovery key file lets you back in, which you can save in a moment. Keep the passphrase '
+                        + 'recovery file lets you back in, which you can save in a moment. Keep the passphrase '
                         + 'somewhere safe, such as a password manager.' }))],
         }),
 
@@ -280,7 +279,7 @@
         file: (view) => ({
             new: {
                 main: 'Save the file', other: 'Later',
-                body: [heading('Save a recovery key file'),
+                body: [heading('Save a recovery file'),
                     words(WHAT_FOR),
                     field(view, 'new', 'Recovery passphrase', { shows: true,
                         help: `${RULE} Not the one of your encryption key.` }),
@@ -289,7 +288,7 @@
             },
             export: {
                 main: 'Save the file', other: 'Later',
-                body: [heading('Save a recovery key file'),
+                body: [heading('Save a recovery file'),
                     words(WHAT_FOR),
                     field(view, 'current', 'Your encryption passphrase', { shows: true }),
                     field(view, 'new', 'Recovery passphrase', { help: `${RULE} Not the one of your encryption key.` }),

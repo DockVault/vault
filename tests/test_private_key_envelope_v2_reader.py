@@ -621,7 +621,7 @@ def test_a_browser_without_bigint_is_told_so_before_anything_is_asked_of_the_per
 @pytest.mark.parametrize("opened", ["KeySetUp.open()", "KeySetUp.open({ at: 'file' })"])
 @pytest.mark.parametrize("too_old", [True, False])
 def test_a_browser_without_bigint_is_told_so_before_the_key_window_opens(opened, too_old):
-    """The set-up and the recovery key file have a window of their own, which asks for the passphrases. Such a browser
+    """The set-up and the recovery file have a window of their own, which asks for the passphrases. Such a browser
     does not open it, and nothing is asked of the server either. With BigInt the same press opens it.
 
     (mutations: make the library later in open() of key-set-up.js, or leave the check out of `eccLib()` -> red.)"""
