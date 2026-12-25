@@ -2,14 +2,16 @@
  * A vote on several times (an event whose state is 'vote'): who can when. The invited say yes, maybe or no to each
  * time; the organiser takes one. It asks no server itself.
  *
- *     CalendarVote.counts(event)             for each time { number, from, to, yes, maybe, no, open }, people as ids
+ *     CalendarVote.counts(event)             for each time { start, from, to, yes, maybe, no, open }, people as ids
  *     CalendarVote.mount(root, options)      the window's inside; { set(event), close() }
  *
- * `event` is one of POST /calendar/read. Options: event, me, zone, now, vote(number, answer), take(number); the last
- * two give a promise, and what it fails with is shown as a sentence. The page calls set() with the event as it is then.
+ * `event` is one of POST /calendar/read. Options: event, me, zone, now, vote(start, answer), take(start); the last two
+ * give a promise, and what it fails with is shown as a sentence. The page calls set() with the event as it is then. A
+ * time goes by the moment it begins, `start`, in seconds, as in the event and in every answer.
  *
  * The organiser proposed the times and counts as able to come to each. An answer to one time goes before the answer to
- * all of them, and one from before the times were changed does not count.
+ * all of them, and one from before the times were changed does not count. The end of the vote (`vote_ends`) is shown,
+ * and nothing happens at it: the organiser takes a time, before or after.
  */
 (function () {
     'use strict';
@@ -20,26 +22,24 @@
     const ANSWERS = [['yes', 'Yes'], ['maybe', 'Maybe'], ['no', 'No']];
 
     // What a person says to one time: yes, maybe, no, or null.
-    function answerOf(event, person, number) {
+    function answerOf(event, person, start) {
         if (person.id === event.organiser) return 'yes';
         const valid = (person.answers || []).filter((a) => a.revision >= event.asked_revision);
-        const one = valid.find((a) => a.time === number) || valid.find((a) => a.time === ALL);
+        const one = valid.find((a) => a.time === start) || valid.find((a) => a.time === ALL);
         return one ? one.answer : null;
     }
     function counts(event) {
-        const times = event.times.map(([from, to, out], number) => ({ number, from: from * 1000, to: to * 1000, out }))
-            .filter((time) => !time.out);
-        return times.map(({ number, from, to }) => {
+        return event.times.map(([start, end]) => {
             const said = { yes: [], maybe: [], no: [], open: [] };
-            for (const person of event.people) said[answerOf(event, person, number) || 'open'].push(person.id);
-            return { number, from, to, ...said };
+            for (const person of event.people) said[answerOf(event, person, start) || 'open'].push(person.id);
+            return { start, from: start * 1000, to: end * 1000, ...said };
         });
     }
     // The time most can come to, then the one most perhaps can; the first of those alike. None where nobody voted yes.
     function best(list) {
         const top = [...list].sort((a, b) => b.yes.length - a.yes.length || b.maybe.length - a.maybe.length
             || a.from - b.from)[0];
-        return top && top.yes.length > 1 ? top.number : null;
+        return top && top.yes.length > 1 ? top.start : null;
     }
 
     // ---- the page ----
@@ -69,6 +69,11 @@
         const end = words().clockText(b.clock);
         return `${day(a.day)}, ${words().clockText(a.clock)} to ${a.day === b.day ? end : `${day(b.day)}, ${end}`}`;
     }
+    const momentText = (ms, zone) => {
+        const at = T.local(ms, zone);
+        const day = words().dayText(at.day, { weekday: 'short', day: 'numeric', month: 'long' });
+        return `${day}, ${words().clockText(at.clock)}`;
+    };
     const initials = (name) => name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join('')
         .toUpperCase();
 
@@ -77,10 +82,11 @@
         const s = { event: o.event, saving: null, failed: null };
         const box = el('div', 'cal cal-vote');
         const about = el('p', 'cal-vote-about');
+        const until = el('p', 'cal-vote-until');
         const list = el('div', 'cal-vote-times');
         const failed = el('p', 'cal-vote-failed');
         failed.setAttribute('role', 'alert');
-        box.append(about, list, failed, el('p', 'cal-vote-note',
+        box.append(about, until, list, failed, el('p', 'cal-vote-note',
             'Until a time is taken, each counts as "maybe" for whoever voted yes to it.'));
         root.replaceChildren(box);
 
@@ -90,9 +96,9 @@
         };
 
         // While one thing is saved nothing else can be pressed: the next would be an answer to what is not there yet.
-        async function save(work, number, answer) {
+        async function save(work, start, answer) {
             if (s.saving) return;
-            s.saving = { number, answer };
+            s.saving = { start, answer };
             s.failed = null;
             draw();
             try {
@@ -111,14 +117,22 @@
             const all = counts(e);
             const others = e.people.filter((p) => p.id !== e.organiser);
             const everybody = own || e.people_visible;
-            const voted = others.filter((p) => all.some((time) => answerOf(e, p, time.number)));
+            const voted = others.filter((p) => all.some((time) => answerOf(e, p, time.start)));
             const ended = e.organiser_deleted ? 'The organiser\'s account was deleted.' : 'This vote has ended.';
             const so = `${voted.length} of ${others.length} ${others.length === 1 ? 'has' : 'have'} voted.`;
             about.textContent = !isOpen ? ended : everybody ? so : 'Only the organiser sees who voted.';
+            const ends = isOpen && e.vote_ends !== null ? e.vote_ends * 1000 : null;
+            until.hidden = ends === null;
+            if (ends !== null) {
+                const when = momentText(ends, o.zone);
+                const then = own ? 'Take a time now.' : 'You can still vote until a time is taken.';
+                until.textContent = ends > o.now() ? `${own ? 'They are asked to' : 'Please'} vote by ${when}.`
+                    : `Votes were asked for by ${when}. ${then}`;
+            }
             failed.textContent = s.failed || '';
             const held = document.activeElement && list.contains(document.activeElement)
                 ? document.activeElement.dataset.key : null;
-            const unfolded = new Set([...list.querySelectorAll('details[open]')].map((d) => d.dataset.number));
+            const unfolded = new Set([...list.querySelectorAll('details[open]')].map((d) => d.dataset.start));
             const columns = everybody && e.people.length <= COLUMNS ? e.people : [];
             list.replaceChildren();
             if (columns.length) {
@@ -129,7 +143,7 @@
             }
             const top = best(all);
             for (const time of all) {
-                list.append(row(time, { own, isOpen, everybody, columns, best: time.number === top, unfolded }));
+                list.append(row(time, { own, isOpen, everybody, columns, best: time.start === top, unfolded }));
             }
             if (held) {
                 const again = [...list.querySelectorAll('button')].find((b) => b.dataset.key === held);
@@ -152,7 +166,7 @@
                 const marks = el('div', 'cal-vote-marks');
                 marks.setAttribute('aria-hidden', 'true');                  // the names are said below the time
                 for (const person of columns) {
-                    const answer = answerOf(e, person, time.number);
+                    const answer = answerOf(e, person, time.start);
                     const mark = el('span', `is-${answer || 'open'}`, { yes: '', no: '', maybe: '~' }[answer] ?? '?');
                     if (answer === 'yes') mark.append(words().icon('check'));
                     if (answer === 'no') mark.append(words().icon('x'));
@@ -164,23 +178,23 @@
                 node.append(el('span', 'cal-vote-passed', 'Has passed'));
             } else if (isOpen && own) {
                 const [cls, word] = isBest ? ['btn-primary', 'Take this one'] : ['btn-secondary', 'Take'];
-                const take = button(`btn btn-sm ${cls}`, word, () => save(() => o.take(time.number), time.number));
+                const take = button(`btn btn-sm ${cls}`, word, () => save(() => o.take(time.start), time.start));
                 take.setAttribute('aria-label', `Take ${text}`);
-                take.dataset.key = `take-${time.number}`;
+                take.dataset.key = `take-${time.start}`;
                 take.disabled = Boolean(s.saving);
                 node.append(take);
             } else if (isOpen) {
                 const me = e.people.find((p) => p.id === o.me);
-                const mine = me ? answerOf(e, me, time.number) : null;
-                const now = s.saving && s.saving.number === time.number ? s.saving.answer : mine;
+                const mine = me ? answerOf(e, me, time.start) : null;
+                const now = s.saving && s.saving.start === time.start ? s.saving.answer : mine;
                 const answers = el('div', 'cal-vote-answers');
                 for (const [answer, name] of ANSWERS) {
                     const b = button('seg-btn', name, () => {
-                        if (answer !== mine) save(() => o.vote(time.number, answer), time.number, answer);
+                        if (answer !== mine) save(() => o.vote(time.start, answer), time.start, answer);
                     });
                     b.setAttribute('aria-pressed', String(answer === now));
                     b.classList.toggle('active', answer === now);
-                    b.dataset.key = `${time.number}-${answer}`;
+                    b.dataset.key = `${time.start}-${answer}`;
                     // Not `disabled`: that would take the focus away from who votes with the keyboard.
                     b.setAttribute('aria-disabled', String(Boolean(s.saving)));
                     answers.append(b);
@@ -195,8 +209,8 @@
             const parts = [[time.yes, 'can', 'Can'], [time.maybe, 'maybe', 'Maybe'], [time.no, 'cannot', 'Cannot'],
                 [time.open, 'not voted', 'Not voted']];
             const more = el('details');
-            more.dataset.number = String(time.number);
-            more.open = unfolded.has(more.dataset.number);
+            more.dataset.start = String(time.start);
+            more.open = unfolded.has(more.dataset.start);
             more.append(el('summary', '', parts.filter(([who], i) => who.length || !i)
                 .map(([who, word]) => `${who.length} ${word}`).join(', ')));
             for (const [who, , word] of parts) {

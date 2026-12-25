@@ -10,6 +10,8 @@ from test_ui_calendar_views import PALE, opened  # noqa: F401
 
 pytestmark = pytest.mark.ui
 
+SPANS = [[at(f"2027-02-0{day}", a) // 1000, at(f"2027-02-0{day}", b) // 1000, 0] for day, a, b in (
+    (2, "09:00", "12:30"), (3, "13:00", "16:30"), (4, "09:00", "12:30"))]
 NAMES = {"ana": "Ana Reyes", "ben": "Ben Okafor", "chloe": "Chloe Martin", "david": "David Lindqvist",
          "farid": "Farid Nasser"}
 FIRST, SECOND, THIRD = (f"{day} February, {hours}" for day, hours in (
@@ -19,11 +21,10 @@ FIRST, SECOND, THIRD = (f"{day} February, {hours}" for day, hours in (
 def _vote(own=True, **more) -> dict:
     def person(id_, *said):
         return {"id": id_, "name": NAMES[id_], "answers": [
-            {"time": n, "answer": word, "revision": 1} for n, word in enumerate(said)]}
+            {"time": span[0], "answer": word, "revision": 1} for span, word in zip(SPANS, said)]}
     return {"organiser": "ana", "own": own, "state": "vote", "asked_revision": 1, "all_day": False,
             "organiser_deleted": False, "people_visible": True,
-            "times": [[at(f"2027-02-0{day}", a) // 1000, at(f"2027-02-0{day}", b) // 1000, False] for day, a, b in (
-                (2, "09:00", "12:30"), (3, "13:00", "16:30"), (4, "09:00", "12:30"))],
+            "vote_ends": None, "times": SPANS,
             "people": [person("ana"), person("ben", "yes", "yes", "no"), person("chloe", "yes", "no", "no"),
                        person("david", "yes", "maybe", "yes"), person("farid")], **more}
 
@@ -58,7 +59,7 @@ def test_the_organiser_sees_who_can_when_and_takes_one(opened):  # noqa: F811
     page.get_by_role("button", name=f"Take {THIRD}").click()
     expect(page.get_by_role("button", name=f"Take {FIRST}")).to_be_disabled()
     expect(page.get_by_role("button", name=f"Take {FIRST}")).to_be_enabled()
-    assert told(page, "take") == [[2]]
+    assert told(page, "take") == [[SPANS[2][0]]]
 
 
 def test_an_invited_person_votes_with_the_keyboard(opened):  # noqa: F811
@@ -74,9 +75,9 @@ def test_an_invited_person_votes_with_the_keyboard(opened):  # noqa: F811
     _answer(page, FIRST, "Yes").click(force=True)                                           # and nothing beside it
     expect(_answer(page, SECOND, "Maybe")).to_have_attribute("aria-pressed", "false")       # saved, not yet set()
     expect(_answer(page, SECOND, "Maybe")).to_have_attribute("aria-disabled", "false")
-    assert told(page, "vote") == [[1, "maybe"]]
+    assert told(page, "vote") == [[SPANS[1][0], "maybe"]]
     after = _vote(own=False)
-    after["people"][4]["answers"] = [{"time": 1, "answer": "maybe", "revision": 1}]
+    after["people"][4]["answers"] = [{"time": SPANS[1][0], "answer": "maybe", "revision": 1}]
     page.evaluate("(event) => window.vote.set(event)", after)
     expect(_answer(page, SECOND, "Maybe")).to_have_attribute("aria-pressed", "true")
     expect(page.get_by_text("4 of 4 have voted.")).to_be_visible()
@@ -136,18 +137,35 @@ def test_a_time_that_has_passed_can_be_neither_taken_nor_voted_on(opened):  # no
     expect(_row(page, FIRST).get_by_text("Has passed")).to_be_visible()
 
 
+def test_until_when_one_should_vote_is_said_and_ends_nothing(opened):  # noqa: F811
+    page = opened()
+    ends = at("2027-02-01", "18:00") // 1000
+    show_vote(page, _vote(own=False, vote_ends=ends), me="farid", now="2027-01-30T10:00")
+    expect(page.get_by_text("Please vote by Mon 1 February, 18:00.")).to_be_visible()
+    show_vote(page, _vote(own=False, vote_ends=ends), me="farid", now="2027-02-01T18:00")
+    expect(page.get_by_text("Votes were asked for by Mon 1 February, 18:00. You can still vote")).to_be_visible()
+    expect(_answer(page, FIRST, "Yes")).to_be_enabled()
+    show_vote(page, _vote(vote_ends=ends), now="2027-02-01T19:00")
+    expect(page.get_by_text("Votes were asked for by Mon 1 February, 18:00. Take a time now.")).to_be_visible()
+    show_vote(page, _vote(vote_ends=ends), now="2027-01-30T10:00")
+    expect(page.get_by_text("They are asked to vote by Mon 1 February, 18:00.")).to_be_visible()
+    for none in ({"vote_ends": None}, {"vote_ends": ends, "state": "planned"}):
+        show_vote(page, _vote(**none))
+        expect(page.locator(".cal-vote-until")).to_be_hidden()
+
+
 def test_whole_days_midnight_and_many_people(opened):  # noqa: F811
     page = opened()
     day = 86400
     first = at("2027-02-02", "00:00", "UTC") // 1000
-    many = _vote(all_day=True, times=[[first, first + day, False], [first + 7 * day, first + 9 * day, False]])
+    many = _vote(all_day=True, times=[[first, first + day, 0], [first + 7 * day, first + 9 * day, 0]])
     many["people"] += [{"id": f"p{n}", "name": f"Person {n}", "answers": []} for n in range(30)]
     show_vote(page, many)
     expect(_row(page, "Tue 2 February")).to_be_visible()
     expect(_row(page, "Tue 9 February to Wed 10 February")).to_be_visible()
     assert page.locator(".cal-vote-marks").count() == 0         # no room for 35: they are named below each time
     late = copy.deepcopy(_vote())
-    late["times"] = [[at("2027-02-02", "22:00") // 1000, at("2027-02-03", "01:00") // 1000, False]]
+    late["times"] = [[at("2027-02-02", "22:00") // 1000, at("2027-02-03", "01:00") // 1000, 0]]
     show_vote(page, late)
     expect(_row(page, "Tue 2 February, 22:00 to Wed 3 February, 01:00")).to_be_visible()
 
