@@ -119,6 +119,7 @@ class _Scanner:
                     return []
                 seen.add(name)
                 found = []
+                seen.add(name)
                 for helper in self.functions[name]:
                     helper_env = _Env(helper)
                     for node in _own_nodes(helper):

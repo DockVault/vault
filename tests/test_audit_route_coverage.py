@@ -47,8 +47,6 @@ NOT_RECORDED = {
         "the caller's own choice to leave names out of their notices",
     ("app/api/push_router.py", "POST /push/here"):
         "a page's heartbeat that it is in front of the person: a mark in the cache that expires, nothing stored",
-    ("app/api/chat_router.py", "POST /chat/calls/{call_id}/answer"):
-        "part of a call, which is recorded when it ends (how it ended and its length)",
     ("app/api/chat_router.py", "POST /chat/calls/{call_id}/signal"):
         "a call's setup messages, passed between the two tabs in the call; the call is recorded when it ends",
     ("app/api/chat_router.py", "POST /chat/group-calls/{call_id}/signal"):

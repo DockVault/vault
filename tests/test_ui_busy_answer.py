@@ -348,6 +348,8 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     page says so to the vault it came from (settle), three times more at most: the server answers a second telling as it
     did the first, and the original of a move stands until it has heard one. The messages of a call that goes
     through a media server wait too (call_secret.js, says): without the new secret of the call nobody hears anybody.
+    And so does a page that waits outside a call, whose view says so and which is ready to go in (group_calls.js,
+    outside): for as long as it may wait there, less than a minute.
     No other 503 leads to a wait, and nothing else after one sends a request again, nor goes round a loop that does,
     unless the person asks for it. (What a function does with an error that one inside it has judged is not read
     here: for the set-up of an account's key, which looks at what is stored after any failure,
@@ -372,7 +374,7 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     assert resends == {("app.js", "_pasteOne"), ("app.js", "_sendSignOut"), ("app.js", "_fetchWhenFree"),
                        ("app.js", "_whenSignInsAreTaken"), ("app.js", "askAgainWhenTold"), ("brand.js", "ask"),
                        ("public-link.js", "redeemWhenFree"), ("note-link.js", "redeemWhenFree"),
-                       ("upload-link.js", "putChunk")}, resends
+                       ("upload-link.js", "putChunk"), ("group_calls.js", "outside")}, resends
     assert [s for s in seen if s[1] == "_whenSignInsAreTaken"] == [("app.js", "_whenSignInsAreTaken", "429")]
     # Who asks through it: the two previews, the reads of apiRequest, and the uploads' one way out (_send).
     users = [path.name for path in sorted((ROOT / "static" / "js").glob("*.js"))
