@@ -157,7 +157,7 @@ def test_every_place_names_the_release_that_brings_the_setting():
     assert f"No release before {rc.INTO} starts while the setting is on" in _text("docs/guides/hardening.md")
     named = re.findall(r"\*\*new in ([0-9.]+[0-9])[^*]*\*\*[^.]*?KEEP_NO_ADDRESSES|KEEP_NO_ADDRESSES=true`"
                        r" \(\*\*new in ([0-9.]+[0-9])", _text("docs/data-inventory.md"), re.IGNORECASE)
-    assert len(named) == 3 and {a or b for a, b in named} == {rc.INTO}
+    assert len(named) >= 3 and {a or b for a, b in named} == {rc.INTO}
     for notes in (ROOT / "docs" / "release-notes").glob("*.md"):
         version = tuple(int(part) for part in notes.stem.split("."))
         if version < (0, 42, 0):

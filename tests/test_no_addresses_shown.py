@@ -6,7 +6,9 @@ import ast
 import pathlib
 import re
 import tempfile
+import time
 import uuid
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -118,63 +120,168 @@ def test_an_alert_from_before_names_none_while_its_own_is_still_there(none_kept)
     assert shown["count"] == 5 and (V4 in str(shown)) is not none_kept
 
 
-def test_an_alert_of_guesses_from_several_places_says_how_many(none_kept, monkeypatch):
-    """Without addresses the alerts of one name cannot be told apart by place, and are one: its sentence counts them.
-    As shipped each place has its own alert, and a repeat changes nothing in its words."""
+class _Sets:
+    """The sets of the cache, as SADD, SISMEMBER, SCARD and EXPIRE keep them."""
+
+    def __init__(self):
+        self.sets, self.lives, self.away = {}, {}, False
+
+    def _of(self, key):
+        if self.away:
+            raise ConnectionError("away")
+        return self.sets.get(key, set())
+
+    def sadd(self, key, *members):
+        there = self._of(key)
+        self.sets[key] = there | set(members)
+        return len(self.sets[key]) - len(there)
+
+    def sismember(self, key, member):
+        return int(member in self._of(key))
+
+    def scard(self, key):
+        return len(self._of(key))
+
+    def expire(self, key, seconds):
+        self.lives[key] = seconds
+
+
+@pytest.fixture
+def guesses(none_kept, monkeypatch):
+    """The vault's own alerts of failed sign-ins for one name. ``failed`` is the sign-in's route telling of some,
+    ``said`` what the alerts of one severity say, ``cache`` the sets, ``counts`` each place's window."""
     from collections import defaultdict
-    from app.core import addresses, net_utils
+    from app.core import addresses, net_utils, redis_guard
     from app.core.models import SecurityAlert
     from app.services import security_monitor
     monkeypatch.setattr(addresses, "_held", None)
     monkeypatch.setattr(addresses, "_ask", lambda now: None)
+    monkeypatch.setattr(redis_guard, "guard_is_open", lambda now: False)
     engine = sa.create_engine("sqlite://")
     SecurityAlert.__table__.create(engine)
-    counts = defaultdict(int)
+    env = SimpleNamespace(counts=defaultdict(int), cache=_Sets(), none_kept=none_kept)
 
     def counted(self, key, window, trail, amount=1):
-        counts[key] += amount
-        return counts[key]
+        env.counts[key] += amount
+        return env.counts[key]
     monkeypatch.setattr(security_monitor.SecurityMonitor, "_windowed_count", counted)
     monkeypatch.setattr(security_monitor.SecurityMonitor, "_broadcast_alert", lambda self, alert: None)
-    with sessionmaker(bind=engine)() as session:
-        def failed(address, times):
-            """As the sign-in's route tells of it: get_client_ip gives it no address in the mode."""
-            token = net_utils.set_client_ip(address)
-            for _ in range(times):
-                security_monitor.SecurityMonitor(session).record_failed_login(
-                    "mallory", addresses.current_address_for_record(), "wrong password")
-            net_utils.reset_client_ip(token)
+    monkeypatch.setattr(security_monitor, "redis_client", env.cache)
 
-        def said(severity):
-            return sorted(security_records.render_message(a) for a in session.query(SecurityAlert).all()
-                          if a.severity == severity)
-        first, second, third = "203.0.113.1", "203.0.113.2", "2001:db8:1::1"
-        failed(first, 5)
-        a_place = "an address this vault does not keep" if none_kept else first
-        one = f"WARNING: Multiple failed login attempts - 5 failures for mallory from {a_place}"
-        assert said("warning") == [one]
-        failed(second, 4)
-        assert said("warning") == [one], "a place is told of from the fifth on"
-        failed(second, 1)
-        if not none_kept:
-            assert said("warning") == [one, one.replace(first, second)]
-            failed(first, 4)
-            assert said("warning") == [one, one.replace(first, second)]
-            return
-        words = "WARNING: Multiple failed login attempts - {} failures for mallory from {} places"
-        assert said("warning") == [words.format(10, 2)]
-        failed(first, 2)
-        assert said("warning") == [words.format(12, 2)]
-        failed(third, 5)
-        (alert,) = session.query(SecurityAlert).all()
-        assert said("warning") == [words.format(17, 3)]
-        assert (alert.details["attempts"], alert.details["places"], alert.details["repeat_count"]) == (17, 3, 5)
-        assert alert.ip_address is None and "place-" not in str(alert.details) + alert.message
-        failed(first, 3)                              # its tenth
-        failed(second, 5)
-        assert said("critical") == [
-            "CRITICAL: Brute force attack detected - 20 failed login attempts for mallory from 2 places"]
+    def failed(address, times=1):
+        """As the sign-in's route tells of it: get_client_ip gives it no address in the mode."""
+        token = net_utils.set_client_ip(address)
+        for _ in range(times):
+            security_monitor.SecurityMonitor(env.session).record_failed_login(
+                "mallory", addresses.current_address_for_record(), "wrong password")
+        net_utils.reset_client_ip(token)
+
+    def alerts():
+        return env.session.query(SecurityAlert).order_by(SecurityAlert.timestamp).all()
+
+    def said(severity):
+        return sorted(security_records.render_message(a) for a in alerts() if a.severity == severity)
+
+    def later():
+        """Six minutes on: no further failure is counted on the alerts that are open now."""
+        for alert in alerts():
+            alert.timestamp -= timedelta(minutes=6)
+        env.session.commit()
+    env.failed, env.said, env.alerts, env.later = failed, said, alerts, later
+    with sessionmaker(bind=engine)() as env.session:
+        yield env
     engine.dispose()
+
+
+KEEPS_NONE = pytest.mark.parametrize("none_kept", [True], indirect=True, ids=["none kept"])
+HOME, SECOND, THIRD = "203.0.113.1", "203.0.113.2", "2001:db8:1::1"
+WARNED = "WARNING: Multiple failed login attempts - {} failures for mallory from {}"
+ATTACKED = "CRITICAL: Brute force attack detected - {} failed login attempts for mallory from {}"
+
+
+def test_an_alert_of_guesses_from_several_places_says_how_many(guesses):
+    """Without addresses the alerts of one name cannot be told apart by place, and are one: its sentence counts them.
+    As shipped each place has its own alert, and a repeat changes nothing in its words."""
+    failed, said = guesses.failed, guesses.said
+    failed(HOME, 5)
+    one = WARNED.format(5, "an address this vault does not keep" if guesses.none_kept else HOME)
+    assert said("warning") == [one]
+    failed(SECOND, 4)
+    assert said("warning") == [one], "a place is told of from the fifth on"
+    failed(SECOND, 1)
+    if not guesses.none_kept:
+        assert said("warning") == [one, one.replace(HOME, SECOND)]
+        failed(HOME, 4)
+        assert said("warning") == [one, one.replace(HOME, SECOND)] and guesses.cache.sets == {}
+        return
+    assert said("warning") == [WARNED.format(10, "2 places")]
+    failed(HOME, 2)
+    assert said("warning") == [WARNED.format(12, "2 places")]
+    failed(THIRD, 5)
+    (alert,) = guesses.alerts()
+    assert said("warning") == [WARNED.format(17, "3 places")]
+    assert (alert.details["attempts"], alert.details["places"], alert.details["repeat_count"]) == (17, 3, 5)
+    assert alert.ip_address is None and "place-" not in str(alert.details) + alert.message
+    failed(HOME, 3)                                   # its tenth
+    failed(SECOND, 5)
+    assert said("critical") == [ATTACKED.format(20, "2 places")]
+    assert set(guesses.cache.lives.values()) == {300} and len(guesses.cache.lives) == 2
+    assert not any(a in str(guesses.cache.sets) for a in (HOME, SECOND, "2001:db8"))
+
+
+@KEEPS_NONE
+def test_a_new_alert_counts_the_places_that_went_on(guesses):
+    """Five places guess on past the minutes one alert is open: the next one names five as well, not one."""
+    places = [f"203.0.113.{n}" for n in range(1, 6)]
+    for place in places:
+        guesses.failed(place, 12)
+    assert guesses.said("critical") == [ATTACKED.format(60, "5 places")]
+    guesses.later()
+    for place in places:
+        guesses.failed(place)
+    assert guesses.said("critical")[-1] == ATTACKED.format(5 * 13, "5 places")
+
+
+@KEEPS_NONE
+def test_a_place_whose_count_begins_again_is_not_another_place(guesses):
+    guesses.failed(HOME, 5)
+    guesses.counts.clear()                            # its ten minutes are over, the alert is still open
+    guesses.failed(HOME, 5)
+    assert guesses.said("warning") == [WARNED.format(10, "one place")]
+
+
+@KEEPS_NONE
+def test_the_key_of_the_next_day_makes_no_place_another(guesses):
+    from app.core import addresses
+    guesses.failed(HOME, 5)
+    addresses._held.until = time.monotonic()                # the day is over: a new key, and the one before for an hour
+    guesses.failed(HOME, 5)
+    guesses.failed(SECOND, 5)
+    assert addresses._held.previous is not None
+    assert guesses.said("warning") == [WARNED.format(15, "2 places")]
+
+
+@KEEPS_NONE
+@pytest.mark.parametrize("what", ["away", "away as it opened", "emptied", "a new key"])
+def test_an_alert_names_no_number_of_places_that_could_be_wrong(guesses, monkeypatch, what):
+    from app.core import addresses
+    guesses.cache.away = what == "away as it opened"
+    guesses.failed(HOME, 5)
+    guesses.cache.away = what == "away"
+    if what == "emptied":
+        guesses.cache.sets.clear()
+    if what == "a new key":                           # the web process started again
+        monkeypatch.setattr(addresses, "_held", None)
+        guesses.counts.clear()
+    guesses.failed(SECOND, 5)
+    assert guesses.said("warning") == [WARNED.format(10, "one or more places")]
+    guesses.cache.away = False
+    guesses.failed(THIRD, 5)
+    assert guesses.said("warning") == [WARNED.format(15, "one or more places")], "one of them was not counted"
+    guesses.later()
+    guesses.failed(THIRD)
+    guesses.failed(SECOND)
+    assert WARNED.format(12, "2 places") in guesses.said("warning"), "the next alert counts from the start"
 
 
 def _unasked(source: str) -> list:

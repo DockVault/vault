@@ -107,6 +107,7 @@ _REGISTRY = {
     },
     "services/security_monitor.py": {
         "_broadcast_alert": ("E", 1), "_windowed_count": ("E", 2),
+        "_places_begun": ("D", 2), "_place_seen": ("D", 3),     # the guard, skipped while open: no number is told
     },
     "sftp/sftp_server.py": {
         "_sftp_key_clear": ("D", 1),

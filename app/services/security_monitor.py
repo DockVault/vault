@@ -53,19 +53,28 @@ def _sanitize_for_log(value: Optional[str], max_len: int = 256) -> Optional[str]
     return s
 
 
-def _told_of_places(attempts: int, threshold: int, words: str) -> Callable[[Dict[str, Any]], str]:
+def _told_of_places(attempts: int, threshold: int, words: str,
+                    seen: Callable[[Any], Optional[Tuple[bool, int]]]) -> Callable[[Any, Dict[str, Any]], str]:
     """For a vault that keeps no addresses, where the failed sign-ins for one name are one open alert wherever they come
     from: what brings that alert up to date with one more of them, the ``attempts``-th of its place, and gives its
-    sentence (``words``, with {failures} and {places}). A place is told of once it reaches ``threshold``, its failures
-    until then with it, and each further failure after that. (One whose window begins again while the alert is open
-    counts as another place.)"""
-    def told(details: Dict[str, Any]) -> str:
-        reached = attempts == threshold
-        details['places'] = places = int(details.get('places', 1)) + (1 if reached else 0)
-        details['attempts'] = failures = int(details.get('attempts', 0)) + (attempts if reached else 1)
+    sentence (``words``, with {failures} and {places}). A place is told of from ``threshold`` on, its failures until
+    then with it, and each further failure after that. ``seen`` adds the place to those of the alert and says whether it
+    is new there and how many there are (_place_seen); once it could not, the alert names no number any more."""
+    def told(alert_id, details: Dict[str, Any]) -> str:
+        new, places = (seen(alert_id) if details.get('places', 1) else None) or (False, None)
+        details['places'] = places
+        details['attempts'] = failures = int(details.get('attempts', 0)) + (
+            attempts if new or attempts == threshold else 1)
         return words.replace("{failures}", str(failures)).replace(
-            "{places}", "one place" if places == 1 else f"{places} places")
+            "{places}", "one or more places" if places is None else "one place" if places == 1 else f"{places} places")
     return told
+
+
+# The cache's key of the places an open alert was raised from, as stand-ins (app/core/addresses.py), by the alert's id.
+ALERT_PLACES = "security:alert_places:"
+# An address nobody connects from. Its stand-in is in the set too, and tells whether the set is there and was begun
+# under a key this process still has: after a restart of the web process the same place has another stand-in.
+_NOBODY = "0.0.0.0"
 
 
 class SecurityEventType:
@@ -171,6 +180,11 @@ class SecurityMonitor:
         # A vault that keeps no addresses cannot tell one place's alert from another's: all are counted on the open one,
         # and its sentence says how many places and failures there were (_told_of_places).
         from app.core.addresses import keeps_addresses
+
+        def told(threshold, words):
+            return {} if keeps_addresses() else {
+                "on_open": self._places_begun,
+                "on_repeat": _told_of_places(recent_attempts, threshold, words, self._place_seen)}
         alert = None
         if recent_attempts >= self.failed_login_threshold_critical:
             alert = self._raise_alert(
@@ -185,10 +199,9 @@ class SecurityMonitor:
                 },
                 message=(f"CRITICAL: Brute force attack detected - {recent_attempts} failed login attempts for "
                          f"{NAME_TOKEN} from {ADDRESS_TOKEN} in {self.failed_login_window_minutes} minutes"),
-                on_repeat=None if keeps_addresses() else _told_of_places(
-                    recent_attempts, self.failed_login_threshold_critical,
-                    f"CRITICAL: Brute force attack detected - {{failures}} failed login attempts for {NAME_TOKEN} "
-                    "from {places}")
+                **told(self.failed_login_threshold_critical,
+                       f"CRITICAL: Brute force attack detected - {{failures}} failed login attempts for {NAME_TOKEN} "
+                       "from {places}")
             )
         elif recent_attempts >= self.failed_login_threshold_warning:
             alert = self._raise_alert(
@@ -203,9 +216,9 @@ class SecurityMonitor:
                 },
                 message=(f"WARNING: Multiple failed login attempts - {recent_attempts} failures for {NAME_TOKEN} "
                          f"from {ADDRESS_TOKEN}"),
-                on_repeat=None if keeps_addresses() else _told_of_places(
-                    recent_attempts, self.failed_login_threshold_warning,
-                    f"WARNING: Multiple failed login attempts - {{failures}} failures for {NAME_TOKEN} from {{places}}")
+                **told(self.failed_login_threshold_warning,
+                       f"WARNING: Multiple failed login attempts - {{failures}} failures for {NAME_TOKEN} "
+                       "from {places}")
             )
         if alert is not None and record_id is not None:
             try:
@@ -222,6 +235,33 @@ class SecurityMonitor:
         logger.info(f"Failed login recorded from {for_output(ADDRESS, ip_address)} "
                     f"({recent_attempts} recent attempts)")
     
+    def _places_begun(self, alert_id) -> None:
+        """Begin the set of the places an alert is raised from, with the place this request comes from. It is there for
+        as long as the alert is open."""
+        from app.core.addresses import throttle_subject
+        key = f"{ALERT_PLACES}{alert_id}"
+
+        def begin():
+            self.redis.sadd(key, throttle_subject(_NOBODY), throttle_subject())
+            self.redis.expire(key, max(1, int(self.alert_cooldown_seconds)))
+        redis_guard.best_effort("SecurityMonitor._places_begun", begin)
+
+    def _place_seen(self, alert_id) -> Optional[Tuple[bool, int]]:
+        """Add the place this request comes from to those of an open alert: (whether it was not among them, how many
+        there are now). None where that cannot be told: the cache is away, or was in the meantime, or the set was begun
+        under another key."""
+        from app.core.addresses import throttle_subjects
+        key = f"{ALERT_PLACES}{alert_id}"
+        places = throttle_subjects()             # under today's key and, for an hour, the one before
+
+        def add():
+            for n, nobody in enumerate(throttle_subjects(_NOBODY)):
+                if self.redis.sismember(key, nobody):
+                    new = bool(self.redis.sadd(key, places[n] if n < len(places) else places[0]))
+                    return new, int(self.redis.scard(key)) - 1
+            return None
+        return redis_guard.best_effort("SecurityMonitor._place_seen", add)
+
     def record_file_deletion(self, user_id: str, vault_id: str, file_count: int = 1):
         """
         Record file deletion and detect bulk deletion patterns. A file replaced by its id counts as one: replacing
@@ -555,7 +595,8 @@ class SecurityMonitor:
         details: Optional[Dict[str, Any]] = None,
         broadcast: bool = True,
         fold_on: Tuple[str, ...] = (),
-        on_repeat: Optional[Callable[[Dict[str, Any]], str]] = None,
+        on_repeat: Optional[Callable[[Any, Dict[str, Any]], str]] = None,
+        on_open: Optional[Callable[[Any], None]] = None,
     ):
         """
         Raise a security alert.
@@ -571,8 +612,9 @@ class SecurityMonitor:
             broadcast: Publish the alert to Redis for live dashboards
             fold_on: Keys of ``details`` a repeat must also share to be counted on an open alert (a key the
                 details lack must be absent from the open alert's too)
-            on_repeat: Given the open alert's details where a repeat is counted on one: brings them up to date in
-                place and returns the alert's message as it is to read from then on
+            on_repeat: Given the open alert's id and details where a repeat is counted on one: brings them up to date
+                in place and returns the alert's message as it is to read from then on
+            on_open: Given the id of an alert that was not there yet
         """
         # Dedup / cooldown: within the cooldown window, collapse a repeat of the SAME
         # (event_type, username, ip_address) into the existing alert -- bump a repeat counter instead
@@ -612,7 +654,7 @@ class SecurityMonitor:
                 d['repeat_count'] = int(d.get('repeat_count', 1)) + 1
                 d['last_repeat'] = datetime.now(timezone.utc).isoformat()
                 if on_repeat is not None:
-                    existing.message = on_repeat(d)
+                    existing.message = on_repeat(existing.id, d)
                 existing.details = d
                 self.db.commit()
             except Exception:
@@ -634,6 +676,8 @@ class SecurityMonitor:
         
         self.db.add(alert)
         self.db.commit()
+        if on_open is not None:
+            on_open(alert.id)
         
         # Log the alert
         log_method = {
