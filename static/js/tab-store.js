@@ -26,7 +26,10 @@ var DockVaultTab = (function () {
         // the session itself, where the browser gives the page no local storage
         'authToken', 'authTokenAt', 'authRenewalRefused', 'currentUser', 'userPermissions', 'isScopedTemp',
         // why the sign-in screen is shown, where the tab was (ids), and a sign-in under way at a provider
-        'dv_signed_out_reason', 'dv_signed_out_told', 'dv_ended_as', 'dv_sso_flow', 'dv_sso_finishing'];
+        'dv_signed_out_reason', 'dv_signed_out_told', 'dv_ended_as', 'dv_sso_flow', 'dv_sso_finishing',
+        // the page-files notice's loop guard: its only use, telling a reload from a first load, is of this tab,
+        // not of one sign-in, so it stays when another sign-in's data goes
+        'dockvault.page_files'];
 
     // Of a session's marker: the sign-in it is of, which stays the same when the session is renewed, and its account
     // ('' for a temporary credential, which is nobody else's to go on from). Never the session's own id: with the

@@ -166,10 +166,17 @@ def test_the_store_is_looked_at_first_on_every_page():
         page = (STATIC / name).read_text(encoding="utf-8")
         scripts = re.findall(r'<script src="/static/js/([\w./-]+\.js)[^>]*>', page)
         for before in scripts[:scripts.index("tab-store.js")]:
+            if before == "page-files.js":
+                continue            # the one script allowed before it; its only store use is checked below
             assert "sessionStorage" not in (STATIC / "js" / before).read_text(encoding="utf-8"), (name, before)
         tag = re.search(r'<script src="/static/js/tab-store\.js[^>]*>', page).group(0)
         assert "defer" not in tag and "async" not in tag and page.index(tag) < page.index("</head>")
         assert ("data-no-app" in page[:page.index("<head>")]) is (name != "index.html"), name
+    # page-files.js is the one script that may precede tab-store.js: it reaches the store only through its own
+    # KEY (dockvault.page_files, a loop guard in STAYS), never a sign-in's data, so clearing cannot strand it.
+    pf = (STATIC / "js" / "page-files.js").read_text(encoding="utf-8")
+    assert "var KEY = 'dockvault.page_files'" in pf
+    assert set(re.findall(r"(?:local|session)Storage\.\w+\(\s*(\w+)", pf)) == {"KEY"}
 
 
 @pytest.mark.parametrize("app", (True, False))
@@ -394,3 +401,13 @@ def test_the_inventory_names_every_key_the_page_stores():
     scripts = "".join(p.read_text(encoding="utf-8") for p in (STATIC / "js").glob("*.js"))
     assert not re.search(r"(?:local|session)Storage(?:\.\w+ = |\[[^\]]+\] = )", scripts), \
         "a key is stored with setItem, where this finds it"
+
+
+def test_the_page_files_loop_guard_stays_when_the_store_is_emptied_for_another_sign_in():
+    """Its mark that the page reloaded itself once is of the tab, not of a sign-in, so Ben signing in over Anna's tab
+    empties her password but leaves it; else the clearing would send the page round again. Without it among STAYS it
+    goes with the rest."""
+    held = {**KEPT, "dockvault.page_files": "again", "dv_kept_by": "s-anna anna"}
+    got = _load({"authToken": BEN}, dict(held))
+    assert "dv_remembered" not in got                                         # another sign-in's data is cleared
+    assert got.get("dockvault.page_files") == "again"                         # the loop guard stays

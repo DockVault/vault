@@ -594,6 +594,10 @@ answer and send it in an Authorization header. Signing out removes the cookie as
 - `dv_sso_flow`: a sign-in under way at the organisation's provider, with the secret half of the pair that lets only
   this tab finish it. It is used up when the person comes back; no page takes one older than 15 minutes, and one nobody
   came back for goes at a sign-out or when the tab is closed.
+- On every page that notices when one of its own files does not come, the tab's session storage also holds
+  `dockvault.page_files`: a mark that the page has already reloaded itself once to fetch them, so it does not
+  loop. It is of this tab, names nobody and holds no personal data, and it stays when the store is emptied for
+  another sign-in (it is not one sign-in's); the browser drops it when the tab is closed.
 
 Browsers write session storage to their own files on the disk. Signing out removes it for the page at once; in the
 browser's files a copy may stay until the browser has been closed and started again.
