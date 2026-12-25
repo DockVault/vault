@@ -441,10 +441,10 @@ the web, SFTP, administration or call relay log, not in a notice, an email, an e
 browser's description is not an address; its own recording level decides it. An administrator sees in Settings, at the
 top of Activity and records, that it is on, and cannot turn it off there.
 
-**What you give up.** After an attack nothing in the vault says where it came from. No event can be searched by
-address, no detection can be marked expected by its address, and "one place" in an alert is all it says. If you must be
-able to answer that question, leave it off and choose a level instead: a shortened address, or full addresses for a
-number of days (`AUDIT_MAX_IP`, `AUDIT_IP_FULL_DAYS`).
+**What you give up.** After an attack nothing in the vault says where it came from. No event can be searched by address,
+no detection can be marked expected by its address, and an alert says at most from how many places somebody guessed. If
+you must be able to answer that question, leave it off and choose a level instead: a shortened address, or full
+addresses for a number of days (`AUDIT_MAX_IP`, `AUDIT_IP_FULL_DAYS`).
 
 **What works as before.** Wrong passwords, codes and links are limited by place, `TRUSTED_PROXIES` and the networks the
 administration may be used from are read from the live connection, and the call relay gives its permits. The page where
@@ -473,14 +473,13 @@ notices, saved searches, security alerts and the log-access file are cleaned in 
 deletes old records (`LOG_PRUNE_INTERVAL_MINUTES`), and an identity provider's token kept for signing out there too goes
 where it names an address (the provider may then ask the person whether to sign out). The cache then writes its copy on
 the disk again, and the vault says that the addresses are gone only once the cache reports that a copy begun after that
-ended well. In a cache that serves other programs too, only the vault's own keys are touched. The cache's list
-of slow commands is another matter: it is the whole server's, and it is emptied, once, where a command in it names an
-address. The database's statistics, which hold samples of the values of a column, are made again. The
-activity log's addresses are taken out through its integrity
-chain, which then still verifies: about two hours and a half as shipped, and always within a day of the start. The
-container's log and the same place in Settings say when it is done, or what it waits for. The lists of events, their
-export and the alerts leave an address out from the start on, also one a hold keeps: turn the setting off to see that
-one. The removal waits:
+ended well. In a cache that serves other programs too, only the vault's own keys are touched. The cache's list of slow
+commands is another matter: it is the whole server's, and it is emptied, once, where a command in it names an address.
+The database's statistics, which hold samples of the values of a column, are made again. The activity log's addresses
+are taken out through its integrity chain, which then still verifies: about two hours and a half as shipped, and always
+within a day of the start. The container's log and the same place in Settings say when it is done, or what it waits for.
+The lists of events, their export and the alerts leave an address out from the start on, also one a hold keeps: turn the
+setting off to see that one. The removal waits:
 
 - while the hold switch is on (`RETENTION_HOLD`, or the panel);
 - for each row that a legal hold or an open compliance case keeps, until it is let go;
@@ -495,7 +494,8 @@ one. The removal waits:
   host has left, when that set's last `.env`, kept beside the current one, has the line. Restored on another host, or by
   hand, the backup's own `.env` decides: add the line before the first start. **To turn the setting off with a restore**,
   take the line out of `.env` before it (of the kept one, for a set the host has left: the tool names the file and,
-  without `--non-interactive`, waits for your answer). Afterwards is too late: the vault begins to take the addresses out a minute after its start;
+  without `--non-interactive`, waits for your answer). Afterwards is too late: the vault begins to take the addresses
+  out a minute after its start;
 - **the database's own files.** PostgreSQL overwrites a changed row later, not at once, and its write-ahead log
   (`pg_wal`) holds the old content until it is written over. On a quiet vault that can take days. To hurry it, once the
   page says that it is done and while nobody works, run `VACUUM FULL` on the whole database (no table named, so that
