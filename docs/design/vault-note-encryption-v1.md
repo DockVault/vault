@@ -467,8 +467,8 @@ they changed their mind or that it no longer offers it.
   server's words for the sender's. A message that comes beside an encrypted copy is not shown either, since the
   owner's is in it.
 - The owner's list shows titles once the encryption key is open, and nothing of a copy that does not open.
-- An address with a key is never put into a message on the page, only into the clipboard or the form's own field, which
-  a lock empties.
+- An address with a key is never put into a message on the page, only into the clipboard, the form's own field or,
+  where the browser does not copy it, a window for it; a lock empties both.
 - Deleting a note leaves its links open: each shows a copy of its own, and the server does not keep of which note. The
   question before says so.
 

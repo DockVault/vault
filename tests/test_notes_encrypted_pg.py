@@ -407,6 +407,9 @@ def test_the_database_refuses_half_an_encrypted_note(sessions, engine, ann, valu
 
 
 def test_a_start_after_an_older_release_gives_the_note_back(sessions, engine, ann):           # noqa: F811
+    with sessions() as db:                                  # what another test left written over is not counted here
+        keep_what_was_written_over(db)
+        db.commit()
     note, raw = _note(sessions, ann, "encrypted")
     with engine.begin() as on:                              # typed into the placeholder, and counted as a change
         on.execute(text("UPDATE notes SET title = 'Shopping', body = 'two lemons', revision = 2 "

@@ -320,11 +320,12 @@ def test_the_page_says_how_many_are_left(did):
 
 def test_what_is_said_of_the_work_follows_it(did):
     """It goes on by itself only where it does; where it stands, there is a button. Mutations: said all the same, the
-    page not told when it stops, the button shown while the key is locked: each caught."""
+    page not told when it stops, the button shown while the key is locked or left at sign-out: each caught."""
     left = "2 notes are still to be encrypted."
     assert did["what_is_said_of_the_work_follows_it"] == {
         "seen": [[left + " This goes on by itself while the page is open.", True], [left, False],
-                 [left + " This goes on by itself while the page is open.", True], [left + " Unlock to go on.", True]],
+                 [left + " This goes on by itself while the page is open.", True], [left + " Unlock to go on.", True],
+                 ["", True]],
         "pressed": [[["tasks", "unlock"]], ["PUT /notes/encryption-choice"]]}
 
 

@@ -412,7 +412,9 @@ def test_a_peek_at_a_protected_link_prompts_and_neither_checks_nor_spends(admin,
     for secret in (None, "hunter2x9", "a-wrong-one", "a-wrong-two", "a-wrong-three", None):
         body = {"peek": True} if secret is None else {"peek": True, "secret": secret}
         r = anon.post(f"/note-links/{link['token']}/redeem", json=body)
-        assert r.status_code == 401 and r.json()["detail"] == {"error": "secret_required", "secret_kind": "password"}
+        # Whether its text is encrypted is said before the password: a page without the key asks for none.
+        assert r.status_code == 401 and r.json()["detail"] == {
+            "error": "secret_required", "secret_kind": "password", "encrypted": False}
     found = {l["id"]: l for l in admin.get("/note-links").json()["links"]}[link["id"]]
     assert (found["view_count"], found["use_count"]) == (0, 0)
     # No wrong guess was counted: the link has no failure counter at all.

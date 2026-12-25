@@ -932,6 +932,9 @@ const SCENARIOS = {
         workGoesOn(false);
         lock();
         seen.push(now());
+        by('notes-go-on').hidden = false;     // as it stood before the lock: signing out takes it away by itself
+        P.signedOut();
+        seen.push(now());
         workGoesOn(true);
         return { seen, pressed };
     },
