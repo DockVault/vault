@@ -128,7 +128,64 @@ def test_every_end_of_a_session_is_known_and_only_one_that_says_nothing_of_the_p
     }
     out(Object.keys(kept).filter((code) => kept[code]));
     """.replace("CODES", json.dumps(codes)))
-    assert sorted(got) == ["ended", "ran_out", "renewal_limit", "told"]
+    assert sorted(got) == ["ended", "not_reached", "ran_out", "renewal_limit", "told"]
+
+
+@pytest.mark.parametrize("meanwhile", ["signed out", "signed out by somebody else", "ticked", "ticked, the storage gone",
+                                       "signed in again", "nothing"])
+@pytest.mark.parametrize("answer", ["#sso=code", "#sso-quiet=no", "#sso-error=state_unknown"])
+@pytest.mark.parametrize("wait", ["MIN", "2 * DAY"])
+def test_an_old_tab_that_comes_back_from_the_provider_signs_in_only_for_the_note_the_browser_still_has(meanwhile, answer, wait):
+    """The tab stands on the browser's error page, or at the provider, while the person uses the vault in another one, and
+    signs out there, or somebody else does. Loaded again, it brings the provider's yes. Nobody is signed in, nobody is told
+    anything, and what is there of a later sign-in stays."""
+    got = _node("""
+    await b.usedBefore();
+    b.provider.reachable = false;
+    const old = b.tab();
+    const lost = await old.open();
+    b.provider.reachable = true;
+    const how = HOW;
+    if (how !== 'nothing') {
+        const p = await b.tab().open();
+        await p.signIn(how === 'signed out by somebody else' ? { sub: '8', username: 'bob' } : {});
+        if (how.startsWith('signed out')) await p.end(true, undefined, '');
+        else if (how === 'signed in again') b.local.removeItem('authToken');
+        else { p.quiet.setNever(true); await p.end(false, 'x', 'ran_out'); }
+        if (how === 'ticked, the storage gone') b.local.held.clear();
+    }
+    await pass(WAIT);
+    const note = b.local.getItem('dv_quiet_note');
+    const signIns = b.signIns;
+    const p = await old.open(ANSWER);
+    out({ left: !!lost.left, shown: b.signIns > signIns, said: p.said || null, same: b.local.getItem('dv_quiet_note') === note,
+          note: !!note });
+    """.replace("HOW", json.dumps(meanwhile)).replace("ANSWER", json.dumps(answer)).replace("WAIT", wait))
+    still = meanwhile == "nothing"
+    assert got["left"] is True and got["said"] is None
+    assert got["shown"] is (still and answer == "#sso=code")
+    assert got["note"] is (meanwhile in ("signed in again", "nothing"))
+    assert got["same"] is not still, "a note of a later sign-in is not this answer's to take away"
+
+
+def test_a_tick_holds_though_the_browser_lost_that_it_took_the_note_away():
+    """A browser stopped in the seconds after the tick: the cookie was written, and what it keeps for the page was not."""
+    got = _node("""
+    await b.usedBefore();
+    b.provider.reachable = false;
+    const old = b.tab();
+    await old.open();
+    b.provider.reachable = true;
+    const note = b.local.getItem('dv_quiet_note');
+    const p = await b.tab().open();
+    p.quiet.setNever(true);
+    b.local.setItem('dv_quiet_note', note);
+    b.local.removeItem('dv_quiet_never');
+    const signIns = b.signIns;
+    const q = await old.open('#sso=code');
+    out({ shown: b.signIns > signIns, said: q.said || null, note: !!b.local.getItem('dv_quiet_note') });
+    """)
+    assert got == {"shown": False, "said": None, "note": True}
 
 
 # --------------------------------------------------------------------------- a page that ended stays ended
@@ -198,6 +255,25 @@ def test_a_try_that_did_not_come_back_is_the_only_one_until_somebody_signs_in(wa
     assert got["left"] is True and json.loads(got["before"])["open"] is True and got["leaving"] == got["before"]
     assert got["same"] is False and got["other"] == [] and got["tries"] == 1
     assert got["next"] is True
+
+
+def test_a_provider_that_does_not_answer_leaves_the_sign_in_page_after_ten_seconds():
+    """The page stays where it is while the browser waits for the provider: with its form again, and not with a line that
+    says where it goes. It is the one try."""
+    got = _node("""
+    await b.usedBefore();
+    b.provider.hangs = true;
+    const tab = b.tab();
+    const p = await tab.open();
+    await pass(8000);
+    const before = { holds: p.holds.slice(), stops: p.stops || 0 };
+    await pass(2000);
+    const after = { holds: p.holds.slice(), stops: p.stops || 0, note: !!b.note() };
+    await tab.open();
+    out({ before, after, starts: b.starts().length });
+    """)
+    assert got["before"] == {"holds": [["out", "Contoso"]], "stops": 0}
+    assert got["after"] == {"holds": [["out", "Contoso"], None], "stops": 1, "note": True} and got["starts"] == 1
 
 
 def test_a_browser_that_cannot_keep_the_try_makes_none():
@@ -314,6 +390,39 @@ def test_where_it_is_not_offered_nothing_is_kept_and_nothing_said():
     assert got == {"note": None, "starts": 0, "toasts": []}
 
 
+def test_the_note_is_asked_for_once_for_a_sign_in_and_only_where_the_vault_says_that_there_is_one():
+    """The request counts among an account's sign-in requests, a few a minute, and the page is loaded many times a day."""
+    got = _node("""
+    const loads = async (offers) => {
+        b.vault.offers = offers;
+        b.vault.asked = [];
+        const tab = b.tab();
+        const p = await tab.open();
+        await p.signIn();
+        for (let i = 0; i < 12; i += 1) {
+            b.local.removeItem('dv_quiet_try');
+            const q = await tab.open();
+            await q.shows();
+        }
+        const asked = b.vault.asked.length;
+        const note = !!b.note();
+        await tab.page.end(true, undefined, '');
+        return { asked, note };
+    };
+    const off = await loads(false);
+    const on = await loads(true);
+    // Turned off by an administrator while somebody is signed in: at the next load the browser keeps nothing.
+    const tab = b.tab();
+    const p = await tab.open();
+    await p.signIn();
+    const before = !!b.note();
+    b.vault.offers = false;
+    await p.shows();
+    out({ off, on, before, after: b.note() });
+    """)
+    assert got == {"off": {"asked": 0, "note": False}, "on": {"asked": 1, "note": True}, "before": True, "after": None}
+
+
 def test_the_next_person_of_a_browser_is_told_too():
     got = _node("""
     const tab = await b.usedBefore();
@@ -377,6 +486,20 @@ def test_not_on_this_computer_holds_whatever_part_of_the_storage_goes():
     assert got["starts"] == 0 and got["back"] == {"note": True, "never": False} and got["next"] is True
 
 
+def test_not_on_this_computer_is_one_vaults_word():
+    """A browser keeps one cookie jar for every vault of a host, whatever their ports: each cookie names its own."""
+    got = _node("""
+    b.cookies.set('dv_quiet_never', '1');
+    b.cookies.set('dv_quiet_never_9443', '1');
+    const p = await b.tab().open();
+    const others = p.quiet.never();
+    p.quiet.setNever(true);
+    out({ others, never: p.quiet.never(), cookies: [...b.cookies.keys()] });
+    """, "{ port: '8443' }")
+    assert got == {"others": False, "never": True,
+                   "cookies": ["dv_quiet_never", "dv_quiet_never_9443", "dv_quiet_never_8443"]}
+
+
 # --------------------------------------------------------------------------- what came back
 
 def test_only_an_answer_to_a_try_of_its_own_is_silent():
@@ -386,10 +509,11 @@ def test_only_an_answer_to_a_try_of_its_own_is_silent():
     const p = await b.tab().open('#nothing');
     const says = (back) => { const note = b.local.getItem('dv_quiet_note'); const no = p.quiet.refused(back);
         const kept = !!b.note(); b.local.setItem('dv_quiet_note', note); return [no, kept]; };
-    out({ none: says(null), word: says({ kind: 'sso-quiet', value: 'no', flow: { quiet: true } }),
+    const { of } = b.note();
+    out({ none: says(null), word: says({ kind: 'sso-quiet', value: 'no', flow: { quiet: true, of } }),
           wordAlone: says({ kind: 'sso-quiet', value: 'no', flow: null }),
-          own: says({ kind: 'sso-error', value: 'state_unknown', flow: { quiet: true } }),
-          code: says({ kind: 'sso', value: 'c', flow: { quiet: true } }),
+          own: says({ kind: 'sso-error', value: 'state_unknown', flow: { quiet: true, of } }),
+          code: says({ kind: 'sso', value: 'c', flow: { quiet: true, of } }),
           pressed: says({ kind: 'sso-error', value: 'no_account', flow: { quiet: false } }),
           stray: says({ kind: 'sso-error', value: 'no_account', flow: null }) });
     """)
@@ -440,6 +564,20 @@ global.matchMedia = () => ({{ matches: false, addEventListener() {{}} }});
 
 
 # --------------------------------------------------------------------------- where the page calls it
+
+def test_whoever_makes_an_account_or_sets_a_password_here_is_not_signed_in_as_the_browsers_last_person():
+    """The page that follows loads the sign-in screen as any opening of the vault does: the note goes before that, at an
+    invitation accepted, a password set by a link, and an account made for a secure room."""
+    app = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    for begins, leaves in (("function _inviteAccepted(username) {", "_reloadToSignIn"),
+                           ("function _resetDone(username) {", "_reloadToSignIn")):
+        body = app[app.index(begins):]
+        body = body[:body.index("\n}\n")]
+        assert body.index("QuietSignIn.forget()") < body.index(leaves), begins
+    rooms = (ROOT / "static" / "js" / "rooms.js").read_text(encoding="utf-8")
+    made = rooms[rooms.index("call('/room-invitations/accept'"):]
+    assert made.index("QuietSignIn.forget()") < made.index("location.href = '/'")
+
 
 def test_the_page_forgets_before_it_does_anything_else_at_a_sign_out():
     """static/js/app.js, logout, and the "Sign out" of the page that ended while the browser is still signed in

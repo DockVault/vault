@@ -206,6 +206,9 @@ class SignInResult:
     # this person sign in with a user-verified passkey alone.
     user_verified: bool = False
     passwordless_allowed: bool = False
+    # One the browser made by itself (app/services/quiet_sign_in.py): nobody pressed anything, so where it cannot be
+    # finished it is no failed sign-in of the account.
+    quiet: bool = False
     # What this sign-in does to the day the account's passkey requirement began: GRACE_BEGINS (the first sign-in
     # under the requirement) or GRACE_ENDS (the requirement waits, or is met again). Noted where the sign-in is
     # judged and written where it is written, in the account's turn, on the account as it is read again there:
@@ -893,12 +896,13 @@ def refuse_unless_the_provider_stands(db, result: SignInResult) -> None:
         stands = False                  # not a provider's id at all
     if stands:
         return
-    from app.api import api_server as api
-    try:
-        api.AuditLogger(db).log_login_failure(result.user.username, result.client_ip, reason,
-                                              account=result.user, login_identifier="sso")
-    except Exception:  # noqa: BLE001 -- the refusal stands without its row
-        db.rollback()
+    if not result.quiet:
+        from app.api import api_server as api
+        try:
+            api.AuditLogger(db).log_login_failure(result.user.username, result.client_ip, reason,
+                                                  account=result.user, login_identifier="sso")
+        except Exception:  # noqa: BLE001 -- the refusal stands without its row
+            db.rollback()
     raise HTTPException(status_code=401, detail="This sign-in cannot be completed; start again.")
 
 

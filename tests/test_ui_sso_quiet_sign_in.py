@@ -23,16 +23,18 @@ NAME = "Company sign-in"
 
 class Company(Stand):
     """``Stand``, and what the browser's own try asks: the note, its start, and the provider that shows nothing.
-    ``knows``: whether the person is signed in there. ``up``: whether it can be reached."""
+    ``knows``: whether the person is signed in there. ``up``: whether it can be reached. ``answers``: whether it does."""
 
     def __init__(self, page: Page, base_url: str, user, **more):
         super().__init__(page, base_url, **more)
         self.user, self.knows, self.up, self.offers, self.notes, self.tries, self.redeemed = user, True, True, True, 0, [], []
+        self.answers = True
         self.finish_answer = self.session
         self.watch(page.context)
 
     def watch(self, context):
         """In every tab of the browser."""
+        context.route("**/auth/session", self._session_known)
         context.route("**/auth/sso/quiet", self._note)
         context.route(re.compile(r".*/auth/sso/[0-9a-f-]{36}/quiet$"), self._start)
         context.route("**/__provider/quiet*", self._provider)
@@ -47,6 +49,18 @@ class Company(Stand):
         claims = base64.urlsafe_b64encode(json.dumps(held).encode()).decode().rstrip("=")
         return 200, {**body, "session": f"{kind}.{claims}.{sid}"}
 
+    def _session_known(self, route):
+        """The vault's own answer, and what it says where the session came through a provider with the switch on."""
+        try:
+            response = route.fetch()
+        except Exception:  # noqa: BLE001 -- the page went meanwhile
+            return
+        if response.status != 200:
+            route.fulfill(response=response)
+            return
+        claims = route.request.frame.page.evaluate("() => { const c = _tokenClaims(authToken); return c && c.idp; }")
+        route.fulfill(response=response, json={**response.json(), **({"quiet_sign_in": True} if self.offers and claims else {})})
+
     def _note(self, route):
         self.notes += 1
         route.fulfill(status=200, json={"provider": PROVIDER, "label": NAME, "note": f"note-{self.notes}"}
@@ -59,6 +73,8 @@ class Company(Stand):
     def _provider(self, route):
         if not self.up:
             route.abort("connectionrefused")
+            return
+        if not self.answers:
             return
         back = "sso=code-quiet" if self.knows else "sso-quiet=no"
         route.fulfill(status=200, content_type="text/html",
@@ -207,6 +223,51 @@ def test_sign_out_asks_for_a_press_from_then_on(page: Page, company):
     assert company.tries == [] and _kept(tab) is None
 
 
+def test_a_tab_that_stood_at_the_provider_signs_nobody_in_once_the_person_signed_out(page: Page, company):
+    """The tab shows the browser's own error page, for a provider that was down. The person signs in in another tab, works
+    and signs out. Whoever loads that first tab again brings a provider's yes, and sees the sign-in page."""
+    _press(page)
+    _the_next_day(page)
+    company.up = False
+    left = page.context.new_page()
+    with left.expect_event("requestfailed", predicate=lambda r: "/__provider/quiet" in r.url, timeout=20000):
+        left.goto("/")
+    left.wait_for_timeout(500)
+    company.up = True
+    page.goto("/")
+    _sign_in_page(page)
+    _press_again(page)
+    page.click("#profile-btn")
+    page.click("#dropdown-logout-btn")
+    _sign_in_page(page)
+    left.goto(company.base + "/__provider/quiet?x=1")
+    _sign_in_page(left)
+    left.wait_for_timeout(1500)
+    expect(left.locator("#dashboard-screen")).to_be_hidden()
+    expect(left.locator(".toast")).to_have_count(0)
+    expect(left.locator("#login-error")).to_be_hidden()
+    assert company.redeemed == [] and len(company.tries) == 1
+
+
+@pytest.mark.parametrize("address, made", [("/?invite=" + "a" * 43, "_inviteAccepted"), ("/#reset=" + "a" * 43, "_resetDone")])
+def test_whoever_makes_an_account_or_sets_a_password_here_comes_to_the_sign_in_page(page: Page, company, address, made):
+    """The browser still holds the note of the person before them, who did not sign out."""
+    _press(page)
+    _the_next_day(page)
+    page.goto("about:blank")
+    tab = page.context.new_page()
+    tab.goto(address)
+    tab.wait_for_function(f"() => document.readyState === 'complete' && typeof {made} === 'function'", timeout=20000)
+    tab.wait_for_timeout(1000)
+    assert _kept(tab)
+    with tab.expect_navigation(timeout=20000):
+        tab.evaluate(f"() => {{ {made}('newcomer'); }}")
+    _sign_in_page(tab)
+    tab.wait_for_timeout(1500)
+    expect(tab.locator("#dashboard-screen")).to_be_hidden()
+    assert company.tries == [] and _kept(tab) is None
+
+
 # --------------------------------------------------------------------------- a page that ended stays ended
 
 def test_a_page_whose_session_ran_out_waits_for_continue_through_a_reload(page: Page, company):
@@ -274,6 +335,23 @@ def test_a_provider_that_cannot_be_reached_costs_one_try(page: Page, company):
     other.goto("/")
     _sign_in_page(other)
     other.wait_for_timeout(1000)
+    assert len(company.tries) == 1
+
+
+def test_a_provider_that_does_not_answer_leaves_the_page_with_its_form(page: Page, company):
+    """The browser waits for it as long as it likes, minutes perhaps. The page says where it goes, and after ten seconds it
+    is the sign-in page again, with everything on it at work."""
+    _press(page)
+    _the_next_day(page)
+    company.answers = False
+    page.goto("about:blank")
+    tab = page.context.new_page()
+    tab.goto("/")
+    expect(tab.locator("html[data-sign-in-hold]")).to_have_count(1)
+    expect(tab.locator("#login-form")).to_be_visible(timeout=20000)
+    expect(tab.locator("html[data-sign-in-hold]")).to_have_count(0)
+    company.answers = True
+    _press_again(tab)
     assert len(company.tries) == 1
 
 

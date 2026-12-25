@@ -18,6 +18,7 @@ pytestmark = pytest.mark.unit
 
 ON = {"sso_quiet_sign_in": True}
 SILENT = "/#sso-quiet=no"
+SIGN_IN = "the-sign-in"
 
 
 def _world(monkeypatch, *, user=None, policy=ON, provider=None, others=(), identity=None, **more):
@@ -26,6 +27,7 @@ def _world(monkeypatch, *, user=None, policy=ON, provider=None, others=(), ident
     mine = identity or _identity(alice, p, email_at_link="alice@example.test")
     h = Harness(monkeypatch, [alice, *(u for u, _ in others)], [p], identities=[mine, *(i for _, i in others)], **more)
     _signed_in_through(h, alice, p, mine.subject)
+    h.session_claims.update(idp=str(p.id), sign_in_id=SIGN_IN)
     return h, p, alice, mine
 
 
@@ -129,6 +131,26 @@ def test_nothing_is_kept_where_it_is_not_offered(monkeypatch, why):
     if why == "provider off":
         p.state = "disabled"
     assert _kept(h) == {"provider": None}
+    assert "quiet_sign_in" not in _session(h)                                 # and the page does not even ask
+
+
+def _session(h):
+    h.S.app.dependency_overrides[h.S.get_current_user] = lambda: h.current_user
+    try:
+        status, out, _ = _call(h.S, "GET", "/auth/session")
+    finally:
+        del h.S.app.dependency_overrides[h.S.get_current_user]
+    assert status == 200, out
+    return out
+
+
+def test_the_session_says_whether_there_is_a_note_so_that_the_page_asks_only_then(monkeypatch):
+    """The page asks for the session at every load, and for the note, which counts among the sign-in requests, only after
+    a yes here."""
+    h, p, *_ = _world(monkeypatch)
+    assert _session(h)["quiet_sign_in"] is True
+    p.policy = {}
+    assert "quiet_sign_in" not in _session(h)
 
 
 def test_the_switch_is_off_as_shipped_and_only_a_yes_turns_it_on(monkeypatch):
@@ -182,7 +204,7 @@ def test_a_note_good_for_nothing_is_one_answer_and_leaves_nothing(monkeypatch, s
         h.db.rows_of(User).append(bob)
         mine.user_id = bob.id
     elif since == "a month":
-        note = quiet_sign_in.write(mine, alice, now=time.time() - quiet_sign_in.NOTE_SECONDS - 60)
+        note = quiet_sign_in.write(mine, alice, SIGN_IN, now=time.time() - quiet_sign_in.NOTE_SECONDS - 60)
     elif since == "tampered":
         alice.sessions_ended += 1                          # and the note made to say so: only its seal is wrong
         body, seal = note.split(".")
@@ -192,7 +214,7 @@ def test_a_note_good_for_nothing_is_one_answer_and_leaves_nothing(monkeypatch, s
     elif since == "another provider's":
         q = _provider(name="fabrikam", policy=dict(ON))
         h.providers.append(q)
-        note = quiet_sign_in.write(_identity(alice, q), alice)
+        note = quiet_sign_in.write(_identity(alice, q), alice, SIGN_IN)
     elif since == "no note at all":
         note = "x"
     elif since == "administration":
@@ -201,6 +223,110 @@ def test_a_note_good_for_nothing_is_one_answer_and_leaves_nothing(monkeypatch, s
     status, out = _start(h, p, note)
     assert (status, out["detail"]) == (409, NOT_NOW)
     assert not _states(h) and h.audits == [] and h.notices == []
+
+
+# --------------------------------------------------------------------------- "Sign out"
+
+def _signs_out(h, monkeypatch, *, how="sign-out", keep_notices=False, **claims):
+    """The person signs out of the session, at the vault, by the token ``claims`` describe."""
+    payload = {"sub": "x", "session_token": "this-tab-token", "sign_in_id": SIGN_IN, "exp": int(time.time()) + 600,
+               **{k: v for k, v in h.session_claims.items() if k == "idp"}, **claims}
+    monkeypatch.setattr(h.S, "_end_web_session", lambda *a, **kw: (None, False))
+    if how == "logout":
+        monkeypatch.setattr(h.S, "verify_access_token", lambda token: payload)
+        monkeypatch.setattr(h.S.AuditLogger, "log_logout", lambda *a, **kw: None, raising=False)
+        monkeypatch.setitem(h.S.app.dependency_overrides, h.S.get_current_user, lambda: h.current_user)
+        assert _call(h.S, "POST", "/api/logout", {}, {"Authorization": "Bearer x"})[0] == 200
+    else:
+        h.S._sign_out_session(h.db, None, payload, keep_notices=keep_notices)
+
+
+@pytest.mark.parametrize("how", ["sign-out", "logout"])
+def test_a_sign_out_ends_the_note_at_the_vault_whatever_the_browser_still_holds(monkeypatch, how):
+    """A browser stopped in the seconds after the press comes back with the note it had before: it opens nothing."""
+    h, p, *_ = _world(monkeypatch)
+    note = _kept(h)["note"]
+    _signs_out(h, monkeypatch, how=how)
+    h.audits.clear()
+    status, out = _start(h, p, note)
+    assert (status, out["detail"]) == (409, NOT_NOW) and not _states(h) and h.audits == []
+    assert min(ttl for key, ttl in h.redis.ttl.items() if key.startswith("sso:quiet-over:")) >= 30 * 86400
+    # Another browser of the same person holds the note of another sign-in: a sign-out is of one browser.
+    h.session_claims["sign_in_id"] = "in the other browser"
+    assert _start(h, p, _kept(h)["note"])[0] == 200
+
+
+def test_a_sign_out_during_a_sign_in_the_browser_makes_by_itself_ends_that_too(monkeypatch):
+    h, p, *_ = _world(monkeypatch)
+    state, _ = _started(h, p)
+    _signs_out(h, monkeypatch)
+    assert h.callback(p, state)[1] == SILENT and not _codes(h)
+    h, p, *_ = _world(monkeypatch)
+    location = h.callback(p, _started(h, p)[0])[1]
+    _signs_out(h, monkeypatch)
+    h.audits.clear()
+    assert _finish(h, location)[0] == 401 and h.audits == []
+
+
+def test_only_a_sign_out_somebody_asked_for_ends_the_note(monkeypatch):
+    """A session that ran out, and one no provider's sign-in made, end nothing of it."""
+    h, p, *_ = _world(monkeypatch)
+    note = _kept(h)["note"]
+    _signs_out(h, monkeypatch, keep_notices=True)
+    _signs_out(h, monkeypatch, idp=None)
+    _signs_out(h, monkeypatch, sign_in_id=None)
+    assert not [key for key in h.redis.rows if key.startswith("sso:quiet-over:")]
+    assert _start(h, p, note)[0] == 200
+
+
+def test_a_note_brings_somebody_back_once(monkeypatch):
+    """The sign-in that came of it has a note of its own. A browser that signed out of that one and comes back with what it
+    held before both holds the first again, and signs nobody in with it."""
+    h, p, *_ = _world(monkeypatch)
+    note = _kept(h)["note"]
+    status, out = _start(h, p, note)
+    location = h.callback(p, h.state_of(out["authorization_url"])[0])[1]
+    assert _start(h, p, note)[0] == 200                                       # until it has
+    assert _finish(h, location)[0] == 200
+    assert _start(h, p, note)[0] == 409
+
+
+def test_a_cache_that_was_emptied_lets_no_note_from_before_in(monkeypatch):
+    """What it held of the sign-outs went with it, so the person presses once. A note from after is as good as any."""
+    from app.core import sso_state
+    h, p, *_ = _world(monkeypatch)
+    before = _kept(h)["note"]
+    at = time.time()
+    h.redis.rows.clear()
+    monkeypatch.setattr(time, "time", lambda: at + 5)
+    assert _start(h, p, before)[0] == 409
+    monkeypatch.setattr(time, "time", lambda: at + 6)
+    assert _start(h, p, _kept(h)["note"])[0] == 200
+    assert float(h.redis.rows[sso_state.LOGGED_OUT_REACH_KEY]) == pytest.approx(at + 5, abs=1)
+
+
+def test_a_cache_that_cannot_be_reached_starts_and_finishes_nothing(monkeypatch):
+    """Whether the person signed out cannot be told then; the page shows its form, and an ordinary sign-in is as it was."""
+    h, p, *_ = _world(monkeypatch)
+    note = _kept(h)["note"]
+    location = h.callback(p, _started(h, p)[0])[1]
+    state, _ = _started(h, p)
+    get, put = h.redis.get, h.redis.set
+
+    def down(ask):
+        def asked(key, *a, **kw):
+            if key.startswith("sso:quiet-over:"):
+                raise ConnectionError("down")
+            return ask(key, *a, **kw)
+        return asked
+    monkeypatch.setattr(h.redis, "get", down(get))
+    monkeypatch.setattr(h.redis, "set", down(put))
+    h.audits.clear()
+    assert _start(h, p, note)[0] == 503
+    assert h.callback(p, state)[1] == SILENT
+    assert _finish(h, location)[0] == 503
+    assert h.audits == []
+    _signs_out(h, monkeypatch)                                                # signs out all the same
 
 
 def test_a_note_opens_nothing_by_itself(monkeypatch):
@@ -275,6 +401,7 @@ def test_a_colleague_at_the_provider_is_not_let_in_and_nothing_is_written_about_
     alice = _user()
     h = Harness(monkeypatch, [alice, bob], [p], identities=[_identity(alice, p), *(i for _, i in others if i)])
     _signed_in_through(h, alice, p, "subject-1")
+    h.session_claims.update(idp=str(p.id), sign_in_id=SIGN_IN)
     state, _ = _started(h, p)
     address = {"with the address of an account": "bob@example.test",
                "refused by the provider's rules": "bob@elsewhere.test"}.get(colleague, "new@example.test")
@@ -302,6 +429,71 @@ def test_what_changed_while_the_browser_was_at_the_provider_counts(monkeypatch):
             h.identities().clear()
         assert h.callback(p, state)[1] == SILENT, change
         assert not _codes(h), change
+
+
+@pytest.mark.parametrize("change", ["signed out everywhere", "made an administrator", "made an auditor", "switch off",
+                                    "provider off", "account off", "unlinked", "linked to somebody else",
+                                    "a code of an earlier release"])
+def test_what_changed_until_the_page_finished_it_counts_and_nothing_is_said_of_it(monkeypatch, change):
+    """A minute lies between the provider's answer and the page that finishes. Nobody pressed anything: a refusal there is
+    no failed sign-in of the account, and somebody made an administrator is not asked for a password."""
+    from app.core import auditor_rights
+    from app.core.models import PendingLogin, RoleEnum, User
+    h, p, alice, mine = _world(monkeypatch)
+    location = h.callback(p, _started(h, p)[0])[1]
+    if change == "signed out everywhere":
+        alice.sessions_ended += 1
+    elif change == "made an administrator":
+        alice.role = RoleEnum.ADMIN
+    elif change == "made an auditor":
+        monkeypatch.setattr(auditor_rights, "open_grant", lambda db, user_id: object())
+    elif change == "switch off":
+        p.policy = {}
+    elif change == "provider off":
+        p.state = "disabled"
+    elif change == "account off":
+        alice.is_active = False
+    elif change == "unlinked":
+        h.identities().clear()
+    elif change == "linked to somebody else":
+        bob = _user("bob")
+        h.db.rows_of(User).append(bob)
+        mine.user_id = bob.id
+    else:
+        (key,) = _codes(h)
+        held = json.loads(h.redis.rows[key])
+        assert held.pop("quiet")["sign_in"] == SIGN_IN
+        h.redis.rows[key] = json.dumps(held)
+    h.audits.clear()
+    status, body, (_, _, token) = _finish(h, location)
+    assert status == 401 and not token, body
+    assert h.audits == [] and h.notices == [] and h.emails == [] and h.db.rows_of(PendingLogin) == []
+    assert not _codes(h)
+
+
+def test_a_provider_changed_as_the_page_finishes_is_no_failed_sign_in_either(monkeypatch):
+    """The last look at the provider is under its lock, after everything else was asked."""
+    from app.services import quiet_sign_in
+    h, p, *_ = _world(monkeypatch)
+    location = h.callback(p, _started(h, p)[0])[1]
+    stands = quiet_sign_in.person_of
+
+    def then_it_is_turned_off(db, row, note):
+        found = stands(db, row, note)
+        p.state = "disabled"
+        return found
+    monkeypatch.setattr(quiet_sign_in, "person_of", then_it_is_turned_off)
+    h.audits.clear()
+    assert _finish(h, location)[0] in (401, 403)
+    assert h.audits == []
+
+
+def test_a_code_somebody_else_tries_is_recorded_as_any_other(monkeypatch):
+    h, p, *_ = _world(monkeypatch)
+    location = h.callback(p, _started(h, p)[0])[1]
+    h.audits.clear()
+    assert _finish(h, location, verifier="another tab")[0] == 401
+    assert len(h.audits) == 1, h.audits
 
 
 def test_it_accepts_no_invitation_and_makes_and_links_nothing(monkeypatch):
@@ -333,7 +525,8 @@ def test_a_company_behind_one_address_opens_its_vault_and_the_presses_keep_their
     h, p, alice, _ = _world(monkeypatch)
     count = _Counting()
     monkeypatch.setattr(rate_limiter, "check_rate_limit", count)
-    notes = [quiet_sign_in.write(_identity_of(h, p, n), _user_of(h, n)) for n in range(200)]
+    people = [(_identity_of(h, p, n), _user_of(h, n)) for n in range(200)]
+    notes = [quiet_sign_in.write(*person, f"sign-in-{n}") for n, person in enumerate(people)]
     for n, note in enumerate(notes):
         h.cookies = {}                                                        # each its own browser
         status, out = _start(h, p, note)
@@ -346,10 +539,11 @@ def test_a_company_behind_one_address_opens_its_vault_and_the_presses_keep_their
     assert h.start(p)[0] == 200 and count.seen[("sso_start", "203.0.113.9")] == 1
     assert (sso_router.START_LIMIT, sso_router.START_WINDOW) == _pressed_limits()
     # One browser's own tries are few.
-    for _ in range(quiet_sign_in.LIMIT_FOR_A_NOTE - 1):
-        assert _start(h, p, notes[0])[0] == 200
-    status, out = _start(h, p, notes[0])
-    assert status == 429 and _start(h, p, notes[1])[0] == 200
+    again = [quiet_sign_in.write(*person, f"the next sign-in {n}") for n, person in enumerate(people[:2])]
+    for _ in range(quiet_sign_in.LIMIT_FOR_A_NOTE):
+        assert _start(h, p, again[0])[0] == 200
+    status, out = _start(h, p, again[0])
+    assert status == 429 and _start(h, p, again[1])[0] == 200
 
 
 def test_a_morning_without_the_provider_keeps_nobody_from_signing_in_after_it(monkeypatch):
@@ -361,7 +555,7 @@ def test_a_morning_without_the_provider_keeps_nobody_from_signing_in_after_it(mo
     began = time.time()
     monkeypatch.setattr(sso_state.time, "time", lambda: began - 1200)
     for n in range(200):
-        assert _start(h, p, quiet_sign_in.write(_identity_of(h, p, n), _user_of(h, n)))[0] == 200
+        assert _start(h, p, quiet_sign_in.write(_identity_of(h, p, n), _user_of(h, n), f"sign-in-{n}"))[0] == 200
     monkeypatch.setattr(sso_state.time, "time", lambda: began)
     assert _start(h, p, _kept(h)["note"])[0] == 200 and h.start(p)[0] == 200
 

@@ -62,7 +62,8 @@ FAILED_STATUSES = ("failure", "failed", "error", "refused")
 # provider that its callback refused writes only sso_sign_in_refused, and gets no code to finish with; one the
 # callback let through and /auth/finish refused writes one row there (login_failure, app/services/sign_in.py, or
 # sso_sign_in_refused for an invitation with no account yet). Either way one attempt is counted once. A refused
-# link, test or confirmation (sso_flow_refused) is somebody already signed in, and is no sign-in attempt.
+# link, test or confirmation is somebody already signed in, and a refused sign-in the browser made by itself is
+# nobody's press (both sso_flow_refused): neither is a sign-in attempt.
 SIGN_IN_OUTCOMES = {
     "login_success": "succeeded",
     "login_failure": "failed",

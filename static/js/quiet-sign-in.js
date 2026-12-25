@@ -7,10 +7,12 @@
  *
  * What the browser keeps for it, none of it a secret and none of it good for opening anything:
  *
- *   dv_quiet_note   the note of the last sign-in through a provider, asked of the server once the app is shown:
- *                   without it there is no try. A press on "Sign out" removes it before anything else happens, whether
- *                   or not the vault can be reached, and so does an end that says something about the person or the way
- *                   they sign in, a sign-in made another way, and one try that did not let them in.
+ *   dv_quiet_note   the note of the last sign-in through a provider, asked of the server once the app is shown and the
+ *                   server says that there is one (GET /auth/session): without it there is no try. A press on "Sign out"
+ *                   removes it before anything else happens, whether or not the vault can be reached, and so does an end
+ *                   that says something about the person or the way they sign in, a sign-in made another way, and one try
+ *                   that did not let them in. What comes back from the provider for a note that is gone by then lets
+ *                   nobody in. The server ends it too, at the sign-out and at the next sign-in it made.
  *   dv_quiet_try    a try, written before the page leaves. Until a sign-in has finished in this browser, there is no
  *                   second: a provider that cannot be reached leaves the person on the browser's own error page once,
  *                   and the vault opened again shows its sign-in page. It also keeps several tabs opened at once to one
@@ -19,7 +21,8 @@
  *                   tab the browser brings back, until somebody signs in. The provider's button then says "Continue
  *                   with ...", and waits. In the tab's own storage.
  *   dv_quiet_never  "Do not sign me in automatically on this computer" (Your account). Kept in a cookie as well, which says
- *                   nothing but that: a refusal of any session clears the storage of the whole address.
+ *                   nothing but that: a refusal of any session clears the storage of the whole address. Its name carries
+ *                   the port, as the session cookie's does: a browser keeps one cookie jar for every vault of a host.
  *   dv_quiet_told   the person was told once that this browser does it.
  *
  * Uses app.js's authToken, apiRequest, storage, showToast, _tokenClaims, _signInHold and _signInHoldEnd, and sso.js.
@@ -33,8 +36,10 @@
     const NEVER_KEY = 'dv_quiet_never';
     const TOLD_KEY = 'dv_quiet_told';
     const BETWEEN_MS = 60 * 1000;          // from one try to the next, whatever became of the first
-    // The ends that say nothing about the person: time ran out, or this tab was told of the end by another.
-    const KEEPS = new Set(['ran_out', 'renewal_limit', 'ended', 'told']);
+    const LEAVES_MS = 10 * 1000;           // how long the screen says where it goes, for a provider that does not answer
+    // The ends that say nothing about the person: time ran out, the vault could not be reached in time, or this tab was
+    // told of the end by another.
+    const KEEPS = new Set(['ran_out', 'not_reached', 'renewal_limit', 'ended', 'told']);
 
     const local = () => localStorage;
     const tab = () => sessionStorage;
@@ -64,39 +69,58 @@
 
     // ---- never on this computer ------------------------------------------------------------------------------------
 
-    const NEVER_COOKIE = 'dv_quiet_never=1';
+    const neverCookie = () => `dv_quiet_never${location.port ? `_${location.port}` : ''}=1`;
 
     function never() {
         let cookie = false;
-        try { cookie = document.cookie.split('; ').includes(NEVER_COOKIE); } catch (_) {}
+        try { cookie = document.cookie.split('; ').includes(neverCookie()); } catch (_) {}
         return cookie || read(local, NEVER_KEY) === '1';
     }
 
     function setNever(on) {
         const secure = location.protocol === 'https:' ? '; Secure' : '';
         try {
-            document.cookie = `${NEVER_COOKIE}; Path=/; SameSite=Strict; Max-Age=${on ? 400 * 24 * 3600 : 0}${secure}`;
+            document.cookie = `${neverCookie()}; Path=/; SameSite=Strict; Max-Age=${on ? 400 * 24 * 3600 : 0}${secure}`;
         } catch (_) {}
         if (on) { write(local, NEVER_KEY, '1'); forget(); return; }
         drop(local, NEVER_KEY);
-        signedIn();
+        keepNote().catch(() => {});
     }
 
     // ---- signed in, and signed out ---------------------------------------------------------------------------------
 
-    // The app is shown: the browser is somebody's again. Its note is asked for once for each sign-in through a
-    // provider; after any other sign-in there is none.
-    async function signedIn() {
+    let offeredTo = null;                  // the sign-in the server has a note for (sessionKnown)
+
+    // The claims of the session this page shows, where a provider's sign-in made it: the web page's own session (its
+    // marker), for an app that holds a token signs in its own way.
+    function throughAProvider() {
+        const claims = String(authToken || '').startsWith('session.') ? _tokenClaims(authToken) : null;
+        return claims && claims.idp && !claims.is_temporary ? claims : null;
+    }
+
+    // The app is shown: the browser is somebody's again. A note of an earlier sign-in, perhaps somebody else's, goes.
+    function signedIn() {
         const before = parsed(local, TRY_KEY);
         if (before) write(local, TRY_KEY, JSON.stringify({ at: before.at, open: false }));
         drop(tab, ENDED_KEY);
-        const marker = authToken;
-        // The web page's own session (its marker): an app that holds a token signs in its own way.
-        const claims = String(marker || '').startsWith('session.') ? _tokenClaims(marker) : null;
-        if (!claims || !claims.idp || claims.is_temporary || never()) { forget(); return; }
+        const claims = throughAProvider();
+        if (!claims || never() || (note() || {}).of !== claims.sign_in_id) forget();
+    }
+
+    // What the server says of the session (GET /auth/session, asked by app.js at each load anyway): only where it has a
+    // note for it is one asked for, and once for each sign-in.
+    function sessionKnown(access) {
+        const claims = throughAProvider();
+        offeredTo = claims && access && access.quiet_sign_in === true ? claims.sign_in_id : null;
+        if (!offeredTo) { forget(); return; }
+        keepNote().catch(() => {});
+    }
+
+    async function keepNote() {
+        const claims = throughAProvider();
+        if (!claims || never() || claims.sign_in_id !== offeredTo) return;
         const had = note();
         if (had && had.of === claims.sign_in_id) return;
-        forget();                                   // of an earlier sign-in, perhaps somebody else's
         let answer = null;
         try { answer = await apiRequest('/auth/sso/quiet', { silent: true }); } catch (_) { return; }
         // Signed out meanwhile, here or in another tab, or signed in as somebody else: nobody's any more.
@@ -106,7 +130,7 @@
         const label = String(answer.label || '').trim().slice(0, 100);
         const kept = write(local, NOTE_KEY, JSON.stringify({ provider: answer.provider, label, note: answer.note,
             of: claims.sign_in_id }));
-        if (!kept || had || read(local, TOLD_KEY)) return;
+        if (!kept || read(local, TOLD_KEY)) return;
         write(local, TOLD_KEY, '1');
         showToast(`From now on this browser signs you in through ${label || 'your organisation'} automatically when you `
             + 'open the vault. Do other people use this computer? Then turn that off in Your account, under Sign-in.',
@@ -157,7 +181,9 @@
         let left = false;
         _signInHold('out', (note() || {}).label);          // before the form is drawn
         try { left = await inTurn(() => ask(returnTo)); } catch (_) {}
-        if (!left) _signInHoldEnd();
+        if (!left) { _signInHoldEnd(); return; }
+        // Nobody pressed anything, so nobody waits for a provider that does not answer: the page stays, with its form.
+        setTimeout(() => { window.stop(); _signInHoldEnd(); }, LEAVES_MS);
     }
 
     async function ask(returnTo) {
@@ -169,11 +195,16 @@
         return answer.left;
     }
 
-    // What came back to the page (Sso.takeReturn) is a "no" to a try of its own: the note goes, and nothing is said.
+    // What came back to the page (Sso.takeReturn) is a "no" to a try of its own: the note goes, and nothing is said. So
+    // it is with a yes for a note that is not the browser's any more. The tab may have stood at the provider for days, on
+    // the browser's error page, say; meanwhile the person signed out, or somebody else signed in.
     function refused(back) {
-        const own = !!(back && back.flow && back.flow.quiet === true);
-        if (own && back.kind !== 'sso') forget();
-        return !!back && (back.kind === 'sso-quiet' || (own && back.kind === 'sso-error'));
+        if (!back) return false;
+        if (!back.flow || back.flow.quiet !== true) return back.kind === 'sso-quiet';
+        const still = !never() && !!back.flow.of && (note() || {}).of === back.flow.of;
+        if (back.kind === 'sso' && still) return false;
+        if (still) forget();
+        return true;
     }
 
     // Whether the button of `provider` goes on with a session that ended in this tab.
@@ -182,7 +213,7 @@
         return !!kept && kept.provider === provider;
     }
 
-    window.addEventListener('dockvault:signed-in', () => { signedIn().catch(() => {}); });
+    window.addEventListener('dockvault:signed-in', signedIn);
 
-    window.QuietSignIn = { ended, forget, may, go, refused, goesOn, never, setNever };
+    window.QuietSignIn = { sessionKnown, ended, forget, may, go, refused, goesOn, never, setNever };
 })();

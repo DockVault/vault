@@ -324,8 +324,9 @@ def _refused_start(exc) -> HTTPException:
 
 def _audit(db, action: str, *, user=None, ip, details: dict, status_: str = "success", resource_type=None,
            resource_id=None) -> None:
-    # A refusal of a link, a test or a confirmation is somebody already signed in: recorded apart from the refused
-    # sign-ins, which the Activity page counts as failed sign-ins.
+    # A refusal of a link, a test or a confirmation is somebody already signed in, and one of a sign-in the browser made
+    # by itself is nobody's press: recorded apart from the refused sign-ins, which the Activity page counts as failed
+    # sign-ins.
     if action == "sso_sign_in_refused" and (details or {}).get("purpose") not in (sso_state.SIGN_IN, sso_state.APP):
         action = "sso_flow_refused"
     try:
@@ -554,7 +555,10 @@ async def start_quiet_sign_in(
     _limit_quiet_start(client_ip, body.note)
     row = _provider(db, provider_id)
     note = quiet_sign_in.read(body.note, row.id) if row is not None else None
-    found = quiet_sign_in.person_of(db, row, note)
+    try:
+        found = quiet_sign_in.person_of(db, row, note)
+    except sso_state.Unavailable as exc:
+        raise _refused_start(exc)
     if found is None or sso.at_the_administration():
         raise HTTPException(status_code=409, detail={"reason": quiet_sign_in.NOT_OFFERED,
                                                      "message": quiet_sign_in.NOT_OFFERED_WORDS})
@@ -573,6 +577,18 @@ async def start_quiet_sign_in(
     return {"authorization_url": url, "expires_in": sso_state.STATE_TTL_SECONDS}
 
 
+def offers_a_quiet_sign_in(db, request, user) -> bool:
+    """Whether the session of ``request`` came through a provider that lets the browser sign ``user`` in by itself
+    another time (GET /auth/session says so, and the page then asks for the note). A session no provider's sign-in
+    made is judged by its token alone."""
+    claims = _session_claims(request) or {}
+    if not claims.get("idp") or not isinstance(claims.get("sign_in_id"), str) or not claims["sign_in_id"]:
+        return False
+    if getattr(user, "_is_temp_session", False) or sso.at_the_administration():
+        return False
+    return quiet_sign_in.offered(db, _provider(db, claims["idp"]), user)
+
+
 @router.get("/auth/sso/quiet")
 async def note_for_a_quiet_sign_in(
     request: Request,
@@ -583,12 +599,12 @@ async def note_for_a_quiet_sign_in(
     is over; ``{"provider": null}`` where that is not offered: a session no provider's sign-in made, a provider without
     the switch, an administrator, an auditor, a temporary credential, the administration on demand."""
     nothing = {"provider": None}
-    if getattr(current_user, "_is_temp_session", False) or sso.at_the_administration():
+    if not offers_a_quiet_sign_in(db, request, current_user):
         return nothing
     came = _came_through(db, request)
     if came is None:
         return nothing
-    row = _provider(db, came[0])
+    row, sign_in_id = _provider(db, came[0]), _session_claims(request)["sign_in_id"]
     if not quiet_sign_in.offered(db, row, current_user):
         return nothing
     identity = db.query(ExternalIdentity).filter(ExternalIdentity.provider_id == row.id,
@@ -597,7 +613,7 @@ async def note_for_a_quiet_sign_in(
     if identity is None:
         return nothing
     return {"provider": str(row.id), "label": row.label or row.name,
-            "note": quiet_sign_in.write(identity, current_user)}
+            "note": quiet_sign_in.write(identity, current_user, sign_in_id)}
 
 
 @router.get("/auth/sso/reasons")
@@ -820,7 +836,7 @@ async def sign_in_callback(
         try:
             handover_code = sign_in_codes.store(sign_in_codes.from_result(
                 result, verifier_hash=login.verifier_hash, code_challenge=login.code_challenge,
-                browser_hash=login.browser_hash,
+                browser_hash=login.browser_hash, quiet=login.extras.get("quiet") if quiet else None,
                 purpose="app" if login.purpose == sso_state.APP else "quiet" if quiet else "sign_in"))
         except sign_in_codes.Unavailable:
             return _refused_at_the_callback(db, login, row, oc.TEMPORARILY_UNAVAILABLE)

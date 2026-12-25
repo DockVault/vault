@@ -124,6 +124,8 @@ class Handover:
     # person. There is no account yet (``user_id`` is empty): it is made when the tab that started the sign-in
     # redeems the code, and by nothing before (app/api/sso_router.py, finish_invitation).
     invitation: Optional[dict] = None
+    # A quiet sign-in: the note it was started with (app/services/quiet_sign_in.py), judged once more at its finish.
+    quiet: Optional[dict] = None
 
     @classmethod
     def from_payload(cls, data) -> Optional["Handover"]:
@@ -145,6 +147,8 @@ class Handover:
         if not isinstance(handover.methods, list) or not all(isinstance(m, str) for m in handover.methods):
             return None
         if handover.purpose not in PURPOSES:
+            return None
+        if handover.quiet is not None and not isinstance(handover.quiet, dict):
             return None
         # Every proof is a plain value of its kind: a flag is a boolean (never a truthy word), a hash or an id
         # a string or absent; anything else is not a record this module wrote.
@@ -253,7 +257,8 @@ def take(code: str, *, verifier: Optional[str] = None, code_verifier: Optional[s
 
 
 def from_result(result, *, verifier_hash: Optional[str] = None, code_challenge: Optional[str] = None,
-                purpose: str = "sign_in", browser_hash: Optional[str] = None) -> Handover:
+                purpose: str = "sign_in", browser_hash: Optional[str] = None,
+                quiet: Optional[dict] = None) -> Handover:
     """The record for a pipeline result (app/services/sign_in.SignInResult) that is about to be handed over."""
     return Handover(
         user_id=str(result.user.id), methods=list(result.methods), client_ip=result.client_ip,
@@ -261,7 +266,7 @@ def from_result(result, *, verifier_hash: Optional[str] = None, code_challenge: 
         user_verified=bool(result.user_verified), passwordless_allowed=bool(result.passwordless_allowed),
         pending_id=str(result.pending.id) if result.pending is not None else None,
         purpose=purpose, verifier_hash=verifier_hash, code_challenge=code_challenge,
-        browser_hash=browser_hash, ended=result.sessions_ended,
+        browser_hash=browser_hash, ended=result.sessions_ended, quiet=quiet,
         provider_sid=getattr(result, "provider_sid", None), provider_sub=getattr(result, "provider_sub", None),
         provider_logout_hint_enc=_encrypted(getattr(result, "provider_logout_hint", None)),
         provider_auth_time=(int(result.provider_auth_time.timestamp())
@@ -355,6 +360,7 @@ def to_result(db, handover: Handover, *, client_ip: Optional[str] = None, refuse
         # What the proof read, not what the account says now: the code lives a minute, and a change in that
         # minute ends the sign-in it carries.
         sessions_ended=handover.ended if isinstance(handover.ended, int) else -1,
+        quiet=handover.purpose == "quiet",
     )
     at = handover.provider_auth_time
     if isinstance(at, int) and not isinstance(at, bool) and 0 <= at < 2 ** 33:

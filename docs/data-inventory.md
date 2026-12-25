@@ -331,11 +331,12 @@ list, `app/core/cache_names.py`.
 | `sso:state:<state>` | A single sign-on under way: the provider, its purpose (sign-in, link, test, confirmation; **from 0.42.0** also a sign-in the browser makes by itself, with the linked identity and the account it was made for), the nonce and the PKCE verifier sent to the provider, the hash of the tab's verifier or an app's PKCE challenge, the account and a hash of the session that started a link, a test or a confirmation, the action a confirmation is for, the view to return to, the client address, when it began, and the id of the invitation it accepts. | 10 minutes, or until the provider sends the browser back (read once). |
 | `sso:started:<address>` | The single sign-ons begun from one address, by state and time, to count the abandoned ones. The address is its throttle subject, as above. **New in 0.42.0:** `sso:started:quiet:<identity>`, the same for the sign-ins a browser makes by itself, counted for each linked identity and not for the address. | 70 minutes after the last one began. |
 | `sso:handover:<code hash>` | A finished link, test or confirmation, waiting for the tab that started it: the provider, the account and a hash of the session, the hash of the tab's verifier, and what the provider said of the person (subject, issuer, tenant, email and whether it is verified, display name, never a phone number); for a test, the summary the provider's row shows; for a confirmation, its action. | 60 seconds, or until the tab claims it (read once). |
-| `signin:code:<code hash>` | A one-time sign-in code: a sign-in through a passkey or a provider, waiting for the tab or app that started it. The account, the second factors it may give, the client address, the provider and its session and subject, the provider's logout hint (encrypted), and when it signed in. For an invitation accepted through a provider (no account yet), the invitation's id and the provider's answer: subject, issuer, tenant, email, display name, up to 1000 groups, and the full name and phone number when the provider's switches take them. | 60 seconds, or until it is redeemed (read once). |
+| `signin:code:<code hash>` | A one-time sign-in code: a sign-in through a passkey or a provider, waiting for the tab or app that started it. The account, the second factors it may give, the client address, the provider and its session and subject, the provider's logout hint (encrypted), and when it signed in. For an invitation accepted through a provider (no account yet), the invitation's id and the provider's answer: subject, issuer, tenant, email, display name, up to 1000 groups, and the full name and phone number when the provider's switches take them. **From 0.42.0**, for a sign-in the browser makes by itself, the note it was started with: the ids of the provider, the linked identity, the account and the sign-in it was written for, how many times the account's sessions had been ended, and when. | 60 seconds, or until it is redeemed (read once). |
 | `sso:reauth:<hash>` | A fresh sign-in at a provider that confirms one session for one action: the provider and the subject. The key is a hash of the session and the action. | 2 minutes, or until it is used (read once). |
 | `sso:logout-hint:<hash>` | A sign-in's provider logout hint (its ID token, encrypted), kept for the step that completes a sign-in waiting for its second factor. | The waiting sign-in's life. |
 | `sso:logout_jti:<hash>` | That a provider's back-channel logout token was taken: a hash of the provider and the token's id. | The token's remaining life. |
 | `sso:logged-out:<hash>` | When a provider logged out a session or a person: a time, under a hash of the provider and the session id or subject. A sign-in under way that began before that time is refused. | 20 minutes. |
+| `sso:quiet-over:<hash>` | **New in 0.42.0:** that the person signed out of a sign-in made through a provider, or that the browser's note of it has brought them back once: no browser signs anybody in by itself on the strength of that sign-in any more. The key is a hash of the sign-in's id; nothing else is kept. | 30 days. |
 | `sso:logged-out-since` | From when the notes above are whole: one time, written when the cache is first used for single sign-on after it was emptied. Nothing about a person. | No expiry. It goes when the cache is emptied (a restart of the Redis container). |
 | `tripwire:heartbeat:<role>:<process>` **New in 0.38.1** | That a server process of the vault (role `web` or `sftp`) still runs its detection: the time of its last heartbeat, under a random id of the process or of its container's start, or under the fixed name `split` for an SFTP server in its own container (from 0.39.1). Nothing about a person. | 70 minutes after its last write; each process writes it every hour. |
 | `push:here:<account>` **New in 0.40.0** | That a page of the vault is open in front of the person (visible, with the focus; **from 0.41.0** also used in the last three minutes, or in a call, and not left with a call that rang there unanswered): a random name for each such browser tab, with when the mark ends. Never shown to anyone. While a page is there, messages and calls are not pushed to the person's devices. | 70 seconds after the page last said so; the person's own page says when it stops. |
@@ -543,8 +544,10 @@ display choices (theme, skin, layout; and a copy of the table sorts and the dens
 `user_preferences`). While a renewal the vault refused, during a call or somebody's work, runs the session to its
 end, it also
 keeps the vault's sentence for that refusal and the last 24 characters of the session's marker, so that a tab opened
-in those seconds does not offer to stay signed in. After a session has ended, the tab's session storage keeps one note
-(`dv_ended_as`, see below) for the page that shows the sign-in screen.
+in those seconds does not offer to stay signed in. **From 0.42.0**, while a question for a password or a code stands
+unanswered, it keeps the sign-in's id under `authProofOwed`, until the answer, a press on **Stay signed in** or the
+sign-out. After a session has ended, the tab's session storage keeps one note (`dv_ended_as`, see below) for the page
+that shows the sign-in screen.
 While uploads are open, the tab's session storage keeps which files each of them may replace (`dv_upload_choices`: the
 ids of the upload, the vault and the files, no name), until the vault's list no longer has the upload or the person
 signs out.
@@ -1674,18 +1677,21 @@ With `false`, the default, nothing of this applies.
 Signing in automatically through a provider (**Sign people in automatically when they open the vault**, for each
 provider, off as shipped):
 
-- Once somebody has signed in through a provider that allows it, the browser holds a sealed note of the provider and the
-  linked identity: `dv_quiet_note` in its local storage, with the provider's id and name on its button, the ids of the
-  identity and the account, how many times the account's sessions had been ended, when, and the id of the sign-in. It
-  names nobody and opens nothing. It goes with a press on **Sign out**, before the vault is asked anything; when a session
-  ends for a reason that is about the person; with a sign-in made another way; after one try that did not let them in;
-  and the vault takes none older than 30 days.
+- Once somebody has signed in through a provider that allows it, the browser holds a sealed note of the provider and
+  the linked identity: `dv_quiet_note` in its local storage, with the provider's id and name on its button, the ids of
+  the identity and the account, how many times the account's sessions had been ended, when, and the id of the sign-in.
+  It opens nothing and holds no name, but it leads to one: the vault answers whoever hands it in with the address of
+  the provider's page, which carries the email address the provider gave when the identity was linked. It goes with a
+  press on **Sign out**, before the vault is asked anything; when a session ends for a reason that is about the
+  person; with a sign-in made another way; after one try that did not let them in; and the vault takes none older than
+  30 days, none of a sign-in the person has signed out of, and none twice.
 - The provider learns that this person's browser opened the vault, and when, as at every sign-in. It is sent the address
   it gave when the identity was linked, so that it answers for that person.
-- Beside the note, local storage holds when the browser last tried and whether that try came back (`dv_quiet_try`), that
-  the person was told of all this once (`dv_quiet_told`), and that they do not want it on this computer
-  (`dv_quiet_never`, also a cookie of that name for 400 days, which says nothing else). The tab's session storage holds
-  that a session ended in front of somebody there (`dv_quiet_ended`), until somebody signs in.
+- Beside the note, local storage holds when the browser last tried and whether that try came back (`dv_quiet_try`),
+  that the person was told of all this once (`dv_quiet_told`), and that they do not want it on this computer
+  (`dv_quiet_never`, also a cookie of that name, with the vault's port, for 400 days, which says nothing else). The
+  tab's session storage holds that a session ended in front of somebody there (`dv_quiet_ended`), until somebody signs
+  in.
 - In the cache, the times of the last five minutes' tries, for each address (`sso_quiet_start:`, `sso_quiet_finish:`) and
   for each note, under its hash (`sso_quiet_note:`).
 - A sign-in that came of it is recorded as any other. A provider that says no, or that answers for somebody else, leaves

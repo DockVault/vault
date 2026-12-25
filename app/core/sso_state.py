@@ -441,6 +441,38 @@ def logged_out_since(*, scope: str, sid=None, sub=None, redis=None) -> Optional[
     return latest
 
 
+# The sign-ins after which the browser signs nobody in by itself any more, though it may still hold the note of them
+# (app/services/quiet_sign_in.py): signed out by a press, or followed by the next sign-in. The page forgets its note at
+# the press; a browser stopped in the seconds after it may not have written that down.
+QUIET_OVER_PREFIX = "sso:quiet-over:"
+
+
+def _quiet_over_key(sign_in_id: str) -> str:
+    import hashlib
+    return QUIET_OVER_PREFIX + hashlib.sha256(sign_in_id.encode("utf-8")).hexdigest()
+
+
+def end_quiet(sign_in_id: str, ttl_seconds: int, *, redis=None) -> None:
+    """Remember for ``ttl_seconds`` that the note of ``sign_in_id`` is over. Raises :class:`Unavailable` without the
+    store."""
+    try:
+        _redis(redis).set(_quiet_over_key(sign_in_id), "1", ex=int(ttl_seconds))
+    except Exception as exc:  # noqa: BLE001
+        raise Unavailable("the sign-in state store cannot be reached") from exc
+
+
+def quiet_is_over(sign_in_id: str, written_at: int, *, redis=None) -> bool:
+    """Whether the note of ``sign_in_id``, written at ``written_at`` (in whole seconds), is over: said so
+    (:func:`end_quiet`), or written before the store's memory reaches back (:func:`logout_memory_reaches`), when it
+    may have been said and lost. Raises :class:`Unavailable` without the store."""
+    try:
+        if _redis(redis).get(_quiet_over_key(sign_in_id)) is not None:
+            return True
+    except Exception as exc:  # noqa: BLE001
+        raise Unavailable("the sign-in state store cannot be reached") from exc
+    return written_at < int(logout_memory_reaches(redis=redis))
+
+
 LOGOUT_HINT_PREFIX = "sso:logout-hint:"
 
 

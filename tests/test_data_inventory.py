@@ -127,6 +127,8 @@ def test_the_cache_rows_of_single_sign_on_give_the_lifetimes_the_code_sets():
     assert sign_in_codes.CODE_TTL_SECONDS == 60 and rows["`signin:code:<code hash>`"].startswith("60 seconds")
     assert sso_state.LOGGED_OUT_TTL_SECONDS == 1200 and rows["`sso:logged-out:<hash>`"] == "20 minutes."
     assert rows["`sso:logged-out-since`"].startswith("No expiry.")
+    from app.services import quiet_sign_in
+    assert quiet_sign_in.NOTE_SECONDS == 30 * 86400 and rows["`sso:quiet-over:<hash>`"] == "30 days."
     # The one-time sign-in code of an invitation holds the provider's answer, its groups among it.
     code_row = next(line for line in text.splitlines() if line.startswith("| `signin:code:"))
     assert "\nGROUPS_KEPT = 1000\n" in (ROOT / "app" / "services" / "sso_sign_in.py").read_text(encoding="utf-8")

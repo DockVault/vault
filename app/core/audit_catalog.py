@@ -76,9 +76,10 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # credential_change_approved (kind passkey), with the passkey's id.
     AuditAction("passkey_admin_removed", "sign_in", "Passkey removed for another user", "warning"),
     # A sign-in through a provider, refused: counted as a failed sign-in. A link, a test or a confirmation refused
-    # at the provider is asked for by somebody already signed in, and is recorded apart (app/api/sso_router.py).
+    # at the provider is asked for by somebody already signed in, and a sign-in the browser makes by itself by nobody:
+    # both are recorded apart (app/api/sso_router.py).
     AuditAction("sso_sign_in_refused", "sign_in", "Sign-in through a provider refused", "warning"),
-    AuditAction("sso_flow_refused", "sign_in", "Provider link, test or confirmation refused", "warning"),
+    AuditAction("sso_flow_refused", "sign_in", "Provider link, test, confirmation or automatic sign-in refused", "warning"),
     AuditAction("sso_identity_linked", "sign_in", "Organisation identity linked", "notice"),
     AuditAction("sso_identity_unlinked", "sign_in", "Organisation identity unlinked", "notice"),
     # Who may sign in through whom is an administrator's setting: kept with the other settings' records, which

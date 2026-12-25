@@ -60,14 +60,15 @@ function area(options = {}) {
     };
 }
 
-function browser({ withLocks = true, full = false } = {}) {
+function browser({ withLocks = true, full = false, port = '' } = {}) {
     const b = {
         PROVIDER, ANOTHER, MIN, DAY, pass, settled, now: () => clock,
         local: area({ full }), cookies: new Map(), tabs: [], toasts: [], signIns: 0,
         // The vault: what it gives a page to keep, and how it answers a start with it. `asked` is every request.
         vault: { reachable: true, answers: true, offers: true, provider: PROVIDER, label: 'Contoso', status: 200, asked: [], notes: 0 },
-        // The provider: whom it knows (null: nobody), and whether it can be reached at all.
-        provider: { knows: 'ana', reachable: true, asked: 0 },
+        // The provider: whom it knows (null: nobody), whether it can be reached at all (the browser shows its own page
+        // then), and whether it answers (else the page stays where it was, and waits).
+        provider: { knows: 'ana', reachable: true, hangs: false, asked: 0 },
     };
     const locks = { held: new Set(), async request(name, options, work) {
         if (locks.held.has(name)) return work(null);
@@ -114,7 +115,7 @@ function browser({ withLocks = true, full = false } = {}) {
                 },
             },
             location: {
-                hash, pathname: '/', search: '', protocol: 'https:', origin: 'https://vault.example', href: 'https://vault.example/',
+                hash, pathname: '/', search: '', port, protocol: 'https:', origin: 'https://vault.example', href: 'https://vault.example/',
                 assign: () => { throw new Error('a quiet sign-in goes in place of the page'); },
                 replace: (url) => { p.left = url; b.onLeave = [...b.local.held]; },
             },
@@ -139,6 +140,7 @@ function browser({ withLocks = true, full = false } = {}) {
                 }, b.vault.slow || 20);
             }),
         };
+        ctx.stop = () => { p.left = null; p.stops = (p.stops || 0) + 1; };
         ctx.window = ctx;
         ctx.top = tab.framed ? {} : ctx;
         vm.createContext(ctx);
@@ -146,7 +148,8 @@ function browser({ withLocks = true, full = false } = {}) {
         p.ctx = ctx;
         p.quiet = ctx.QuietSignIn;
         p.event = (type) => (listeners[type] || []).forEach((fn) => fn({ type }));
-        // The app is shown for a session: `more` are claims of its marker.
+        // The app is shown for a session: `more` are claims of its marker. The session's own request is answered as well
+        // (app.js, loadSessionAccess), which says whether there is a note for it.
         p.signIn = async (more) => {
             b.signIns += 1;
             const marker = `session.${b64({ sub: '7', username: 'ana', is_temporary: false, idp: PROVIDER, sign_in_id: `s-${b.signIns}`, ...more })}.x`;
@@ -154,8 +157,13 @@ function browser({ withLocks = true, full = false } = {}) {
             ctx.authToken = marker;
             p.shown = true;
             p.event('dockvault:signed-in');
+            await pass(5);
+            if (b.vault.reachable) p.quiet.sessionKnown({ role: 'user', ...(b.vault.offers && (more || {}).idp !== null ? { quiet_sign_in: true } : {}) });
             await pass(1000);
         };
+        // The page loaded again with the session running.
+        p.shows = async () => { ctx.authToken = b.local.getItem('authToken'); p.shown = true; p.event('dockvault:signed-in');
+            p.quiet.sessionKnown(b.vault.offers ? { quiet_sign_in: true } : {}); await pass(1000); };
         // A session ends in this page (app.js, logout), which a new page of the tab replaces.
         p.end = async (asked, reason, code) => {
             p.quiet.ended(asked, reason, code, !!p.shown);
@@ -175,10 +183,11 @@ function browser({ withLocks = true, full = false } = {}) {
             const back = p.ctx.Sso.takeReturn();
             const no = p.quiet.refused(back);
             if (!no && back && back.kind === 'sso' && back.flow) { await p.signIn(); return p; }
+            p.said = no || !back ? null : back.kind;          // what the sign-in screen has to say of it
             if (!back && !b.local.getItem('authToken') && p.quiet.may()) p.quiet.go('');
             await pass(1000);
             // Gone to the provider: it sends the browser back at once, shows its own page, or cannot be reached.
-            if (p.left) {
+            if (p.left && !b.provider.hangs) {
                 b.provider.asked += 1;
                 p.gone = true;
                 if (!b.provider.reachable) return p;

@@ -662,6 +662,7 @@ async function loadSessionAccess(late = false) {
         // session only.
         if (window.AccountPages) AccountPages.sessionKnown(sessionAccess);
         if (window.ProfilePhoto) ProfilePhoto.sessionKnown(sessionAccess);
+        if (window.QuietSignIn) QuietSignIn.sessionKnown(sessionAccess);
         // An administrator's number of requests to decide, on the menu's Users (static/js/follow.js).
         if (window.Follow) Follow.signedIn();
     }
@@ -2676,7 +2677,9 @@ function _reloadToSignIn() {
 
 function _inviteAccepted(username) {
     // Strip the token from the URL so a reload of a now-consumed link doesn't show "invalid",
-    // release the invite screen gate, and route to login — the visitor is NOT auto-signed-in.
+    // release the invite screen gate, and route to login — the visitor is NOT auto-signed-in, nor is
+    // whoever used this browser before them.
+    if (window.QuietSignIn) QuietSignIn.forget();
     try { history.replaceState(null, '', location.pathname); } catch (_) {}
     document.documentElement.removeAttribute('data-invite');
     const body = _inviteCard();
@@ -2786,6 +2789,7 @@ function _renderResetForm(token, info) {
 // too; that screen stays until its button is pressed. Any other account sees the screen it always saw, which goes to
 // the sign-in by itself after a moment.
 function _resetDone(username) {
+    if (window.QuietSignIn) QuietSignIn.forget();      // the sign-in that follows is the new password's
     try { history.replaceState(null, '', location.pathname); } catch (_) {}
     document.documentElement.removeAttribute('data-reset');
     const named = typeof username === 'string' && _RUN_ADMIN_NAME.test(username);

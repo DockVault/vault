@@ -81,6 +81,7 @@ _REGISTRY = {
         "seen_logout_jti": ("B", 1), "forget_logout_jti": ("B", 1),
         "stage_logout_hint": ("B", 1), "read_logout_hint": ("B", 1),
         "note_logged_out": ("B", 2), "logged_out_since": ("B", 1), "logout_memory_reaches": ("B", 2),
+        "end_quiet": ("B", 1), "quiet_is_over": ("B", 1),
     },
     "core/database.py": {
         "redis_probe_ping": ("E", 1),            # the breaker's own health probe: off-loop, dedicated

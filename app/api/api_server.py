@@ -11199,6 +11199,8 @@ async def _redeem_a_sign_in_code(body: SignInFinishRequest, request: Request, db
                             detail="Sign-in is temporarily unavailable; try again in a moment.")
     if handover is not None and quiet != (handover.purpose == "quiet"):
         handover = None                    # spent, as after a wrong proof
+    if quiet and handover is not None and not _the_quiet_sign_in_stands(db, handover):
+        handover = None                    # the ordinary page, without a word: nobody did anything
     if handover is not None and handover.invitation is not None:
         # An invitation accepted through an identity provider. The tab that started it has just proved itself:
         # the account is made now, and by nothing before (the provider's callback wrote nothing). In a thread: its
@@ -11208,7 +11210,9 @@ async def _redeem_a_sign_in_code(body: SignInFinishRequest, request: Request, db
     result = (sign_in_codes.to_result(db, handover, client_ip=client_ip, refused=why_not)
               if handover is not None else None)
     if result is None:
-        _record_a_refused_sign_in_code(db, why_not, client_ip)
+        # Of a sign-in the browser made by itself, only a code somebody else tried.
+        _record_a_refused_sign_in_code(
+            db, [r for r in why_not if not quiet or r[1] == sign_in_codes.PROOF_MISMATCH], client_ip)
         raise HTTPException(status_code=401, detail="This sign-in code is not valid; start again.")
     try:
         outcome = sign_in.finish(db, result)
@@ -11220,9 +11224,31 @@ async def _redeem_a_sign_in_code(body: SignInFinishRequest, request: Request, db
         # not valid. Said as it is, with no wait to count down: the sign-in is started again.
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail=sign_in.BUSY_START_AGAIN) from None
+    if quiet:
+        from app.services import quiet_sign_in
+        quiet_sign_in.over(quiet_sign_in.of_the_code(handover).sign_in)      # each brings somebody back once
     if isinstance(outcome, sign_in.PendingStep):
         return JSONResponse(status_code=200, content=outcome.body)
     return _login_answer(request, outcome.access_token, result.user)
+
+
+def _the_quiet_sign_in_stands(db, handover) -> bool:
+    """Whether the sign-in the browser made by itself is still offered to the person of its note, in the minute between
+    the provider's answer and the page that finishes it: the switch, the provider, the link and the account as they are
+    now. Asked before anything is recorded or asked of anybody (an account that became an administrator's would else
+    be asked for its password). 503 where it cannot be told whether the person signed out."""
+    from app.core import sso_state
+    from app.core.models import SsoProvider
+    from app.services import quiet_sign_in
+    note = quiet_sign_in.of_the_code(handover)
+    if note is None:
+        return False
+    row = db.query(SsoProvider).filter(SsoProvider.id == uuid.UUID(note.provider_id)).first()
+    try:
+        return quiet_sign_in.person_of(db, row, note) is not None
+    except sso_state.Unavailable:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="Sign-in is temporarily unavailable; try again in a moment.")
 
 
 def _record_a_refused_sign_in_code(db, why_not, client_ip) -> None:
@@ -11676,6 +11702,7 @@ def _may_make_temp_credentials(db: Session, current_user) -> bool:
 
 @app.get("/auth/session")
 async def get_session_access(
+    request: Request = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -11700,6 +11727,9 @@ async def get_session_access(
     ``administration_elsewhere``: for an administrator's own session where the administration is not served to this
     request, why (``own_address``: the user surface; ``not_from_here``: outside the access rule), else null; with
     ``own_address``, ``admin_surface_url`` when ADMIN_SURFACE_URL is set.
+
+    ``quiet_sign_in``: true, and else not there, where the session came through an identity provider and the browser may
+    sign the person in through it by itself another time: the page then asks what to keep for it (GET /auth/sso/quiet).
     """
     from app.core.temp_scope import is_scoped, temp_session_allows_group
     scoped = is_scoped(current_user)
@@ -11742,6 +11772,9 @@ async def get_session_access(
     resp["administration_elsewhere"] = elsewhere
     if elsewhere == power_here.ON_ITS_OWN_ADDRESS and settings.admin_surface_url:
         resp["admin_surface_url"] = settings.admin_surface_url
+    from app.api import sso_router
+    if sso_router.offers_a_quiet_sign_in(db, request, current_user):
+        resp["quiet_sign_in"] = True
     if resp["is_temp_session"]:
         # When the credential itself ends: the page warns before that, and offers no renewal.
         resp["temp_ends_at"] = _temp_session_end(db, current_user)
@@ -35188,6 +35221,8 @@ async def logout(
 
     session_invalidated = ended_by_another = False
     if payload:
+        from app.services import quiet_sign_in
+        quiet_sign_in.signed_out(payload)
         session_token = payload.get("session_token")
         if session_token:
             # Invalidate session in database: durably revoked, so rejected per request even if the Redis
@@ -35253,9 +35288,14 @@ def _sign_out_session(db, request, payload: dict, keep_notices: bool = False):
     `keep_notices` as the sign-out route reads it), its token denylisted for what is left of its life, and, by the
     call that ends it, the sign-out recorded (the audit log's logout row, attributed to the temporary credential
     when it is one, and the live event). A session renewed a moment ago is ended as what it was renewed as
-    (_end_what_it_was_renewed_as), unless nobody asked for the sign-out. Returns _end_web_session's (row, ended)."""
+    (_end_what_it_was_renewed_as), unless nobody asked for the sign-out; and after one that was asked for, no browser
+    signs the person in by itself on the strength of that sign-in (quiet_sign_in.signed_out). Returns
+    _end_web_session's (row, ended)."""
     import time as _time
+    from app.services import quiet_sign_in
     from app.services.auth_service import denylist_token
+    if not keep_notices:
+        quiet_sign_in.signed_out(payload)
     session_token, user_id = payload.get("session_token"), payload.get("sub")
     session, ended = _end_web_session(db, session_token, user_id=user_id, keep_notices=keep_notices)
     if session is not None and not ended and not keep_notices:

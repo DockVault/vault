@@ -2902,6 +2902,7 @@
             try {
                 const out = await call('/room-invitations/accept', { token, code: code.input.value.trim().toLowerCase(),
                     username: user.input.value.trim(), password: pass.input.value, take_address: takeAddress });
+                if (window.QuietSignIn) QuietSignIn.forget();      // the sign-in that follows is this account's
                 body.replaceChildren(el('div', 'alert alert-success',
                     `Your account ${out.username} is made and in the room. Sign in with its username and password.`));
                 body.appendChild(btn('btn btn-primary w-full', 'Sign in', () => { location.href = '/'; }));

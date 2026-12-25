@@ -457,6 +457,7 @@ const document = {
 function _el(tag, cls, t) { const e = new El(tag); if (cls) e.className = cls; if (t != null) e.textContent = t; return e; }
 function showScreen(id) { out.screens.push(id); }
 function _reloadToSignIn() { out.reloads += 1; }
+const window = {};
 function setTimeout(fn, ms) { out.timers.push([fn === _reloadToSignIn, ms]); }
 async function fetch(url, opts) {
     const path = String(url).slice(API_BASE.length);

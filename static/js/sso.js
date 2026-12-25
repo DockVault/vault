@@ -69,7 +69,9 @@
         try {
             const flow = JSON.parse(raw);
             if (!flow || typeof flow !== 'object' || typeof flow.verifier !== 'string' || typeof flow.purpose !== 'string') return null;
-            if (typeof flow.at !== 'number' || Date.now() - flow.at > FLOW_MAX_AGE_MS) return null;
+            // One the browser made by itself is known for that however late it comes back (its page may have stood at
+            // the provider, or on the browser's error page, for hours): nobody is told of it. The server judges it.
+            if (typeof flow.at !== 'number' || (flow.quiet !== true && Date.now() - flow.at > FLOW_MAX_AGE_MS)) return null;
             return flow;
         } catch (_) { return null; }
     }
@@ -176,7 +178,8 @@
         let status = 0;
         let left = false;
         try {
-            const body = { verifier_hash: await begin('sign_in', { provider: kept.provider, label: kept.label, quiet: true }),
+            const body = { verifier_hash: await begin('sign_in', { provider: kept.provider, label: kept.label, quiet: true,
+                of: kept.of }),
                 note: kept.note };
             if (returnTo) body.return_to = returnTo;
             const res = await fetch(`${API_BASE}/auth/sso/${encodeURIComponent(kept.provider)}/quiet`, {
