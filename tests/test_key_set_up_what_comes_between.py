@@ -7,6 +7,7 @@ flows are stand-ins that answer when the test says so).
   * What the window has seen for itself, that the post-quantum key was made or cannot be made here, is not undone by an
     answer that was asked for before.
   * The vault's idle lock counts from an unlocked key. Where none is, the window locks itself after the same time.
+  * Whoever waits for a person who has closed the window is let go, with everything they hold.
 """
 import json
 import shutil
@@ -62,7 +63,7 @@ def _node(body: str) -> dict:
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
     script = f"{HARNESS}\n(async () => {{\n{body}\n}})();"
-    done = subprocess.run([node, "-", str(ROOT / "static" / "js" / "key-set-up.js")], input=script,
+    done = subprocess.run([node, "--expose-gc", "-", str(ROOT / "static" / "js" / "key-set-up.js")], input=script,
                           capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
@@ -172,6 +173,27 @@ await press({ press: 'main', new: 'second', again: 'second' });
 console.log(JSON.stringify(last()));
 """)
     assert out["at"] == "post-quantum" and out["form"] == ("working" if form == "new" else form)
+
+
+def test_whoever_waited_for_a_closed_window_is_let_go_with_all_they_hold():
+    """A step that waits for an answer nobody will give held both passphrases and the private key for as long as the
+    page was open. (mutation: all of them wait for one promise that is kept -> red.)"""
+    out = _node("""
+const made = later(), kept = {};
+const weigh = (name, it) => { kept[name] = new WeakRef(it); return it; };
+page.zkExportRecoveryKey = () => made.promise;
+Object.assign(page, { Blob: class {}, URL: { createObjectURL: () => '', revokeObjectURL: nothing }, document: {
+    createElement: () => ({ click: nothing, remove: nothing }), body: { appendChild: nothing } } });
+keys.open({ at: 'file' }); await settle();
+await press(weigh('typed', { press: 'main', current: 'secret', new: 'another', again: 'another' }));
+page.KeyWindow.close(); await settle();
+made.yes(weigh('file', { text: '{}', fingerprint: 'abc', saved: weigh('the key', async () => {}) }));
+made.promise = made.yes = null; page.zkExportRecoveryKey = nothing;
+await settle();
+for (let i = 0; i < 5; i += 1) { await settle(); gc(); }
+console.log(JSON.stringify(Object.entries(kept).filter(([, it]) => it.deref()).map(([name]) => name)));
+""")
+    assert out == []
 
 
 SECOND_TRY = """

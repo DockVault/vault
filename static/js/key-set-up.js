@@ -24,7 +24,6 @@
 
     const PATIENCE_MS = 3000;               // for what the server says of a post-quantum key, before a step is drawn
     const SLOW_MS = 400;                    // then the window opens before the server has said how far the person is
-    const NEVER = new Promise(() => {});    // for somebody who waits where nobody will answer any more
     const LOCKED = { kind: 'info', text: 'Your encryption key was locked. Enter your passphrase to go on.' };
     const LOCKED_CHOICE = { kind: 'info', text: 'Your encryption key was locked. To add the key now, you enter your '
         + 'passphrase once more.' };
@@ -137,13 +136,14 @@
         if (key === 'done' && file === 'later') ready(r, SET_UP);
     }
 
-    /** What the person does next. Where the window was closed while something went on, that was the end of it. */
+    /**
+     * What the person does next. Where the window was closed while something went on, that was the end of it: nobody
+     * answers any more. Each wait is a promise of its own, for one that is kept would keep whoever waits for it, and
+     * what they hold: the passphrases and the private key.
+     */
     function pressed(r) {
-        if (!r.shown) {
-            over(r);
-            return NEVER;
-        }
-        return new Promise((resolve) => { r.answer = resolve; });
+        if (!r.shown) over(r);
+        return new Promise((resolve) => { if (r.shown) r.answer = resolve; });
     }
 
     /** Work that does not end with the window. */
