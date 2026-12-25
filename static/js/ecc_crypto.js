@@ -4519,6 +4519,67 @@ class ECCCryptoLibrary {
     }
 
     /**
+     * Open a version-2 file for reading any part of it: one record at a time, in any order.
+     *
+     * For a caller that reads a file it does not hold, a stretch at a time, and may come back to an earlier one
+     * (a copy into another vault, whose upload can be paused, or can send a piece again). Each record authenticates on
+     * its own under its place in the file, so a record read out of order proves as much as one read in order. What a
+     * single record does not prove is that the file is whole: that is proven by the LAST record alone, which binds the
+     * record count and the length. So this opens the last record before it returns, given its bytes by `readRange`,
+     * and a file cut short or lengthened is refused before anything of it is handed over. What readRange itself could
+     * not get is no damaged file: it says so with `isTransportError`, and is passed on.
+     *
+     * `readRange(start, end)` answers the stored bytes [start, end) as a Uint8Array; `totalLength` is the stored
+     * length the transfer declares. Returns `{ totalPlaintext, chunkSize, records, range(i), open(i, bytes) }`:
+     * `range(i)` is where record i is stored, `open` its plaintext.
+     */
+    async openContentV2(totalLength, vaultDEK, context, readRange) {
+        const W = 'openContentV2';
+        try {
+            const header = (await readRange(0, this.V2_CONTENT_HEADER_BYTES)).slice();
+            const f = this._v2ContentFraming(header, totalLength, W);
+            const { H, O, S, n, last, chunkSize, blobId, totalPlaintext } = f;
+            const ctx = context || {};
+            const t = this._v2ContentTranscript(ctx.vaultId, ctx.objectId, ctx.dekEpoch, chunkSize, blobId);
+            this._v2ContentHeaderMatches(header, t, H, W);
+            const key = await this._deriveV2ContentKey(vaultDEK, t.info);
+            const aead = await this._crypto().aead('content').ready();
+
+            const range = (i) => {
+                if (!Number.isInteger(i) || i < 0 || i >= n) {
+                    this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.record');
+                }
+                return { start: H + i * S, end: i === n - 1 ? totalLength : H + (i + 1) * S };
+            };
+            const open = async (i, record) => {
+                const at = range(i);
+                const isFinal = i === n - 1;
+                if (!record || record.length !== at.end - at.start) {
+                    this._fail(CRYPTO_ERROR_CODES.CONTENT_INVALID, W + '.recordLength');
+                }
+                let plain;
+                try {
+                    plain = await aead.open(key, record.subarray(0, 12), record.subarray(12),
+                        t.aadFor(i, isFinal, { totalChunks: n, totalPlaintext }));
+                } catch (e) {
+                    if (_isUnavailable(e)) throw e;
+                    this._fail(CRYPTO_ERROR_CODES.CONTENT_AUTH_FAILED, W + '.chunk', e);
+                }
+                const p = new Uint8Array(plain);
+                if (p.length !== (isFinal ? last - O : chunkSize)) {
+                    this._fail(CRYPTO_ERROR_CODES.CONTENT_INVALID, W + '.chunkLength');
+                }
+                return p;
+            };
+            const end = range(n - 1);
+            await open(n - 1, await readRange(end.start, end.end));
+            return Object.freeze({ totalPlaintext, chunkSize, records: n, range, open });
+        } catch (error) {
+            throw _coerceCryptoError(error, CRYPTO_ERROR_CODES.CONTENT_AUTH_FAILED, W);
+        }
+    }
+
+    /**
      * Read version-2 content from a byte stream, given the length the transfer declares.
      *
      * The Blob reader beside this one still needs the whole response to exist before it starts.
@@ -5294,6 +5355,7 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
     decryptFileV2: CRYPTO_ERROR_CODES.CONTENT_AUTH_FAILED,
     decryptBlobV2: CRYPTO_ERROR_CODES.CONTENT_AUTH_FAILED,
     decryptStreamV2: CRYPTO_ERROR_CODES.CONTENT_AUTH_FAILED,
+    openContentV2: CRYPTO_ERROR_CODES.CONTENT_AUTH_FAILED,
     v2ContentResumeOffset: CRYPTO_ERROR_CODES.CONTENT_INVALID,
     // It raises CONTENT_UNSUPPORTED itself and nothing else; listed so the table stays a full
     // statement of the public surface.

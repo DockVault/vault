@@ -69,6 +69,7 @@ HELD_BY_VECTORS = {
     "private_key_envelope_v2_writer.js": {"openPrivateEnvelope", "hybridKeyOfEnvelope", "forgetEnvelopeKeys",
                                           "envelopeDigest", "writePrivateEnvelope", "writeRecoveryKit"},
     "account_proof.js": {"computeAccountProof"},
+    "zk_content_v2_open.js": {"openContentV2"},
 }
 
 # The harness's fixed inputs, restated here so the frozen answers can be checked against them.

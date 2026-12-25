@@ -328,6 +328,15 @@ export class ECCCryptoLibrary {
     decryptStreamV2(stream: ReadableStream<Uint8Array>, totalLength: number, vaultDEK: CryptoKey,
         context: ContentContext, write: (plaintext: Uint8Array) => void | Promise<void>,
         options?: { startRecord?: number; header?: Uint8Array }): Promise<{ totalPlaintext: number }>;
+    /**
+     * For a file read a part at a time, in any order: `readRange` answers the stored bytes [start, end). The last
+     * record is opened before this resolves, which proves the file whole. A read that failed rejects with what
+     * `readRange` threw where that has `isTransportError`. `range(i)` is where record i is stored.
+     */
+    openContentV2(totalLength: number, vaultDEK: CryptoKey, context: ContentContext,
+        readRange: (start: number, end: number) => Promise<Uint8Array>): Promise<{ totalPlaintext: number;
+        chunkSize: number; records: number; range(i: number): { start: number; end: number };
+        open(i: number, record: Uint8Array): Promise<Uint8Array> }>;
     v2ContentResumeOffset(header: Uint8Array, totalLength: number, recordsDone: number):
         { offset: number; records: number; done: boolean; totalPlaintext: number };
     /**
