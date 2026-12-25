@@ -36,7 +36,7 @@ def test_show_again_unlocks_and_decrypts_client_side_with_an_honest_rotation_mes
     js = _js()
     show = js[js.index("async function _showLinkAgain("):js.index("function copyNoteLinkUrl(")]
     assert "zkEnsureUnlocked()" in show and "unwrapLinkTokenV2(" in show     # client-side decrypt
-    assert "Re-copy unavailable after your key change — create a new link" in show   # the post-rotation message
+    assert "does not open with your encryption key. Create a new link." in show   # said of no other failure (below)
 
 
 def test_a_link_that_cannot_be_shown_again_says_why():
@@ -74,7 +74,7 @@ const coded = code => () => { throw Object.assign(new Error('raw text'), { isCry
     assert done.returncode == 0, done.stderr[-2000:]
     out = json.loads(done.stdout)
     assert out.pop("closed") == "Unlock cancelled."
-    new_link = "Re-copy unavailable after your key change \u2014 create a new link"
+    new_link = "The saved copy of this link does not open with your encryption key. Create a new link."
     assert {out.pop("WRAP_FAILED"), out.pop("WRAP_INVALID")} == {new_link}
     assert out["WRAP_UNSUPPORTED"].startswith("This link was saved by a newer version of DockVault than this page.")
     assert out["CRYPTO_UNAVAILABLE"].startswith("This does not work in this browser.")
@@ -92,7 +92,8 @@ def test_the_no_keypair_and_not_saved_notes_use_the_confirmed_strings():
 
 def test_creation_shows_the_token_before_it_tries_to_save_the_recopy():
     js = _js()
-    for value_set, kind in (("_npEl('note-public-link-value').value = url;", "note"),
+    assert "_npEl('note-public-link-value').value = url;" in _fn(js, "function _showNoteLinkMade(")
+    for value_set, kind in (("_showNoteLinkMade(url, !!made);", "note"),
                             ("_pflEl('pfl-link-value').value = url;", "public")):
         assert value_set in js
         after = js[js.index(value_set):]

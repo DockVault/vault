@@ -21,7 +21,12 @@ What stays open:
 
 - **The page.** The server delivers the code that does all this. A page that was changed can read every note opened
   with it, and can write in its owner's name. The same is true of a zero-knowledge vault. Whoever opens a link has no
-  way to check the page at all.
+  way to check the page at all. A server can also send a visitor on to the same address with something else after the
+  `#`, and then show words of its own there as a link that is not encrypted, or ask for a PIN that the link does not
+  have. What is typed for a PIN or a password goes to the server.
+- **The visitor's browser.** Its history, and what it keeps to bring tabs back, hold the whole address on the disk, also
+  after the page took the key out of the address bar. No page can prevent that. A PIN, an end date or a number of views
+  limits what the next person at that computer can do with it.
 - **Old states.** A server can leave a note out, bring back one that was deleted, and send an older revision whole, with
   that revision's own number. A browser that saw a newer one can tell; one that never did cannot, and none can for a
   note that was deleted in it (section 8.2).
@@ -297,8 +302,15 @@ could prepare two texts for it before giving it out.
 
 The part after the `#` is not sent in a request. A page MUST NOT put it into one, nor into a message, a log or a
 stored record, and the page that opens a link takes it out of the address bar and of the tab's history once it has read
-it. A log line that holds a link's address, pasted or in a report, is served without that part. Whoever has the
+it. A log line that holds a link's address, pasted or in a report, is served without that part. Some mail filters and
+chats write `%23` for the `#`. The browser then asks for the page with the key in the path, which no page can prevent, and
+a proxy's log may keep it. The page MUST still not send it on: it takes the last part of the path at the first `#`, after
+decoding it, as the key. What follows 64 characters of a key and cannot be of one (a full stop, a bracket, `&utm_...`)
+MAY be cut off by the page; what remains is held to the one spelling. Whoever has the
 whole address and passes the link's PIN or password, which the server checks, can read the text.
+
+The owner's page builds the address from its own origin and the token alone, and MUST refuse a token that is not 6 to 64
+letters and digits: with other characters in it, or with an address the server names, the key could go to another server.
 
 The owner's browser shows the address again from the owner's copy of the key. For that it needs the SHA-384 of the
 link's sealed text, which the server may give: with any other the copy does not open, so the address it makes is the
@@ -454,6 +466,10 @@ they changed their mind or that it no longer offers it.
   server's words for the sender's. A message that comes beside an encrypted copy is not shown either, since the
   owner's is in it.
 - The owner's list shows titles once the encryption key is open, and nothing of a copy that does not open.
+- An address with a key is never put into a message on the page, only into the clipboard or the form's own field, which
+  a lock empties.
+- Deleting a note leaves its links open: each shows a copy of its own, and the server does not keep of which note. The
+  question before says so.
 
 ### 8.5 In memory
 

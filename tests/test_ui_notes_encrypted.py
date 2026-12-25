@@ -28,6 +28,7 @@ ASK, EDITOR, MEANWHILE = "#notes-encrypt-modal", "#note-editor-modal", "#note-me
 MORE = "#notes-encrypt-more-modal"
 TITLE, BODY = "#note-editor-title-input", "#note-editor-body-input"
 PROMPT = "#confirm-modal-input"
+CUT_OFF = re.compile(r"(https?:/)?/[^/ ]+/client-tasks/[0-9a-f-]{36}/progress due to access control checks\.")
 
 
 @pytest.fixture(params=["chromium", "firefox", "webkit"])
@@ -440,6 +441,10 @@ def test_a_page_loaded_again_midway_goes_on_with_its_own_turn(ann, device):
         expect(one.card(title)).to_contain_text(f"{WORDS} {title}", timeout=20000)
     expect(one.page.locator(MORE)).to_be_hidden()
     nothing_readable(client, one)
+    # WebKit calls it an error of the page that the reload cut off the request which says how far it is.
+    cut = [e for e in one.failed if CUT_OFF.fullmatch(e)]
+    assert len(cut) <= 1 and one.failed == cut
+    one.failed.clear()
 
 
 def test_a_note_that_turns_up_later_waits_for_its_own_yes(ann, device):
@@ -556,7 +561,8 @@ def test_a_link_to_an_encrypted_note_opens_only_with_its_whole_address(ann, devi
     one.press(one.card(title).get_by_role("button", name="Share", exact=True))
     page.click("#note-share-public")
     expect(page.locator("#note-public-who")).to_have_text(
-        "Encrypted in your browser. Whoever has the whole link can read it. The server cannot.")
+        "Encrypted in your browser. Whoever has the whole link can read it. The server cannot. The browser that opens it "
+        "keeps the link in its history: for a shared computer, set a PIN, an end date or a number of views.")
     page.select_option("#note-public-tag", label="Open")
     page.fill("#note-public-message", message)
     page.click("#note-public-create")

@@ -451,7 +451,9 @@ def test_a_link_is_made_of_what_the_note_is_now(did):
     assert got["made"] == ["secret two", "secret later", "for you"] and got["plain"] == ["plain", "words", ""]
     assert got["older"] == [None, ["Encrypt 1 more note?", "Share this version?"], ["secret one", "secret text", ""]]
     assert "This note does not open." in got["broken"] and got["gone"] == "This note was deleted."
-    assert got["words"] == ["Encrypted in your browser. Whoever has the whole link can read it. The server cannot.",
+    assert got["words"] == ["Encrypted in your browser. Whoever has the whole link can read it. The server cannot. The "
+                            "browser that opens it keeps the link in its history: for a shared computer, set a PIN, an "
+                            "end date or a number of views.",
                             "Not encrypted. The server can read this copy."]
 
 

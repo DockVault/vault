@@ -20323,7 +20323,8 @@ function zkIdleLock() {
 // of uploads. By the lock after inactivity and by hand alike. Each step is tried: one that fails keeps no other back.
 function zkLockAndHide() {
     zkResetKeys();
-    [() => coverSealedVault(),
+    [() => hideShownToCopy(),                // a link may have a key at its end
+     () => coverSealedVault(),
      () => zkRelockVaultNames(state.allVaults),
      () => _ciHideNames(),
      () => zkRelockOpenDetail(),              // also the OPEN vault's detail header/description
@@ -31199,7 +31200,23 @@ function _noteLinkCard(l) {
 // The address of an encrypted link has its key at the end, which only the owner's own copy gives.
 async function _showNoteLinkAgain(l) {
     if (l.encrypted && !await NotesPage.readableLink(l)) return;
-    await _showLinkAgain('note', l.id, '/l/', () => (l.encrypted ? '#' + EncryptedLinks.keyOf(l) : ''));
+    await _showLinkAgain('note', l.id, '/l/', l.encrypted ? () => EncryptedLinks.keyOf(l) : null);
+}
+
+// What a vault makes as the token of a link. Nothing else is put into an address: with other characters in it, the
+// address could be one of another server, and the key of an encrypted link would go there.
+const _isLinkToken = (token) => /^[A-Za-z0-9]{6,64}$/.test(token || '');
+
+// The form of a note's link with the address in it, ready to be copied. `whole`: it has the key at its end.
+function _showNoteLinkMade(url, whole) {
+    _npEl('note-public-whole').hidden = !whole;
+    state._lastPublicLinkUrl = url;
+    _npEl('note-public-form').hidden = true;
+    _npEl('note-public-result').hidden = false;
+    _npEl('note-public-link-value').value = url;
+    _npEl('note-public-create').hidden = true;
+    if (_npEl('note-public-cancel')) _npEl('note-public-cancel').hidden = true;
+    if (_npEl('note-public-done')) _npEl('note-public-done').hidden = false;
 }
 
 function openNoteLinkSnapshot(l) {
@@ -31312,7 +31329,8 @@ async function _keepLinkReCopy(resultElId, kind, link, saved) {
 // The clipboard holds the link that was asked for last: an older answer that comes after it is dropped, with its message.
 let _linkAskedAgain = null;
 
-async function _showLinkAgain(kind, id, urlPrefix, ending = () => '') {
+// `keyOf`, for an encrypted link: gives the key that stands at the end of its address, or '' once it was locked.
+async function _showLinkAgain(kind, id, urlPrefix, keyOf = null) {
     const base = kind === 'note' ? '/note-links/' : kind === 'receiver' ? '/receivers/' : '/public-links/';
     const asked = _linkAskedAgain = {};
     const newest = () => _linkAskedAgain === asked;
@@ -31328,6 +31346,7 @@ async function _showLinkAgain(kind, id, urlPrefix, ending = () => '') {
         if (newest()) showError((e && e.message) || 'Your encryption key could not be unlocked.');   // its own sentence
         return;
     }
+    const notOpened = 'The saved copy of this link does not open with your encryption key. Create a new link.';
     let token;
     try {
         token = await eccLib().unwrapLinkTokenV2(
@@ -31336,7 +31355,7 @@ async function _showLinkAgain(kind, id, urlPrefix, ending = () => '') {
         if (!newest()) return;
         const code = isCodedCryptoError(e) ? e.code : null;
         showError(code === 'WRAP_FAILED' || code === 'WRAP_INVALID'
-            ? 'Re-copy unavailable after your key change — create a new link'
+            ? notOpened
             : code === 'WRAP_UNSUPPORTED'
                 ? 'This link was saved by a newer version of DockVault than this page. Reload the page or '
                   + 'update the DockVault desktop app.'
@@ -31344,10 +31363,11 @@ async function _showLinkAgain(kind, id, urlPrefix, ending = () => '') {
         return;
     }
     if (!newest()) return;
-    const end = ending();
-    if (end === '#') { showError('Your encryption key was locked. Unlock it and try again.'); return; }
-    const url = window.location.origin + urlPrefix + token + end;
-    _copyLinkOrShowIt(url, newest);
+    if (keyOf && !_isLinkToken(token)) { showError(notOpened); return; }
+    const key = keyOf ? keyOf() : '';
+    if (keyOf && !key) { showError('Your encryption key was locked. Unlock it and try again.'); return; }
+    const url = window.location.origin + urlPrefix + token + (key && '#' + key);
+    _copyLinkOrShowIt(url, () => newest() && (!keyOf || !!keyOf()));        // not once the key was locked meanwhile
 }
 
 function copyNoteLinkUrl(l) {
@@ -31403,8 +31423,8 @@ async function openNoteView(id, source) {
 
 // A question that names a note, or what was typed in one: a lock takes it away unanswered (NotesPage.keyLocked).
 async function _confirmOfNote(...question) {
-    state.noteQuestion = true;
-    try { return await showConfirm(...question); } finally { state.noteQuestion = false; }
+    const mine = state.noteQuestion = {};
+    try { return await showConfirm(...question); } finally { if (state.noteQuestion === mine) state.noteQuestion = null; }
 }
 
 // Which note the reader shows next. An encrypted note that is still closed is opened first, with the passphrase where
@@ -31675,7 +31695,11 @@ async function toggleNoteFavorite(id, on) {
 }
 
 async function deleteNoteItem(id, title) {
-    const ok = await _confirmOfNote('This cannot be undone.', `Delete the note "${title || 'Untitled'}"?`, null, 'Delete');
+    // A link shows a copy of its own, and the server does not keep of which note.
+    const open = (state.noteLinks || []).some((l) => l.status === 'active' || l.status === 'paused');
+    const ok = await _confirmOfNote('This cannot be undone.'
+        + (open ? ' Public links to it stay open until you revoke them under Shared.' : ''),
+    `Delete the note "${title || 'Untitled'}"?`, null, 'Delete');
     if (!ok) return;
     const whose = currentUser.id;
     try {
@@ -31974,25 +31998,19 @@ async function submitNotePublicLink() {
             Object.assign(asked, { id: made.id, sealed: made.sealed });
         }
         const link = await apiRequest('/note-links', { method: 'POST', body: JSON.stringify(asked) });
-        if (made && link.id !== made.id) throw new Error('The server gave no clear answer. Look under Shared first.');
+        if (made && (link.id !== made.id || !_isLinkToken(link.token))) throw new Error('The server gave no clear answer. Look under Shared first.');
         if (!here()) {
             const { saved } = await _saveLinkReCopy('note', link);
             _sayLinkMadeLate(which(), LINK_SEEN_AGAIN.note, saved);
             loadNotes();
             return;
         }
-        const url = window.location.origin + (link.url_path || ('/l/' + link.token)) + (made ? '#' + made.key : '');
-        _npEl('note-public-whole').hidden = !made;
-        state._lastPublicLinkUrl = url;
-        _npEl('note-public-form').hidden = true;
-        _npEl('note-public-result').hidden = false;
-        _npEl('note-public-link-value').value = url;
-        btn.hidden = true;
+        const url = window.location.origin
+            + (made ? '/l/' + link.token + '#' + made.key : link.url_path || ('/l/' + link.token));
+        _showNoteLinkMade(url, !!made);
         // Show the token FIRST (above), THEN try to save the owner-encrypted re-copy. A failure here
         // never fails creation or hides the token -- the link just stays one-time-show.
         _keepLinkReCopy('note-public-result', 'note', link, loadNotes);
-        if (_npEl('note-public-cancel')) _npEl('note-public-cancel').hidden = true;
-        if (_npEl('note-public-done')) _npEl('note-public-done').hidden = false;
         // Refresh so the new link shows on the "Shared" tab without a page reload.
         loadNotes();
     } catch (e) {

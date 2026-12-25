@@ -142,6 +142,7 @@ const NotesPage = (() => {
             }
             if (Array.isArray(state.notes)) renderNotes();
         } catch (_) { /* drawn again when the page is opened */ }
+        /^/.test('');                               // the browser keeps the last text that a pattern was tried on
     }
 
     // An open editor stays with what was typed in it, which is asked for the key when it is saved. One in which nothing
@@ -466,7 +467,8 @@ const NotesPage = (() => {
     // Under the form for a link, and on the card of one: who can read the copy. '' where nobody was ever offered
     // anything else.
     const whoReadsLink = (encrypted) => (encrypted
-        ? 'Encrypted in your browser. Whoever has the whole link can read it. The server cannot.'
+        ? 'Encrypted in your browser. Whoever has the whole link can read it. The server cannot. The browser that '
+            + 'opens it keeps the link in its history: for a shared computer, set a PIN, an end date or a number of views.'
         : whoReads(false) ? 'Not encrypted. The server can read this copy.' : '');
 
     // What goes into the request that shares note `id` encrypted, and `key`, for the address. Null where the person was

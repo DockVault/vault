@@ -1,6 +1,7 @@
-"""What is begun for one note is done for that note, and never for the one that is open by the time an answer comes: a
-encrypted link, an editor, reading, sending, deleting (the forms for links: test_link_form_is_one_items_js.py). The page's own scripts run under Node (tests/js/whole_page.js) against a
-server the test stands in for, whose answers wait until the test lets them go."""
+"""What is begun for one note is done for that note, and never for the one that is open by the time an answer comes: an
+encrypted link, an editor, reading, sending, deleting (the forms for links: test_link_form_is_one_items_js.py). The
+page's own scripts run under Node (tests/js/whole_page.js) against a server the test stands in for, whose answers wait
+until the test lets them go."""
 import json
 import os
 import shutil
@@ -100,8 +101,9 @@ def test_what_a_lock_needs_to_know_is_kept():
     got = _page(r"""
     openNoteEditor(one); out.began = state.noteEdited.began;
     const ask = [];
-    global.showConfirm = async (text) => { ask.push([text.includes('one'), state.noteQuestion]); return false; };
-    await deleteNoteItem('one', 'one'); out.ask = [ask, state.noteQuestion];
+    global.showConfirm = async (text) => { ask.push([text.includes('one'), !!state.noteQuestion]);
+        return false; };
+    await deleteNoteItem('one', 'one'); out.ask = [ask, !!state.noteQuestion];
     await editNote({ ...one, older: true }); out.older = ask.pop()[1];
     await openNotePublicLink('one'); out.form = [state.noteLinkForm.sealed];
     NotesPage.sealsLink = () => true;
