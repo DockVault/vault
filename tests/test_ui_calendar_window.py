@@ -12,6 +12,7 @@ from _calendar_page import at
 from _calendar_people import ROOT, Failed, People, at_desks, plain, r, w, world  # noqa: F401
 from playwright.sync_api import expect
 
+from app.core import calendar as cal
 from app.core import calendar_settings, readers
 
 MORE = ("static/js/dialogs.js", "static/js/calendar_views.js", "static/js/calendar_find.js",
@@ -620,8 +621,9 @@ def test_the_organiser_closes_the_way_back_and_opens_it_where_it_stands(win, peo
     win.says("bob has left this event.")
 
 
-def test_everything_from_one_person_goes_in_one_press_and_a_question(win, people):
+def test_everything_from_one_person_goes_in_one_press_and_a_question(win, people, monkeypatch):
     """Crossed out or not, over or not: for whoever finds a calendar full of what somebody else put into it."""
+    monkeypatch.setattr(cal, "MOST_LEFT_AT_ONCE", 2)            # the page asks again for what one request leaves
     ids = [people.save("ada", people.new("ada", "bob", title=f"No {n}")) for n in range(3)]
     people.run("ada", "desk.readOne(a).then((s) => desk.cancel(s))", ids[1])
     cyds = people.save("cyd", people.new("cyd", "bob"))
