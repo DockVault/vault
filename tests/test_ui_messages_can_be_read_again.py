@@ -399,6 +399,7 @@ def test_a_sign_out_takes_the_messages_away(signed_in, admin, person, the_next_p
     page.unroute(held)
     page.evaluate("() => { window.dispatchEvent(new Event('online')); }")
     page.wait_for_function("() => !window.__oldPage", timeout=15000)
+    page.wait_for_load_state()      # the page loads itself again, and its sign-in form does nothing before that
     _sign_in(page, the_next_person)
     expect(page.locator("#notif-page-dot")).to_be_hidden()
     assert "Annual report" not in page.content()
