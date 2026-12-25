@@ -249,9 +249,11 @@ class SecurityMonitor:
         turn does not come within the connection's lock_timeout, the failure is counted without it."""
         try:
             if self.db.get_bind().dialect.name == "postgresql":
+                from app.core import settings_store
                 from app.core.name_keys import name_key
                 self.db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"),
                                 {"c": NAME_TURN_LOCK, "k": name_key(username)})
+                settings_store.forget(self.db)
         except Exception:  # noqa: BLE001 -- a number that is a little off is better than a failure nobody is told of
             self.db.rollback()
 
