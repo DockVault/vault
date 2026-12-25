@@ -292,8 +292,12 @@ has the address has `K`, the operator who was given it to judge the link among t
 it. With the comparison that text opens under no address that was given out before. A link never changes, so its
 address never has to.
 
+So an address proves that nobody but the person who made the link chose the text. It does not prove more: that person
+could prepare two texts for it before giving it out.
+
 The part after the `#` is not sent in a request. A page MUST NOT put it into one, nor into a message, a log or a
-stored record, and the page that opens a link takes it out of the address bar once it has read it. Whoever has the
+stored record, and the page that opens a link takes it out of the address bar and of the tab's history once it has read
+it. A log line that holds a link's address, pasted or in a report, is served without that part. Whoever has the
 whole address and passes the link's PIN or password, which the server checks, can read the text.
 
 The owner's browser shows the address again from the owner's copy of the key. For that it needs the SHA-384 of the

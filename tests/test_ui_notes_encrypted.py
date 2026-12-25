@@ -484,6 +484,10 @@ def test_a_link_to_an_encrypted_note_opens_only_with_its_whole_address(ann, devi
         expect(opened.locator("#note-body")).to_have_text(f"{WORDS}, <b>two</b>")
         expect(opened.locator("#owner-message")).to_have_text(message)
         assert opened.url == start and failed == []
+        # Nor does the tab's history have it: going on and back does not bring the key again.
+        opened.goto("/recording")
+        opened.go_back()
+        assert opened.url == start and "#" not in opened.evaluate("() => location.href")
         assert not [sent for sent in asked if key in sent]
     finally:
         visitor.close()

@@ -226,3 +226,17 @@ def test_filter_never_raises_on_odd_args():
     for args in (None, ("only-one",), ("a", "b", 12345), ("a", "b")):
         rec = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, "x", args, None)
         assert AccessLogRedactFilter().filter(rec) is True
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("opened https://vault/l/{t}#{k} twice", "opened https://vault/l/<redacted>#<redacted> twice"),
+    ("{{'at': 'https://vault/l/{t}#{k}', 'n': 1}}", "{{'at': 'https://vault/l/<redacted>#<redacted>', 'n': 1}}"),
+    ('"/l/{t}/#{k}"', '"/l/<redacted>/#<redacted>"'),
+    ("/l/{t}#", "/l/<redacted>#"),
+    ("see /docs/guide#section and #{k}", "see /docs/guide#section and #{k}"),       # no secret address before it
+])
+def test_the_key_of_a_link_to_an_encrypted_note_goes_with_its_address(line, expected):
+    """What follows the # is in no request; an address somebody pasted may still reach a line. Mutation: the token
+    masked alone."""
+    key = "k_-9" * 16
+    assert redact_secret_urls_in_text(line.format(t=TOKEN, k=key)) == expected.format(k=key)

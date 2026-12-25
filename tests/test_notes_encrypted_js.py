@@ -64,6 +64,16 @@ def test_a_note_that_does_not_open_is_no_browser_that_cannot(seen):
     assert seen["trouble"] == {"refused": "CRYPTO_UNAVAILABLE", "closed": "closed"}
 
 
+def test_a_suite_of_a_later_page_is_not_called_damage(seen):
+    """Mutation: openParts() not saying which suite the wrap names."""
+    assert seen["laterSuites"] == ["WRAP_UNSUPPORTED"] * 2
+
+
+def test_a_note_is_named_for_the_key_that_encrypted_it(seen):
+    """Named for another one, nobody could open it. Mutation: the name of the key the page holds afterwards."""
+    assert seen["keyChanged"] is True
+
+
 def test_a_lock_takes_every_opened_text_away_also_in_the_middle_of_opening(seen):
     assert seen["afterLock"] == "closed"
     assert seen["lockedMeanwhile"] == {"begun": True, "heard": 0, "open": 0}

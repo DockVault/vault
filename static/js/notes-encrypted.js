@@ -170,6 +170,12 @@ const EncryptedNotes = (() => {
         keyHash = hash;
     }
 
+    // How the server names the key that a wrap was made for (`key_sha384`): by the public half of the private key that
+    // made it, whatever key the page holds by then.
+    async function nameOf(privateKey) {
+        return digest('SHA-384', await crypto.subtle.exportKey('raw', eccLib().ownPublicKey(privateKey)));
+    }
+
     // The key was locked: nothing that was opened stays.
     function forget() {
         turn += 1;
@@ -366,7 +372,7 @@ const EncryptedNotes = (() => {
         const mine = turn;
         const made = await eccLib().sealNote({ title, text: body },
             { noteId: id, ownerId: account, revision, savedAt }, { privateKey });
-        return { sealed: { key: made.sealedKey, text: base64Of(made.sealedText), key_sha384: keyHash },
+        return { sealed: { key: made.sealedKey, text: base64Of(made.sealedText), key_sha384: await nameOf(privateKey) },
             hash: await digest('SHA-256', made.sealedText), turn: mine };
     }
 
@@ -395,7 +401,7 @@ const EncryptedNotes = (() => {
 
     return Object.freeze({
         holdKey, forget, signedOut, view, isClosed, open, openParts, cleaned, canSeal, seal, saved, deleted, accept,
-        hashOf, bytesOf, base64Of, wholeCharacters, keyName: () => keyHash, account: () => account, wasEncrypted,
+        hashOf, bytesOf, base64Of, wholeCharacters, nameOf, account: () => account, wasEncrypted,
         sayYes, sayNo, saidYes, agreed, stillOld, putOff, wasPutOff,
     });
 })();

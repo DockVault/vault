@@ -113,6 +113,23 @@ const said = async (run) => {
     out.otherKey = [moved, { ...moved, sealed: { ...moved.sealed, key_sha384: 'f'.repeat(96) } }].map(
         n => N.view(n).otherKey);
     out.failedSeen = seen().some(r => [idOf(40), idOf(41), idOf(42)].includes(r[0]));
+    // A suite this page does not have is a later page's, not damage: the hybrid one, and one nobody defined yet.
+    out.laterSuites = [];
+    for (const [i, low] of [[43, 0x62], [44, 0xff]]) {
+        const later = await noteOf(i, 1, 'later', '');
+        const wrap = Buffer.from(later.sealed.key, 'base64');
+        wrap[6] = 0x02;
+        wrap[7] = low;
+        later.sealed.key = wrap.toString('base64');
+        await N.open([later], pair.privateKey);
+        out.laterSuites.push(N.view(later).failed);
+    }
+    // Another key comes to the page while a note is encrypted: the note is named for the key that made it.
+    const second = await webcrypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-384' }, true, ['deriveBits']);
+    const making = made(45, 1, 'between', '');
+    await N.holdKey(await lib.exportPublicKeyPEM(second.publicKey), ME);
+    out.keyChanged = (await making).sealed.key_sha384 === one.sealed.key_sha384;
+    await N.holdKey(pem, ME);
     const fine = await noteOf(50, 1, 'fine', '');
     const openNow = lib.openNote;
     lib.openNote = async () => { throw Object.assign(new Error('x'), { code: 'CRYPTO_UNAVAILABLE' }); };

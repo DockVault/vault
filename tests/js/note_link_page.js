@@ -92,7 +92,8 @@ function visit(hash, server, crypto = webcrypto) {
         message: 'of the server', sealed: { key: one.sealed.key, text: one.sealed.text }, status: 'active' });
     out.made = { parts: Object.keys(made).sort(), sealed: Object.keys(made.sealed).sort(),
         key: /^[\w-]{64}$/.test(made.key),
-        name: made.sealed.key_sha384 === N.keyName(), sent: JSON.stringify([made.id, made.sealed]).includes(made.key) };
+        name: made.sealed.key_sha384 === await N.nameOf(mine),
+        sent: JSON.stringify([made.id, made.sealed]).includes(made.key) };
     const shown = ({ title, body, message, sealedState, failed }) => ({ title, body, message, sealedState,
         ...(failed ? { failed } : {}) });
     const link = row(made);

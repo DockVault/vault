@@ -93,7 +93,7 @@ const EncryptedLinks = (() => {
         const made = await eccLib().sealNoteLink(copy, { linkId: id, ownerId: EncryptedNotes.account() },
             { privateKey });
         return { id, key: made.key, sealed: { key: made.ownerKey, text: EncryptedNotes.base64Of(made.sealedText),
-            key_sha384: EncryptedNotes.keyName() } };
+            key_sha384: await EncryptedNotes.nameOf(privateKey) } };
     }
 
     // What follows the # in the address of an open link of one's own, or ''.

@@ -268,6 +268,17 @@ _WEBSOCKET_TARGET_RE = re.compile(r"(\"WebSocket )(\S+)(\")")
 _WEBSOCKET_LINE = '"WebSocket %s"'
 
 
+# What stands together in a line, up to a space or a quote: an address, with what follows its #.
+_TOGETHER_RE = re.compile(r"[^\s\"']+")
+
+
+def _without_link_key(found) -> str:
+    """An address with a masked secret in it, without what follows its #: a link to an encrypted note has its key there.
+    No request holds it, but a pasted address or the report of an error may."""
+    before, sign, after = found.group().partition("#")
+    return before + sign + "<redacted>" if after and "<redacted>" in before else found.group()
+
+
 def redact_secret_urls_in_text(text: str) -> str:
     """Mask every secret-carrying route and query found ANYWHERE in a log line. Used when a log is read
     back, so a line written before a route was listed here (or by a writer that bypassed the filter)
@@ -278,6 +289,8 @@ def redact_secret_urls_in_text(text: str) -> str:
     text = _WEBSOCKET_TARGET_RE.sub(lambda m: m.group(1) + read_back_target(m.group(2)) + m.group(3), text)
     for rx, repl in _TEXT_SECRET_SUBS:
         text = rx.sub(repl, text)
+    if "#" in text:
+        text = _TOGETHER_RE.sub(_without_link_key, text)
     kept, at = [], 0
     for begins, ends in _secret_values(text):
         kept += (text[at:begins], "<redacted>")
