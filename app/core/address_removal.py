@@ -218,24 +218,32 @@ def _searches_and_expected(p) -> int:
     return done + len(gone)
 
 
+def _token(sealed) -> tuple:
+    """(whether the vault can open an identity provider's token it keeps ``sealed``, whether it is to go: it names an
+    address, or cannot be opened)."""
+    from app.core.security import SecretPurpose, decrypt_secret_strict
+    from app.services.sso_sign_in import hint_to_keep
+    try:
+        hint = decrypt_secret_strict(_text(sealed), SecretPurpose.SSO_ID_TOKEN)
+    except Exception:  # noqa: BLE001
+        return False, True
+    return True, hint_to_keep(hint) != hint
+
+
 def _provider_tokens(p) -> int:
     """An identity provider's token kept with a session for signing out there too, where it names an address: the mark
     that there was one takes its place (app/services/sso_sign_in.py hint_to_keep). One the vault cannot open goes: it
     could not be sent either."""
     from app.core.models import SsoSession as S
     from app.core.retention import JobResult
-    from app.core.security import SecretPurpose, decrypt_secret_strict, encrypt_secret
-    from app.services.sso_sign_in import NO_HINT, hint_to_keep
+    from app.core.security import encrypt_secret
+    from app.services.sso_sign_in import NO_HINT
     found = {}
     with p.transaction() as db:
         for key, sealed in db.query(S.session_id, S.id_token_enc).filter(S.id_token_enc.isnot(None)).yield_per(1000):
-            try:
-                hint = decrypt_secret_strict(sealed, SecretPurpose.SSO_ID_TOKEN)
-            except Exception:  # noqa: BLE001
-                found[key] = (sealed, None)
-                continue
-            if hint != NO_HINT and hint_to_keep(hint) == NO_HINT:
-                found[key] = (sealed, encrypt_secret(NO_HINT))
+            opened, names_one = _token(sealed)
+            if names_one:
+                found[key] = (sealed, encrypt_secret(NO_HINT) if opened else None)
     keys = sorted(found, key=str)
     for start in range(0, len(keys), p.batch_rows):
         with p.transaction() as db:
@@ -247,13 +255,17 @@ def _provider_tokens(p) -> int:
 
 
 def _cache(redis) -> int:
-    """Delete the cache's counts kept under an address: a key named after one, and a field of a link's wrong answers.
-    The vault's own keys only: a cache may serve other programs too. What else it holds of an address (a sign-in under
-    way) is gone within minutes on its own."""
+    """Delete the cache's counts kept under an address: a key named after one, and a field of a link's wrong answers;
+    and an identity provider's token that names one and waits for a sign-in's second step, which would put it into the
+    database. The vault's own keys only: a cache may serve other programs too."""
+    from app.core.sso_state import LOGOUT_HINT_PREFIX
     gone = 0
     for raw in redis.scan_iter(count=500):
         name = _text(raw)
-        if ours(name) and holds_address(name):
+        if not ours(name):
+            continue
+        waiting = redis.get(raw) if name.startswith(LOGOUT_HINT_PREFIX) else None
+        if holds_address(name) or (waiting and _token(waiting)[1]):
             gone += int(redis.delete(raw) or 0)
     for raw in redis.scan_iter(count=500, _type="HASH"):
         fields = [f for f in redis.hkeys(raw) if holds_address(_text(f))] if ours(_text(raw)) else []
@@ -452,8 +464,9 @@ def run_stored(p):
     result.deleted += _dropped(p, m.RateLimitRecord, "identifier")
     result.cleared += _notices(p)
     result.cleared += _searches_and_expected(p)
-    result.cleared += _provider_tokens(p)
-    if _cache_cleared():
+    cache_cleared = _cache_cleared()
+    result.cleared += _provider_tokens(p)         # after the cache, from where one may have come a moment before
+    if cache_cleared:
         with p.transaction() as db:
             over = not _left(db, _STORED)
         if over and _statistics(p, _SAMPLED_STORED):

@@ -5,7 +5,7 @@ throwaway SQLite database with a chain of its own (tests/_removal_env.py).
   nothing to take out and says nothing of it.
 - What is no record goes with the first pass: beside sessions, uploads and sign-ins under way, counts and locks under
   an address in the database and in the cache, the words of notices, a saved search, a detection marked expected, a
-  provider's token that names one. The cache's copy on the disk is written again and its slow commands are forgotten.
+  provider's token that names one, in the database or waiting in the cache. The cache's copy on the disk is written again and its slow commands are forgotten.
 - Alerts and failed sign-ins kept in full go in the held job, but for those a rule keeps, which are named.
 - The audit log's go through a removal the server asks for, and the chain still verifies: no waiting time, of
   addresses alone, only while .env keeps none, and nobody cancels it on a page.
@@ -47,7 +47,7 @@ class Cache:
     """The few calls of the cache the job makes."""
 
     def __init__(self, texts=(), hashes=None):
-        self.texts, self.hashes = set(texts), dict(hashes or {})
+        self.texts, self.hashes, self.values = set(texts), dict(hashes or {}), {}
         self.config = {"save": "3600 1 300 100", "appendonly": "no"}
         self.asked, self.refuses = [], {}
         self.slow = ["SCAN 0 COUNT 500", f"DEL rate_limit:login_ip:{V4}"]
@@ -60,6 +60,10 @@ class Cache:
     def config_get(self, name):
         self._ask("config")
         return {name: self.config[name]} if name in self.config else {}
+
+    def get(self, raw):
+        value = self.values.get(raw.decode())
+        return value.encode() if value is not None else None
 
     def bgsave(self, schedule=True):
         self._ask("save")
@@ -262,6 +266,17 @@ def test_a_providers_token_that_names_an_address_goes_and_any_other_stays(env, c
     assert now["plain"] == sealed["plain"] and opened(now["plain"]) == plain, "the vault's and the provider's own names"
     assert [opened(now[k]) for k in ("names one", "in a list", "unreadable")] == [NO_HINT] * 3
     assert now["gone before"] is None and now["none"] is None
+
+
+def test_a_token_waiting_in_the_cache_for_the_second_step_goes_too(env, cache):
+    """Begun before the switch and finished after the first pass, that sign-in would put the token into the database."""
+    held = {"sso:logout-hint:1": _token(ipaddr=V4), "sso:logout-hint:2": _token(sid="s"), "sso:logout-hint:3": None}
+    cache.texts |= set(held)
+    cache.values = {k: encrypt_secret(v) if v else "unreadable" for k, v in held.items()}
+    switch(env, True)
+    start(env)
+    _pass(env, gone.run_stored)
+    assert cache.texts == {"sso:logout-hint:2"}
 
 
 @pytest.mark.parametrize("config,asked", [

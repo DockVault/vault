@@ -129,7 +129,7 @@ _REGISTRY = {
         "_write": ("D", 1), "_marked": ("D", 1),     # the guard, skipped while open (the page says that it ended)
     },
     "core/address_removal.py": {                 # a vault told to keep no addresses: the sweep of the counts kept
-        "_cache": ("E", 5),                      # under one, by the pruner's own thread, never on the loop; one that
+        "_cache": ("E", 6),                      # under one, by the pruner's own thread, never on the loop; one that
         "_cache_copies": ("E", 4),               # fails is told and tried again by the next pass. And the cache's own
     },                                           # copy on the disk, asked for from the same thread
     "core/internal_tls.py": {                    # the proof that the vault reaches the cache over TLS: a command

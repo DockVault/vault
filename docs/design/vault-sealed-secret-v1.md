@@ -115,8 +115,7 @@ The ID token a sign-in provider gave, kept to end the person's session at the pr
 - Sealed by `begin_pending` and `_record_provider_session` in `app/services/sign_in.py`, by `_encrypted` in
   `app/core/sign_in_codes.py`, and by `_provider_tokens` in `app/core/address_removal.py`.
 - Opened by `provider_session_of` in `app/services/sign_in.py`, by `_decrypted` in `app/core/sign_in_codes.py`,
-  by `provider_logout_url` in `app/services/sso_sign_in.py` and by `_provider_tokens` in
-  `app/core/address_removal.py`.
+  by `provider_logout_url` in `app/services/sso_sign_in.py` and by `_token` in `app/core/address_removal.py`.
 
 ### 2.6 `registration-challenge-key`
 
