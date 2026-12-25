@@ -15,7 +15,12 @@ kept it has committed: nothing committed it after this before either, since clos
 ``of_the_request`` notes the session get_db makes for the request that is being answered. A session that a route opens
 for itself is not noted: it closes that where it uses it, and a task it started may still be using one of its own.
 
-Only a transaction that may hold a lock is ended here; one that only read is left to get_db, off the loop, as before.
+The connections go back there too (``give_back``). The framework closes a request's session after its answer was sent,
+and an answer waits for its reader, while everybody shares the connections of the pool. An answer that is made while it
+is sent (a file, an export) may still need its session and keeps it. A refusal that is raised is sent after the
+framework has closed the session.
+
+``let_go`` ends only a transaction that may hold a lock.
 ``may_lock`` says which statements may: everything but a plain read. Some that it takes for one can lock too (SELECT ...
 INTO, lo_unlink, a second statement after a semicolon, SET CONSTRAINTS); the vault sends none of them."""
 import re
@@ -94,6 +99,16 @@ def noted() -> list:
 def has_kept_something() -> bool:
     """Whether the request being answered has committed something, on the loop or in a thread."""
     return any(_KEPT in db.info for db in noted())
+
+
+def give_back() -> None:
+    """Close the sessions of the request being answered: nothing asks the database for it any more. Never raises: a
+    connection that cannot roll back is gone from the pool."""
+    for db in noted():
+        try:
+            db.close()
+        except Exception:  # noqa: BLE001 -- the answer is made, and it does not depend on this
+            pass
 
 
 def let_go(sessions=None) -> None:

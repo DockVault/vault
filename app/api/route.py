@@ -1,4 +1,5 @@
-"""The class of every route of the web server: a route that ends has let its locks go (app/core/request_end.py).
+"""The class of every route of the web server: a route that ends has let its locks go, and an answer goes out without a
+connection of the database (app/core/request_end.py).
 
 It is a class, not a dependency or a middleware, for where it stands. A dependency's end runs after others have given
 the loop back; a middleware runs after the session is closed; neither is inside the thread of a route that is not
@@ -64,6 +65,8 @@ class Route(APIRoute):
                 request_end.let_go()        # nothing is awaited between the route's end and this
             if inspect.isasyncgen(getattr(response, "body_iterator", None)):
                 response.body_iterator = _in_pieces(response.body_iterator, request_end.noted())
+            elif not hasattr(response, "body_iterator"):
+                request_end.give_back()
             return response
         return run
 

@@ -527,8 +527,9 @@ It was no faster than one at a time: one hash already uses several of the proces
 **A request on the event loop never waits for a database connection.** A connection goes back to the pool when the
 request holding it ends, on the event loop, and waiting there would keep those requests from ending. So one that finds
 no connection free is answered `503` with `Retry-After` at once (`LoopSafeQueuePool` in `app/core/database.py`), and a
-thread still waits up to the pool's timeout. The log says so in one line every 10 seconds for each
-cause, with how many more were answered busy since the last.
+thread still waits up to the pool's timeout. An answer goes out without one: the connection is back before its first
+byte (`give_back` in `app/core/request_end.py`; an answer that is made while it is sent sees to its own). The log says
+so in one line every 10 seconds for each cause, with how many more were answered busy since the last.
 
 "On the event loop" is the web server's own, recorded as it begins to serve: a loop a thread runs for itself, and
 every thread, waits for a connection as before. Being busy at once has a cost: an asynchronous route that commits

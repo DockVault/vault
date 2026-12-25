@@ -303,9 +303,23 @@ def test_an_answer_in_pieces_that_ends_in_another_request_lets_its_own_locks_go(
     assert run_coroutine(go()) == (False, True)
 
 
-def test_a_transaction_that_only_read_is_left_to_the_worker_thread(served):
-    """It holds nothing anybody waits for, and ending it costs the loop a round trip."""
-    assert _ask(served, "/reads")[0] == 200 and served.state.seen == [True]
+def test_a_transaction_that_only_read_ends_before_the_answer_goes_out(served):
+    """It holds no lock, but a connection of the pool, and the answer waits for its reader. All answers of the app:
+    tests/test_answers_hold_no_connection.py."""
+    assert _ask(served, "/reads")[0] == 200 and served.state.seen == [False]
+
+
+def test_giving_the_connections_back_never_fails_an_answer(monkeypatch):
+    class Lost:
+        def close(self):
+            closed.append(self)
+            raise RuntimeError("the connection is gone")
+    closed, request = [], [Lost(), Lost()]
+    request_end.begin()
+    for db in request:
+        request_end.of_the_request(db)
+    request_end.give_back()
+    assert closed == request
 
 
 def test_what_a_refusal_before_the_route_locked_is_let_go_too(served, monkeypatch):
