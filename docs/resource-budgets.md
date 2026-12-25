@@ -1274,3 +1274,11 @@ against 85 and 270 ms with nothing due. The container held 247 MiB at most, agai
 **A reminder is lost rather than sent twice.** Each is written down in the database before it is sent. A web server that
 ends between the two leaves it unsent, and nothing sends it later. That is the side chosen: sending first and writing
 down afterwards would tell people twice after a restart.
+
+## Bringing in a calendar file
+
+The browser saves the events of a file in requests of 20, at most 30 a minute for one person, and rests after each for as
+long as it took. The server works on one such request at a time. On a vault in 512 MiB one person's 2,000 events came in
+within 190 seconds, and so did those of three people at once. A sign-in meanwhile took 142 and 168 ms (half of them) and
+380 and 242 ms (95 of 100), against 241 and 337 ms before anybody brought anything in. The container held 253 MiB at
+most, against 251.
