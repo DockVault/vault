@@ -1936,7 +1936,6 @@ PERSONAL_SKIPS = {
     "tests/test_api_tempcreds.py::test_delegation_intersects_child_scope": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_tempcreds.py::test_delete_credential": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_tempcreds.py::test_download_cap_implies_see_info_not_see_files": NO_TEMPORARY_CREDENTIALS,
-    "tests/test_api_tempcreds.py::test_get_password": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_tempcreds.py::test_id_scope_stored_and_delegation_clamps": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_tempcreds.py::test_legacy_unscoped_temp_cred_is_not_nav_locked": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_tempcreds.py::test_list_contains_new_credential": NO_TEMPORARY_CREDENTIALS,
