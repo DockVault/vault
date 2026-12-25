@@ -161,3 +161,65 @@ def test_somebody_taken_out_of_a_group_loses_it_and_a_new_chat_is_in_the_list(
     expect(new.locator(".chat-item-preview")).to_contain_text("welcome", timeout=10000)
     expect(new.locator(".chat-item-count")).to_have_text("1")
     assert not [e for e in _ours(errors) if "404" not in e]
+
+
+def test_what_comes_while_one_reads_further_up_is_new_until_one_goes_there(page: Page, ten, errors):  # noqa: F811
+    """In the list, in the menu and in the tab's title, as the vault counts it, and after another chat was opened."""
+    ada, others, clients, direct, _team = ten
+    for i in range(12):
+        clients[4].post(f"/chat/conversations/{direct[4]}/messages", json={"text": f"line {i} " + "words\n" * 14})
+    me = _client(ada)
+
+    def new():
+        chats = me.get("/chat/conversations").json()["conversations"]
+        return next(c["unread"] for c in chats if c["id"] == direct[4])
+
+    _login(page, ada["_username"], ada["_password"])
+    _open_chats(page)
+    _item(page, direct[4]).click()
+    expect(page.locator("#chats-section .chat-bubble", has_text="line 11")).to_be_visible(timeout=10000)
+    expect(_item(page, direct[4]).locator(".chat-item-count")).to_have_count(0)
+    page.wait_for_timeout(1000)
+    assert new() == 0
+    others_new = int(page.locator("#nav-chats-count").inner_text())
+    page.locator("#chats-section .chat-bubble", has_text="line 11").hover()
+    page.mouse.wheel(0, -900)
+    expect(page.locator("#chats-section .chat-jump")).to_be_visible()
+
+    clients[4].post(f"/chat/conversations/{direct[4]}/messages", json={"text": "are you there?"})
+    count = _item(page, direct[4]).locator(".chat-item-count")
+    expect(count).to_have_text("1", timeout=10000)
+    expect(page.locator("#nav-chats-count")).to_have_text(str(others_new + 1))
+    _item(page, direct[5]).click()                                  # its one message is read
+    expect(page.locator("#chats-section .chat-bubble", has_text="first of 5")).to_be_visible(timeout=10000)
+    page.wait_for_timeout(1500)
+    expect(count).to_have_text("1")
+    expect(page.locator("#nav-chats-count")).to_have_text(str(others_new))
+    assert page.title().startswith(f"({others_new}") and new() == 1
+
+    _item(page, direct[4]).click()
+    expect(page.locator("#chats-section .chat-bubble", has_text="are you there?")).to_be_visible(timeout=10000)
+    expect(count).to_have_count(0)
+    page.wait_for_timeout(1000)
+    assert new() == 0 and _ours(errors) == []
+
+
+def test_a_message_that_comes_as_another_chat_is_opened_is_counted(page: Page, ten, errors):  # noqa: F811
+    """Ten times, a little later each time. The number is the vault's, whichever of the two came first."""
+    ada, _others, clients, direct, _team = ten
+    me = _client(ada)
+    _login(page, ada["_username"], ada["_password"])
+    _open_chats(page)
+    wrong = []
+    for i in range(10):
+        _item(page, direct[4]).click()
+        page.wait_for_timeout(700)
+        clients[4].post(f"/chat/conversations/{direct[4]}/messages", json={"text": f"m{i}"})
+        page.wait_for_timeout(i * 15)
+        _item(page, direct[5]).click()
+        page.wait_for_timeout(1500)
+        here = page.evaluate("(id) => Chat._state.byId.get(id).unread", direct[4])
+        there = next(c["unread"] for c in me.get("/chat/conversations").json()["conversations"] if c["id"] == direct[4])
+        if here != there:
+            wrong.append((i * 15, here, there))
+    assert wrong == [] and _ours(errors) == []

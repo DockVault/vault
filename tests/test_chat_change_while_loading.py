@@ -80,6 +80,7 @@ out({ held: waiting.length, asked: says('asked').some(([path]) => path === '/cha
 
 def test_a_change_is_read_also_when_the_answer_on_its_way_never_comes():
     out = _node(HELD + """
+ctx.setTimeout = () => 0;                               // when the first is asked again is not looked at here
 await tell('message');
 await tell('update');
 waiting.shift().no(new Error('gone'));

@@ -377,11 +377,11 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     assert "const TRIES = 3;" in keys
     chat = strip_comments((ROOT / "static" / "js" / "chat.js").read_text(encoding="utf-8"))
     waits = [_enclosing(chat, m.start())[0] for m in re.finditer(r"(?<!function )\blater\(", chat)]
-    assert sorted(waits) == ["askNow", "changed", "loadConversations", "sayRead"], waits
+    assert sorted(waits) == ["askNow", "askSoon", "changed", "loadConversations", "sayRead"], waits
     assert "const AGAIN_TIMES = 5;" in chat
     assert "if (left && q.failed <= AGAIN_TIMES) {" in chat
     assert "if (S.listFailed > AGAIN_TIMES || S.roomsOnly) return;" in chat
-    assert "if (failed >= AGAIN_TIMES || (e && e.status && e.status < 500 && e.status !== 429)) return;" in chat
+    assert "if (failed >= AGAIN_TIMES || (e && e.status && e.status < 500 && e.status !== 429)) {" in chat
     # The request code itself compares no status with 503: a busy answer, once nothing waits for it any more, leaves by
     # the branch every other refusal takes. What it sends through _fetchWhenFree is a read into a vault with a password.
     requests = strip_comments(_function("_apiRequestNow"))

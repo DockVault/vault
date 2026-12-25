@@ -53,6 +53,9 @@
         told: new Map(),         // conversation id -> the question it stands as told by (putConversation)
         heard: new Map(),        // conversation id -> the numbers of its new messages no answer has counted yet
         asking: new Map(),       // conversation id -> its next question (askSoon)
+        saying: new Map(),       // conversation id -> how many of its reads are on their way to the vault (sayRead)
+        behind: new Set(),       // conversations to ask about once those have got there (readBehind)
+        unseen: new Set(),       // shown as read because they are open, though what is new is not drawn yet
         typing: new Map(),       // conversation id -> Map(user id -> timer)
         activeId: null,          // the conversation open on the page
         views: new Set(),
@@ -285,6 +288,9 @@
         const asked = S.asks;
         try {
             const out = await api(`/chat/messages/${encodeURIComponent(messageId)}`);
+            const last = lastSeq(id);
+            // Newer than what is here: what lies between comes first, or the page would never ask for that.
+            if (out.message.seq > last) await loadThread(id, { after: last });
             mergeMessages(id, [out.message], 'merge', asked);
         } catch (e) {
             if (!e || e.status !== 404) return false;
@@ -306,7 +312,8 @@
             if (!newest(S.told, c.id, asked)) return S.byId.get(c.id);
             return asItStands(c, before && before.get(c.id));
         }).filter(Boolean);
-        S.conversations.unshift(...later.filter((c) => !S.conversations.includes(c)));
+        S.conversations.push(...later.filter((c) => !S.conversations.includes(c)));
+        if (later.length) S.conversations.sort(newestFirst);
         // A chat with one person that was deleted for oneself and opened again is in no list until something is said in
         // it: it stays known here while it is used, or what is written and chosen in it would have nowhere to go.
         const known = S.byId;
@@ -330,17 +337,42 @@
         // Up to which message it is read: to its end when nothing in it is new.
         c.read_to = Math.max((c.unread ? c.last_read_seq : c.last_seq) || 0, (was && was.last_read_seq) || 0);
         neverBack(c, was);
-        const later = (S.heard.get(c.id) || []).filter((seq) => seq > lastCounted(c));
+        // The vault may not know yet how far this person read here: its count is then of messages they have seen too.
+        const ahead = !!was && (was.last_read_seq || 0) > (c.last_read_seq || 0);
+        if (ahead) c.last_read_seq = was.last_read_seq;
         // The conversation in view shows nothing new, nor one read here since this answer was asked for.
-        if (readIn(c.id)) { c.unread = 0; c.missed_calls = 0; later.length = 0; }
-        else if (was && (was.last_read_seq || 0) > (c.last_read_seq || 0)) {
-            c.unread = was.unread;
+        S.unseen.delete(c.id);
+        if (readIn(c.id)) {
+            if (c.unread && lastCounted(c) > lastSeq(c.id)) S.unseen.add(c.id);
+            c.unread = 0;
+            c.missed_calls = 0;
+            heardOf(c.id, (seq) => seq > lastSeq(c.id));            // but not on the page yet
+        } else if (ahead) {
+            c.unread = Math.max(was.unread || 0, heardOf(c.id, (seq) => seq > c.last_read_seq));
             c.missed_calls = was.missed_calls;
-            c.last_read_seq = was.last_read_seq;
-        } else c.unread = (c.unread || 0) + later.length;           // heard of since the question was answered
-        if (later.length) S.heard.set(c.id, later);
-        else S.heard.delete(c.id);
+            if (lastCounted(c) > c.last_read_seq) readBehind(c.id, c.last_read_seq);
+        } else c.unread = (c.unread || 0) + heardOf(c.id, (seq) => seq > lastCounted(c));     // heard of since
         return c;
+    }
+
+    // Left before what was new in it was drawn: how much of it is new is asked again.
+    function leftUnseen(id) {
+        if (S.unseen.has(id) && conv(id) && !readIn(id)) askSoon(id, 0);
+    }
+
+    // Of the new messages heard of, only those stay that ``still`` says are not counted or read yet. How many they are.
+    function heardOf(id, still) {
+        const left = (S.heard.get(id) || []).filter(still);
+        if (left.length) S.heard.set(id, left);
+        else S.heard.delete(id);
+        return left.length;
+    }
+
+    // An answer had something newer than what was read here, and did not know of that reading: how much is new can
+    // only be asked once the vault knows (sayRead).
+    function readBehind(id, seq) {
+        S.behind.add(id);
+        if (!S.saying.get(id)) sayRead(id, seq, 0);
     }
 
     // The last message an answer knows of: what is newer is not in its count.
@@ -363,7 +395,7 @@
     }
 
     // What grew in ``list`` since ``before`` (conversation id -> as it was), told once. ``by``: whose message it is,
-    // where the list's last line does not say so yet.
+    // where the list's last line does not say so yet; null when that is not known here (somebody who just joined).
     function tellNew(list, before, away, by) {
         if (!window.Live) return;
         let grown = 0;
@@ -389,7 +421,7 @@
             let text = window.Live.oneNew(c.unread, c.missed_calls || 0);
             if (c.kind === 'group') text += ` in ${c.title}`;
             // The line of a group's call is nobody's (its sender is not named).
-            if (c.kind !== 'group' || (c.unread === 1 && !c.missed_calls)) text += ` from ${who}`;
+            if (c.kind !== 'group' || (c.unread === 1 && !c.missed_calls && by !== null)) text += ` from ${who}`;
             window.Live.news({ key: `chat:${c.id}`, title: 'Chats', text,
                                open: () => { want(c.id); navigateToSection('chats'); } });
         });
@@ -402,16 +434,17 @@
     function arrived(id, ev, mine) {
         const c = S.conversations.find((x) => x.id === id);
         const seq = Number(ev.seq) || 0;
-        if (!c || mine || !ev.message_id || !seq || readIn(id)) return;
+        if (!c || mine || !ev.message_id || !seq) return;
         const heard = S.heard.get(id) || [];
         if (seq <= lastCounted(c) || seq <= (c.last_read_seq || 0) || heard.includes(seq)) return;
         S.heard.set(id, heard.concat(seq));
+        if (readIn(id)) return;                      // read once it is drawn (markRead), or new after all
         const was = Object.assign({}, c);
         c.unread = (c.unread || 0) + 1;
         const by = (c.members || []).find((p) => p.id === String(ev.actor_id));
         updateBadge();
         renderList();
-        tellNew([c], new Map([[id, was]]), false, c.kind === 'group' && by ? by.username : '');
+        tellNew([c], new Map([[id, was]]), false, c.kind === 'group' ? (by ? by.username : null) : '');
     }
 
     // Somebody else read up to ``seq``: the event says all there is to know.
@@ -451,7 +484,16 @@
         if (what) q.changed.add(what);
         q.at = S.asks;
         if (q.on) { q.again = true; return; }
-        if (q.timer && wait && !q.failed) return;
+        if (q.timer && q.failed) {
+            // The vault is too busy to answer: however much comes meanwhile, it is asked a few seconds from now, not
+            // at each of them, and is not given up while something still comes.
+            if (q.failed === 1) return;
+            q.failed = 1;
+            clearTimeout(q.timer);
+            q.timer = setTimeout(() => askNow(id), later(1));
+            return;
+        }
+        if (q.timer && wait) return;
         clearTimeout(q.timer);
         if (wait) q.timer = setTimeout(() => askNow(id), wait);
         else askNow(id);
@@ -463,7 +505,8 @@
     }
 
     async function askNow(id) {
-        const q = S.asking.get(id);
+        const { asking } = S;
+        const q = asking.get(id);
         if (!q || q.on) return;
         clearTimeout(q.timer);
         q.timer = null;
@@ -473,13 +516,21 @@
         q.changed.clear();
         const left = await askFor(id, what);
         q.on = false;
-        if (S.asking.get(id) !== q) return;                    // signed out, or gone, meanwhile
+        if (asking !== S.asking) return;                       // signed out meanwhile
+        if (asking.get(id) !== q) {                            // gone; or taken out and put in again since it was asked
+            if (q.again) refreshListSoon();
+            return;
+        }
         q.failed = left ? q.failed + 1 : 0;
         if (left && q.failed <= AGAIN_TIMES) {
             left.forEach((w) => q.changed.add(w));
             q.timer = setTimeout(() => askNow(id), later(q.failed));
+        } else if (left) {                                     // kept until the vault answers again (askLeft)
+            left.forEach((w) => q.changed.add(w));
+            q.failed = 0;
         } else if (q.again) askSoon(id, spread(id));
         else S.asking.delete(id);
+        if (!left) askLeft();
     }
 
     // How long to wait before the question that was not answered for the ``n``th time is asked again.
@@ -527,7 +578,17 @@
     // In front of the person again: what was to be asked later is asked now.
     function askWaiting(id) {
         const q = S.asking.get(String(id));
-        if (q && q.timer) askNow(String(id));
+        if (q && !q.on) askNow(String(id));
+    }
+
+    // The vault answers again, or the person is back: what was given up is asked once more each.
+    function askLeft() {
+        S.asking.forEach((q, id) => {
+            if (q.on || q.timer) return;
+            q.failed = AGAIN_TIMES;
+            askSoon(id, 1 + spread(id));
+        });
+        if (S.listFailed > AGAIN_TIMES) refreshListSoon();
     }
 
     // Answered by another question that was asked since: the waiting one is not needed. ``read``: that one brought the
@@ -563,6 +624,7 @@
         if (c.room_id && !S.channels.has(String(c.id))) return;
         if (S.channels.has(String(c.id))) {
             const was = S.channels.get(String(c.id));
+            neverBack(c, was);
             const now = Object.assign({}, was, c, { last_message: c.last_message || was.last_message || null,
                                                      unread: was.unread || 0 });
             S.channels.set(String(c.id), now);
@@ -592,11 +654,15 @@
         emit('conversation', c.id);
     }
 
+    function newestFirst(a, b) {
+        const at = (c) => Date.parse(c.last_message_at || c.created_at) || 0;
+        return at(b) - at(a);
+    }
+
     // The list's own answer for one conversation: its numbers, its last line and its place among the others.
     function putListed(c, was) {
         const now = asItStands(c, was);
-        const at = (x) => Date.parse(x.last_message_at || x.created_at) || 0;
-        S.conversations = S.conversations.filter((x) => x.id !== c.id).concat(now).sort((a, b) => at(b) - at(a));
+        S.conversations = S.conversations.filter((x) => x.id !== c.id).concat(now).sort(newestFirst);
         S.byId.set(c.id, now);
         updateBadge();
         emit('conversation', c.id);
@@ -658,6 +724,7 @@
             S.listFailed = 0;
             S.invitations = out.invitations || [];
             setConversations(out.conversations || [], question);
+            askLeft();
         } catch (e) {
             if (e && e.status === 403) { S.listState = null; renderList(); return; }
             console.warn('Chats could not be read:', errorKind(e));
@@ -728,6 +795,7 @@
                 }
                 if (o.before || (o.after == null && !reachesBack(t, out.messages || []))) t.hasOlder = !!out.has_older;
                 mergeMessages(id, out.messages || [], o.after == null && !o.before ? 'replace' : 'merge', asked);
+                leftUnseen(String(id));
                 if (o.after != null && out.has_newer) {
                     if (t.loading === mine) t.loading = null;
                     const last = lastSeq(id);
@@ -779,6 +847,7 @@
         clearTimeout((S.asking.get(key) || {}).timer);
         S.asking.delete(key);
         S.heard.delete(key);
+        S.unseen.delete(key);
         S.drafts.delete(key);
         S.threads.delete(key);
         S.channels.delete(key);
@@ -906,7 +975,8 @@
         const seq = lastSeq(id);
         if (window.Live) window.Live.seen(`chat:${id}`, seq, true);
         if (S.channels.has(String(id)) && window.Rooms && window.Rooms.channelRead) window.Rooms.channelRead(id);
-        S.heard.delete(String(id));
+        heardOf(String(id), (n) => n > seq);         // what is not on the page yet was not read
+        if (seq >= lastCounted(c)) S.unseen.delete(String(id));
         if (!seq || seq <= (c.last_read_seq || 0)) {
             if (c.unread) { c.unread = 0; c.missed_calls = 0; updateBadge(); renderList(); }
             return;
@@ -922,16 +992,25 @@
     // One the vault did not take because it was too busy, or that did not get there, is said again, unless more was
     // read by then: else what was read here would be new again on the person's other devices, and here after a reload.
     async function sayRead(id, seq, failed) {
+        const { saying, behind } = S;
+        const over = () => {
+            saying.set(id, saying.get(id) - 1);
+            return !saying.get(id) && saying.delete(id) && behind.delete(id);
+        };
+        if (!failed) saying.set(id, (saying.get(id) || 0) + 1);
         try {
             await api(`/chat/conversations/${encodeURIComponent(id)}/read`, { method: 'POST', body: JSON.stringify({ seq }) });
         } catch (e) {
-            if (failed >= AGAIN_TIMES || (e && e.status && e.status < 500 && e.status !== 429)) return;
+            if (failed >= AGAIN_TIMES || (e && e.status && e.status < 500 && e.status !== 429)) { over(); return; }
             const { me } = S;
             setTimeout(() => {
                 const c = conv(id);
                 if (c && S.me === me && c.last_read_seq === seq) sayRead(id, seq, failed + 1);
+                else over();
             }, later(failed + 1));
+            return;
         }
+        if (over() && saying === S.saying && conv(id)) askSoon(id, LIST_REFRESH_MS);
     }
 
     // ------------------------------------------------------------------ live updates
@@ -995,14 +1074,20 @@
     // Something was said or changed in a conversation (``what``: as askSoon). On the screen it is read at once, else
     // after a wait. One this page does not know is in the list the server answers.
     function changed(id, inRoom, what) {
-        if (!conv(id)) { if (!inRoom) refreshListSoon(); return; }
+        const read = () => readChanged(id, what).then((ok) => { if (!ok && holds(id)) askSoon(id, later(1), what); });
+        if (!conv(id)) {
+            if (!inRoom) refreshListSoon();
+            // A group deleted for oneself on another device while its window is open here.
+            if (holds(id)) read();
+            return;
+        }
         const wait = shownIn(id) ? 0 : spread(id);
         if (wait || !holds(id)) {
             if (!inRoom || holds(id)) askSoon(id, wait, what);
             return;
         }
         const { loaded } = S.threads.get(id);
-        readChanged(id, what).then((ok) => { if (!ok && conv(id)) askSoon(id, later(1), what); });
+        read();
         // Its numbers and last line come with its messages, but not with one message, nor before the first answer.
         if (!inRoom && (!loaded || (what !== NEW && what !== ALL))) askSoon(id, Math.max(LIST_REFRESH_MS, spread(id)));
     }
@@ -1021,21 +1106,29 @@
 
     // Shown in front of the person (static/js/live.js, inFront).
     function visibleIn(id) {
-        if (window.Live ? !window.Live.inFront() : document.hidden) return false;
+        return !!viewOf(id);
+    }
+
+    // The window that shows it there; true for the page's own before it is drawn, null for none.
+    function viewOf(id) {
+        if (window.Live ? !window.Live.inFront() : document.hidden) return null;
         const rooms = document.getElementById('rooms-section');
         // A room's page drawn again leaves the view it had behind: what comes into that one nobody has seen.
         if (S.channelView && S.channelView.id === id && S.channelView.root.isConnected
-            && rooms && rooms.classList.contains('active')) return true;
-        if (S.floatView && S.floatView.id === id && !S.float.minimized) return true;
+            && rooms && rooms.classList.contains('active')) return S.channelView;
+        if (S.floatView && S.floatView.id === id && !S.float.minimized) return S.floatView;
         const page = document.getElementById('chats-section');
-        return !!(page && page.classList.contains('active') && S.activeId === id);
+        if (!page || !page.classList.contains('active') || S.activeId !== id) return null;
+        return [...S.views].find((v) => v.id === id && v !== S.floatView && v !== S.channelView) || true;
     }
 
-    // In front of the person with what was said in it: nothing in it is new. Not while its messages are on their way,
-    // nor when they could not be read.
+    // In front of the person with what was said in it, at its end: nothing in it is new. Not while its messages are on
+    // their way, nor when they could not be read, nor for somebody who reads further up: what comes then stands below
+    // what they see, and is new until they go there.
     function readIn(id) {
         const t = S.threads.get(String(id));
-        return !!(t && t.loaded) && visibleIn(id);
+        const view = t && t.loaded ? viewOf(id) : null;
+        return !!view && view.stuckToBottom !== false;
     }
 
     function showTyping(id, userId) {
@@ -4535,6 +4628,9 @@
         S.heard = new Map();
         S.asking.forEach((q) => clearTimeout(q.timer));
         S.asking = new Map();
+        S.saying = new Map();
+        S.behind = new Set();
+        S.unseen = new Set();
         S.typing.forEach((m) => m.forEach((t) => clearTimeout(t)));
         S.typing = new Map();
         S.activeId = null;
@@ -4603,8 +4699,9 @@
         new Set(shown).forEach((id) => {
             if (!id || !visibleIn(id)) return;
             askWaiting(id);
-            markRead(id);
+            if (readIn(id)) markRead(id);
         });
+        askLeft();
     }
     document.addEventListener('visibilitychange', cameBack);
     window.addEventListener('focus', cameBack);

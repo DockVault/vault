@@ -348,7 +348,7 @@ ctx.apiRequest = (path, o) => (path === '/chat/conversations' ? new Promise((yes
     : before(path, o));
 on('dockvault:chat-invitation');
 await rest();
-answers[C1] = group(C1, 9, 7, 6, 1);
+answers[C1] = group(C1, 9, 7, 6, 1, { last_message_at: '2026-12-03T10:00:00Z' });
 on('dockvault:chat', { chat_event: 'members', conversation_id: C1, actor_id: 'p1' });
 await rest();
 late[0]({ conversations: [group(C2, 9, 6, 6, 0)], invitations: [] });
