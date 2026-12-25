@@ -1,7 +1,8 @@
 """The offer of a passkey after a sign-in with a password (app/core/passkey_offer.py).
 
     POST /users/me/passkeys/offer   the page asks once, right after a sign-in: {"offer": false}, or {"offer": true,
-                                    "ticket": "..."}, the ticket standing in for the password at the registration.
+                                    "ticket": "...", "origin": "https://..."}: the ticket stands in for the password
+                                    at the registration, and a passkey can be made at that address alone.
     PUT /users/me/passkeys/offer    what became of the card. {"became": "shown", "ticket": "..."}: it is on the screen.
                                     {"became": "later"}: "Not now". {"became": "never"}: "Don't ask again".
 
@@ -24,7 +25,7 @@ from sqlalchemy.orm import Session
 from app.api.managed_settings_router import limit_statements
 from app.api.route import api_router
 from app.api.user_management_api import get_current_user
-from app.core import passkey_offer, webauthn_challenges
+from app.core import passkey_offer, public_url, webauthn_challenges
 from app.core.active_factors import active_factors
 from app.core.database import get_db
 from app.core.models import User, UserPreference
@@ -77,7 +78,8 @@ def offer_a_passkey(request: Request, current_user: User = Depends(get_current_u
     try:
         if not passkey_offer.first_ask(claims["sign_in_id"]):
             return NOTHING
-        return {"offer": True, "ticket": passkey_offer.give(current_user.id, session_hash, two_kinds=two_kinds)}
+        return {"offer": True, "origin": public_url.expected_origin(),
+                "ticket": passkey_offer.give(current_user.id, session_hash, two_kinds=two_kinds)}
     except webauthn_challenges.Unavailable:
         return NOTHING
 

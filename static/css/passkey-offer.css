@@ -1,0 +1,38 @@
+/* "Sign in with one touch next time" (static/js/passkey-offer.js): a card in the page's own flow under the top bar,
+   over both skins and both themes. It lies over nothing and scrolls away with the page. */
+
+.passkey-offer {
+    display: flex; align-items: center; gap: .75rem 1rem; padding: .75rem 1.25rem;
+    background: color-mix(in srgb, var(--brand-secondary) 7%, var(--surface-0));
+    border-bottom: 1px solid color-mix(in srgb, var(--brand-secondary) 30%, var(--line, var(--surface-3)));
+    color: var(--text-primary); font-size: var(--text-sm); line-height: 1.45;
+}
+.passkey-offer[hidden] { display: none; }
+/* One thing at a time: a notice the person has to read comes first, and the encryption key's line comes after. */
+.notice-banners:not(:empty) ~ .passkey-offer { display: none; }
+.passkey-offer:not([hidden]) ~ .key-line { display: none; }
+
+.passkey-offer-tile {
+    display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+    width: 40px; height: 40px; border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--brand-secondary) 16%, transparent);
+    color: var(--brand-on-tint, var(--brand-strong));
+}
+.passkey-offer-tile .icon { width: 22px; height: 22px; }
+.passkey-offer-words { flex: 1 1 20rem; min-width: 0; }
+.passkey-offer-words p { margin: 0; max-width: none; }
+.passkey-offer-title { margin: 0; font-size: var(--text-base); font-weight: 600; line-height: 1.4; }
+.passkey-offer-small { color: var(--text-secondary); font-size: var(--text-xs); }
+.passkey-offer-said:empty { display: none; }
+.passkey-offer-said { font-weight: 600; }
+.passkey-offer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; flex: 0 0 auto; }
+
+@media (max-width: 860px) {
+    .passkey-offer { flex-wrap: wrap; align-items: flex-start; padding: .85rem 1rem; }
+    .passkey-offer-words { flex: 1 1 0; }
+    .passkey-offer-actions { flex-basis: 100%; }
+}
+@media (max-width: 640px) {
+    /* A thumb's height, and the three beside each other where they fit. */
+    .passkey-offer-actions .btn { min-height: 40px; flex: 1 1 auto; justify-content: center; }
+}

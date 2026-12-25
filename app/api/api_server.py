@@ -15760,9 +15760,10 @@ async def passkey_register_options(
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
     _count_a_try_at_a_passkey(user)
-    from_offer = (pending is None and body.offer_ticket is not None
-                  and _passkey_offer_stands_in(db, user, request, body.offer_ticket))
-    if from_offer:
+    # From the card after a sign-in. Its ticket stands in for the proof; where it is over, the proof is asked as at any
+    # registration, and the passkey is still the one the card promised: used, and not asked for after the password.
+    from_offer = pending is None and body.offer_ticket is not None
+    if from_offer and _passkey_offer_stands_in(db, user, request, body.offer_ticket):
         hash_slots.let_go()                        # the sign-in a moment ago is the proof: no password is checked
     elif pending is None:
         await _hash_off_the_loop(_passkey_first_proof, db, user, request, body.current_password)

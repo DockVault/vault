@@ -67,10 +67,10 @@ window.KeyReminder = (function () {
         SideMenu.above('key-line', () => { line.hidden = !wanted; measure(); }, { now });
     }
 
-    // A page that fills the window (the chat) leaves the line its height.
+    // A page that fills the window (the chat) leaves what stands under the bar its height: this line, or the offer of
+    // a passkey (static/js/passkey-offer.js).
     function measure() {
-        const line = $('key-line');
-        const height = line ? line.offsetHeight : 0;
+        const height = ['key-line', 'passkey-offer'].reduce((sum, id) => sum + ($(id) ? $(id).offsetHeight : 0), 0);
         document.documentElement.style.setProperty('--key-line-height', height + 'px');
     }
 
@@ -121,7 +121,10 @@ window.KeyReminder = (function () {
     if ($('key-line-set-up')) $('key-line-set-up').addEventListener('click', setUp);
     if ($('key-line-not-now')) $('key-line-not-now').addEventListener('click', notNow);
     window.addEventListener('storage', (e) => { if (e.key === HIDDEN_KEY && state === 'missing') draw(); });
-    if (window.ResizeObserver && $('key-line')) new ResizeObserver(measure).observe($('key-line'));
+    if (window.ResizeObserver) {
+        const sizes = new ResizeObserver(measure);
+        ['key-line', 'passkey-offer'].forEach((id) => { if ($(id)) sizes.observe($(id)); });
+    }
     if ($('key-line') && $('chats-section') && $('rooms-section')) {
         const opened = new MutationObserver(overConversation);
         ['chats-section', 'rooms-section'].forEach((id) => opened.observe($(id),

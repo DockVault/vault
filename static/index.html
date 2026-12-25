@@ -50,6 +50,8 @@
     <link rel="stylesheet" href="/static/css/key-reminder.css?v=20261228a" integrity="sha384-5iJYG+7LJJMy8I/oGawvIGSWgIk4bYwHCPmn9nPY0EBLq+YPCG6VdWJGsHCsimkM">
     <!-- "Set up your encryption key", a window with steps (static/js/key-window.js). -->
     <link rel="stylesheet" href="/static/css/key-window.css?v=20261228a" integrity="sha384-h3Dtg8j32OEX/XZk99U2FuSWPb2sTDIZ8BomGLZZ+ayQCQbvT2JmPsQ3KGQumzd7">
+    <!-- "Sign in with one touch next time" (static/js/passkey-offer.js). -->
+    <link rel="stylesheet" href="/static/css/passkey-offer.css?v=20261225a" integrity="sha384-qtj9GWqLCpqQ/irFkJRagszsDSQIXs+X+F/UmLBSf8S5cihPgs/rZ1/GjDvpRLd0">
     <!-- The account menu (static/js/account-menu.js). -->
     <link rel="stylesheet" href="/static/css/account-menu.css?v=20261228a" integrity="sha384-7wkUDaMwz8gWf26mxooQHaONpNLzMfaMwNesPozUULOdDqElcnr+HsnM2k6pNLkp">
     <!-- A person's own groups on the Vaults page (static/js/vault-groups.js). -->
@@ -94,6 +96,7 @@
         <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
         <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
         <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v5h5"/></symbol>
+        <symbol id="i-fingerprint" viewBox="0 0 24 24"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/></symbol>
         <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.5 12.5 7-7"/><path d="m17.5 5.5 2 2"/><path d="m14.5 8.5 2 2"/></symbol>
         <symbol id="i-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
         <symbol id="i-hard-drive" viewBox="0 0 24 24"><line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/></symbol>
@@ -511,6 +514,23 @@
                 </div>
             </div>
         </nav>
+
+        <!-- After a sign-in with the password: a passkey for this device (static/js/passkey-offer.js). Before the
+             line below, so that only one of the two shows. -->
+        <div id="passkey-offer" class="passkey-offer" role="region" aria-labelledby="passkey-offer-title" hidden>
+            <span class="passkey-offer-tile"><svg class="icon" aria-hidden="true"><use href="#i-fingerprint"/></svg></span>
+            <div class="passkey-offer-words">
+                <p class="passkey-offer-title" id="passkey-offer-title">Sign in with one touch next time</p>
+                <p>Your fingerprint, your face or this device's PIN replaces your password here. Your password still works.</p>
+                <p class="passkey-offer-small">Only on your own computer or phone.</p>
+                <p class="passkey-offer-said" id="passkey-offer-said" role="status"></p>
+            </div>
+            <div class="passkey-offer-actions">
+                <button type="button" class="btn btn-primary btn-sm" id="passkey-offer-set-up">Set it up</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="passkey-offer-not-now">Not now</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="passkey-offer-never">Don't ask again</button>
+            </div>
+        </div>
 
         <!-- "Your encryption key is not set up yet" (static/js/key-reminder.js). Under the top bar, so nothing that
              hangs from the bar moves; hidden while a notice to read stands above the bar (notice-banner.js). -->
@@ -4985,11 +5005,12 @@
     <script src="/static/js/client_task_admin.js?v=20261228a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
     <script src="/static/js/key-window.js?v=20261228a" integrity="sha384-f7JuMjYLPoGReIcnUIlFOPe98f5/oPs4hknxuZUtfvkyYXxZ4wfU9AarqRsGtW92"></script>
     <script src="/static/js/key-set-up.js?v=20261228a" integrity="sha384-N49mj4F3vhx0LuzJs6g3jHRsj40uD8cgIXTK8m3gaecluMIbW/0XaWOlxBEXdwpw"></script>
-    <script src="/static/js/key-reminder.js?v=20261228a" integrity="sha384-dt6dYINilrlbeGZEpgyfPLAti6ZToxzdB3ApZ0CC2kt9MlmZhmsF9gH4WemJ4usi"></script>
+    <script src="/static/js/passkey-offer.js?v=20261225a" integrity="sha384-p6dqYxAzaW3GkeeuWMjbbTwy8ggwK+zP6SDvFFxvgc4mPbVyrLnbvD+uooIwCt/B"></script>
+    <script src="/static/js/key-reminder.js?v=20261228a" integrity="sha384-+UxSyhx+WuoLXtXryEQjROJtOmS0lfgM6aoQFX9fGk3yVDnOeQeXKkst662WkcLn"></script>
     <!-- What the page has in place of a vault's password; app.js uses it as it loads. -->
     <script src="/static/js/vault-receipts.js?v=20261226a" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
     <script src="/static/js/side-menu.js?v=20261226a" integrity="sha384-OH+uNCxqkQ/8/6xkaI2ywoDkG5pYM3xPhndrQvjqOVAhLx3BZxUqNdoL1nHH0MdA"></script>
-    <script src="/static/js/app.js?v=20261228a" integrity="sha384-uXFRrF8ygAPXAAn4607ObwABh/rRwXWMNkcbxGGICF4J+Sqb2S8kQCwP/wD195/2"></script>
+    <script src="/static/js/app.js?v=20261228a" integrity="sha384-5flF2cAFqXGMRxSjJdpiZ1iqUVqX04//N/ijMJDp1KLiZ0oXCHwm9zZKggCgeP0A"></script>
     <script src="/static/js/follow.js?v=20261228a" integrity="sha384-mswvtxgQU/AkiGE0lGoHQH0NjmvbjvT83zT5zB/FoFUxzAqHSS/BhfofMnsA89Mx"></script>
     <script src="/static/js/dashboard-actions.js?v=20261228a" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
     <script src="/static/js/session-watch.js?v=20261228a" integrity="sha384-L2hnPmYmDJQTOdukGLd4AUXumhOXTJ0UlxNVrh5yPdDEh5R5NUyga5XTayB1pjuP"></script>

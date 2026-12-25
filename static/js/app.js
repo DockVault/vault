@@ -3226,6 +3226,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
 
         // The changes only this browser can make to the account's stored data (static/js/client_tasks.js).
         clientTasksAt('sign-in');
+        window.PasskeyOffer?.afterSignIn();
 
     } catch (error) {
         console.error('Login error:', errorKind(error));
@@ -5848,6 +5849,7 @@ function logout(how, reason) {
     // same tab, and stop the unread-count poll.
     resetNotifications();
     window.KeyReminder?.reset();
+    window.PasskeyOffer?.reset();
     window.VaultGroups?.reset();
 
     // Tear down any open vault session + its watchers.
@@ -32303,6 +32305,7 @@ async function enterAuthedSession() {
 
     // The changes only this browser can make to the account's stored data (static/js/client_tasks.js).
     clientTasksAt('sign-in');
+    window.PasskeyOffer?.afterSignIn();
 }
 
 // Pull the current user's server-saved UI preferences and apply them, so their

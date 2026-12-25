@@ -55,7 +55,7 @@ class Offered:
 
     def __init__(self, monkeypatch, *, offers=True, totp=False, **user):
         from app.api import passkey_offer_router, user_management_api
-        from app.core import webauthn_settings
+        from app.core import public_url, webauthn_settings
         from app.core.models import UserPreference
         self.patch = monkeypatch
         self.person = _user(**user)
@@ -67,6 +67,7 @@ class Offered:
         monkeypatch.setitem(self.S.app.dependency_overrides, user_management_api.get_current_user, lambda: self.person)
         monkeypatch.setitem(self.S.app.dependency_overrides, passkey_offer_router.get_db, lambda: self.h.db)
         monkeypatch.setattr(passkey_offer_router, "limit_statements", lambda db: None)
+        monkeypatch.setattr(public_url, "link_base", lambda: ORIGIN)
         monkeypatch.setattr(webauthn_settings, "offers", lambda: offers)
         monkeypatch.setattr(webauthn_settings, "passkeys_can_be_made", lambda: True)
 
@@ -110,7 +111,7 @@ class Offered:
 def test_the_password_alone_goes_on_signing_in_after_the_offer_was_taken(monkeypatch):
     o = Offered(monkeypatch)
     offer = o.ask()
-    assert offer["offer"] is True and set(offer) == {"offer", "ticket"}
+    assert offer["offer"] is True and set(offer) == {"offer", "ticket", "origin"} and offer["origin"] == ORIGIN
     status, started = o.begin(offer["ticket"])                               # no password, no code
     assert status == 200, started
     asked_of_the_device = started["options"]["publicKey"]["authenticatorSelection"]
@@ -251,6 +252,19 @@ def test_behind_the_welcome_tour_the_ticket_waits_and_from_the_card_on_it_ends_s
     ticket = o.ask(sign_in="three")["ticket"]
     o.cache.now = 30 * 60 + 1
     assert o.begin(ticket)[0] == 400
+
+
+def test_with_the_ticket_over_the_password_is_asked_and_the_passkey_is_the_one_that_was_offered(monkeypatch):
+    o = Offered(monkeypatch)
+    ticket = o.ask()["ticket"]
+    o.cache.now = 31 * 60
+    assert o.begin(ticket)[0] == 400
+    assert o.begin(ticket, current_password="not it")[0] == 400
+    status, started = o.begin(ticket, current_password="pw")
+    assert status == 200 and started["options"]["publicKey"]["authenticatorSelection"]["residentKey"] == "required"
+    status, shown = o.finish(started)
+    assert status == 201 and shown["asked_after_password"] is False
+    assert o.factors().owed_after_password is False
 
 
 def test_an_authenticator_set_up_since_is_asked_for(monkeypatch):
