@@ -4469,6 +4469,7 @@ let _stepUpAsks = 0;       // which step-up was asked for last: one asked for ea
 function _stepUpSettle(receipt) {
     const r = _stepUpResolve;
     _stepUpResolve = null;
+    if (receipt && window.SessionWatch) SessionWatch.proofGiven();
     if (r) r(receipt);
 }
 
@@ -4540,6 +4541,7 @@ async function requestStepUpReceipt(action, methods) {
         if (asked !== _stepUpAsks) return null;
         said = tried.message;
     }
+    if (window.SessionWatch) SessionWatch.proofAsked();    // unanswered, only a press keeps the session going
     return new Promise((resolve) => {
         _stepUpResolve = resolve;
         _buildStepUpBody(action, list, said);
@@ -5067,7 +5069,7 @@ function _tellOtherTabsRenewed(previousToken, newToken) {
     } catch (_) {}
 }
 
-// A renewal in a call refused by a rule of the sign-in (static/js/session-watch.js, callRefused): the other tabs of
+// A quiet renewal refused by a rule of the sign-in (static/js/session-watch.js, quietRefused): the other tabs of
 // the session are told, with the vault's sentence, so that none offers "Stay signed in" (it would be refused the same
 // way) and each says that sentence when the session ends. The message carries the token's tail, not the token.
 function _tellOtherTabsRefused(token, sentence) {
@@ -5319,7 +5321,7 @@ function _reasonCode(reason) {
 
 // The refusals of a renewal by a rule of the sign-in or of renewing it (its limit, a second factor now needed, a
 // passkey now required, the identity provider), not by the account itself (locked, made inactive) nor for a session
-// that has ended. In a call, only such a refusal lets the session run to its own end (static/js/session-watch.js).
+// that has ended. Asked for quietly, only such a refusal lets the session run to its own end (session-watch.js).
 const RENEWAL_RULE_REASONS = new Set([
     'administrator_password', 'passkey_alone', 'passkey_required', 'renewal_limit', 'second_factor_needed',
     'not_renewable', 'provider_unlinked', 'provider_again', 'provider_off', 'provider_only', 'provider_only_link',
@@ -5535,6 +5537,9 @@ function logout(how, reason) {
     if (!asked && window.Chat && typeof window.Chat.unsent === 'function') {
         try { unsent = window.Chat.unsent(); } catch (_) {}
     }
+    // Whoever was writing as the session ended by itself has it once more on the page that ended (static/js/kept-text.js).
+    const written = window.KeptText ? KeptText.take(replaceAfter && !asked
+        && (_reasonCode(reason) === 'ran_out' || _refusedByARenewalRule(reason))) : [];
     // And what Your account was still saving (static/js/account-saves.js), but for the new password itself, which is
     // what ended the session.
     const unsaved = !asked && !!window.AccountSaves
@@ -5784,6 +5789,10 @@ function logout(how, reason) {
     _pageEnded = true;
     queueMicrotask(_removeSignedInPage);
     const said = typeof reason === 'string' ? reason : (asked && stillHere ? STILL_SIGNED_IN_ELSEWHERE : '');
+    if (written.length) {
+        const read = KeptText.show(written);        // the page stays until they are read
+        signOutOver = Promise.all([signOutOver, read]).then(([address]) => address);
+    }
     if (replaceAfter) {
         _replacePageAfterSignOut(signOutOver, said, mode === SIGN_OUT_TOLD, asked, unsent, stopped, unsaved);
     }

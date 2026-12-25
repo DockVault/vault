@@ -1,9 +1,9 @@
 /*
  * What live updates show outside the page they are about: the numbers in the side menu, their sum where the menu does
- * not show, one short line for something new, and its sound; whether a person is there at all (inFront, there), and
- * which of the browser's tabs a call rings in (ring). The pages that count (static/js/chat.js, static/js/rooms.js,
- * static/js/compliance.js) say what the server last answered; nothing here counts by itself, and nothing here asks
- * the server.
+ * not show, one short line for something new, and its sound; whether a person is there at all (inFront, there) and
+ * works in the vault (working), and which of the browser's tabs a call rings in (ring). The pages that count
+ * (static/js/chat.js, static/js/rooms.js, static/js/compliance.js) say what the server last answered; nothing here
+ * counts by itself, and nothing here asks the server.
  */
 (function () {
     'use strict';
@@ -61,6 +61,7 @@
         flash(null);
         ring(false);
         someone = false;
+        handAt = 0;
         pointed = false;
         front();
     }
@@ -158,6 +159,27 @@
     // in a call also while they work in a window beside it.
     function there() { return atHand() || (document.visibilityState === 'visible' && talking.size > 0); }
 
+    // Whether somebody works in the vault here: signed in, the page shows and has the keys, and a hand did something in
+    // it as lately as above. The session warning renews for them without a question (static/js/session-watch.js), so
+    // this asks for more than being at hand: neither a call nor a sound, neither a page just opened nor one the system
+    // gave the focus shows a hand. handLately: the hand alone, wherever the keys are now. ``most``: no longer ago than
+    // that, in ms.
+    let handAt = 0;
+
+    function handLately(most) {
+        const since = Date.now() - handAt;
+        return someone && since >= 0 && since < Math.min(lasts(), most > 0 ? most : Infinity);
+    }
+
+    function working(most) {
+        return handLately(most) && document.visibilityState === 'visible' && document.hasFocus();
+    }
+
+    function byHand() {
+        handAt = Date.now();
+        used();
+    }
+
     function used() {
         const lately = usedLately();
         usedAt = Date.now();
@@ -179,7 +201,7 @@
     // A call rang on this page and nobody answered it (static/js/calls.js): nobody is there, from now until the page
     // is used again, so what the call leaves in an open conversation is not taken for read.
     function nobody() {
-        usedAt = 0;
+        usedAt = handAt = 0;
         turned();
     }
 
@@ -195,12 +217,12 @@
     // Only what a person did (isTrusted): a click or a text put in by a script is none. The focus says nothing, as the
     // page moves it by itself, for one when a conversation is drawn anew.
     ['keydown', 'pointerdown', 'wheel', 'click', 'input'].forEach((type) => {
-        window.addEventListener(type, (event) => { if (event.isTrusted) used(); }, { capture: true, passive: true });
+        window.addEventListener(type, (event) => { if (event.isTrusted) byHand(); }, { capture: true, passive: true });
     });
     window.addEventListener('pointermove', (event) => {
         if (!event.isTrusted) return;
         const at = `${event.screenX},${event.screenY}`;
-        if (pointer !== null && pointer !== at) used();
+        if (pointer !== null && pointer !== at) byHand();
         pointer = at;
     }, { capture: true, passive: true });
     window.addEventListener('focus', () => { used(); turned(); });
@@ -460,8 +482,8 @@
     window.addEventListener('pagehide', () => { hold(FRONT, false); });
 
     window.Live = {
-        setCount, mark, named, badge, inFront, there, nobody, point, pointing: () => pointed, news, seen, away, oneNew,
-        flash,
+        setCount, mark, named, badge, inFront, there, working, handLately, nobody, point, pointing: () => pointed, news,
+        seen, away, oneNew, flash,
         reset, chime, inCall, ring, soundOn, setSound,
     };
 })();

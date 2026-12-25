@@ -35034,6 +35034,15 @@ def _session_renewal_limit(db) -> timedelta:
 RENEWAL_CLAIMS = ("amr", "mfa_at", "auth_time", "sign_in_id", "idp")
 
 
+def _stay_until(db, auth_time: int) -> int:
+    """Until when renewals may keep the sign-in of ``auth_time`` going, in seconds: its renewal limit, and on the
+    administration on demand no later than the run. Written on each token (``stay_until``) for the page alone, which
+    says some minutes before that the sign-in ends (static/js/session-watch.js). It decides nothing here: every
+    renewal is judged anew (_renewal_terms), also when the limit was changed meanwhile."""
+    from app.core import admin_run
+    return int(admin_run.cap(datetime.fromtimestamp(auth_time, tz=timezone.utc) + _session_renewal_limit(db)).timestamp())
+
+
 def _new_sign_in_id() -> str:
     """A random id for one sign-in, minted when the person signs in and kept by every renewal of it
     (RENEWAL_CLAIMS). A page tells by it a renewal of its own sign-in from a new sign-in of the same person:
@@ -35079,9 +35088,11 @@ def _renewal_terms(db, user, old: dict, now: datetime = None):
     return auth_time, admin_run.cap(min(now + timeout, limit_end))
 
 
-def _renewed_token(user, old: dict, session_token: str, auth_time: int, expires_at: datetime, now: datetime = None) -> str:
+def _renewed_token(user, old: dict, session_token: str, auth_time: int, expires_at: datetime, now: datetime = None,
+                   stay_until: int = None) -> str:
     """The token of a renewed session: the one place a renewal mints one. The identity claims of the old
-    token travel unchanged (RENEWAL_CLAIMS); auth_time is the original sign-in."""
+    token travel unchanged (RENEWAL_CLAIMS); auth_time is the original sign-in, and stay_until says until when it may
+    be kept going now (_stay_until)."""
     now = now or datetime.now(timezone.utc)
     claims = {"sub": str(user.id), "username": user.username, "session_token": session_token,
               "is_temporary": False}
@@ -35089,6 +35100,8 @@ def _renewed_token(user, old: dict, session_token: str, auth_time: int, expires_
         if carried in old:
             claims[carried] = old[carried]
     claims["auth_time"] = auth_time
+    if stay_until is not None:
+        claims["stay_until"] = stay_until
     return create_access_token(data=claims, expires_delta=expires_at - now)
 
 

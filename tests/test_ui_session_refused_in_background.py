@@ -211,7 +211,7 @@ def test_a_session_ended_on_the_server_at_the_end_of_its_count_says_it_ended(pag
     held = _hold_the_warnings_check(page)
     # Ended on the server, and the count on this device reaches zero: the warning's check is held on its way.
     _end_on_the_server(page)
-    page.evaluate("() => SessionWatch.armAt(Date.now() + 1000)")
+    page.evaluate("() => { Live.nobody(); SessionWatch.armAt(Date.now() + 1000); }")
     _until_held(page, held, 10)
     # A poll's refusal arrives first, saying the session was ended: not that it ran out. The warning's check then
     # comes back refused on the same page, its sign-out held: it signs nothing out again, so the reason stays and

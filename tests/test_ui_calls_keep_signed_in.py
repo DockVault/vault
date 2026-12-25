@@ -49,7 +49,7 @@ WATCH = """() => {
 }"""
 
 # The session's end a minute and a half second away: its warning point comes at once.
-WARN = "() => SessionWatch.armAt(Date.now() + 60500)"
+WARN = "() => { Live.nobody(); SessionWatch.armAt(Date.now() + 60500); }"
 
 
 def _stored(page: Page):
@@ -151,10 +151,10 @@ def test_a_refusal_in_a_call_lets_the_call_carry_on_to_the_sessions_end(media_br
         p.evaluate(WATCH)
     # One end for both tabs, as the same session has. The second tab's dialog opens at the warning point; then the
     # tab in the call reaches it.
-    end = a.evaluate("() => Date.now() + 60500")
-    a2.evaluate("t => SessionWatch.armAt(t)", end)
+    end = a.evaluate("() => { Live.nobody(); return Date.now() + 60500; }")
+    a2.evaluate("t => { Live.nobody(); SessionWatch.armAt(t); }", end)
     expect(a2.locator("#session-expiry-modal.active")).to_be_visible(timeout=10000)
-    a.evaluate("t => SessionWatch.armAt(t)", end)
+    a.evaluate("t => { Live.nobody(); SessionWatch.armAt(t); }", end)
     # A notice over the call, not a dialog, says when the sign-in ends and why.
     notice = a.locator("#session-call-notice")
     expect(notice).to_be_visible(timeout=10000)

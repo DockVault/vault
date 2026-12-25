@@ -4872,8 +4872,24 @@
             || Array.from(S.threads.values()).some((t) => t.messages.some((m) => m._local));
     }
 
+    // The texts behind that answer, each with where it belongs: for whoever writes as the session ends by itself
+    // (static/js/kept-text.js), who copies them from the page that ended. Read before reset.
+    function unsentTexts() {
+        const texts = [];
+        const add = (id, text) => {
+            if (text && text.trim()) texts.push({ from: `Message: ${titleOf(conv(id) || {})}`, text });
+        };
+        S.drafts.forEach((d, id) => {
+            if ((conv(id) || {}).closed) return;
+            add(id, d.text);
+            if (editChanged(d)) add(id, d.edit.text);
+        });
+        S.threads.forEach((t, id) => t.messages.forEach((m) => { if (m._local) add(id, m.text); }));
+        return texts;
+    }
+
     window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel,
-        visibleIn, readIn, unsent, lost, _state: S,
+        visibleIn, readIn, unsent, unsentTexts, lost, _state: S,
         _acts: { send, editMessage, deleteMessage, emptied, loadThread, askSoon, markRead, openConversation } };
 
     // ------------------------------------------------------------------ for the search box (static/js/search.js)

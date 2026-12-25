@@ -36,7 +36,7 @@ def test_a_request_refused_during_this_tabs_renewal_is_sent_again_with_the_new_t
         held.append((route, route.fetch()))
 
     page.route("**/auth/session/extend", hold)
-    page.evaluate("() => SessionWatch.armAt(Date.now() + 61000)")
+    page.evaluate("() => { Live.nobody(); SessionWatch.armAt(Date.now() + 61000); }")
     expect(page.locator("#session-expiry-modal.active")).to_be_visible(timeout=10000)
     page.click("#session-stay")
     for _ in range(100):

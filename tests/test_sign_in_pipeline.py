@@ -356,11 +356,13 @@ def test_a_finished_token_carries_the_claims_it_always_did_plus_the_proofs(quiet
     assert signed.user is user and signed.is_temporary is False
     # Minted on a combined surface, with no audience (app/core/surfaces.py), as every release before audiences.
     assert set(claims) == {"sub", "username", "session_token", "is_temporary", "amr", "auth_time", "sign_in_id",
-                           "exp", "iat"}
+                           "stay_until", "exp", "iat"}
     assert claims["sub"] == str(user.id) and claims["username"] == "alice"
     assert claims["session_token"] == "sess-1" and claims["is_temporary"] is False
     assert claims["amr"] == ["pwd"]
     assert abs(claims["auth_time"] - datetime.now(timezone.utc).timestamp()) < 60
+    # Until when renewals may keep it going: a day by default (static/js/session-watch.js says so in time).
+    assert claims["stay_until"] == claims["auth_time"] + 24 * 3600
     # mfa_at only when two kinds were present; idp only for a single sign-on.
     _, claims = _complete(user, ["pwd", "totp"], quiet_records)
     assert claims["amr"] == ["pwd", "totp"] and abs(claims["mfa_at"] - datetime.now(timezone.utc).timestamp()) < 60
@@ -413,6 +415,7 @@ def test_a_temporary_credential_tells_its_owner_and_keeps_the_default_token_life
     user = _user()
     signed, claims = _complete(user, ["pwd"], quiet_records, is_temporary=True, temp_username="temp_abc")
     assert signed.is_temporary is True and claims["is_temporary"] is True and claims["amr"] == ["pwd"]
+    assert "stay_until" not in claims, "a temporary credential's session is never kept going"
     ((ids, ntype, kw),) = quiet_records["notices"]
     assert ids == [str(user.id)] and ntype == "temp_login" and "temp_abc" in kw["body"]
     assert quiet_records["emails"] == []

@@ -869,8 +869,9 @@ docker exec -i vault python -m app.core.host_operator settings set < rules.json
 
   - The password rules: `password_min_length`, `require_uppercase`, `require_lowercase`, `require_numbers` and
     `require_special`.
-  - How long a sign-in lasts: `session_timeout`, in minutes, and `session_renewal_max_hours`, how long "Stay signed in"
-    can keep one going; 0 for the deployment's own.
+  - How long a sign-in lasts: `session_timeout`, in minutes, about how long a page stays signed in with nobody using
+    it, and `session_renewal_max_hours`, how long work in the vault, a call or "Stay signed in" can keep one sign-in
+    going; 0 for the deployment's own.
   - The second factor: `mfa_mode` (`optional` or `required`), `mfa_required_group_ids` and `mfa_required_user_ids` (the
     departments and people it is required of when it is optional), `mfa_allowed_methods`, `mfa_email_code_ttl_minutes`,
     and for SFTP `mfa_sftp_policy` (`allow` or `temp_credential_only`).
@@ -1031,8 +1032,8 @@ From 0.40.0 a person can turn on notices of missed calls and new messages for ea
 **Notices and sounds**), so a phone shows them while the vault's page is closed or in the background. Nothing is
 sent until a person turns notices on for a device. Notices reach that device for up to the **Stay signed in for at
 most** limit (24 hours by default) after the person signed in on it, also with the vault closed, and without names
-once the sign-in has ended: while it lasts (until its session times out, and longer each time the person chooses
-**Stay signed in** when an open page warns that the session ends) a notice says who wrote or called (or nobody, where
+once the sign-in has ended: while it lasts (until its session times out, and longer each time an open page renews it
+for somebody who works in it, or the person chooses **Stay signed in** when it asks) a notice says who wrote or called (or nobody, where
 the person hides names); after it, every notice says only what happened ("New message", "Missed call") and opens the
 vault, which asks to sign in. Signing out stops them on that device at once, and so does an administrator ending the
 person's sessions, a password change, a lock or deactivation of the account, and the switch below. A notice never

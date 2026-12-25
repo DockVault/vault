@@ -56,7 +56,7 @@ def test_the_warning_focuses_nothing_can_be_dismissed_and_stay_renews_the_token(
     _login(page, person)
     old = _stored_token(page)
     assert old
-    page.evaluate("() => SessionWatch.armAt(Date.now() + 63000)")
+    page.evaluate("() => { Live.nobody(); SessionWatch.armAt(Date.now() + 63000); }")
     modal = page.locator("#session-expiry-modal.active")
     expect(modal).to_be_visible(timeout=10000)
     seconds = int(page.locator("#session-expiry-seconds").inner_text())
@@ -81,7 +81,7 @@ def test_the_warning_focuses_nothing_can_be_dismissed_and_stay_renews_the_token(
     assert new and new != old
     renewed = tab_session(page)                          # the session as the browser holds it now: its cookie too
     # Closing the warning with Escape counts as staying too: a person who dismisses it is present.
-    page.evaluate("() => SessionWatch.armAt(Date.now() + 61000)")
+    page.evaluate("() => { Live.nobody(); SessionWatch.armAt(Date.now() + 61000); }")
     expect(modal).to_be_visible(timeout=10000)
     with page.expect_request(lambda r: r.url.endswith("/auth/session/extend") and r.method == "POST"):
         page.keyboard.press("Escape")
@@ -116,7 +116,7 @@ def test_only_the_person_closing_the_warning_counts_as_staying(page: Page, perso
             break
         page.wait_for_timeout(100)
     assert held, "the vault's request never left"
-    page.evaluate("() => SessionWatch.armAt(Date.now() + 61000)")
+    page.evaluate("() => { Live.nobody(); SessionWatch.armAt(Date.now() + 61000); }")
     expect(modal).to_be_visible(timeout=10000)
     held[0].continue_()
     expect(page.locator("#create-vault-modal.active")).to_be_hidden(timeout=20000)     # every dialog was closed
@@ -128,9 +128,10 @@ def test_only_the_person_closing_the_warning_counts_as_staying(page: Page, perso
     assert asked == [] and _stored_token(page) == first, "somebody else's closing kept the session alive"
     # The person's own ways to close it, each a renewal.
     held_token = first
+    # Beside it at half the height: as it opens, the dialog slides in from a little below the window's top.
     for close in (lambda: page.locator("#session-expiry-modal .modal-close").click(),
-                  lambda: page.mouse.click(5, 5)):
-        page.evaluate("() => SessionWatch.armAt(Date.now() + 61000)")
+                  lambda: page.mouse.click(5, 300)):
+        page.evaluate("() => { Live.nobody(); SessionWatch.armAt(Date.now() + 61000); }")
         expect(modal).to_be_visible(timeout=10000)
         close()
         expect(modal).to_be_hidden(timeout=10000)
@@ -169,7 +170,7 @@ def test_another_tab_of_the_same_browser_carries_on_after_a_renewal(page: Page, 
     other_token_before = other.evaluate("() => authToken")
     assert other_token_before == old
     # The first tab stays signed in; the second learns of it and takes the new token.
-    page.evaluate("() => SessionWatch.armAt(Date.now() + 62000)")
+    page.evaluate("() => { Live.nobody(); SessionWatch.armAt(Date.now() + 62000); }")
     expect(page.locator("#session-expiry-modal.active")).to_be_visible(timeout=10000)
     page.click("#session-stay")
     expect(page.locator("#session-expiry-modal.active")).to_be_hidden(timeout=10000)
@@ -189,7 +190,7 @@ def test_the_warning_opens_over_an_open_dialog_and_gets_the_keys(page: Page, per
     old = _stored_token(page)
     page.evaluate("() => openModal('note-editor-modal')")
     expect(page.locator("#note-editor-modal.active")).to_be_visible()
-    page.evaluate("() => SessionWatch.armAt(Date.now() + 61000)")
+    page.evaluate("() => { Live.nobody(); SessionWatch.armAt(Date.now() + 61000); }")
     modal = page.locator("#session-expiry-modal.active")
     expect(modal).to_be_visible(timeout=10000)
     # What is under the pointer at the Stay button is the warning itself, not the dialog beneath.
@@ -216,7 +217,7 @@ def test_the_warning_paints_over_the_step_up_and_gets_the_keys(page: Page, perso
     page.evaluate("() => { requestStepUpReceipt('test', ['password']); }")
     expect(page.locator("#stepup-modal.active")).to_be_visible(timeout=10000)
     assert page.evaluate("() => document.getElementById('stepup-modal').style.zIndex") == "1100"
-    page.evaluate("() => SessionWatch.armAt(Date.now() + 61000)")
+    page.evaluate("() => { Live.nobody(); SessionWatch.armAt(Date.now() + 61000); }")
     modal = page.locator("#session-expiry-modal.active")
     expect(modal).to_be_visible(timeout=10000)
     assert page.evaluate("""() => {
@@ -313,7 +314,7 @@ def test_a_temporary_credential_is_warned_about_its_end_and_offered_no_renewal(p
         page.wait_for_function("() => window.SessionWatch && SessionWatch.isTemporary()", timeout=10000)
         # Timed to the credential's end (30 minutes), not the token's longer life.
         assert page.evaluate("() => SessionWatch.remaining()") <= 31 * 60
-        page.evaluate("() => SessionWatch.armAt(Date.now() + 61000)")
+        page.evaluate("() => { Live.nobody(); SessionWatch.armAt(Date.now() + 61000); }")
         expect(page.locator("#session-expiry-modal.active")).to_be_visible(timeout=10000)
         expect(page.locator("#session-stay")).to_be_hidden()
         expect(page.locator("#session-expiry-text")).to_contain_text("temporary access")

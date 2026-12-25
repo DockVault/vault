@@ -241,12 +241,12 @@ def test_after_the_session_ends_the_page_is_new_and_holds_nothing_of_the_person(
     if how == "run_out":
         # The warning opens a minute after this sign-in: during the walk-through it would cover what is clicked, and
         # a dialog closed there counts as "stay". It is held off until the walk-through is over (nothing arms it
-        # again meanwhile), then armed from the token, which keeps its own end.
+        # again meanwhile), then armed from the token, which keeps its own end, in a page nobody works in any more.
         page.evaluate("""() => { window.__armWarning = SessionWatch.armFromToken; SessionWatch.disarm();
                                  SessionWatch.armFromToken = () => false; }""")
     seen = _go_everywhere(page, world["m"])
     if how == "run_out":
-        assert page.evaluate("""() => { SessionWatch.armFromToken = window.__armWarning;
+        assert page.evaluate("""() => { SessionWatch.armFromToken = window.__armWarning; Live.nobody();
                                         return SessionWatch.armFromToken(authToken) && !!authToken; }"""), \
             "the session ran out during the walk-through"
     # The control: every marker was in the page on the way, and the page still holds them when the session ends.

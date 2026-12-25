@@ -195,7 +195,7 @@ def test_a_renewal_while_the_policy_is_on_its_way_still_decides_the_upload_links
         assert held, "the policy was not asked for"
         # The sign-in is renewed while the policy's answer is on its way: the tab holds another token when it comes.
         old = page.evaluate("() => authToken")
-        page.evaluate("() => SessionWatch.armAt(Date.now() + 61000)")
+        page.evaluate("() => { Live.nobody(); SessionWatch.armAt(Date.now() + 61000); }")
         expect(page.locator("#session-expiry-modal.active")).to_be_visible(timeout=10000)
         page.click("#session-stay")
         page.wait_for_function("(t) => authToken && authToken !== t", arg=old, timeout=10000)

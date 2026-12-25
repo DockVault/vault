@@ -163,6 +163,24 @@ def test_the_renewed_token_carries_the_identity_claims_and_the_sign_in_time(db):
     assert api.RENEWAL_CLAIMS == ("amr", "mfa_at", "auth_time", "sign_in_id", "idp")
 
 
+def test_the_token_says_until_when_its_sign_in_may_be_kept_going_and_decides_nothing_by_it(db):
+    """``stay_until`` is for the page, which says in time that the sign-in ends (static/js/session-watch.js): the
+    limit as it is now, counted from the sign-in, and none of the rules above read it."""
+    user = _user(db)
+    now = datetime.now(timezone.utc)
+    old = _old(2 * HOUR, now, amr=["pwd"], stay_until=1)
+    signed_in = old["iat"]
+    assert api._stay_until(db, signed_in) == signed_in + 24 * HOUR
+    auth_time, expires_at = api._renewal_terms(db, user, old, now)
+    token = api._renewed_token(user, old, "s2", auth_time, expires_at, now, api._stay_until(db, auth_time))
+    assert jwt.decode(token, options={"verify_signature": False})["stay_until"] == signed_in + 24 * HOUR
+    # A limit changed meanwhile is in the next token; one a token still says is not believed.
+    _settings(db, session_renewal_max_hours=1)
+    assert api._stay_until(db, signed_in) == signed_in + HOUR
+    late = _old(2 * HOUR, now, stay_until=int(now.timestamp()) + 100 * HOUR)
+    assert _refusal(api._renewal_terms, db, user, late, now).status_code == 403
+
+
 def test_every_sign_in_gets_its_own_sign_in_id():
     ids = {api._new_sign_in_id() for _ in range(200)}
     assert len(ids) == 200 and all(isinstance(i, str) and len(i) >= 20 for i in ids)

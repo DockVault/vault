@@ -536,11 +536,12 @@ plain HTTP; with `_<port>` after it when the vault's address names a port, and w
 sign-in before it had the name without). While someone signs in through an identity provider, a second
 cookie of the same kind (`dv_sign_in`, `__Host-Http-dv_sign_in` over HTTPS, SameSite=Lax, 15 minutes) holds
 a random value that ties the sign-in to this browser; it names nobody. The page keeps the session's marker
-(whom the session is for, when it began and ends, an id for it; nothing secret), the signed-in account's
-basic details and what it may do in the browser's local storage (session storage in a private window), what one tab
-keeps for a reload in its session storage (see below), and
+(whom the session is for, when it began and ends, until when it can be kept going, an id for it; nothing secret), the
+signed-in account's basic details and what it may do in the browser's local storage (session storage in a private window),
+what one tab keeps for a reload in its session storage (see below), and
 display choices (theme, skin, layout; and a copy of the table sorts and the density the account keeps, see
-`user_preferences`). While a renewal the vault refused during a call runs the session to its end, it also
+`user_preferences`). While a renewal the vault refused, during a call or somebody's work, runs the session to its
+end, it also
 keeps the vault's sentence for that refusal and the last 24 characters of the session's marker, so that a tab opened
 in those seconds does not offer to stay signed in. After a session has ended, the tab's session storage keeps one note
 (`dv_ended_as`, see below) for the page that shows the sign-in screen.
@@ -672,16 +673,16 @@ with their time. One may name a file or a person. They are kept in the page's me
 storage and never sent to the server, and go at sign-out and when the page is closed or loaded again.
 
 A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is said on the
-sign-in screen (**new in 0.41.0**) and sent again while the page stays open: when the browser is back online, after the
-wait the server asks for, or after 15 seconds, each further wait at least twice the last and none longer than 5 minutes,
-until the server answers it or the session ends. The page keeps the session's marker for that in memory only, and the
-browser its cookie, which nothing but the server's answer takes away before its time. **The limit that remains:** when
-the page is closed or reloaded before the server has answered (or within the 3 seconds the sign-out waits for a
-preference being saved), nothing sends it again, and that session stays valid on the server until its token expires (the
-session timeout an administrator sets; a person who kept choosing "Stay signed in" holds one that ends at the renewal
-limit at the latest). Its cookie stays in the browser, where the page no longer has the marker that must go with it.
-Signing in again and signing out on another page does not end it either; an administrator can end it with the account's
-other sessions (Terminate Sessions, on the Users page).
+sign-in screen (**new in 0.41.0**) and sent again while the page stays open: when the browser is back online, after
+the wait the server asks for, or after 15 seconds, each further wait at least twice the last and none longer than 5
+minutes, until the server answers it or the session ends. The page keeps the session's marker for that in memory only,
+and the browser its cookie, which nothing but the server's answer takes away before its time. **The limit that
+remains:** when the page is closed or reloaded before the server has answered (or within the 3 seconds the sign-out
+waits for a preference being saved), nothing sends it again, and that session stays valid on the server until its
+token expires (the session timeout an administrator sets; a person who kept working in the vault, or choosing "Stay
+signed in", holds one that ends at the renewal limit at the latest). Its cookie stays in the browser, where the page
+no longer has the marker that must go with it. Signing in again and signing out on another page does not end it
+either; an administrator can end it with the account's other sessions (Terminate Sessions, on the Users page).
 
 ## Erasing a person
 
@@ -1602,6 +1603,20 @@ In every vault, two kinds of counts name less than before (see [Cache (Redis)](#
   as typed.
 - The counts of second-factor answers (`sf_login_verify:`, `sf_step_up:`) hold a keyed stand-in made for the place and
   the account together; it was the address.
+
+A session kept going for whoever works in the vault:
+
+- When somebody last did something in a page by hand (a key, a press, the pointer) stays in that page's memory, and is
+  neither stored nor sent. The pages of one sign-in in one browser ask each other whether somebody works in one of them
+  just before the session ends: the message names the sign-in by its id and stays in the browser. Each renewal is what
+  a press on "Stay signed in" is, on the server too: a new session row in the old one's place and a
+  `session_extended` audit row.
+- The session's token and its marker say until when the sign-in can be kept going (`stay_until`), for the page to tell
+  the person in time. The server decides nothing by it.
+- What somebody was writing as the session ended for its time is shown once on the page that ended, for whoever was at
+  it a moment before: messages not sent, and what was typed into text fields, never one named like a password, a code or
+  a key. It is in that page's memory only, not in the browser's storage and not on the server, and goes when the person
+  continues or leaves the page, after two minutes without use, and after ten minutes in any case.
 
 ### A vault that keeps no addresses
 

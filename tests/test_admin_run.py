@@ -154,6 +154,8 @@ def test_a_renewal_on_the_administration_ends_no_later_than_the_run(on_demand, m
     now = datetime.now(timezone.utc)
     _auth_time, expires_at = api._renewal_terms(None, None, {"auth_time": int(now.timestamp())}, now)
     assert expires_at == run.until
+    # And the page there is told the run's end, not the limit of a sign-in.
+    assert api._stay_until(None, int(now.timestamp())) == int(run.until.timestamp())
 
 
 # --- sign-in on the administration ----------------------------------------------------------------------------

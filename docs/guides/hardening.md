@@ -174,9 +174,14 @@ newest.
 - **Decide whether the vault keeps addresses at all.** As shipped it records which IP address somebody connected from.
   With `KEEP_NO_ADDRESSES=true` it writes down none. See
   [A vault that keeps no addresses](#a-vault-that-keeps-no-addresses) for what that costs and what it cannot reach.
-- **Keep sign-ins short.** Session Timeout is how long a sign-in lasts before the page asks whether to stay
-  signed in; "Stay signed in for at most" (24 hours by default) is how long staying can keep one sign-in going.
-  During a call the vault keeps its person signed in without asking, up to that limit.
+- **Keep sign-ins short.** Session Timeout is a limit on not using the vault: about how long a page stays signed in
+  with nobody at it. Whoever works in the vault is kept signed in without being asked: a key, a press or the pointer in
+  the page within the last three minutes (a third of the time, where the timeout is shorter than nine minutes), in a
+  page that shows and has the keyboard, in any tab of the same sign-in. A page that is only open, asks the server
+  something, plays or rings does not count; there the page asks for a minute whether to stay, and then signs out.
+  During a call its person is kept signed in too. "Stay signed in for at most" (24 hours by default) is how long any of
+  this can keep one sign-in going, and nothing extends it: the page says ten minutes before that the sign-in ends. On
+  shared computers choose a short Session Timeout, and tell people to sign out.
 - **Configure email.** Owners are told of access to their vaults in the app always, and by email only when the
   vault can send email; an owner who seldom signs in learns of it by email.
 - **State a contact** in Settings (the recording notice's contact): it is the address every notice to a vault's

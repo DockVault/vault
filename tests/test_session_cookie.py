@@ -46,7 +46,7 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 def _token(session_token="st-1", **extra):
     """A session token as the server mints it for a sign-in (the body's form)."""
     claims = {"sub": "u-1", "username": "ann", "session_token": session_token, "is_temporary": False,
-              "auth_time": 1700000000, "sign_in_id": "si-1", "amr": ["pwd"]}
+              "auth_time": 1700000000, "sign_in_id": "si-1", "stay_until": 1700086400, "amr": ["pwd"]}
     claims.update(extra)
     return create_access_token(claims)
 

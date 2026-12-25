@@ -1333,6 +1333,7 @@ def complete_sign_in(db, result: SignInResult) -> SignedIn:
         claims["idp"] = result.provider_id
     expires = None
     if not result.is_temporary:
+        claims["stay_until"] = api._stay_until(db, claims["auth_time"])
         expires = timedelta(minutes=api._setting_int(db, "session_timeout", api.settings.jwt_access_token_expire_minutes))
     access_token = create_access_token(data=claims, expires_delta=expires)
     _record(db, result, api)
@@ -1533,6 +1534,7 @@ def renew(db, user, old: dict, *, client_ip: Optional[str], now: Optional[dateti
         raise HTTPException(status_code=403, detail="This session cannot be extended; sign in again when it ends.")
     auth_time, expires_at = api._renewal_terms(db, user, old, now)
     refuse_renewal_by_the_sign_in_rules(db, user, old)
+    stay_until = api._stay_until(db, auth_time)
     ended_already = HTTPException(status_code=401, detail="This session has already ended.")
     user_id = user.id
     try:
@@ -1566,7 +1568,7 @@ def renew(db, user, old: dict, *, client_ip: Optional[str], now: Optional[dateti
     ttl = int(old.get("exp", 0) - time.time())
     denylist_token(old_session, ttl if ttl > 0 else 1800)
     api._carry_session_marks(db, old_row, new_session)
-    access_token = api._renewed_token(user, old, new_session, auth_time, expires_at, now)
+    access_token = api._renewed_token(user, old, new_session, auth_time, expires_at, now, stay_until)
     try:
         api.AuditLogger(db).log_action(action="session_extended", status="success", user=user, ip_address=client_ip,
                                        details={

@@ -255,7 +255,7 @@ def test_still_there_closed_with_escape_leaves_the_password_typed_under_it(page:
     typed = {"#us-new-pw": "typed-a-while-ago-1", "#us-new-pw2": "typed-a-while-ago-1"}
     for field, value in typed.items():
         page.fill(field, value)
-    page.evaluate("() => SessionWatch.armAt(Date.now() + 40000)")
+    page.evaluate("() => { Live.nobody(); SessionWatch.armAt(Date.now() + 40000); }")
     expect(page.locator("#session-expiry-modal.active")).to_be_visible(timeout=10000)
     page.keyboard.press("Escape")
     expect(page.locator("#session-expiry-modal.active")).to_have_count(0)

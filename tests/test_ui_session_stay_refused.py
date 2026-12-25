@@ -32,7 +32,7 @@ def _login(page: Page, user):
 
 
 def _warn(page: Page):
-    page.evaluate("() => SessionWatch.armAt(Date.now() + 61000)")
+    page.evaluate("() => { Live.nobody(); SessionWatch.armAt(Date.now() + 61000); }")
     expect(page.locator("#session-expiry-modal.active")).to_be_visible(timeout=10000)
 
 
@@ -83,9 +83,14 @@ def test_an_account_made_inactive_while_the_warning_is_open_signs_the_tab_out_wi
     assert not [t for t in toasts if "Could not extend" in t], toasts
 
 
-def test_a_renewal_beaten_by_another_tab_takes_its_token(page: Page, person):
+@pytest.mark.parametrize("turns", [True, False], ids=["in turn", "without turns"])
+def test_a_renewal_beaten_by_another_tab_takes_its_token(page: Page, person, turns):
+    """In its turn (Web Locks) the second tab finds the first one's token stored, and asks the server nothing. A browser
+    without them asks, and the refusal tells it."""
     _login(page, person)
     other = page.context.new_page()
+    if not turns:
+        other.add_init_script("Object.defineProperty(Navigator.prototype, 'locks', { get: () => undefined });")
     # Its live socket opens and says nothing: the server closes the socket of a session that has ended, within seconds,
     # and the second tab would take the renewed token before the test asks.
     other.route_web_socket(re.compile(r"/ws/monitor$"), lambda ws: None)
@@ -114,12 +119,13 @@ def test_a_renewal_beaten_by_another_tab_takes_its_token(page: Page, person):
     page.wait_for_function("t => authToken && authToken !== t", arg=old, timeout=10000)
     new = page.evaluate("() => authToken")
     assert spent.answer() == 401
-    # The second tab, still on the old token, asks too: refused, it takes the renewed token and carries on.
+    # The second tab, still on the old token, stays too: it takes the renewed token and carries on.
     assert other.evaluate("() => authToken") == old
+    page.evaluate("() => Live.nobody()")                 # the press above counts for no longer: this tab says nothing
     _warn(other)
-    with other.expect_response(lambda r: r.url.endswith("/auth/session/extend")) as answer:
-        other.click("#session-stay")
-    assert answer.value.status == 401
+    asked = []
+    other.on("response", lambda r: asked.append(r.status) if r.url.endswith("/auth/session/extend") else None)
+    other.click("#session-stay")
     other.wait_for_function("t => authToken === t", arg=new, timeout=10000)
     expect(other.locator("#session-expiry-modal.active")).to_be_hidden(timeout=10000)
     expect(other.locator("#login-screen")).to_be_hidden()
@@ -130,4 +136,5 @@ def test_a_renewal_beaten_by_another_tab_takes_its_token(page: Page, person):
     # And the first tab was not signed out by it.
     expect(page.locator("#dashboard-screen")).to_be_visible()
     assert page.evaluate("() => authToken") == new
+    assert asked == ([] if turns else [401])
     other.close()

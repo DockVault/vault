@@ -116,9 +116,10 @@
     const shown = (id) => { const e = document.getElementById(id); return !!e && e.style.display !== 'none'; };
 
     // Somebody is in the middle of something here that is not signing in to this account: a sign-in under way (its
-    // second step included), an account being made, a reset link being asked for.
+    // second step included), an account being made, a reset link being asked for, what was being written as the
+    // session ended still shown (static/js/kept-text.js).
     function occupied() {
-        return _signingIn || _signInsSending > 0 || shown('signup-form') || shown('forgot-form');
+        return _signingIn || _signInsSending > 0 || shown('signup-form') || shown('forgot-form') || shown('kept-text');
     }
 
     const opensNow = (stored) => !!stored && !authToken && onSignInScreen && !occupied() && mayOpen(stored);
