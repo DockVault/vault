@@ -2050,7 +2050,8 @@ def test_a_device_that_would_show_something_instead_is_not_told_what_was_read(qu
     if why == "its sign-in ended while sending":
         monkeypatch.setattr(pn, "RECHECK_SENDS", 0)           # read again before each send
         real = pn._still_reachable
-        monkeypatch.setattr(pn, "_still_reachable", lambda ids, now: dict.fromkeys(real(ids, now), False))
+        monkeypatch.setattr(pn, "_still_reachable",
+                            lambda ids, now, job: dict.fromkeys(real(ids, now, job), False))
     else:
         with _db(w) as db:
             assert pn._plan(db, job, datetime.utcnow()) is None

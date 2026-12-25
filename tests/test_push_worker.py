@@ -144,6 +144,8 @@ const out = {};
         const { options } = await push({ ...soon, ...other });
         out.soon_shapes.push([options.tag, options.data.url]);
     }
+    out.invited = await push({ ...soon, kind: 'calendar_invited', title: 'ada', body: 'Invitation to an event',
+                               tag: 'calendar-invited' });
     out.empty = await push(undefined);
     out.not_json = await push({}, true);
     out.unknown_kind = await push({ v: 1, kind: 'tell-me', title: 'x', body: 'y' });
@@ -365,6 +367,10 @@ def test_the_word_that_an_event_begins_soon_is_heard_each_time_and_opens_the_cal
     assert _options(seen["soon"]) == {"body": "You have an event in 10 minutes", "tag": "calendar-soon",
                                       "data": {"url": "/#calendar", "ring": False, "two": False, "missed": False},
                                       "renotify": True, "requireInteraction": False, "silent": False}
+    assert seen["invited"]["title"] == "ada"
+    assert _options(seen["invited"]) == {"body": "Invitation to an event", "tag": "calendar-invited",
+                                         "data": {"url": "/#calendar", "ring": False, "two": False, "missed": False},
+                                         "renotify": True, "requireInteraction": False, "silent": False}
     # It says of no event which it is.
     assert seen["soon_shapes"] == [["notice", "/#calendar"], ["notice", "/#calendar"], ["calendar-soon", "/"]]
 

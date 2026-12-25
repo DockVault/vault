@@ -8,13 +8,14 @@ from __future__ import annotations
 from datetime import datetime
 
 from app.core import after_commit
-from app.core.calendar import CANCELLED, PLANNED, TAKES_PLACE, in_reach, month_of, nudge
+from app.core.calendar import CANCELLED, PLANNED, TAKES_PLACE, _off, in_reach, month_of, nudge
 
 
 def _now() -> datetime:
     return datetime.utcnow().replace(microsecond=0)
 
 
+NEWS = "calendar_news"               # and what those in the events it organised are told
 TOLD = "calendar_told"              # what app/core/after_commit.py calls the pages to be told once an account is gone
 
 
@@ -38,7 +39,7 @@ def _of(user_id):
                CalendarEvent.id.in_(select(place.event_id).where(place.user_id == user_id)))
 
 
-def _to_come(now: datetime):
+def to_come(now: datetime):
     """Two conditions on an event: something of it begins after ``now``, and something of it has begun. One that tells
     only its months has begun when its first month is over, and is to come until its last one is."""
     from sqlalchemy import and_, exists, not_, or_
@@ -55,7 +56,7 @@ def coming_with_others(db, user_id) -> int:
     """How many events ``user_id`` organises that others are in and that are not over: what whoever switches the
     account off, or deletes it, should know. A series counts once."""
     from app.core.models import CalendarEvent
-    comes, _begun = _to_come(_now())
+    comes, _begun = to_come(_now())
     return db.query(CalendarEvent.id).filter(
         CalendarEvent.organiser_id == user_id, CalendarEvent.state != CANCELLED, comes,
         _has_people(CalendarEvent, other_than=user_id)).count()
@@ -79,6 +80,7 @@ def person_leaves(db, user_id) -> None:
         CalendarEvent, CalendarEvent.id == CalendarPerson.event_id).filter(others, _of(user_id), or_(
             CalendarEvent.people_visible.is_(True), CalendarEvent.organiser_id == user_id,
             CalendarEvent.organiser_id == CalendarPerson.user_id)).distinct()}
+    news = _off(db, db.query(CalendarEvent.id).filter(CalendarEvent.organiser_id == user_id), user_id)
     _cancel(db, CalendarEvent.organiser_id == user_id, now)
     in_it = _of(user_id)
     _new_marks(db, in_it, or_(CalendarEvent.people_visible.is_(True), CalendarEvent.organiser_id == user_id),
@@ -93,6 +95,8 @@ def person_leaves(db, user_id) -> None:
     clear(db)
     if tell:
         after_commit.later(db, TOLD, tell)
+    if news:
+        after_commit.later(db, NEWS, news)
 
 
 def key_was_made(db, user_id) -> None:
@@ -123,7 +127,7 @@ def _hold(db, user_id) -> None:
 def _cancel(db, whose, now: datetime) -> int:
     """Of the events ``whose``: what is still to come is cancelled, and what has passed stays as it was."""
     from app.core.models import CalendarEvent
-    comes, begun = _to_come(now)
+    comes, begun = to_come(now)
     open_ = db.query(CalendarEvent).filter(whose, comes, CalendarEvent.state != CANCELLED,
                                            CalendarEvent.cancelled_from.is_(None))
     some = open_.filter(begun, CalendarEvent.state == PLANNED).update({"cancelled_from": now},
@@ -165,4 +169,10 @@ def clear(db) -> None:
         synchronize_session=False)
 
 
+def _tell_news(several) -> None:
+    from app.core import calendar_notices
+    calendar_notices.send(one for news in several for one in news)
+
+
 after_commit.handler(TOLD, lambda sets: nudge(set().union(*sets)))
+after_commit.handler(NEWS, _tell_news)

@@ -47,6 +47,9 @@ Microsoft's for Edge on Windows).
     only once a notice was sent to one of the person's devices: when every push service failed, the next is told.
   - A secure room: "New message in a secure room" / "Missed call in a secure room", titled with the vault's name; no
     room, channel or person is named, and it opens the vault's Secure rooms page. A room's incoming calls are not pushed.
+  - An event: "You have an event in 10 minutes", titled with the vault's name; "Invitation to an event", "New time for
+    an event", "Event cancelled" and "A vote ends soon", titled with who organises it. Never which event; each kind has
+    one tag, so several are one line, and each of the last four comes at most once a minute.
   - "Hide names": the title is the vault's name instead of the person's.
   - Clicking a notice focuses a tab of the vault (or opens one) on the conversation; see "A tapped notice" below.
 - **"In front of the person."** Messages and incoming calls are not pushed while a page of the vault is visible and
@@ -109,8 +112,8 @@ or ended) hands a small job to one of three lanes, each a bounded queue served b
 incoming call's notice and the answer or decline that replaces it (200 jobs; one person each, urgent), one for missed
 calls and group calls' notices (200; a group's fan-out can be long), one for messages (1000). The route returns at once.
 An incoming call's notice never waits behind a fan-out, a call's notice never waits behind a message's, and a full lane
-drops its own new job only. Reminders of events have a fourth lane of the same kind (200 jobs, two threads), because at
-nine o'clock there are many at once, so a burst of messages never costs a call's notice (a notice is a hint: the page
+drops its own new job only. The notices of events have a fourth lane of the same kind (200 jobs, two threads), because at
+nine o'clock there are many reminders at once, so a burst of messages never costs a call's notice (a notice is a hint: the page
 shows everything when opened). A job reads, in one short database session: the conversation, the recipients (the people
 the event's live frames go to, minus the actor, minus those who muted the conversation for a message), the devices of
 each (account active, `kept_until` not passed, session not revoked or ended by a sign-out nobody asked for; for a room

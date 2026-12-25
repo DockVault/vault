@@ -244,6 +244,20 @@ def test_a_whole_day_missed_for_an_hour_is_not_told_and_a_zone_nobody_knows_hold
     assert told.look(DAY + timedelta(hours=9, minutes=49)) == [("bob", "today")]
 
 
+def test_a_whole_day_is_told_at_each_persons_own_moment_and_never_for_what_was_made_after_it(told):
+    for who, begins in ((told.ada, 540), (told.bob, 600)):
+        _book(told, who, zone="UTC", work_from=begins)
+    _event(told, told.bob, times=WHOLE, all_day=True)
+    # A meeting at midnight has a time of the clock, however much it looks like a day's first moment.
+    midnight = _event(told, told.bob, times=((DAY, DAY + timedelta(hours=1), 0),))
+    assert told.look(DAY + timedelta(hours=8, minutes=50)) == [("ada", "today")]
+    assert str(midnight) not in {frame["event_id"] for frame in told.frames}
+    late = _event(told, times=WHOLE, all_day=True, saved=DAY + timedelta(hours=9))
+    assert told.look(DAY + timedelta(hours=9, minutes=5)) == []
+    _saved(told, late, DAY + timedelta(hours=8, minutes=51))
+    assert told.look(DAY + timedelta(hours=9, minutes=6)) == [("ada", "today")]
+
+
 # --------------------------------------------------------------------------- once, and not late
 
 def test_nobody_is_told_twice_whatever_was_looked_at_last(told):
@@ -266,13 +280,16 @@ def test_what_was_missed_is_told_as_it_is_now_until_five_minutes_after_it_began(
     for id_ in ids[1:]:
         _mine(told, told.ada, id_, -1)
     assert told.look(before(3)) == [("ada", "in 3 minutes")]
+    # A look that comes a little late says what the person asked for.
+    _mine(told, told.ada, _event(told), 30)
+    assert told.look(before(28, -5)) == [("ada", "in 30 minutes")]
     _mine(told, told.ada, ids[1], 10)
     assert told.look(before(-4)) == [("ada", "now")]
     _mine(told, told.ada, ids[2], 10)
     assert told.look(before(-5)) == []
     # Last night's are not told in the morning: a day before, an hour late at most.
     _mine(told, told.ada, ids[3], 1440)
-    assert told.look(before(1440 - 60)) == []
+    assert told.look(before(1440 - 60)) == [] == told.look(before(1440 - 61), before(1440 + 30))
     assert told.look(before(1440 - 59)) == [("ada", "in 23 hours")]
 
 
@@ -284,6 +301,9 @@ def test_an_event_made_or_moved_after_its_moment_is_not_told_and_one_saved_just_
         db.query(m.CalendarPerson).filter_by(event_id=id_, user_id=told.bob).update({"added_at": before(7)})
         db.commit()
     assert told.look(before(6)) == [("ada", "in 6 minutes")]
+    moved = _event(told, told.bob)
+    _saved(told, moved, before(7), people=False)            # those in it were there long before
+    assert told.look(before(6)) == []
 
 
 def test_a_look_goes_back_an_hour_or_to_a_little_before_the_last_one(told):
@@ -343,7 +363,10 @@ def test_two_events_at_one_moment_are_one_notice(told):
     assert len(_to(told, phone)) == 1
 
 
-def test_a_device_is_reminded_for_as_long_as_it_says_and_no_message_goes_there(told):
+@pytest.mark.parametrize("read_again", [False, True])
+def test_a_device_is_reminded_for_as_long_as_it_says_and_no_message_goes_there(told, monkeypatch, read_again):
+    if read_again:                          # the devices, before each send
+        monkeypatch.setattr(pn, "RECHECK_SENDS", 0)
     _event(told, told.bob)
     kept, over, never = (_phone(told, told.bob, kept=days) for days in (1, -1, None))
     told.look(before(10))
@@ -363,7 +386,7 @@ def test_no_device_is_told_while_a_page_is_in_front_of_the_person(told):
 
 
 @pytest.mark.parametrize("what", ["left", "said no", "cancelled", "moved", "suspended", "the calendar is off",
-                                  "notices are off", "begun"])
+                                  "notices are off", "begun", "no calendar of theirs"])
 def test_who_is_not_to_be_told_any_more_when_it_is_sent_is_not_told(told, monkeypatch, what):
     id_ = _event(told, told.bob)
     phone = _phone(told, told.bob)
@@ -376,6 +399,9 @@ def test_who_is_not_to_be_told_any_more_when_it_is_sent_is_not_told(told, monkey
             cal.cancel(db, _me(db, told.ada), id_)
         elif what == "suspended":
             db.query(m.User).filter_by(id=told.bob).update({"is_active": False})
+            db.commit()
+        elif what == "no calendar of theirs":
+            db.query(m.User).filter_by(id=told.bob).update({"role": m.RoleEnum.EXTERNAL})
             db.commit()
     if what == "said no":
         _answer(told, told.bob, id_, 1, "no")
@@ -459,6 +485,8 @@ def test_the_dialog_says_how_long_reminders_come_only_where_there_is_a_calendar(
     with told.factory() as db:
         ada = _me(db, told.ada)
         assert push_router._reminders_for(ada) == "30 days"
+        assert push_router._reminders_for(_me(db, told.bob, role=m.RoleEnum.EXTERNAL)) is None
+        db.rollback()
         monkeypatch.setattr(cf, "READY", False)
         assert push_router._reminders_for(ada) is None
 
@@ -479,7 +507,8 @@ def test_the_page_says_it_and_opens_the_calendar_from_a_notice_of_its_own_accoun
         return [openPageFromHash(), location.hash];
     };
     console.log(JSON.stringify([lasts('24 hours', '30 days'), lasts('24 hours', null),
-        [open('#calendar'), open('#rooms'), open('#calendar', null), open('#calendar', {}, true), open('#users')], went]));
+        [open('#calendar'), open('#rooms'), open('#calendar', null), open('#calendar', {}, true),
+         open('#users')], went]));
     """
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert done.returncode == 0, done.stderr

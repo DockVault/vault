@@ -17,6 +17,8 @@ Where an event gave the server only its months nobody is reminded.
 - Not late: after a pause what was missed is told while it is of use: at most LATE after its moment, and not later than
   AFTER_BEGIN after the event began. An event made or moved after its moment is not told: those in it learn that it
   was.
+- A vote about to end: those who have no answer to the times it has now are told once, a day before its end, or an hour
+  before where it was opened, or changed, less than two days before (votes). In the bell too: it asks for something.
 - Many at once: they are read in handfuls of HANDFUL, with a pause of SPREAD seconds between two while the minute lasts.
 
 What was looked at last is remembered only to look at less; it decides nothing.
@@ -255,6 +257,33 @@ def sweep_once(now: Optional[datetime] = None, since: Optional[datetime] = None,
     return told
 
 
+def votes(now: Optional[datetime] = None, since: Optional[datetime] = None) -> int:
+    """Tell those who have not voted that a vote ends soon. Returns how many were told."""
+    from app.core import calendar_notices
+    from app.core.database import get_db_context
+    from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, User
+    if not on():
+        return 0
+    now = now or datetime.utcnow()
+    first, soon_over = max(now - LATE, since - OVERLAP) if since is not None else now - LATE, []
+    with get_db_context() as db:
+        for event, organiser in db.query(CalendarEvent, User).join(User, User.id == CalendarEvent.organiser_id).filter(
+                CalendarEvent.vote_ends > now, CalendarEvent.vote_ends <= now + A_DAY).order_by(
+                CalendarEvent.vote_ends, CalendarEvent.id):
+            long = event.vote_ends - event.changed_at >= 2 * A_DAY
+            moment = event.vote_ends - (A_DAY if long else timedelta(hours=1))
+            if not (first < moment <= now and event.changed_at <= moment + JUST_SAVED):
+                continue
+            voted = db.query(CalendarAnswer.id).filter(
+                CalendarAnswer.event_id == event.id, CalendarAnswer.user_id == CalendarPerson.user_id,
+                CalendarAnswer.revision >= event.asked_revision)
+            people = {str(row[0]) for row in db.query(CalendarPerson.user_id).filter(
+                CalendarPerson.event_id == event.id, CalendarPerson.user_id != organiser.id,
+                CalendarPerson.added_at <= moment + JUST_SAVED, ~voted.exists())}
+            soon_over.append((event.id, cf.seconds(event.vote_ends), people, organiser.id, organiser.username))
+    return sum(len(calendar_notices.tell_of_vote(*one)) for one in soon_over)
+
+
 # --------------------------------------------------------------------------- the loop
 
 _executor: Optional[ThreadPoolExecutor] = None
@@ -265,6 +294,7 @@ def _look() -> None:
     global _looked
     now = datetime.utcnow()
     sweep_once(now, _looked)
+    votes(now, _looked)
     _looked = now
 
 

@@ -175,8 +175,12 @@ def test_all_a_body_says_arrives(r):
 
 def test_whose_open_pages_are_told_and_that_it_is_an_id_alone(r, monkeypatch):
     id_ = _made(r, r.bob)
-    assert r.told == [[{"type": "calendar", "event_id": id_, "owner_user_id": who}
-                       for who in sorted((str(r.ada), str(r.bob)))]]
+    assert r.told[0] == [{"type": "calendar", "event_id": id_, "owner_user_id": who}
+                         for who in sorted((str(r.ada), str(r.bob)))]
+    # And whoever is invited, that something new is in their bell: not what, nor of which event.
+    [[bell]] = r.told[1:]
+    assert bell["event"] == {"type": "notification", "notification_type": "calendar_invited", "target": "#calendar",
+                             "owner_user_id": str(r.bob)}
     frame = {**r.told[0][0], "title": "never"}
     viewer = socket_frames.Viewer(frame["owner_user_id"], False, False)
     assert socket_frames.worth_publishing(frame)

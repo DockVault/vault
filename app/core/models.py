@@ -5791,6 +5791,7 @@ class CalendarEvent(Base):
     changed_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     __table_args__ = (
+        Index('idx_calendar_event_vote_ends', 'vote_ends', postgresql_where=text('vote_ends IS NOT NULL')),
         UniqueConstraint('series_id', 'replaces', name='uq_calendar_event_replaces'),
         CheckConstraint("readers IN ('server', 'nobody')", name='ck_calendar_event_readers'),
         CheckConstraint("state IN ('planned', 'vote', 'cancelled')", name='ck_calendar_event_state'),

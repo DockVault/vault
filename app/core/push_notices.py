@@ -20,7 +20,10 @@ conversation the chat nudges, the people a call rings), and never to the person 
 - a new message, to the conversation's members who have not muted it, while none of their pages is in front of them,
   at most one per conversation per person in RATE_SECONDS; the notice replaces the one before it on the device;
 - an event of theirs that begins soon (app/core/calendar_reminders.py), to each person who is to be told, while none of
-  their pages is in front of them (an open page says it itself): how soon, and nothing else, not even whose event it is.
+  their pages is in front of them (an open page says it itself): how soon, and nothing else, not even whose event it is;
+- an invitation to an event, another time for one, its cancellation, or a vote that ends soon
+  (app/core/calendar_notices.py), to those it concerns, while none of their pages is in front of them, at most one of
+  each kind in RATE_SECONDS: who organises it, and never which event.
 
 What a notice says: who wrote or called (their username) and what happened ("New message", "Missed call"), never what
 was written, and nothing at all of a secure room ("New message in a secure room", "Missed call in a secure room"; no
@@ -148,8 +151,12 @@ KINDS = (MESSAGE, RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWERED, DECLINED)
 # An event begins soon: every such notice has one tag, so two at the same moment are one line on the screen, and the
 # page, once open, says which events.
 EVENT_SOON = "calendar_soon"
-EVENT_KINDS = (EVENT_SOON,)
-EVENT_TAGS = {EVENT_SOON: "calendar-soon"}
+# What people are told of an event otherwise (app/core/calendar_notices.py), with its words. One tag for each kind, so
+# several stand as one line on the screen, and no notice says which event it is of.
+EVENT_WORDS = {"calendar_invited": "Invitation to an event", "calendar_changed": "New time for an event",
+               "calendar_cancelled": "Event cancelled", "calendar_vote": "A vote ends soon"}
+EVENT_KINDS = (EVENT_SOON, *EVENT_WORDS)
+EVENT_TAGS = {kind: kind.replace("_", "-") for kind in EVENT_KINDS}
 REMINDER_DAYS = 30
 # Read on another device: shows nothing, and closes what was read (static/js/download-sw.js).
 READ = "read"
@@ -860,18 +867,26 @@ def _devices(db, user_ids, now: datetime, *, second_factor_only: bool, reminder:
     return [(d, _lives(revoked, d.ended_unasked, d.until, now)) for d, revoked in q.all()]
 
 
-def _still_reachable(device_ids, now: datetime, about: tuple = ()) -> dict:
+def _still_told(db, job: Job) -> set:
+    """Whom the notice of an event is for at this moment, of those it was made for."""
+    from app.core import calendar_notices, calendar_reminders
+    if job.kind == EVENT_SOON:
+        return calendar_reminders.still_wanted(db, job.about)
+    return calendar_notices.still_told(db, job.kind, job.about)
+
+
+def _still_reachable(device_ids, now: datetime, job: Optional[Job] = None) -> dict:
     """Of ``device_ids``, those that still get a notice now, read again in a short session of its own: device id ->
     whether its sign-in still lives (_lives). A device whose session was signed out, revoked or deleted since is not in
-    it, nor, with ``about`` (a reminder's), that of a person who is not to be told of the event any more."""
-    from app.core import calendar_reminders, database
+    it, nor, for the notice of an event (``job``), that of a person who is not to be told of it any more."""
+    from app.core import database
     from app.core.models import ActiveSession
     PS = _model()
     with database.get_db_context() as db:
         rows = (_reachable(db, db.query(PS.id, PS.until, PS.ended_unasked, ActiveSession.revoked), now,
-                           reminder=bool(about)).filter(PS.id.in_(list(device_ids))))
-        if about:
-            rows = rows.filter(PS.user_id.in_([_uuid(u) for u in calendar_reminders.still_wanted(db, about)]))
+                           reminder=job is not None and job.kind == EVENT_SOON).filter(PS.id.in_(list(device_ids))))
+        if job is not None and job.kind in EVENT_KINDS:
+            rows = rows.filter(PS.user_id.in_([_uuid(u) for u in _still_told(db, job)]))
         rows = rows.all()
     return {i: _lives(revoked, ended, until, now) for i, until, ended, revoked in rows}
 
@@ -888,13 +903,16 @@ def candidates(db, job: Job) -> list:
 
 
 def _allowance(job: Job, uid: str) -> Optional[tuple]:
-    """The key, and its seconds, that a message's notice (one a minute for each conversation) or a group call's start
-    (one in GROUP_START_EVERY) takes for ``uid``: given back when none of the person's devices was sent the notice
+    """The key, and its seconds, that a message's notice (one a minute for each conversation), one of an event (one a
+    minute for each kind, whatever the event; a reminder takes none) or a group call's start (one in GROUP_START_EVERY)
+    takes for ``uid``: given back when none of the person's devices was sent the notice
     (_deliver), so a notice that never arrived holds back no other."""
     if job.kind == MESSAGE:
         return f"{RATE_KEY}{uid}:{job.conversation_id}", RATE_SECONDS
     if job.kind == GROUP_STARTED:
         return f"{GROUP_START_KEY}{uid}:{job.conversation_id}", GROUP_START_EVERY
+    if job.kind in EVENT_WORDS:
+        return f"{RATE_KEY}{uid}:{job.kind}", RATE_SECONDS
     return None
 
 
@@ -913,7 +931,7 @@ def due(job: Job, uid: str, now_s: Optional[float] = None) -> bool:
     them (all but a missed call), each conversation at most once in RATE_SECONDS for a message and in
     GROUP_START_EVERY for a group call's start, each call once for each person and kind; an answer or a decline
     elsewhere only to the devices that got the incoming call's notice (_plan)."""
-    if job.kind in (MESSAGE, RING, GROUP_STARTED) and someone_here(uid, now_s):
+    if job.kind in (MESSAGE, RING, GROUP_STARTED, *EVENT_KINDS) and someone_here(uid, now_s):
         return False
     allowance = _allowance(job, uid)
     if allowance is not None:
@@ -995,20 +1013,33 @@ def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
 
 def _plan_event(db, job: Job, now: datetime) -> Optional[_Plan]:
     """_plan for the notice of an event: the devices of those who are to be told now and have no page in front of
-    them. The same words for every device: they name nobody and nothing."""
-    from app.core import calendar_reminders
+    them. It never says which event. A reminder names nobody either; the others are titled with who organises it, for
+    a person who does not hide names, on a device whose sign-in lives."""
     if not push_settings.enabled() or not _present(db):
         return None
-    people = calendar_reminders.still_wanted(db, job.about)
-    devices = _devices(db, people, now, second_factor_only=False, reminder=True)
-    away = {uid for uid in {str(d.user_id) for d, _alive in devices} if not someone_here(uid)}
-    said = {"v": 1, "kind": job.kind, "title": _brand_name(db), "body": f"You have an event {job.says}",
-            "tag": EVENT_TAGS[job.kind], "ring": False, "at": _millis(now)}
-    named, ended = (web_push.notice_bytes({**said, "url": url}) for url in ("/#calendar", "/"))
-    sends = [_Send(str(d.user_id), d.id, _host(d.endpoint), web_push.Subscription(d.endpoint, d.p256dh, d.auth),
-                   named if alive else ended, ended) for d, alive in devices if str(d.user_id) in away]
-    left = int(job.until - time.time())
-    return _Plan(sends, left, "high") if sends and left > 0 else None
+    reminder = job.kind == EVENT_SOON
+    devices = _devices(db, _still_told(db, job), now, second_factor_only=False, reminder=reminder)
+    told = {uid for uid in sorted({str(d.user_id) for d, _alive in devices}) if due(job, uid)}
+    allowances = {uid: _allowance(job, uid)[0] for uid in told if _allowance(job, uid) is not None}
+    try:
+        hidden = set() if reminder else hiding_names(db, told)
+        brand, name = _brand_name(db), None if reminder else _username(db, job.actor_id)
+
+        def shown(title, url):
+            return web_push.notice_bytes({
+                "v": 1, "kind": job.kind, "title": title, "tag": EVENT_TAGS[job.kind], "ring": False,
+                "body": f"You have an event {job.says}" if reminder else EVENT_WORDS[job.kind],
+                "at": _millis(now), "url": url})
+        named, unnamed, ended = shown(name or brand, "/#calendar"), shown(brand, "/#calendar"), shown(brand, "/")
+        sends = [_Send(str(d.user_id), d.id, _host(d.endpoint), web_push.Subscription(d.endpoint, d.p256dh, d.auth),
+                       ended if not alive else unnamed if str(d.user_id) in hidden else named, ended)
+                 for d, alive in devices if str(d.user_id) in told]
+    except Exception:
+        for key in allowances.values():
+            _give_back(key)
+        raise
+    ttl, urgency = (int(job.until - time.time()), "high") if reminder else _ttl_and_urgency(job.kind)
+    return _Plan(sends, ttl, urgency, allowances) if sends and ttl > 0 else None
 
 
 def _planned(db, job: Job, conv, room: bool, devices: list, allowances: dict, now: datetime) -> Optional[_Plan]:
@@ -1365,7 +1396,7 @@ def _send_all(job: Job, plan: _Plan, key, send, counts: dict, gone: list, reache
         if since_check >= RECHECK_SENDS or _monotonic() - checked >= RECHECK_SECONDS:
             try:
                 alive = _still_reachable({i.device_id for i in plan.sends},
-                                         now + timedelta(seconds=_monotonic() - started), job.about)
+                                         now + timedelta(seconds=_monotonic() - started), job)
             except Exception:  # noqa: BLE001 -- devices that cannot be read again are not sent to
                 break
             checked, since_check = _monotonic(), 0
@@ -1581,6 +1612,14 @@ def after_event_soon(says: str, until: datetime, about) -> None:
     about = tuple(about)
     later(Job(EVENT_SOON, "", None, _ids(dict.fromkeys(person for person, _event, _starts in about)), says=says,
               until=until.replace(tzinfo=timezone.utc).timestamp(), about=about))
+
+
+def after_event(kind: str, actor_id, event_id, people) -> None:
+    """``people`` are told ``kind`` (one of EVENT_WORDS) of an event that ``actor_id`` organises, or None whose account
+    is gone."""
+    people = _ids(people)
+    later(Job(kind, "", str(actor_id) if actor_id else None, people,
+              about=tuple((person, str(event_id), 0) for person in people)))
 
 
 def after_ring(call, others) -> None:

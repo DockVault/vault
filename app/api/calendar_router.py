@@ -25,8 +25,8 @@ from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import calendar as cal
 from app.core import calendar_format as cf
-from app.core import (calendar_busy, calendar_gone, calendar_lists, calendar_read, calendar_reminders,
-                      calendar_settings, off_loop, readers)
+from app.core import (calendar_busy, calendar_gone, calendar_lists, calendar_notices, calendar_read,
+                      calendar_reminders, calendar_settings, off_loop, readers)
 from app.core.database import get_db
 from app.core.models import User
 
@@ -260,8 +260,12 @@ async def _long(db, user, limits, size, make):
     return await calendar_lists.answer(db, user.id, bytes_, lambda: _run(db, user, None, make))
 
 
-def _told(done: cal.Done) -> dict:
+def _told(done: cal.Done, organiser=None) -> dict:
+    """The answer of a write, once the open pages of those concerned know. With its ``organiser`` those in the event are
+    told what is new too (app/core/calendar_notices.py)."""
     cal.nudge(done.tell, done.id)
+    if done.news and organiser is not None:
+        calendar_notices.send(done.news, organiser)
     return {"id": str(done.id)}
 
 
@@ -355,7 +359,7 @@ def create_event(body: NewEvent, current_user: User = Depends(get_current_user),
     return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.create(
         db, current_user, body.id, body.save(), scope=_scope(db), series=body.series and cal.Series(
             body.series.id, cal.Seen(body.series.revision, body.series.text_sha384), body.series.save()),
-        replaces=None if body.replaces is None else _moment(body.replaces))))
+        replaces=None if body.replaces is None else _moment(body.replaces))), current_user)
 
 
 @router.put("/calendar/events/{event_id}")
@@ -365,7 +369,7 @@ def change_event(event_id: uuid.UUID, body: ChangedEvent, current_user: User = D
     when another change came first; a page that got no answer reads the event before it saves again."""
     return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.change(
         db, current_user, event_id, cal.Seen(body.revision, body.text_sha384), body.save(), scope=_scope(db),
-        drops=body.drops)))
+        drops=body.drops)), current_user)
 
 
 @router.post("/calendar/events/{event_id}/people")
@@ -374,20 +378,20 @@ def add_event_people(event_id: uuid.UUID, body: MorePeople, current_user: User =
     """More people for the event as it stands, or its key for people in it who had none that opens it."""
     return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.add_people(
         db, current_user, event_id, cal.Seen(body.revision, body.text_sha384), _shown(body.copies), _wraps(body.people),
-        body.sender_key_sha384, body.list.listed(), scope=_scope(db))))
+        body.sender_key_sha384, body.list.listed(), scope=_scope(db))), current_user)
 
 
 @router.post("/calendar/events/{event_id}/cancel")
 def cancel_event(event_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The event does not take place, says the vault; everybody in it still sees it, crossed out. A page that has the
     event's key saves it as cancelled instead (PUT), which says that the organiser did it."""
-    return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.cancel(db, current_user, event_id)))
+    return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.cancel(db, current_user, event_id)), current_user)
 
 
 @router.delete("/calendar/events/{event_id}")
 def delete_event(event_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The event is gone, for everybody in it."""
-    return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.delete(db, current_user, event_id)))
+    return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.delete(db, current_user, event_id)), current_user)
 
 
 @router.get("/calendar/of/{user_id}")

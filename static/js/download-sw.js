@@ -183,8 +183,9 @@ self.addEventListener('fetch', event => {
  */
 const NOTICE_ICON = '/static/assets/logo-small.png?h=3a6f13f3ee1dc5e1';
 const NOTICE_KINDS = new Set(['message', 'ring', 'missed', 'group_started', 'group_missed', 'answered', 'declined',
-    'calendar_soon']);
-const NOTICE_TAG = /^(?:(?:chat|call)-[0-9a-f-]{36}|room-(?:message|call)|ended-chat|ended-call-[0-9a-f]{16}|calendar-soon)$/;
+    'calendar_soon', 'calendar_invited', 'calendar_changed', 'calendar_cancelled', 'calendar_vote']);
+const NOTICE_TAG = new RegExp('^(?:(?:chat|call)-[0-9a-f-]{36}|room-(?:message|call)|ended-chat|ended-call-[0-9a-f]{16}'
+    + '|calendar-(?:soon|invited|changed|cancelled|vote))$');
 const NOTICE_URL = /^\/(?:#chat=[0-9a-f-]{36}|#rooms|#calendar)?$/;
 const READ_TAG = /^(?:chat-[0-9a-f-]{36}|room-message)$/;
 
@@ -210,7 +211,7 @@ function readNotice(data) {
     shown.ring = data.kind === 'ring' || data.kind === 'group_started';
     shown.two = data.kind === 'ring';
     shown.missed = data.kind === 'missed' || data.kind === 'group_missed';
-    shown.event = data.kind === 'calendar_soon';
+    shown.event = data.kind.startsWith('calendar_');
     // A ring answered or declined on another device: its notice is replaced without a sound.
     shown.quiet = data.kind === 'answered' || data.kind === 'declined';
     return shown;
