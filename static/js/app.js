@@ -12446,6 +12446,8 @@ let notifItems = [];
 let notifUnread = 0;
 let notifNewest = null;     // when the newest notification read so far was written; null until the first answer
 let notifSeen = new Set();  // the ids of the last answer
+let notifAsked = 0;         // the number of the last question for the list
+let notifShown = 0;         // the last question that was asked before what the bell shows now
 
 // Map a server-supplied notification target to an in-app section. Targets are short server-controlled
 // tokens, and we only ever navigate to a KNOWN sidebar section — never inject an arbitrary href.
@@ -12581,10 +12583,20 @@ async function initNotifications() {
     startNotifPoll();
 }
 
+// The list is asked for once a minute, by every push and when the panel opens, and the answers can come in another
+// order than the questions. An answer that was asked for before what the bell shows, which is a later answer or what
+// the person did here, changes nothing and tells nothing. Where no later question is on its way, the list is asked for
+// once more: the answer may have held something new besides.
 async function loadNotifications() {
     if (!authToken) return;
+    const asked = ++notifAsked;
     try {
         const data = await apiRequest('/notifications?limit=20', { silent: true });
+        if (asked <= notifShown) {
+            if (asked === notifAsked) await loadNotifications();
+            return;
+        }
+        notifShown = asked;
         notifItems = (data && data.notifications) || [];
         notifUnread = (data && data.unread_count) || 0;
         renderNotifications();
@@ -12601,6 +12613,7 @@ async function refreshNotifUnread() {
         const data = await apiRequest('/notifications/unread-count' + (asksKey ? '?encryption_key=true' : ''),
             { silent: true });
         if (asksKey && data && data.encryption_key) KeyReminder.update(data.encryption_key);
+        // The number is never shown from here: one that differs, also an old one, only has the list asked for.
         const n = (data && data.count) || 0;
         const panelOpen = !!document.querySelector('.notif-menu.active');
         if (n !== notifUnread || panelOpen) { await loadNotifications(); }  // count moved (or panel open) -> refresh
@@ -12717,22 +12730,26 @@ async function onNotifClick(n) {
 async function markNotifRead(id) {
     try { await apiRequest('/notifications/' + id + '/read', { method: 'POST', silent: true }); }
     catch (e) { return; }
+    notifShown = notifAsked;        // the questions on their way were asked before it
     const it = notifItems.find(x => x.id === id);
     if (it && !it.is_read) { it.is_read = true; notifUnread = Math.max(0, notifUnread - 1); }
     renderNotifications();
 }
 
 async function markAllNotifRead() {
+    const those = new Set(notifItems.map(x => x.id));       // one that comes meanwhile stays new
     try { await apiRequest('/notifications/read-all', { method: 'POST', silent: true }); }
     catch (e) { return; }
-    notifItems.forEach(x => { x.is_read = true; });
-    notifUnread = 0;
+    notifShown = notifAsked;
+    notifItems.forEach(x => { if (those.has(x.id)) x.is_read = true; });
+    notifUnread = notifItems.filter(x => !x.is_read).length;
     renderNotifications();
 }
 
 async function dismissNotif(id) {
     try { await apiRequest('/notifications/' + id, { method: 'DELETE', silent: true }); }
     catch (e) { return; }
+    notifShown = notifAsked;
     const it = notifItems.find(x => x.id === id);
     if (it && !it.is_read) notifUnread = Math.max(0, notifUnread - 1);
     // The keyboard goes from the button that is gone to the next notice's, or to the one before the last; with none
