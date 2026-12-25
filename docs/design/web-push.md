@@ -48,7 +48,7 @@ Microsoft's for Edge on Windows).
   - A secure room: "New message in a secure room" / "Missed call in a secure room", titled with the vault's name; no
     room, channel or person is named, and it opens the vault's Secure rooms page. A room's incoming calls are not pushed.
   - "Hide names": the title is the vault's name instead of the person's.
-  - Clicking a notice focuses a tab of the vault (or opens one) on the conversation.
+  - Clicking a notice focuses a tab of the vault (or opens one) on the conversation; see "A tapped notice" below.
 - **"In front of the person."** Messages and incoming calls are not pushed while a page of the vault is visible and
   has the focus on any of the person's devices, and (from 0.41.0) somebody used that page in the last three minutes,
   with a key, a press, a click, the wheel or the pointer (what the person did, never what a script does); a page in a
@@ -235,6 +235,22 @@ streamed downloads use: one worker for one scope. The worker shows every push (a
 what was read elsewhere, which closes notices and shows nothing; it reads only the
 fields above, keeps a title to 80 characters and words to 120 without control or direction characters, accepts a
 tag and an address only of the shapes the server sends (an address of this origin), and otherwise shows "New notice".
+
+**A tapped notice** (`openNotice`, from 0.41.0). The worker brings the vault's window first in the browser's order
+forward at once (Chromium allows a tap one such step, Firefox only within about a second of it), then posts
+`dv-notice-open` with a port and waits 2.5 seconds for `dv-notice-taken`. The page (static/js/push.js) answers from the
+message itself, before anything else, also on its sign-in screen, where it keeps the conversation for the sign-in as a
+link the page was loaded with (`keepNoticeForSignIn`, `_hashForSignIn`); a page already on its way to the sign-in page
+answers and keeps nothing, as the page that replaces it opens no link it did not bring. A window that stays silent (a
+page a phone put away, or one half gone on its way to the sign-in page) is loaded anew with `client.navigate()`, which
+needs no tap of its own, at `/?notice=<a value of its own>#chat=<id>`: an address that differed only after the `#`
+would load nothing. The page takes `notice` out of the address at its start and treats the conversation as a link
+that load brought. A window the worker may not load (not controlled by it, or gone) makes the next window asked in its
+turn; the last way is `openWindow`, which a browser may refuse by then. Only a window that was asked and stayed silent
+is loaded anew, so what is typed in a page that lives stays; a page whose every moment is taken for longer than 2.5
+seconds after it is brought forward is the one that loses it. A page of a release before 0.41.0 does not answer and is
+loaded anew after the wait. A page whose kept session turns out to have ended when it is loaded so goes to the
+sign-in page without the conversation, as any link does then.
 
 **One at a time at the notices** (from 0.41.0). Chromium keeps the notices it shows in a list of its own. Asked for
 them (`getNotifications`), it strikes off the list each one it does not see on the screen, and a notice it is just

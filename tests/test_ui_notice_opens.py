@@ -1,0 +1,131 @@
+"""A tapped notice opens the vault on its conversation, also when the page it finds cannot run (static/js/download-sw.js
+openNotice, static/js/push.js, static/js/app.js keepNoticeForSignIn), in a real browser.
+
+The browser cannot be made to tap a notice, so the worker's own openNotice is run in the vault's worker, as its
+notificationclick runs it; the page is frozen as a phone puts a page away (DevTools Page.setWebLifecycleState). So:
+
+  * a page that lives answers and opens the conversation itself: it is not loaded anew, and keeps what was typed;
+  * a frozen page does not answer, and the worker loads it anew on the conversation, which is open after the load;
+  * a page on its sign-in screen answers and keeps the conversation for the sign-in;
+  * a frozen sign-in page is loaded anew on the conversation, which opens after the sign-in.
+"""
+import pytest
+from playwright.sync_api import Page, expect
+
+from conftest import ApiClient, BASE_URL, unique
+
+pytestmark = pytest.mark.ui
+
+
+@pytest.fixture
+def pair(admin):
+    ada = admin.create_user(username=unique("ada"))
+    bob = admin.create_user(username=unique("bob"))
+    yield ada, bob
+    for u in (ada, bob):
+        try:
+            admin.delete_user(u["id"])
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _conversation(pair):
+    ada, bob = pair
+    bob_c = ApiClient(BASE_URL)
+    bob_c.login(bob["_username"], bob["_password"])
+    return bob_c.post("/chat/conversations", json={"people": [ada["id"]]}).json()["conversation"]["id"]
+
+
+def _sign_in(page: Page, user):
+    expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+    page.fill("#username", user["_username"])
+    page.fill("#password", user["_password"])
+    page.click("#login-form button[type=submit]")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+
+
+def _worker(page: Page):
+    """The vault's one worker, controlling the page."""
+    page.evaluate("""async () => {
+        await navigator.serviceWorker.register('/download-sw.js', { scope: '/' });
+        await navigator.serviceWorker.ready;
+        if (!navigator.serviceWorker.controller) {
+            await new Promise((r) => navigator.serviceWorker.addEventListener('controllerchange', r, { once: true }));
+        }
+    }""")
+    found = [w for w in page.context.service_workers if w.url.endswith("/download-sw.js")]
+    assert found, "the vault's worker is not running"
+    return found[0]
+
+
+def _tap(worker, url):
+    """What the worker does for a tap on a notice of ``url`` (its notificationclick), waited for to its end."""
+    worker.evaluate("(url) => openNotice(url)", url)
+
+
+def _open(page: Page, cid):
+    expect(page.locator("#chats-section")).to_be_visible(timeout=15000)
+    expect(page.locator(f'.chat-item.is-active[data-conversation-id="{cid}"]')).to_be_visible(timeout=15000)
+
+
+def _frozen(page: Page):
+    cdp = page.context.new_cdp_session(page)
+    page.evaluate("() => { window.__before = true; }")
+    cdp.send("Page.setWebLifecycleState", {"state": "frozen"})
+    return cdp
+
+
+def test_a_page_that_lives_opens_the_conversation_itself_and_is_not_loaded_anew(page: Page, pair):
+    cid = _conversation(pair)
+    page.goto("/")
+    _sign_in(page, pair[0])
+    worker = _worker(page)
+    page.evaluate("() => { window.__before = true; }")
+    _tap(worker, f"/#chat={cid}")
+    _open(page, cid)
+    assert page.evaluate("() => window.__before === true"), "the page was loaded anew"
+    assert "notice" not in page.url
+
+
+def test_a_frozen_page_is_loaded_anew_on_the_conversation(page: Page, pair):
+    """The black window on a phone: the page put away answered nothing, and nothing more happened. Mutation: no
+    loading anew (the page stays frozen and the conversation never opens)."""
+    cid = _conversation(pair)
+    page.goto("/")
+    _sign_in(page, pair[0])
+    worker = _worker(page)
+    cdp = _frozen(page)
+    _tap(worker, f"/#chat={cid}")
+    cdp.send("Page.setWebLifecycleState", {"state": "active"})
+    page.wait_for_function("() => window.__before === undefined && document.readyState === 'complete'",
+                           timeout=15000)
+    _open(page, cid)
+    assert "notice" not in page.url, "the query of the load stayed in the address"
+
+
+def test_a_page_on_its_sign_in_screen_keeps_the_conversation_for_the_sign_in(page: Page, pair):
+    """It was dropped there. Mutation: keepNoticeForSignIn keeps nothing."""
+    cid = _conversation(pair)
+    page.goto("/")
+    expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+    worker = _worker(page)
+    page.evaluate("() => { window.__before = true; }")
+    _tap(worker, f"/#chat={cid}")
+    assert page.evaluate("() => window.__before === true"), "the sign-in page was loaded anew"
+    _sign_in(page, pair[0])
+    _open(page, cid)
+
+
+def test_a_frozen_sign_in_page_is_loaded_anew_and_opens_the_conversation_after_the_sign_in(page: Page, pair):
+    cid = _conversation(pair)
+    page.goto("/")
+    expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+    worker = _worker(page)
+    cdp = _frozen(page)
+    _tap(worker, f"/#chat={cid}")
+    cdp.send("Page.setWebLifecycleState", {"state": "active"})
+    page.wait_for_function("() => window.__before === undefined && document.readyState === 'complete'",
+                           timeout=15000)
+    assert "notice" not in page.url and "chat=" not in page.url, page.url
+    _sign_in(page, pair[0])
+    _open(page, cid)

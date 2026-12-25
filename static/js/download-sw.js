@@ -319,20 +319,62 @@ self.addEventListener('push', event => {
     event.waitUntil(inTurn(() => showNotice(notice, options)));
 });
 
+// How long a window of the vault is given to say that it took a tapped notice (openNotice). A page that lives answers
+// from the message itself, before anything else, so only a page that cannot run (put away by a phone, half gone, or one
+// whose every moment is taken for longer than this) stays silent.
+const NOTICE_ANSWER_MS = 2500;
+let noticeLoads = 0;
+
+// The address a window is loaded with when no page took the notice: the conversation's, with a query of its own that
+// differs every time. An address that differs from the window's only after the '#' would load nothing (the page that
+// cannot run would stay as it is); the page takes the query out of the address at its start (static/js/app.js).
+function noticeAddress(target) {
+    noticeLoads += 1;
+    return '/?notice=' + Date.now().toString(36) + '-' + noticeLoads.toString(36) + target.slice(1);
+}
+
+// Whether ``client`` says, within NOTICE_ANSWER_MS, that it took the notice (static/js/push.js answers on the port).
+function noticeTaken(client, target) {
+    return new Promise(resolve => {
+        let channel = null;
+        try { channel = new MessageChannel(); } catch (_) { channel = null; }
+        let timer = null;
+        const done = taken => {
+            clearTimeout(timer);
+            if (channel) { channel.port1.onmessage = null; try { channel.port1.close(); } catch (_) { /* closed */ } }
+            resolve(taken);
+        };
+        timer = setTimeout(() => done(false), NOTICE_ANSWER_MS);
+        if (channel) channel.port1.onmessage = event => done(!!(event.data && event.data.type === 'dv-notice-taken'));
+        try { client.postMessage({ type: 'dv-notice-open', url: target }, channel ? [channel.port2] : []); }
+        catch (_) { done(false); }
+    });
+}
+
+// A tapped notice opens the vault on what it tells of. The window of the vault first in the browser's order (the one
+// in front last) is brought forward at once: a browser allows a tap one such step (Chromium) and only shortly after it
+// (Firefox), so it is taken before anything is waited for. The page is asked, and a page that answers acts itself (on
+// its sign-in screen it keeps the conversation for the sign-in). A window that does not answer is loaded anew with the
+// conversation's address; navigate() needs no tap of its own. One that cannot be loaded so (a page the worker does not
+// control, or gone) makes the next window asked in its turn, and the last way is a new window, which a browser may
+// refuse by then. Only a window that was asked and stayed silent is ever loaded anew: what is typed in another stays.
+async function openNotice(target) {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windows) {
+        let origin = null;
+        try { origin = new URL(client.url).origin; } catch (_) { origin = null; }
+        if (origin !== self.location.origin || client.frameType === 'nested') continue;
+        try { await client.focus(); } catch (_) { /* the browser may refuse; the message still goes */ }
+        if (await noticeTaken(client, target)) return;
+        try { await client.navigate(noticeAddress(target)); return; } catch (_) { /* not ours to load, or gone */ }
+    }
+    try { if (self.clients.openWindow) await self.clients.openWindow(noticeAddress(target)); }
+    catch (_) { /* refused: nothing more can be done for this tap */ }
+}
+
 self.addEventListener('notificationclick', event => {
     event.notification.close();
     const asked = event.notification.data && event.notification.data.url;
     const target = (typeof asked === 'string' && NOTICE_URL.test(asked)) ? asked : '/';
-    event.waitUntil((async () => {
-        const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-        for (const client of windows) {
-            let origin = null;
-            try { origin = new URL(client.url).origin; } catch (_) { origin = null; }
-            if (origin !== self.location.origin) continue;
-            try { await client.focus(); } catch (_) { /* the browser may refuse; the message still goes */ }
-            try { client.postMessage({ type: 'dv-notice-open', url: target }); } catch (_) { /* gone */ }
-            return;
-        }
-        if (self.clients.openWindow) await self.clients.openWindow(target);
-    })());
+    event.waitUntil(openNotice(target));
 });

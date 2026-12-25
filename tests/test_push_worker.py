@@ -13,12 +13,15 @@ and what it showed, focused, told or opened is recorded. So:
     server sends (an address of this origin);
   * a click focuses a tab of the vault and tells it which conversation to open, or opens the vault there; a tab of
     another origin is never told, and an address that is not one of the vault's opens the front page;
+  * a tab whose page does not answer within 2.5 seconds is loaded anew on the conversation, at an address with a query
+    of its own; only a tab asked and silent is loaded so, and a new window is the last way;
   * what was read on another device shows nothing: the notices of its messages are closed, and only those (not a call's,
     missed or ringing, not a notice made after the reading, not another conversation's); the worker says that it can
     when the page asks.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -40,6 +43,20 @@ const said = [];
 let windows = [];
 let screen = [];
 const opened = [];
+let openRefused = false;
+// The worker's wait for a page's answer is recorded and cut short; any other timer runs as asked.
+const waits = [];
+const shortWait = (fn, ms) => {
+    if (ms === 2500) { waits.push(ms); return setTimeout(fn, 1); }
+    return setTimeout(fn, ms);
+};
+class FakeChannel {
+    constructor() {
+        const port1 = { onmessage: null, closed: false, close() { this.closed = true; } };
+        this.port1 = port1;
+        this.port2 = { postMessage: (m) => { if (port1.onmessage && !port1.closed) port1.onmessage({ data: m }); } };
+    }
+}
 const worker = {
     self: {
         addEventListener: (type, fn) => { listeners[type] = fn; },
@@ -50,10 +67,10 @@ const worker = {
         clients: {
             claim: async () => {},
             matchAll: async (q) => { said.push({ matchAll: q }); return windows; },
-            openWindow: async (url) => { opened.push(url); },
+            openWindow: async (url) => { if (openRefused) throw new TypeError('not allowed'); opened.push(url); },
         },
     },
-    setTimeout, Date, Response: class {}, ReadableStream, URL,
+    setTimeout: shortWait, clearTimeout, MessageChannel: FakeChannel, Date, Response: class {}, ReadableStream, URL,
 };
 new vm.Script(fs.readFileSync(process.argv[2], 'utf8'), { filename: 'download-sw.js' }).runInNewContext(worker);
 
@@ -78,10 +95,20 @@ const click = async (url, list) => {
     return closed;
 };
 
-const tab = (url, log) => ({
+// A window of the vault. ``live``: its page answers on the port (static/js/push.js). ``loadable``: the worker may load
+// it anew (a page it controls, still there).
+const tab = (url, log, { live = true, loadable = true, answer = 'dv-notice-taken' } = {}) => ({
     url,
     focus: async () => { log.push(['focus', url]); },
-    postMessage: (m) => { log.push(['message', url, m]); },
+    postMessage: (m, ports) => {
+        log.push(['message', url, m]);
+        if (live && ports && ports[0]) ports[0].postMessage({ type: answer });
+    },
+    navigate: async (to) => {
+        if (!loadable) throw new TypeError('not controlled');
+        log.push(['navigate', url, to]);
+        return null;
+    },
 });
 
 const CID = process.argv[3];
@@ -123,7 +150,29 @@ const out = {};
     out.click_other_url = log;
     await click('/#chat=' + CID, []);
     await click('javascript:alert(1)', []);
-    out.opened = opened;
+    out.opened = opened.slice();
+
+    const tapped = async (url, made) => { const l = []; await click(url, made(l)); return l; };
+    out.silent = await tapped('/#chat=' + CID, (l) => [tab('https://vault.example/', l, { live: false })]);
+    out.silent_rooms = await tapped('/#rooms', (l) => [tab('https://vault.example/', l, { live: false })]);
+    out.wrong_answer = await tapped('/#chat=' + CID,
+                                    (l) => [tab('https://vault.example/', l, { answer: 'something-else' })]);
+    out.waits = waits.slice();
+    opened.length = 0;
+    out.refused = await tapped('/#chat=' + CID,
+                               (l) => [tab('https://vault.example/', l, { live: false, loadable: false })]);
+    out.refused_opened = opened.slice();
+    opened.length = 0;
+    out.first_dead = await tapped('/#chat=' + CID, (l) => [tab('https://vault.example/a', l, { live: false }),
+                                                           tab('https://vault.example/b', l)]);
+    out.first_gone = await tapped('/#chat=' + CID,
+                                  (l) => [tab('https://vault.example/a', l, { live: false, loadable: false }),
+                                          tab('https://vault.example/b', l)]);
+    out.after_two = opened.slice();
+    openRefused = true;
+    out.nothing_left = await tapped('/#chat=' + CID,
+                                    (l) => [tab('https://vault.example/a', l, { live: false, loadable: false })]);
+    openRefused = false;
 
     // What the vault's notices on the screen are, and which of them each push of what was read closes.
     const OTHER = CID.replace('1b4e', '2b4e');
@@ -356,8 +405,64 @@ def test_a_click_focuses_a_tab_of_the_vault_and_tells_it_which_conversation(seen
                                                                                    "url": "/"}]]
 
 
+def _loaded(address, rest):
+    """The address a window is loaded with: the conversation's, with a notice query of its own."""
+    assert re.fullmatch(r"/\?notice=[0-9a-z]+-[0-9a-z]+" + re.escape(rest), address), address
+    return address
+
+
 def test_with_no_tab_open_a_click_opens_the_vault_there_and_never_elsewhere(seen):
-    assert seen["opened"] == [f"/#chat={CID}", "/"]
+    first, second = seen["opened"]
+    _loaded(first, f"#chat={CID}")
+    _loaded(second, "")
+
+
+def test_a_window_whose_page_does_not_answer_is_loaded_anew_on_the_conversation(seen):
+    """A phone that put the page away showed a black window: the tap brought it forward and nothing more happened.
+    Mutation: no wait for the answer, no loading anew, an address that differs only after the '#'."""
+    focus, message, (verb, url, address) = seen["silent"]
+    assert focus == ["focus", "https://vault.example/"]
+    assert message == ["message", "https://vault.example/", {"type": "dv-notice-open", "url": f"/#chat={CID}"}]
+    assert (verb, url) == ("navigate", "https://vault.example/")
+    _loaded(address, f"#chat={CID}")
+    _loaded(seen["silent_rooms"][2][2], "#rooms")
+    assert seen["silent"][2][2] != seen["silent_rooms"][2][2]
+    # The answer is waited for 2.5 seconds, once for each window asked (the harness cuts the wait short).
+    assert seen["waits"] and set(seen["waits"]) == {2500}
+
+
+def test_only_the_pages_own_answer_counts(seen):
+    assert [e[0] for e in seen["wrong_answer"]] == ["focus", "message", "navigate"]
+
+
+def test_a_window_that_answers_is_never_loaded_anew(seen):
+    """What is typed in a page that lives stays. Mutation: the answer ignored."""
+    assert [e[0] for e in seen["click_tab"]] == ["focus", "message"]
+    assert [e[0] for e in seen["click_other_url"]] == ["focus", "message"]
+
+
+def test_a_window_the_worker_may_not_load_leaves_a_new_window_as_the_last_way(seen):
+    assert seen["refused"] == [["focus", "https://vault.example/"],
+                               ["message", "https://vault.example/", {"type": "dv-notice-open",
+                                                                      "url": f"/#chat={CID}"}]]
+    (address,) = seen["refused_opened"]
+    _loaded(address, f"#chat={CID}")
+    # A browser that refuses the new window by then: nothing more, and no error.
+    assert [e[0] for e in seen["nothing_left"]] == ["focus", "message"]
+
+
+def test_of_two_windows_only_the_one_asked_and_silent_is_loaded_anew(seen):
+    """The first, silent, is loaded anew; the second is never asked nor loaded. Mutation: every window loaded, or the
+    second instead."""
+    assert [e[:2] for e in seen["first_dead"]] == [["focus", "https://vault.example/a"],
+                                                   ["message", "https://vault.example/a"],
+                                                   ["navigate", "https://vault.example/a"]]
+    # The first may not be loaded (not the worker's, or gone): the second is asked in its turn, and answers.
+    assert [e[:2] for e in seen["first_gone"]] == [["focus", "https://vault.example/a"],
+                                                   ["message", "https://vault.example/a"],
+                                                   ["focus", "https://vault.example/b"],
+                                                   ["message", "https://vault.example/b"]]
+    assert seen["after_two"] == []
 
 
 def test_what_was_read_on_another_device_closes_its_notices_and_shows_nothing(seen):

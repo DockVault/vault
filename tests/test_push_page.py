@@ -136,7 +136,7 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted', h
                 register: async (url, o) => { log.push(['register', url, o]); state.registered = true; return reg; },
                 getRegistration: async (scope) => { log.push(['getRegistration', scope]); return state.registered ? reg : undefined; },
                 ready: Promise.resolve(reg),
-                addEventListener: () => {},
+                addEventListener: (type, fn) => { if (type === 'message') state.workerSaid = fn; },
             },
         },
         document: {
@@ -159,6 +159,7 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted', h
         showToast: () => {},
         navigateToSection: (s) => { log.push(['section', s]); },
         Chat: { want: (id) => { log.push(['want', id]); } },
+        keepNoticeForSignIn: (url) => { log.push(['keep', url]); },
     };
     ctx.window = ctx;
     vm.createContext(ctx);
@@ -397,6 +398,25 @@ const out = {};
     p = page({});
     for (const url of ['/#chat=' + CID, '/#chat=../../x', 'https://evil.example/#chat=' + CID, '/']) p.Push.opened(url);
     out.opened = p.log.filter((e) => e[0] === 'want' || e[0] === 'section');
+
+    // A tapped notice handed on by the worker, with the port it waits on: the answer goes first, then the page acts;
+    // a page nobody is signed in on keeps the conversation for the sign-in.
+    const tapped = (q, url, ports) => {
+        q.state.workerSaid({ data: { type: 'dv-notice-open', url }, ports });
+        return q.log.filter((e) => ['answer', 'want', 'section', 'keep'].includes(e[0]));
+    };
+    const port = (q) => [{ postMessage: (m) => q.log.push(['answer', m]) }];
+    p = page({});
+    out.tapped = tapped(p, '/#chat=' + CID, port(p));
+    p = page({});
+    out.tapped_rooms = tapped(p, '/#rooms', port(p));
+    p = page({ user: null });
+    out.tapped_signed_out = tapped(p, '/#chat=' + CID, port(p));
+    p = page({});
+    out.tapped_no_port = tapped(p, '/#chat=' + CID, []);
+    p = page({});
+    p.state.workerSaid({ data: { type: 'dv-notices-close' }, ports: port(p) });
+    out.other_message = p.log.filter((e) => e[0] === 'answer');
 
     process.stdout.write(JSON.stringify(out));
     process.exit(0);
@@ -785,6 +805,21 @@ def test_turning_notices_off_turns_the_subscription_off_and_tells_the_server(see
 
 def test_a_click_on_a_notice_opens_only_a_conversation_of_the_vault(seen):
     assert seen["opened"] == [["want", CID], ["section", "chats"]]
+
+
+def test_a_tapped_notice_is_answered_before_the_page_acts_on_it(seen):
+    """The worker loads the window anew when no answer comes (static/js/download-sw.js openNotice): a page that lives
+    answers first. Mutation: the answer dropped, or sent after the page acted."""
+    taken = ["answer", {"type": "dv-notice-taken"}]
+    assert seen["tapped"] == [taken, ["want", CID], ["section", "chats"]]
+    assert seen["tapped_rooms"] == [taken, ["section", "rooms"]]
+    assert seen["tapped_no_port"] == [["want", CID], ["section", "chats"]]
+    assert seen["other_message"] == []
+
+
+def test_a_tapped_notice_on_a_page_nobody_is_signed_in_on_is_kept_for_the_sign_in(seen):
+    """It was dropped there. Mutation: the page acts or keeps nothing without a person signed in."""
+    assert seen["tapped_signed_out"] == [["answer", {"type": "dv-notice-taken"}], ["keep", f"/#chat={CID}"]]
 
 
 def test_a_page_that_takes_a_call_closes_only_that_calls_ringing_notice(seen):

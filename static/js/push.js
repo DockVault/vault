@@ -710,12 +710,18 @@
     // ------------------------------------------------------------------ a click on a notice
 
     function opened(url) {
+        // Nobody signed in on this page yet (its sign-in screen, or a session still being looked at): what the notice
+        // tells of is kept for the sign-in, as a link the page was loaded with is (app.js keepNoticeForSignIn).
+        if (!me()) {
+            if (typeof window.keepNoticeForSignIn === 'function') window.keepNoticeForSignIn(url);
+            return;
+        }
         if (url === '/#rooms') {
-            if (me() && typeof navigateToSection === 'function') navigateToSection('rooms');
+            if (typeof navigateToSection === 'function') navigateToSection('rooms');
             return;
         }
         const m = String(url || '').match(CHAT_LINK);
-        if (!m || !me()) return;
+        if (!m) return;
         try {
             if (window.Chat && typeof window.Chat.want === 'function') window.Chat.want(m[1]);
             if (typeof navigateToSection === 'function') navigateToSection('chats');
@@ -768,7 +774,12 @@
         if ('serviceWorker' in navigator) {
             navigator.serviceWorker.addEventListener('message', (event) => {
                 const data = event.data || {};
-                if (data.type === 'dv-notice-open') opened(data.url);
+                if (data.type !== 'dv-notice-open') return;
+                // The answer first: the worker loads this window anew when none comes in a moment
+                // (download-sw.js openNotice), and a page that lives keeps what is typed in it.
+                const port = event.ports && event.ports[0];
+                if (port) { try { port.postMessage({ type: 'dv-notice-taken' }); } catch (_) { /* gone */ } }
+                opened(data.url);
             });
         }
     }

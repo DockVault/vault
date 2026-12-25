@@ -2801,6 +2801,18 @@ function _resetDone(username) {
 // A hash the page was loaded with on the sign-in screen, kept out of the address until the sign-in opens it.
 let _hashForSignIn = '';
 
+// A tapped notice on this page before anyone is signed in on it (static/js/push.js opened): the conversation it tells
+// of is kept as a link this page was loaded with is, and opened after the sign-in. A session still being looked at
+// when the page starts reads it from the address, as it reads the link of a load (enterAuthedSession). A page on its
+// way to the sign-in page keeps nothing: the page that replaces it opens no link it did not bring.
+function keepNoticeForSignIn(url) {
+    const m = /^\/(#chat=[0-9a-f-]{36}|#rooms)$/i.exec(String(url || ''));
+    if (!m || currentUser || _replacing || _signInReloadStarted) return;
+    if (!authToken) { _hashForSignIn = m[1]; return; }
+    try { history.replaceState(dvHistoryState(null), '', location.pathname + location.search + m[1]); } catch (_) {}
+}
+window.keepNoticeForSignIn = keepNoticeForSignIn;
+
 // The address a sign-in opens: the hash this page was loaded with (a copied link), or none. A hash the address holds
 // by then came from elsewhere (Back or Forward to an entry an earlier page left) and is never opened.
 function _openOnlyTheHashThePageCameWith() {
@@ -31785,6 +31797,15 @@ document.addEventListener('DOMContentLoaded', () => {
     const ssoBack = (navType === 'back_forward' || signedOutNote !== null) ? null : ssoTaken;
     if (location.hash && (navType === 'back_forward' || signedOutNote !== null)) {
         try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
+    }
+    // A tapped notice that no page took loads the vault with ?notice=<a value of its own> (static/js/download-sw.js
+    // openNotice): it only makes the address one the tab has not had, so that the browser loads it, and leaves the
+    // address at once. The conversation's hash stays, a link this load brought, read below as any such link.
+    const noticeQuery = new URLSearchParams(location.search);
+    if (noticeQuery.has('notice')) {
+        noticeQuery.delete('notice');
+        const rest = noticeQuery.toString() ? `?${noticeQuery}` : '';
+        try { history.replaceState(null, '', location.pathname + rest + location.hash); } catch (_) {}
     }
 
     // An /?invite=... link is the invitation-acceptance flow: an anonymous visitor sets a password
