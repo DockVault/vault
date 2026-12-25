@@ -93,12 +93,11 @@ def test_opened_right_after_the_sign_in_the_list_is_loaded_once(page: Page, pers
     with page.expect_response(re.compile(r"/vaults/default$")):
         told[0].continue_()
     page.wait_for_timeout(500)
-    # The dashboard counts the vaults once the main one is there.
-    assert len(lists) == 2, "the page's list is asked for again while it is on its way"
+    # The dashboard would count the vaults now that the main one is there, but nobody looks at it any more.
+    assert len(lists) == 1, "asked for again while it is on its way, or for a dashboard that was left"
 
-    first, dashboards = lists
+    first = lists[0]
     page.unroute(re.compile(r"/vaults$"))
-    dashboards.continue_()
     if known:
         first.continue_()
         expect(page.locator("#vaults-list .vault-card")).to_have_count(3)
