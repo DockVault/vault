@@ -7,6 +7,7 @@ fails here."""
 import threading
 import time
 from collections import Counter
+from contextlib import contextmanager
 from datetime import timedelta
 
 import pytest
@@ -18,7 +19,6 @@ from test_two_at_once_pg import engine  # noqa: F401
 from app.core import addresses, net_utils, redis_guard, security_records
 from app.core.config import settings
 from app.core.models import SecurityAlert
-from app.core.name_keys import name_key
 from app.services import security_monitor
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
@@ -120,23 +120,26 @@ def test_the_failures_of_one_place_are_told_in_the_order_they_were_counted(guess
     assert guesses.told() == [(WARNED.format(9, "one place"), 5)]
 
 
-def _hold_the_turn(holder, name):
-    holder.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"),
-                   {"c": security_monitor.NAME_TURN_LOCK, "k": name_key(name)})
+@contextmanager
+def _another_is_counted(guesses, name):
+    """Another failed sign-in for ``name`` has the turn, and is not counted yet."""
+    with sessionmaker(guesses.engine)() as db:
+        security_monitor.SecurityMonitor(db)._take_the_names_turn(name)
+        yield
 
 
 def test_a_name_waits_for_no_other_and_one_whose_turn_does_not_come_is_counted_all_the_same(guesses):
     impatient = create_engine(guesses.engine.url, connect_args={"options": "-c lock_timeout=200"})
     try:
-        with guesses.engine.connect() as holder:
-            _hold_the_turn(holder, "mallory")
+        with _another_is_counted(guesses, "mallory"):
+            begun = time.monotonic()
             for _ in range(5):
-                guesses.tell(PLACES[0], name="ada")                     # with eight seconds to wait, if it had to
+                guesses.tell(PLACES[0], name="ada")
+                assert time.monotonic() - begun < 6, "it waited for its lock_timeout, eight seconds"
             assert [said for said, _n in guesses.told()] == [
                 WARNED.format(5, "an address this vault does not keep").replace("mallory", "ada")]
             for _ in range(5):
                 guesses.tell(PLACES[0], engine=impatient)
-            holder.rollback()
         assert WARNED.format(5, "an address this vault does not keep") in [said for said, _n in guesses.told()]
     finally:
         impatient.dispose()
@@ -144,10 +147,9 @@ def test_a_name_waits_for_no_other_and_one_whose_turn_does_not_come_is_counted_a
 
 def test_a_vault_that_keeps_addresses_asks_for_no_turn(guesses, monkeypatch):
     monkeypatch.setattr(settings, "keep_no_addresses", False)
-    with guesses.engine.connect() as holder:
-        _hold_the_turn(holder, "mallory")
+    with _another_is_counted(guesses, "mallory"):
         begun = time.monotonic()
         for _ in range(5):
             guesses.tell(PLACES[0])
-        assert time.monotonic() - begun < 5 and len(guesses.told()) == 1
-        holder.rollback()
+            assert time.monotonic() - begun < 6, "it waited for its lock_timeout, eight seconds"
+        assert len(guesses.told()) == 1
