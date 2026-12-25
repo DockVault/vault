@@ -423,8 +423,11 @@ def test_the_public_download_takes_its_type_from_the_rule_and_nothing_else():
     serve = _function(_server(), "_serve_public_link_download")
     # One response, typed by the one variable, which is assigned once, from the rule, given the stored type.
     responses = [c for c in _calls(serve) if any(k.arg == "media_type" for k in c.keywords)]
-    assert [ast.unparse(c) for c in responses] == [
-        "_ClosingStreamingResponse(file_streamer(), media_type=media_type, headers=headers, on_close=finish)"]
+    assert len(responses) == 1
+    (resp,) = responses
+    assert _name(resp.func) == "_ClosingStreamingResponse"
+    assert ast.unparse(resp.args[0]) == "file_streamer()"      # the one streaming body
+    assert [ast.unparse(k.value) for k in resp.keywords if k.arg == "media_type"] == ["media_type"]
     assigned = [n for n in ast.walk(serve) if isinstance(n, ast.Assign)
                 and any(isinstance(t, ast.Name) and t.id == "media_type" for t in n.targets)]
     assert [ast.unparse(n) for n in assigned] == ["media_type = _download_media_type(mime_type)"]

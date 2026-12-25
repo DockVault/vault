@@ -105,6 +105,38 @@ class _Party:
         self.held, self.waiting, self.is_link = 0, 0, is_link
 
 
+# How long a download over a link may take nothing -- the time the server waited for the client, not the clock --
+# before, AND ONLY while somebody waits for a place it could give, it is asked to give the place up. A phone in a
+# tunnel or a download paused in the browser is only ever ended when someone else needs the place it is not using,
+# and a client that can resume (a Range request) picks up where it stood; so this is short rather than generous.
+IDLE_RECLAIM_SECONDS = 60.0
+
+
+class _Download:
+    """A transfer under way, so one stuck sending to a client that will not read can be asked to give its place up.
+    ``sending_since`` is the time a part was handed to the client's socket and not yet taken, or None when the server
+    is not waiting on the client (it is reading or decrypting the next part, or none is out). So the stall measured is
+    only the time the server stood in ``send`` -- not time the server itself spent -- and a client that takes each
+    part, however slowly, is never stalled. ``reclaim`` is set to ask the transfer to end; the response watches it and
+    does. Only a download over a link registers one."""
+    __slots__ = ("sending_since", "reclaim", "is_link")
+
+    def __init__(self, is_link, reclaim):
+        self.sending_since, self.reclaim, self.is_link = None, reclaim, is_link
+
+    def handing_off(self) -> None:
+        """A part is out to the client's socket; the wait on the client begins."""
+        self.sending_since = time.monotonic()
+
+    def taken(self) -> None:
+        """The socket took the part; the server owes the client nothing until it hands off the next."""
+        self.sending_since = None
+
+    def stuck_for(self, now) -> float:
+        """How long the server has stood waiting on the client, or 0 when it is not waiting on it."""
+        return 0.0 if self.sending_since is None else now - self.sending_since
+
+
 class TransferAdmission:
     """A bounded number of transfer slots, with a bounded queue for the overflow.
 
@@ -164,6 +196,11 @@ class TransferAdmission:
         # it is the only external evidence of how many times a request was admitted -- which is
         # how a caller can tell one transfer from several sharing a request.
         self._admitted = 0
+        # The downloads under way that may be asked to give their place up (token -> _Download), and the loop
+        # task that asks them to, while somebody waits. Touched on the loop only. Counted since start.
+        self._downloads = {}
+        self._sweeper = None
+        self._reclaimed = 0
 
     @classmethod
     def _usable_wait(cls, wait_seconds) -> float:
@@ -243,6 +280,8 @@ class TransferAdmission:
             self._waiting += 1
         came = asyncio.get_running_loop().create_future()
         self._line[came] = (holder, party)
+        # Somebody now waits for a place: ask the longest-stalled link downloads to give theirs up, over time.
+        self._ensure_sweeper()
         if party is not None:
             party.waiting += 1
         timed_out = False
@@ -362,8 +401,62 @@ class TransferAdmission:
         if entry[1] <= 0 and self._holders.get(holder) is entry:
             del self._holders[holder]
 
+    def register_download(self, token, is_link, reclaim):
+        """Note a transfer under way, so a stalled one can be asked to give its place up. ``reclaim`` is an event
+        the caller's response watches. Only a download over a link is registered (is_link); its ``_Download`` is
+        returned so the caller can mark progress. On the loop only."""
+        d = _Download(is_link, reclaim)
+        self._downloads[token] = d
+        return d
+
+    def _ensure_sweeper(self) -> None:
+        """While somebody waits for a place, ask the longest-stalled link downloads to give theirs up. Started
+        when a waiter joins the line; it stops itself once nobody waits or nothing is stalled to take from."""
+        if self._sweeper is not None and not self._sweeper.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._sweeper = loop.create_task(self._sweep())
+
+    async def _sweep(self) -> None:
+        try:
+            # list(): a release on the loop between iterations must never upset the walk.
+            while self._waiting > 0 and any(d.is_link for d in list(self._downloads.values())):
+                # Only acquires waiting for a slot (``_waiting``): freeing a link's place helps them. A share
+                # waiter waits on its own holder's semaphore, which a freed place does not give it. Already-asked
+                # downloads have not let their places go yet, so they count against what is still needed: ask only
+                # for the shortfall, or a burst of waiters would evict far more than ever wait.
+                asked_not_gone = sum(1 for d in list(self._downloads.values()) if d.reclaim.is_set())
+                budget = self._waiting - asked_not_gone
+                if budget > 0:
+                    self._reclaim_stalled(budget)
+                await asyncio.sleep(2)
+        finally:
+            self._sweeper = None
+
+    def _reclaim_stalled(self, budget) -> None:
+        """Ask up to ``budget`` link downloads that have stood in ``send`` waiting on their client for
+        IDLE_RECLAIM_SECONDS to give their place up, the one that has waited longest first. A download that is not
+        waiting on its client (reading, decrypting, or its last part taken) is not stalled and is left alone;
+        setting ``reclaim`` ends the transfer, which frees a slot that _hand_on then gives to whoever waits."""
+        now = time.monotonic()
+        stalled = sorted((d for d in list(self._downloads.values())
+                          if d.is_link and not d.reclaim.is_set() and d.stuck_for(now) >= IDLE_RECLAIM_SECONDS),
+                         key=lambda d: d.sending_since)
+        for d in stalled[:max(0, budget)]:
+            d.reclaim.set()
+
+    def reclaimed_happened(self) -> None:
+        """A download actually gave its place up because it was asked to. The response decides this -- a download
+        that finished on its own in the turn it was asked was not reclaimed -- so the count is made here, not when
+        the ask (``_reclaim_stalled``) merely set the event."""
+        self._reclaimed += 1
+
     def release(self, token) -> None:
         """Give a slot back. Anything other than a token from a live acquire does nothing."""
+        self._downloads.pop(token, None)
         with self._counter_lock:
             if token not in self._live:
                 return
@@ -398,4 +491,6 @@ class TransferAdmission:
                 # Waiting for, and refused past, an account's own share: not the deployment's load.
                 "waiting_for_share": self._waiting_for_share,
                 "refused_over_share": self._refused_over_share,
+                # Link downloads asked to give their place up, because they took nothing while somebody waited.
+                "reclaimed_idle": self._reclaimed,
             }

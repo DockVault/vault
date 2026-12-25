@@ -20372,16 +20372,94 @@ class _ClosingStreamingResponse(StreamingResponse):
     ``finally`` inside the body's generator never sees: an async generator that was never started has
     no frame to run it in."""
 
-    def __init__(self, *args, on_close=None, **kwargs):
+    def __init__(self, *args, on_close=None, reclaim=None, on_reclaim=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._on_close = on_close
+        self._reclaim = reclaim          # an asyncio.Event: set to ask a stalled transfer to give its place up
+        self._on_reclaim = on_reclaim    # called (once) when that happens, before the send is ended
 
     async def __call__(self, scope, receive, send):
+        if self._reclaim is None:
+            # No reclaim watch, but the promise of the class still holds: on_close runs once, however this ends.
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                if self._on_close is not None:
+                    self._on_close()
+            return
+        # A download parked in a send the client will not read cannot look at anything itself, so run it as a task
+        # and watch the reclaim event beside it. When the place is asked back, end the task; the body's own finally
+        # runs on the cancel, and on_close frees the place. The break-off is told to the web server as TooSlow --
+        # the one exception its error log is taught to pass over (app/core/long_lists.py) -- so it writes no failure,
+        # and _put_out says it once a minute instead.
+        sending = asyncio.ensure_future(super().__call__(scope, receive, send))
+        asked = asyncio.ensure_future(self._reclaim.wait())
+        ended_by_us = False
         try:
-            await super().__call__(scope, receive, send)
+            await asyncio.wait({sending, asked}, return_when=asyncio.FIRST_COMPLETED)
         finally:
+            asked.cancel()
+            if not sending.done():
+                # The body is still running: its place was asked back, or the request is being torn down from
+                # outside (a shutdown). End it and wait. Whether this counts as a reclaim is decided by whether the
+                # cancel actually took hold AND reclaim drove it -- never by the event alone: a body that finished
+                # on its own in this same turn (a success, or its own error) completes despite the cancel and keeps
+                # its own ending, even if the sweeper set the event at the same moment.
+                want_reclaim = self._reclaim.is_set()
+                sending.cancel()
+                try:
+                    await sending
+                except asyncio.CancelledError:
+                    ended_by_us = want_reclaim        # the cancel took hold; reclaim is why, if it was set
+                except Exception:  # noqa: BLE001 -- it raised its own error; sending.result() re-raises it below
+                    pass
+                if ended_by_us and self._on_reclaim is not None:
+                    self._on_reclaim()    # mark the state and count the place given up, before the audit reads it
             if self._on_close is not None:
                 self._on_close()
+        if ended_by_us:
+            _download_put_out.one()
+            raise long_lists.TooSlow("a public link download was taken too slowly")
+        # The body ended on its own: raise whatever it raised (a checksum that did not match, a gone file, a client
+        # that left), which the web server records as before -- the task-of-its-own must not swallow it.
+        sending.result()
+
+
+class _DownloadPutOut:
+    """What the log says of reclaimed downloads: a line for the first, then a count each minute -- long_lists's
+    ``_PutOut`` in these words, so one that read nothing and lost its place never fills the log."""
+
+    def __init__(self):
+        self._more, self._loop = 0, None
+
+    def one(self) -> None:
+        loop = asyncio.get_running_loop()
+        if self._loop is loop:
+            self._more += 1
+            return
+        self._more = 0
+        logging.getLogger("uvicorn.error").info(
+            "A public link download that was not being read gave up its transfer place to someone waiting. If "
+            "there are more, the next line about them comes in a minute.")
+        self._loop = loop
+        loop.call_later(60, self._over, loop)
+
+    def _over(self, loop) -> None:
+        more, self._more, self._loop = self._more, 0, None
+        if more:
+            logging.getLogger("uvicorn.error").info(
+                "Public link downloads that gave up a transfer place to someone waiting in the last minute: %d.",
+                more)
+            self._loop = loop
+            loop.call_later(60, self._over, loop)
+
+
+_download_put_out = _DownloadPutOut()
+PART_BYTES = 64 * 1024   # a download's stream is handed to the client in parts this size, so one part's wait on the
+#                          client is short: a client taking about 1 KB a second keeps each part well under the minute.
+#                          Measured: a 512 MiB link download runs within run-to-run noise of one slice per stored
+#                          piece (both about 300 MB/s, ~1.7 CPU s), so the finer parts cost nothing worth seeing; a
+#                          larger part (256 KiB) would need a reader near 4.4 KB/s and so wrongly drop a slower one.
 
 
 def _link_owner_if_live(db, owner_id):
@@ -21686,8 +21764,12 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
         pass
 
     state = {"served": 0, "disconnected": False, "terminal_success": False, "failure": None,
-             "finished": False}
+             "finished": False, "reclaimed": False}
     total_size = download.total_length
+    # A download over a link may be asked to give its place up if it takes nothing while somebody waits for one
+    # (transfer_admission._sweep). The event is set there; the response (below) watches it and ends the send.
+    reclaim_event = asyncio.Event()
+    download_mark = transfer_admission.register_download(transfer_slot, True, reclaim_event)
 
     def finish():
         """Close the file, free the slot, and record what the transfer did, exactly once: from the
@@ -21722,12 +21804,20 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
                 details={"vault_id": str(vault_id), "public_link_id": str(link_id),
                          "bytes_sent": state["served"], "total_bytes": total_size,
                          "outcome": ("completed" if state["terminal_success"]
+                                     else "reclaimed_idle" if state["reclaimed"]
                                      else "disconnected" if state["disconnected"]
                                      else type(failure).__name__ if failure is not None
                                      else "incomplete"), **came},
                 ip_address=client_ip)
         except Exception:
             pass
+
+    def _parts(blob):
+        """``blob`` as views PART_BYTES long -- no copy of the piece, which may be up to a few MiB; the view keeps
+        each part small enough that one part's wait on the client is short."""
+        mv = memoryview(blob)
+        for off in range(0, len(mv), PART_BYTES):
+            yield mv[off:off + PART_BYTES]
 
     async def file_streamer():
         try:
@@ -21736,16 +21826,22 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
                     if await request.is_disconnected():
                         state["disconnected"] = True
                     else:
-                        yield first
-                        state["served"] += len(first)
+                        for part in _parts(first):
+                            download_mark.handing_off()
+                            yield part
+                            download_mark.taken()
+                            state["served"] += len(part)
                         await asyncio.sleep(0)
                 if not state["disconnected"]:
                     for piece in pieces:
                         if await request.is_disconnected():
                             state["disconnected"] = True
                             break
-                        yield piece
-                        state["served"] += len(piece)
+                        for part in _parts(piece):
+                            download_mark.handing_off()
+                            yield part
+                            download_mark.taken()
+                            state["served"] += len(part)
                         await asyncio.sleep(0)
                 state["terminal_success"] = (not state["disconnected"] and state["served"] == total_size)
             except (ChecksumMismatch, ObjectChangedDuringRead, EncryptionError) as exc:
@@ -21754,7 +21850,9 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
             finish()
 
     return _ClosingStreamingResponse(file_streamer(), media_type=media_type, headers=headers,
-                                     on_close=finish)
+                                     on_close=finish, reclaim=reclaim_event,
+                                     on_reclaim=lambda: (state.__setitem__("reclaimed", True),
+                                                         transfer_admission.reclaimed_happened()))
 
 
 # ---------------------------------------------------------------------------
