@@ -1076,7 +1076,19 @@ class SecurityHeadersMiddleware(TrueEndMiddleware):
         
         # The web app's scripts and styles: the browser keeps them and asks at every load whether they are still the
         # same, which their hash answers (app/core/page_files.py). Nothing between the browser and the vault keeps any.
-        if (path.startswith('/static/') and path.endswith(('.js', '.css'))
+        _mark = response.headers.get('x-page-file-mark')
+        _asked_h = None
+        for _pair in request.scope.get('query_string', b'').split(b'&'):
+            if _pair[:2] == b'h=':
+                _asked_h = _pair[2:].decode('latin-1')
+                break
+        if (path.startswith('/static/') and _mark is not None
+                and response.status_code in (200, 304)
+                and _asked_h == _mark):
+            # Asked for under its true checksum (?h=): the browser keeps it for a year, revalidating never.
+            # Private, so a proxy in front of us keeps none of it. A range, an error or a refusal never gets here.
+            response.headers['Cache-Control'] = 'private, max-age=31536000, immutable'
+        elif (path.startswith('/static/') and path.endswith(('.js', '.css'))
                 and response.status_code in (200, 206, 304)):
             response.headers['Cache-Control'] = 'private, no-cache'
 
@@ -1097,6 +1109,10 @@ class SecurityHeadersMiddleware(TrueEndMiddleware):
         elif not path.startswith('/static/') or path.startswith('/api/'):
             response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, private'
             response.headers['Pragma'] = 'no-cache'
+
+        # The file server's internal resource mark is read above; it is ours alone and never goes to the browser.
+        if 'x-page-file-mark' in response.headers:
+            del response.headers['x-page-file-mark']
         
         # HSTS (HTTP Strict Transport Security): when the external scheme is HTTPS (in-process TLS, or
         # X-Forwarded-Proto from a trusted proxy), and when the vault's configured address says the browser

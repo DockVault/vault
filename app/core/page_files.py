@@ -62,8 +62,9 @@ class Copy(NamedTuple):
 
 # The plain file's real path -> its copy, for the copies found right at start.
 _copies: Dict[str, Copy] = {}
-# A plain file's real path -> what it was when it was read, and the tag of what it held.
-_tags: Dict[str, Tuple[Stamp, str]] = {}
+# A plain file's real path -> what it was when it was read, the ETag tag of what it held, and the 16 hex of its
+# SHA-384 (the ?h its address carries). Both hashes come from the one read.
+_tags: Dict[str, Tuple[Stamp, str, str]] = {}
 
 
 def _stamp(found: os.stat_result) -> Stamp:
@@ -73,15 +74,32 @@ def _stamp(found: os.stat_result) -> Stamp:
 def _tag_of(data: bytes) -> str:
     return f'"{hashlib.sha256(data).hexdigest()[:32]}"'
 
+# The internal header that carries one answer's resource mark from the file server up to the response
+# middleware (app/api/api_server.py), which decides the long cache from it and strips it before the browser.
+_MARK = "x-page-file-mark"
+
+def _read_both(real: str, stamp: Stamp) -> Tuple[Stamp, str, str]:
+    """Read the file once and remember its stamp, its ETag tag and the 16 hex of its SHA-384 (?h)."""
+    data = Path(real).read_bytes()
+    _tags[real] = stamp, _tag_of(data), hashlib.sha384(data).hexdigest()[:16]
+    return _tags[real]
+
+
+def resource_h16(path: str, found: os.stat_result) -> str:
+    """The 16 hex of the plain file's SHA-384 -- the mark its address carries (?h=), the same whether the plain
+    file or its byte-exact gzip copy is sent. Read again only when the file is not what it was, in the one read
+    that also takes the ETag tag (tests/test_page_files.py::test_a_file_is_read_for_its_tag_once)."""
+    real, stamp = os.path.realpath(path), _stamp(found)
+    known = _tags.get(real)
+    return (known if known is not None and known[0] == stamp else _read_both(real, stamp))[2]
+
 
 def _plain_tag(path: str, found: os.stat_result) -> str:
     """The tag of what the plain file holds. Read again only when the file is not what it was: `found` is from before
     the reading, so a file that changes meanwhile is read once more at the next request."""
     real, stamp = os.path.realpath(path), _stamp(found)
     known = _tags.get(real)
-    if known is None or known[0] != stamp:
-        known = _tags[real] = stamp, _tag_of(Path(real).read_bytes())
-    return known[1]
+    return (known if known is not None and known[0] == stamp else _read_both(real, stamp))[1]
 
 
 def _files(folder: Path) -> Iterable[Path]:
@@ -194,10 +212,14 @@ def answer(path, headers: Headers, *, found: Optional[os.stat_result] = None, st
     for a file of ``static/``: any other is sent as it is, for it has no copy."""
     path = str(path)
     found = found if found is not None else os.stat(path)
+    mark = resource_h16(path, found)              # of this answer's resource, from the read above, no second look
     if os.path.splitext(path)[1] not in KINDS:
-        return FileResponse(path, status_code=status_code, media_type=media_type, stat_result=found)
+        bare = FileResponse(path, status_code=status_code, media_type=media_type, stat_result=found)
+        bare.headers[_MARK] = mark
+        return bare
     plain = _PageFile(path, _plain_tag(path, found), status_code=status_code, media_type=media_type,
                       stat_result=found)
+    plain.headers[_MARK] = mark
     if "range" in headers or not takes_gzip(headers.getlist("accept-encoding")):
         return plain
     copy = _copy_for(path, found)
@@ -206,6 +228,7 @@ def answer(path, headers: Headers, *, found: Optional[os.stat_result] = None, st
     packed = _PageFile(copy[0].path, copy[0].tag, status_code=status_code,
                        media_type=plain.media_type, stat_result=copy[1], headers={"content-encoding": "gzip"})
     del packed.headers["accept-ranges"]           # a range is taken from the plain file, whose tag is another
+    packed.headers[_MARK] = mark
     return packed
 
 
@@ -231,7 +254,10 @@ class PageFiles(StaticFiles):
         headers = Headers(scope=scope)
         response = answer(full_path, headers, found=stat_result, status_code=status_code)
         if self.is_not_modified(response.headers, headers):
-            return NotModifiedResponse(response.headers)
+            not_modified = NotModifiedResponse(response.headers)
+            if _MARK in response.headers:          # a 304 answering a ?h request may still be kept for a year
+                not_modified.headers[_MARK] = response.headers[_MARK]
+            return not_modified
         return response
 
 

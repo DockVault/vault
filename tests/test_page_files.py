@@ -31,7 +31,7 @@ ADDRESSES = {
 }
 
 
-async def _through(app, path, method="GET", **headers):
+async def _through(app, path, method="GET", query=b"", **headers):
     sent, asked = [], [{"type": "http.request", "body": b"", "more_body": False}]
 
     async def receive():
@@ -43,7 +43,7 @@ async def _through(app, path, method="GET", **headers):
     raw = [(k.replace("_", "-").encode(), v.encode()) for k, many in headers.items()
            for v in (many if isinstance(many, list) else [many])]
     await app({"type": "http", "http_version": "1.1", "method": method, "path": path, "raw_path": path.encode(),
-               "query_string": b"", "headers": raw, "client": ("203.0.113.9", 1234), "server": ("vault.example", 80),
+               "query_string": query, "headers": raw, "client": ("203.0.113.9", 1234), "server": ("vault.example", 80),
                "scheme": "http", "root_path": "", "asgi": {"version": "3.0"}}, receive, send)
     start = sent[0]
     many = {}
@@ -397,3 +397,42 @@ def test_the_running_vault_never_writes_the_copies():
     main = source[:source.index('if __name__ == "__main__":')].count("\n") + 1
     assert [name for name, _line in callers] == ["page_files.py"], callers
     assert callers[0][1] > main, "outside the part that only the build runs"
+
+
+def test_a_file_asked_for_under_its_checksum_is_kept_for_a_year(vault):
+    """?h is the file's own checksum: a right one lets the browser keep the file for a year -- private, so no proxy
+    in front keeps it -- a wrong one or none falls back to asking each load, and a range is never kept. The mark the
+    server reads to decide this is ours alone and never goes to the browser."""
+    import os
+    path = "/static/js/app.js"
+    h16 = pf.resource_h16(str(ROOT / "static" / "js" / "app.js"), os.stat(ROOT / "static" / "js" / "app.js")).encode()
+    status, headers, _ = vault(path, query=b"h=" + h16)
+    assert (status, headers["cache-control"]) == (200, "private, max-age=31536000, immutable")
+    assert "x-page-file-mark" not in headers
+    for q in (b"h=0000000000000000", b""):                       # a wrong checksum, and none at all
+        _, back, _ = vault(path, query=q)
+        assert back["cache-control"] == "private, no-cache" and "x-page-file-mark" not in back, q
+    ranged, rh, _ = vault(path, query=b"h=" + h16, range="bytes=0-9")    # a range, right ?h or not
+    assert (ranged, rh["cache-control"]) == (206, "private, no-cache")
+    assert "x-page-file-mark" not in rh
+    tag = vault(path, query=b"h=" + h16)[1]["etag"]                      # a 304 answering a right ?h is kept too
+    nm, nh, _ = vault(path, query=b"h=" + h16, if_none_match=tag)
+    assert (nm, nh["cache-control"]) == (304, "private, max-age=31536000, immutable")
+    assert "x-page-file-mark" not in nh
+    png = "/static/assets/logo-small.png"                               # not scripts and styles alone: a picture too
+    ph = pf.resource_h16(str(ROOT / "static" / "assets" / "logo-small.png"),
+                         os.stat(ROOT / "static" / "assets" / "logo-small.png")).encode()
+    ps, phh, _ = vault(png, query=b"h=" + ph)
+    assert (ps, phh["cache-control"]) == (200, "private, max-age=31536000, immutable")
+
+
+def test_the_checksum_is_remade_when_the_file_changes(tmp_path):
+    """A file changed under a running vault is read once more, so its ?h follows the bytes it sends, not a stale one
+    (the ?v= cache-buster, unchanged by a test server, could not)."""
+    import hashlib
+    f = tmp_path / "x.js"
+    f.write_bytes(b"one")
+    first = pf.resource_h16(str(f), f.stat())
+    assert first == hashlib.sha384(b"one").hexdigest()[:16]
+    f.write_bytes(b"two, a different length")
+    assert pf.resource_h16(str(f), f.stat()) == hashlib.sha384(b"two, a different length").hexdigest()[:16] != first
