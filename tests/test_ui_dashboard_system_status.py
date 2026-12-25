@@ -216,7 +216,8 @@ def test_no_console_errors_on_a_non_admin_dashboard(page: Page, admin):
     u = admin.create_user(role="user")
     errors = []
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-    page.on("pageerror", lambda e: errors.append(str(e)))
+    # WebKit's notice that a size was reported a moment later is no error of the page.
+    page.on("pageerror", lambda e: None if "ResizeObserver loop" in str(e) else errors.append(str(e)))
     try:
         _login(page, u["_username"], u["_password"])
         _expect_non_admin_dashboard(page)
