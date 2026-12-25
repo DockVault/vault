@@ -481,7 +481,8 @@ are taken out through its integrity chain, which then still verifies: about two 
 a day of the start where nothing of the list below holds it up. Before the vault says that they are gone, it looks for
 one left, and takes that one out too. The container's log and the same place in Settings say when it is done, or what it
 waits for. The lists of events, their export and the alerts leave an address out from the start on, also one a hold
-keeps: turn the setting off to see that one. The removal waits:
+keeps: turn the setting off to see that one. A search for an address can still find the events that hold it, until it is
+taken out. The removal waits:
 
 - while the hold switch is on (`RETENTION_HOLD`, or the panel);
 - for each row that a legal hold or an open compliance case keeps, until it is let go;

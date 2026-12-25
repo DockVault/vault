@@ -1643,8 +1643,9 @@ the saved searches and the log-access file with the first passes of the pruner, 
 integrity chain, within a day of the start where nothing holds them. Rows a legal hold or an open case keeps wait until
 they are let go. After a restore of a backup, `audit_logs`, `security_alerts` and `security_records` keep theirs until
 it is accepted (`python dockvault.py audit accept-restore`) and for `RETENTION_REDUCTION_DELAY_DAYS` (seven as shipped)
-after that, in which the vault deletes and changes nothing recorded; no page, search or export shows them meanwhile. Old
-backups, downloaded exports, the database's write-ahead log and the output Docker keeps are out of its reach:
+after that, in which the vault deletes and changes nothing recorded. No page or export shows them meanwhile; a search
+for an address can still find the events that hold it, until it is taken out. Old backups, downloaded exports, the
+database's write-ahead log and the output Docker keeps are out of its reach:
 [the hardening guide](guides/hardening.md#a-vault-that-keeps-no-addresses) says what to do about each.
 
 With `false`, the default, nothing of this applies.

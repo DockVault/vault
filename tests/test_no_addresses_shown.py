@@ -354,7 +354,8 @@ def test_the_page_leaves_out_what_would_be_empty_and_says_so_once():
     ({"soon": False, "waits": ["the audit log"]}, "8:00:00 AM. Still to do: the audit log.", "within a day"),
     ({"soon": False, "held": {"why": address_removal.RESTORED, "until": "2026-12-28T09:30:00Z"}},
      "Those in events, security alerts and failed sign-ins wait until 12/28/2026, 9:30:00 AM at the earliest: in the "
-     "days after a restore nothing recorded is deleted or changed. No page, search or export shows them meanwhile.",
+     "days after a restore nothing recorded is deleted or changed. No page or export shows them meanwhile. A search for "
+     "an address can still find the events that hold it, until it is taken out.",
      "within a day"),
     ({"soon": False, "held": {"why": "run dockvault.py audit accept-restore: not finished", "until": None}},
      "failed sign-ins wait: run dockvault.py audit accept-restore: not finished. No page", "within a day"),

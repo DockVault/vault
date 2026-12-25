@@ -138,7 +138,8 @@
             if (state.held) {
                 said.appendChild(el('p', null, 'Those in events, security alerts and failed sign-ins wait' +
                     (state.held.until ? ` until ${when(state.held.until)} at the earliest` : '') +
-                    `: ${state.held.why}. No page, search or export shows them meanwhile.`));
+                    `: ${state.held.why}. No page or export shows them meanwhile. A search for an address can still ` +
+                    'find the events that hold it, until it is taken out.'));
             }
         }
         // What the vault cannot see to, for whoever runs the cache's server.
