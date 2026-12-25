@@ -27,6 +27,7 @@ from app.core import calendar as cal
 from app.core import calendar_format as cf
 from app.core import (calendar_busy, calendar_gone, calendar_lists, calendar_notices, calendar_read,
                       calendar_reminders, calendar_settings, off_loop, readers)
+from app.core import settings_registry
 from app.core.database import get_db
 from app.core.models import User
 
@@ -275,7 +276,8 @@ def _told(done: cal.Done, organiser=None) -> dict:
 def calendar_config(current_user: User = Depends(get_current_user)):
     """Whether this account has a calendar (``available``, and ``reason`` when not), who may open what it writes here
     (``readers``: the choices, in words, and which one a new event starts with), whether this version saves events
-    (``saving``), and the calendar's limits."""
+    (``saving``), and the calendar's limits (``kept_days``: an event is deleted that many days after it is over; 0,
+    never)."""
     why = cal.refusal(current_user)
     if why is not None:
         return {"available": False, "reason": why}
@@ -284,7 +286,8 @@ def calendar_config(current_user: User = Depends(get_current_user)):
             "limits": {"people": cal.MOST_PEOPLE, "times": cal.MOST_TIMES, "vote_times": cal.MOST_VOTE_TIMES,
                        "years_ahead": cal.MOST_YEARS_AHEAD, "window_days": calendar_read.WINDOW_DAYS,
                        "read_at_once": calendar_read.READ_AT_ONCE, "busy_people": calendar_busy.MOST_PEOPLE,
-                       "busy_days": calendar_busy.MOST_DAYS}}
+                       "busy_days": calendar_busy.MOST_DAYS,
+                       "kept_days": settings_registry.resolve(calendar_settings.RETENTION_DAYS)}}
 
 
 @router.get("/calendar")

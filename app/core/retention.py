@@ -727,6 +727,12 @@ def prune_chat_messages(p: Pass) -> JobResult:
     return chat.prune_messages(p)
 
 
+def prune_calendar_events(p: Pass) -> JobResult:
+    """Past events older than calendar_retention_days; none while it is 0, the default."""
+    from app.core import calendar_retention
+    return calendar_retention.prune(p)
+
+
 def close_rooms(p: Pass) -> JobResult:
     """Secure rooms whose closing date has come, closed (app/core/rooms.py). Deletes nothing."""
     from app.core import rooms
@@ -817,6 +823,7 @@ JOBS: list[Job] = [
     Job("chat_group_calls_ended", "Group calls everyone left without a word, ended", end_chat_group_calls),
     Job("chat_group_calls", "The record of group calls older than the chat's window", prune_chat_group_calls,
         held=True),
+    Job("calendar_events", "Past events older than their window", prune_calendar_events, held=True),
     Job("rooms_closing", "Secure rooms whose closing date has come", close_rooms),
     Job("rooms_erasure", "Closed secure rooms past their retention", erase_rooms, held=True),
     Job("retired_passkeys", "Passkeys retired 30 days ago", prune_retired_passkeys),

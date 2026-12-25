@@ -458,7 +458,7 @@ SETTINGS_OPEN = {
         "session_records_days", "credential_change_records_days", "rate_limit_records_hours", "audit_ip_full_days",
         "audit_max_days", "audit_min_days", "audit_admin_min_days", "audit_max_mb", "security_record_days",
         "security_alert_retention_days", "ended_invitation_days", "ended_one_time_proof_days",
-        "notification_retention_days", "log_pull_sink_max_mb"),
+        "notification_retention_days", "calendar_retention_days", "log_pull_sink_max_mb"),
     "what is recorded: more of it, never less (refuse_recording_less)": ("audit_levels",),
     "whether the log may be fetched, for which it can make no token (refuse_log_token)": (
         "log_components", "log_hide_endpoint"),

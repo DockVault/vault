@@ -333,10 +333,11 @@ class Settings(BaseSettings):
     # Whether people with an encryption key are offered to have their notes encrypted in the browser: off or offer
     # (app/core/note_encryption_settings.py), the same way; its group is notes. Another word stops the start.
     notes_encryption: str = Field(default="off")
-    # Whether there is a calendar, and who can open what people write in it (app/core/calendar_settings.py), the same
-    # way; the group is calendar. A word that is not one stops the start.
+    # Whether there is a calendar, who can open what people write in it, and how many days past events are kept
+    # (30-3650; 0 keeps them until whoever made them deletes them) (app/core/calendar_settings.py), the same way; the group is calendar. A word that is not one stops the start.
     calendar_enabled: bool = Field(default=True)
     calendar_readers: str = Field(default="choose_server")      # choose_server, choose_nobody, server or nobody
+    calendar_retention_days: int = Field(default=0)
 
     # Security Configuration (loaded from credential_manager)
     encryption_key: str = Field(

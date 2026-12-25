@@ -3,13 +3,13 @@
  * reminded, whether others see when they are busy, and the events they left. It draws and reads the form; loading and
  * saving is the window's (static/js/calendar_window.js).
  *
- *     const form = CalendarHabits.mount(root, { habits, zone, left, comeBack, edited });
+ *     const form = CalendarHabits.mount(root, { habits, zone, left, comeBack, edited, keptDays });
  *     form.value()       the habits as PUT /calendar/habits takes them, or { says }: a sentence about what is wrong,
  *                        with the field focused
  *
  * `habits`: that part of GET /calendar/book; `zone`: this device's; `left`: the answer of GET /calendar/left;
  * `comeBack(event)`: a promise, true when the person is in the event again;
- * `kinds`: a node for their own kinds of events.
+ * `kinds`: a node for their own kinds of events; `keptDays`: past events are deleted after so many days (0: never).
  */
 (function () {
     'use strict';
@@ -63,8 +63,8 @@
         }, `Use ${spoken(O.zone)}`);
         function sayDays() {
             dayNote.replaceChildren(zone.value ? 'Whole days are counted from when you begin to work.'
-                : 'You are not reminded of whole days, because the vault does not know your time zone. Whoever looks for '
-                    + 'a time with you sees it too.');
+                : 'You are not reminded of whole days, because the vault does not know your time zone. Whoever looks '
+                    + 'for a time with you sees it too.');
             useIt.hidden = Boolean(zone.value);
         }
         const shown = input('checkbox', '');
@@ -101,7 +101,9 @@
                 O.kinds ? group('Your kinds of events', O.kinds, el('small', null,
                     'Only you see them, and they are encrypted.')) : null,
                 rows.length ? group('Events you left', el('ul', 'cal-people', ...rows), el('small', null,
-                    'What they are about stands only in the event itself.')) : null));
+                    'What they are about stands only in the event itself.')) : null,
+                O.keptDays ? el('small', 'cal-below',
+                    `On this vault, events are deleted for everybody ${O.keptDays} days after they are over.`) : null));
         const changed = () => {
             sayDays();
             if (O.edited) O.edited();

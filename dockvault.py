@@ -514,8 +514,9 @@ PEOPLE_ENV_KEYS = ("PEOPLE_SEE_FULL_NAME", "PEOPLE_SEE_EMAIL", "PEOPLE_SEE_PHONE
 ZK_FILES_ENV_KEYS = ("ZERO_KNOWLEDGE_FILES_MAY_LEAVE",)
 # Whether people are offered to have their notes encrypted in the browser (see .env.example): kept the same way.
 NOTES_ENV_KEYS = ("NOTES_ENCRYPTION",)
-# Whether there is a calendar, and who can open what people write in it (see .env.example): kept the same way.
-CALENDAR_ENV_KEYS = ("CALENDAR_ENABLED", "CALENDAR_READERS")
+# Whether there is a calendar, who can open what people write in it, and how long past events are kept (see
+# .env.example): kept the same way.
+CALENDAR_ENV_KEYS = ("CALENDAR_ENABLED", "CALENDAR_READERS", "CALENDAR_RETENTION_DAYS")
 # What kind of deployment this is (see .env.example): standard (the default, right for every deployment that is not a
 # managing operator's) or personal. Setup does not ask for it; the value the current .env sets is kept, as written,
 # across a fresh volume set, and an install that never set it is written without it.

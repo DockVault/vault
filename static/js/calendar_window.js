@@ -8,9 +8,10 @@
  *     events.create({ day, clock, minutes, allDay })
  *     events.settings()                   the person's own calendar settings
  *
- * `me`: { id, name }; `habits`: { minutes, pause, from, to, working, told }, where `told` says that the server knows the
- * person's time zone; `moved(when, undo)` is told of an event moved at once; `readers`: that part of GET /calendar/config;
- * `search(text)` gives people, each { id, name }; `unlock()` asks for the key and answers whether it is open;
+ * `me`: { id, name }; `habits`: { minutes, pause, from, to, working, told, keptDays }, where `told` says that the
+ * server knows the person's time zone; `moved(when, undo)` is told of an event moved at once; `readers`: that
+ * part of GET /calendar/config; `search(text)` gives people, each { id, name }; `unlock()` asks for the key and answers
+ * whether it is open;
  * `saved(id)` is told of what was saved, `kept(habits)` of other settings. `kinds`: { now(), kept(sheet) }, the
  * person's own kinds of events as the page has them (a sheet of desk.kinds(), or null), and what is told of others.
  * Each call gives the dialog.
@@ -888,7 +889,8 @@
             const box = el('div');
             const kinds = O.kinds ? kindsPart(W, sheet) : null;
             const form = window.CalendarHabits.mount(box, {
-                habits, left, zone: O.zone, edited: () => W.edited(), kinds: kinds && kinds.node,
+                habits, left, zone: O.zone, keptDays: O.habits.keptDays, edited: () => W.edited(),
+                kinds: kinds && kinds.node,
                 comeBack: (event) => W.run(async () => {
                     await desk.comeBack(event.id);
                     saved(event.id);

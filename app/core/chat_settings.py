@@ -168,14 +168,14 @@ def value(key: str):
     return registry.resolve(key)
 
 
-def _chain_days() -> Optional[int]:
-    """chat_retention_days as the audit chain's honoured state gives it, or None while the chain cannot give it."""
+def _chain_days(key: str = RETENTION_DAYS) -> Optional[int]:
+    """``key`` as the audit chain's honoured state gives it, or None while the chain cannot give it."""
     from app.core import audit_chain_policy_seals as ps
     values = ps.numbers()
     if values is None:
         return None
     try:
-        return int(values[RETENTION_DAYS])
+        return int(values[key])
     except (KeyError, TypeError, ValueError):
         return None
 

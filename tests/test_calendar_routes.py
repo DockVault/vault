@@ -223,12 +223,15 @@ def test_a_refusal_says_whom_it_is_about(r):
                                       "people": [body["people"][1]["id"]]})
 
 
-def test_who_can_open_it_is_said_first_and_named_by_every_write(r):
+def test_who_can_open_it_is_said_first_and_named_by_every_write(r, monkeypatch):
     status, said = r.ask(r.ada, "GET", "/calendar/config")
     assert status == 200 and said["available"] and said["saving"] is True
     assert [c["readers"] for c in said["readers"]["choices"]] == ["server", "nobody"]
     assert said["readers"]["proposed"] == "server" and said["readers"]["fewer"] == readers.FEWER
     assert said["readers"]["own_labels"] == "Your own labels: only you."
+    assert said["limits"]["kept_days"] == 0
+    monkeypatch.setitem(settings_registry._cache.rows, "calendar_retention_days", (730, 1))
+    assert r.ask(r.ada, "GET", "/calendar/config")[1]["limits"]["kept_days"] == 730
     for copies, reason in (({}, "readers_not_named"), ({"shown": "somebody new"}, "readers_not_named"),
                            ({"shown": "server"}, "copy_needed"),
                            ({"shown": "server", "key": base64.b64encode(b"x" * 32).decode()}, "copy_does_not_fit")):

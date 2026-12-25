@@ -17,6 +17,7 @@
   * when somebody is busy, read in several parts from more times than one part holds, as offline;
   * two processes look for reminders at once: each person is told once; an account deleted meanwhile is left out, and
     the others with it are told; and a look reads the times of its moment through their index, not every event;
+  * a past event whose time to be kept is over goes, with the server's copy of its key, and its id is written down;
   * the server's copies of keys go with an event, and with a note, that the database itself deletes with an account.
 
 A write that is to come second is started only when the first has written and not committed, and the first commits only
@@ -398,6 +399,26 @@ def test_the_copies_go_with_what_the_database_deletes(w):
         _account_goes(w, w.bob)(db)
     assert before - w.count(ids) == 3, "the event's, and the two notes'"
     assert w.count("SELECT count(*) FROM item_key_copies WHERE item_id = :e", e=of_cyd) == 1
+
+
+def test_past_events_go_with_the_copies_of_their_keys_and_their_ids_are_written_down(w, monkeypatch):
+    """The pruner's job, whose condition asks of each event, of each of its times and of those that belong to it."""
+    from app.core import calendar_retention, calendar_settings, person_erase, retention
+    with w.engine.begin() as c:
+        c.execute(text("DELETE FROM calendar_events"))
+    monkeypatch.setattr(calendar_settings, "retention_days", lambda: 30)
+    monkeypatch.setattr(person_erase, "rule_waits", lambda db, now: None)
+    ids = "SELECT count(*) FROM item_key_copies"
+    before = w.count(ids)
+    past = core._create(w, w.ada, w.bob, readers_="server", key=core.KEY).id
+    series = core._create(w, w.ada, w.bob, times=core.WEEKLY).id
+    p = retention.Pass(w.factory, now=core.NINE[1] + timedelta(days=30, hours=1), batch_rows=1)
+    p.job_name = "calendar_events"
+    assert w.count(ids) == before + 1 and calendar_retention.prune(p).deleted == 1
+    assert w.count(ids) == before
+    assert w.count("SELECT count(*) FROM retired_object_ids WHERE id = :e", e=past) == 1
+    with w.factory() as db:
+        assert [id_ for (id_,) in db.query(m.CalendarEvent.id)] == [series]
 
 
 def _to_be_told(w, now):

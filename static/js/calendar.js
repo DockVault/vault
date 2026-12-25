@@ -228,7 +228,7 @@
         desk: C.desk, me: { id: C.config.me, name: currentUser.username }, zone: C.habits.zone,
         readers: C.config.readers,
         habits: { minutes: 60, pause: C.habits.pause, from: C.habits.from, to: C.habits.to,
-            working: C.habits.workdays.length > 0, told: C.habits.told },
+            working: C.habits.workdays.length > 0, told: C.habits.told, keptDays: C.config.limits.kept_days },
         search: async (text) => (await api('GET', `/chat/people?q=${encodeURIComponent(text)}`)).people
             .map((one) => ({ id: one.id, name: one.username })),
         unlock, saved: () => { C.loaded = load(); }, moved,

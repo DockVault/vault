@@ -8,11 +8,17 @@ deployment's lock (its key, the group ``calendar`` or ``*``) and the page's own 
   and one of the two is proposed. It is asked when an event is made or changed: one that is not touched stays as its
   person last saved it, and its page says who can open it.
 
+- ``calendar_retention_days`` (CALENDAR_RETENTION_DAYS): past events are deleted this many days after they are over (0,
+  the default: kept until whoever made them deletes them; app/core/calendar_retention.py). A shorter value deletes
+  sooner, so it waits the deployment's reduction delay, and the job acts on the audit chain's honoured value.
+
 PROPOSED is what a deployment has that nobody told otherwise. Under DEPLOYMENT_PROFILE=personal "Nobody else" is
 proposed and the setting is held there (app/core/deployment_profile.py). When an event takes place, and who is invited,
 the server knows with either.
 """
 from __future__ import annotations
+
+from typing import Optional
 
 from app.core import readers
 from app.core import settings_registry as registry
@@ -24,7 +30,8 @@ STEP_UP = "admin.chat.write"
 
 ENABLED = "calendar_enabled"
 READERS = "calendar_readers"
-KEYS = (ENABLED, READERS)
+RETENTION_DAYS = "calendar_retention_days"
+KEYS = (ENABLED, READERS, RETENTION_DAYS)
 
 # The kinds of item, as app/core/readers.py knows them: an event, and the note somebody puts to their answer to one. The
 # note is asked for with the event it answers, so both follow one rule.
@@ -45,6 +52,13 @@ registry.register(registry.SettingSpec(
           "its people can. Applies when an event is made or changed; the others stay as they are. The server always "
           "knows when an event is and who is invited."),
     step_up=STEP_UP))
+registry.register(registry.SettingSpec(
+    key=RETENTION_DAYS, kind="int", default=0, env=RETENTION_DAYS, minimum=30, maximum=3650, unlimited=0,
+    reduction=registry.LOWER, unit="days", group=GROUP, page=PAGE, since=SINCE, level=registry.ESSENTIAL,
+    label="Delete past events after",
+    help=("Events are deleted for everybody this long after they are over; a series, once its last time is. No limit "
+          "keeps them until the person who made them deletes them."),
+    step_up=STEP_UP))
 readers.register(EVENT, READERS)
 readers.register(ANSWER, READERS)
 
@@ -55,3 +69,14 @@ def enabled() -> bool:
         return registry.resolve(ENABLED) is True
     except Exception:  # noqa: BLE001 -- fail closed
         return False
+
+
+def retention_days() -> Optional[int]:
+    """The days after which a past event is deleted: 0 keeps them, None waits. As for the chat's messages
+    (chat_settings.retention_days): what the audit chain honours or what is saved, whichever keeps longer."""
+    from app.core import chat_settings
+    days = registry.resolve(RETENTION_DAYS)
+    if not days:
+        return 0
+    chain = chat_settings._chain_days(RETENTION_DAYS)
+    return chain and max(days, chain)

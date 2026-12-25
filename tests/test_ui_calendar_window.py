@@ -902,6 +902,15 @@ def test_the_settings_are_kept_and_come_back(win, people):
     expect(win.box.get_by_label("From", exact=True)).to_be_focused()
 
 
+@pytest.mark.parametrize("days", [730, 0])
+def test_the_settings_say_for_how_long_past_events_are_kept_where_there_is_an_end(win, people, days):
+    win.habits = {"keptDays": days}
+    win.settings("ada")
+    expect(win.box.get_by_label("Time zone")).to_be_visible()
+    said = win.box.get_by_text("On this vault, events are deleted for everybody 730 days after they are over.")
+    expect(said).to_have_count(1 if days else 0)
+
+
 NO_ZONE = "You are not reminded of whole days"
 
 
