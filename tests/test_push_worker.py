@@ -146,7 +146,7 @@ const out = {};
     out.closed = await click('/#chat=' + CID, [tab('https://evil.example/x', log), tab('https://vault.example/', log)]);
     out.click_tab = log;
     log = [];
-    await click('https://evil.example/', [tab('https://vault.example/files', log)]);
+    await click('https://evil.example/', [tab('https://vault.example/#vaults', log)]);
     out.click_other_url = log;
     await click('/#chat=' + CID, []);
     await click('javascript:alert(1)', []);
@@ -163,15 +163,27 @@ const out = {};
                                (l) => [tab('https://vault.example/', l, { live: false, loadable: false })]);
     out.refused_opened = opened.slice();
     opened.length = 0;
-    out.first_dead = await tapped('/#chat=' + CID, (l) => [tab('https://vault.example/a', l, { live: false }),
-                                                           tab('https://vault.example/b', l)]);
+    out.first_dead = await tapped('/#chat=' + CID, (l) => [tab('https://vault.example/?a', l, { live: false }),
+                                                           tab('https://vault.example/?b', l)]);
     out.first_gone = await tapped('/#chat=' + CID,
-                                  (l) => [tab('https://vault.example/a', l, { live: false, loadable: false }),
-                                          tab('https://vault.example/b', l)]);
+                                  (l) => [tab('https://vault.example/?a', l, { live: false, loadable: false }),
+                                          tab('https://vault.example/?b', l)]);
     out.after_two = opened.slice();
+    // The origin's other pages (an upload link with a file on its way, a public link, a note's page, the recording
+    // page) never answer, and are passed over: the vault's window behind them is asked.
+    opened.length = 0;
+    out.upload_first = await tapped('/#chat=' + CID,
+                                    (l) => [tab('https://vault.example/u/tok', l, { live: false }),
+                                            tab('https://vault.example/?invite=x', l)]);
+    out.after_upload_first = opened.slice();
+    opened.length = 0;
+    out.only_others = await tapped('/#chat=' + CID, (l) => ['/u/tok', '/p/tok', '/l/tok', '/recording',
+                                                            '/static/index.html', '/u/']
+        .map((p) => tab('https://vault.example' + p, l, { live: false })));
+    out.after_only_others = opened.slice();
     openRefused = true;
     out.nothing_left = await tapped('/#chat=' + CID,
-                                    (l) => [tab('https://vault.example/a', l, { live: false, loadable: false })]);
+                                    (l) => [tab('https://vault.example/?a', l, { live: false, loadable: false })]);
     openRefused = false;
 
     // What the vault's notices on the screen are, and which of them each push of what was read closes.
@@ -400,9 +412,9 @@ def test_a_click_focuses_a_tab_of_the_vault_and_tells_it_which_conversation(seen
     assert seen["click_tab"] == [["focus", "https://vault.example/"],
                                  ["message", "https://vault.example/", {"type": "dv-notice-open",
                                                                         "url": f"/#chat={CID}"}]]
-    assert seen["click_other_url"] == [["focus", "https://vault.example/files"],
-                                       ["message", "https://vault.example/files", {"type": "dv-notice-open",
-                                                                                   "url": "/"}]]
+    assert seen["click_other_url"] == [["focus", "https://vault.example/#vaults"],
+                                       ["message", "https://vault.example/#vaults", {"type": "dv-notice-open",
+                                                                                     "url": "/"}]]
 
 
 def _loaded(address, rest):
@@ -451,17 +463,29 @@ def test_a_window_the_worker_may_not_load_leaves_a_new_window_as_the_last_way(se
     assert [e[0] for e in seen["nothing_left"]] == ["focus", "message"]
 
 
+def test_the_origins_other_pages_are_passed_over_and_the_vaults_window_is_asked(seen):
+    """An upload link's page first in the browser's order, the vault second: only the vault is brought forward and
+    asked. With only such pages open, a new window of the vault is opened and they stay as they are. Mutation: any
+    window of the origin taken (the upload's page loaded anew, its file lost)."""
+    assert [e[:2] for e in seen["upload_first"]] == [["focus", "https://vault.example/?invite=x"],
+                                                     ["message", "https://vault.example/?invite=x"]]
+    assert seen["after_upload_first"] == []
+    assert seen["only_others"] == []
+    (address,) = seen["after_only_others"]
+    _loaded(address, f"#chat={CID}")
+
+
 def test_of_two_windows_only_the_one_asked_and_silent_is_loaded_anew(seen):
     """The first, silent, is loaded anew; the second is never asked nor loaded. Mutation: every window loaded, or the
     second instead."""
-    assert [e[:2] for e in seen["first_dead"]] == [["focus", "https://vault.example/a"],
-                                                   ["message", "https://vault.example/a"],
-                                                   ["navigate", "https://vault.example/a"]]
+    assert [e[:2] for e in seen["first_dead"]] == [["focus", "https://vault.example/?a"],
+                                                   ["message", "https://vault.example/?a"],
+                                                   ["navigate", "https://vault.example/?a"]]
     # The first may not be loaded (not the worker's, or gone): the second is asked in its turn, and answers.
-    assert [e[:2] for e in seen["first_gone"]] == [["focus", "https://vault.example/a"],
-                                                   ["message", "https://vault.example/a"],
-                                                   ["focus", "https://vault.example/b"],
-                                                   ["message", "https://vault.example/b"]]
+    assert [e[:2] for e in seen["first_gone"]] == [["focus", "https://vault.example/?a"],
+                                                   ["message", "https://vault.example/?a"],
+                                                   ["focus", "https://vault.example/?b"],
+                                                   ["message", "https://vault.example/?b"]]
     assert seen["after_two"] == []
 
 

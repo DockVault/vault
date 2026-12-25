@@ -358,12 +358,17 @@ function noticeTaken(client, target) {
 // conversation's address; navigate() needs no tap of its own. One that cannot be loaded so (a page the worker does not
 // control, or gone) makes the next window asked in its turn, and the last way is a new window, which a browser may
 // refuse by then. Only a window that was asked and stayed silent is ever loaded anew: what is typed in another stays.
+// Only a window of the vault itself is taken, which is served at '/' alone (an invitation or a reset there takes its
+// query out at once and answers as the vault does). The origin's other pages have no notices and never answer: a public
+// link (/p/), an upload link (/u/, perhaps with a file on its way), a note's page (/l/), /recording. They are passed
+// over, never brought forward, asked or loaded anew.
 async function openNotice(target) {
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of windows) {
-        let origin = null;
-        try { origin = new URL(client.url).origin; } catch (_) { origin = null; }
-        if (origin !== self.location.origin || client.frameType === 'nested') continue;
+        let where = null;
+        try { where = new URL(client.url); } catch (_) { where = null; }
+        if (!where || where.origin !== self.location.origin || where.pathname !== '/') continue;
+        if (client.frameType === 'nested') continue;
         try { await client.focus(); } catch (_) { /* the browser may refuse; the message still goes */ }
         if (await noticeTaken(client, target)) return;
         try { await client.navigate(noticeAddress(target)); return; } catch (_) { /* not ours to load, or gone */ }

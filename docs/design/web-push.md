@@ -246,11 +246,13 @@ page a phone put away, or one half gone on its way to the sign-in page) is loade
 needs no tap of its own, at `/?notice=<a value of its own>#chat=<id>`: an address that differed only after the `#`
 would load nothing. The page takes `notice` out of the address at its start and treats the conversation as a link
 that load brought. A window the worker may not load (not controlled by it, or gone) makes the next window asked in its
-turn; the last way is `openWindow`, which a browser may refuse by then. Only a window that was asked and stayed silent
-is loaded anew, so what is typed in a page that lives stays; a page whose every moment is taken for longer than 2.5
-seconds after it is brought forward is the one that loses it. A page of a release before 0.41.0 does not answer and is
-loaded anew after the wait. A page whose kept session turns out to have ended when it is loaded so goes to the
-sign-in page without the conversation, as any link does then.
+turn; the last way is `openWindow`, which a browser may refuse by then. Only a window of the vault itself (path `/`)
+is taken: the origin's other pages (a public link `/p/`, an upload link `/u/`, a note's page `/l/`, `/recording`) have
+no notices and never answer, so they are passed over, never brought forward or loaded anew. Only a window that was asked
+and stayed silent is loaded anew, so what is typed in a page that lives stays; a page whose every moment is taken for
+longer than 2.5 seconds after it is brought forward is the one that loses it. A page of a release before 0.41.0 does not
+answer and is loaded anew after the wait. A page whose kept session turns out to have ended when it is loaded so goes to
+the sign-in page without the conversation, as any link does then.
 
 **One at a time at the notices** (from 0.41.0). Chromium keeps the notices it shows in a list of its own. Asked for
 them (`getNotifications`), it strikes off the list each one it does not see on the screen, and a notice it is just
