@@ -1121,6 +1121,8 @@ const scenarios = {
         await from('in use', {});
         await from('no file saved', { rows: full.rows.map(r => ({ ...r, kit: null })) });
         await from('waiting', { hybrid: false, state: 'waiting' });
+        await from('offered', { hybrid: false, state: 'waiting', offered: true, ends: '2027-01-24T12:00:00Z' });
+        await from('offered, no day yet', { hybrid: false, state: 'waiting', offered: true });
         await from('not begun', { hybrid: false });
         await from('not finished', await begun());
         await from('older server', { hybrid: false, older: true });

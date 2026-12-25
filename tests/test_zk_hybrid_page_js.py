@@ -32,7 +32,8 @@ HAVE_FILE, GO_ON = "confirm: Do you have a recovery file?", "confirm: Go on and 
 UNLOCK_AGAIN = "ask: Unlock encryption key"
 REMINDER = "Your encryption key has a post-quantum key beside it. Save a new recovery file"
 PLACE = "in the account menu at the top right, under Encryption key"
-DAY = r"\d{1,2}[/.-]\d{1,2}[/.-]\d{4}"
+# With the month in letters: 1/2/2027 is two days.
+DAY = r"[A-Z][a-z]{2} \d{1,2}, \d{4}"
 
 
 def _run(*names) -> dict:
@@ -723,6 +724,15 @@ def test_what_the_key_window_says(page):
     assert said["no file saved"][1:] == [
         "Save a recovery file: one from before this key was made does not hold it."]
     assert said["waiting"] == said["not begun"] == said["older server"] == said["no answer"] == []
+
+
+def test_the_key_window_says_when_the_key_comes_by_itself_above_the_button_that_adds_it_now(page):
+    """(mutation: "Your post-quantum key can be made on ..." above "Add it now" again -> red.)"""
+    now = " If you use only the browser, you can add it now."
+    said = page["window"]
+    assert said["offered"] == [
+        "DockVault adds your post-quantum key by itself, on Jan 24, 2027 at the earliest." + now, "Add it now"]
+    assert said["offered, no day yet"] == ["DockVault adds your post-quantum key by itself later." + now, "Add it now"]
 
 
 WORKING = "Adding your post-quantum key. This takes a few seconds."

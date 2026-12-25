@@ -86,7 +86,7 @@ class Server {
                 kit_acknowledged_at: r.kit || null })) };
         }
         if (at === 'GET /ecc/keys/envelope-wait') {
-            return { state: this.isNew ? 'converted' : this.state, first_fetch_at: null, wait_ends_at: null,
+            return { state: this.isNew ? 'converted' : this.state, first_fetch_at: null, wait_ends_at: this.ends || null,
                 web_only_offered: this.offered && !this.chosen && this.state === 'waiting',
                 web_only_chosen_at: this.chosen, clients: [], envelope_kdf_cost: this.cost };
         }

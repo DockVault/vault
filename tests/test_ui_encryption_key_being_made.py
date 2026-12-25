@@ -173,6 +173,6 @@ def test_a_person_who_does_not_choose_it_is_told_nothing_of_it(page: Page, perso
         .observe(document.body, { childList: true, characterData: true, subtree: true, attributes: true }); }""")
     leave_the_rest(page)
     expect(page.locator(STATUS)).to_contain_text(READY, timeout=10000)
-    expect(page.locator(STATUS)).to_contain_text("Your post-quantum key can be made on ", timeout=10000)
+    expect(page.locator(STATUS)).to_contain_text("DockVault adds your post-quantum key by itself, on ", timeout=10000)
     said = page.evaluate("() => window.__said")
     assert said and not any("Adding your post-quantum key" in one for one in said)

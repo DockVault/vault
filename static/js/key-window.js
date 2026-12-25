@@ -238,14 +238,14 @@
                 body: [heading('Add a post-quantum key'),
                     words('Your vaults will need it to stay protected against a future quantum computer. It stands '
                         + 'beside your encryption key, under the same passphrase.'),
-                    words('The DockVault desktop preview will not unlock your vaults with it until its next version. '
-                        + 'The web app will.'),
+                    words('If you also use the DockVault program on your computer, choose Later: it cannot open your '
+                        + 'vaults with this key yet. In the browser everything works.'),
                     node('fieldset', { id: 'key-window-choice', class: 'kw-choices',
                         'aria-describedby': 'key-window-choice-error' },
                     node('legend', { class: 'sr-only', text: 'When to add it' }),
                     choice('now', 'Now', 'I use DockVault only in the browser.'),
-                    choice('later', 'Later', 'I also use the desktop preview, or I am not sure. DockVault then '
-                        + `adds the key ${byItself(view)}`)),
+                    choice('later', 'Later', 'I also use the program on my computer, or I am not sure. DockVault '
+                        + `then adds the key ${byItself(view)}`)),
                     node('p', { id: 'key-window-choice-error', class: 'kw-error', role: 'alert',
                         hidden: true })],
             },

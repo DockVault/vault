@@ -149,9 +149,11 @@ function zkHybridBeside(kitFormat = null) {
     return beside;
 }
 
+// As the person writes dates, with the month in letters: 1/2/2027 is another day in another country.
 function zkHybridDay(iso) {
     const when = parseServerTime(iso);
-    return when ? when.toLocaleDateString() : 'an unknown date';
+    return when ? when.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+        : 'an unknown date';
 }
 
 // --- Questions -------------------------------------------------------------------------------------------------------
@@ -427,7 +429,12 @@ async function zkHybridStatus(row) {
             act = 'Finish it now';
         } else {
             lines = ZkHybridKeys.aboutTheWait(wait, zkHybridDay);
-            if (wait && wait.web_only_offered === true) act = 'Add it now';
+            if (wait && wait.web_only_offered === true) {
+                act = 'Add it now';
+                const when = wait.wait_ends_at ? `, on ${zkHybridDay(wait.wait_ends_at)} at the earliest` : ' later';
+                lines.splice(0, 1, `DockVault adds your post-quantum key by itself${when}. If you use only the `
+                    + 'browser, you can add it now.');
+            }
         }
     } catch (e) {
         zkHybridNote('status', e);
