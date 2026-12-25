@@ -73,7 +73,7 @@ class Page:
         return self.settled()
 
     def settled(self):
-        self.page.wait_for_function("() => !document.querySelector('.cal[aria-busy=\"true\"], .cal .is-loading')")
+        self.page.wait_for_function("() => !document.querySelector('.cal-main[aria-busy=\"true\"]')")
         self.page.wait_for_load_state("networkidle")
         return self
 
@@ -396,6 +396,26 @@ def test_an_event_moved_at_once_is_said_and_goes_back_with_one_press(people):  #
     expect(toast).to_have_count(0)
     assert people.read("ada", id_)["words"] == was
     assert people.page.evaluate("() => window.said") == []
+
+
+def test_whoever_has_gone_on_to_undo_is_not_called_back_to_the_event(people):  # noqa: F811
+    people.save("ada", people.new("ada"))
+    page = Page(people, "ada").open()
+    people.page.evaluate("""() => {
+        const { api } = window.parts.ada;
+        window.parts.ada.api = async (...what) => {
+            const got = await api(...what);
+            if (what[1].startsWith('/calendar?')) await new Promise((done) => { window.go = done; });
+            return got;
+        };
+    }""")
+    _by_a_day(page, "Lunch")
+    undo = _corner(page, MOVED).get_by_role("button", name="Undo", exact=True)
+    people.page.wait_for_function("() => window.go")
+    undo.focus()
+    people.page.evaluate("() => window.go()")
+    expect(page.event("Lunch")).to_have_attribute("aria-label", re.compile("Tuesday 2 March, 09:00 to 10:00"))
+    expect(undo).to_be_focused()
 
 
 def test_an_event_changed_after_its_move_is_not_moved_back(people):  # noqa: F811

@@ -917,8 +917,11 @@
             try {
                 await call('move', h.t.item, when);
             } finally {
+                // Not away from where somebody has gone meanwhile, to "Undo" say.
+                const { activeElement: at, body } = document;
+                const stays = !at || at === body || main.contains(at);
                 draw();
-                if (h.keys) focusEvent(h.t.item.id);
+                if (h.keys && stays) focusEvent(h.t.item.id);
             }
         }
         function focusEvent(id) {
