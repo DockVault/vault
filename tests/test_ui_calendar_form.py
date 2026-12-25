@@ -1,0 +1,159 @@
+"""The form an event is written in (static/js/calendar_form.js), by itself in a page: what it keeps of an event that is
+changed, what it says is wrong, and answers of the server that come late or in another order.
+"""
+import pytest
+
+from _calendar_page import ROOT, at
+
+pytestmark = [pytest.mark.ui]
+
+SCRIPTS = ("calendar_time.js", "calendar_views.js", "calendar_form.js")
+BOB = "b-bob"
+START = {"title": "Lunch", "people": [], "readers": None,
+         "when": [{"day": "2027-03-01", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens"}]}
+MOUNT = """([start, more]) => {
+    const root = document.createElement('div');
+    document.body.replaceChildren(root);
+    window.edited = 0;
+    window.waiting = [];                    // [what was asked, how it is answered]
+    const later = (what) => new Promise((answer) => { window.waiting.push([what, answer]); });
+    window.form = CalendarForm.mount(root, {
+        start, me: { id: 'a-me', name: 'ada' }, zone: 'Europe/Athens',
+        habits: { minutes: 60, pause: 0 }, mine: null, names: new Map([['b-bob', 'bob'], ['c-cyd', 'cyd']]),
+        readers: { proposed: 'nobody', choices: [
+            { readers: 'server', line: 'The people in it and the vault', more: 'One' },
+            { readers: 'nobody', line: 'Only the people in it', more: 'Two' }] },
+        search: later, busy: later, find: () => {}, edited: () => { window.edited += 1; }, ...more,
+    });
+}"""
+
+
+@pytest.fixture()
+def form(page):
+    page.route("**/*", lambda route: route.fulfill(body="<!DOCTYPE html><html><body></body></html>",
+                                                   content_type="text/html"))
+    page.goto("https://form.test/")
+    for name in SCRIPTS:
+        page.add_script_tag(path=str(ROOT / "static/js" / name))
+
+    def mount(start=None, **more):
+        page.evaluate(MOUNT, [{**START, **(start or {})}, more])
+        return page
+    mount.draft = lambda: page.evaluate("() => { const got = window.form.draft(); return got.draft || got; }")
+    return mount
+
+
+@pytest.mark.parametrize("answer, state", [
+    (None, "unknown"), ({"shown": False}, "unknown"), ({"shown": True}, "free"),
+    ({"shown": True, "busy": [[9, 11]]}, "busy"), ({"shown": True, "busy": [[8, 10]]}, "free"),
+    ({"shown": True, "busy": [[12, 13]]}, "free"), ({"shown": True, "busy": [[11, 12]]}, "busy"),
+    ({"shown": True, "maybe": [[11, 12]]}, "maybe"), ({"shown": True, "maybe": [[9, 12]], "busy": [[9, 12]]}, "busy"),
+    ({"shown": True, "busy_days": [[0, 24]]}, "busy"), ({"shown": True, "busy_days": [[24, 48]]}, "free"),
+    ({"shown": True, "maybe_days": [[0, 24]]}, "maybe"),
+])
+def test_whether_somebody_is_free_from_ten_to_twelve(form, answer, state):
+    """Hours of 1 March 2027 in UTC."""
+    page, day = form(), 1_803_859_200
+    for name in ("busy", "maybe", "busy_days", "maybe_days"):
+        if answer and name in answer:
+            answer = {**answer, name: [[day + hour * 3600 for hour in one] for one in answer[name]]}
+    got = page.evaluate("""([answer, from, to]) => CalendarForm.stateOf(answer, { from, to, zone: 'UTC' })""",
+                        [answer, (day + 10 * 3600) * 1000, (day + 12 * 3600) * 1000])
+    assert got == state
+
+
+def test_a_rule_this_form_does_not_offer_is_shown_in_words_and_kept(form):
+    rule = {"every": "week", "step": 3, "days": [1, 3], "weekStart": 1, "count": 6}
+    when = {**START["when"][0], "rule": rule, "without": ["2027-03-03", "2027-03-22"]}
+    page = form({"when": [when]})
+    assert "3 weeks" in page.get_by_label("Repeat", exact=True).evaluate("(one) => one.selectedOptions[0].text")
+    assert form.draft()["when"] == [when]
+    # A day later the series has other days: only what is left out of them is kept.
+    page.get_by_label("Day", exact=True).fill("2027-03-03")
+    page.get_by_label("Day", exact=True).blur()
+    [got] = form.draft()["when"]
+    assert (got["day"], got["without"]) == ("2027-03-03", ["2027-03-03", "2027-03-22"])
+    page.get_by_label("Repeat", exact=True).select_option("day")
+    [got] = form.draft()["when"]
+    assert got["without"] == ["2027-03-03"] and got["rule"]["every"] == "day"
+
+
+def test_an_event_over_several_days_keeps_its_length_and_ends_after_it_begins(form):
+    page = form({"when": [{**START["when"][0], "minutes": 3 * 1440}]})
+    assert form.draft()["when"][0]["minutes"] == 3 * 1440
+    page.get_by_label("Last day", exact=True).fill("2027-02-27")
+    assert form.draft() == {"says": "It ends before it begins."}
+    page = form({"when": [{"day": "2027-03-01", "days": 2, "allDay": True}]})
+    page.get_by_label("Last day", exact=True).fill("2027-02-27")
+    assert form.draft() == {"says": "It ends before it begins."}
+
+
+def test_the_times_of_a_vote_are_in_order_and_one_can_be_taken_out(form):
+    page = form()
+    times = [at("2027-03-0" + day, "09:00") for day in "312"]
+    page.evaluate("(times) => window.form.setVote(times, 45)", times)
+    assert [(one["day"], one["minutes"]) for one in form.draft()["when"]] == [
+        ("2027-03-01", 45), ("2027-03-02", 45), ("2027-03-03", 45)]
+    outs = page.get_by_role("button", name="out of the vote")
+    outs.nth(1).click()
+    assert [one["day"] for one in form.draft()["when"]] == ["2027-03-01", "2027-03-03"]
+    outs.first.click()
+    assert [one["day"] for one in form.draft()["when"]] == ["2027-03-03"] and outs.count() == 0
+
+
+def test_who_can_open_it_is_what_the_event_says_and_not_what_a_new_one_starts_with(form):
+    form({"readers": "server"})
+    assert form.draft()["readers"] == "server"
+    form()
+    assert form.draft()["readers"] == "nobody"
+
+
+def test_a_time_this_page_cannot_work_with_is_handed_back_as_it_was(form):
+    odd = [{**START["when"][0], "zone": "Mars/Olympus"}]
+    form({"when": odd}, strange=True)
+    assert form.draft()["when"] == odd
+
+
+def _found(page):
+    return page.locator(".cal-found-one").evaluate_all("(all) => all.map((one) => one.lastChild.textContent)")
+
+
+def _asked(page, n):
+    page.wait_for_function("(n) => window.waiting.length === n", arg=n)
+
+
+def test_names_that_come_late_do_not_take_the_place_of_newer_ones(form):
+    page = form({"people": [BOB]}, busy=None)
+    search = page.get_by_placeholder("A name")
+    before = page.evaluate("() => window.edited")
+    search.fill("bo")
+    _asked(page, 1)
+    search.fill("cy")
+    _asked(page, 2)
+    page.evaluate("() => window.waiting[1][1]([{ id: 'c-cyd', name: 'cyd' }])")
+    page.wait_for_selector(".cal-found-one")
+    page.evaluate("() => window.waiting[0][1]([{ id: 'x', name: 'boris' }])")
+    page.evaluate("() => new Promise((done) => setTimeout(done))")
+    assert _found(page) == ["cyd"]
+    assert page.evaluate("() => window.edited") == before, "a name that is looked for is no change"
+    # Whoever is in it already, and the person themself, are not offered.
+    search.fill("everybody")
+    _asked(page, 3)
+    page.evaluate("""() => window.waiting[2][1]([{ id: 'a-me', name: 'ada' }, { id: 'b-bob', name: 'bob' },
+        { id: 'd', name: 'dan' }])""")
+    page.wait_for_function("() => document.querySelector('.cal-found-one').textContent.includes('dan')")
+    assert _found(page) == ["dan"]
+
+
+def test_an_answer_about_an_earlier_time_is_not_shown_for_this_one(form):
+    page = form({"people": [BOB]})
+    _asked(page, 1)
+    page.get_by_label("From", exact=True).fill("13:00")
+    page.get_by_label("From", exact=True).blur()
+    _asked(page, 2)
+    state = page.locator(".cal-person", has_text="bob").locator(".cal-state")
+    page.evaluate("() => window.waiting[1][1]([{ id: 'b-bob', shown: true }])")
+    page.wait_for_function("() => document.querySelector('.cal-people').textContent.includes('Free')")
+    page.evaluate("() => window.waiting[0][1]([{ id: 'b-bob', shown: false }])")
+    page.evaluate("() => new Promise((done) => setTimeout(done))")
+    assert state.inner_text() == "Free"
