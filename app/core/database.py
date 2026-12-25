@@ -55,7 +55,7 @@ POOL_SIZE = 10
 # - the mail sent without the request waiting for it (a password reset, an email action), one thread per mail,
 #   holding a session while the mail is sent; nothing bounds how many;
 # - the background threads that use the database: maintenance, the owner notices, the recording levels and the
-#   managed settings refreshers, and the last-opened writer (app/core/vault_access.py);
+#   managed settings refreshers;
 # - the password checks handed to a thread (app/core/hash_slots.py, HAND_OFFS_AT_MOST: 8 at once), each holding its
 #   request's connection while it waits for its turn, and at most 2 more that hold one while they wait in line for a
 #   place among those (HOLDING_IN_LINE_AT_MOST): together the ten, never more;

@@ -16,7 +16,7 @@ from sqlalchemy import text
 from test_two_at_once_pg import _person, _request, engine, person, sessions  # noqa: F401
 from _async_run import run_coroutine
 from app.api import api_server as api
-from app.core import kept_chats, kept_tables, models as m, vault_access
+from app.core import kept_chats, kept_tables, models as m
 from app.core.authorization import PermissionService
 from app.core.config import settings
 from app.services import security_monitor
@@ -30,7 +30,6 @@ def world(sessions, person, tmp_path, monkeypatch):                             
     """A folder of four files in another person's vault, and ``shut_out(after)``: a question that deletes the account
     of whoever deletes it once ``after`` files went, and says from then on that they may not go on."""
     monkeypatch.setattr(settings, "file_storage_path", str(tmp_path))
-    monkeypatch.setattr(vault_access, "_due", lambda *a: False)
     monkeypatch.setattr(PermissionService, "can_access_vault", lambda *a, **k: True)
     monkeypatch.setattr(PermissionService, "require_vault_permission", lambda *a, **k: None)
     told = []                                           # what happens when the deletion is counted, before its record

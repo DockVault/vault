@@ -137,7 +137,6 @@ from app.core import free_space
 from app.core import off_loop
 from app.core import upload_pieces
 from app.core import upload_room
-from app.core import vault_access
 from app.core import after_commit as _after_commit_work
 from app.services.download_stream import (
     ChecksumMismatch, UNSATISFIABLE, begun, in_parts, letting_go, parse_byte_range,
@@ -2310,7 +2309,6 @@ class VaultResponse(BaseModel):
     file_count: Optional[int]
     created_at: datetime
     updated_at: datetime
-    last_accessed: Optional[datetime]
     is_active: bool
     type: str = 'standard'               # confidentiality tier: 'standard' | 'zero_knowledge'
     my_permission: Optional[str] = None  # owner | delete | write | read | none — caller's effective level
@@ -2318,9 +2316,8 @@ class VaultResponse(BaseModel):
     # one vault; the web app asks it before it offers Replace.
     can_replace_files: Optional[bool] = None
     is_favorite: bool = False            # starred by the caller
-    # When the CALLER last opened this vault, or null if they never have. Personal to the
-    # requester and never anyone else's activity — distinct from last_accessed above, which is
-    # the last access by any member.
+    # When the CALLER last opened this vault, or null if they never have. Nobody is told when somebody else did, and
+    # the vault keeps no such time.
     last_viewed_at: Optional[datetime] = None
     # While an approved investigation covers the vault: until when, and whether deleted files are kept. Neutral:
     # no case number, purpose, auditor or person concerned (app/core/owner_access.py, member_review).
@@ -26769,7 +26766,6 @@ async def create_vault(
         'file_count': vault.file_count,
         'created_at': vault.created_at,
         'updated_at': vault.updated_at,
-        'last_accessed': vault_access.last_access(vault.id, vault.last_accessed),
         'is_active': vault.is_active,
         'type': vault.type,
         'my_permission': 'owner',  # creator owns it
@@ -26979,7 +26975,6 @@ def _listed_vaults(db, current_user, vaults) -> list:
             'department_count': _access_counts.get(vault.id, (None, None))[1],
             'created_at': vault.created_at,
             'updated_at': vault.updated_at,
-            'last_accessed': vault_access.last_access(vault.id, vault.last_accessed),
             'is_active': vault.is_active,
             'type': vault.type,
             # Zero-knowledge: the browser-sealed name/description, so the client can decrypt them
@@ -27166,7 +27161,6 @@ async def get_vault(
             'file_count': None if _id_scoped else vault.file_count,
             'created_at': vault.created_at,
             'updated_at': vault.updated_at,
-            'last_accessed': vault_access.last_access(vault.id, vault.last_accessed),
             'is_active': vault.is_active,
             'type': vault.type,
             'my_permission': _effective_vault_permission(vault, base_perms, current_user),
@@ -38290,6 +38284,20 @@ def _relabel_name_index_keys():
         print(f"⚠ name-index-key relabel skipped: {e}")
 
 
+def _forget_last_openings():
+    """Clear the times at which each vault was last opened, which are no longer recorded (idempotent, batched). Never
+    block boot: what is left is cleared at the next one. Logic lives in app.core.last_opened_migration."""
+    try:
+        from app.core.database import get_db_context
+        from app.core.last_opened_migration import forget_last_openings
+        with get_db_context() as db:
+            cleared = forget_last_openings(db)
+        if cleared:
+            print(f"[OK] Cleared the time of the last opening of {cleared} vault(s)")
+    except Exception as e:  # noqa: BLE001 -- never block boot; tried again at the next one
+        print(f"⚠ clearing the times of the last openings skipped: {type(e).__name__}")
+
+
 def _backfill_file_checksums():
     """Seal any legacy plaintext file content checksums at rest (idempotent, batched). Covers every
     file (ZK + Standard). Best-effort: never block boot. Logic lives in app.core.file_migrations."""
@@ -38716,6 +38724,7 @@ async def lifespan(app: FastAPI):
             _purge_audit_log_names()            # strip residual plaintext names from legacy audit-log rows
             _backfill_notelink_tokens()         # hash legacy plaintext note-link tokens at rest
             _relabel_name_index_keys()          # name-index-key rows: the label that names their bytes
+            _forget_last_openings()             # when each vault was last opened: no longer recorded
             _release_finished_cred_slots()      # free cap slots of credentials finished before this upgrade
             _clear_kept_dates_under_standing_holds()   # what a standing hold keeps carries no purge date
             _cover_cases_without_chat_records()   # a case approved where chats were unknown: its chats covered

@@ -57,7 +57,7 @@ def _prepare(world, case, file_ids):
 
 
 def _snapshot(vid):
-    return psql(f"SELECT coalesce(last_accessed::text, '') || '|' || updated_at::text FROM vaults WHERE id = '{vid}'"), \
+    return psql(f"SELECT updated_at::text FROM vaults WHERE id = '{vid}'"), \
         psql(f"SELECT count(*) FROM vault_views WHERE vault_id = '{vid}'")
 
 

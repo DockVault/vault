@@ -463,8 +463,6 @@ def test_record_refused_writes_case_access_refused_under_the_case_and_never_rais
 def test_reading_for_a_case_changes_nothing_of_the_vault_or_the_file(db, people, storage):
     f = _file(db, storage, people.v1)
     case = _case(db, people, _vaults(people.v1))
-    people.v1.last_accessed = datetime(2026, 1, 1)
-    db.commit()
     before_file = {c.name: getattr(f, c.name) for c in m.File.__table__.columns}
     before_vault = {c.name: getattr(people.v1, c.name) for c in m.Vault.__table__.columns}
     _read(db, case, f, people.uma)
@@ -475,12 +473,12 @@ def test_reading_for_a_case_changes_nothing_of_the_vault_or_the_file(db, people,
 
 
 def test_the_resolver_writes_nothing_but_its_record():
-    """No call or name in its code (its words aside) reaches what a read in a vault changes: the vault's last
-    access, the per-user views, share and download counters, a transfer entry, the live feed."""
+    """No call or name in its code (its words aside) reaches what a read in a vault changes: the per-user
+    views, share and download counters, a transfer entry, the live feed."""
     tree = ast.parse(inspect.getsource(ca))
     used = ({n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
             | {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)})
-    for forbidden in ("get_vault", "start_operation", "burn_share_download", "log_action", "last_accessed",
+    for forbidden in ("get_vault", "start_operation", "burn_share_download", "log_action",
                       "vault_views", "download_count", "ProgressTracker", "broadcast_event", "record_vault_view"):
         assert forbidden not in used, forbidden
 

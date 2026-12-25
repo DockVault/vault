@@ -53,7 +53,7 @@ class World:
         self.vault = SimpleNamespace(
             id=uuid.uuid4(), name="Plans", description=None, type="standard", owner_id=uuid.uuid4(), room_id=None,
             password_hash=None, expire_files_after_days=None, expire_files_unit="days", unlock_remember_minutes=None,
-            size_limit=None, total_size_bytes=0, file_count=0, created_at=now, updated_at=now, last_accessed=None,
+            size_limit=None, total_size_bytes=0, file_count=0, created_at=now, updated_at=now,
             is_active=True, enc_name=None, enc_description=None, name_key_version=None)
         world = self
 
@@ -98,7 +98,6 @@ class World:
         monkeypatch.setattr(api, "_stamp_vault_view", lambda db, user, vault_id: self.views.append(vault_id))
         monkeypatch.setattr(api, "_current_session_hash", lambda request: self.session)
         monkeypatch.setattr("app.core.owner_access.member_review_shown", lambda *a: None)
-        monkeypatch.setattr("app.core.vault_access.last_access", lambda *a: None)
         monkeypatch.setattr("app.core.database.redis_client", self.cache)
         # The guard's own memory of an outage is process state: each test starts and ends without one.
         monkeypatch.setattr(redis_guard, "_guard_open_until", 0.0)

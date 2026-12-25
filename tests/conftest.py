@@ -2441,7 +2441,6 @@ PERSONAL_SKIPS = {
     "tests/test_upload_session_principal.py::test_the_account_ceiling_engages": NO_TEMPORARY_CREDENTIALS,
     "tests/test_upload_session_principal.py::test_the_owner_can_tell_whose_session_is_whose": NO_TEMPORARY_CREDENTIALS,
     "tests/test_value_removal_live.py::test_a_user_and_no_session_are_refused": NOT_SERVED_HERE,
-    "tests/test_vault_last_access_live.py::test_an_sftp_listing_records_its_opening": NO_SFTP,
     "tests/test_web_door_refuses_device_credentials.py::test_wrong_password_is_indistinguishable_across_credential_"
     "kinds": NO_TEMPORARY_CREDENTIALS,
     "tests/test_websocket_guard_live.py::test_a_sign_in_opens_the_socket_and_the_activity_signal_still_arrives":

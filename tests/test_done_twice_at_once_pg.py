@@ -20,7 +20,7 @@ from app.api import (
 )
 from app.core import (
     chat, contacts, kept_chats, kept_tables, models as m, one_at_a_time, owner_access, push_notices, rooms,
-    second_factor, tripwire_expected, vault_access,
+    second_factor, tripwire_expected,
 )
 from app.core.config import settings
 
@@ -167,7 +167,6 @@ def test_it_is_done_once_and_recorded_once(sessions, engine, monkeypatch, what):
 
 def test_a_folder(sessions, engine, person, tmp_path, monkeypatch):                          # noqa: F811
     monkeypatch.setattr(settings, "file_storage_path", str(tmp_path))
-    monkeypatch.setattr(vault_access, "_due", lambda *a: False)
     monkeypatch.setattr(api, "_admitted_again", lambda db, *a: (db.get(m.User, person), None))
     monkeypatch.setattr(api, "_bearer_credentials", lambda request: SimpleNamespace(credentials="x"))
     with sessions() as db:

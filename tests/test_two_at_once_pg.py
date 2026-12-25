@@ -32,7 +32,7 @@ from _throwaway_pg import reclaim_stale  # noqa: E402
 from app.api import api_server as api, email_studio_router  # noqa: E402
 from app.core import (  # noqa: E402
     contacts, kept_chats, kept_tables, lock_wait, models as m, one_at_a_time, otp_service, tripwire_expected,
-    vault_access, webauthn_settings,
+    webauthn_settings,
 )
 from app.core.authorization import PermissionService  # noqa: E402
 from app.core.config import settings  # noqa: E402
@@ -230,10 +230,8 @@ def test_a_folder_and_a_file_deleted_at_once_wait_for_a_lock_beside_the_others(s
 
 
 def _three_files(sessions, person, tmp_path, monkeypatch):
-    """A vault with "a" and "b", and a folder in it with "wanted". That it was opened is not noted: the note is written
-    in a thread of its own, and would be one more that waits for the vault's row."""
+    """A vault with "a" and "b", and a folder in it with "wanted"."""
     monkeypatch.setattr(settings, "file_storage_path", str(tmp_path))
-    monkeypatch.setattr(vault_access, "_due", lambda *a: False)
     vault, folder, a, b, c = (uuid.uuid4() for _ in range(5))
     with sessions() as db:
         db.add(m.Vault(id=vault, name="v", owner_id=person, total_size_bytes=3, file_count=3))
@@ -316,7 +314,6 @@ def test_a_file_deleted_as_it_is_renamed_is_not_found(sessions, engine, person, 
 def test_a_vaults_password_changed_as_it_was_changed(sessions, engine, person, monkeypatch, meanwhile):
     """Two changes from one password at once: both were told theirs is set, and the first one's was not. Mutation: the
     row not read again before the new password is written."""
-    monkeypatch.setattr(vault_access, "_due", lambda *a: False)
     monkeypatch.setattr(api, "_hash_off_the_loop", _hashed)
     with sessions() as db:
         db.add(m.Vault(id=(vault := uuid.uuid4()), name="v", owner_id=person))
@@ -561,7 +558,6 @@ def test_a_vaults_deletion_that_waited_looks_at_the_vault_again(sessions, engine
     lock (delete_vault_rows): both answer that they deleted it and the log holds two rows of one deletion, or the
     person who no longer owns it deletes it. Another: ``opened_with`` left out of the route."""
     monkeypatch.setattr(settings, "file_storage_path", str(tmp_path))
-    monkeypatch.setattr(vault_access, "_due", lambda *a: False)
     vault, other = uuid.uuid4(), _person(sessions)
     with sessions() as db:
         kept_tables.install(db)     # asked whether a legal hold keeps the vault

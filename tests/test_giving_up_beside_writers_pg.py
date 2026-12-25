@@ -62,7 +62,7 @@ WAITER_WITHIN_S = 20.0
 # How often somebody told busy asks again at most.
 ASKED_AGAIN = 2
 # The connections out when the giving up has its locks and none of the others has come: its own, and room for a thread
-# that an earlier request began (the times of last opening, a notice to an owner, /health).
+# that an earlier request began (a notice to an owner, /health).
 HELD_BY_ONE = 3
 # How many of the forty are served in the rush itself at least, in both parts: 28 to 40 were, on two busy CPUs too, and
 # none beside a giving up that held its locks for longer than a rename waits. It does not see connections that are

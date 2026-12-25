@@ -26,8 +26,8 @@ Opening a file checks, in this order, and stops at the first refusal:
 5. Only then is the stored file opened (VaultService._open_stored_file, which opens a kept file as it opens a live
    one: the ids its keys bind are the original ones).
 
-Nothing here changes the vault: no ``last_accessed``, no ``vault_views`` row, no share or download counter, no
-transfer entry under the file's name. Listing a folder (``case_folder_listed``) and searching (``case_search``) are
+Nothing here changes the vault: no ``vault_views`` row, no share or download counter, no transfer entry
+under the file's name. Listing a folder (``case_folder_listed``) and searching (``case_search``) are
 recorded too, a listing once per folder in ten minutes. Names appear only where the case may read them: never in a
 zero-knowledge vault (its structure, sizes and dates only), in a vault with a password only once it is unlocked (or
 under the override).

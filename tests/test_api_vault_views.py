@@ -4,9 +4,7 @@ The property that matters is isolation: last_viewed_at is one user's activity, a
 appear in another user's payload — not even for a vault they both share, and not for an admin who
 can see everything else about it.
 
-Vault.last_accessed (the pre-existing column) is deliberately NOT this: it records the last access
-by anyone, so on a shared vault it answers a different question. Both fields are returned and they
-are tested to be independent.
+When a vault was last opened by anyone is not recorded (tests/test_nobody_hears_of_an_opening.py).
 """
 import time
 

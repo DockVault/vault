@@ -164,9 +164,8 @@ vault_favorites = Table(
 
 # When each user last OPENED each vault, so the list can be ordered by "last viewed by me".
 #
-# Deliberately separate from Vault.last_accessed, which is one column recording the last access by
-# ANYONE. On a shared vault that is a different question with a different answer, and it cannot
-# express "the one I looked at yesterday" for the person asking.
+# Each person's own. When a vault was last opened by ANYONE is not recorded: nothing needs it, and it told a vault's
+# members about each other.
 #
 # A whole new TABLE rather than a column on vaults, because init_db() only runs create_all(), which
 # creates missing tables but never ALTERs existing ones — so a new table migrates onto an
@@ -1011,6 +1010,8 @@ class Vault(Base):
     
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    # Unused, and always empty: when a vault was last opened is not recorded (app/core/last_opened_migration.py clears
+    # what an older release wrote). Kept so that going back to such a release needs no change of the table.
     last_accessed = Column(DateTime, nullable=True)
 
     is_active = Column(Boolean, default=True)

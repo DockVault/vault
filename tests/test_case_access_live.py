@@ -161,7 +161,7 @@ def test_a_view_whose_record_cannot_be_written_sends_no_byte(world):
 
 
 def _snapshot(vid, fid):
-    return psql(f"SELECT coalesce(last_accessed::text, '') || '|' || updated_at::text FROM vaults WHERE id = '{vid}'"), \
+    return psql(f"SELECT updated_at::text FROM vaults WHERE id = '{vid}'"), \
         psql(f"SELECT updated_at::text || '|' || coalesce(modified_by::text, '') FROM files WHERE id = '{fid}'"), \
         psql(f"SELECT count(*) FROM vault_views WHERE vault_id = '{vid}'")
 

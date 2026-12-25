@@ -111,15 +111,6 @@ def _reads(w):
             ("GET", f"/ecc/vaults/{v}/keys", owner)]
 
 
-def _without_times(answer):
-    """An answer with the moments a read itself records (a vault's last opening) left out."""
-    if isinstance(answer, dict):
-        return {k: _without_times(v) for k, v in answer.items() if k not in ("last_accessed", "last_opened_at")}
-    if isinstance(answer, list):
-        return [_without_times(v) for v in answer]
-    return answer
-
-
 # ------------------------------------------------------------------------------------- no way to open anything
 
 def test_a_kept_row_changes_no_read_of_the_vault_or_the_keys_and_is_served_by_none_of_them(app):
@@ -128,7 +119,7 @@ def test_a_kept_row_changes_no_read_of_the_vault_or_the_keys_and_is_served_by_no
     assert all(status == 200 for status, _a in before), before
     row = _keep(app, w["vault"], w["member"], w["given_up"])
     after = _ask(_reads(w))
-    assert [(s, _without_times(a)) for s, a in after] == [(s, _without_times(a)) for s, a in before]
+    assert after == before
     for _status, answer in after:
         assert KEPT_BLOB not in repr(answer) and str(row) not in repr(answer)
 
