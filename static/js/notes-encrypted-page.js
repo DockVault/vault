@@ -130,6 +130,8 @@ const NotesPage = (() => {
                 if (dialog && links().some((l) => l.encrypted)) dialog.classList.remove('active');
             });
             forgetLinkShown();
+            forgetEditor();
+            forgetQuestion();
             const view = byId('note-view-modal');
             if (view && rows().some((n) => n.encrypted)) {
                 renderNoteView();                   // also where it is closed: its text is still in the page
@@ -139,9 +141,38 @@ const NotesPage = (() => {
         } catch (_) { /* drawn again when the page is opened */ }
     }
 
-    // The text of a copy and the address of a link, where the page last showed them.
+    // An open editor stays with what was typed in it, which is asked for the key when it is saved. One in which nothing
+    // was changed only shows an encrypted note, and goes; one that is closed keeps no text.
+    function forgetEditor() {
+        const editor = byId('note-editor-modal');
+        const fields = ['note-editor-title-input', 'note-editor-body-input'].map(byId);
+        if (!editor || fields.includes(null)) return;
+        const edited = state.noteEdited;
+        if (editor.classList.contains('active')) {
+            if (!edited || !edited.sealed || !edited.id || edited.saving) return;
+            if (fields.some((field, i) => field.value !== edited.began[i])) return;
+            editor.classList.remove('active');
+        }
+        state.noteEdited = null;
+        fields.forEach((field) => { field.value = ''; });
+    }
+
+    // A question that names a note is taken back, and one that was answered leaves no title in the page.
+    function forgetQuestion() {
+        if (state.noteQuestion) settleConfirmModal();
+        const dialog = byId('confirm-modal');
+        if (dialog && !dialog.classList.contains('active')) writeConfirmModal('Confirm Action', '');
+    }
+
+    // The text of a copy and the address of a link, where the page last showed them. A link that is still being made
+    // is not shown in its form any more: it is under Shared.
     function forgetLinkShown() {
-        if (!links().some((l) => l.encrypted)) return;
+        const form = state.noteLinkForm;
+        if (form && form.sealed) {
+            state.noteLinkForm = null;
+            byId('note-public-link-modal').classList.remove('active');
+            if (byId('note-public-message')) byId('note-public-message').value = '';
+        } else if (!links().some((l) => l.encrypted)) return;
         state._lastPublicLinkUrl = '';
         const address = byId('note-public-link-value');
         if (address) address.value = '';

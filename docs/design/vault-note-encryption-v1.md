@@ -375,7 +375,8 @@ A page never shows part of a note: title and text come out together or not at al
 - A route that takes a sealed note refuses a field it does not know. A later page that sends a copy of the key would
   otherwise believe it was kept.
 - Saving needs the private key. Where it was locked away while a person was writing, the page asks for it at the save,
-  and what was typed stays.
+  and what was typed stays. Everything else goes from the page with the key: opened titles and texts, an editor in
+  which nothing was changed, a question that names a note, and the address of a link, also of one still being made.
 
 ### 8.2 Older states
 

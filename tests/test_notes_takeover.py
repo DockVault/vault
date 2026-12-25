@@ -456,6 +456,7 @@ def test_only_what_was_there_at_the_yes_is_encrypted(w, ann, tmp_path):         
     said, _ = page(w, ann, tmp_path, yes=then)
     assert {note for note in w.notes if row(w, note)["at"]} == {third, fourth} and all_there(w, ann) == 2
     assert said["tasks"][0][0][0] == "left" and unit(w) == ("waiting", 2, 0, None) and said["tookOver"] == 1
+    assert said["left"] == [], "it is over for those with other words, and their hash is gone"
 
 
 def test_a_note_this_browser_knows_as_encrypted_is_never_encrypted_again(w, ann, tmp_path):   # noqa: F811

@@ -31397,6 +31397,12 @@ async function openNoteView(id, source) {
     renderNoteView();
 }
 
+// A question that names a note, or what was typed in one: a lock takes it away unanswered (NotesPage.keyLocked).
+async function _confirmOfNote(...question) {
+    state.noteQuestion = true;
+    try { return await showConfirm(...question); } finally { state.noteQuestion = false; }
+}
+
 // Which note the reader shows next. An encrypted note that is still closed is opened first, with the passphrase where
 // the key is locked: of several asked for meanwhile, the last one counts. False where it is not to be shown.
 async function _noteToRead(id, source) {
@@ -31488,7 +31494,7 @@ async function editNote(note) {
     if (encrypts && !await NotesPage.mayWrite()) return;
     if (state.noteEditAsked !== asked) return;
     if (note && note.older) {
-        const sure = await showConfirm(NotesPage.wordsBeforeEdit(note), 'Edit this version?', null, 'Edit it');
+        const sure = await _confirmOfNote(NotesPage.wordsBeforeEdit(note), 'Edit this version?', null, 'Edit it');
         if (!sure || state.noteEditAsked !== asked) return;
         NotesPage.accept(note);
     }
@@ -31509,6 +31515,7 @@ function openNoteEditor(note) {
     if (t) t.value = note ? (note.title || '') : '';
     if (b) b.value = note ? (note.body || '') : '';
     if (h) h.textContent = note ? 'Edit note' : 'New note';
+    state.noteEdited.began = [t && t.value, b && b.value];      // as the fields hold it: they may change line breaks
     if (typeof NotesPage !== 'undefined') NotesPage.sayWhoReads();
     openModal('note-editor-modal');
     if (t) t.focus();
@@ -31643,7 +31650,7 @@ async function _showTheOtherNote(edited, typed) {
         return;
     }
     if (!now) { await _noteDeletedMeanwhile(edited, typed); return; }
-    const sure = await showConfirm(`What you typed in "${typed.title.trim() || 'Untitled note'}" is not saved. `
+    const sure = await _confirmOfNote(`What you typed in "${typed.title.trim() || 'Untitled note'}" is not saved. `
         + 'If you show the other version, your text is lost.', 'Show the other version?', null, 'Lose my text');
     if (!sure) { await _noteChangedMeanwhile(edited, typed); return; }
     const shown = now.encrypted ? await NotesPage.readable(now) : now;
@@ -31664,7 +31671,7 @@ async function toggleNoteFavorite(id, on) {
 }
 
 async function deleteNoteItem(id, title) {
-    const ok = await showConfirm('This cannot be undone.', `Delete the note "${title || 'Untitled'}"?`, null, 'Delete');
+    const ok = await _confirmOfNote('This cannot be undone.', `Delete the note "${title || 'Untitled'}"?`, null, 'Delete');
     if (!ok) return;
     const whose = currentUser.id;
     try {
@@ -31958,6 +31965,7 @@ async function submitNotePublicLink() {
         if (typeof NotesPage !== 'undefined' && (form.sealed || NotesPage.sealsLink(note))) {
             made = await NotesPage.sealLink(asked.note_id, asked.message);
             if (!made) { if (here()) btn.disabled = false; return; }
+            form.sealed = true;
             delete asked.message;               // it is in the encrypted copy
             Object.assign(asked, { id: made.id, sealed: made.sealed });
         }

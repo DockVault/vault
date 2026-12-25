@@ -209,6 +209,17 @@ def test_yes_starts_with_the_notes_there_are(did):
         "agreed": ["11111111-0000-4000-8000-000000000000"]}
 
 
+def test_a_lock_takes_the_dialogs_with_words_away(did):
+    """What a person typed stays, and nothing else of an encrypted note. Mutations: the editor left, one with changes
+    taken, a closed one's text left, the question left or another one taken, the link's form or its address left: each
+    caught."""
+    kept = [True, "secret", "text", True]
+    assert did["a_lock_takes_the_dialogs_with_words_away"] == {
+        "same": [False, "", "", False], "typed": [True, "secret", "text and more", True], "saving": kept,
+        "another": kept, "readable": kept, "closed": [False, "", "", False],
+        "other": [True, 0], "question": [False, "", [["taken back"]]], "link": [False, "", "", "", None]}
+
+
 def test_a_yes_is_for_the_list_that_was_shown(did):
     """A note the server adds while the question stands would come out as written by the person. Mutations: the list
     asked for again after the answer, the yes noted only after the start: each caught."""

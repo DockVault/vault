@@ -319,10 +319,56 @@ def test_a_lock_midway_stops_it_and_an_unlock_goes_on(ann, device):
     nothing_readable(client, one)
 
 
+def test_a_lock_leaves_no_word_of_a_note_in_the_page(ann, device, links_on):
+    """With a question open that names the note, with an editor that shows it, and with a link that is being made."""
+    client = ann[0]
+    one = device()
+    one.key()
+    chosen(one)
+    title = unique("mine")
+    one.new()
+    one.saved(title=title, body=WORDS)
+    page = one.page
+
+    def nothing_left(opened):
+        expect(opened).to_be_visible(timeout=10000)
+        page.evaluate("() => zkLockAllVaults()")
+        expect(opened).to_be_hidden(timeout=10000)
+        there = page.evaluate("() => document.body.textContent + '|' + [...document.querySelectorAll("
+                              "'input, textarea')].map((field) => field.value).join('|')")
+        assert title not in there and WORDS not in there and "/l/" not in there
+        one.press("#notes-lock-btn")
+        one.passphrase()
+        expect(one.card(title)).to_contain_text(WORDS, timeout=20000)
+
+    one.press(one.card(title).get_by_role("button", name="Delete", exact=True))
+    expect(page.locator("#confirm-modal")).to_contain_text(title)
+    nothing_left(page.locator("#confirm-modal"))
+    assert len(kept(client)) == 1
+    one.edit(title)
+    nothing_left(page.locator(EDITOR))
+
+    held = []
+    page.route(re.compile(r"/note-links$"), lambda route: held.append(route) if route.request.method == "POST"
+               else route.continue_())
+    one.press(one.card(title).get_by_role("button", name="Share", exact=True))
+    page.click("#note-share-public")
+    page.select_option("#note-public-tag", label="Open")
+    page.fill("#note-public-message", f"{WORDS} for you")
+    page.click("#note-public-create")
+    until(lambda: held or page.wait_for_timeout(50), "the link on its way")
+    nothing_left(page.locator("#note-public-link-modal"))
+    held[0].continue_()
+    expect(page.locator("#toast-container")).to_contain_text("It is under Shared.", timeout=20000)
+    assert page.input_value("#note-public-link-value") == ""
+    nothing_readable(client, one)
+
+
 @pytest.mark.parametrize("step", ["PUT", "GET", "POST"])
 def test_a_page_closed_midway_loses_nothing_and_the_next_one_goes_on(ann, device, step):
     """The step is done on the server and its answer never comes. The next page waits for the turn of the closed one.
-    The same browser remembers the yes and goes on; another one asks, by number (after the GET)."""
+    The same browser remembers what was chosen, but no hash of a note's words outlives a sign-in screen: it asks for the
+    rest, by number, as another browser does (after the GET)."""
     client = ann[0]
     titles = before_it(client, 3)
     one = device()
@@ -351,8 +397,7 @@ def test_a_page_closed_midway_loses_nothing_and_the_next_one_goes_on(ann, device
     else:
         two.page.evaluate("() => { zkEnsureUnlocked(); }")
         two.passphrase()
-    if step == "GET":
-        more(two, 3)
+    more(two, 2 if step == "POST" else 3)
     for title in titles:
         expect(two.card(title)).to_contain_text(f"{WORDS} {title}", timeout=20000)
     # The closed page's turn runs out first (two minutes); a page left open looks again by itself or at an unlock.
@@ -370,12 +415,41 @@ def test_a_page_closed_midway_loses_nothing_and_the_next_one_goes_on(ann, device
     nothing_readable(client, two)
 
 
+def test_a_page_loaded_again_midway_goes_on_with_its_own_turn(ann, device):
+    """The same tab does not wait for the two minutes a turn lasts: it is its own."""
+    client = ann[0]
+    titles = before_it(client, 8)
+    one = device()
+    one.key()
+    held = []
+
+    def third(route):
+        held.append(route.request.url)
+        if len(held) != 3:                                          # that one is never answered
+            route.continue_()
+    one.page.route(re.compile(r"/notes/[0-9a-f-]+/beside$"), third)
+    chosen(one)
+    until(lambda: len(held) >= 3 or one.page.wait_for_timeout(50), "the third step")
+    one.page.reload()
+    expect(one.page.locator("#dashboard-screen")).to_be_visible(timeout=20000)
+    assert not all(n["encrypted"] for n in kept(client).values())
+    one.notes()
+    one.passphrase()                                                # an encrypted note is there
+    until(lambda: all(n["encrypted"] for n in kept(client).values()) or one.page.wait_for_timeout(200), "the rest")
+    for title in titles:
+        expect(one.card(title)).to_contain_text(f"{WORDS} {title}", timeout=20000)
+    expect(one.page.locator(MORE)).to_be_hidden()
+    nothing_readable(client, one)
+
+
 def test_a_note_that_turns_up_later_waits_for_its_own_yes(ann, device):
     """Written elsewhere without encryption, or put there by the server: nothing takes it over by itself."""
     client = ann[0]
     one = device()
     one.key()
     chosen(one)
+    until(lambda: client.get("/zk-enabled").json()["notes_encryption"]["choice"] == "on"
+          or one.page.wait_for_timeout(50), "the choice on the server")
     (late,) = before_it(client, 1)
     one.page.reload()
     expect(one.page.locator("#dashboard-screen")).to_be_visible(timeout=20000)
@@ -419,6 +493,29 @@ def test_an_encrypted_note_sent_readable_is_said_and_left_alone(ann, device):
     one.page.wait_for_timeout(1500)
     assert not [sent for sent in one.sent if "/beside" in sent[1]]
     expect(one.page.locator(MORE)).to_be_hidden()
+
+
+def test_a_note_made_readable_elsewhere_is_encrypted_again_by_whoever_looked_at_it(ann, device):
+    client = ann[0]
+    (title,) = before_it(client, 1)
+    one = device()
+    one.key()
+    chosen(one)
+    (note,) = all_encrypted(client, 1).values()
+    expect(one.card(title)).to_contain_text(WORDS, timeout=20000)
+    client.patch(f"/notes/{note['id']}", json={"title": title, "body": f"{WORDS}, elsewhere", "readable": True,
+                                               "revision": note["revision"]}).raise_for_status()
+    one.page.click('.sidebar-item[data-section="dashboard"]')
+    one.notes()
+    said = one.page.locator("#notes-readable-again")
+    expect(said).to_contain_text("1 note was encrypted before", timeout=20000)
+    one.page.wait_for_timeout(1500)
+    assert not any(n["encrypted"] for n in kept(client).values())
+    one.press(said.get_by_role("button", name="I looked at it, encrypt it again"))
+    all_encrypted(client, 1)
+    expect(said).to_be_hidden(timeout=20000)
+    expect(one.card(title)).to_contain_text(f"{WORDS}, elsewhere", timeout=20000)
+    nothing_readable(client, one)
 
 
 def test_turning_back_makes_them_readable_again(ann, device):

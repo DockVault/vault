@@ -78,7 +78,8 @@ const P = require('../../static/js/notes-encrypted-page.js');
 
 for (const id of ['notes-section', 'notes-list', 'notes-state', 'notes-readable-again', 'note-editor-who',
     'notes-lock-btn', 'note-view-modal', 'note-link-snapshot-modal', 'note-link-snapshot-title',
-    'note-link-snapshot-body', 'note-public-link-modal', 'note-public-link-value']) {
+    'note-link-snapshot-body', 'note-public-link-modal', 'note-public-link-value', 'note-public-message',
+    'note-editor-modal', 'note-editor-title-input', 'note-editor-body-input', 'confirm-modal']) {
     const el = document.createElement(id === 'notes-lock-btn' ? 'button' : 'div');
     el.id = id;
     if (id.endsWith('-modal')) el.classList.add('modal');
@@ -172,6 +173,8 @@ Object.assign(global, {
         P.keyOpened();
         return zk.privateKey;
     },
+    settleConfirmModal: () => { t.said.push(['taken back']); by('confirm-modal').classList.remove('active'); },
+    writeConfirmModal: (title, text) => { by('confirm-modal').textContent = text; },
     zkLockAllVaults: () => { zk.privateKey = null; P.keyLocked(); },
     loadNotes: async () => {
         state.notes = await wholeList('/notes', 'notes');
@@ -303,6 +306,40 @@ const SCENARIOS = {
         return { open, dialog: by('note-view-modal').classList.contains('active'), drawn: t.views > views,
             left: document.body.textContent.includes('secret'), again: await P.readable(state.notes[0], false),
             said: t.said };
+    },
+
+    // The editor: opened, and changed or not, being saved, closed. A question over it, a link that is being made.
+    async a_lock_takes_the_dialogs_with_words_away() {
+        const fields = ['note-editor-title-input', 'note-editor-body-input'].map(by);
+        const editor = by('note-editor-modal');
+        const after = (typed, change = {}, active = true) => {
+            state.noteEdited = { id: ME, sealed: true, began: ['secret', 'text'], ...change };
+            fields[0].value = 'secret';
+            fields[1].value = typed;
+            editor.classList.toggle('active', active);
+            lock();
+            return [editor.classList.contains('active'), fields[0].value, fields[1].value, !!state.noteEdited];
+        };
+        const out = { same: after('text'), typed: after('text and more'), saving: after('text', { saving: true }),
+            another: after('text', { id: null }), readable: after('text', { sealed: false }),
+            closed: after('text and more', {}, false) };
+        const ask = by('confirm-modal');
+        ask.textContent = 'Delete note "secret"?';
+        ask.classList.add('active');
+        lock();                                                 // a question about something else stays
+        out.other = [ask.classList.contains('active'), t.said.length];
+        state.noteQuestion = true;
+        lock();
+        state.noteQuestion = false;
+        out.question = [ask.classList.contains('active'), ask.textContent, t.said];
+        by('note-public-link-modal').classList.add('active');
+        by('note-public-message').value = 'secret';
+        by('note-public-link-value').value = state._lastPublicLinkUrl = 'https://vault/l/x#key';
+        state.noteLinkForm = { id: ME, sealed: true };          // the first link: the list has none yet
+        lock();
+        out.link = [by('note-public-link-modal').classList.contains('active'), by('note-public-message').value,
+            by('note-public-link-value').value, state._lastPublicLinkUrl, state.noteLinkForm];
+        return out;
     },
 
     async an_open_editor_saves_after_a_lock() {
