@@ -190,7 +190,7 @@ def _within_the_look(answer, after, *, rows=3):
     ask, asked = answer._rows, []
 
     def noted(*args):
-        asked.append(ask(*args))
+        asked.append(list(ask(*args)))
         if len(asked) == rows:
             after()
         return asked[-1]
@@ -218,7 +218,7 @@ def test_a_commit_within_the_last_look_is_an_error_and_not_a_list_of_two_moments
     ask, asked = answer._rows, []
 
     def ends_it(session, who):
-        found = ask(session, who)
+        found = list(ask(session, who))
         asked.append(found)
         if len(asked) == 3:
             session.commit()
@@ -317,6 +317,63 @@ def test_a_claim_that_is_ended_meanwhile_is_shown_as_ended(signed_in, monkeypatc
     _at(monkeypatch, {step: [lambda: _run(w, m.ShareClaim.__table__.update().values(revoked=True))]})
     got = _got(_answer(w, monkeypatch, ask))[2]
     assert got == _cards(w, monkeypatch, ask) and b'"active"' not in got
+
+
+@pytest.mark.parametrize("step", (2, 3), ids=("before the part", "before the last look"))
+def test_a_claimed_share_that_is_changed_meanwhile_is_shown_as_it_is_now(signed_in, monkeypatch, step):
+    """The claim stands: only the share is written. Mutation: the version of the claim alone -> the old end."""
+    w = signed_in
+    w.who, until = "sam", datetime.utcnow().replace(microsecond=0) + timedelta(days=5)
+    ask = _shares(w, "list_shared_with_me", "sam")
+    before = _cards(w, monkeypatch, ask)
+    _at(monkeypatch, {step: [lambda: _run(w, m.Share.__table__.update().values(expires_at=until))]})
+    got = _got(_answer(w, monkeypatch, ask))[2]
+    assert got == _cards(w, monkeypatch, ask) != before and until.isoformat().encode() in got
+
+
+def test_many_shares_that_nobody_claimed_make_a_long_list_too(signed_in, monkeypatch):
+    """Mutation: only the claimed ones counted -> hundreds of cards made on the event loop."""
+    w = signed_in
+    w.who = "sam"
+    ask = _shares(w, "list_shared_with_me", "sam")
+    for _ in range(3):
+        _share(w, "file")
+    short = _cards(w, monkeypatch, ask)
+    assert len(json.loads(short)) == 4
+    monkeypatch.setattr(ll, "AT_ONCE_ROWS", 3)
+    with w.factory() as db:
+        answer = run_coroutine(ask(db))
+    assert isinstance(answer, ll.WholeList) and _got(answer)[2] == short
+
+
+def test_whether_a_list_goes_at_once_is_known_after_a_few_rows(signed_in, monkeypatch):
+    """Mutation: all of them counted -> every request for a folder reads the whole folder on the event loop."""
+    w, asked = signed_in, []
+    monkeypatch.setattr(ll, "AT_ONCE_ROWS", 2)
+
+    def noted(*args):
+        asked.append(args[2])
+    sa.event.listen(w.engine, "before_cursor_execute", noted)
+    with w.factory() as db:
+        assert not ll.goes_at_once(db, *api._listed_texts(db, w.V, w.top))
+    sa.event.remove(w.engine, "before_cursor_execute", noted)
+    assert len(asked) == 1 and asked[0].count("LIMIT") == 4, asked
+
+
+def test_a_note_that_leaves_the_list_before_its_part_is_made_is_not_in_it(signed_in, monkeypatch):
+    """Its row is there still, and the part asks for it by its id. Mutation: asked by that alone -> it is shown."""
+    w = signed_in
+    notes = [_insert(w, "notes", owner_id=w.olga, title=f"n{n}", body="x", is_favorite=False, adopted=True,
+                     created_at=datetime.utcnow(), updated_at=datetime.utcnow()) for n in range(3)]
+    monkeypatch.setattr(ll, "SHORT_ROWS", -1)
+    with w.factory() as db:
+        answer = run_coroutine(_raw(api.list_notes)(request=_request(), page=None, db=db,
+                                                    current_user=db.get(m.User, w.olga)))
+    assert isinstance(answer, ll.LongList)
+    answer._ended = None
+    table = m.Note.__table__
+    _run(w, table.update().where(table.c.id == notes[1]).values(owner_id=w.max))
+    assert sorted(one["title"] for one in json.loads(_got(answer)[2])["notes"]) == ["n0", "n2"]
 
 
 @pytest.mark.parametrize("kept_from", ("taken back", "expired", "for somebody else"))

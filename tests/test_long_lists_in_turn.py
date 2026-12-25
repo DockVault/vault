@@ -319,6 +319,71 @@ def test_a_client_that_takes_steadily_stays_though_others_wait(monkeypatch):
     run_coroutine(go())
 
 
+def test_a_message_goes_in_bits_and_only_the_last_says_it_is_the_end(monkeypatch):
+    """(the first bits say so too, and the client has a part of the list; none says so at an exact multiple)"""
+    lists, _ = _lists()
+    out, bit = ll.GoingOut(lists, "ada", 1), ll.TAKEN_BYTES
+
+    async def bits(size, more):
+        got = []
+
+        async def send(message):
+            got.append((len(message["body"]), message["more_body"]))
+        await out.taken(send, {"type": "http.response.body", "body": b"x" * size, "more_body": more})
+        return got
+
+    async def go():
+        assert await bits(3 * bit, False) == [(bit, True), (bit, True), (bit, False)]
+        assert await bits(2 * bit + 1, False) == [(bit, True), (bit, True), (1, False)]
+        assert await bits(2 * bit, True) == [(bit, True), (bit, True)]
+        assert await bits(0, False) == [(0, False)]
+    run_coroutine(go())
+    assert out._sent == 7 * bit + 1
+
+
+def test_a_send_that_fails_is_told_and_one_that_is_given_up_ends(monkeypatch):
+    """(a failed one passed over: the next bits go into nothing; a given up one goes on, with its bytes)"""
+    lists, _ = _lists()
+    out, ended = ll.GoingOut(lists, "ada", 1), []
+
+    async def fails(_message):
+        raise OSError("the line is cut")
+
+    async def stands(_message):
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            ended.append(True)
+    message = {"type": "http.response.body", "body": b"x", "more_body": False}
+    with pytest.raises(OSError):
+        run_coroutine(out.taken(fails, message))
+    assert not out._sent
+    _fast(monkeypatch, STILL_SECONDS=0.05)
+    with pytest.raises(ConnectionError):
+        run_coroutine(out.taken(stands, message))
+    assert ended == [True] and not out._sent
+
+
+def test_the_pace_is_that_of_the_last_seconds():
+    """Who was quick for long and hardly takes anything now is slow, and the other way round. (the pace over all of
+    it; nothing ever marked)"""
+    lists, _ = _lists()
+
+    def after(*stretches):
+        out = ll.GoingOut(lists, "ada", 1)
+        for seconds, rate in stretches:
+            for _ in range(seconds):
+                out._waited += 1
+                out._sent += rate
+                out._mark()
+        assert len(out._marks) <= ll.SLOW_WINDOW_SECONDS + 2
+        return out
+    quick, slow, window = 100 * ll.SLOW_BYTES_A_SECOND, 1000, int(ll.SLOW_WINDOW_SECONDS)
+    was_quick, was_slow = after((60, quick), (window + 1, slow)), after((60, slow), (window + 1, quick))
+    assert was_quick.is_slow() and was_quick.pace() == pytest.approx(slow, rel=0.2)
+    assert not was_slow.is_slow() and was_slow.pace() == pytest.approx(quick, rel=0.2)
+
+
 def _slow(lists, account, size, rate):
     """An answer whose client takes ``rate`` bytes a second, for longer than the 30 seconds."""
     out = ll.GoingOut(lists, account, size)
