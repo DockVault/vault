@@ -23,7 +23,8 @@ pytestmark = pytest.mark.ui
 PASSPHRASE, OF_THE_FILE = "orchid-lantern-72", "copper-harbour-58"
 KEY_NOTICE = "An encryption key was set up for your account"
 FIELDS = "input[id^='key-window-']:not([type=radio])"
-SIZES = {"desktop": (1280, 800), "phone": (360, 640), "tablet": (1180, 820)}
+SIZES = {"desktop": (1280, 800), "phone": (360, 640), "tablet": (1180, 820),
+         "small laptop": (1366, 633), "phone on its side": (844, 390), "page at 200 %": (640, 360)}
 
 
 @pytest.fixture
@@ -161,6 +162,36 @@ def test_the_whole_way(page: Page, opened, skin, theme, size, tmp_path):
     expect(page.locator(STATUS)).to_contain_text("Your post-quantum key is active.", timeout=10000)
     assert wrong == [], "\n".join(map(str, wrong))
     assert client.get("/ecc/keys/public").json()["has_keypair"] is True
+
+
+def _in_sight(page: Page) -> list:
+    """What cannot be seen of the step's buttons, the window's last lines, without scrolling."""
+    page.wait_for_timeout(200)              # Safari's engine draws a change a moment later
+    return page.evaluate("""(win) => [...document.querySelectorAll(`${win} .modal-footer button`)]
+        .filter(b => b.getClientRects().length > 0).filter((b) => {
+            const at = b.getBoundingClientRect();
+            const over = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2);
+            return at.top < 0 || at.bottom > innerHeight || over !== b;
+        }).map(b => b.id)""", WINDOW)
+
+
+@pytest.mark.parametrize("skin, size", [
+    ("v1", "small laptop"), ("v1", "phone on its side"), ("v2", "phone on its side"), ("v2", "page at 200 %"),
+])
+def test_the_buttons_are_in_sight_on_a_low_screen(page: Page, opened, skin, size):
+    """(mutation: the footer scrolls with the rest above 640 px of width -> red.)"""
+    opened(size, skin)
+    hidden = {"passphrase": _in_sight(page)}
+    enter(page, new=PASSPHRASE, again=PASSPHRASE)
+    at(page, "post-quantum", "choice")
+    hidden["post-quantum"] = _in_sight(page)
+    _choose(page, "later")
+    at(page, "file", "new")
+    hidden["file"] = _in_sight(page)
+    page.click(OTHER)
+    at(page, "done")
+    hidden["done"] = _in_sight(page)
+    assert hidden == {"passphrase": [], "post-quantum": [], "file": [], "done": []}
 
 
 def test_what_is_left_out_can_be_done_from_the_last_step(page: Page, opened):

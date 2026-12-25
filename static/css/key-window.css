@@ -83,6 +83,11 @@
 .kw-part { flex: 1 1 auto; min-width: 0; }
 .kw-done .btn { flex: none; }
 
+/* ---- on a screen lower than the window ------------------------------------------------------------------------------- */
+/* What is above the buttons scrolls, and they stay in sight. The window takes the height there is, but a small margin. */
+.key-window .modal-content { max-height: calc(100% - 2 * var(--space-sm)); scroll-padding-bottom: 5rem; }
+.key-window .modal-footer { position: sticky; bottom: 0; z-index: 1; background: var(--surface-0); }
+
 /* ---- the footer: "Later" on its own at the left ---------------------------------------------------------------------- */
 .key-window #key-window-later { margin-right: auto; }
 .key-window .modal-footer .btn[hidden] { display: none; }
@@ -115,8 +120,6 @@
    script says so then, and which part of the page can still be seen (fit() in static/js/key-window.js): the window takes
    that part, and the same row of buttons stands above the keyboard. */
 .key-window.is-over-a-keyboard { top: var(--seen-top); height: var(--seen-height); }
-.key-window.is-over-a-keyboard .modal-content { max-height: calc(100% - 2 * var(--space-sm)); }
-.key-window.is-over-a-keyboard .modal-footer { position: sticky; bottom: 0; z-index: 1; background: var(--surface-0); }
 @media (max-width: 640px) {
     .key-window.is-over-a-keyboard #key-window-main { order: 1; flex: 2 1 auto; }
     .key-window.is-over-a-keyboard .modal-footer .btn { flex: 1 1 auto; padding-inline: .6rem; }
