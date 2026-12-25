@@ -75,6 +75,7 @@ def _answer(values=None, **changes):
             "why_not": "", "requirement_paused": False, "unattested_passkeys": None,
             "passkeys_without_verification": 0, "accounts_with_only_such_passkeys": 0,
             "requirement_lifted_for": [], "accounts_with_only_a_passkey": 0, "administrators_with_only_a_passkey": 0,
+            "password_alone_beside_a_passkey": {},
             "trust_anchors": 0, "trust_anchors_problem": "WEBAUTHN_ATTESTATION_ROOTS is not set in .env",
             "step_up": wss.STEP_UP_ACTION}
     for row in body["settings"]:
@@ -131,6 +132,20 @@ def test_the_passkeys_switch_says_how_many_accounts_have_a_passkey_as_their_only
     assert got["mode"] == ("1 account (an administrator) had a passkey as its only second factor: it sets an "
                            "authenticator app up at its next sign-in, and the passkeys count again when passkeys are "
                            "turned back on.")
+
+
+def test_the_roles_that_must_have_a_passkey_say_whom_they_ask_at_once():
+    """A passkey from the offer is asked for from the moment its holder's role must have one, with no days to get
+    ready: said beside the setting, with how many people that is."""
+    then = "out(rowOf('webauthn_required_roles').querySelector('.signin-setting-note')?.textContent || null);"
+    got = _loaded(_answer(password_alone_beside_a_passkey={"external": 1, "user": 3}), then)
+    assert got == ("4 accounts hold a passkey and sign in with the password alone (external: 1, user: 3). Once their "
+                   "role must have a passkey, it is asked for after the password at once, also on a device that does "
+                   "not have it.")
+    got = _loaded(_answer(password_alone_beside_a_passkey={"user": 1}), then)
+    assert got.startswith("1 account holds a passkey and signs in with the password alone (user: 1). Once its role ")
+    from app.core import settings_registry
+    assert "asked for after the password at once" in settings_registry.spec_for("webauthn_required_roles").help
 
 
 def test_nothing_is_said_under_the_rows_where_every_count_is_nought():

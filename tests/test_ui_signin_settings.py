@@ -200,6 +200,7 @@ def test_the_page_says_under_two_rows_what_the_counts_mean(page: Page, admin_cre
         for key in ("passkeys_without_verification", "accounts_with_only_such_passkeys",
                     "accounts_with_only_a_passkey", "administrators_with_only_a_passkey"):
             body[key] = 0
+        body["password_alone_beside_a_passkey"] = {}
     _with_the_answer_changed(page, none)
     page.locator('#sidebar .sidebar-settings-item[data-tab="signin"]').click()
     expect(page.locator(VERIFY + " .signin-setting-note")).to_have_count(0, timeout=10000)

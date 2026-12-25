@@ -52,8 +52,9 @@ def get_sign_in_settings(current_user: User = Depends(require_interactive_admin)
     never verified the person, and how many accounts hold no other (with the rule on, the ones that no longer
     count; with it off, the ones that would stop counting if it were turned on); how many accounts, and how many
     administrators among them, hold a passkey as their only second factor (the ones that set an authenticator app
-    up at their next sign-in if passkeys are turned off); and the accounts the server's operator lifted a role's
-    requirement for."""
+    up at their next sign-in if passkeys are turned off); how many accounts of each role hold a passkey and sign in with
+    the password alone (the ones a rule for their role asks for it at once); and the accounts the server's operator
+    lifted a role's requirement for."""
     from app.core.public_url import readiness, why_no_passkeys
     never = ws_settings.never_verified(db)
     only = ws_settings.only_a_passkey(db)
@@ -65,6 +66,7 @@ def get_sign_in_settings(current_user: User = Depends(require_interactive_admin)
             "requirement_lifted_for": ws_settings.lifted_for(db),
             "accounts_with_only_a_passkey": only["accounts"],
             "administrators_with_only_a_passkey": only["administrators"],
+            "password_alone_beside_a_passkey": ws_settings.password_alone_beside_a_passkey(db),
             "trust_anchors": len(ws_settings.trust_anchors()),
             "trust_anchors_problem": ws_settings.trust_anchors_problem(), "step_up": ws_settings.STEP_UP_ACTION}
 

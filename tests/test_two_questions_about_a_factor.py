@@ -121,6 +121,7 @@ PLACES = {
     (WSS, "why_its_factor_lapsed"): OWED,
     (WSS, "only_lapsed_passkeys"): OWED,
     (WSS, "only_a_passkey"): OWED,
+    (WSS, "password_alone_beside_a_passkey"): ONLY_SHOWS,           # beside the setting that would ask for them
     (WSS, "never_verified"): ONLY_SHOWS,
     (WSS, "made_at_another_address"): ONLY_SHOWS,
     (WSS, "unattested_count"): ONLY_SHOWS,

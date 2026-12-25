@@ -316,6 +316,15 @@
                     + `up at ${one ? 'its' : 'their'} next sign-in.`);
             }
         }
+        const roles = Object.entries(data.password_alone_beside_a_passkey || {}).filter(([, n]) => Number(n) > 0);
+        const people = roles.reduce((sum, [, n]) => sum + Number(n), 0);
+        if (people > 0) {
+            const one = people === 1;
+            say('webauthn_required_roles', `${one ? '1 account holds' : `${people} accounts hold`} a passkey and `
+                + `${one ? 'signs' : 'sign'} in with the password alone (${roles.map(([r, n]) => `${r}: ${n}`).join(', ')}). `
+                + `Once ${one ? 'its' : 'their'} role must have a passkey, it is asked for after the password at once, `
+                + 'also on a device that does not have it.');
+        }
     }
 
     // 'Required for roles' with no role chosen requires nobody (the requirement asks only the roles listed): said on

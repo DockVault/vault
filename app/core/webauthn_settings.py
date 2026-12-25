@@ -100,7 +100,8 @@ _spec(OFFER, "bool", False, "Offer passkeys", since="0.42.0", env=OFFER,
 _spec(REQUIRED_ROLES, "list", [], "Roles that must have a passkey", choices=ROLES, env=REQUIRED_ROLES,
       help="Applies with the mode 'required for roles'. No save-time check can know whether every person's "
            "browser can make a passkey: the grace period and the host tool (python dockvault.py accounts --action "
-           "clear-passkey-requirement) are the safety net.")
+           "clear-passkey-requirement) are the safety net. A passkey somebody of these roles took from the offer "
+           "after a sign-in is asked for after the password at once, without those days.")
 _spec(GRACE_DAYS, "int", 14, "Days to set a required passkey up", minimum=1, maximum=90, unit="days",
       env=GRACE_DAYS,
       help="From the first sign-in under the requirement; the person is warned with the date until then.")
@@ -599,6 +600,23 @@ def only_a_passkey(db) -> dict:
     administrators = {user.id for user in db.query(User).filter(User.role == RoleEnum.ADMIN).all()}
     return {"accounts": len(owners), "administrators": sum(1 for owner in owners if owner in administrators),
             "owners": owners}
+
+
+def password_alone_beside_a_passkey(db) -> dict:
+    """How many accounts of each role hold a passkey and sign in with their password alone all the same, for the
+    Sign-in page: ``{"user": 3}``. Theirs are passkeys from the offer after a sign-in, and a rule that their role must
+    hold one asks for it at their next sign-in with the password, wherever they are."""
+    from app.core.models import SecondFactorEnrollment, User, WebAuthnCredential
+    from app.core.table_presence import has_table
+    if not has_table(db, WebAuthnCredential.__tablename__):
+        return {}
+    keys = db.query(WebAuthnCredential).filter(WebAuthnCredential.retired_at.is_(None)).all()
+    alone = {key.user_id for key in keys} - {key.user_id for key in asked_after_the_password(db, keys)} - {
+        row.user_id for row in db.query(SecondFactorEnrollment).filter(SecondFactorEnrollment.status == "active").all()}
+    if not alone:
+        return {}
+    roles = [role_name(user) for user in db.query(User).filter(User.id.in_(alone)).all()]
+    return {role: roles.count(role) for role in sorted(set(roles))}
 
 
 # Run at every start. A reset of an account's second factor retires its passkeys; one made by a release that knew

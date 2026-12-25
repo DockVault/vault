@@ -257,9 +257,11 @@ sign-on needs an `https` address, and an IP address serves it where the provider
   **Required for roles** and choose the roles in **Roles that must have a passkey**, which is empty by default, so
   the mode alone requires nobody. Each account then has **Days to set a required passkey up** (14 by default),
   counted from its first sign-in under the requirement. The requirement waits while no passkey can be made at the
-  vault's address. When a person's browser cannot make a passkey, the server's operator lets that one account in
-  without it: `python dockvault.py accounts --action clear-passkey-requirement`, with the account's username typed
-  twice (see the [README](../../README.md#account-changes-from-the-host)).
+  vault's address. A passkey somebody took from the offer after a sign-in (**Offer passkeys**, below) is asked for at
+  once, without those days, and the setting says how many people that is. When a person's browser cannot make a
+  passkey, the server's operator lets that one account in without it: `python dockvault.py accounts --action
+  clear-passkey-requirement`, with the account's username typed twice (see the
+  [README](../../README.md#account-changes-from-the-host)).
 - **Keep The authenticator must verify the person on**, as it is by default. Off, a passkey that checked no PIN,
   fingerprint or face is one factor: the password always follows it, and it never counts for a compliance step-up.
 - **Roles a passkey signs in alone** (user and external by default): for these roles a passkey that verified the

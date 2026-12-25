@@ -82,6 +82,31 @@ def test_an_account_whose_only_second_factor_was_a_passkey_sets_one_up_again_whi
     assert wss.why_none_can_be_used(h.db, bob.id) is None and after_the_password(bob) is None
 
 
+def test_the_sign_in_page_is_told_whose_password_goes_alone_beside_a_passkey(monkeypatch):
+    """A rule that their role must hold a passkey asks these people for it at once. Not somebody whose code or whose
+    other passkey is asked for already, nor an administrator, whose every passkey is."""
+    registry, wss = _mod()
+    from app.core.models import SecondFactorEnrollment, User, WebAuthnCredential
+    root, alice, bob, carol, dan, ext = (
+        _user(name, role={"root": "admin", "ext": "external"}.get(name, "user"), passkey_requirement_cleared_at=None)
+        for name in ("root", "alice", "bob", "carol", "dan", "ext"))
+
+    def offered(user, **more):
+        key = _key(user, verified=True, **more)
+        key.asked_after_password = False
+        return key
+    keys = [offered(root), offered(alice), offered(alice), offered(bob), offered(carol), _key(carol, verified=True),
+            offered(dan, retired_at=datetime.utcnow()), offered(ext)]
+    apps = [types.SimpleNamespace(id=uuid.uuid4(), user_id=bob.id, method="totp", status="active")]
+    db = MemoryDB({User: [root, alice, bob, carol, dan, ext], WebAuthnCredential: keys, SecondFactorEnrollment: apps})
+    S, told, in_force = _settings_route(monkeypatch, db, root, registry, wss)
+    status, body = _call(S, "GET", "/settings/sign-in")
+    assert status == 200 and body["password_alone_beside_a_passkey"] == {"external": 1, "user": 1}
+    # Asked for by now: nothing left to say.
+    in_force.update({wss.MODE: wss.REQUIRED_FOR_ROLES, wss.REQUIRED_ROLES: ["user"]})
+    assert wss.password_alone_beside_a_passkey(db) == {"external": 1}
+
+
 def test_the_sign_in_page_is_told_who_holds_only_a_passkey_and_they_are_told_when_passkeys_go_off(monkeypatch):
     registry, wss = _mod()
     from app.core.models import SecondFactorEnrollment, User, WebAuthnCredential
