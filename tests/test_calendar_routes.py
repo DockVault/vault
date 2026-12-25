@@ -289,7 +289,8 @@ def test_without_a_calendar_every_route_refuses(r):
     event = _event(r)
     tried = [("GET", MARCH, None), ("POST", "/calendar/read", {"ids": [id_]}),
              ("POST", "/calendar/busy", {"people": [str(r.bob)], "from": START, "to": START + 3600}),
-             ("POST", "/calendar/keys", {"ids": [id_]}), ("POST", "/calendar/events", event),
+             ("POST", "/calendar/keys", {"ids": [id_]}), ("POST", "/calendar/own", {}),
+             ("POST", "/calendar/events", event),
              ("POST", "/calendar/events/bring-in", {"events": [event]}),
              ("PUT", f"/calendar/events/{id_}", _again(r, id_, 1)),
              ("DELETE", f"/calendar/events/{id_}", None), ("POST", f"/calendar/events/{id_}/cancel", None),
@@ -432,6 +433,28 @@ def test_events_past_what_a_calendar_holds_are_not_brought_in_in_part(r, monkeyp
     assert _bring(r, _of_a_file(r, 3))[0] == 201
 
 
+def test_ones_own_events_are_named_all_or_by_when_they_begin(r):
+    HOUR = 3600
+    once = _made(r, r.bob)
+    series = _made(r, times=[[START + n * 7 * 86400, START + n * 7 * 86400 + HOUR, int(n == 1)] for n in range(3)])
+    silent = _made(r, times=[], months=[202703, 202703])
+    theirs = _event(r)
+    theirs.update(people=[_person(r, r.bob)], sender_key_sha384=r.key[r.bob], list={**theirs["list"], "own_key": {
+        "key": wrap_for(r.bob, kind=cf.LIST), "key_sha384": r.key[r.bob]}})
+    assert r.ask(r.bob, "POST", "/calendar/events", theirs)[0] == 201
+
+    def own(who, **body):
+        status, answer = r.ask(who, "POST", "/calendar/own", body)
+        assert status == 200
+        return set(answer["ids"])
+    assert own(r.ada) == {once, series, silent} and own(r.bob) == {theirs["id"]} and own(r.cyd) == set()
+    # By any time of a series, also one that is left out; what tells no times is always among them.
+    assert own(r.ada, starts=[START]) == {once, series, silent}
+    assert own(r.ada, starts=[5, START + 7 * 86400]) == {series, silent}
+    assert own(r.ada, starts=[START + 1]) == own(r.ada, starts=[]) == {silent}
+    assert r.ask(r.ada, "POST", "/calendar/own", {"starts": [1] * 2001})[0] == 422
+
+
 def test_a_request_of_events_has_a_size_that_is_looked_at_before_it_is_read():
     rule = body_limit.rule_for("POST", "/calendar/events/bring-in")
     assert (rule.limit, rule.needs_session, rule.stream) == (512 * 1024, True, False)
@@ -499,6 +522,7 @@ def test_each_kind_of_request_has_a_limit_of_its_own(r):
     for who, method, path, body, prefix in (
             (r.ada, "GET", MARCH, None, "calendar_read"),
             (r.ada, "POST", "/calendar/read", {"ids": [id_]}, "calendar_read"),
+            (r.ada, "POST", "/calendar/own", {}, "calendar_read"),
             (r.ada, "POST", f"/calendar/events/{id_}/cancel", None, "calendar_save"),
             (r.ada, "POST", "/calendar/events/bring-in", {"events": _of_a_file(r, 1)}, "calendar_bring_in"),
             (r.bob, "PUT", f"/calendar/events/{id_}/answer", _said(r, r.bob, id_, 1, 1), "calendar_answer"),

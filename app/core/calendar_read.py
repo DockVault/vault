@@ -32,7 +32,20 @@ READ_BYTES = 1024 * 1024            # of one answer; one event always fits
 # What an event takes of an answer, about: itself with its key, and each person, time, answer and note beside its text.
 AN_EVENT, A_PERSON, A_TIME, AN_ANSWER, A_NOTE = 4096, 192, 32, 80, 7168
 A_TAG = 128
+AN_ID = 40
 TOO_MANY = "Ask for at most {} at once."
+
+
+def own(db, user, starts: Optional[Sequence[datetime]] = None) -> List[str]:
+    """The ids of the events ``user`` organises: all of them, or those that have a time that begins at one of
+    ``starts``, whatever became of it, with those that tell the server no times."""
+    from app.core.models import CalendarEvent, CalendarTime
+    require(user)
+    query = db.query(CalendarEvent.id).filter(CalendarEvent.organiser_id == user.id)
+    if starts is not None:
+        its = db.query(CalendarTime.event_id).filter(CalendarTime.event_id == CalendarEvent.id)
+        query = query.filter(its.filter(CalendarTime.starts_at.in_(starts)).exists() | ~its.exists())
+    return [str(id_) for (id_,) in query.order_by(CalendarEvent.id)]
 
 
 def _within(ids: Sequence, most: int) -> None:

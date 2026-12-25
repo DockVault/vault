@@ -391,7 +391,7 @@
 .cal-window .modal-body { padding: 0; }
 .cal-window .modal-footer { flex-wrap: wrap; position: sticky; bottom: 0; z-index: 7; padding: var(--space-md) var(--space-lg); background: var(--surface-0); }
 .cal-window .modal-footer[hidden] { display: none; }
-.cal-window[aria-busy="true"] .btn { opacity: .7; }
+.cal-window[aria-busy="true"] .btn:not(.cal-stop) { opacity: .7; }
 .cal-inside p { max-width: none; margin: 0; overflow-wrap: anywhere; }
 .cal-inside small { display: block; color: var(--text-secondary); font-size: var(--text-xs); }
 .cal-inside .is-warning { color: var(--text-primary); font-weight: 600; }
@@ -473,6 +473,17 @@
 .cal-found-one { display: flex; gap: .6rem; align-items: center; width: 100%; min-height: 40px; padding: .3rem .5rem; border: 0; border-radius: var(--radius-md); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .cal-found-one:hover, .cal-found-one:focus-visible { background: var(--surface-2); }
 .cal-form .cal-people { margin-bottom: .6rem; }
+
+/* Calendar files: what is in one, before it is brought in. */
+.cal-file-count { font-weight: 600; }
+.cal-file .cal-f { margin-bottom: 0; }
+.cal-file-list { display: grid; gap: .5rem; margin: 0 0 .5rem; padding: 0; list-style: none; }
+.cal-file-list li { overflow-wrap: anywhere; }
+.cal-file-list :is(b, small) { display: block; }
+.cal-file-list b { font-weight: 600; }
+.cal-file-list input { width: auto; max-width: 100%; margin-top: .3rem; }
+.cal-file-more summary { min-height: 32px; cursor: pointer; font-weight: 600; }
+.cal-ask progress { width: 100%; accent-color: var(--brand-secondary); }
 .cal-find-open { width: 100%; justify-content: center; margin-bottom: 1rem; }
 @media (max-width: 640px) {
     /* a sheet from the bottom, the whole width */

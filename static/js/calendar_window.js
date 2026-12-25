@@ -144,7 +144,8 @@
                     || step.box.querySelector('input:not([hidden]), select, textarea, button') || (step.foot || [])[0];
                 if (first) first.focus({ preventScroll: true });
             }
-            // One more step. Its `back` is told when it is left without an answer.
+            // One more step. Its `back` is told when it is left without an answer, and its `stop` when somebody wants
+            // to leave while it works.
             function go(step) {
                 if (top()) top().held = document.activeElement;
                 steps.push(step);
@@ -170,7 +171,10 @@
             }
             // Leaves something, and asks first where a step that goes with it was written in.
             function leave(edited, away) {
-                if (busy) return;
+                if (busy) {
+                    if (top().stop) top().stop();
+                    return;
+                }
                 if (!edited) { away(); return; }
                 if (top().leaves) { back(); return; }
                 go({
@@ -414,6 +418,15 @@
                 kept.textContent = 'Saved, for you alone.';
             }));
             box.append(part('bell', el('div', 'cal-mine', ...mine.nodes, kind && kind.node), kept));
+
+            if (w && !cancelled && event.state === 'planned') {
+                box.append(part('download', button('btn btn-secondary btn-sm', () => W.run(async () => {
+                    const moved = (event.moved || []).map(([, one]) => one);
+                    const all = [sheet, ...moved.length ? await desk.read(moved) : []];
+                    const planned = all.filter((one) => one.words && one.words.state === 'planned');
+                    window.CalendarBring.saveOne(planned, now());
+                }), 'Save as a calendar file'), el('small', null, window.CalendarBring.READABLE)));
+            }
 
             // What can be done with it.
             if (event.own) {
@@ -891,6 +904,8 @@
             const form = window.CalendarHabits.mount(box, {
                 habits, left, zone: O.zone, keptDays: O.habits.keptDays, edited: () => W.edited(),
                 kinds: kinds && kinds.node,
+                files: window.CalendarBring.part({ W, desk, zone: O.zone, readers: O.readers, now, saved,
+                    unlock: O.unlock, words: { whenText, failure } }),
                 comeBack: (event) => W.run(async () => {
                     await desk.comeBack(event.id);
                     saved(event.id);

@@ -203,6 +203,10 @@ class Ids(Body):
     ids: List[uuid.UUID] = Field(min_length=1, max_length=calendar_read.READ_AT_ONCE)
 
 
+class Own(Body):
+    starts: Optional[List[Seconds]] = Field(None, max_length=2000)
+
+
 class Somebody(Body):
     people: List[uuid.UUID] = Field(min_length=1, max_length=calendar_read.KEYS_AT_ONCE)
 
@@ -324,6 +328,16 @@ async def calendar_events(body: Ids, current_user: User = Depends(get_current_us
     one answer did not hold all. An id in neither is no event of the caller's."""
     return await _long(db, current_user, READ_LIMIT, lambda: calendar_read.read_size(db, current_user, body.ids),
                        lambda: calendar_read.read(db, current_user, body.ids, scope=_scope(db)))
+
+
+@router.post("/calendar/own")
+async def own_events(body: Own, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """``ids`` of the events the caller organises, for a calendar file of all of them. With ``starts`` (seconds, at most
+    2,000) those alone that have a time that begins then, or that tell the server no times: by them a page finds what
+    of a file is there already."""
+    starts = None if body.starts is None else [_moment(at) for at in body.starts]
+    return await _long(db, current_user, READ_LIMIT, lambda: cal.MOST_EVENTS * calendar_read.AN_ID,
+                       lambda: {"ids": calendar_read.own(db, current_user, starts)})
 
 
 @router.get("/calendar/events/{event_id}/notes")

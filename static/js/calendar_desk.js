@@ -9,6 +9,8 @@
  *     await desk.save(draft, said)            { id } or { asks }
  *     await desk.answer(sheet, answer, said)  the same
  *     await desk.notes(sheet)                 what was written to the answers
+ *     await desk.there(events)                which of a file's events are there already; bringIn(events, about) saves
+ *                                             them; await desk.mineAll(about) gives the sheets of all one's own events
  *     await desk.kinds()                      the person's own kinds of events; keepKinds(change) saves them
  *
  * A **sheet** is an event as this page knows it: { event, words, copies, by, why, doubts, list }. `event` is what the
@@ -48,6 +50,9 @@
     const ALL = -1;
     const MARK = { nobody: 0, server: 1 };
     const AT_ONCE = 50;
+    const BRING_AT_ONCE = 20;                   // events of a file in one request, and the bytes of one
+    const MOST_SENT = 384 * 1024;
+    const FILE_AT_ONCE = 2000;
 
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const seconds = (ms) => Math.round(ms / 1000);
@@ -647,6 +652,125 @@
             }
         }
 
+        // ---- calendar files (static/js/calendar_files.js) ----
+
+        // Which of `events`, as a file gives them, this person has already: an event of their own with the same title
+        // and a time that begins when the file's does. So a file can be brought in again, and only the rest is new.
+        async function there(events, about = {}) {
+            const starts = events.map((event) => timesOf(event.when)[0][0]);
+            const has = new Map();                      // start -> the titles there
+            const all = [...new Set(starts)].filter((at) => at >= 0);
+            for (let i = 0; i < all.length; i += FILE_AT_ONCE) {
+                const { ids } = await patient(() => api('POST', '/calendar/own', {
+                    starts: all.slice(i, i + FILE_AT_ONCE) }), about);
+                for (const { words } of await readAll(ids, about)) {
+                    for (const [start] of words ? words.times : []) {
+                        if (!has.has(start)) has.set(start, new Set());
+                        has.get(start).add(words.title);
+                    }
+                }
+            }
+            return events.map((event, i) => Boolean(has.get(starts[i]) && has.get(starts[i]).has(event.title)));
+        }
+        const mineAll = async (about = {}) => readAll(
+            (await patient(() => api('POST', '/calendar/own', {}), about)).ids, about);
+        // `told(n, of)`: how far it is; `stopped()`: true ends it, with an Error whose `why` is 'stopped'.
+        async function readAll(ids, about) {
+            const out = [];
+            for (let i = 0; i < ids.length; i += AT_ONCE) {
+                if (about.told) about.told(out.length, ids.length);
+                out.push(...await patient(() => read(ids.slice(i, i + AT_ONCE)), about));
+            }
+            return out;
+        }
+        const wait = (ms) => new Promise((go) => { setTimeout(go, ms); });
+        // A request that is one of many: it waits where the server says there were too many, for as long as it says.
+        async function patient(work, { stopped = () => false }) {
+            for (let tries = 1; ; tries += 1) {
+                if (stopped()) throw problem('stopped');
+                try {
+                    return await work();
+                } catch (error) {
+                    if (![429, 503].includes(error.status) || tries === 8) throw error;
+                    for (let left = Math.min(error.retryAfterMs || 5000, 65000); left > 0 && !stopped(); left -= 250) {
+                        await wait(250);
+                    }
+                }
+            }
+        }
+
+        /*
+         * Saves `events` of a file as this person's own, each { title, text, place, when, free }, and nobody is
+         * invited. They go to the server up to 20 at once, all of them or none. A request whose answer was lost is
+         * sent again as it is, which saves nothing twice. { in: how many came in, out: [{ event, says }], stopped,
+         * error }, where `error` is why the rest was left. `about`: { readers, told, stopped }.
+         */
+        async function bringIn(events, about) {
+            const { readers, told = () => {}, stopped = () => false } = about;
+            const got = { in: 0, out: [], stopped: false, error: null };
+            async function sealed(event) {
+                const id = crypto.randomUUID();
+                const { words } = written({ ...event, state: 'planned', people_visible: true, may_propose: true },
+                    null, {}, []);
+                const { body } = await (await ready({ id, words, people: [], readers }, {}, []))();
+                return { event, size: JSON.stringify(body).length, body: { ...body, id,
+                    shows_as: event.free ? 'free' : 'busy' } };
+            }
+            async function send(some) {
+                const body = { events: some.map((one) => one.body) };
+                for (let tries = 1; ; tries += 1) {
+                    try {
+                        // Once its answer was lost it is asked for until the server says what became of it.
+                        await patient(() => api('POST', '/calendar/events/bring-in', body),
+                            tries === 1 ? { stopped } : {});
+                        got.in += some.length;
+                        return;
+                    } catch (error) {
+                        if (error.why === 'stopped') {
+                            got.stopped = true;
+                            return;
+                        }
+                        if ((!error.status || error.status >= 500) && tries < 5) {
+                            await wait(1000 * tries);
+                            continue;
+                        }
+                        if (error.status !== 422 || error.reason === 'full') throw error;
+                        if (some.length === 1) {
+                            got.out.push({ event: some[0].event, says: error.message });
+                            return;
+                        }
+                        // One of them is refused: the halves show which.
+                        const half = Math.ceil(some.length / 2);
+                        await send(some.slice(0, half));
+                        await send(some.slice(half));
+                        return;
+                    }
+                }
+            }
+            await ownKey();
+            let next = [];
+            let size = 0;
+            try {
+                for (const event of events) {
+                    if (stopped()) got.stopped = true;
+                    if (got.stopped) break;
+                    const one = await sealed(event);
+                    if (next.length === BRING_AT_ONCE || (next.length && size + one.size > MOST_SENT)) {
+                        await send(next);
+                        [next, size] = [[], 0];
+                        told(got.in + got.out.length, events.length);
+                    }
+                    next.push(one);
+                    size += one.size;
+                }
+                if (next.length && !got.stopped) await send(next);
+            } catch (error) {
+                got.error = error.why || error.status ? error : problem('unknown', error);
+            }
+            changed(null);
+            return got;
+        }
+
         // ---- the person's own kinds of events (static/js/calendar_kinds.js) ----
 
         const ownPlace = (number) => ({ owner: me, subject: me, number });
@@ -728,7 +852,7 @@
 
         return Object.freeze({
             read, readOne, open, save, draftOf, split, setTime, giveKeys, cancel, remove, answer, notes,
-            kinds, keepKinds,
+            kinds, keepKinds, there, mineAll, bringIn,
             leave: tell('POST', 'leave'),
             comeBack: tell('POST', 'come-back'),
             keepMine: tell('PUT', 'mine'),                              // { shows_as, reminder_minutes }

@@ -1947,6 +1947,8 @@ Who can open an item that is encrypted in the browser:
 - The vault writes no log line about the calendar of its own. The web server's log has the address of each request, as
   for every page, and an event's id is part of some; PostgreSQL's own log can hold the values of a statement it refused,
   which here are ids, times and encrypted texts.
+- Calendar files (.ics) are read and written in the browser, and the server gets none. One that a person saves is
+  readable text on their device, also of events that nobody else can open; the page says so beside the button.
 - Audit rows `calendar_events_brought_in`: that somebody brought in events from a calendar file, and how many in that
   request (at most 20). The file is read in the browser and never sent.
 - Audit rows `item_copies_opened`: that items were opened with the vault's copies, with who asked, why (a case, a search,

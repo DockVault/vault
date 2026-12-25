@@ -9,7 +9,8 @@
  *
  * `habits`: that part of GET /calendar/book; `zone`: this device's; `left`: the answer of GET /calendar/left;
  * `comeBack(event)`: a promise, true when the person is in the event again;
- * `kinds`: a node for their own kinds of events; `keptDays`: past events are deleted after so many days (0: never).
+ * `kinds`: a node for their own kinds of events; `files`: one for calendar files;
+ * `keptDays`: past events are deleted after so many days (0: never).
  */
 (function () {
     'use strict';
@@ -100,6 +101,7 @@
                 field('Remind me', remind, el('small', null, 'Each event can have its own.')), dayNote, useIt,
                 O.kinds ? group('Your kinds of events', O.kinds, el('small', null,
                     'Only you see them, and they are encrypted.')) : null,
+                O.files ? group('Calendar files', O.files) : null,
                 rows.length ? group('Events you left', el('ul', 'cal-people', ...rows), el('small', null,
                     'What they are about stands only in the event itself.')) : null,
                 O.keptDays ? el('small', 'cal-below',
