@@ -319,6 +319,17 @@ def test_what_is_held_back_comes_after_the_quarter_of_an_hour_unless_it_has_begu
     assert told.held is None
 
 
+def test_the_one_word_to_who_has_not_answered_holds_the_next_back_too(told):
+    """Told as somebody who has not answered, they say yes at once; the next of it begins ten minutes later. Mutation:
+    that first word not looked for: caught."""
+    id_ = _event(told, told.bob, times=_times_at((10, 0), (10, 10)))
+    _mine(told, told.ada, id_, -1)
+    now = DAY + timedelta(hours=9, minutes=50)
+    assert told.look(now) == [("bob", "in 10 minutes")]
+    _answer(told, told.bob, id_, 1, "yes")
+    assert _each_minute(told, now + timedelta(minutes=1), 25) == [("10:05", "bob", "in 5 minutes")]
+
+
 def test_a_yes_said_after_the_moment_is_not_told_because_something_else_is_held_back(told):
     held = _event(told, times=_times_at((10, 0), (10, 5)))
     _mine(told, told.ada, held, 60)

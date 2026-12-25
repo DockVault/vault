@@ -124,7 +124,8 @@ def work_begins(day: date, minute: int, zone: ZoneInfo) -> datetime:
 # --------------------------------------------------------------------------- what is due
 
 def _to_its_series():
-    """For an event that stands for a time of a series: what its person said to that time, or to all, of the series."""
+    """For an event that stands for a time of a series: what its person said to that time, or to all, of the series. (An
+    answer to all takes those to single times away, so one to that time is never older.)"""
     from sqlalchemy import func, or_, select
     from sqlalchemy.orm import aliased
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson
@@ -133,7 +134,7 @@ def _to_its_series():
     return select(func.coalesce(since, ever)).join(series, series.id == said.event_id).where(
         said.event_id == CalendarEvent.series_id, said.user_id == CalendarPerson.user_id,
         or_(said.time_at == CalendarEvent.replaces, said.time_at == cal.ALL_TIMES),
-        func.coalesce(since, ever).isnot(None)).order_by(since.is_(None), said.time_at.desc()).limit(1).correlate(
+        func.coalesce(since, ever).isnot(None)).order_by(said.time_at.desc()).limit(1).correlate(
         CalendarEvent, CalendarPerson).scalar_subquery()
 
 
