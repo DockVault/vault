@@ -158,8 +158,11 @@ def test_sftp_key_clear_resets_db_fallback_row():
     # A successful SSH key auth must clear the DURABLE DB-fallback counter (not only the Redis one),
     # or a legitimate multi-key client would accumulate offers it never resets and lock itself out
     # mid-window while Redis is down (the counting fallback path). ip in TEST-NET-3 so no collision.
+    # The runtime first, as the server does it: whom to count is asked of the settings.
     script = "\n".join([
         "import uuid",
+        "from app.core.config import initialize_runtime",
+        "initialize_runtime()",
         "from app.services.auth_service import AuthService",
         "from app.sftp.sftp_server import _sftp_key_clear, _sftp_key_subject",
         "from app.core.database import get_db_context",
