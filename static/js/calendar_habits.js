@@ -7,8 +7,10 @@
  *     form.value()       the habits as PUT /calendar/habits takes them, or { says }: a sentence about what is wrong,
  *                        with the field focused
  *
- * `habits`: that part of GET /calendar/book; `zone`: this device's; `left`: the answer of GET /calendar/left;
- * `comeBack(event)`: a promise, true when the person is in the event again;
+ * `habits`: that part of GET /calendar/book; `zone`: this device's; `left`: the answer of GET /calendar/left, and
+ * `moreLeft(after)`: a promise of the one for what comes after it;
+ * `comeBack(event)`: a promise of what to say beside it: that the person is in it again, or cannot be; nothing: it can
+ *                    be tried again;
  * `kinds`: a node for their own kinds of events; `files`: one for calendar files;
  * `keptDays`: past events are deleted after so many days (0: never).
  */
@@ -30,12 +32,12 @@
         const all = Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : ['UTC'];
         return [...new Set([...all, 'UTC', ...(has ? [has] : [])])].sort();
     }
-    // When an event took place, as far as the server knows it: its first time, or its first month.
-    function whenText({ starts_at: at, months }, zone) {
+    // When an event began, as far as the server knew it when the person left: its first time, or its first month.
+    function whenText({ starts_at: at, month: its }, zone) {
         if (at !== null) {
             return words().dayText(T.local(at * 1000, zone).day, { day: 'numeric', month: 'long', year: 'numeric' });
         }
-        const month = String(months[0]);
+        const month = String(its);
         return words().dayText(`${month.slice(0, 4)}-${month.slice(4)}-01`, { month: 'long', year: 'numeric' });
     }
 
@@ -71,21 +73,36 @@
         const shown = input('checkbox', '');
         shown.checked = H.busy_shown;
 
-        const rows = O.left.map((event) => {
-            const said = el('small', null, event.state === 'cancelled' ? 'Cancelled' : '');
+        const gone = el('ul', 'cal-people');
+        const leftRow = (event) => {
+            const said = el('small', null, `Left on ${words().dayText(T.local(Date.parse(event.left_at), O.zone).day,
+                { day: 'numeric', month: 'long', year: 'numeric' })}`);
             const li = el('li', 'cal-person', el('span', null,
                 `${event.organiser ? `Event of ${event.organiser}` : 'An event'}, ${whenText(event, O.zone)}`), said);
             const again = button('btn btn-secondary btn-sm', async () => {
-                if (!await O.comeBack(event)) return;
+                const what = await O.comeBack(event);
+                if (!what) return;
                 again.remove();
-                said.textContent = 'You are in it again';
+                said.textContent = what;
                 li.tabIndex = -1;
                 li.focus();
             }, 'Come back');
             again.setAttribute('aria-label', `Come back to ${li.firstChild.textContent}`);
             li.append(again);
             return li;
-        });
+        };
+        const older = button('btn btn-secondary btn-sm', async () => {
+            const got = await O.moreLeft(older.after);
+            if (got) showLeft(got).focus();
+        }, 'Show more');
+        function showLeft({ events, more }) {
+            const rows = events.map(leftRow);
+            gone.append(...rows);
+            [older.after, older.hidden] = [more, !more];
+            if (rows.length) rows[0].tabIndex = -1;
+            return rows[0] || gone;
+        }
+        showLeft(O.left);
         const box = el('div', 'cal-form cal-two',
             el('div', null,
                 group('You work on', el('div', 'cal-day-ticks', ...days.map((one) => one.node))),
@@ -98,12 +115,13 @@
             el('div', null,
                 field('My events end early', early, el('small', null,
                     'So there is a break before the next one. You can turn it off for each event.')),
-                field('Remind me', remind, el('small', null, 'Each event can have its own.')), dayNote, useIt,
+                field('Remind me', remind, el('small', null, 'Each event can have its own. Of an invitation you have '
+                    + 'not answered you are reminded only once.')), dayNote, useIt,
                 O.kinds ? group('Your kinds of events', O.kinds, el('small', null,
                     'Only you see them, and they are encrypted.')) : null,
                 O.files ? group('Calendar files', O.files) : null,
-                rows.length ? group('Events you left', el('ul', 'cal-people', ...rows), el('small', null,
-                    'What they are about stands only in the event itself.')) : null,
+                O.left.events.length ? group('Events you left', gone, older, el('small', null,
+                    'As they were when you left. What they are about stands only in the event itself.')) : null,
                 O.keptDays ? el('small', 'cal-below',
                     `On this vault, events are deleted for everybody ${O.keptDays} days after they are over.`) : null));
         const changed = () => {

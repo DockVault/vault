@@ -13,7 +13,7 @@ from _calendar_people import ROOT, Failed, People, at_desks, plain, r, w, world 
 from playwright.sync_api import expect
 
 from app.core import calendar as cal
-from app.core import calendar_settings, readers
+from app.core import calendar_read, calendar_settings, readers
 
 MORE = ("static/js/dialogs.js", "static/js/calendar_views.js", "static/js/calendar_find.js",
         "static/js/calendar_vote.js", "static/js/calendar_form.js", "static/js/calendar_kinds.js",
@@ -612,7 +612,7 @@ def test_the_organiser_closes_the_way_back_and_opens_it_where_it_stands(win, peo
     expect(again).to_be_focused()
     with pytest.raises(Failed, match="You cannot come back to this event."):
         people.run("cyd", "desk.comeBack(a)", id_)
-    assert people.run("cyd", "desk.left()") == [] and len(people.run("bob", "desk.left()")) == 1
+    assert people.run("cyd", "desk.left()")["events"] == [] and len(people.run("bob", "desk.left()")["events"]) == 1
     again.press("Enter")
     expect(row).to_contain_text("Can come back")
     people.run("cyd", "desk.comeBack(a)", id_)
@@ -639,7 +639,7 @@ def test_everything_from_one_person_goes_in_one_press_and_a_question(win, people
     win.says("You left 3 events.")
     win.box.locator(".modal-footer").get_by_role("button", name="Close").click()
     win.closed()
-    assert len(people.run("bob", "desk.left()")) == 3
+    assert len(people.run("bob", "desk.left()")["events"]) == 3
     assert people.read("bob", cyds)["words"]["title"]
 
 
@@ -652,8 +652,8 @@ def test_a_series_says_who_is_not_in_the_times_that_were_changed(win, people):
     people.save("ada", people.draft("ada", id_, people=[people.id[name] for name in ("ada", "bob", "cyd")]))
     win.open("ada", id_)
     rows = win.box.get_by_role("list", name="Invited").get_by_role("listitem")
-    expect(rows.filter(has_text="cyd")).to_contain_text("Not in 1 time that you changed: invited after that.")
-    expect(rows.filter(has_text="bob")).not_to_contain_text("Not in")
+    expect(rows.filter(has_text="cyd")).to_contain_text("Not invited to 1 time that you changed.")
+    expect(rows.filter(has_text="bob")).not_to_contain_text("Not invited")
 
 
 def test_whoever_left_meanwhile_is_taken_out_after_one_sentence(win, people):
@@ -665,8 +665,10 @@ def test_whoever_left_meanwhile_is_taken_out_after_one_sentence(win, people):
     win.press("Save")
     win.title("Somebody has left")
     win.says("bob has left this event, and nobody else can bring them back.")
+    win.says("cannot come back by themselves either, unless you let them.")
     win.press("Take them out and save")
     win.closed()
+    assert people.run("bob", "desk.left()")["events"] == []
     assert people.read("cyd", id_)["words"]["title"] == "Dinner"
 
 
@@ -1073,6 +1075,33 @@ def test_the_settings_are_kept_and_come_back(win, people):
     win.press("Save")
     win.says("Working hours end after they begin.")
     expect(win.box.get_by_label("From", exact=True)).to_be_focused()
+
+
+def test_what_one_left_is_in_the_settings_and_goes_on(win, people, monkeypatch):
+    """The last ones first; and what cannot be come back to any more says so where it stands."""
+    monkeypatch.setattr(calendar_read, "LEFT_SHOWN", 2)
+    ids = [people.save("ada", people.new("ada", "bob", title=f"No {n}")) for n in range(3)]
+    for id_ in ids:
+        people.run("bob", "desk.leave(a)", id_)
+    win.settings("bob")
+    part = win.box.get_by_role("group", name="Events you left")
+    rows, more = part.get_by_role("listitem"), part.get_by_role("button", name="Show more")
+    expect(rows).to_have_count(2)
+    expect(rows.first).to_contain_text("Event of ada, ")
+    expect(rows.first).to_contain_text("Left on ")
+    more.press("Enter")
+    expect(rows).to_have_count(3)
+    expect(rows.nth(2)).to_be_focused()
+    expect(more).to_be_hidden()
+    rows.nth(2).get_by_role("button", name="Come back").click()                 # the one left first
+    expect(rows.nth(2)).to_contain_text("You are in it again")
+    assert people.read("bob", ids[0])["words"]["title"] == "No 0"
+    status, _body = people.w.ask(people.w.ada, "PUT", f"/calendar/events/{ids[1]}/way-back",
+                                 {"person": people.id["bob"], "open": False})
+    assert status == 200
+    rows.nth(1).get_by_role("button", name="Come back").click()
+    expect(rows.nth(1)).to_contain_text("You cannot come back to this event.")
+    expect(rows.nth(1).get_by_role("button")).to_have_count(0)
 
 
 @pytest.mark.parametrize("days", [730, 0])

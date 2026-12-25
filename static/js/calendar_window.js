@@ -420,7 +420,7 @@
                     el('small', null, 'Opened by the vault for you, not with a key of your own.') : null));
 
             // For this person alone.
-            const mine = F.mineFields(event.mine, O.habits.told, { months: !event.times.length });
+            const mine = F.mineFields(event.mine, O.habits.told, { months: !event.times.length, invited: !event.own });
             mine.wholeDay(event.all_day);
             const kept = el('small');
             kept.setAttribute('aria-live', 'polite');
@@ -515,8 +515,8 @@
                     about.push(el('small', null, 'Cannot read it: no key yet.'));
                 }
                 if (person.missing && event.state !== 'cancelled') {
-                    about.push(el('small', null, `Not in ${some(person.missing, 'time', 'times')} that you changed: `
-                        + 'invited after that.'));
+                    about.push(el('small', null,
+                        `Not invited to ${some(person.missing, 'time', 'times')} that you changed.`));
                 }
                 if (notes && its && canSee && (!note || note.why)) about.push(el('small', null, 'Says the vault.'));
                 if (note && note.differs) about.push(el('small', 'is-warning',
@@ -674,7 +674,8 @@
             return {
                 title: 'Leave this event?',
                 box: el('div', 'cal-ask', line('It goes out of your calendar, and the organiser sees that you left. '
-                    + 'Only you can come back, as long as the organiser lets you.'), more && line(more)),
+                    + 'Only you can come back, as long as the organiser lets you and can still reach you.'),
+                more && line(more)),
                 foot: [button('btn btn-secondary', () => W.back(), 'Stay'),
                     button('btn btn-danger', () => W.run(async () => {
                     await desk.leave(event.id);
@@ -700,7 +701,7 @@
                 box: el('div', 'cal-ask', line(`You leave every event ${who} made, also those that are cancelled `
                     + 'or over. They go out of your calendar, and the organiser sees that you left.'),
                     line('You can come back to each one under Settings in the calendar, as long as the organiser lets '
-                        + 'you. New invitations still come.')),
+                        + 'you and can still reach you. New invitations still come.')),
                 foot: [button('btn btn-secondary', () => W.back(), 'Keep them'),
                     button('btn btn-danger', () => W.run(async () => {
                         const count = await desk.leaveAll(event.organiser);
@@ -996,10 +997,16 @@
                 files: window.CalendarBring.part({ W, desk, zone: O.zone, readers: O.readers, now, saved,
                     unlock: O.unlock, words: { whenText, failure } }),
                 comeBack: (event) => W.run(async () => {
-                    await desk.comeBack(event.id);
+                    try {
+                        await desk.comeBack(event.id);
+                    } catch (error) {
+                        if (error.status !== 404) throw error;
+                        return error.message;
+                    }
                     saved(event.id);
-                    return true;
+                    return 'You are in it again';
                 }),
+                moreLeft: (after) => W.run(() => desk.left(after)),
             });
             const save = button('btn btn-primary', () => {
                 const got = form.value();
@@ -1069,9 +1076,9 @@
         }),
         out: out('Somebody cannot be invited', (who, single) => `${who} cannot be invited by you any more. `
             + `${single ? 'They are' : 'They are all'} taken out when you save.`),
-        left: out('Somebody has left', (who, single) => (single
-            ? `${who} has left this event, and nobody else can bring them back. They are taken out when you save.`
-            : `${who} have left this event, and nobody else can bring them back. They are taken out when you save.`)),
+        left: out('Somebody has left', (who, single) => `${who} ${single ? 'has' : 'have'} left this event, and nobody `
+            + 'else can bring them back. When you save, they are taken out and cannot come back by themselves either, '
+            + 'unless you let them.'),
         organiser: ({ key }, nameOf) => ({
             title: 'The organiser has another key',
             box: [line('This event came with another key of the organiser than the one the server names now. Whose key '

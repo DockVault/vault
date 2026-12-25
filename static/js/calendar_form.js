@@ -151,15 +151,16 @@
     }
     // The two things that are for this person alone. `told`: the server knows this person's time zone, without which it
     // cannot say when a whole day begins for them. `months`: whether it knows only the months of
-    // this event; `tell` is told when the organiser lets it know the times.
-    function mineFields(mine, told = true, { months = false, tell = null } = {}) {
+    // this event; `tell` is told when the organiser lets it know the times. `invited`: somebody else's event.
+    function mineFields(mine, told = true, { months = false, tell = null, invited = false } = {}) {
         const now = mine || { shows_as: 'busy', reminder_minutes: null };
         const remind = select(remindOptions(now.reminder_minutes), now.reminder_minutes ?? '');
         const shows = select([['busy', 'Busy'], ['free', 'Free']], now.shows_as);
         const noDay = el('small', null, 'You are not reminded of whole days: the vault does not know your time zone. '
             + 'You can tell it in the calendar settings.');
         noDay.hidden = true;
-        const nodes = [field('Remind me', remind, noDay), field('Others see me as', shows)];
+        const once = invited ? el('small', null, 'Until you answer, you are reminded only once.') : null;
+        const nodes = [field('Remind me', remind, ...[once, noDay].filter(Boolean)), field('Others see me as', shows)];
         let silent = months;
         if (silent) {
             remind.disabled = true;

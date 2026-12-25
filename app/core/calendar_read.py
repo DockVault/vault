@@ -15,7 +15,7 @@ from __future__ import annotations
 import base64
 import uuid
 from datetime import datetime, timedelta
-from typing import Dict, List, NamedTuple, Optional, Sequence
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from app.core import calendar as cal
 from app.core import calendar_format as cf
@@ -166,23 +166,30 @@ def _sizes(db, user, ids) -> Dict[uuid.UUID, int]:
 
 
 def _whole(db, user, ids, scope: str) -> List[dict]:
+    from sqlalchemy import or_
     from app.core import contacts
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPastPerson, CalendarPerson, CalendarTime, User
     events = {e.id: e for e in db.query(CalendarEvent).filter(CalendarEvent.id.in_(ids))}
     own = [id_ for id_, event in events.items() if event.organiser_id == user.id]
     people, times, answers, left, moved = ({id_: [] for id_ in ids} for _ in range(5))
+    # Whom they are not shown is not read either: how long an answer takes would else tell many from few.
+    all_of = [id_ for id_, event in events.items() if event.organiser_id == user.id or event.people_visible]
+    seen = or_(CalendarPerson.event_id.in_(all_of), CalendarPerson.user_id == user.id,
+               CalendarPerson.user_id == CalendarEvent.made_by)
     # Only the reader's own key is read: those of 200 people are many.
     mine = {p.event_id: p for p in db.query(CalendarPerson).filter(
         CalendarPerson.event_id.in_(ids), CalendarPerson.user_id == user.id)}
-    for row in db.query(CalendarPerson.event_id, CalendarPerson.user_id, CalendarPerson.key_sha384).filter(
-            CalendarPerson.event_id.in_(ids)).order_by(CalendarPerson.added_at, CalendarPerson.user_id):
+    for row in db.query(CalendarPerson.event_id, CalendarPerson.user_id, CalendarPerson.key_sha384).join(
+            CalendarEvent, CalendarEvent.id == CalendarPerson.event_id).filter(
+            CalendarPerson.event_id.in_(ids), seen).order_by(CalendarPerson.added_at, CalendarPerson.user_id):
         people[row.event_id].append(row)
     for row in db.query(CalendarTime).filter(CalendarTime.event_id.in_(ids)).order_by(CalendarTime.starts_at):
         times[row.event_id].append([cf.seconds(row.starts_at), cf.seconds(row.ends_at), row.what])
     for row in db.query(CalendarAnswer.event_id, CalendarAnswer.user_id, CalendarAnswer.time_at, CalendarAnswer.answer,
                         CalendarAnswer.revision, CalendarAnswer.number,
                         CalendarAnswer.sealed_note.isnot(None).label("note")).filter(
-            CalendarAnswer.event_id.in_(ids)).order_by(CalendarAnswer.time_at):
+            CalendarAnswer.event_id.in_(ids), or_(CalendarAnswer.event_id.in_(all_of),
+                                                  CalendarAnswer.user_id == user.id)).order_by(CalendarAnswer.time_at):
         answers[row.event_id].append(row)
     for row in db.query(CalendarPastPerson.event_id, CalendarPastPerson.user_id, CalendarPastPerson.closed).filter(
             CalendarPastPerson.event_id.in_(own), CalendarPastPerson.left_with.isnot(None)).order_by(
@@ -221,12 +228,11 @@ def _in_its_moved(db, series) -> Dict[tuple, int]:
 
 def _event(user, event, mine, people, times, answers, left, moved, names, keys, there) -> dict:
     """One event as ``user`` sees it. The others in it and what they answered: the organiser always, the invited where
-    the organiser lets them, but for answers from before that. The organiser alone is told how many there are where
-    they are hidden, who left (``closed``: and cannot come back), who has no key that opens the event (``stale``: they
-    have an encryption key, and the event was not wrapped for that one), which events stand for times of it
-    (``moved``), and of how many of those somebody has never been part (``missing``)."""
+    the organiser lets them, but for answers from before that (_whole reads nobody else). The organiser alone is told
+    how many there are where they are hidden, who left (``closed``: and cannot come back), who has no key that opens
+    the event (``stale``: they have an encryption key, and the event was not wrapped for that one), which events stand
+    for times of it (``moved``), and of how many of those somebody has never been part (``missing``)."""
     own = event.organiser_id == user.id
-    seen = {row.user_id for row in people} if own or event.people_visible else {user.id, event.made_by}
     said: Dict[uuid.UUID, list] = {}
     for row in answers:
         if own or row.user_id == user.id or (event.people_visible and row.revision >= event.open_since):
@@ -248,7 +254,7 @@ def _event(user, event, mine, people, times, answers, left, moved, names, keys, 
                     **({"has_key": row.key_sha384 is not None,
                         "stale": keys.get(row.user_id) not in (None, row.key_sha384),
                         "missing": len(moved) - there.get((event.id, row.user_id), 0) if moved else 0} if own else {})}
-                   for row in people if row.user_id in seen],
+                   for row in people],
         "invited": sum(row.user_id != event.made_by for row in people) if own or event.people_visible else None,
         "mine": {"shows_as": mine.shows_as, "reminder_minutes": mine.reminder_minutes, "answers": mine.answer_no},
         **({"left": [{"id": str(row.user_id), "name": names.get(row.user_id), "closed": row.closed} for row in left],
@@ -368,29 +374,43 @@ def public_keys(db, user, ids: Sequence, *, scope: str) -> List[dict]:
 
 # --------------------------------------------------------------------------- one's own
 
-def left(db, user, *, scope: str) -> List[dict]:
-    """The events ``user`` left and can come back to, as far as their organiser may still reach them (asked when they
-    do, calendar.come_back), the last first: whose it is and when it takes place."""
-    from sqlalchemy import func
+def left(db, user, after: Optional[str] = None, *, scope: str) -> dict:
+    """The events ``user`` left and can come back to, the last first, LEFT_SHOWN at most: whose it is, when it began and
+    when they left it, all as it was then. What became of it since is not theirs to know. Where they cannot come back,
+    because the organiser may not reach them any more, closed the way or deleted the event, it is not in the list.
+    ``more``: what to send as ``after`` for the rest."""
+    from sqlalchemy import and_, or_
     from app.core import contacts
-    from app.core.models import CalendarEvent, CalendarPastPerson, CalendarTime, User
+    from app.core.models import CalendarEvent, CalendarPastPerson, User
     require(user)
-    first = db.query(func.min(CalendarTime.starts_at)).filter(
-        CalendarTime.event_id == CalendarEvent.id).correlate(CalendarEvent).scalar_subquery()
-    rows = db.query(
-        CalendarEvent.id, User.id, User.username, CalendarEvent.month_from, CalendarEvent.month_to, first,
-        CalendarEvent.state, CalendarPastPerson.since).join(
-        CalendarPastPerson, CalendarPastPerson.event_id == CalendarEvent.id).outerjoin(
-        User, User.id == CalendarEvent.organiser_id).filter(
-        CalendarPastPerson.user_id == user.id, CalendarPastPerson.left_with == CalendarEvent.id,
-        CalendarPastPerson.closed.is_(False), CalendarEvent.organiser_id.isnot(None)).order_by(
-        CalendarPastPerson.since.desc(), CalendarEvent.id).limit(LEFT_SHOWN).all()
-    named = contacts.names_shown(db, user, [str(row[1]) for row in rows if row[1]], contacts.policy(db),
-                                 scope=scope)
-    return [{"id": str(id_), "organiser": name if named is None or str(organiser) in named else None,
-             "months": [month_from, month_to], "starts_at": _at(starts), "state": state,
-             "left_at": since.isoformat() + "Z"}
-            for id_, organiser, name, month_from, month_to, starts, state, since in rows]
+    past = CalendarPastPerson
+    rows = db.query(past.event_id, past.since, past.first_at, past.first_month, CalendarEvent.organiser_id).join(
+        CalendarEvent, CalendarEvent.id == past.event_id).filter(
+        past.user_id == user.id, past.left_with == past.event_id, past.closed.is_(False),
+        CalendarEvent.organiser_id.isnot(None))
+    if after:
+        since, id_ = _place_in_the_list(after)
+        rows = rows.filter(or_(past.since < since, and_(past.since == since, past.event_id > id_)))
+    rows = rows.order_by(past.since.desc(), past.event_id).limit(LEFT_SHOWN + 1).all()
+    shown, more = rows[:LEFT_SHOWN], len(rows) > LEFT_SHOWN
+    names = {}
+    for organiser in db.query(User).filter(User.id.in_({row.organiser_id for row in shown})):
+        if cal.in_reach(db, organiser, [user.id], scope):
+            names[organiser.id] = organiser.username
+    named = contacts.names_shown(db, user, [str(id_) for id_ in names], contacts.policy(db), scope=scope)
+    return {"events": [{
+        "id": str(row.event_id), "starts_at": _at(row.first_at), "month": row.first_month,
+        "organiser": names[row.organiser_id] if named is None or str(row.organiser_id) in named else None,
+        "left_at": row.since.isoformat() + "Z"} for row in shown if row.organiser_id in names],
+        "more": f"{shown[-1].since.isoformat()}~{shown[-1].event_id}" if more else None}
+
+
+def _place_in_the_list(after: str) -> Tuple[datetime, uuid.UUID]:
+    try:
+        since, id_ = after.split("~")
+        return datetime.fromisoformat(since), uuid.UUID(id_)
+    except ValueError:
+        raise CalendarError(422, "This is no place in the list.", "not_a_place") from None
 
 
 def book(db, user) -> dict:

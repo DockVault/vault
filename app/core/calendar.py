@@ -122,8 +122,9 @@ class Save:
     """An event as its organiser's page sends it. ``people``: everybody in it, the organiser too, each with the event's
     key wrapped for them, or None for who has no encryption key, or one the organiser did not say yes to.
     ``times``: (start, end, what) in UTC, by their start. ``months``: the first and last, only where no times are
-    sent. ``out``: whom this change takes out. Somebody who is in the event and in neither came back after the page
-    had read it, and is not put out by a page that does not know of them."""
+    sent. ``out``: whom this change takes out; where they left by themselves meanwhile, they cannot come back.
+    Somebody who is in the event and in neither came back after the page had read it, and is not put out by a page that
+    does not know of them."""
     text: str
     sender_key: str
     shown: Shown
@@ -542,6 +543,8 @@ def _write(db, user, event, book, save: Save, *, scope: str, together: Optional[
                         for start, end, what in save.times])
         gone = [row for id_, row in standing.items() if id_ not in save.people]
         _out(db, gone)
+        for id_ in save.out - standing.keys():
+            _close_way(db, event.id, id_)
         for id_, wrap in save.people.items():
             _wrap(standing.get(id_) or _place(db, event.id, id_, past.get(id_)), wrap, event.revision, sender)
     _check_moved(db, event, save, is_new)
@@ -639,12 +642,13 @@ def _place(db, event_id, user_id, past=None):
 KEY_OF_A_PLACE = ("sealed_key", "key_sha384", "key_revision", "sender_key")
 
 
-def _out(db, places, left_with=None) -> None:
-    """These people's places go, with their answers. ``left_with``: they leave, all with that event."""
+def _out(db, places, **left) -> None:
+    """These people's places go, with their answers. ``left``: they leave by themselves, so their key is kept for when
+    they come back, with what else stands there (CalendarPastPerson)."""
     from app.core.models import CalendarPastPerson, CalendarPerson
     for row in places:
-        db.add(CalendarPastPerson(event_id=row.event_id, user_id=row.user_id, answer_no=row.answer_no,
-                                  left_with=left_with, **{name: getattr(row, name) for name in KEY_OF_A_PLACE}))
+        kept = {name: getattr(row, name) for name in KEY_OF_A_PLACE} if left else {}
+        db.add(CalendarPastPerson(event_id=row.event_id, user_id=row.user_id, answer_no=row.answer_no, **left, **kept))
         db.expunge(row)
         db.query(CalendarPerson).filter(CalendarPerson.event_id == row.event_id,
                                         CalendarPerson.user_id == row.user_id).delete(synchronize_session=False)
@@ -993,10 +997,6 @@ def answers(*, older: bool = False):
         to_this, said(to_this, CalendarTime.starts_at)).outerjoin(to_all, said(to_all, ALL_TIMES))
 
 
-def takes_place(time=None):
-    """The times at which an event takes place, for a query over it and its times (``time``: an alias of them): not one
-    left out, nor one that has an event of its own, nor one cancelled when the organiser's account went."""
-    from sqlalchemy import and_, or_
 def what_counts(one, asked):
     """The word of the answer ``one`` if it was given to the revision ``asked`` or a later one; without that, a yes or
     a maybe, whenever they said it."""
@@ -1004,6 +1004,10 @@ def what_counts(one, asked):
     return case((one.revision >= asked if asked is not None else one.answer.in_(("yes", "maybe")), one.answer))
 
 
+def takes_place(time=None):
+    """The times at which an event takes place, for a query over it and its times (``time``: an alias of them): not one
+    left out, nor one that has an event of its own, nor one cancelled when the organiser's account went."""
+    from sqlalchemy import and_, or_
     from app.core.models import CalendarEvent, CalendarTime
     time = CalendarTime if time is None else time
     return and_(time.what == TAKES_PLACE, or_(
@@ -1053,32 +1057,37 @@ def leave(db, user, event_id) -> Done:
     event, _mine = _held(db, user, event_id, own=False)
     if event.organiser_id == user.id:
         raise CalendarError(409, "This is your own event.", "own_event")
-    done = Done(event.id, _leave(db, user, [event, *_held_of(db, event.id)], lambda _one: event.id))
+    _left, tell = _leave(db, user, [event, *_held_of(db, event.id)], lambda _one: event.id)
+    done = Done(event.id, tell)                             # before the commit: the event can be gone with the last one
     db.commit()
     return done
 
 
-def _leave(db, user, events, with_) -> Set[str]:
+def _leave(db, user, events, with_) -> Tuple[List[uuid.UUID], Set[str]]:
     """``user`` has no place in ``events``, which are held, any more; ``with_(event)``: with which one they left it.
-    Whose open pages to tell."""
+    Which of them they were still in, and whose open pages to tell."""
+    from sqlalchemy import func
     from app.core import calendar_gone
-    from app.core.models import CalendarPerson
+    from app.core.models import CalendarPerson, CalendarTime
     rows = {row.event_id: row for row in db.query(CalendarPerson).populate_existing().filter(
         CalendarPerson.user_id == user.id, CalendarPerson.event_id.in_([one.id for one in events]))}
-    tell = {str(user.id)}
+    first = dict(tuple(row) for row in db.query(CalendarTime.event_id, func.min(CalendarTime.starts_at)).filter(
+        CalendarTime.event_id.in_([*rows])).group_by(CalendarTime.event_id))
+    tell = {str(user.id)} if rows else set()
     for one in events:
         if one.id in rows:
-            _out(db, [rows[one.id]], left_with=with_(one))
+            _out(db, [rows[one.id]], left_with=with_(one), first_at=first.get(one.id), first_month=one.month_from)
             _new_marks(one, everybody=one.people_visible)
             tell |= _told(db, one, user)
     if any(one.organiser_id is None for one in events):
         db.flush()
         calendar_gone.clear(db)
-    return tell
+    return [*rows], tell
 
 
 class LeftAll(NamedTuple):
-    """``more``: there are others, for the same request again. ``tell``: whose open pages have something to read."""
+    """``count``: how many they were in until then; two requests at once count none twice. ``more``: there are others,
+    for the same request again. ``tell``: whose open pages have something to read."""
     count: int
     more: bool
     tell: Set[str]
@@ -1099,9 +1108,9 @@ def leave_all(db, user, organiser_id) -> LeftAll:
     # for one time of a series that comes with a later request is left with the series all the same (``with_``).
     events = theirs.filter(CalendarEvent.id.in_(ids[:MOST_LEFT_AT_ONCE])).populate_existing().with_for_update(
         of=CalendarEvent).all() if ids else []
-    tell = _leave(db, user, events, _left_with(db, user, events)) if events else set()
+    left, tell = _leave(db, user, events, _left_with(db, user, events)) if events else ([], set())
     db.commit()
-    return LeftAll(len(events), len(ids) > MOST_LEFT_AT_ONCE, tell)
+    return LeftAll(len(left), len(ids) > MOST_LEFT_AT_ONCE, tell)
 
 
 def _left_with(db, user, events):
@@ -1164,22 +1173,30 @@ def come_back(db, user, event_id, *, scope: str) -> Done:
 def way_back(db, user, event_id, person, *, open_: bool) -> Done:
     """Whether ``person``, who left ``user``'s event by themselves, can come back to it, and to what they left with it.
     Closed, nobody can bring them back either: they left, and are not invited again."""
-    from app.core.models import CalendarPastPerson
     require(user)
     event, _mine = _held(db, user, event_id, own=True)
-    row = db.query(CalendarPastPerson).populate_existing().filter(
-        CalendarPastPerson.event_id == event.id, CalendarPastPerson.user_id == as_id(person),
-        CalendarPastPerson.left_with.isnot(None)).first()
-    if row is None:                         # they are back already
+    changed = _close_way(db, event.id, as_id(person), open_=open_)
+    if changed is None:                     # they are back already
         raise CalendarError(409, CHANGED, "changed")
-    # What they left with it is this event or its series: held, both, and so by whoever comes back.
-    changed = db.query(CalendarPastPerson).filter(
-        CalendarPastPerson.user_id == row.user_id, CalendarPastPerson.left_with == row.left_with,
-        CalendarPastPerson.closed.is_(open_)).update({"closed": not open_}, synchronize_session=False)
     if changed:
         _new_marks(event, everybody=False)
     db.commit()
     return Done(event.id, {str(user.id)} if changed else set())
+
+
+def _close_way(db, event_id, person, *, open_: bool = False) -> Optional[int]:
+    """Whoever left ``event_id``, which is held with its series, by themselves cannot come back to it and to what they
+    left with it, or can again. How many rows that changed; None: they did not leave it by themselves."""
+    from app.core.models import CalendarPastPerson
+    row = db.query(CalendarPastPerson).populate_existing().filter(
+        CalendarPastPerson.event_id == event_id, CalendarPastPerson.user_id == person,
+        CalendarPastPerson.left_with.isnot(None)).first()
+    if row is None:
+        return None
+    # What they left with it is this event or its series: held, both, and so by whoever comes back.
+    return db.query(CalendarPastPerson).filter(
+        CalendarPastPerson.user_id == row.user_id, CalendarPastPerson.left_with == row.left_with,
+        CalendarPastPerson.closed.is_(open_)).update({"closed": not open_}, synchronize_session=False)
 
 
 # --------------------------------------------------------------------------- one's own calendar

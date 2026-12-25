@@ -319,7 +319,8 @@
                     list: await listOf(event, { id, number, sha384: text.sha384, savedAt }, to),
                     times: words.months ? [] : words.times, months: words.months, state: words.state,
                     vote_ends: words.vote_ends, all_day: words.all_day, people_visible: words.people_visible,
-                    // Whom this takes out: the server refuses it where somebody else is in the event by now.
+                    // Whom this takes out, and who left meanwhile: they cannot come back by themselves. The server
+                    // refuses it where somebody else is in the event by now.
                     ...(event ? { revision: event.revision, text_sha384: event.text_sha384,
                         out: event.people.map((one) => one.id).filter((one) => !all.includes(one)) } : {}),
                 } };
@@ -870,7 +871,14 @@
                 }
             },
             keepMine: tell('PUT', 'mine'),                              // { shows_as, reminder_minutes }
-            left: async () => (await api('GET', '/calendar/left')).events,
+            // { events, more }: the last ones; with `more` as `after`, those before them. Some can be gone meanwhile.
+            left: async (after = null) => {
+                for (let more = after; ;) {
+                    const got = await api('GET', `/calendar/left${more ? `?after=${encodeURIComponent(more)}` : ''}`);
+                    if (got.events.length || !got.more) return got;
+                    more = got.more;
+                }
+            },
             book: () => api('GET', '/calendar/book'),
             keepHabits: (habits) => api('PUT', '/calendar/habits', habits),
             busy: async ({ people, from, to, without = null }) => (

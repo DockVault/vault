@@ -5861,7 +5861,8 @@ class CalendarPastPerson(Base):
     they had given, so the number of an answer never comes twice. ``left_with``: they left by themselves, and this is
     the event they left (a series, for one that stands for a time of it); then only they can come back, with the key
     they had, while the organiser has not closed the way (``closed``). Empty: the organiser took them out, and may
-    invite them again."""
+    invite them again; then no key is kept. ``first_at`` and ``first_month``: when the event began, as it was when they
+    left: what they are shown of it from then on."""
     __tablename__ = 'calendar_past_people'
 
     event_id = Column(UUID(as_uuid=True), ForeignKey('calendar_events.id', ondelete='CASCADE'), primary_key=True)
@@ -5873,6 +5874,8 @@ class CalendarPastPerson(Base):
     key_sha384 = Column(String(96), nullable=True)
     key_revision = Column(Integer, nullable=True)
     sender_key = Column(String(132), nullable=True)
+    first_at = Column(DateTime, nullable=True)
+    first_month = Column(Integer, nullable=True)
     since = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     __table_args__ = (Index('idx_calendar_past_person_user', 'user_id'),)

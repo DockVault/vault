@@ -541,10 +541,11 @@ def leave_all_events(body: Whose, current_user: User = Depends(get_current_user)
 
 
 @router.get("/calendar/left")
-def events_left(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """The events the caller left and can come back to: whose each is and when it takes place."""
-    return {"events": _run(db, current_user, READ_LIMIT, lambda: calendar_read.left(
-        db, current_user, scope=_scope(db)))}
+def events_left(after: Optional[str] = Query(None, max_length=80), current_user: User = Depends(get_current_user),
+                db: Session = Depends(get_db)):
+    """The events the caller left and can come back to: whose each is, when it began and when they left it, as it was
+    then. ``more``: what to send as ``after`` for the rest."""
+    return _run(db, current_user, READ_LIMIT, lambda: calendar_read.left(db, current_user, after, scope=_scope(db)))
 
 
 @router.get("/calendar/book")

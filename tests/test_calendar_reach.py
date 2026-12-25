@@ -247,6 +247,11 @@ def test_the_organisers_list_is_theirs_and_goes_up_by_one(w):  # noqa: F811
 
 # --------------------------------------------------------------------------- leaving
 
+def _left_by(w, who, after=None):  # noqa: F811
+    with w.factory() as db:
+        return look.left(db, _me(db, who), after, scope=SCOPE)
+
+
 def test_who_leaves_is_out_and_only_they_can_come_back(w):  # noqa: F811
     done = _create(w, w.ada, w.bob, w.cyd)
     _answer(w, w.bob, done.id, 1)
@@ -258,10 +263,10 @@ def test_who_leaves_is_out_and_only_they_can_come_back(w):  # noqa: F811
     assert _refusal(_change, w, w.ada, done.id, 1, w.bob, w.cyd) == (422, "has_left", [str(w.bob)])
     assert _refusal(_add, w, w.ada, done.id, 1, w.bob) == (422, "has_left", [str(w.bob)])
     with w.factory() as db:
-        (left,) = look.left(db, _me(db, w.bob), scope=SCOPE)
-        assert look.left(db, _me(db, w.cyd), scope=SCOPE) == []
-    assert (left["id"], left["organiser"], left["starts_at"], left["state"], left["months"]) == (
-        str(done.id), "ada", cf.seconds(NINE[0]), "planned", [202703, 202703])
+        (left,) = look.left(db, _me(db, w.bob), scope=SCOPE)["events"]
+        assert look.left(db, _me(db, w.cyd), scope=SCOPE)["events"] == []
+    assert (left["id"], left["organiser"], left["starts_at"], left["month"]) == (
+        str(done.id), "ada", cf.seconds(NINE[0]), 202703)
     assert _come_back(w, w.bob, done.id).tell == {str(w.ada), str(w.bob), str(w.cyd)}
     back = _one(w, w.bob, done.id)
     assert (back["key"], back["key_revision"], back["mine"]["answers"]) == (wrap_for(w.bob), 1, 1)
@@ -271,6 +276,51 @@ def test_who_leaves_is_out_and_only_they_can_come_back(w):  # noqa: F811
     assert [one["number"] for one in said] == [2]
     assert _refused(_leave, w, w.ada, done.id) == (409, "own_event")
     assert _refused(_come_back, w, w.dan, done.id) == (404, None)
+
+
+def test_what_somebody_left_is_shown_as_it_was_then(w):  # noqa: F811
+    """No later time, and not that it is off: they left."""
+    done = _create(w, w.ada, w.bob)
+    _leave(w, w.bob, done.id)
+    then = _left_by(w, w.bob)
+    assert set(then["events"][0]) == {"id", "organiser", "starts_at", "month", "left_at"}
+    later = tuple(at + timedelta(days=90) for at in NINE[:2]) + (0,)
+    _change(w, w.ada, done.id, 1, times=(later,))
+    assert _left_by(w, w.bob) == then
+    _cancelled(w, done.id)
+    assert _left_by(w, w.bob) == then
+
+
+def test_what_one_cannot_come_back_to_is_not_in_the_list(w):  # noqa: F811
+    adas, cyds = _create(w, w.ada, w.bob).id, _create(w, w.cyd, w.bob).id
+    for id_ in (adas, cyds):
+        _leave(w, w.bob, id_)
+    assert {one["id"] for one in _left_by(w, w.bob)["events"]} == {str(adas), str(cyds)}
+    _chat_reach("contacts")
+    _friends(w, w.cyd, w.bob)
+    assert _left_by(w, w.bob)["events"] and [one["id"] for one in _left_by(w, w.bob)["events"]] == [str(cyds)]
+    with w.factory() as db:
+        cal.delete(db, _me(db, w.cyd), cyds)
+    assert _left_by(w, w.bob) == {"events": [], "more": None}
+
+
+def test_the_list_of_what_one_left_goes_on(w, monkeypatch):  # noqa: F811
+    """In parts, each once, also what was left in one request."""
+    monkeypatch.setattr(look, "LEFT_SHOWN", 2)
+    ids = [_create(w, w.ada, w.bob).id for _ in range(5)]
+    _leave(w, w.bob, ids[4])
+    _leave_all(w, w.bob, w.ada)
+    with w.factory() as db:                                 # four of them left at one moment
+        db.query(m.CalendarPastPerson).filter(m.CalendarPastPerson.event_id != ids[4]).update({"since": DAY})
+        db.commit()
+    seen, after = [], None
+    for part in (2, 2, 1):
+        got = _left_by(w, w.bob, after)
+        assert len(got["events"]) == part
+        seen, after = [*seen, *(one["id"] for one in got["events"])], got["more"]
+    assert after is None and sorted(seen) == sorted(map(str, ids)) and len(set(seen)) == 5
+    for wrong in ("x", "2027-01-01~x", "~", f"now~{ids[0]}"):
+        assert _refused(_left_by, w, w.bob, wrong) == (422, "not_a_place")
 
 
 def test_who_comes_back_to_another_text_waits_for_a_key_from_the_organiser(w):  # noqa: F811
@@ -293,7 +343,7 @@ def test_who_leaves_a_series_leaves_what_stands_for_its_times_too(w):  # noqa: F
     _leave(w, w.bob, series)
     assert _window(w, w.bob) == {}
     with w.factory() as db:
-        assert {e["id"] for e in look.left(db, _me(db, w.bob), scope=SCOPE)} == {str(series), str(alone)}
+        assert {e["id"] for e in look.left(db, _me(db, w.bob), scope=SCOPE)["events"]} == {str(series), str(alone)}
     assert _refused(_come_back, w, w.bob, one) == (404, None), "it comes back with its series"
     _come_back(w, w.bob, series)
     assert set(_window(w, w.bob)) == {str(series), str(one)}, "what they left by itself stays left"
@@ -305,7 +355,7 @@ def test_an_event_without_an_organiser_is_none_to_come_back_to(w):  # noqa: F811
     with w.factory() as db:
         gone.person_leaves(db, w.ada)
         db.commit()
-        assert look.left(db, _me(db, w.bob), scope=SCOPE) == []
+        assert look.left(db, _me(db, w.bob), scope=SCOPE)["events"] == []
     assert _refused(_come_back, w, w.bob, done.id) == (404, None)
     with w.factory() as db:
         row = db.get(m.CalendarEvent, done.id)
@@ -319,7 +369,7 @@ def test_the_name_of_who_invited_one_is_kept_from_who_may_not_find_them(w, monke
 
     def named():
         with w.factory() as db:
-            return look.left(db, _me(db, w.bob), scope=SCOPE)[0]["organiser"]
+            return look.left(db, _me(db, w.bob), scope=SCOPE)["events"][0]["organiser"]
     assert named() == "ada"
     monkeypatch.setattr(settings, "directory_discovery", "exact_username")
     assert named() is None
@@ -336,6 +386,18 @@ def test_the_organiser_hears_that_somebody_has_a_key_now(w, monkeypatch):  # noq
     assert told == [{str(w.ada)}]
     assert after[str(done.id)] != before[w.ada][str(done.id)] and after[str(other.id)] == before[w.ada][str(other.id)]
     assert [_window(w, who) for who in (w.bob, w.eve)] == [before[w.bob], before[w.eve]]
+
+
+def test_setting_up_a_key_waits_for_no_event_on_the_event_loop():
+    """It takes the turn of every event the person is in, and somebody may be saving one: every other request would
+    wait with it. In the route itself, which needs a whole sign-in to run: the call is given to a worker thread."""
+    import ast
+    import inspect
+    from app.api import ecc_router
+    calls = [ast.unparse(node) for node in ast.walk(ast.parse(inspect.getsource(ecc_router)))
+             if isinstance(node, (ast.Call, ast.Attribute)) and "key_was_made" in ast.unparse(node)]
+    assert "_in_a_worker_thread(db, calendar_gone.key_was_made, db, current_user.id)" in calls
+    assert not any(call.startswith("calendar_gone.key_was_made(") for call in calls)
 
 
 def test_an_organiser_who_may_not_reach_somebody_any_more_does_not_learn_of_their_key(w, monkeypatch):  # noqa: F811
@@ -391,7 +453,7 @@ def test_the_organiser_sees_who_left_and_closes_the_way_back_and_opens_it(w):  #
     assert _way_back(w, w.ada, done.id, w.bob).tell == set(), "it is closed already"
     assert _one(w, w.ada, done.id)["left"] == [{"id": str(w.bob), "name": "bob", "closed": True}]
     with w.factory() as db:
-        assert look.left(db, _me(db, w.bob), scope=SCOPE) == []
+        assert look.left(db, _me(db, w.bob), scope=SCOPE)["events"] == []
     assert _refused(_come_back, w, w.bob, done.id) == (404, None)
     # Closed is no invitation the other way: they left, and nobody puts them back.
     assert _refusal(_add, w, w.ada, done.id, 1, w.bob) == (422, "has_left", [str(w.bob)])
@@ -468,7 +530,46 @@ def test_an_event_for_one_time_of_a_series_one_is_not_in_is_left_by_itself(w):  
     _come_back(w, w.bob, one)
 
 
+def test_only_what_really_went_is_counted(w, monkeypatch):  # noqa: F811
+    """Two requests at once: the second finds the places gone, and says so."""
+    for _ in range(3):
+        _create(w, w.ada, w.bob)
+    first, real = [], cal._leave
+
+    def beaten(db, user, events, with_):
+        if not first:
+            first.append(None)
+            first[0] = real(db, user, events, with_)
+        return real(db, user, events, with_)
+    monkeypatch.setattr(cal, "_leave", beaten)
+    assert _leave_all(w, w.bob, w.ada) == (0, False, set())
+    assert len(first[0][0]) == 3
+
+
 # --------------------------------------------------------------------------- whom a save takes out
+
+def test_who_is_taken_out_while_they_leave_cannot_come_back(w):  # noqa: F811
+    """The organiser's saved list is without them, whichever of the two came first. Their page had shown them in it."""
+    series = _create(w, w.ada, w.bob, w.cyd, times=WEEKLY).id
+    one = _move(w, w.ada, series, 1, w.bob, w.cyd, in_series=[w.bob, w.cyd]).id
+    for who in (w.bob, w.cyd):
+        _leave(w, who, series)
+    _change(w, w.ada, series, 2, w.dan, times=_times(w, series), out=frozenset({w.bob}))
+    assert _refused(_come_back, w, w.bob, series) == (404, None) and _left_by(w, w.bob)["events"] == []
+    assert {row["event_id"]: bool(row["closed"]) for row in _rows(w, "calendar_past_people")
+            if row["user_id"] == w.bob} == {series: True, one: True}
+    _come_back(w, w.cyd, series)                            # whom the organiser had not in the list at all
+    _way_back(w, w.ada, series, w.bob, open_=True)          # and may let in again
+    _come_back(w, w.bob, series)
+
+
+def test_of_who_is_taken_out_no_key_is_kept(w):  # noqa: F811
+    done = _create(w, w.ada, w.bob, w.cyd)
+    _leave(w, w.cyd, done.id)
+    _change(w, w.ada, done.id, 1, out=frozenset({w.bob}))
+    kept = {row["user_id"]: [row[name] for name in cal.KEY_OF_A_PLACE] for row in _rows(w, "calendar_past_people")}
+    assert set(kept[w.bob]) == {None} and None not in kept[w.cyd]
+
 
 def test_nobody_who_came_back_is_put_out_by_a_page_that_did_not_see_it(w):  # noqa: F811
     """Coming back is no new revision, so the page's number alone would let its save pass."""
@@ -537,6 +638,25 @@ def test_how_much_fits_into_an_answer_does_not_tell_how_many_are_hidden(w, monke
     # Opened, what was answered before stays between the two, and is not counted either.
     _change(w, w.ada, many, 1, w.bob, w.cyd, w.dan, w.eve, people_visible=True)
     assert sizes(w.bob)[many] == bobs[few] + look.AN_ANSWER + 3 * look.A_PERSON
+
+
+def test_who_is_hidden_is_not_read_either(w, monkeypatch):  # noqa: F811
+    """How long an answer takes would else tell many from few."""
+    many = _create(w, w.ada, w.bob, w.cyd, w.dan, w.eve, people_visible=False).id
+    seen = _create(w, w.ada, w.bob, w.cyd, w.dan, w.eve).id
+    for id_ in (many, seen):
+        for who in (w.bob, w.cyd, w.dan):
+            _answer(w, who, id_, 1)
+    read, real = {}, look._event
+
+    def spied(user, event, mine, people, times, answers, *rest):
+        read[user.id, event.id] = len(people), len(answers)
+        return real(user, event, mine, people, times, answers, *rest)
+    monkeypatch.setattr(look, "_event", spied)
+    for who in (w.ada, w.bob):
+        for id_ in (many, seen):
+            _one(w, who, id_)
+    assert read == {(w.ada, many): (5, 3), (w.ada, seen): (5, 3), (w.bob, many): (2, 1), (w.bob, seen): (5, 3)}
 
 
 def test_the_organiser_hears_of_everything_where_people_are_hidden(w):  # noqa: F811
