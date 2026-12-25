@@ -267,8 +267,10 @@ def _turn(db, user) -> None:
     """Invitations of ``user`` one after the other, so two requests at once do not both count the same day. Taken after
     the event's row, and nothing of the calendar is waited for in it."""
     from sqlalchemy import text
+    from app.core import settings_store
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"), {"c": INVITER_LOCK, "k": str(user.id)})
+        settings_store.forget(db)
 
 
 def _month_of(moment: datetime) -> int:

@@ -620,6 +620,7 @@ def test_every_public_route_budget_answers_503_while_the_limiter_cannot_count(mo
 # while the limiter cannot count: 503 for a route of the web app; the provider's logout answers the provider its own
 # code for a logout that failed; the count of refused logouts writes nothing.
 OTHER_MODULES = {
+    "calendar_router.py": {"_charge": 503},
     "chat_router.py": {"_charge": 503},
     "email_studio_router.py": {"_rate_limit": 503},
     "person_card_router.py": {"_charge": 503},
@@ -657,6 +658,7 @@ def test_every_budget_outside_the_main_module_that_fails_closed_answers_503_too(
             return True, 0, 0
         raise RL.RateLimiterUnavailable("down")
     monkeypatch.setattr(RL.rate_limiter, "check_rate_limit", _cannot_count)
+    from app.api import calendar_router as CA
     from app.api import chat_router as CH
     from app.api import email_studio_router as E
     from app.api import person_card_router as PC
@@ -669,6 +671,7 @@ def test_every_budget_outside_the_main_module_that_fails_closed_answers_503_too(
         get_client_ip=lambda request: PLAIN, _invite_pepper=lambda: "pepper"))
     body = SimpleNamespace(code="c" * 43, verifier="v" * 43)
     calls = {
+        ("calendar_router.py", "_charge"): lambda: CA._charge(SimpleNamespace(id="u-1"), (1, 60, "x")),
         ("chat_router.py", "_charge"): lambda: CH._charge(SimpleNamespace(id="u-1"), (1, 60, "x")),
         ("email_studio_router.py", "_rate_limit"):
             lambda: E._rate_limit("admin-1", limit=1, window=60, prefix="x", detail="too many"),

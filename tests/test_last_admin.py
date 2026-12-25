@@ -30,7 +30,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from app.core import last_admin as L  # noqa: E402
+from app.core import calendar, last_admin as L  # noqa: E402
 from app.core.models import RoleEnum, SystemSetting, User  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -380,6 +380,8 @@ def test_the_same_call_goes_ahead_when_another_admin_remains(route, the_rule_say
     before = dict(vars(target))
     # It asks for the keys people were given meanwhile, which the stand-in cannot answer.
     monkeypatch.setattr(ecc_router, "no_key_came_meanwhile", lambda db, user_id: None)
+    # And for the events they organise.
+    monkeypatch.setattr(calendar, "person_leaves", lambda db, user_id: None)
     db = _RecordingDB(target)
 
     try:

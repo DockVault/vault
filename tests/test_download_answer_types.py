@@ -504,8 +504,8 @@ def _names_the_type_header(tree):
 
 
 def test_no_answer_is_typed_outside_that_list_or_through_a_header_of_its_own():
-    """The list above reads the API's modules for answers that are given a type. Outside them three answers are, a
-    JSON one, the web app's manifest (JSON too, read by the browser to add the vault to a Home Screen) and the one line
+    """The list above reads the API's modules for answers that are given a type. Outside them four answers are, two
+    JSON ones (the calendar's long answers among them), the web app's manifest (JSON too, read by the browser to add the vault to a Home Screen) and the one line
     of plain text curl and wget are told. And no answer anywhere has a Content-Type written into its headers, where it would take the place
     of the type the answer was given and stand outside the list: the header is named in three places only, the
     middleware reading the type of an answer, and the refusal of a request body that is too large (JSON, or one line
@@ -524,7 +524,8 @@ def test_no_answer_is_typed_outside_that_list_or_through_a_header_of_its_own():
         found = _names_the_type_header(ast.parse(path.read_text(encoding="utf-8")))
         if found:
             named[where] = found
-    assert typed == {"core/link_terminal.py": ["'text/plain; charset=utf-8'"],
+    assert typed == {"core/calendar_lists.py": ["'application/json'"],
+                     "core/link_terminal.py": ["'text/plain; charset=utf-8'"],
                      "core/page_files.py": ["media_type", "media_type", "plain.media_type", "self.media_type"],
                      "core/response_hash_utils.py": ["'application/json'"],
                      "routers/info.py": ["'application/manifest+json'"]}

@@ -789,6 +789,8 @@ CHANGES_NOTHING = frozenset((
     "case_chats_listed", "case_names_viewed", "case_vault_unlocked", "audit_name_revealed", "owner_access_unlocked", "case_export_started",
     "case_export_completed", "case_export_aborted", "owner_notice_written", "owner_notice_email_sent",
     "owner_notice_email_failed", "owner_notice_seen", "held_file_kept", "case_chats_covered",
+    # Items opened with the vault's own copy of their key: read, nothing changed.
+    "item_copies_opened",
 ))
 
 
