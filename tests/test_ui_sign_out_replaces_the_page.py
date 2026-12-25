@@ -858,6 +858,7 @@ def test_a_download_waiting_for_its_answer_when_the_session_ends_saves_nothing(p
     assert seen["downloads"] == [], f"saved after the sign-out: {seen['downloads']}"
 
 
+@pytest.mark.only_browser("chromium")            # the line is slowed down with its own tools
 def test_a_download_still_reading_when_the_session_ends_saves_nothing(page: Page, ana):
     """A file is half read (the download tray counts its bytes, the file saved only once whole) when she signs out:
     the read stops, and nothing is saved, however fast the rest would come."""
@@ -1018,18 +1019,19 @@ def test_a_copied_link_to_an_activity_search_opens_after_the_sign_in_and_leaves_
 
 def test_a_tab_told_of_a_sign_out_while_it_is_in_front_asks_for_the_sign_in_policy_at_once(page: Page, ana):
     """The tab in front and focused is told that another tab signed out: the page that replaces it asks for the
-    sign-in screen's policy as it loads, without waiting to be shown or focused again."""
+    sign-in screen's policy as it loads, without waiting to be shown or focused again. (Firefox says `focus` to a page
+    that loads in front, and `visibilitychange` where it is driven; neither reaches the page here, so asking is its
+    own.)"""
     page.goto("/")
     _sign_in(page, ana)
     other = page.context.new_page()
     other.goto("/")
     expect(other.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     page.bring_to_front()
-    shown = []
-    page.expose_binding("__shown_again", lambda source, kind: shown.append(kind))
     page.add_init_script("""(() => {
-      window.addEventListener('focus', () => window.__shown_again('focus'));
-      document.addEventListener('visibilitychange', () => window.__shown_again('visibility'));
+      const keep = (e) => e.stopImmediatePropagation();
+      window.addEventListener('focus', keep, true);
+      window.addEventListener('visibilitychange', keep, true);
     })();""")
     events = []
     page.on("framenavigated", lambda f: events.append(("nav", time.time())) if f == page.main_frame else None)
@@ -1046,7 +1048,6 @@ def test_a_tab_told_of_a_sign_out_while_it_is_in_front_asks_for_the_sign_in_poli
     navs = [t for kind, t in events if kind == "nav"]
     assert navs, "the page was not replaced"
     asked = [t for kind, t in events if kind == "policy" and t >= navs[0]]
-    assert shown == [], f"the new page was shown or focused again: {shown}"
     assert len(asked) >= 1, "the new page did not ask for the sign-in policy"
     other.close()
 

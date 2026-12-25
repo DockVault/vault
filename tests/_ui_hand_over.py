@@ -54,8 +54,11 @@ def still_old(page: Page) -> bool:
 
 def in_the_background(page: Page):
     """Every page loaded in this tab from now on is a tab behind another, without the focus. The browser the tests
-    drive tells every page it has the focus, as no browser in use does for more than one tab at a time."""
-    page.add_init_script("document.hasFocus = () => false;")
+    drive tells every page it has the focus, as no browser in use does for more than one tab at a time. The Firefox
+    the tests drive also sends each page a `focus` as it loads, which a tab behind another never gets there: not
+    passed on. (One that a test makes itself is.)"""
+    page.add_init_script('''document.hasFocus = () => false;
+        window.addEventListener('focus', (e) => { if (e.isTrusted) e.stopImmediatePropagation(); }, true);''')
 
 
 def expect_reason(page: Page, reason):
