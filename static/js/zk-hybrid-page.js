@@ -214,7 +214,9 @@ async function zkHybridVaultNames(step, ids, pem) {
     const lib = eccLib();
     let list = state.allVaults || [];
     if (!ids.every(id => list.some(v => v && v.id === id))) {
-        try { list = await step(() => apiRequest('/vaults', { silent: true })) || []; } catch (_) { /* as it was */ }
+        try {
+            list = await step(() => apiRequest('/vaults', { silent: true, whenFree: true })) || [];
+        } catch (_) { /* as it was */ }
     }
     const key = await step(() => lib.importPrivateKeyPEM(pem, false));
     const opened = async (v) => {

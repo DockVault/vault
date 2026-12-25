@@ -143,7 +143,7 @@
             message('Loading your vaults…');
             let vaults = [];
             try {
-                vaults = await read('/vaults');
+                vaults = await read('/vaults', { whenFree: true });
                 if (!Array.isArray(vaults)) throw listNotWhole();
             } catch (e) {
                 if (!live() || mine !== B.seq) return;

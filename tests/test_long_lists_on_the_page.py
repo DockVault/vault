@@ -221,6 +221,19 @@ def test_the_dashboard_waits_for_the_links_of_notes_and_reads_their_field():
     assert "Plan" in _scenario("dashboard_note_links_wait")["attention"]
 
 
+def test_the_picker_of_the_chat_waits_for_the_list_of_vaults():
+    out = _scenario("picker_waits")
+    assert "The vault is busy. The list is still coming." in out["meanwhile"]
+    assert "Atlas" in out["then"]
+
+
+def test_the_list_of_vaults_waits_and_says_it_is_still_coming():
+    out = _scenario("vaults_wait")
+    assert out["meanwhile"].startswith("The vault is busy. The list is still coming."), out["meanwhile"]
+    assert out["lanes"] == ["Still coming: the vault is busy."] * 2
+    assert out["then"] == ["Atlas", "Birch"]
+
+
 def test_the_picker_of_the_chat_waits_for_the_files_of_a_vault():
     out = _scenario("picker_files_wait")
     assert "The vault is busy. The list is still coming." in out["meanwhile"]

@@ -707,7 +707,7 @@
     // The main vault stands in no group, so its card has no such button.
     async function hasVaultToGroup() {
         const known = state.allVaults && state.allVaults.length ? state.allVaults
-            : await apiRequest('/vaults', { silent: true });
+            : await apiRequest('/vaults', { silent: true, whenFree: true });
         return known.some((v) => !v.is_default && !v.is_receiver);
     }
 

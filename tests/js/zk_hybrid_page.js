@@ -60,8 +60,10 @@ function constant(name) {
     return `${app.slice(at, app.indexOf(';\n', at) + 1)}\n`;
 }
 
-const SHIPPED = ['ZK_MISMATCH_SENTENCE', 'ZK_AUTH_SENTENCE', 'SET_UP_TWO_FACTOR', 'zkState'].map(constant).join('') + [
-    'authHeaders', 'apiRequest', '_apiRequestNow', '_zkLeftBehind', '_zkSteps', 'zkResetKeys', 'zkEnsureUnlocked',
+const SHIPPED = ['ZK_MISMATCH_SENTENCE', 'ZK_AUTH_SENTENCE', 'SET_UP_TWO_FACTOR', 'zkState', 'BUSY_RETRIES',
+    'BUSY_WAIT_MOST_MS'].map(constant).join('') + [
+    'authHeaders', 'apiRequest', '_apiRequestNow', '_fetchWhenFree', '_zkLeftBehind', '_zkSteps', 'zkResetKeys',
+    'zkEnsureUnlocked',
     'zkFetchPrivateEnvelope', '_zkUnlockOnce', 'zkRegisterNewKeypair', 'zkChangePassphrase', 'zkExportRecoveryKey',
     'zkRestoreFromRecoveryKey', 'zkPutPrivateEnvelope', 'zkWrapPrivateKey', 'zkIsPossessionChallengeRefusal',
     'errorKind', 'safeMessageForCode', 'isCodedCryptoError', 'formatBytes', 'zkBeside', 'refreshEncryptionKeyStatus',
@@ -237,7 +239,7 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
         requestStepUpReceipt: async () => null,
         zkArmIdleLock() { p.armed = (p.armed || 0) + 1; },
         zkReleaseEnvelopeHold: async () => { server.releases += 1; server.heldBack = false; },
-        _retryAfterMs: value => (value ? Number(value) * 1000 : null),
+        _retryAfterMs: value => (value ? Number(value) * 1000 : null), noteVaultRefusal: async () => {},
         parseServerTime: text => new Date(text),
         setTimeout: (work, ms) => {
             if (LONG_FOR_THE_WINDOW.includes(ms)) return waitFor('patience').then(work);

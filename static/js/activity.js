@@ -4325,7 +4325,7 @@
         const asked = S;
         let list = [];
         try {
-            const all = await apiRequest('/vaults', { silent: true });
+            const all = await apiRequest('/vaults', { silent: true, whenFree: true });
             const mine = (typeof state !== 'undefined' && state.allVaults) || [];
             list = (Array.isArray(all) ? all : []).filter((v) => !v.is_receiver)
                 .map((v) => mine.find((m) => String(m.id) === String(v.id)) || v);

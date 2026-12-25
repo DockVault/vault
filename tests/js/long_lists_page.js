@@ -469,6 +469,28 @@ const S = {
         loadDashboardStats(); await pass(60000);
         return { attention: words('lane-attention') };
     },
+    // The chat's picker waits for the list of vaults, and says meanwhile that it is still coming.
+    async picker_waits() {
+        const panel = el('div', 'picker-here');
+        routes['/vaults'] = (n) => (n === 1 ? BUSY : [{ id: 'v1', name: 'Atlas', type: 'standard' }]);
+        ChatPicker.mount(panel, { onAdd: () => {}, onClose: () => {} }).open();
+        await pass(22000); const meanwhile = panel.textContent.replace(/\s+/g, ' ').trim();
+        await pass(30000);
+        return { meanwhile, then: panel.textContent.replace(/\s+/g, ' ').trim() };
+    },
+    // The list of vaults waits while the server is busy, and says meanwhile that it is still coming.
+    async vaults_wait() {
+        open('vaults');
+        routes['/vaults'] = (n) => (n === 1 ? BUSY : [{ id: 'a', name: 'Atlas' }]);
+        loadVaults(); await pass(22000);
+        const meanwhile = words('vaults-list');
+        routes['/vaults'] = (n) => (n <= 2 ? BUSY : [{ id: 'a', name: 'Atlas' }, { id: 'b', name: 'Birch' }]);
+        open('dashboard'); routes['/temp-creds/list'] = []; routes['/note-links'] = { links: [] };
+        loadDashboardStats(); await pass(22000);
+        const lanes = ['lane-favourites', 'lane-recent'].map(words);
+        await pass(60000);
+        return { meanwhile, then: (state.allVaults || []).map((v) => v.name), lanes };
+    },
     // The picker waits for a vault's list of files, and says meanwhile that it is still coming.
     async picker_files_wait() {
         const panel = el('div', 'picker-files');

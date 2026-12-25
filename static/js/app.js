@@ -5538,7 +5538,8 @@ async function loadDashboardStats() {
         let vaults = [];
         try {
             if (!noVaults) {
-                vaults = await apiRequest('/vaults', { silent: true, list: q });
+                vaults = await apiRequest('/vaults', { silent: true, whenFree: true, list: q,
+                    onBusy: () => vaultLanes.forEach(id => laneSays(id, LANE_STILL_COMING)) });
                 if (!Array.isArray(vaults)) throw listNotWhole();
             }
         } catch (error) {
@@ -6070,7 +6071,8 @@ async function readVaultList() {
     // A newer read gives this one up (listQuestion). Other pages read the list it keeps, so leaving this one does not.
     const q = listQuestion('vaults');
     try {
-        const _allV = await apiRequest('/vaults', { list: q });
+        const _allV = await apiRequest('/vaults', { whenFree: true, list: q,
+            onBusy: () => listStillComing(container, q) });
         if (!Array.isArray(_allV)) throw listNotWhole();
         // The main Vaults page shows only real vaults; the throwaway drop vaults behind upload links
         // are managed from the Upload Links page (which opens straight into them), so keep them out here.
@@ -7856,7 +7858,7 @@ async function populateTempScopeVaults() {
     if (!list) return false;
     list.innerHTML = '<div class="text-tertiary text-sm p-sm">Loading vaults…</div>';
     try {
-        const vaults = await apiRequest('/vaults', { silent: true });
+        const vaults = await apiRequest('/vaults', { silent: true, whenFree: true });
         if (!Array.isArray(vaults)) throw new Error('Invalid vault response');
         vaults.forEach(v => { _tcVaultObjs[v.id] = v; });
         if (!vaults.length) {
@@ -18386,7 +18388,7 @@ async function openMoveToVaultModal() {
     const chosen = (state.selectedFileIds && state.selectedFileIds.size) > 0;
     if (summary) summary.textContent = `${targets.length} file${targets.length === 1 ? '' : 's'} ${chosen ? 'selected' : 'in this folder'} will move out of this drop vault.`;
     let vaults = [];
-    try { vaults = await apiRequest('/vaults', { silent: true }) || []; } catch (_) { vaults = []; }
+    try { vaults = await apiRequest('/vaults', { silent: true, whenFree: true }) || []; } catch (_) { vaults = []; }
     const mine = vaults.filter(v => v.id !== (state.currentVault && state.currentVault.id)
         && v.type !== 'zero_knowledge' && !v.has_password
         && (v.is_owner || v.owner_id === (currentUser && currentUser.id) || v.can_write
