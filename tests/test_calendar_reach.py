@@ -170,14 +170,19 @@ def test_whose_key_a_page_gets(w):  # noqa: F811
         db.query(m.UserKeyPair).filter(m.UserKeyPair.user_id.in_([w.bob, w.cyd])).update(
             {"registered_after_admin_change": True}, synchronize_session=False)
         db.commit()
+    # Bob is in Ada's event, and she may not write to him any more: he cannot stay, so his key is nothing to her. While
+    # his account is switched off he does, and she needs it for the next save.
+    assert keys(w.ada)[str(w.bob)] == {"id": str(w.bob), "public_key": None}
+    _set(w.bob, w, is_active=False)
     got = keys(w.ada)
-    for who in (w.ada, w.bob, w.cyd, w.dan):        # oneself, in one's event, one may invite, the organiser of one's
+    for who in (w.ada, w.bob, w.cyd, w.dan):        # oneself, may stay, one may invite, the organiser of one's
         one = got[str(who)]
         assert (one["key_sha384"], one["public_key"]) == (w.key[who], POINT[w.key[who]]) and one["fingerprint"]
     assert got[str(w.cyd)]["registered_after_admin_change"] is True and got[str(w.cyd)]["registered_at"]
     assert (got[str(w.bob)]["registered_at"], got[str(w.bob)]["registered_after_admin_change"]) == (None, None)
     for who in asked[4:]:
         assert got[str(who)] == {"id": str(who), "public_key": None}
+    _set(w.bob, w, is_active=True)
     # Bob is in Ada's event, as Dan is: who is given Ada's alone.
     assert [i for i, k in keys(w.bob).items() if k["public_key"]] == [str(w.ada), str(w.bob)]
     with w.factory() as db:
@@ -331,6 +336,24 @@ def test_the_organiser_hears_that_somebody_has_a_key_now(w, monkeypatch):  # noq
     assert told == [{str(w.ada)}]
     assert after[str(done.id)] != before[w.ada][str(done.id)] and after[str(other.id)] == before[w.ada][str(other.id)]
     assert [_window(w, who) for who in (w.bob, w.eve)] == [before[w.bob], before[w.eve]]
+
+
+def test_an_organiser_who_may_not_reach_somebody_any_more_does_not_learn_of_their_key(w, monkeypatch):  # noqa: F811
+    done, dans, told = _create(w, w.ada, w.eve), _create(w, w.dan, w.eve), []
+    _chat_reach("contacts")
+    _friends(w, w.dan, w.eve)
+    monkeypatch.setattr(gone, "nudge", told.append)
+    before = {who: _window(w, who) for who in (w.ada, w.dan)}
+
+    def eve(who, id_):
+        return next(p for p in _one(w, who, id_)["people"] if p["id"] == str(w.eve))
+    _insert(w, "user_keypairs", id=uuid.uuid4(), user_id=w.eve, public_key=PAIRS[5][0], fingerprint="f",
+            encrypted_private_key="x")
+    with w.factory() as db:
+        gone.key_was_made(db, w.eve)
+    assert told == [{str(w.dan)}]
+    assert _window(w, w.ada) == before[w.ada] and _window(w, w.dan) != before[w.dan]
+    assert (eve(w.ada, done.id)["stale"], eve(w.dan, dans.id)["stale"]) == (False, True)
 
 
 def test_nobody_comes_back_into_an_event_that_is_full(w, monkeypatch):  # noqa: F811

@@ -171,6 +171,10 @@ def _whole(db, user, ids, scope: str) -> List[dict]:
     names = {id_: name if named is None or str(id_) in named or id_ == user.id else None
              for id_, name in db.query(User.id, User.username).filter(User.id.in_(listed))}
     keys = cal.keys_of(db, {row.user_id for id_ in own for row in people[id_]})
+    # That somebody has a key by now is for who may still invite them to know.
+    new = {row.user_id for id_ in own for row in people[id_] if keys.get(row.user_id) not in (None, row.key_sha384)}
+    may = cal.in_reach(db, user, new, scope, in_it=True)
+    keys = {id_: key for id_, key in keys.items() if id_ not in new or id_ == user.id or str(id_) in may}
     return [_event(user, events[id_], mine[id_], people[id_], times[id_], answers[id_], left[id_], names, keys)
             for id_ in ids]
 
@@ -282,12 +286,12 @@ def keys_from_the_vault(db, user, ids: Sequence) -> List[dict]:
 
 
 def public_keys(db, user, ids: Sequence, *, scope: str) -> List[dict]:
-    """The encryption keys ``user``'s page seals for: of people they may invite, of whoever is in an event of theirs,
-    of the organiser of an event they are in, and their own. Everybody else is answered as somebody without a key, for
+    """The encryption keys ``user``'s page seals for: of people they may invite, of whoever may stay in an event of
+    theirs, of the organiser of an event they are in, and their own. Everybody else is answered as somebody without a key, for
     every reason alike: nobody by that id, out of reach, no key set up. When a key was set up, and whether that was
     soon after an administrator changed the account (as the share dialog shows it), is said of people they may
     invite."""
-    from sqlalchemy import and_, or_, select
+    from sqlalchemy import select
     from sqlalchemy.orm import aliased
     from app.core.models import CalendarEvent, CalendarPerson, UserKeyPair
     from app.services import zk_key_proof
@@ -296,11 +300,13 @@ def public_keys(db, user, ids: Sequence, *, scope: str) -> List[dict]:
     ids = list(dict.fromkeys(as_id(i) for i in ids))
     may = cal.in_reach(db, user, ids, scope)
     me = aliased(CalendarPerson)
-    known = {row[0] for row in db.query(CalendarPerson.user_id).join(
-        CalendarEvent, CalendarEvent.id == CalendarPerson.event_id).filter(CalendarPerson.user_id.in_(ids), or_(
-            CalendarEvent.organiser_id == user.id, and_(
-                CalendarEvent.organiser_id == CalendarPerson.user_id,
-                CalendarEvent.id.in_(select(me.event_id).where(me.user_id == user.id))))).distinct()}
+    places = db.query(CalendarPerson.user_id).join(
+        CalendarEvent, CalendarEvent.id == CalendarPerson.event_id).filter(CalendarPerson.user_id.in_(ids)).distinct()
+    invited = [row[0] for row in places.filter(CalendarEvent.organiser_id == user.id) if str(row[0]) not in may]
+    stay = cal.in_reach(db, user, invited, scope, in_it=True)
+    known = {id_ for id_ in invited if str(id_) in stay} | {row[0] for row in places.filter(
+        CalendarEvent.organiser_id == CalendarPerson.user_id,
+        CalendarEvent.id.in_(select(me.event_id).where(me.user_id == user.id)))}
     pairs = {pair.user_id: pair for pair in db.query(UserKeyPair).filter(UserKeyPair.user_id.in_(ids))}
     hashes = cal.keys_of(db, ids)
     found = []

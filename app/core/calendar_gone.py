@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from app.core import after_commit
-from app.core.calendar import CANCELLED, PLANNED, TAKES_PLACE, month_of, nudge
+from app.core.calendar import CANCELLED, PLANNED, TAKES_PLACE, in_reach, month_of, nudge
 
 
 def _now() -> datetime:
@@ -97,15 +97,20 @@ def person_leaves(db, user_id) -> None:
 
 def key_was_made(db, user_id) -> None:
     """After ``user_id`` set up an encryption key, in a transaction of its own: the organisers of the events they are
-    in have something to read, that the event can be wrapped for them now (calendar_read._event, ``stale``)."""
-    from app.core.models import CalendarEvent
+    in have something to read, that the event can be wrapped for them now (calendar_read._event, ``stale``). They are
+    told that something is new, not whose key; and those who may not invite the person any more hear nothing."""
+    from app.api.api_server import _directory_search_scope
+    from app.core.models import CalendarEvent, User
+    scope = _directory_search_scope(db)
     _hold(db, user_id)
-    tell = {str(row[0]) for row in db.query(CalendarEvent.organiser_id).filter(
-        _of(user_id), CalendarEvent.organiser_id.isnot(None)).distinct()}
-    _new_marks(db, _of(user_id), everybody=False)
+    tell = [organiser.id for organiser in db.query(User).filter(User.id.in_(
+        db.query(CalendarEvent.organiser_id).filter(_of(user_id), CalendarEvent.organiser_id.isnot(None))))
+        if organiser.id == user_id or in_reach(db, organiser, [user_id], scope)]
+    if tell:
+        _new_marks(db, _of(user_id), CalendarEvent.organiser_id.in_(tell), everybody=False)
     db.commit()
     if tell:
-        nudge(tell)
+        nudge({str(id_) for id_ in tell})
 
 
 def _hold(db, user_id) -> None:
