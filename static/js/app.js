@@ -2910,7 +2910,25 @@ try {
             _lastEntry = { how: event.navigationType || '', to: location.href };
         });
     }
-} catch (_) { /* no Navigation API: every step to an unmarked entry is treated as one through history */ }
+} catch (_) { /* no Navigation API: only a link tapped in the page is known as one (_lastTap) */ }
+
+// The link last tapped in this page, for a browser that does not say how the address moved (an older Safari has no
+// Navigation API). It speaks once, for the address it leads to, within a second, and only when the page itself did not
+// take the tap for something else.
+const TAP_SPEAKS_FOR_MS = 1000;
+let _lastTap = null;
+document.addEventListener('click', (event) => {
+    const link = event.target && event.target.closest ? event.target.closest('a[href]') : null;
+    const elsewhere = event.ctrlKey || event.metaKey || event.shiftKey
+        || (link && link.target && link.target !== '_self');
+    _lastTap = link && !elsewhere ? { event, to: link.href, at: Date.now() } : null;
+}, true);
+
+function _aTapLedHere() {
+    const tap = _lastTap;
+    _lastTap = null;
+    return !!tap && !tap.event.defaultPrevented && tap.to === location.href && Date.now() - tap.at < TAP_SPEAKS_FOR_MS;
+}
 
 // What the page says where the person is (the sign-in screen's note, a toast in the app) when a link reaches it that
 // it may use only as it loads.
@@ -2925,7 +2943,8 @@ function _dropAHashThisPageDidNotWrite() {
     const last = _lastNavigation || _lastEntry;
     _lastNavigation = null;
     _lastEntry = null;
-    const how = last && last.to === location.href ? last.how : '';
+    const tapped = _aTapLedHere();
+    const how = last && last.to === location.href ? last.how : (tapped ? 'push' : '');
     if (!location.hash) return;
     // A reset link is used only as the page loads (_takeResetLink). One that reaches a page already loaded (pasted into
     // the tab, followed in it, or reached by Back or Forward) leaves the address at once and is never used, kept for
@@ -2950,6 +2969,10 @@ function _dropAHashThisPageDidNotWrite() {
         _hashForSignIn = location.hash;
     }
     try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
+    // Nothing says how the address came here: a link given to this tab from outside (Safari tells no page of one), or a
+    // step through history. It is not opened, and what to do with a link is said. An entry with an earlier page's mark
+    // is a step for certain.
+    if (!how && !(st && typeof st === 'object' && st.dvDoc)) _sayToOpenInANewTab();
 }
 window.addEventListener('popstate', _dropAHashThisPageDidNotWrite);
 window.addEventListener('hashchange', _dropAHashThisPageDidNotWrite);

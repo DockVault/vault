@@ -1571,7 +1571,7 @@ def test_a_copied_link_opens_after_a_two_factor_sign_in(page: Page, admin, anon)
         admin.delete_user(ta["id"])
 
 
-def test_a_copied_link_pasted_into_the_sign_in_screen_opens_after_the_sign_in(page: Page, admin):
+def test_a_copied_link_pasted_into_the_sign_in_screen_opens_after_the_sign_in(page: Page, admin, browser_name):
     """A link to an Activity search pasted into the address bar of a tab already on the sign-in screen (a link
     followed, not a step through history): it leaves the address meanwhile and opens once an administrator signs
     in."""
@@ -1583,8 +1583,57 @@ def test_a_copied_link_pasted_into_the_sign_in_screen_opens_after_the_sign_in(pa
         page.goto(f"/#activity?range=24h&user={term}")
         page.wait_for_timeout(500)
         assert page.evaluate("() => location.hash") == "", "the link stayed in the address on the sign-in screen"
+        if browser_name == "webkit":            # it tells no page of an address given to the tab from outside
+            expect(page.locator("#login-screen")).to_contain_text("Open the link in a new tab.")
+            return
         _sign_in(page, boss)
         expect(page.locator("#activity-section")).to_be_visible(timeout=15000)
         expect(page.locator("#act-chips")).to_contain_text(term, timeout=15000)
+    finally:
+        admin.delete_user(boss["id"])
+
+
+_NO_NAVIGATION_API = "Object.defineProperty(window, 'navigation', { value: undefined, configurable: true });"
+
+
+@pytest.mark.parametrize("how", ["tapped", "from outside"])
+def test_a_link_in_a_browser_that_says_nothing_of_how_the_address_moved(page: Page, admin, how):
+    """An older Safari has no Navigation API. A link tapped in the page is known by the tap, on the sign-in screen and
+    signed in; one given to the tab from outside is not opened, and the page says to open it in a new tab."""
+    boss = admin.create_user(role="admin")
+    term = unique("tappedlink")
+    say = "Open the link in a new tab."
+
+    def give():
+        link = f"/#activity?range=24h&user={term}"
+        if how == "from outside":
+            page.goto(link)
+            return
+        page.evaluate("""(to) => { const a = document.createElement('a'); a.href = to; a.id = 'a-link-here';
+            a.textContent = 'x'; a.style.cssText = 'position:fixed;top:0;left:0;z-index:99999;width:40px;height:40px';
+            document.body.appendChild(a); }""", link)
+        page.click("#a-link-here")
+        page.evaluate("() => document.getElementById('a-link-here').remove()")
+    page.add_init_script(_NO_NAVIGATION_API)
+    try:
+        page.goto("/")
+        expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+        page.wait_for_function("() => document.documentElement.hasAttribute('data-sign-in-ready')", timeout=30000)
+        give()
+        page.wait_for_function("() => location.hash === ''")
+        if how == "from outside":
+            expect(page.locator("#login-screen")).to_contain_text(say)
+        else:
+            expect(page.locator("#login-screen")).not_to_contain_text(say)
+        _sign_in(page, boss)
+        if how == "tapped":
+            expect(page.locator("#activity-section")).to_be_visible(timeout=15000)
+            expect(page.locator("#act-chips")).to_contain_text(term, timeout=15000)
+            return
+        expect(page.locator("#dashboard-section")).to_be_visible(timeout=15000)
+        page.wait_for_load_state("networkidle", timeout=15000)
+        give()
+        expect(page.locator(".toast", has_text=say)).to_be_visible(timeout=5000)
+        assert page.evaluate("() => location.hash") == ""
     finally:
         admin.delete_user(boss["id"])

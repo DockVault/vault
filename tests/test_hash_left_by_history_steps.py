@@ -11,8 +11,11 @@ page's own when someone is signed in, and out of the address until the sign-in o
 history to an entry the page did not write leaves the address at once, and a sign-in that follows never opens it. How
 the last navigation came about speaks only for the address it went to, and the page's own ``pushState`` and
 ``replaceState`` (the handler's own included) never leave a kind behind for a later step, even at the address it
-shows, so a step the browser reports without a ``navigate`` event of its own is dropped, as
-where there is no Navigation API at all.
+shows, so a step the browser reports without a ``navigate`` event of its own is dropped.
+
+Where the browser says nothing of how the address moved (an older Safari has no Navigation API, and none tells the page
+of an address given to the tab from outside), a link tapped in the page is known by the tap. Anything else is dropped
+as ever, and the page says to open a link in a new tab, unless the entry carries an earlier page's mark.
 
 The entry the browser stands on is reported as well (``currententrychange``), for every one of these: 'push' or
 'replace' for a link and for the page's own writes, 'traverse' for a step. WebKit says of a link pasted into the address
@@ -43,6 +46,19 @@ const ORIGIN = 'https://vault.test';
 let authToken = signedIn ? 'token' : null;
 let entries = [{ url: ORIGIN + '/', state: null }];
 let at = 0;
+let said = 0;
+const showToast = () => { said += 1; };
+const _showReasonNote = () => { said += 1; };
+const taps = [];
+const document = { addEventListener(type, fn) { if (type === 'click') taps.push(fn); }, querySelector: () => null };
+// A tap on a link of the page: the click, then what follows from it.
+function tap(url, { taken = false, target = '', ctrlKey = false } = {}) {
+    const to = abs(url);
+    const event = { defaultPrevented: false, ctrlKey, target: { closest: () => ({ href: to, target }) } };
+    for (const fn of taps) fn(event);
+    if (taken) { event.defaultPrevented = true; return; }
+    if (!target && !ctrlKey) link(url, 'push');
+}
 const listeners = {};
 const navigateListeners = [];
 const entryListeners = [];
@@ -194,8 +210,44 @@ if (scenario === 'own-write-then-silent-step') {
     authToken = 'token';
     _openOnlyTheHashThePageCameWith();
 }
+if (scenario === 'tapped') {
+    tap('/#activity?q=pasted');
+} else if (scenario.startsWith('tap-that-led-nowhere')) {
+    // A tap the page took for itself, or that opened another tab, or a script's own click: a step back to that very
+    // address right after it is a step.
+    entries = [{ url: EARLIER, state: null }, { url: ORIGIN + '/', state: null }];
+    at = 1;
+    tap(EARLIER, { taken: scenario.endsWith('taken'), target: scenario.endsWith('new-tab') ? '_blank' : '',
+                   ctrlKey: scenario.endsWith('ctrl') });
+    step(-1, false);
+} else if (scenario === 'tap-speaks-once') {
+    entries = [{ url: ORIGIN + '/', state: null }];
+    tap('/#activity?q=pasted');
+    history.pushState(null, '', '/');
+    step(-1, false);
+    entries.push({ url: ORIGIN + '/#activity?q=pasted', state: null });
+    step(entries.length - 1 - at, false);
+} else if (scenario === 'tap-to-another-address') {
+    entries = [{ url: EARLIER, state: null }, { url: ORIGIN + '/', state: null }];
+    at = 1;
+    const elsewhere = { href: ORIGIN + '/#activity?q=elsewhere', target: '' };
+    for (const fn of taps) fn({ defaultPrevented: false, target: { closest: () => elsewhere } });
+    step(-1, false);
+} else if (scenario === 'tap-long-ago') {
+    entries = [{ url: EARLIER, state: null }, { url: ORIGIN + '/', state: null }];
+    at = 1;
+    const now = Date.now();
+    for (const fn of taps) fn({ defaultPrevented: false, target: { closest: () => ({ href: EARLIER, target: '' }) } });
+    Date.now = () => now + 1500;
+    step(-1, false);
+} else if (scenario === 'earlier-pages-mark') {
+    entries = [{ url: EARLIER, state: { dvDoc: 'another page' } }, { url: ORIGIN + '/', state: null }];
+    at = 1;
+    step(-1, false);
+}
 out.href = location.href;
 out.ours = ours();
+if (said) out.said = said;
 if (!authToken) {
     // The sign-in that follows opens only a hash this page was loaded with.
     authToken = 'token';
@@ -222,9 +274,11 @@ def _run(with_navigation_api: bool, signed_in: bool, scenario: str) -> dict:
 HOME = "https://vault.test/"
 
 
-def _dropped(signed_in: bool) -> dict:
-    """The hash left the address, nothing marks it, and a sign-in that follows does not open it."""
-    return {"href": HOME, "ours": False} if signed_in else {"href": HOME, "ours": False, "afterSignIn": HOME}
+def _dropped(signed_in: bool, said: int = 1) -> dict:
+    """The hash left the address, nothing marks it, and a sign-in that follows does not open it. ``said``: where nothing
+    told the page how the address came there, it says once what to do with a link."""
+    out = {"href": HOME, "ours": False} if signed_in else {"href": HOME, "ours": False, "afterSignIn": HOME}
+    return {**out, "said": said} if said else out
 
 
 @pytest.mark.parametrize("signed_in", [True, False])
@@ -276,12 +330,33 @@ def test_a_link_followed_on_the_sign_in_screen_waits_for_the_sign_in():
 
 @pytest.mark.parametrize("signed_in", [True, False])
 def test_a_step_back_to_an_entry_the_page_did_not_write_leaves_the_address(signed_in):
-    assert _run(True, signed_in, "announced-back") == _dropped(signed_in)
+    assert _run(True, signed_in, "announced-back") == _dropped(signed_in, said=0)
 
 
 @pytest.mark.parametrize("signed_in", [True, False])
-def test_without_the_navigation_api_a_link_is_dropped(signed_in):
+def test_without_the_navigation_api_a_link_from_outside_is_dropped_and_the_page_says_what_to_do(signed_in):
     assert _run(False, signed_in, "link") == _dropped(signed_in)
+
+
+def test_without_the_navigation_api_a_link_tapped_in_the_page_is_known_by_the_tap():
+    assert _run(False, True, "tapped") == {"href": HOME + "#activity?q=pasted", "ours": True}
+    assert _run(False, False, "tapped") == {"href": HOME, "ours": False, "afterSignIn": HOME + "#activity?q=pasted"}
+
+
+@pytest.mark.parametrize("scenario", ["tap-that-led-nowhere-taken", "tap-that-led-nowhere-new-tab",
+                                      "tap-that-led-nowhere-ctrl", "tap-to-another-address", "tap-long-ago"])
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_a_tap_that_did_not_lead_there_does_not_speak_for_a_step(signed_in, scenario):
+    assert _run(False, signed_in, scenario) == _dropped(signed_in)
+
+
+def test_a_tap_speaks_once():
+    assert _run(False, True, "tap-speaks-once")["href"] == HOME
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_a_step_to_an_entry_with_an_earlier_pages_mark_says_nothing(signed_in):
+    assert _run(False, signed_in, "earlier-pages-mark") == _dropped(signed_in, said=0)
 
 
 @pytest.mark.parametrize("how", ["enter-push", "enter-replace"])
