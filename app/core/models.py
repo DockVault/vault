@@ -5729,17 +5729,22 @@ class CalendarEvent(Base):
 
     ``readers``: who can open it, ``server`` (the people and the server) or ``nobody`` (only the people), never empty.
     The sealed text says it too, and a page does not write where the two differ (app/core/readers.py).
-    ``sender_key_sha384``: which key of the organiser made it, the SHA-384 of the public one.
+    ``sender_key``: the organiser's public key it was sealed with (base64 of the point), which everybody in it needs to
+    open it, also when the organiser has another key by now or no account.
     ``month_from`` and ``month_to``: the first and the last month it takes place in, as year times 100 plus month. They
     are what a calendar is asked by, and all there is where an event has no times here.
     ``series_id`` and ``replaces``: this event stands for that time of that series, with people and a key of its own.
+    ``organiser_id`` is empty once the organiser's account is deleted; ``made_by`` is the same id and stays, because the
+    text is bound to it. From then on nobody changes the event. What was still to come is cancelled: all of it
+    (``state``), or, of an event some of whose times have passed, those that begin after ``cancelled_from``.
 
     A NEW table, as the four after it: created by create_all(), no lightweight-migration entry; an earlier release does
     not know them and leaves them alone."""
     __tablename__ = 'calendar_events'
 
     id = Column(UUID(as_uuid=True), primary_key=True)
-    organiser_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    organiser_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True, index=True)
+    made_by = Column(UUID(as_uuid=True), nullable=False)
     series_id = Column(UUID(as_uuid=True), ForeignKey('calendar_events.id', ondelete='CASCADE'), nullable=True)
     replaces = Column(Integer, nullable=True)
     revision = Column(Integer, nullable=False, default=1)
@@ -5747,8 +5752,9 @@ class CalendarEvent(Base):
     change_no = Column(Integer, nullable=False, default=0)
     readers = Column(String(16), nullable=False)
     sealed_text = Column(LargeBinary, nullable=False)
-    sender_key_sha384 = Column(String(96), nullable=False)
+    sender_key = Column(String(132), nullable=False)
     state = Column(String(16), nullable=False, default='planned')
+    cancelled_from = Column(DateTime, nullable=True)
     all_day = Column(Boolean, nullable=False, default=False)
     people_visible = Column(Boolean, nullable=False, default=True)
     month_from = Column(Integer, nullable=False)
@@ -5819,7 +5825,8 @@ class CalendarPerson(Base):
 class CalendarAnswer(Base):
     """What one invited person answered: ``yes``, ``no`` or ``maybe``, to all of an event (``time_number`` -1) or to one
     of its times, and to which ``revision``. A note, or another time they propose, is sealed in their browser
-    (``sealed_note``) under a key wrapped for the organiser and for themselves; ``number`` counts this person's answers
+    (``sealed_note``) under a key wrapped for the organiser and for themselves (``sender_key``: with which of their
+    public keys, as for an event); ``number`` counts this person's answers
     to this event, and the note is bound to it. ``readers`` says who can open the note, as for an event, and is empty
     where there is none. Goes with the person's place in the event."""
     __tablename__ = 'calendar_answers'
@@ -5837,6 +5844,7 @@ class CalendarAnswer(Base):
     organiser_key_sha384 = Column(String(96), nullable=True)
     sealed_own_key = Column(Text, nullable=True)
     own_key_sha384 = Column(String(96), nullable=True)
+    sender_key = Column(String(132), nullable=True)
     answered_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     __table_args__ = (
@@ -5847,7 +5855,8 @@ class CalendarAnswer(Base):
         CheckConstraint('number >= 1 AND revision >= 1 AND time_number >= -1', name='ck_calendar_answer_numbers'),
         CheckConstraint("readers IS NULL OR readers IN ('server', 'nobody')", name='ck_calendar_answer_readers'),
         CheckConstraint(' AND '.join(f'(sealed_note IS NULL) = ({column} IS NULL)' for column in (
-            'readers', 'sealed_organiser_key', 'organiser_key_sha384', 'sealed_own_key', 'own_key_sha384')),
+            'readers', 'sealed_organiser_key', 'organiser_key_sha384', 'sealed_own_key', 'own_key_sha384',
+            'sender_key')),
             name='ck_calendar_answer_note'),
     )
 

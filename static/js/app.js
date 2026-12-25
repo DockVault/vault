@@ -12545,11 +12545,30 @@ function showChangePasswordModal(userId) {
     }
 }
 
+// What becomes of the coming calendar events an account organises for others, said before it is deleted or disabled:
+// '' where there are none.
+async function comingEventsLine(userId, username, becomes) {
+    let count;
+    try {
+        count = (await apiRequest(`/calendar/of/${userId}`)).coming_with_others;
+    } catch (error) {
+        return ' How many coming events with others they organise could not be read.';
+    }
+    if (!count) return '';
+    const one = count === 1;
+    return ` ${username} organises ${count} coming ${one ? 'event' : 'events'} with others. ` + becomes(one);
+}
+
+const EVENTS_STAY = (one) => (one ? 'It stays' : 'They stay') + ' as planned.';
+const EVENTS_CANCELLED = (one) => (one ? 'It is' : 'They are')
+    + ' cancelled and stay' + (one ? 's' : '') + ' in the others\u2019 calendars, crossed out.';
+
 // Delete user
 async function deleteUser(userId, username) {
     const confirmed = await showConfirm(
         'What is theirs is deleted too: notes, messages and, where they have one, their main vault with its files. '
-            + 'Files they put in the vaults of others stay. This cannot be undone.',
+            + 'Files they put in the vaults of others stay. This cannot be undone.'
+            + await comingEventsLine(userId, username, EVENTS_CANCELLED),
         `Delete the user "${username}"?`, null, 'Delete');
     if (!confirmed) return;
     
@@ -12591,7 +12610,8 @@ async function offerDisableInstead(userId, username, refusal) {
     }
     const disable = await showConfirm(
         `${refusal.message} You can disable the account instead: ${username} can no longer sign in, and the ` +
-        'account stays for the case. ' + KEYS_LOST_WHEN_DISABLED,
+        'account stays for the case. ' + KEYS_LOST_WHEN_DISABLED
+            + await comingEventsLine(userId, username, EVENTS_STAY),
         `"${username}" cannot be deleted`, null, 'Disable instead');
     if (!disable) return false;
     try {
@@ -34690,7 +34710,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (u && u.is_active && !isActive) {
                 const ok = await showConfirm(
                     `${u.username} is signed out everywhere and can no longer sign in. The account keeps its files. `
-                    + KEYS_LOST_WHEN_DISABLED,
+                    + KEYS_LOST_WHEN_DISABLED + await comingEventsLine(userId, u.username, EVENTS_STAY),
                     `Disable ${u.username}?`, null, 'Disable');
                 if (!ok) return;
             }

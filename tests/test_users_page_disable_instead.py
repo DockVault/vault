@@ -41,10 +41,15 @@ def _constant(js, name):
 
 
 PRELUDE = r"""
-const asked = [], confirms = [], toasts = [];
-let answers = {}, confirming = [], listed = 0;
+const asked = [], confirms = [], toasts = [], counted = [];
+let answers = {}, confirming = [], listed = 0, coming = 0;
 global.apiRequest = async (path, options) => {
     const method = (options || {}).method || 'GET';
+    if (path.startsWith('/calendar/of/')) {      // before a question
+        counted.push(path);
+        if (coming === null) throw new Error('no answer');
+        return { coming_with_others: coming };
+    }
     asked.push({ path, method, body: (options || {}).body ? JSON.parse(options.body) : null });
     const answer = answers[method + ' ' + path];
     if (answer instanceof Error) throw answer;
@@ -73,7 +78,9 @@ def _node(scenario, functions=("failedTo", "deleteUser", "offerDisableInstead"),
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
     js = APP_JS.read_text(encoding="utf-8")
-    script = (prelude + _constant(js, "KEYS_LOST_WHEN_DISABLED") + "".join(_function(js, n) for n in functions)
+    constants = ("KEYS_LOST_WHEN_DISABLED", "EVENTS_STAY", "EVENTS_CANCELLED")
+    script = (prelude + "".join(_constant(js, n) for n in constants)
+              + "".join(_function(js, n) for n in ("comingEventsLine", *functions))
               + "(async () => {\n" + scenario + "\n})().catch((e) => { console.error(e); process.exit(1); });\n")
     done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60,
                           cwd=str(ROOT), env=dict(os.environ, TZ="UTC"))
@@ -184,6 +191,24 @@ await deleteUser('u-cy', 'cy');
     assert got["listed"] == 0
 
 
+def test_what_becomes_of_the_events_they_organise_is_said_before_a_deletion_and_a_disabling():
+    messages, counted = _node(r"""
+answers['POST /users/u-cy/delete'] = refused({ may_disable: true });
+for (const n of [1, 3, null]) { coming = n; await deleteUser('u-cy', 'cy'); }
+out([confirms.map((c) => c.message), counted]);
+""")
+    assert counted == ["/calendar/of/u-cy"] * 6
+    unread = "How many coming events with others they organise could not be read."
+    ends = [("cy organises 1 coming event with others. It is cancelled and stays in the others\u2019 calendars, "
+             "crossed out.", "cy organises 1 coming event with others. It stays as planned."),
+            ("cy organises 3 coming events with others. They are cancelled and stay in the others\u2019 calendars, "
+             "crossed out.", "cy organises 3 coming events with others. They stay as planned."), (unread, unread)]
+    for (first, _typed, offer), (deleted, disabled) in zip((messages[n:n + 3] for n in (0, 3, 6)), ends):
+        assert first == ("What is theirs is deleted too: notes, messages and, where they have one, their main vault "
+                         "with its files. Files they put in the vaults of others stay. This cannot be undone. " + deleted)
+        assert offer.endswith(KEYS_LOST + " " + disabled)
+
+
 def test_a_deletion_that_goes_through_is_unchanged():
     got = _node("await deleteUser('u-cy', 'cy');\n" + SEEN)
     assert [a["method"] for a in got["asked"]] == ["POST"] and len(got["confirms"]) == 2
@@ -251,7 +276,9 @@ const asked = [], confirms = [], toasts = [], served = {};
 let listed = 0;
 global.fetch = async (url, options) => {
     const method = (options || {}).method || 'GET';
-    asked.push({ path: url, method, body: (options || {}).body ? JSON.parse(options.body) : null });
+    if (!url.startsWith('/api/calendar/of/')) {
+        asked.push({ path: url, method, body: (options || {}).body ? JSON.parse(options.body) : null });
+    }
     const answer = served[method + ' ' + url] || { status: 200, body: {} };
     return {
         status: answer.status, ok: answer.status < 300, statusText: 'Conflict',

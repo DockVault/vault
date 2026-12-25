@@ -127,6 +127,8 @@ _MORE = {
     NOBODY: "The server cannot read this, and nobody can open it for you. Without your passphrase or your recovery key "
             "it is lost.",
 }
+# A person's own labels, on the items of either kind: they have no copy, whatever the setting says.
+OWN_LABELS = "Your own labels: only you."
 FEWER = "The server could read this until now. Older backups may still open it."
 
 

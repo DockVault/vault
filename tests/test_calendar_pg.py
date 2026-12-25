@@ -9,6 +9,7 @@
   * a series and an event for one of its times deleted at once: both are gone, and the database ends neither;
   * two events with invitations at once by one person: together no more people than a day allows;
   * a reading while a change is saved between two of its statements: text, key, times and people of one revision;
+  * an event made, changed or answered while its organiser's account goes: none stays planned without an organiser;
   * the server's copies of keys go with an event, and with a note, that the database itself deletes with an account.
 
 A write that is to come second is started only when the first has written and not committed, and the first commits only
@@ -261,6 +262,48 @@ def _in_its_own(w, work):
         return work(db)
 
 
+def _account_goes(w, who):
+    def work(db):
+        cal.person_leaves(db, who)
+        db.execute(text("DELETE FROM users WHERE id = :u"), {"u": who})
+        db.commit()
+        return "gone"
+    return work
+
+
+_ORPHANS = "SELECT count(*) FROM calendar_events WHERE organiser_id IS NULL AND state = 'planned'"
+
+
+def test_an_event_made_while_its_organisers_account_goes(w):
+    """Made first, it is cancelled with the others; after it, there is nobody any more who could make it."""
+    def make(db):
+        return cal.create(db, core._me(db, w.ada), uuid.uuid4(), core._save(w, w.ada, w.bob), scope=core.SCOPE)
+    core._create(w, w.ada, w.bob)
+    made, gone = _second_waits_for_first(w, make, _account_goes(w, w.ada))
+    assert isinstance(made, cal.Done) and gone == "gone"
+    assert core._one(w, w.bob, made.id)["state"] == "cancelled" and w.count(_ORPHANS) == 0
+
+
+def test_an_event_that_comes_after_its_organisers_account_went(w):
+    def make(db):
+        return cal.create(db, core._me(db, w.ada), one, core._save(w, w.ada, w.bob), scope=core.SCOPE)
+    one = uuid.uuid4()
+    gone, made = _second_waits_for_first(w, _account_goes(w, w.ada), make)
+    assert gone == "gone" and not isinstance(made, cal.Done)
+    assert w.count("SELECT count(*) FROM calendar_events WHERE id = :e", e=one) == 0
+
+
+def test_a_change_and_an_answer_while_the_organisers_account_goes(w):
+    id_ = core._create(w, w.ada, w.bob).id
+    changed, gone = _second_waits_for_first(w, _change(w, id_, "Dinner", w.bob), _account_goes(w, w.ada))
+    assert isinstance(changed, cal.Done) and gone == "gone"
+    got = core._one(w, w.bob, id_)
+    assert (got["revision"], got["state"], got["organiser_deleted"]) == (2, "cancelled", True)
+    other = core._create(w, w.cyd, w.bob).id
+    gone, answered = _second_waits_for_first(w, _account_goes(w, w.cyd), _answers(w, w.bob, other))
+    assert (gone, answered) == ("gone", (409, "no_organiser"))
+
+
 def test_the_copies_go_with_what_the_database_deletes(w):
     of_ada = core._create(w, w.ada, w.bob, readers_="server", key=core.KEY).id
     of_cyd = core._create(w, w.cyd, w.bob, readers_="server", key=core.KEY).id
@@ -268,10 +311,10 @@ def test_the_copies_go_with_what_the_database_deletes(w):
         core._answer(w, w.bob, id_, 1, note=core._note(w, w.bob, organiser, 1, readers_="server", key=core.KEY))
     ids = "SELECT count(*) FROM item_key_copies"
     before = w.count(ids)
-    with w.engine.begin() as c:
-        c.execute(text("DELETE FROM users WHERE id = :u"), {"u": w.ada})
-    assert before - w.count(ids) == 2, "the event's copy and the note's"
-    with w.engine.begin() as c:
-        c.execute(text("DELETE FROM users WHERE id = :u"), {"u": w.bob})
-    assert before - w.count(ids) == 3
+    with w.factory() as db:
+        _account_goes(w, w.ada)(db)
+    assert before - w.count(ids) == 0, "the event is still in somebody's calendar"
+    with w.factory() as db:
+        _account_goes(w, w.bob)(db)
+    assert before - w.count(ids) == 3, "the event's, and the two notes'"
     assert w.count("SELECT count(*) FROM item_key_copies WHERE item_id = :e", e=of_cyd) == 1

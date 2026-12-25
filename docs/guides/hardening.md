@@ -66,6 +66,8 @@ through it. That protects against a dump of the database or a stolen disk of it,
 holds a whole backup, because a backup carries `ENCRYPTION_KEY`. When an item is changed to "Nobody else" the copy is
 deleted, but older backups may still open the item as it was. If `ENCRYPTION_KEY` is another than the one the copies were
 made under (a restore with another `.env`), they do not open and the vault says so; the people's own keys go on working.
+A person's own labels in the calendar (what they call their kinds of event, and which event has which) never have a
+copy, whatever is chosen: only that person can read them, and a compliance case cannot.
 
 It does not cover the code that does the encrypting. Each time you open the vault in a browser, the server sends
 the web code (the pages and their scripts) that asks for your passphrase and encrypts and decrypts your files and

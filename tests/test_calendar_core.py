@@ -9,6 +9,7 @@ import hashlib
 import json
 import uuid
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -62,6 +63,7 @@ def _pair():
 
 
 PAIRS = [_pair() for _ in range(6)]
+POINT = {sha: base64.b64encode(zk_key_proof.public_point(pem)).decode() for pem, sha in PAIRS}
 
 
 def wrap_for(person, words="a key"):
@@ -208,7 +210,7 @@ def test_an_event_comes_back_as_it_was_sent_with_each_persons_own_key(w):
         got = _one(w, who, done.id)
         assert got["text"] == Toy.seal("Lunch") and got["key"] == wrap_for(who) and got["key_sha384"] == w.key[who]
         assert (got["revision"], got["key_revision"], got["readers"], got["sender_key"]) == (
-            1, 1, "nobody", w.key[w.ada])
+            1, 1, "nobody", POINT[w.key[w.ada]])
         assert got["own"] is (who == w.ada) and got["organiser"] == str(w.ada)
         assert [(datetime.fromtimestamp(a, None) - datetime.fromtimestamp(0, None), out) for a, _b, out in
                 got["times"]] == [(t[0] - datetime(1970, 1, 1), False) for t in WEEKLY]
@@ -460,6 +462,128 @@ def test_somebody_without_a_key_reads_through_the_vault_and_it_is_written_down(w
     assert _refused(_keys, w, w.eve, both, people_only) == (422, "too_long")
 
 
+# --------------------------------------------------------------------------- an account goes
+
+def _leaves(w, monkeypatch, who, now):
+    """``who``'s account is deleted, at ``now``. What the pages of the others are told."""
+    told = []
+    monkeypatch.setattr(cal, "_now", lambda: now)
+    monkeypatch.setattr(cal, "nudge", lambda people, event_id=None: told.append((set(people), event_id)))
+    with w.factory() as db:
+        coming = cal.coming_with_others(db, who)
+        cal.person_leaves(db, who)
+        assert told == []
+        db.delete(db.get(m.User, who))
+        db.commit()
+    return coming, told
+
+
+def test_what_an_organiser_leaves_behind(w, monkeypatch):
+    week = timedelta(days=7)
+    alone, begins_now = _create(w, w.ada, times=(WEEKLY[3],)).id, _create(w, w.ada, w.bob).id
+    left_out = _create(w, w.ada, w.bob, times=(NINE, (*WEEKLY[1][:2], True))).id
+    called_off = _create(w, w.ada, w.bob, times=(WEEKLY[3],)).id
+    with w.factory() as db:
+        cal.cancel(db, _me(db, w.ada), called_off)
+    coming = _create(w, w.ada, w.bob, w.cyd, times=(WEEKLY[3],)).id
+    past = _create(w, w.ada, w.bob, times=((NINE[0] - 9 * week, NINE[1] - 9 * week, False),)).id
+    series = _create(w, w.ada, w.bob, times=WEEKLY).id
+    moved = _create(w, w.ada, w.cyd, series=series, replaces=1, times=(WEEKLY[1],)).id
+    others = _create(w, w.bob, w.ada, w.dan, times=(NINE,)).id
+    _answer(w, w.bob, coming, 1)
+    before = {(who, id_): _one(w, who, id_) for who, id_ in ((w.bob, past), (w.bob, series), (w.dan, others))}
+    now = WEEKLY[0][0]                                              # the first of the series begins just now
+    count, told = _leaves(w, monkeypatch, w.ada, now)
+    assert count == 3                                               # the coming one, the series, the one time of it
+    assert told == [({str(w.bob), str(w.cyd), str(w.dan)}, None)]
+    with w.factory() as db:
+        assert db.get(m.CalendarEvent, alone) is None
+    for id_ in (begins_now, left_out):                              # nothing of them is still to come
+        assert (_one(w, w.bob, id_)["state"], _one(w, w.bob, id_)["cancelled_from"]) == ("planned", None)
+    assert _one(w, w.bob, called_off)["state"] == "cancelled"
+    # A past one is as it was, but for the organiser.
+    got = _one(w, w.bob, past)
+    assert (got["state"], got["cancelled_from"], got["organiser_deleted"], got["own"]) == ("planned", None, True, False)
+    for field in ("text", "key", "sender_key", "organiser", "revision", "times", "mine", "invited"):
+        assert got[field] == before[w.bob, past][field]
+    assert [p["id"] for p in got["people"]] == [str(w.bob)] and got["tag"] != before[w.bob, past]["tag"]
+    for who in (w.bob, w.cyd):
+        got = _one(w, who, coming)
+        assert (got["state"], got["cancelled_from"], got["invited"]) == ("cancelled", None, 2)
+    # Of a series only what is still to come is cancelled.
+    got = _one(w, w.bob, series)
+    assert (got["state"], got["cancelled_from"]) == ("planned", cal._seconds(now)) and len(got["times"]) == len(WEEKLY)
+    assert _one(w, w.cyd, moved)["state"] == "cancelled"
+    # Somebody else's event they were in goes on, without them.
+    got = _one(w, w.dan, others)
+    assert (got["state"], got["organiser_deleted"], got["invited"]) == ("planned", False, 1)
+    assert got["tag"] != before[w.dan, others]["tag"]
+
+
+def test_every_deletion_of_an_account_says_so_to_the_calendar_first():
+    """The database would only empty the organiser: coming events would stay planned, and nobody could cancel them."""
+    root, found = Path(cal.__file__).resolve().parents[1], 0
+    for path in root.rglob("*.py"):
+        lines = path.read_text(encoding="utf-8").split("\n")
+        for n, line in enumerate(lines):
+            if line.strip() in ("db.delete(user)", "db.delete(account)", "db.delete(person)"):
+                found += 1
+                assert "person_leaves(db, " in lines[n - 1], f"{path.name}:{n + 1}"
+    assert found == 2
+
+
+def test_an_event_that_tells_only_its_months_is_to_come_until_the_last_is_over(w, monkeypatch):
+    def made(first, last):
+        return _create(w, w.ada, w.bob, times=(), months=(first, last)).id
+    over, running, to_come = made(202612, 202701), made(202701, 202703), made(202702, 202702)
+    assert _leaves(w, monkeypatch, w.ada, datetime(2027, 2, 1))[0] == 2
+    got = {id_: _one(w, w.bob, id_) for id_ in (over, running, to_come)}
+    assert {id_: (g["state"], bool(g["cancelled_from"])) for id_, g in got.items()} == {
+        over: ("planned", False), running: ("planned", True), to_come: ("cancelled", False)}
+
+
+def test_nobody_answers_or_changes_an_event_without_an_organiser_and_the_last_one_out_takes_it_along(w, monkeypatch):
+    id_ = _create(w, w.ada, w.bob, w.cyd).id
+    voted, called_off = _create(w, w.ada, w.bob, times=WEEKLY, state="vote").id, _create(w, w.ada, w.bob).id
+    with w.factory() as db:
+        cal.cancel(db, _me(db, w.ada), called_off)
+    _leaves(w, monkeypatch, w.ada, WEEKLY[0][0])
+    assert _one(w, w.bob, voted)["state"] == "cancelled"            # nobody is left who could choose a time
+    assert (_one(w, w.bob, called_off)["state"], _one(w, w.bob, called_off)["cancelled_from"]) == ("cancelled", None)
+    assert _refused(_answer, w, w.bob, id_, 1)[1] == "no_organiser"
+    assert _refused(_change, w, w.bob, id_, 1)[0] == 404
+    with w.factory() as db:
+        assert _refused(cal.cancel, db, _me(db, w.bob), id_)[0] == 404
+        done = cal.delete(db, _me(db, w.bob), id_)
+        assert done.tell == {str(w.bob), str(w.cyd)} and _read(w, w.bob, id_) == []
+        assert _one(w, w.cyd, id_)["invited"] == 1
+        cal.delete(db, _me(db, w.cyd), id_)
+        assert db.get(m.CalendarEvent, id_) is None
+
+
+def test_a_series_nobody_else_was_in_stays_while_somebody_has_one_of_its_times(w, monkeypatch):
+    series = _create(w, w.ada, times=WEEKLY).id
+    moved = _create(w, w.ada, w.cyd, series=series, replaces=1, times=(WEEKLY[1],)).id
+    _leaves(w, monkeypatch, w.ada, NINE[0] - timedelta(days=1))
+    assert _one(w, w.cyd, moved)["state"] == "cancelled"
+    with w.factory() as db:
+        assert db.get(m.CalendarEvent, series) is not None
+        cal.delete(db, _me(db, w.cyd), moved)
+    assert _rows(w, "calendar_events") == []
+
+
+def test_a_time_that_was_moved_stays_known_to_the_series(w, monkeypatch):
+    """Nobody else was in the moved one; without it the series would show its old time again."""
+    series = _create(w, w.ada, w.bob, times=WEEKLY).id
+    moved = _create(w, w.ada, series=series, replaces=1, times=(WEEKLY[1],)).id
+    _leaves(w, monkeypatch, w.ada, NINE[0] + timedelta(days=400))
+    assert len(_one(w, w.bob, series)["replaced"]) == 1
+    with w.factory() as db:
+        assert db.get(m.CalendarEvent, moved) is not None
+        cal.delete(db, _me(db, w.bob), series)
+        assert _rows(w, "calendar_events") == []
+
+
 # --------------------------------------------------------------------------- one of a series
 
 def test_an_event_that_stands_for_one_time_of_a_series(w):
@@ -504,7 +628,7 @@ def test_an_answer_and_its_note_are_read_by_the_organiser_and_the_writer_only(w)
         (one,) = bobs(who)
         assert (one["answer"], one["time"], one["number"], one["revision"]) == ("maybe", -1, 1, 1)
         assert one["note"] == {"text": Toy.seal("I am late"), "readers": "nobody", "key": key,
-                               "key_sha384": w.key[who]}
+                               "key_sha384": w.key[who], "sender_key": POINT[w.key[w.bob]]}
     assert bobs(w.cyd) == [{"answer": "maybe", "time": -1, "revision": 1, "number": 1}]
     # An answer without a note leaves none behind.
     _answer(w, w.bob, done.id, 1, "yes")
@@ -640,6 +764,29 @@ def test_an_answer_takes_so_much_and_says_what_is_left(w, monkeypatch):
     assert _refused(ask, *ids) == (422, "too_long")
 
 
+def test_what_an_event_takes_of_an_answer_is_counted_with_its_people_times_answers_and_notes(w):
+    small = _create(w, w.ada, w.bob).id
+    large = _create(w, w.ada, w.bob, w.cyd, w.dan, times=WEEKLY, words="x" * 400).id
+    _answer(w, w.bob, large, 1, note=_note(w, w.bob, w.ada, 1, words="y" * 200))
+    _answer(w, w.cyd, large, 1)
+    sizes = {}
+    for who in (w.ada, w.bob, w.cyd):
+        with w.factory() as db:
+            sizes[who] = cal._sizes(db, _me(db, who), [small, large, uuid.uuid4()])
+    text = {id_: len(Toy.seal(words)) for id_, words in ((small, "Lunch"), (large, "x" * 400))}
+    assert w.bob in sizes and small not in sizes[w.cyd]
+    assert abs(sizes[w.ada][small] - (cal.AN_EVENT + text[small] + 2 * cal.A_PERSON + cal.A_TIME)) < 4
+    without_note = cal.AN_EVENT + text[large] + 4 * cal.A_PERSON + 4 * cal.A_TIME + 2 * cal.AN_ANSWER
+    assert abs(sizes[w.cyd][large] - without_note) < 4
+    note = cal.A_NOTE + len(Toy.seal("y" * 200))
+    for who in (w.ada, w.bob):
+        assert abs(sizes[who][large] - without_note - note) < 6
+    # What is counted is not less than what is answered.
+    for who, counted in sizes.items():
+        for id_, size in counted.items():
+            assert len(json.dumps(_one(w, who, id_))) <= size
+
+
 def test_a_name_the_people_search_keeps_from_somebody_is_kept_here_too(w, monkeypatch):
     done = _create(w, w.ada, w.bob)
     monkeypatch.setattr(settings, "directory_discovery", "exact_username")
@@ -647,13 +794,10 @@ def test_a_name_the_people_search_keeps_from_somebody_is_kept_here_too(w, monkey
     assert names == {str(w.ada): "ada", str(w.bob): None}
 
 
-def test_an_event_goes_with_its_organisers_account_and_a_place_with_its_persons(w):
-    kept, gone = _create(w, w.ada, w.bob), _create(w, w.bob, w.ada)
+def test_an_answer_and_a_place_in_an_event_go_with_the_account(w, monkeypatch):
+    kept = _create(w, w.ada, w.bob)
     _answer(w, w.bob, kept.id, 1)
-    with w.factory() as db:
-        db.query(m.User).filter(m.User.id == w.bob).delete(synchronize_session=False)
-        db.commit()
-    assert set(_window(w, w.ada)) == {str(kept.id)} and _read(w, w.ada, gone.id) == []
+    _leaves(w, monkeypatch, w.bob, DAY)
     assert _one(w, w.ada, kept.id)["invited"] == 0 and _rows(w, "calendar_answers") == []
 
 

@@ -723,8 +723,10 @@ COVERAGE: Dict[str, str] = {
     "chat_group_call_participants": DELETED,
     "item_key_copies": "the server's sealed copy of an item's key, and the id of who saved the item, cleared with the "
                        "account; no name. Goes with the item",
-    # The calendar (app/core/calendar.py): the events a person organised, their place in others' with what they
-    # answered, and their own calendar go with the account. The texts are sealed in browsers.
+    # The calendar (app/core/calendar.py person_leaves): a person's place in others' events with what they answered,
+    # and their own calendar go with the account, and so do the events they organised that nobody else is in. Those
+    # with others stay for them, without the organiser's name; what was still to come is cancelled. The texts are
+    # sealed in browsers.
     "calendar_events": DELETED, "calendar_times": "when an event takes place; no person's name. Goes with the event",
     "calendar_people": DELETED, "calendar_answers": DELETED, "calendar_books": DELETED,
     # Secure rooms (app/core/rooms.py): a person's place in a room goes with the account. A room holds its name sealed

@@ -71,7 +71,7 @@ def _person(w, who):  # noqa: F811
 
 
 def _event(w, *invited, id_=None, copies=None, **more):  # noqa: F811
-    return {"id": str(id_ or uuid.uuid4()), "text": Toy.seal("Lunch"), "sender_key": w.key[w.ada],
+    return {"id": str(id_ or uuid.uuid4()), "text": Toy.seal("Lunch"), "sender_key_sha384": w.key[w.ada],
             "copies": copies or {"shown": "nobody"}, "people": [_person(w, p) for p in (w.ada, *invited)],
             "times": [[START, START + 3600, False]], **more}
 
@@ -155,7 +155,7 @@ def test_whose_open_pages_are_told_and_that_it_is_an_id_alone(r, monkeypatch):
 @pytest.mark.parametrize("change", [
     {"title": "Lunch"}, {"copies": {"shown": "nobody", "holder": "somebody"}},
     {"copies": {"shown": "nobody", "key": "x"}},
-    {"sender_key": "x"}, {"times": [[START, START + 3600]]}, {"times": [[START, 2 ** 70, False]]},
+    {"sender_key_sha384": "x"}, {"times": [[START, START + 3600]]}, {"times": [[START, 2 ** 70, False]]},
     {"times": [["1", START, False]]}, {"people": []}, {"people": "all"}, {"state": "cancelled"}, {"all_day": "yes"},
     {"months": [202713, 202713, 1]}, {"replaces": -1}, {"text": None}, {"id": "1"},
 ])
@@ -186,6 +186,7 @@ def test_who_can_open_it_is_said_first_and_named_by_every_write(r):
     assert status == 200 and said["available"] and said["saving"] is True
     assert [c["readers"] for c in said["readers"]["choices"]] == ["server", "nobody"]
     assert said["readers"]["proposed"] == "server" and said["readers"]["fewer"] == readers.FEWER
+    assert said["readers"]["own_labels"] == "Your own labels: only you."
     for copies, reason in (({}, "readers_not_named"), ({"shown": "somebody new"}, "readers_not_named"),
                            ({"shown": "server"}, "copy_needed"),
                            ({"shown": "server", "key": base64.b64encode(b"x" * 32).decode()}, "copy_does_not_fit")):
@@ -197,6 +198,19 @@ def test_who_can_open_it_is_said_first_and_named_by_every_write(r):
     assert r.ask(r.ada, "POST", "/calendar/events", body)[1]["reason"] == "readers_not_named"
     _made(r, copies={"shown": "server", "key": base64.b64encode(KEY).decode()})
     assert len(_rows(r, "item_key_copies")) == 1
+
+
+def test_how_many_coming_events_an_account_organises_is_an_administrators_to_ask(r):
+    _made(r, r.bob)
+    _made(r)
+    for who in (r.ada, r.bob):
+        assert r.ask(who, "GET", f"/calendar/of/{r.ada}")[0] == 403
+    with r.factory() as db:
+        db.query(m.User).filter(m.User.id == r.cyd).update({"role": m.RoleEnum.ADMIN})
+        db.commit()
+    assert r.ask(r.cyd, "GET", f"/calendar/of/{r.ada}") == (200, {"coming_with_others": 1})
+    for other in (r.bob, uuid.uuid4()):
+        assert r.ask(r.cyd, "GET", f"/calendar/of/{other}") == (200, {"coming_with_others": 0})
 
 
 def test_the_vaults_key_for_somebody_who_has_none(r):
@@ -240,7 +254,7 @@ def test_without_a_calendar_every_route_refuses(r):
                                           "pause_minutes": 0, "reminder_minutes": 0, "busy_shown": True})]
     named = {f"{method} {path.partition('?')[0].replace(id_, '{event_id}')}" for method, path, _body in tried}
     assert named == {f"{method} {route.path}" for route in calendar_router.router.routes for method in route.methods
-                     } - {"GET /calendar/config"}, "a route of the calendar this test does not try"
+                     } - {"GET /calendar/config", "GET /calendar/of/{user_id}"}, "a route of the calendar this test does not try"
     r.counted.clear()
     for method, path, body in tried:
         assert r.ask(r.ada, method, path, body)[0] == 403, (method, path)

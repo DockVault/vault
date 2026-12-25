@@ -17,6 +17,9 @@ on a second device is lost without a word.
 after any change. ``read``: the events it does not have, or has with another tag, whole, all as of one moment. So
 nothing has to be remembered about what was deleted, and a page that was away for a week asks the same as any other.
 
+**When an account is deleted** (``person_leaves``), what its person organised and others are in is not taken from them:
+what is still to come is cancelled, what has passed stays as it was.
+
 Functions take the request's session and commit; they raise CalendarError with a status and words for the person, and
 give back whose open pages to tell.
 """
@@ -31,6 +34,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
+from app.core import after_commit
 from app.core import calendar_format as cf
 from app.core import calendar_settings as cs
 from app.core import readers
@@ -51,11 +55,15 @@ MOST_INVITED_A_DAY = 500            # by one person
 WINDOW_DAYS = 62
 READ_AT_ONCE = 50
 INVITER_LOCK = 0x6361               # the class of an inviter's turn (app/core/one_at_a_time.py lists every class)
-READ_BYTES = 1024 * 1024            # of sealed text in one answer; one event always fits
+READ_BYTES = 1024 * 1024            # of one answer; one event always fits
+# What an event takes of an answer, about: itself with its key, and each person, time, answer and note beside its text.
+AN_EVENT, A_PERSON, A_TIME, AN_ANSWER, A_NOTE = 4096, 160, 32, 64, 3072
+WINDOW_BYTES = 100 * MOST_EVENTS    # of the ids and tags of a window
 
 NOT_FOUND = "Event not found."
 CHANGED = "This event was changed meanwhile. Nothing was saved."
 IS_CANCELLED = "This event was cancelled."
+NO_ORGANISER = "The organiser's account was deleted. Nobody can change this event or answer it any more."
 NOT_INVITED = "Some of these people cannot be invited. Take them out and save again."
 KEYS_CHANGED = "Somebody's encryption key is another one by now. Nothing was saved. Save again."
 NOT_A_TEXT = "This is not an event as the calendar page writes it. Nothing was saved."
@@ -188,15 +196,28 @@ def _people_of(db, event_id) -> Set[str]:
     return {str(row[0]) for row in db.query(CalendarPerson.user_id).filter(CalendarPerson.event_id == event_id)}
 
 
-def _keys_of(db, ids) -> Dict[uuid.UUID, str]:
-    """The SHA-384 of the encryption key of each of ``ids`` who has one."""
+def _points_of(db, ids) -> Dict[uuid.UUID, bytes]:
+    """The public encryption key (its point) of each of ``ids`` who has one."""
     from app.core.models import UserKeyPair
     from app.services import zk_key_proof
     found = {}
     for user_id, pem in db.query(UserKeyPair.user_id, UserKeyPair.public_key).filter(UserKeyPair.user_id.in_(ids)):
         with contextlib.suppress(zk_key_proof.MalformedProof):
-            found[user_id] = hashlib.sha384(zk_key_proof.public_point(pem)).hexdigest()
+            found[user_id] = zk_key_proof.public_point(pem)
     return found
+
+
+def _keys_of(db, ids) -> Dict[uuid.UUID, str]:
+    """The SHA-384 of the encryption key of each of ``ids`` who has one."""
+    return {id_: hashlib.sha384(point).hexdigest() for id_, point in _points_of(db, ids).items()}
+
+
+def _sender(db, user, named: str) -> str:
+    """The key ``user`` seals with now, for whoever opens what they sealed; it has to be the one their page named."""
+    point = _points_of(db, [user.id]).get(user.id)
+    if point is None or hashlib.sha384(point).hexdigest() != named:
+        raise CalendarError(409, KEYS_CHANGED, "keys_changed", people=[str(user.id)])
+    return base64.b64encode(point).decode("ascii")
 
 
 def _check_keys(db, wrapped: Mapping[uuid.UUID, Optional[Tuple[str, str]]]) -> None:
@@ -303,14 +324,13 @@ def _write(db, user, event, save: Save, *, scope: str) -> Done:
     gone = [id_ for id_ in standing if id_ not in save.people]
     _check_invited(db, user, new, scope)
     _check_keys(db, save.people)
-    if _keys_of(db, [user.id]).get(user.id) != save.sender_key:
-        raise CalendarError(409, KEYS_CHANGED, "keys_changed", people=[str(user.id)])
+    sender = _sender(db, user, save.sender_key)
     text = cf.text_of(cf.EVENT, save.text)
     before = [(t.starts_at, t.ends_at, t.left_out) for t in db.query(CalendarTime).filter(
         CalendarTime.event_id == event.id).order_by(CalendarTime.number)]
     if before != list(save.times) or (event.month_from, event.month_to) != months or event.all_day != save.all_day:
         event.asked_revision = event.revision
-    event.sealed_text, event.sender_key_sha384 = text, save.sender_key
+    event.sealed_text, event.sender_key = text, sender
     event.state, event.all_day, event.people_visible = save.state, save.all_day, save.people_visible
     event.month_from, event.month_to = months
     event.changed_at = datetime.utcnow()
@@ -361,7 +381,7 @@ def create(db, user, event_id, save: Save, *, scope: str, series=None, replaces:
     readers.check_new(cs.EVENT, save.shown.readers, person=user)
     if db.query(CalendarPerson).filter(CalendarPerson.user_id == user.id).count() >= MOST_EVENTS:
         raise CalendarError(422, f"Your calendar holds {MOST_EVENTS:,} events. Delete some first.", "full")
-    event = CalendarEvent(id=id_, organiser_id=user.id, revision=1, asked_revision=1, change_no=0,
+    event = CalendarEvent(id=id_, organiser_id=user.id, made_by=user.id, revision=1, asked_revision=1, change_no=0,
                           readers=save.shown.readers, series_id=series and _uuid(series), replaces=replaces)
     try:
         done = _write(db, user, event, save, scope=scope)
@@ -432,10 +452,21 @@ def cancel(db, user, event_id) -> Done:
 
 
 def delete(db, user, event_id) -> Done:
-    """The event and all that stood for one of its times are gone, for everybody."""
+    """The event and all that stood for one of its times are gone, for everybody. One whose organiser's account was
+    deleted is nobody's to delete: whoever is in it takes it out of their own calendar."""
     from app.core.models import CalendarEvent
     require(user)
-    event, _mine = _held(db, user, event_id, own=True)
+    event, mine = _held(db, user, event_id, own=False)
+    if event.organiser_id is None:
+        event.change_no += 1
+        db.delete(mine)
+        db.flush()
+        done = Done(event.id, _people_of(db, event.id) | {str(user.id)})
+        _clear(db)
+        db.commit()
+        return done
+    if event.organiser_id != user.id:
+        raise CalendarError(404, NOT_FOUND)
     tell = _people_of(db, event.id)
     if event.series_id is not None:
         db.query(CalendarEvent).filter(CalendarEvent.id == event.series_id).update(
@@ -449,6 +480,118 @@ def delete(db, user, event_id) -> Done:
     return done
 
 
+# --------------------------------------------------------------------------- an account goes
+
+def _now() -> datetime:
+    return datetime.utcnow().replace(microsecond=0)
+
+
+TOLD = "calendar_told"              # what app/core/after_commit.py calls the pages to be told once an account is gone
+
+
+def _has_people(event, other_than=None):
+    """A condition: somebody (but for ``other_than``) is in ``event``."""
+    from sqlalchemy import exists
+    from sqlalchemy.orm import aliased
+    from app.core.models import CalendarPerson
+    one = aliased(CalendarPerson)
+    in_it = exists().where(one.event_id == event.id)
+    return in_it if other_than is None else in_it.where(one.user_id != other_than)
+
+
+def _of(user_id):
+    """A condition: ``user_id`` organises the event or is in it."""
+    from sqlalchemy import exists, or_
+    from app.core.models import CalendarEvent, CalendarPerson
+    return or_(CalendarEvent.organiser_id == user_id,
+               exists().where(CalendarPerson.event_id == CalendarEvent.id, CalendarPerson.user_id == user_id))
+
+
+def _to_come(now: datetime):
+    """Two conditions on an event: something of it begins after ``now``, and something of it has begun. One that tells
+    only its months has begun when its first month is over, and is to come until its last one is."""
+    from sqlalchemy import and_, exists, not_, or_
+    from app.core.models import CalendarEvent, CalendarTime
+    timed = exists().where(CalendarTime.event_id == CalendarEvent.id)
+    comes = timed.where(CalendarTime.starts_at > now, CalendarTime.left_out.is_(False))
+    begun = timed.where(CalendarTime.starts_at <= now)
+    month = _month_of(now)
+    return (or_(comes, and_(not_(timed), CalendarEvent.month_to >= month)),
+            or_(begun, and_(not_(timed), CalendarEvent.month_from < month)))
+
+
+def coming_with_others(db, user_id) -> int:
+    """How many events ``user_id`` organises that others are in and that are not over: what whoever switches the
+    account off, or deletes it, should know. A series counts once."""
+    from app.core.models import CalendarEvent
+    comes, _begun = _to_come(_now())
+    return db.query(CalendarEvent.id).filter(
+        CalendarEvent.organiser_id == user_id, CalendarEvent.state != CANCELLED, comes,
+        _has_people(CalendarEvent, other_than=user_id)).count()
+
+
+def person_leaves(db, user_id) -> None:
+    """Called by whatever deletes an account, right before it does and in its transaction. Of the events the person
+    organised: those nobody else is in go; of the others, what is still to come is cancelled, and what has passed stays
+    as it was. The pages of everybody who was in an event with them are told after the commit.
+
+    The events are held first and the account's row after them, as every write here does; then nobody can add an event
+    of theirs any more, and those that came meanwhile are held as well."""
+    from app.core.models import CalendarEvent, CalendarPerson, User
+    for _ in range(2):
+        db.query(CalendarEvent.id).filter(_of(user_id)).order_by(
+            CalendarEvent.series_id.isnot(None), CalendarEvent.id).with_for_update(of=CalendarEvent).all()
+        db.query(User.id).filter(User.id == user_id).with_for_update(of=User).all()
+    now = _now()
+    tell = {str(row[0]) for row in db.query(CalendarPerson.user_id).filter(
+        CalendarPerson.user_id != user_id, CalendarPerson.event_id.in_(
+            db.query(CalendarEvent.id).filter(_of(user_id)))).distinct()}
+    comes, begun = _to_come(now)
+    theirs = db.query(CalendarEvent).filter(CalendarEvent.organiser_id == user_id)
+    open_ = theirs.filter(comes)
+    open_.filter(begun, CalendarEvent.state == PLANNED).update({"cancelled_from": now}, synchronize_session=False)
+    open_.filter(CalendarEvent.cancelled_from.is_(None)).update({"state": CANCELLED}, synchronize_session=False)
+    db.query(CalendarEvent).filter(_of(user_id)).update(
+        {CalendarEvent.change_no: CalendarEvent.change_no + 1}, synchronize_session=False)
+    db.query(CalendarPerson).filter(CalendarPerson.user_id == user_id).delete(synchronize_session=False)
+    theirs.update({"organiser_id": None}, synchronize_session=False)
+    _clear(db)
+    if tell:
+        after_commit.later(db, TOLD, tell)
+
+
+def _clear(db) -> None:
+    """Deletes the events without an organiser that nobody has anything of any more. Not only who is in it counts: an
+    event that stands for one time of a series says to the series' people that this time is not theirs, and a series
+    is what the events for its times belong to."""
+    from sqlalchemy import exists, not_
+    from sqlalchemy.orm import aliased
+    from app.core.models import CalendarEvent
+    one, series = aliased(CalendarEvent), aliased(CalendarEvent)
+    db.query(CalendarEvent).filter(
+        CalendarEvent.organiser_id.is_(None), not_(_has_people(CalendarEvent)),
+        not_(exists().where(one.series_id == CalendarEvent.id, _has_people(one))),
+        not_(exists().where(series.id == CalendarEvent.series_id, _has_people(series)))).delete(
+        synchronize_session=False)
+
+
+def nudge(user_ids: Iterable[str], event_id=None) -> None:
+    """The open pages of ``user_ids`` are told that ``event_id`` is another one, or, without one, that several are: its
+    id, nothing else. Best-effort: a page that hears nothing asks again when it is opened."""
+    import json
+    from app.core import socket_frames
+    try:
+        from app.api.api_server import _guarded_publish_many
+        frames = [{"type": "calendar", "event_id": str(event_id) if event_id else None, "owner_user_id": uid}
+                  for uid in sorted(user_ids)]
+        _guarded_publish_many(socket_frames.EVENTS_CHANNEL, [json.dumps(frame) for frame in frames])
+    except Exception as exc:  # noqa: BLE001 -- what was done stands
+        print(f"⚠ calendar nudge not published: {type(exc).__name__}")
+
+
+after_commit.handler(TOLD, lambda sets: nudge(set().union(*sets)))
+
+
 # --------------------------------------------------------------------------- what the invited do
 
 @_says_who_reads
@@ -460,6 +603,8 @@ def answer(db, user, event_id, revision: int, word: str, *, time_number: int = A
     event, mine = _held(db, user, event_id, own=False)
     if event.organiser_id == user.id:
         raise CalendarError(409, "This is your own event.", "own_event")
+    if event.organiser_id is None:
+        raise CalendarError(409, NO_ORGANISER, "no_organiser")
     if event.state == CANCELLED:
         raise CalendarError(409, IS_CANCELLED, "cancelled")
     if event.revision != revision:
@@ -475,14 +620,15 @@ def answer(db, user, event_id, revision: int, word: str, *, time_number: int = A
         db.add(row)
     mine.answer_no += 1
     row.answer, row.revision, row.number, row.answered_at = word, revision, mine.answer_no, datetime.utcnow()
-    text, who, key = None, None, None
+    text, who, key, sender = None, None, None, None
     if note is not None:
         readers.check_beside(note.shown.readers, standing=event.readers)
         if note.number != mine.answer_no:
             raise CalendarError(409, CHANGED, "changed")
         _check_keys(db, {event.organiser_id: note.organiser_key, user.id: note.own_key})
+        sender = _sender(db, user, note.own_key[1])
         text, who, key = cf.text_of(cf.NOTE, note.text), event.readers, note.shown.key
-    row.sealed_note, row.readers = text, who
+    row.sealed_note, row.readers, row.sender_key = text, who, sender
     row.sealed_organiser_key, row.organiser_key_sha384 = note.organiser_key if note else (None, None)
     row.sealed_own_key, row.own_key_sha384 = note.own_key if note else (None, None)
     event.change_no += 1
@@ -629,19 +775,42 @@ def read(db, user, ids: Sequence[str], *, scope: str) -> dict:
 
 
 def _read(db, user, ids, scope: str) -> dict:
-    from sqlalchemy import func
-    from app.core.models import CalendarEvent, CalendarPerson
-    mine = db.query(CalendarEvent.id, func.octet_length(CalendarEvent.sealed_text)
-                    if db.get_bind().dialect.name == "postgresql" else func.length(CalendarEvent.sealed_text)).join(
-        CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).filter(
-        CalendarPerson.user_id == user.id, CalendarEvent.id.in_(ids))
-    sizes = dict(row for row in mine.all())
+    sizes = _sizes(db, user, ids)
     now, more, taken = [], [], 0
     for id_ in ids:
         if id_ in sizes:
             taken += sizes[id_]
             (more if now and taken > READ_BYTES else now).append(id_)
     return {"events": _whole(db, user, now, scope), "more": [str(id_) for id_ in more]}
+
+
+def _sizes(db, user, ids) -> Dict[uuid.UUID, int]:
+    """About how many bytes of an answer each event of ``ids`` takes that ``user`` is in, from numbers the database
+    knows without reading the texts."""
+    from sqlalchemy import func
+    from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, CalendarTime
+    length = func.octet_length if db.get_bind().dialect.name == "postgresql" else func.length
+    sizes = {id_: AN_EVENT + text * 4 // 3 for id_, text in db.query(
+        CalendarEvent.id, length(CalendarEvent.sealed_text)).join(
+        CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).filter(
+        CalendarPerson.user_id == user.id, CalendarEvent.id.in_(ids))}
+    for table, each in ((CalendarPerson, A_PERSON), (CalendarTime, A_TIME), (CalendarAnswer, AN_ANSWER)):
+        for id_, count in db.query(table.event_id, func.count()).filter(table.event_id.in_(sizes)).group_by(
+                table.event_id):
+            sizes[id_] += count * each
+    for id_, count, text in db.query(CalendarAnswer.event_id, func.count(), func.sum(length(
+            CalendarAnswer.sealed_note))).filter(*_notes_for(user, sizes)).group_by(CalendarAnswer.event_id):
+        sizes[id_] += count * A_NOTE + text * 4 // 3
+    return sizes
+
+
+def _notes_for(user, ids) -> list:
+    """Conditions: the notes in the events ``ids`` that ``user`` may read, their own and those to them as organiser."""
+    from sqlalchemy import or_, select
+    from app.core.models import CalendarAnswer, CalendarEvent
+    return [CalendarAnswer.event_id.in_(ids), CalendarAnswer.sealed_note.isnot(None),
+            or_(CalendarAnswer.user_id == user.id, CalendarAnswer.event_id.in_(
+                select(CalendarEvent.id).where(CalendarEvent.organiser_id == user.id)))]
 
 
 def keys_from_the_vault(db, user, ids: Sequence[str]) -> List[dict]:
@@ -671,13 +840,20 @@ def _whole(db, user, ids, scope: str) -> List[dict]:
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, CalendarTime, User
     events = {e.id: e for e in db.query(CalendarEvent).filter(CalendarEvent.id.in_(ids))}
     people, times, answers, replaced = ({id_: [] for id_ in ids} for _ in range(4))
-    for row in db.query(CalendarPerson).filter(CalendarPerson.event_id.in_(ids)).order_by(CalendarPerson.added_at,
-                                                                                         CalendarPerson.user_id):
+    # Only the reader's own key is read, and only the notes for them: those of 200 people are megabytes.
+    own = {p.event_id: p for p in db.query(CalendarPerson).filter(
+        CalendarPerson.event_id.in_(ids), CalendarPerson.user_id == user.id)}
+    for row in db.query(CalendarPerson.event_id, CalendarPerson.user_id,
+                        CalendarPerson.sealed_key.isnot(None).label("has_key")).filter(
+            CalendarPerson.event_id.in_(ids)).order_by(CalendarPerson.added_at, CalendarPerson.user_id):
         people[row.event_id].append(row)
     for row in db.query(CalendarTime).filter(CalendarTime.event_id.in_(ids)).order_by(CalendarTime.number):
         times[row.event_id].append([_seconds(row.starts_at), _seconds(row.ends_at), row.left_out])
-    for row in db.query(CalendarAnswer).filter(CalendarAnswer.event_id.in_(ids)).order_by(CalendarAnswer.time_number):
-        answers[row.event_id].append(row)
+    notes = {(n.event_id, n.user_id, n.time_number): n for n in db.query(CalendarAnswer).filter(*_notes_for(user, ids))}
+    for row in db.query(CalendarAnswer.event_id, CalendarAnswer.user_id, CalendarAnswer.time_number,
+                        CalendarAnswer.answer, CalendarAnswer.revision, CalendarAnswer.number).filter(
+            CalendarAnswer.event_id.in_(ids)).order_by(CalendarAnswer.time_number):
+        answers[row.event_id].append((row, notes.get((row.event_id, row.user_id, row.time_number))))
     for series, number in db.query(CalendarEvent.series_id, CalendarEvent.replaces).filter(
             CalendarEvent.series_id.in_(ids)).order_by(CalendarEvent.replaces):
         replaced[series].append(number)
@@ -685,41 +861,44 @@ def _whole(db, user, ids, scope: str) -> List[dict]:
     named = contacts.names_shown(db, user, [str(i) for i in listed], contacts.policy(db), scope=scope)
     names = {id_: name if named is None or str(id_) in named or id_ == user.id else None
              for id_, name in db.query(User.id, User.username).filter(User.id.in_(listed))}
-    return [_event(user, events[id_], people[id_], times[id_], answers[id_], replaced[id_], names) for id_ in ids]
+    return [_event(user, events[id_], own[id_], people[id_], times[id_], answers[id_], replaced[id_], names)
+            for id_ in ids]
 
 
 def _seconds(moment: datetime) -> int:
     return int((moment - datetime(1970, 1, 1)).total_seconds())
 
 
-def _event(user, event, people, times, answers, replaced, names) -> dict:
+def _event(user, event, mine, people, times, answers, replaced, names) -> dict:
     """One event as ``user`` sees it. The others in it and what they answered: the organiser always, the invited where
     the organiser lets them; a note only its writer and the organiser, each with the key wrapped for them."""
     own = event.organiser_id == user.id
-    mine = next(row for row in people if row.user_id == user.id)
-    seen = {row.user_id for row in people} if own or event.people_visible else {user.id, event.organiser_id}
+    seen = {row.user_id for row in people} if own or event.people_visible else {user.id, event.made_by}
     said: Dict[uuid.UUID, list] = {}
-    for row in answers:
-        said.setdefault(row.user_id, []).append(_answer(user, own, row))
+    for row, note in answers:
+        said.setdefault(row.user_id, []).append(_answer(own, row, note))
     return {
         "id": str(event.id), "tag": _tag(event, mine), "revision": event.revision, "state": event.state,
         "asked_revision": event.asked_revision, "all_day": event.all_day, "own": own,
-        "organiser": str(event.organiser_id), "readers": event.readers, "people_visible": event.people_visible,
+        "organiser": str(event.made_by), "organiser_deleted": event.organiser_id is None,
+        "cancelled_from": _seconds(event.cancelled_from) if event.cancelled_from else None,
+        "readers": event.readers, "people_visible": event.people_visible,
         "series": str(event.series_id) if event.series_id else None, "replaces": event.replaces, "replaced": replaced,
-        "text": base64.b64encode(event.sealed_text).decode("ascii"), "sender_key": event.sender_key_sha384,
+        "text": base64.b64encode(event.sealed_text).decode("ascii"), "sender_key": event.sender_key,
         "key": mine.sealed_key, "key_sha384": mine.key_sha384, "key_revision": mine.key_revision,
         "times": times, "months": [event.month_from, event.month_to],
-        "people": [{"id": str(row.user_id), "name": names.get(row.user_id), "has_key": row.sealed_key is not None,
+        "people": [{"id": str(row.user_id), "name": names.get(row.user_id), "has_key": row.has_key,
                     "answers": said.get(row.user_id, [])} for row in people if row.user_id in seen],
-        "invited": len(people) - 1,
+        "invited": sum(row.user_id != event.made_by for row in people),
         "mine": {"shows_as": mine.shows_as, "reminder_minutes": mine.reminder_minutes, "answers": mine.answer_no},
         "changed_at": event.changed_at.isoformat() + "Z"}
 
 
-def _answer(user, own: bool, row) -> dict:
+def _answer(own: bool, row, note) -> dict:
     said = {"answer": row.answer, "time": row.time_number, "revision": row.revision, "number": row.number}
-    if row.sealed_note is not None and (own or row.user_id == user.id):
-        said["note"] = {"text": base64.b64encode(row.sealed_note).decode("ascii"), "readers": row.readers,
-                        "key": row.sealed_organiser_key if own else row.sealed_own_key,
-                        "key_sha384": row.organiser_key_sha384 if own else row.own_key_sha384}
+    if note is not None:
+        said["note"] = {"text": base64.b64encode(note.sealed_note).decode("ascii"), "readers": note.readers,
+                        "sender_key": note.sender_key,
+                        "key": note.sealed_organiser_key if own else note.sealed_own_key,
+                        "key_sha384": note.organiser_key_sha384 if own else note.own_key_sha384}
     return said

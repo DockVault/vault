@@ -10,7 +10,6 @@ out a key from its own copy, to whom and of which events (POST /calendar/keys).
 from __future__ import annotations
 
 import base64
-import json
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Dict, List, Literal, Optional, Tuple
@@ -69,7 +68,7 @@ People = Annotated[List[Person], Field(min_length=1, max_length=cal.MOST_PEOPLE)
 
 class Event(Body):
     text: StrictStr = Field(max_length=cf.MOST[cf.EVENT] // 3 * 4 + 4)
-    sender_key: Sha384
+    sender_key_sha384: Sha384
     copies: Copies = Copies()
     people: People
     times: List[Tuple[Seconds, Seconds, StrictBool]] = Field(default_factory=list, max_length=cal.MOST_TIMES)
@@ -79,7 +78,7 @@ class Event(Body):
     people_visible: StrictBool = True
 
     def save(self) -> cal.Save:
-        return cal.Save(text=self.text, sender_key=self.sender_key, shown=_shown(self.copies),
+        return cal.Save(text=self.text, sender_key=self.sender_key_sha384, shown=_shown(self.copies),
                         people=_wraps(self.people), times=[(_moment(a), _moment(b), out) for a, b, out in self.times],
                         months=self.months, state=self.state, all_day=self.all_day,
                         people_visible=self.people_visible)
@@ -190,15 +189,7 @@ def _charge(user, limits) -> None:
 
 
 def _told(done: cal.Done) -> dict:
-    """The open pages of everybody the write concerns are told that this event is another one: its id, nothing else.
-    Best-effort; a page that hears nothing asks again when it is opened."""
-    from app.core import socket_frames
-    try:
-        from app.api.api_server import _guarded_publish_many
-        frames = [{"type": "calendar", "event_id": str(done.id), "owner_user_id": uid} for uid in sorted(done.tell)]
-        _guarded_publish_many(socket_frames.EVENTS_CHANNEL, [json.dumps(frame) for frame in frames])
-    except Exception as exc:  # noqa: BLE001 -- the write stands
-        print(f"⚠ calendar nudge not published: {type(exc).__name__}")
+    cal.nudge(done.tell, done.id)
     return {"id": str(done.id)}
 
 
@@ -213,7 +204,7 @@ def calendar_config(current_user: User = Depends(get_current_user)):
     if why is not None:
         return {"available": False, "reason": why}
     return {"available": True, "reason": None, "me": str(current_user.id), "saving": cf.READY,
-            "readers": readers.for_page(calendar_settings.EVENT, current_user),
+            "readers": {**readers.for_page(calendar_settings.EVENT, current_user), "own_labels": readers.OWN_LABELS},
             "limits": {"people": cal.MOST_PEOPLE, "times": cal.MOST_TIMES, "vote_times": cal.MOST_VOTE_TIMES,
                        "years_ahead": cal.MOST_YEARS_AHEAD, "window_days": cal.WINDOW_DAYS,
                        "read_at_once": cal.READ_AT_ONCE}}
@@ -281,6 +272,25 @@ def cancel_event(event_id: uuid.UUID, current_user: User = Depends(get_current_u
 def delete_event(event_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The event is gone, for everybody in it."""
     return _told(_run(db, current_user, SAVE_LIMIT, lambda: cal.delete(db, current_user, event_id)))
+
+
+@router.get("/calendar/of/{user_id}")
+def coming_events_of(user_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """For whoever is about to switch an account off or delete it: how many coming events with others it organises. A
+    number, and nothing of the events."""
+    from app.api.api_server import _admin_or_403
+    _admin_or_403(db, current_user, interactive=True)
+    return {"coming_with_others": cal.coming_with_others(db, user_id)}
+
+
+@router.get("/calendar/of/{user_id}")
+def coming_events_of(user_id: uuid.UUID, current_user: User = Depends(get_current_user),
+                     db: Session = Depends(get_db)):
+    """For whoever is about to switch an account off or delete it: how many coming events with others it organises. A
+    number, and nothing of the events."""
+    from app.api.api_server import _admin_or_403
+    _admin_or_403(db, current_user, interactive=True)
+    return {"coming_with_others": cal.coming_with_others(db, user_id)}
 
 
 # --------------------------------------------------------------------------- the invited, and one's own

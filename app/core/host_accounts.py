@@ -1002,9 +1002,11 @@ def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True, not_a
         # files. The vaults trigger refuses a held vault's deletion as its statement runs.
         service.delete_vaults_rows_at_once(owned, getattr(by, "username", None))
         no_key_came_meanwhile(db, user_id)
-        from app.core import rollback_markers
+        from app.core import calendar, rollback_markers
         # The database's cascade deletes the account's member rows, which may leave a vault with no version-2 wrap.
         rollback_markers.mark(db, rollback_markers.PQ_ONLY_VAULTS)
+        # What they organised and others are in is cancelled, not taken from them.
+        calendar.person_leaves(db, user_id)
         db.delete(user)
         db.commit()
     except Exception as exc:
