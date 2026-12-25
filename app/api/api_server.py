@@ -129,8 +129,10 @@ from app.core.upload_chunk_crypto import (
 )
 from app.core.upload_attempt_header import HeadPeek, header_token_mismatch
 from app.core import durable_write
+from app.core import free_space
 from app.core import off_loop
 from app.core import upload_pieces
+from app.core import upload_room
 from app.core import vault_access
 from app.core import after_commit as _after_commit_work
 from app.services.download_stream import (
@@ -13128,7 +13130,6 @@ async def storage_stats(
     from app.core import kept_tables
     kept = kept_tables.totals(db)
     # The free space the storage volume keeps (app/core/free_space.py): 0 when it is off or cannot be judged.
-    from app.core import free_space
     room = free_space.room()
     return {
         "total": total,
@@ -23153,6 +23154,29 @@ def _tell_receiver_owner(db, request, receiver, owner, vault, file) -> None:
         pass
 
 
+# What the sender on an upload link is told when the storage volume has no room (507): nothing of the server's disk.
+_LINK_HAS_NO_ROOM = ("This vault cannot take a file of this size at the moment. "
+                     "Please tell the person who sent you this link.")
+
+
+def _tell_owner_of_no_room(receiver_id, owner_id, label) -> None:
+    """The owner of an upload link learns that it could not take a file, and why: one notice a day per link."""
+    _notify_users(
+        [owner_id], "receiver_no_room", f"{label or 'An upload link'} could not take a file",
+        "The vault's storage is nearly full. An administrator has to make room before a file of that size can be sent.",
+        target="#uploadlinks/drops", once=True,
+        dedup_prefix=f"receiver_no_room:{receiver_id}:{datetime.utcnow().strftime('%Y%m%d')}")
+
+
+def _link_has_no_room(receiver, owner, audit) -> HTTPException:
+    """The refusal of an upload the storage volume has no room to finish, before any of it is sent. The audit log says
+    why, for the administrators."""
+    receiver_id, owner_id, label = receiver.id, owner.id, receiver.label
+    audit("failure", reason="storage_nearly_full", link_id=receiver_id)
+    _tell_owner_of_no_room(receiver_id, owner_id, label)
+    return _disk_full_refusal(_LINK_HAS_NO_ROOM)
+
+
 class _AdmittedReceiver(NamedTuple):
     """An upload link every gate let through (_receiver_admit): its row, its vault, the vault's owner, the stored proof
     that the link's PIN or password was given (None for a link without one), the address that asked, and the audit of
@@ -23282,7 +23306,8 @@ def _receiver_open_session(admitted: _AdmittedReceiver, db, filename: Optional[s
     _refuse_over_owner_storage(db, vault, size, None,
                                anonymous_detail="This upload would exceed the link's remaining space.")
     _enforce_deployment_storage_quota(db, size)
-    _enforce_free_space(size)
+    if upload_room.short_of(db, size) is not None:
+        raise _link_has_no_room(receiver, owner, _audit)
 
     # Bound concurrent open anon sessions per receiver (transient-buffer DoS bound).
     now = datetime.utcnow()
@@ -23461,7 +23486,8 @@ async def _receiver_store_piece(token: str, session_id, chunk_index: int, stream
         if clen is not None and clen > remaining:
             raise HTTPException(status_code=413, detail="Chunk data exceeds the declared upload size")
     # A chunk is staged on the storage volume: refused while it would leave less than the free space the volume keeps.
-    _enforce_free_space(remaining)
+    if free_space.short_of(remaining) is not None:
+        raise _disk_full_refusal(_LINK_HAS_NO_ROOM)
 
     tmp_path = sdir / f".chunk_{chunk_index:06d}.{uuid.uuid4().hex}.part"
     # ---- THE BOUNDARY: no connection is held while the client sends. ----
@@ -23607,6 +23633,7 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
         # Kept apart from their rows, which a deletion of the vault takes away while the file is written: what a
         # failure gives back and removes below must not need them.
         receiver_id, vault_id, pieces = receiver.id, vault.id, session.total_chunks
+        owner_id, link_name = owner.id, receiver.label
         sdir = _upload_session_dir(vault_service, str(session.id))
         present = await off_loop.run_to_end(_received_chunk_indices, sdir)
         missing = [i for i in range(session.total_chunks) if i not in present]
@@ -23637,10 +23664,10 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
         @said_when_its_vault_went(db, vault_id)
         def _assemble():
             nonlocal file_info
-            file_info, stream_ctx = vault_service.upload_file_streaming(
-                vault_id=vault.id, file_name=fname, user=owner, folder_id=None,
-                mime_type=session.mime_type, file_id=None)
             try:
+                file_info, stream_ctx = vault_service.upload_file_streaming(
+                    vault_id=vault.id, file_name=fname, user=owner, folder_id=None,
+                    mime_type=session.mime_type, file_id=None)
                 with stream_ctx as ctx:
                     for i in range(session.total_chunks):
                         for buf in open_staged_chunk(sdir / f"chunk_{i:06d}", session.id, i):
@@ -23743,6 +23770,16 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
                 pass
             _tell_receiver_owner(db, request, receiver, owner, vault, stored)
 
+        def _say_it_found_no_room():
+            """Why, to the owner of the link (a notice) and the administrators (the audit log), not to the sender."""
+            with contextlib.suppress(Exception):
+                db.rollback()
+                audit_logger.log_action(
+                    action='receiver_upload_complete', status='failure', user=None,
+                    resource_type='receiver', resource_id=str(receiver_id),
+                    details={'reason': 'storage_nearly_full', **({'via': via} if via else {})}, ip_address=client_ip)
+            _tell_owner_of_no_room(receiver_id, owner_id, link_name)
+
         # A finish that fails gives its reservation back with its binding (_receiver_refund_upload), and on any other
         # error marks its session failed (fail_chunk_session): off the event loop, under this finish's slot still, as
         # after a commit (_store), and the error is answered once they have ended. The refund writes the
@@ -23751,8 +23788,14 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
         try:
             final_checksum, final_size = await off_loop.run_to_end_on_session(db, _assemble)
             await off_loop.run_to_end_on_session(db, _store, final_checksum, final_size)
-        except HTTPException:
+        except HTTPException as refused:
             await _remove_orphan_blob()
+            if refused.status_code == status.HTTP_507_INSUFFICIENT_STORAGE:
+                # The server has no room just now, which says nothing against what was sent. The upload stays, with
+                # its parts and the space it holds on the link, for the finish asked again; the sweep ends it when
+                # nobody asks.
+                await off_loop.run_to_end_on_session(db, _say_it_found_no_room)
+                raise
             await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver_id, session_id,
                                                  declared)
             try:
@@ -23773,6 +23816,9 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
         except Exception as e:
             await _remove_orphan_blob()
+            if free_space.is_full(e):               # the database's disk: as the storage volume's, above
+                await off_loop.run_to_end_on_session(db, _say_it_found_no_room)
+                raise _disk_full_refusal(_LINK_HAS_NO_ROOM) from e
             await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver_id, session_id,
                                                  declared)
             left = await off_loop.run_to_end_on_session(db, _upload_row, db, session_id)
@@ -25624,10 +25670,17 @@ def _enforce_free_space(additional_bytes: int) -> None:
     free space it keeps (MIN_FREE_SPACE_GB, app/core/free_space.py): 507, with the free space and the floor. Asked
     before a byte is written: once they are on the disk, the volume's own free space counts them (the guard as they
     are written, and the check as the row is written)."""
-    from app.core import free_space
     short = free_space.short_of(additional_bytes)
     if short is not None:
         raise _disk_full_refusal(free_space.refusal_text(short))
+
+
+def _enforce_room_to_the_end(db, size: int, **how) -> None:
+    """Refuse, before anything of it is sent, an upload in pieces the storage volume has no room to finish, beside those
+    at work (app/core/upload_room.py, short_of, which ``how`` goes to): 507."""
+    short = upload_room.short_of(db, size, **how)
+    if short is not None:
+        raise _disk_full_refusal(upload_room.refusal_text(short))
 
 
 def _disk_full_refusal(text: str) -> HTTPException:
@@ -25648,10 +25701,11 @@ def _no_room(refused: StorageLimitExceeded, vault_detail: str, *, anonymous: boo
     `vault_detail` for the vault's size limit (each upload path words its own); a 507 for a storage volume left
     with less than the free space it keeps (refused as the file was written or stored). Over the vault owner's
     storage limit or file size (app/core/account_limits.py) the sentence finalize gave, in the sender's terms; an
-    upload link's sender (``anonymous``) is told nothing of the owner: `vault_detail`, or that the file is larger
-    than the vault takes (no number: the owner's file size is the owner's)."""
+    upload link's sender (``anonymous``) is told nothing of the server's disk (_LINK_HAS_NO_ROOM) nor of the owner:
+    `vault_detail`, or that the file is larger than the vault takes (no number: the owner's file size is the
+    owner's)."""
     if refused.kind == 'disk':
-        return _disk_full_refusal(str(refused))
+        return _disk_full_refusal(_LINK_HAS_NO_ROOM if anonymous else str(refused))
     if refused.kind == 'deployment':
         return _deployment_storage_refusal(refused.used, refused.cap)
     if refused.kind == 'file_size':
@@ -31177,7 +31231,6 @@ async def init_chunked_upload(
         raise HTTPException(status_code=413, detail="File would exceed the vault size limit")
     _refuse_over_owner_storage(db, vault, body.total_size, current_user)   # the owner's storage limit
     _enforce_deployment_storage_quota(db, body.total_size)   # deployment-wide stored-bytes limit
-    _enforce_free_space(body.total_size)                     # the free space the storage volume keeps
 
     folder_uuid = None
     if body.folder_id:
@@ -31305,6 +31358,7 @@ async def init_chunked_upload(
                 "message": ("An earlier attempt at this file is still in progress. Resume "
                             "that one, or discard it before starting again."),
             })
+        _enforce_room_to_the_end(db, body.total_size, received=session.bytes_received or 0, besides=session.id)
         # Continuing: take the name back (a pause may have outlasted the lock), unless another
         # member's upload, or an SFTP upload, has it now.
         if not is_zk and body.file_name:
@@ -31390,6 +31444,7 @@ async def init_chunked_upload(
                 or db.query(RetiredObjectId.id).filter(
                     RetiredObjectId.id == body.file_id).first()):
             raise HTTPException(status_code=409, detail="File id already in use")
+        _enforce_room_to_the_end(db, body.total_size)
         # Pre-assign the session id: it keys the per-object name seal below, and
         # ChunkedUploadSession.id defaults at flush (None at construction), so the seal cannot be
         # computed after the fact.
@@ -31995,15 +32050,15 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
     @said_when_its_vault_went(db, vault_id)
     def _assemble():
         nonlocal file_info
-        file_info, stream_ctx = vault_service.upload_file_streaming(
-            vault_id=vault_id,
-            file_name=session.filename if not is_zk else '(encrypted)',
-            user=current_user,
-            folder_id=folder_uuid,
-            mime_type=session.mime_type,
-            file_id=client_file_id,
-        )
         try:
+            file_info, stream_ctx = vault_service.upload_file_streaming(
+                vault_id=vault_id,
+                file_name=session.filename if not is_zk else '(encrypted)',
+                user=current_user,
+                folder_id=folder_uuid,
+                mime_type=session.mime_type,
+                file_id=client_file_id,
+            )
             with stream_ctx as ctx:
                 for i in range(session.total_chunks):
                     # Each staged chunk was sealed on arrival; unseal it in order (memory-bounded,
@@ -32014,7 +32069,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
                             ctx.write_chunk(buf)
                 return ctx.get_checksum(), ctx.get_total_size()
         except StorageLimitExceeded as refused:
-            # The storage volume reached the free space it keeps as the file was written (the context has
+            # The storage volume reached the free space it keeps, or its end, as the file was written (the context has
             # removed it): answered as a refusal at the finish is. The staged chunks stay, for a retry.
             raise _no_room(refused, "File would exceed the vault size limit") from None
 
@@ -32229,6 +32284,10 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
             # Another write held the vault for longer than this one waits. Nothing was stored and nothing is wrong with
             # what was sent: it stays, and the finish is asked again in a moment (the web app does so by itself).
             raise _busy_try_again() from e
+        if free_space.is_full(e):
+            # The database's disk is full: nothing is wrong with what was sent. It stays, for the finish asked again
+            # once there is room, as when the storage volume has none (_assemble).
+            raise _disk_full_refusal(free_space.FULL_TEXT) from e
         # Genuine finalize failure: fail the session and clear its plaintext name/MIME + staged
         # chunks now, rather than leaving the plaintext name + chunks on disk until the TTL sweep.
         _release_web_upload_name(vault_id, _lock_folders, _lock_name, _lock_session)

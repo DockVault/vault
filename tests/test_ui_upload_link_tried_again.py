@@ -90,6 +90,17 @@ def test_a_busy_server_at_the_end_is_asked_again_for_the_end_alone(page: Page, t
     assert link.opened == 1 and link.asked[-2:] == [("s1", "complete")] * 2 and len(link.asked) == 5
 
 
+def test_a_server_with_no_room_at_the_end_is_asked_again_for_the_end_alone(page: Page, tmp_path):
+    """Whose room it is, and how much is left, is not the sender's to know. Mutation: no word for a 507: caught."""
+    link = _begin(page, tmp_path, complete=[(507, {"detail": "The server's storage is full."}), 200])
+    row = page.locator("#files")
+    expect(row).to_contain_text("This vault cannot take a file of this size at the moment.", timeout=15000)
+    expect(row).to_contain_text("Your file is sent")
+    expect(row).not_to_contain_text("storage")
+    _press_again(page)
+    assert link.opened == 1 and link.asked[-2:] == [("s1", "complete")] * 2 and len(link.asked) == 5
+
+
 def test_a_missing_part_has_every_part_sent_again(page: Page, tmp_path):
     missing = (409, {"detail": {"error": "incomplete", "message": "1 chunk(s) still missing"}})
     link = _begin(page, tmp_path, complete=[missing, 200])

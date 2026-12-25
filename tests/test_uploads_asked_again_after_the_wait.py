@@ -148,7 +148,7 @@ class _World:
         def resolve(db, token, session_id):
             if ask("link"):
                 return None
-            receiver = SimpleNamespace(id=uuid.uuid4())
+            receiver = SimpleNamespace(id=uuid.uuid4(), label="a link")
             vault = SimpleNamespace(id=world.vault_id, type="standard")
             return receiver, world.upload_session(), vault, SimpleNamespace(id=uuid.uuid4(), username="owner")
         monkeypatch.setattr(S, "_receiver_resolve_session", resolve)

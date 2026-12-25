@@ -454,17 +454,22 @@ def test_a_refusal_that_reaches_the_applications_handler_is_507(volume):
 @pytest.mark.parametrize("endpoint", ["signed in", "upload link"])
 def test_a_chunk_the_volume_has_no_room_for_is_refused_before_its_body_is_read(volume, tmp_path, monkeypatch,
                                                                               endpoint):
-    """A chunked upload, signed in or through an upload link, is held to the floor at its start for its whole size,
+    """A chunked upload, signed in or through an upload link, is held to the floor at its start for all it needs,
     and each chunk again for its own: what other uploads (or a legal hold) took since the start is not there to stage
-    it on. Refused 507 with the floor's words, before its body is read: nothing staged. With room, the same chunk is
-    staged, so the refusal is the floor's."""
+    it on. Refused 507, before its body is read: nothing staged. Signed in with the floor's words; the sender on a link
+    is told nothing of the disk. With room, the same chunk is staged, so the refusal is the floor's."""
     from fastapi import HTTPException
+    from app.api import api_server as api
     from _chunk_endpoints import ChunkWorld, SIZE, send_chunk
     world = ChunkWorld(monkeypatch, tmp_path)
     volume["free"] = 5 * GIB + SIZE - 1                      # floor 5 GB: staging it would leave one byte less
     answer, body = send_chunk(world, endpoint)
     assert isinstance(answer, HTTPException) and answer.status_code == 507, answer
-    assert answer.detail.startswith("The server's storage is nearly full: ") and "MIN_FREE_SPACE_GB" in answer.detail
+    if endpoint == "upload link":
+        assert answer.detail == api._LINK_HAS_NO_ROOM
+    else:
+        assert answer.detail.startswith("The server's storage is nearly full: ")
+        assert "MIN_FREE_SPACE_GB" in answer.detail
     assert not body.read, "the chunk's body was read before it was refused"
     assert world.staged() == []
     volume["free"] = 5 * GIB + SIZE                          # it leaves exactly the floor

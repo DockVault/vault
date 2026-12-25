@@ -170,6 +170,9 @@
     });
   }
 
+  // The server's disk has no room for a file (507): what was sent stays there for a while.
+  var NO_ROOM = "This vault cannot take a file of this size at the moment. Please tell the person who sent you this link.";
+
   function complete(sessionId) {
     return fetch("/receivers/" + encodeURIComponent(token) + "/upload-session/"
                  + encodeURIComponent(sessionId) + "/complete", {
@@ -214,6 +217,7 @@
       if (broke) { throw broke; }
       if (cr.status === 404) { q.sid = null; }
       if (!q.sid && goesOn) { return sendOne(q, position, count); }    // it ended meanwhile: from the start
+      if (cr.status === 507) { return notStored(q, NO_ROOM); }
       if (cr.status !== 200) { return notStored(q, "Failed while sending"); }
       var filePct = (q.at + 1) * 100 / total;
       setProgress(((position - 1) * 100 + filePct) / count);
@@ -231,6 +235,7 @@
       q.state = "sent";
       return "sent";
     }
+    if (fr.status === 507) { return notStored(q, NO_ROOM + " Your file is sent: trying again asks only for the last step."); }
     return notStored(q, fr.status === 409 ? await notFinalizedWhy(q, fr) : "Could not be finalized; try again");
   }
 
@@ -247,6 +252,7 @@
     if (resp.status === 429) { setState(q, "Too many attempts; wait and try again", "error"); return "failed"; }
     if (resp.status === 413) { setState(q, "Too large for this link", "error"); return "failed"; }
     if (resp.status === 404) { return "stop"; }
+    if (resp.status === 507) { setState(q, NO_ROOM, "error"); return "failed"; }
     if (resp.status !== 200) { setState(q, "Could not start", "error"); return "failed"; }
 
     var sess = await resp.json();
