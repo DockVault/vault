@@ -534,6 +534,51 @@ out([!!S.threads.get(C1).messages[0].deleted, S.asking.size]);
     assert out == [True, 0]
 
 
+@pytest.mark.parametrize("what", ["a new message", "a deletion"])
+def test_what_comes_while_a_chat_is_opened_is_asked_again_when_the_vault_is_too_busy_for_it(what):
+    """The first answer does not have it yet. Mutation: nobody told that it could not be read (follow): caught."""
+    new = what == "a new message"
+    out = _page("""
+await list(group(C1, 2, 6, 5, 1, { kind: 'direct' }));
+window_(C1);
+S.threads.delete(C1);
+let open_ = null, n = 0;
+const late = (it) => { n += 1; return n === 1 ? busy() : it; };
+vault = { 'messages/m6': () => late({ message: line(6, { text: null, deleted: true }) }),
+          'conversations/C1/messages': (path) => (path.includes('after=') ? late({ messages: [line(7)] })
+              : new Promise((yes) => { open_ = yes; })) };
+Chat._acts.loadThread(C1);
+await settle();
+if (%s) wrote(C1, 7);
+else on('dockvault:chat', { chat_event: 'update', conversation_id: C1, actor_id: 'p1', message_id: 'm6' });
+await settle();
+open_({ messages: [line(6)] });
+await rest();
+out([n, S.threads.get(C1).messages.map((m) => [m.seq, !!m.deleted]), S.asking.size]);
+""" % str(new).lower())
+    assert out == [2, [[6, False], [7, False]] if new else [[6, True]], 0]
+
+
+@pytest.mark.parametrize("refused", ["none", "the group", "its messages"])
+def test_what_one_did_to_a_group_elsewhere_stands_in_its_open_window(refused):
+    """The line about it, though the vault was too busy at first. Mutations: not read (onNudge, members), or not asked
+    again: caught, each."""
+    out = _page("""
+await list(group(C1, 9, 6, 6, 0));
+window_(C1);
+S.threads.get(C1).messages.push(line(6));
+let one = 0, more = 0;
+vault = { 'conversations/C1/messages': () => { more += 1; return '%s' === 'its messages' && more === 1 ? busy()
+              : { messages: [line(7)] }; },
+          'conversations/C1': () => { one += 1; return '%s' === 'the group' && one === 1 ? busy()
+              : { conversation: group(C1, 9, 7, 6, 0, { listed: true, title: 'New name' }) }; } };
+on('dockvault:chat', { chat_event: 'members', conversation_id: C1, actor_id: 'me', seq: 7 });
+await rest();
+out([S.threads.get(C1).messages.map((m) => m.seq), S.asking.size]);
+""" % (refused, refused))
+    assert out == [[6, 7], 0]
+
+
 def test_a_list_that_was_given_up_is_asked_for_when_somebody_comes_back():
     """Mutation: only the chats in view looked at (cameBack): caught."""
     out = _page("""

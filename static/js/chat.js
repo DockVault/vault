@@ -273,13 +273,16 @@
     }
 
     // What a change asks for of a conversation this page holds. While its first answer is still on its way, that comes
-    // after it, and nothing else waits for it (onNudge). False when it could not be read.
-    async function follow(id, read) {
+    // after it, and nothing else waits for it (onNudge). False when it could not be read; one that nothing waits for is
+    // asked again later.
+    async function follow(id, what, read) {
         if (!holds(id)) return true;
         const t = S.threads.get(id);
         const { loaded } = t;
         const done = read(t).then((ok) => ok !== false, () => false);
-        return loaded ? done : true;
+        if (loaded) return done;
+        done.then((ok) => { if (!ok && holds(id)) askSoon(id, later(1), what); });
+        return true;
     }
 
     // One message, asked for again. False when there was no answer.
@@ -574,7 +577,7 @@
     }
 
     function readChanged(id, what) {
-        return follow(id, async (t) => {
+        return follow(id, what, async (t) => {
             if (what === ALL) return loadThread(id, { changed: true });
             if (what === NEW) return loadThread(id, { after: lastSeq(id) });
             // Not alone in a conversation whose messages are not there yet.
@@ -1069,12 +1072,14 @@
             if (!conv(id) && !ev.actor_id) { refreshListSoon(); return; }
             const known = conv(id);
             const asked = ++S.asks;
+            let read = false;
             try {
                 const out = await api(`/chat/conversations/${encodeURIComponent(id)}`);
                 putConversation(out.conversation, asked);
                 if (!known && !mine) tellGroup(out.conversation, 'You were added to');
-                await follow(id, () => loadThread(id, { after: lastSeq(id) }));
+                read = await readChanged(id, NEW);
             } catch (e) { if (e && e.status === 404) forget(id); }
+            if (!read && conv(id)) askSoon(id, later(1), NEW);
             if (!inRoom) refreshListSoon();
         }
     }
