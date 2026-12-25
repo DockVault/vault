@@ -65,6 +65,8 @@ def test_the_picture_stands_where_the_times_are_and_says_them_in_words(opened): 
     block = _lane(page, "Ben Okafor").locator(".cal-find-busy").bounding_box()
     hour = lane["width"] / 10                                   # 08:00 to 18:00
     assert abs(block["x"] - lane["x"] - 4 * hour) < 2 and abs(block["width"] - 2.5 * hour) < 2
+    nine = page.locator(".cal-find-hours span").first.bounding_box()
+    assert nine["width"] > 20 and abs(nine["x"] + nine["width"] / 2 - lane["x"] - hour) < 2
     knob = page.get_by_role("slider").bounding_box()
     assert abs(knob["x"] - lane["x"] - 6.5 * hour) < 3 and abs(knob["width"] - 55 / 60 * hour) < 3
     assert page.locator(".cal-find-who small").all_inner_texts() == ["You", "Athens", "Lisbon, 2 h earlier",
@@ -179,6 +181,17 @@ def test_an_old_answer_never_goes_over_a_newer_one(opened):  # noqa: F811
     expect(page.get_by_role("button", name="Take Thu")).to_be_enabled()
 
 
+def test_the_clock_is_the_one_this_browser_has(opened):  # noqa: F811
+    page = opened(360, 640, locale="en-US")
+    show_find(page, PEOPLE, ANSWERS)
+    expect(page.get_by_role("button", name="Take Thu 2:30 PM")).to_be_visible()
+    expect(page.get_by_role("slider")).to_have_attribute("aria-valuetext", "Thu 2:30 PM to 3:25 PM")
+    expect(page.locator(".cal-find-hours span").first).to_have_text("9 AM")
+    for working in (True, False):
+        show_find(page, PEOPLE, ANSWERS, working=working)
+        assert page.evaluate(LOOK) == {"sideways": 0, "cut": [], "close": 0, "small": []}, working
+
+
 def test_when_nothing_suits_it_says_so(opened):  # noqa: F811
     page = opened()
     never = {**HABITS, "busy": [[at("2027-01-20", "00:00") // 1000, at("2027-02-10", "00:00") // 1000]]}
@@ -196,8 +209,9 @@ LOOK = """() => {
     const seen = (n) => n.checkVisibility() && n.getBoundingClientRect().width > 1;
     const cut = [...box.querySelectorAll('button, label, p, .cal-find-who *')]
         .filter((n) => seen(n) && n.scrollWidth > n.clientWidth + 1 && n.clientWidth).map((n) => n.textContent);
-    const hours = [...box.querySelectorAll('.cal-find-hours span')].filter(seen).map((n) => n.getBoundingClientRect());
-    const close = hours.filter((r, i) => i && r.left < hours[i - 1].right + 4).length;
+    const hours = [...box.querySelectorAll('.cal-find-hours span')].filter((n) => n.checkVisibility())
+        .map((n) => n.getBoundingClientRect());
+    const close = hours.filter((r, i) => r.height > 24 || (i && r.left < hours[i - 1].right + 4)).length;
     const small = innerWidth > 700 ? [] : [...box.querySelectorAll('button, select, input[type=date], .cal-find-check')]
         .filter((n) => n.getBoundingClientRect().height < 40).map((n) => n.textContent.slice(0, 20));
     return { sideways: document.documentElement.scrollWidth - innerWidth, cut, close, small };

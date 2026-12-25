@@ -12,7 +12,8 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[1]
 ZONE = "Europe/Athens"
 NOW = "2027-01-20T11:22"                # a Wednesday
-SCRIPTS = ("calendar_time.js", "calendar_views.js", "calendar_find.js")
+SCRIPTS = ("calendar_time.js", "calendar_views.js", "calendar_find.js",
+           "calendar_vote.js")
 
 
 def at(day: str, clock: str, zone: str = ZONE) -> int:
@@ -141,6 +142,23 @@ def show_find(page, people: list, answers: dict, now: str = NOW, skin: str = "v2
             vote: (what) => window.told.push(['vote', what]),
             ...options });
     }""", [people, answers, at(*now.split("T")), {"zone": ZONE, "me": "ana", "day": "2027-01-21", **options}])
+
+
+def show_vote(page, event: dict, now: str = NOW, skin: str = "v2", theme: str = "light", **options):
+    """Opens a vote. ``event``: as POST /calendar/read gives it. ``window.refuse`` makes the next save fail."""
+    page.route("**/*", _answer)
+    page.goto(f"http://calendar.test/?{skin}&{theme}")
+    page.wait_for_function("() => window.CalendarVote")
+    page.evaluate("""([event, now, options]) => {
+        window.told = [];
+        const save = (name) => async (...what) => {
+            window.told.push([name, ...what]);
+            await new Promise((done) => setTimeout(done, window.answerIn || 5));
+            if (window.refuse) throw new Error(window.refuse);
+        };
+        window.vote = CalendarVote.mount(document.getElementById('calendar-root'), {
+            event, now: () => now, vote: save('vote'), take: save('take'), ...options });
+    }""", [event, at(*now.split("T")), {"zone": ZONE, "me": "ana", **options}])
 
 
 def told(page, name: str) -> list:

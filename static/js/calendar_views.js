@@ -1131,5 +1131,12 @@
         };
     }
 
-    window.CalendarViews = Object.freeze({ mount, columns, placed, KINDS });
+    // For the calendar's other windows, so that a day and a time are written alike in all of them.
+    const words = Object.freeze({
+        dayText, icon,
+        clockText: (clock) => clockText(minuteOf(clock)),
+        hourText: (clock) => (HOURS12 ? format({ hour: 'numeric' }).format(minuteOf(clock) * 60000) : clock),
+    });
+
+    window.CalendarViews = Object.freeze({ mount, columns, placed, KINDS, words });
 }());

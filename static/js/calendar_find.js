@@ -132,8 +132,7 @@
         b.addEventListener('click', onClick);
         return b;
     }
-    const written = (day, how) => new Intl.DateTimeFormat(undefined, { ...how, timeZone: 'UTC' })
-        .format(new Date(`${day}T12:00:00Z`));
+    const words = () => window.CalendarViews.words;
     const long = (minutes) => (minutes % 60 ? `${minutes} minutes`
         : minutes === 60 ? '1 hour' : `${minutes / 60} hours`);
     const listed = (names) => (names.length < 3 ? names.join(' and ') : `${names.slice(0, 2).join(', ')} and ${
@@ -198,10 +197,8 @@
         root.replaceChildren(box);
 
         const nameOf = (who) => (s.people.find((p) => p.id === who) || {}).name || 'Somebody';
-        const timeText = (at) => {
-            const { day: on, clock } = T.local(at, o.zone);
-            return `${written(on, { weekday: 'short' })} ${clock}`;
-        };
+        const clockText = (at) => words().clockText(T.local(at, o.zone).clock);
+        const timeText = (at) => `${words().dayText(T.local(at, o.zone).day, { weekday: 'short' })} ${clockText(at)}`;
 
         // ---- asking ----
 
@@ -288,7 +285,7 @@
                 offered.append(b);
             }
             if (!s.found.length) {
-                const on = (which) => written(which, { day: 'numeric', month: 'long' });
+                const on = (which) => words().dayText(which, { day: 'numeric', month: 'long' });
                 offered.append(el('p', '', `No time suits everybody from ${on(s.window.first)} to ${
                     on(T.addDays(s.window.last, -1))}.`));
             }
@@ -311,9 +308,12 @@
             const lines = el('div', 'cal-find-lines');
             for (let m = b.first + 60; m < b.last; m += 60) {
                 const at = onDay(s.day, m, o.zone);
-                const rare = b.last - b.first > 720 ? 'cal-find-few' : 'cal-find-some';       // no room for each hour
-                const label = el('span', m % 180 ? rare : '', clockOf(m));
+                // Of a whole day not every hour has room for its name, and on a phone every third at most.
+                const whole = b.last - b.first > 720;
+                const rare = whole && m % 180 ? 'cal-find-few' : m % (whole ? 360 : 180) ? 'cal-find-some' : '';
+                const label = el('span', rare, words().hourText(clockOf(m)));
                 place(label, at, at);
+                label.style.width = '';
                 hours.append(label);
                 const line = el('i');
                 place(line, at, at);
@@ -348,7 +348,7 @@
             knob.setAttribute('aria-valuemin', '0');
             knob.setAttribute('aria-valuemax', String(steps));
             knob.setAttribute('aria-valuenow', String(Math.round((at - b.from) / STEP)));
-            knob.setAttribute('aria-valuetext', `${timeText(at)} to ${T.local(at + s.minutes * 60000, o.zone).clock}`);
+            knob.setAttribute('aria-valuetext', `${timeText(at)} to ${clockText(at + s.minutes * 60000)}`);
             const go = (step) => {
                 choose(b.from + Math.max(0, Math.min(steps, step)) * STEP, true);
                 draw();
@@ -388,8 +388,7 @@
                     if (!place(block, from, to)) continue;
                     row.append(block);
                     const begins = Math.max(from, b.from);
-                    said.push([begins, `${word} ${T.local(begins, o.zone).clock} to ${
-                        T.local(Math.min(to, b.to), o.zone).clock}`]);
+                    said.push([begins, `${word} ${clockText(begins)} to ${clockText(Math.min(to, b.to))}`]);
                 }
             };
             runs(one.off, 1, 'cal-find-off', 'outside working hours');
