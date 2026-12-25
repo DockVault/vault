@@ -553,6 +553,13 @@ const scenarios = {
                 { passphrase: [typed('old'), typed('new')] }, { opens: true }),
             from('it had not, and another passphrase is entered', { older: true, fault: lost('before') },
                 { passphrase: [typed('old'), typed('new')] }, { opens: true }),
+            // The vault is too busy for one step of it, once.
+            ...['/ecc/keys/register/challenge', '/ecc/keys/register'].map(route => from(`busy at ${route}`,
+                { older: true, fault(n, m, r) {
+                    if (r !== route || this.once) return null;
+                    this.once = true;
+                    return refusal(503, undefined, 'The vault is busy with this right now. Try again in a moment.');
+                } }, { passphrase: [typed('old'), typed('old')] }, { opens: true })),
             from('another tab made one', { older: true, fault(n, m, r) {
                 if (r !== '/ecc/keys/register' || this.pem) return null;
                 Object.assign(this, { pem: theirs.pem, text: theirs.text });

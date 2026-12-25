@@ -304,17 +304,19 @@ def test_a_busy_sign_in_check_at_the_load_signs_this_tab_out_with_the_servers_se
 
 # --------------------------------------------------------------------------- nothing waits and sends again by itself
 
-DECL = re.compile(r"^( *)(?:async )?function ([A-Za-z_$][\w$]*)\(", re.M)
+# A function of its own, or one kept under a name inside another: ``const name = async (...) => {``.
+DECL = re.compile(r"^( *)(?:(?:async )?function ([A-Za-z_$][\w$]*)\(|"
+                  r"const ([A-Za-z_$][\w$]*) = (?:async )?(?:\([^\n]*\)|[\w$]+) => \{$)", re.M)
 
 
 def _enclosing(code: str, at: int):
     """The function declared on a line of its own before `at` whose closing brace, on a line of its own at the
-    declaration's indent, comes after it: (name, body)."""
+    declaration's indent, comes after it, the innermost one: (name, body)."""
     best = None
     for m in DECL.finditer(code, 0, at):
         end = code.find("\n" + m.group(1) + "}", m.end())
         if end > at:
-            best = (m.group(2), code[m.start():end])
+            best = (m.group(2) or m.group(3), code[m.start():end])
     return best
 
 
@@ -326,7 +328,9 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     _fetchWhenFree, for an upload's requests and the reads of a vault with a password alone. The steps of an account's
     keys wait too, all in one place (afterTheWait), and so does what the page asks as it opens, before a sign-in, on a
     429 (askAgainWhenTold; brand.js, ask), ten times at most. No other 503 leads to a wait, and nothing after one
-    sends a request again unless the person asks for it."""
+    sends a request again, nor goes round a loop that does, unless the person asks for it. (What a function does with
+    an error that one inside it has judged is not read here: for the set-up of an account's key, which looks at what is
+    stored after any failure, test_zk_hybrid_page_js.py counts what is sent.)"""
     seen, resends = [], set()
     for path in sorted((ROOT / "static" / "js").glob("*.js")):
         code = strip_comments(path.read_text(encoding="utf-8"))
@@ -339,7 +343,8 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
             if m.group(1) == "503" and name != "_fetchWhenFree":
                 assert "setTimeout(" not in body and "setInterval(" not in body, (path.name, name)
                 after = body[body.index(m.group(0)):]
-                sends = [s.start() for s in re.finditer(rf"\b(?:fetch|apiRequest|{re.escape(name)})\(", after)]
+                sends = [s.start() for s in
+                         re.finditer(rf"\b(?:(?:fetch|apiRequest|{re.escape(name)})\(|continue\b)", after)]
                 if sends:
                     assert "showConfirm(" in after[:min(sends)], (path.name, name, after[:400])
     assert resends == {("app.js", "_pasteOne"), ("app.js", "_sendSignOut"), ("app.js", "_fetchWhenFree"),

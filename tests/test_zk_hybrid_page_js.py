@@ -169,6 +169,17 @@ def test_an_answer_that_never_comes_makes_no_second_key_and_no_wrong_passphrase(
     assert got["opensWith"] == [opens] and got["sent"] == sent
 
 
+@pytest.mark.parametrize("route, sent", [("/ecc/keys/register/challenge", 1), ("/ecc/keys/register", 2)])
+def test_a_busy_answer_to_the_account_keys_set_up_waits_for_the_person(page, route, sent):
+    """The vault's own words are shown, and nothing is sent again before the button is pressed again: then the same key
+    pair is. The page only looks, once, at whether the key is there. (mutations: go round the loop after a 503, or send
+    what is not stored again after the look -> red.)"""
+    got = page["setUp"][f"busy at {route}"]
+    assert (got["got"], got["steps"], got["told"]) == (
+        "done", [FIRST, FIRST, *LATER], ["The vault is busy with this right now. Try again in a moment."])
+    assert got["opensWith"] == ["old"] and got["sent"] == [sent, 1]
+
+
 NOT_KNOWN_ADDED = NOT_KNOWN.format("post-quantum", "added") + LOOKS_FIRST
 
 
