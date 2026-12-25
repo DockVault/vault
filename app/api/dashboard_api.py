@@ -189,6 +189,7 @@ async def get_recent_events(
     # (activity_events.hidden_view). What people named their devices: not for a temporary administrator of a personal
     # deployment (run_admins.details_shown).
     from app.core import run_admins
+    from app.core.addresses import address_to_show
     from app.services.activity_events import HIDDEN_LABEL, hidden_among
     hidden = hidden_among(db, current_user, events)
 
@@ -204,7 +205,7 @@ async def get_recent_events(
             "timestamp": event.timestamp.isoformat() if event.timestamp else None,
             "status": event.status,
             "details": run_admins.details_shown(current_user, event.action, told),
-            "ip_address": event.ip_address
+            "ip_address": address_to_show(event.ip_address)
         }
         for event, told in zip(events, details)
     ]

@@ -5,6 +5,7 @@ value in Redis, no line of a log, no notice, mail or export. This module is the 
 
 - :func:`address_for_record` (and :func:`current_address_for_record`, for the request being answered) is what may be
   written down. As shipped it is the address as given; with the setting it is None.
+- :func:`address_to_show` is what an answer may name of an address stored earlier.
 - :func:`throttle_subject` is what a count kept outside this process is kept under: the address as
   app/core/sign_in_lockout.py source_of writes it (an IPv6 one its /64), or, with the setting, a stand-in for it.
 - :func:`place_to_bind` and :func:`is_bound_to` are for what holds only for the place it was made from (a download
@@ -84,6 +85,12 @@ def current_address_for_record() -> Optional[str]:
         return None
     from app.core import net_utils
     return net_utils.current_client_ip()
+
+
+def address_to_show(stored):
+    """A stored address as an answer may name it: itself, or None in a vault that keeps no addresses, also while those
+    it stored before are still being taken out."""
+    return stored if keeps_addresses() else None
 
 
 def throttle_subject(address=None) -> str:

@@ -3428,6 +3428,9 @@
                         <!-- How long records are kept (static/js/settings-retention.js): each change is saved on its
                              own, with the password, never by "Save All Changes". -->
                         <div class="alert alert-info retention-banner mb-lg" id="retention-banner" role="status" hidden></div>
+                        <!-- In a vault told to keep no addresses (KEEP_NO_ADDRESSES in .env): said to everyone who opens
+                             the page, with the advanced settings shown or not. -->
+                        <div class="alert alert-info mb-lg" id="recording-no-addresses" role="status" hidden></div>
                         <div class="card mb-lg" id="retention-card">
                             <div class="card-header"><h3>How long records are kept</h3></div>
                             <div class="p-lg">
@@ -3504,8 +3507,6 @@
                                     events recorded from then on; rows already recorded keep what they recorded, unless
                                     the values recorded under earlier levels are removed (below).
                                 </p>
-                                <!-- In a vault told to keep no addresses (KEEP_NO_ADDRESSES in .env). -->
-                                <div class="alert alert-info mb-md" id="recording-no-addresses" role="status" hidden></div>
                                 <div id="recording-levels-presets" class="flex gap-sm mb-md" role="group" aria-label="Presets"></div>
                                 <div class="table-wrap">
                                     <table class="data-table" id="recording-levels-table" aria-label="Recording levels">

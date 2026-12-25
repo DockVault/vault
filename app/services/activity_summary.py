@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Dict, List, Optional, Tuple
 
-from app.core import audit_catalog
+from app.core import addresses, audit_catalog
 
 # range -> (buckets, bucket size in seconds)
 RANGES = {
@@ -374,7 +374,8 @@ def summarize(db, AuditLog, win: Window, filters: dict, since: Optional[datetime
         if block in apart and block in archived:
             apart[block] = list(apart[block]) + archived[block]
     band = shape(win, grouped, top("people", AuditLog.username, AuditLog.user_id.isnot(None)),
-                 top("addresses", func.coalesce(AuditLog.ip_address, AuditLog.recorded["ip"].as_string())),
+                 top("addresses", func.coalesce(AuditLog.ip_address, AuditLog.recorded["ip"].as_string()))
+                 if addresses.keeps_addresses() else [],
                  apart, from_ or since)
     if note is not None:
         band["archive"] = note

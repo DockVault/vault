@@ -21,8 +21,8 @@ from app.api import api_server as api  # noqa: E402
 from app.api import recording_levels_router as routes  # noqa: E402
 from app.core import address_removal, security_records, tripwire_expected  # noqa: E402
 from app.core.config import settings  # noqa: E402
-from app.core.models import RoleEnum, SystemSetting, User, UserEndpointPermission  # noqa: E402
-from app.services import activity_saved_searches  # noqa: E402
+from app.core.models import AuditLog, RoleEnum, SystemSetting, User, UserEndpointPermission  # noqa: E402
+from app.services import activity_events, activity_saved_searches  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -81,6 +81,37 @@ def test_no_search_and_no_rule_that_would_hold_one_is_stored(none_kept):
     if none_kept:
         with pytest.raises(tripwire_expected.Refused, match="keeps no addresses"):
             tripwire_expected.normalize_match(match)
+
+
+def test_an_address_still_stored_from_before_is_not_shown(none_kept):
+    """The audit log's are taken out within a day of the start; no answer names one meanwhile, and none can be asked
+    for. The four lists of events all go by the one function."""
+    row = AuditLog(id=uuid.uuid4(), action="login_success", status="success", ip_address=V4, details={})
+    shortened = AuditLog(id=uuid.uuid4(), action="login_success", status="success", details={},
+                         recorded={"ip": "203.0.113.0/24"})
+    assert activity_events.row_view(row)["ip_address"] == (None if none_kept else V4)
+    assert activity_events.row_view(shortened)["ip_address"] == (None if none_kept else "203.0.113.0/24")
+    assert api._audit_row_to_dict(row)["ip_address"] == (None if none_kept else V4)
+    engine = sa.create_engine("sqlite://")
+    AuditLog.__table__.create(engine)
+    with sessionmaker(bind=engine)() as session:
+        session.add(AuditLog(id=uuid.uuid4(), action="login_success", status="success"))
+        session.commit()
+        session.execute(sa.update(AuditLog).values(ip_address=V4))
+        session.commit()
+        found = activity_events.build_events_query(session.query(AuditLog), AuditLog, ip=V4)
+        assert found.count() == (0 if none_kept else 1)
+    engine.dispose()
+    for file in ("dashboard_api.py", "user_management_api.py"):
+        said = (ROOT / "app" / "api" / file).read_text(encoding="utf-8")
+        assert re.search(r"address_to_show\((event|log)\.ip_address\)", said), file
+
+
+def test_the_card_stands_where_the_advanced_settings_do_not_hide_it():
+    page = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    tab = page[page.index('id="settings-tab-records"'):]
+    assert tab.index('id="recording-no-addresses"') < tab.index("data-setting") and tab.index(
+        'id="recording-no-addresses"') < tab.index('class="card')
 
 
 def test_the_page_leaves_out_what_would_be_empty_and_says_so_once():

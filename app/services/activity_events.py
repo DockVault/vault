@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Iterable, List, Optional, Sequence, Tuple
 
-from app.core import audit_catalog
+from app.core import addresses, audit_catalog
 
 # A status choice, and the stored values it matches. "Failed" covers every spelling the code has used.
 STATUS_GROUPS = {
@@ -181,8 +181,8 @@ def build_events_query(q, AuditLog, *, categories: Sequence[str] = (), channels:
                              AuditLog.details["vault_id"].as_string() == vid))
 
     net = parse_ip_filter(ip)
-    if ip and net is None:
-        q = q.filter(false())                      # an unreadable IP filter matches nothing
+    if ip and (net is None or not addresses.keeps_addresses()):
+        q = q.filter(false())                      # an unreadable IP filter matches nothing, nor one where none is kept
     elif net is not None:
         if net.num_addresses == 1:
             full = AuditLog.ip_address == str(net.network_address)
@@ -546,7 +546,7 @@ def row_view(r) -> dict:
         "status": r.status,
         "channel": r.channel,
         # The address in full, or the network a shortened one is in (recorded.ip).
-        "ip_address": r.ip_address or recorded_value(r, "ip"),
+        "ip_address": addresses.address_to_show(r.ip_address or recorded_value(r, "ip")),
         # The recording policy the row was written under (app/core/audit_privacy.py): None for a row from an
         # earlier release, -1 for one recorded without its personal values.
         "privacy_version": getattr(r, "privacy_version", None),

@@ -21,7 +21,7 @@ from app.api.route import api_router
 from app.core.admin_power import acts_as_admin, holds_admin_role, is_admin_role
 from app.core.database import get_db
 from app.core.auth_offload import auth_offload_slot, run_offloaded
-from app.core import hash_slots, one_at_a_time
+from app.core import addresses, hash_slots, one_at_a_time
 from app.core.email_identity import email_in_use, normalize_email
 from app.core.last_admin import removes_last_admin, why_kept
 from app.core.models import User, TemporaryCredential, RoleEnum, AuditLog, ActiveSession
@@ -1273,7 +1273,7 @@ async def get_user_activity(
             id=log.id,
             action=log.action,
             details=told if isinstance(told, str) else str(told) if told else None,
-            ip_address=log.ip_address,
+            ip_address=addresses.address_to_show(log.ip_address),
             timestamp=log.timestamp,
             performed_by_username=log.username  # Use the username field from AuditLog
         ))

@@ -3599,7 +3599,7 @@ def _audit_row_to_dict(r, viewer=None):
         "action": r.action,
         "status": r.status,
         # In full, or the network a shortened address is in (app/core/audit_privacy.py).
-        "ip_address": r.ip_address or _recorded_value(r, "ip"),
+        "ip_address": addresses.address_to_show(r.ip_address or _recorded_value(r, "ip")),
         "resource_type": r.resource_type,
         "resource_id": r.resource_id,
         "details": run_admins.details_shown(viewer, r.action, r.details),
