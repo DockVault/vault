@@ -100,6 +100,32 @@ var DockVaultTab = (function () {
     return { keepFor: keepFor };
 })();
 
+// A browser remembers what is typed into a page with its tab, on the disk: after a sign-out too, and Chromium puts it
+// back by the order of the fields, so half a private note can come back as the message of a public link. A field that
+// says autocomplete="off", or one of a form that does, is not remembered. Firefox obeys the field alone. Chrome on
+// Android takes the keyboard's suggestions away from a field that says it itself, so there a text has only its form
+// say it. Which field is remembered and which is not: tests/test_what_the_browser_remembers.py.
+DockVaultTab.notKept = (function () {
+    'use strict';
+    var agent = String((typeof navigator !== 'undefined' && navigator.userAgent) || '');
+    var formAlone = /Android/.test(agent) && !/Firefox\//.test(agent);
+
+    // A text area a script makes, outside any form.
+    function notKept(field) {
+        field.setAttribute('form', 'not-kept');
+        if (!formAlone) field.setAttribute('autocomplete', 'off');
+    }
+    if (formAlone) {
+        document.addEventListener('DOMContentLoaded', function () {
+            document.querySelectorAll('textarea[autocomplete="off"]').forEach(function (field) {
+                var form = field.form;
+                if (form && form.getAttribute('autocomplete') === 'off') field.removeAttribute('autocomplete');
+            });
+        });
+    }
+    return notKept;
+})();
+
 (function () {
     'use strict';
     try {

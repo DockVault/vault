@@ -4175,6 +4175,7 @@
         const addr = fpSection('address', 'Address');
         const aInput = el('input', 'form-control act-mono');
         aInput.type = 'search';
+        aInput.autocomplete = 'off';
         aInput.id = 'act-fp-ip';
         aInput.maxLength = 64;
         aInput.placeholder = '203.0.113.7 or 203.0.113.0/24';

@@ -2886,6 +2886,9 @@ async function _whenSignInsAreTaken(send, wanted, said) {
     }
 }
 
+// The form of the texts the browser is not to keep (auth-boot.js, notKept): it is there for that alone.
+document.getElementById('not-kept')?.addEventListener('submit', (e) => { e.preventDefault(); });
+
 // Login
 document.getElementById('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();

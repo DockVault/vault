@@ -1651,6 +1651,7 @@
             this.input.rows = 1;
             this.input.placeholder = 'Write a message';
             this.input.setAttribute('aria-label', 'Message');
+            if (window.DockVaultTab) DockVaultTab.notKept(this.input);     // half a message is not the browser's to keep
             this.input.addEventListener('input', () => {
                 this.wrote();
                 if (this.id && this.input.value.trim() && !this.editing) typed(this.id);
@@ -4085,6 +4086,7 @@
         const input = el('input', 'chat-head-edit');
         input.value = c.title || '';
         input.maxLength = 80;
+        input.autocomplete = 'off';
         input.setAttribute('aria-label', 'Group name');
         node.replaceWith(input);
         input.focus();

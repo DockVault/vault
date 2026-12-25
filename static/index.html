@@ -61,7 +61,7 @@
          cached, so an expired/logged-out load never flashes the app shell, and stops
          the browser sending any form itself before app.js has bound the handlers. It
          must stay in <head>, before the first form. See static/js/auth-boot.js. -->
-    <script src="/static/js/auth-boot.js?v=20261222a" integrity="sha384-g0cL8M4ggrOB+fFEr9rZD+GxWUjs7Gjw7JdQUFWpv32jved8rAzLz7elSvjCyfOa"></script>
+    <script src="/static/js/auth-boot.js?v=20261222a" integrity="sha384-fhvpFTP1ICgbDeamsQKkQGvbD7XF2LuUZ9v/NOJLfVQL2jcMYsMFgdtP9371KZTK"></script>
     <!-- Branding boot: applies effective /branding (name, logo, favicon, theme colours)
          to the shell, pre-paint after the skin boot. See static/js/brand.js. -->
     <script src="/static/js/brand.js?v=20261126a" integrity="sha384-aTGNeKe66wOD70WJG7vorgR4wO890ETbi1sTH8ISmWjE9ur6Nq8yeSBJjxtp6Sig"></script>
@@ -321,6 +321,9 @@
     </div>
 
     <!-- Dashboard Screen -->
+    <!-- Text half written is the browser's to remember, with the tab, on the disk and after a sign-out: the texts of
+         this page are tied to this form, which says not to (static/js/auth-boot.js, notKept). It is never sent. -->
+    <form id="not-kept" method="post" autocomplete="off" hidden></form>
     <div id="dashboard-screen" class="screen">
         <nav class="navbar">
             <div class="navbar-brand">
@@ -1325,11 +1328,11 @@
                                 </div>
                                 <div class="form-group">
                                     <label for="rc-label">Label (only you see this)</label>
-                                    <input type="text" id="rc-label" class="form-control" maxlength="120" placeholder="e.g. Contract from Acme">
+                                    <input type="text" id="rc-label" autocomplete="off" class="form-control" maxlength="120" placeholder="e.g. Contract from Acme">
                                 </div>
                                 <div class="form-group">
                                     <label for="rc-message">Message on the upload page (optional)</label>
-                                    <textarea id="rc-message" class="form-control" rows="2" maxlength="500" placeholder="e.g. Please send the signed contract and the two invoices."></textarea>
+                                    <textarea id="rc-message" form="not-kept" autocomplete="off" class="form-control" rows="2" maxlength="500" placeholder="e.g. Please send the signed contract and the two invoices."></textarea>
                                     <small class="form-help">Plain text, up to 500 characters. Anyone who opens the link reads it.</small>
                                 </div>
                                 <div class="form-group">
@@ -1487,11 +1490,11 @@
                         <div class="modal-body">
                             <div class="form-group">
                                 <label for="note-editor-title-input">Title</label>
-                                <input type="text" id="note-editor-title-input" class="form-input" maxlength="255" placeholder="Note title">
+                                <input type="text" id="note-editor-title-input" autocomplete="off" class="form-input" maxlength="255" placeholder="Note title">
                             </div>
                             <div class="form-group">
                                 <label for="note-editor-body-input">Text</label>
-                                <textarea id="note-editor-body-input" class="form-textarea" rows="8" placeholder="Write your note…"></textarea>
+                                <textarea id="note-editor-body-input" form="not-kept" autocomplete="off" class="form-textarea" rows="8" placeholder="Write your note…"></textarea>
                             </div>
                         </div>
                         <div class="modal-footer">
@@ -1600,7 +1603,7 @@
                                 </div>
                                 <div class="form-group">
                                     <label for="note-public-message">Message on the page (optional)</label>
-                                    <textarea id="note-public-message" class="form-control" rows="2" maxlength="500" placeholder="e.g. Read this before our call."></textarea>
+                                    <textarea id="note-public-message" form="not-kept" autocomplete="off" class="form-control" rows="2" maxlength="500" placeholder="e.g. Read this before our call."></textarea>
                                     <small class="form-help">Plain text, up to 500 characters. Anyone who opens the link reads it.</small>
                                 </div>
                                 <div class="form-group">
@@ -1691,7 +1694,7 @@
                                 </div>
                                 <div class="form-group">
                                     <label for="pfl-message">Message on the page (optional)</label>
-                                    <textarea id="pfl-message" class="form-control" rows="2" maxlength="500" placeholder="e.g. The slides from Tuesday, as promised."></textarea>
+                                    <textarea id="pfl-message" form="not-kept" autocomplete="off" class="form-control" rows="2" maxlength="500" placeholder="e.g. The slides from Tuesday, as promised."></textarea>
                                     <small class="form-help">Plain text, up to 500 characters. Anyone who opens the link reads it.</small>
                                 </div>
                                 <div class="form-group">
@@ -2139,7 +2142,7 @@
                                 </div>
                                 <div data-setting="app_description" class="form-group">
                                     <label for="setting-app-description">Application Description</label>
-                                    <textarea id="setting-app-description" class="form-control" rows="3" placeholder="Secure file transfer and storage platform"></textarea>
+                                    <textarea id="setting-app-description" form="not-kept" autocomplete="off" class="form-control" rows="3" placeholder="Secure file transfer and storage platform"></textarea>
                                 </div>
                                 <div data-setting="max_file_size" class="form-group">
                                     <label for="setting-max-file-size">Max File Upload Size (MB)</label>
@@ -2586,7 +2589,7 @@
                                 </div>
 
                                 <div id="et-panes" class="et-panes et-view-code">
-                                    <textarea id="et-body" class="form-control et-code" spellcheck="false" placeholder="<p>Hi {{user.username}}</p>"></textarea>
+                                    <textarea id="et-body" form="not-kept" autocomplete="off" class="form-control et-code" spellcheck="false" placeholder="<p>Hi {{user.username}}</p>"></textarea>
                                     <iframe id="et-preview" class="et-render" sandbox="" title="Email preview"></iframe>
                                 </div>
                                 <div id="et-editor-msg" class="text-sm mt-sm" role="status" aria-live="polite"></div>
@@ -3544,7 +3547,7 @@
                                 </p>
                                 <div class="form-group">
                                     <label for="recording-notice-basis">Legal basis</label>
-                                    <textarea id="recording-notice-basis" class="form-control" rows="2" maxlength="1000"
+                                    <textarea id="recording-notice-basis" form="not-kept" autocomplete="off" class="form-control" rows="2" maxlength="1000"
                                               placeholder="e.g. our legitimate interest in keeping the service secure"></textarea>
                                 </div>
                                 <div class="form-group">
@@ -3642,7 +3645,7 @@
                             <h3>Create New Vault</h3>
                             <button class="close-modal-btn modal-close" aria-label="Close">×</button>
                         </div>
-                        <form id="create-vault-form" method="post">
+                        <form id="create-vault-form" autocomplete="off" method="post">
                             <div class="modal-body">
                                 <!-- The type comes first, so the form below it is laid out before anything is
                                      typed: switching the type changes only what follows the size field, and
@@ -3668,7 +3671,7 @@
                                 <small class="form-help" id="zk-unavailable-note" style="display:none;"></small>
                                 <div class="form-group">
                                     <label for="vault-name" id="vault-name-label">Vault Name</label>
-                                    <input type="text" id="vault-name" class="form-control" required>
+                                    <input type="text" id="vault-name" autocomplete="off" class="form-control" required>
                                     <!-- Always one line, so a type switch moves nothing below it; the text says
                                          where the name is readable for the chosen type. -->
                                     <small class="form-help" id="vault-name-zk-help">Readable by the server, which shows it to members.</small>
@@ -3678,7 +3681,7 @@
                                     <!-- One row by default so the dialog stays short enough to show its
                                          buttons; still a textarea, so newlines work and it can be
                                          dragged taller (see #create-vault-modal #vault-desc). -->
-                                    <textarea id="vault-desc" class="form-control" rows="1" maxlength="1000"></textarea>
+                                    <textarea id="vault-desc" autocomplete="off" class="form-control" rows="1" maxlength="1000"></textarea>
                                 </div>
                                 <div class="form-group">
                                     <label for="vault-size-gb">Maximum size (GB)</label>
@@ -3764,7 +3767,7 @@
                             <h3>Generate Temporary Credentials</h3>
                             <button class="close-modal-btn modal-close" aria-label="Close">×</button>
                         </div>
-                        <form id="generate-temp-creds-form" method="post">
+                        <form id="generate-temp-creds-form" autocomplete="off" method="post">
                             <div class="modal-body">
                                 <p class="text-secondary mb-md">
                                     Issue a temporary account credential — usable on the web, the API and SFTP. Choose how long it stays valid before it is deactivated.
@@ -3781,7 +3784,7 @@
                                 </div>
                                 <div class="form-group">
                                     <label for="temp-cred-note">Note <span class="text-tertiary">(optional)</span></label>
-                                    <textarea id="temp-cred-note" class="form-control" rows="2" maxlength="500" placeholder="Why is this credential being issued? e.g. Vendor X — Q3 audit files"></textarea>
+                                    <textarea id="temp-cred-note" autocomplete="off" class="form-control" rows="2" maxlength="500" placeholder="Why is this credential being issued? e.g. Vendor X — Q3 audit files"></textarea>
                                     <small class="form-help">Recorded with the credential so its purpose is clear later.</small>
                                 </div>
                                 <div class="form-group" id="tc-legacy-cancreate-group">
@@ -4288,7 +4291,7 @@
                                 <div class="us-section us-credential">
                                     <h4 class="us-section-title">SSH keys</h4>
                                     <div class="ssh-keys-list" data-user-id=""></div>
-                                    <form id="us-ssh-form" method="post" class="us-form" novalidate>
+                                    <form id="us-ssh-form" autocomplete="off" method="post" class="us-form" novalidate>
                                         <div class="form-group">
                                             <label for="us-ssh-name">Name of the key</label>
                                             <input type="text" id="us-ssh-name" class="ssh-key-name form-control" data-user-id="" placeholder="laptop" maxlength="100" autocomplete="off" aria-describedby="us-ssh-name-error">
@@ -4296,7 +4299,7 @@
                                         </div>
                                         <div class="form-group">
                                             <label for="us-ssh-public">Public key</label>
-                                            <textarea id="us-ssh-public" class="ssh-key-public form-control" data-user-id="" rows="2" placeholder="ssh-ed25519 AAAA… or ssh-rsa AAAA…" spellcheck="false" aria-describedby="us-ssh-public-error"></textarea>
+                                            <textarea id="us-ssh-public" autocomplete="off" class="ssh-key-public form-control" data-user-id="" rows="2" placeholder="ssh-ed25519 AAAA… or ssh-rsa AAAA…" spellcheck="false" aria-describedby="us-ssh-public-error"></textarea>
                                             <small class="us-field-error" id="us-ssh-public-error" role="alert" hidden></small>
                                         </div>
                                         <div class="us-form-error" id="us-ssh-error" role="alert" hidden></div>
@@ -4351,14 +4354,14 @@
                         <button class="close-modal-btn" data-modal="edit-vault-info-modal">×</button>
                     </div>
                     <div class="modal-body">
-                        <form id="edit-vault-info-form" method="post">
+                        <form id="edit-vault-info-form" autocomplete="off" method="post">
                             <div class="form-group">
                                 <label for="edit-vault-name">Vault Name *</label>
-                                <input type="text" id="edit-vault-name" class="form-control" required minlength="1" maxlength="255">
+                                <input type="text" id="edit-vault-name" autocomplete="off" class="form-control" required minlength="1" maxlength="255">
                             </div>
                             <div class="form-group">
                                 <label for="edit-vault-description">Description</label>
-                                <textarea id="edit-vault-description" class="form-control" rows="3" maxlength="1000"></textarea>
+                                <textarea id="edit-vault-description" autocomplete="off" class="form-control" rows="3" maxlength="1000"></textarea>
                             </div>
                             <div class="modal-footer">
                                 <button type="button" class="btn btn-secondary close-modal-btn" data-modal="edit-vault-info-modal">Cancel</button>
@@ -4489,17 +4492,17 @@
                         <h3 id="group-modal-title"><svg class="icon"><use href="#i-users"/></svg> New Group</h3>
                         <button class="close-modal-btn modal-close" aria-label="Close">×</button>
                     </div>
-                    <form id="group-form" method="post">
+                    <form id="group-form" autocomplete="off" method="post">
                         <div class="modal-body">
                             <input type="hidden" id="group-id">
                             <input type="hidden" id="group-color" value="">
                             <div class="form-group">
                                 <label for="group-name">Name *</label>
-                                <input type="text" id="group-name" class="form-control" required maxlength="120" placeholder="e.g. Engineering">
+                                <input type="text" id="group-name" autocomplete="off" class="form-control" required maxlength="120" placeholder="e.g. Engineering">
                             </div>
                             <div class="form-group">
                                 <label for="group-desc">Description</label>
-                                <textarea id="group-desc" class="form-control" rows="2"></textarea>
+                                <textarea id="group-desc" autocomplete="off" class="form-control" rows="2"></textarea>
                             </div>
                             <div class="form-group">
                                 <label for="group-parent">Parent department</label>
@@ -4786,7 +4789,7 @@
                         </div>
                         <div class="form-group">
                             <label for="et-send-addresses">Additional addresses (comma or newline separated)</label>
-                            <textarea id="et-send-addresses" class="form-control" rows="2" placeholder="someone@example.com"></textarea>
+                            <textarea id="et-send-addresses" form="not-kept" autocomplete="off" class="form-control" rows="2" placeholder="someone@example.com"></textarea>
                         </div>
                         <div id="et-send-results" class="text-sm" role="status" aria-live="polite"></div>
                     </div>
@@ -4836,7 +4839,7 @@
                             <label class="radio-row"><input type="radio" name="uc-action" value="overwrite" aria-describedby="uc-links-end"><span id="uc-replace-label">Replace the existing file</span></label>
                             <p id="uc-links-end" class="text-sm text-secondary" style="margin: 0 0 var(--space-xs) 23px;">If you replace a file, shares and links of the old one stop working.</p>
                             <label class="radio-row"><input type="radio" name="uc-action" value="rename"><span>Rename to:</span></label>
-                            <input type="text" id="uc-rename" class="form-control mt-xs" disabled aria-describedby="uc-error">
+                            <input type="text" id="uc-rename" autocomplete="off" class="form-control mt-xs" disabled aria-describedby="uc-error">
                             <p id="uc-error" class="alert alert-error mt-xs" role="alert" hidden></p>
                             <p id="uc-may-not" class="text-sm text-secondary mt-xs" hidden>You can add files here, but only somebody who may delete them can replace one.</p>
                         </div>
@@ -4966,19 +4969,19 @@
     <script src="/static/js/key-window.js?v=20261224a" integrity="sha384-4hIFTxm3Cb9OvG/Cd0PBKeVCeZn3pmKpUREvFKREJ/QsrBNDxmjNN2qVFZvPgzv7"></script>
     <script src="/static/js/key-set-up.js?v=20261224a" integrity="sha384-N49mj4F3vhx0LuzJs6g3jHRsj40uD8cgIXTK8m3gaecluMIbW/0XaWOlxBEXdwpw"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-W1pqbM2UIheU9f14vpRpYeCnKXWGDLVHzzJvIwoDvFNIe6ZDQKCnKkMpcU9izoob"></script>
-    <script src="/static/js/app.js?v=20261223b" integrity="sha384-XSviHqosOL18nJaqt0n7Li2VmSiD9/lyuBOMzw6CQ+iQ9otEo15N9jzadXX0uI00"></script>
+    <script src="/static/js/app.js?v=20261223b" integrity="sha384-LCZM8fh8sefttQ176xMiH2cDAtKIXtmTf8ub009fDgdWjQVSUqrXHuQ4T9ezop7r"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-OvONAqEgNTBgavIuIlTTMjl96GxVgLO7wC6ycs7fO+RZx98DRhQn4DKKCh/O/uCO"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-DUqhn9nhWsPN89Lx2qa/D4BYJ0XVyPNmVgVtOJCayocbXwwEVo6Bsa/VR92daPPn"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-/CkfjoNalTsrXa+pvfxTd0+N/r5L8CDpzferVSHQZa7kHc08codIt4R2NpX+JV+6"></script>
     <script src="/static/js/session-tabs.js?v=20261222a" integrity="sha384-Di/twMMV+vU5oRt6yM+aTXNV+QS3WOa24VbjtN+5z8dGOkFQOEsD31tdLhxKi/2+"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
-    <script src="/static/js/activity.js?v=20261222a" integrity="sha384-5VmxMT+LtDRLq/O2kSIzxkFlPrHc5f1r7LiAbzYEUNx/mq2p6xBsy45zauPhvN6n"></script>
+    <script src="/static/js/activity.js?v=20261222a" integrity="sha384-wGK7r80mYTmYQ1HV3LLbT3yrVgkhNFx5wac68owO+2mleo1DD8kQdh3jMjvfgt5a"></script>
     <script src="/static/js/audit-integrity.js?v=20261217a" integrity="sha384-8HWOiXMdxcpLe0OCBRvonGhTkhjmV0JrxFgwRcSg7lZiSSU86zQyZVEjClnYE/EK"></script>
     <script src="/static/js/activity-archive.js?v=20261108a" integrity="sha384-HPAY4ykY+X3lb7GG0JGubFxa0R/UViSsRms939g5JcLleB7+m23o6ZzTcL9Omt8D"></script>
     <script src="/static/js/settings-records.js?v=20261204a" integrity="sha384-TDRdcdEs2fJl+3nZlx4r9E6nJRrXzXgKI3Ii6TlGZ88cYXBrB5exmK5CGN8Hb/Uq"></script>
     <script src="/static/js/settings-retention.js?v=20261222a" integrity="sha384-TOcbt6Maz71QqZuRyKhzwkXsc31IVwD9UDGEi/V5q62oAKnMaTpxDeMwdyhR8nj0"></script>
-    <script src="/static/js/settings-signin.js?v=20261126c" integrity="sha384-I/XVEKMp4OYfW+xD00dCOhtf1uglh+oLx0/MDpvMeNPzVD22vOmOlfAlvx3eO/RV"></script>
-    <script src="/static/js/settings-sso.js?v=20261126b" integrity="sha384-0sdYzkkTBNBA8P8RobJNj3wZT04I5QAoubVSl1Fqc1SOgI553jni0FLeim5lDRx/"></script>
+    <script src="/static/js/settings-signin.js?v=20261126c" integrity="sha384-IOC6cR/LPhV6Tc17X91JV1A5Dm/cGyZpE8j8gXXEFALlY0GDI9+FEq+INUs2uszV"></script>
+    <script src="/static/js/settings-sso.js?v=20261126b" integrity="sha384-Up1Yn7PLl/Za6vGUnW00lc9rE6YPNyzRWLtFstHJ7LfyNMYV59YAITPbzLwUvR/X"></script>
     <script src="/static/js/settings-erase.js?v=20261108a" integrity="sha384-YWAN6sVpFSgq126oXQ+x4l66FOvU+nNUr69Wdkl21SniXPmNY8aj0mcbu+OtA/Vl"></script>
     <script src="/static/js/settings-removal.js?v=20261108a" integrity="sha384-rWoKCpwYWAjoOoyEFYSJidlxDznuwEXDMzwzLSIdc/q+J9iltCiUykcdCdjbURf0"></script>
     <script src="/static/js/settings-integrity.js?v=20261108a" integrity="sha384-KwrR8zy6bbZKSkrYTIrTS/5gTSla5S+aOnStl0P49rczTgP4hMD2O5tF7obi0+YX"></script>
@@ -4990,7 +4993,7 @@
     <script src="/static/js/account-pages.js?v=20261221a" integrity="sha384-YPGJ/shwUt6eagF3x8INJZjYM1JCk+7E46nhGCgrV3kWJY1f/RmFdy3F5iUSvmcF"></script>
     <!-- "Your account", its tabs and forms. -->
     <script src="/static/js/account-window.js?v=20261222a" integrity="sha384-HH3IC3BZjHTNccY+PnOawQp/Jq55FWTd2LFWjB4DLq1O0ZFytEh9z9gtJNMU+9i3"></script>
-    <script src="/static/js/compliance.js?v=20261223a" integrity="sha384-hoE0u+T5SS2u9WXCLcyP8EbuFyKHbCT1TdTElj7HgIGsvPNLSRHFlkT/7klRVU17"></script>
+    <script src="/static/js/compliance.js?v=20261223a" integrity="sha384-j+23Gn/miVhPvlHgSrltbazddE2CsHwKofePwNbmpkl6iIHvO4AGwQg0+mu1rwnw"></script>
     <script src="/static/js/settings-decoys.js?v=20261217a" integrity="sha384-bg1gVx4sxXqGO9FmXWiXbCWSW1rGdLeWtfsJghbWzG2RtDj0pWl56lapj6kcBnB8"></script>
     <script src="/static/js/main-vault.js?v=20261221a" integrity="sha384-xnb/JPxVvq7iMSMUuqN0AIVW+vDf5RQgd6LG8RiCtwbWgg5oTTp3+jh8jDk4+zZR"></script>
     <!-- The numbers of the side menu and the line for something new, for the pages below. -->
@@ -4998,8 +5001,8 @@
     <script src="/static/js/vault-groups.js?v=20261222a" integrity="sha384-mJb1XsgCt7RJDVhBGzJ+83k0Jus6cfDE89XMpBzmDhB7pqvF52rERSPWi9EsmF6G"></script>
     <script src="/static/js/chat-picker.js?v=20261221a" integrity="sha384-EBnX61FnRJwgXrY+JPfdt4/U2TOltRiMQ7KeRgJYD04CpkjL9vwiXvJYnymVYgsf"></script>
     <script src="/static/js/chat-emoji.js?v=20261221a" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>
-    <script src="/static/js/chat.js?v=20261222a" integrity="sha384-kNwvU3xaje1hTlpeG/APTmYTYL0QQlb7JaKzVtkZGFuqKlc59Nn2ZJuS+WU+1snK"></script>
-    <script src="/static/js/rooms.js?v=20261222a" integrity="sha384-uYGcJYs4oyk6bAjoG3RgIBrfc2n1XCEsw7toCkfupcQnTbFmIQ5p98GKUIJwPHoZ"></script>
+    <script src="/static/js/chat.js?v=20261222a" integrity="sha384-FSJjKdntczsTET2t6KEX+l9rCLHvT1WXtPT0CDHrQDWGNmvLfa4uRnjTooiwILwK"></script>
+    <script src="/static/js/rooms.js?v=20261222a" integrity="sha384-mcxChSA8muCipmNA0fivnKHoZCmiQDDxlxAtHt5V3OCUtZguUtb0Muape8laq33O"></script>
     <script src="/static/js/call_quality.js?v=20261221a" integrity="sha384-kCqO2Pceq4ejXl7g185s8m2s0NR/HrqMtJSSAEP/fZWgYDyawwbPOAkZceI3x2aT"></script>
     <!-- The sets of call sounds (static/js/sounds.js), the first being the default. -->
     <script src="/static/js/call-sounds/motif.js?v=20261222a" integrity="sha384-+kAENyvl4s/BnYStA2BNW47ZVlkn9jhr7aSM1apWhGoztbb0teMeBiCusHIzEGQw"></script>

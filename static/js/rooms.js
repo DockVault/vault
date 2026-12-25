@@ -1620,6 +1620,7 @@
         name.placeholder = 'Name';
         name.required = true;
         name.maxLength = 80;       // a channel's name, as a group's (the server says so too)
+        name.autocomplete = 'off';
         name.setAttribute('aria-label', 'Name of the channel');
         const body = [name];
         let internal = null;
@@ -2149,6 +2150,7 @@
         const form = el('form', 'rooms-form');
         const email = el('input', 'form-control');
         email.type = 'email';
+        email.autocomplete = 'off';
         email.required = true;
         email.placeholder = 'name@company.example';
         email.setAttribute('aria-label', 'Email address to invite');
@@ -2327,6 +2329,7 @@
         const name = section('Name');
         const nameInput = el('input', 'form-control');
         nameInput.value = room.name;
+        nameInput.autocomplete = 'off';
         nameInput.setAttribute('aria-label', 'Name of the room');
         name.append(fieldRow(nameInput, btn('btn btn-secondary btn-sm', 'Rename',
             () => patchRoom(room, { name: nameInput.value.trim() }, nameInput))));
@@ -2358,6 +2361,7 @@
         });
         if (!(room.allow || []).length) list.appendChild(el('li', 'text-secondary', 'Nobody from outside yet.'));
         const value = el('input', 'form-control');
+        value.autocomplete = 'off';
         value.placeholder = 'company.example or name@company.example';
         value.setAttribute('aria-label', 'Domain or address to let in');
         allow.append(list, fieldRow(value,
@@ -2635,6 +2639,7 @@
     function pickHandOver(room) {
         const search = el('input', 'form-control');
         search.type = 'search';
+        search.autocomplete = 'off';
         search.placeholder = 'The start of a username or address';
         search.setAttribute('aria-label', 'Find a person');
         const list = el('div', 'rooms-pick');
