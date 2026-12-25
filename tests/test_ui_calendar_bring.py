@@ -123,6 +123,14 @@ def test_what_is_over_comes_only_when_it_is_asked_for(people):  # noqa: F811
     assert _kept(people) == 1
 
 
+def test_what_was_before_1970_does_not_stop_the_rest(people):  # noqa: F811
+    page = Page(people, "ada").open()
+    box = _look(page, _file(_event("Dentist"), _event("Born", "19650303")))
+    box.get_by_label("Also bring in 1 event that is over").click()
+    expect(box).to_contain_text("With what is over")
+    expect(box.get_by_role("group", name="What comes in")).to_contain_text("Dentist")
+
+
 def test_the_last_day_of_a_series_without_an_end_can_be_another(people):  # noqa: F811
     page = Page(people, "ada").open()
     box = _look(page, _file(_event("Choir", "20270304", "RRULE:FREQ=WEEKLY")))
@@ -209,6 +217,43 @@ def test_it_waits_five_seconds_where_the_server_does_not_say_how_long(people, mo
     _bring(page)
     expect(_count(page)).to_have_text("1 event came in.")
     assert people.page.evaluate("() => window.waited") >= 5000
+
+
+def test_a_stop_while_it_waits_sends_nothing_more(people, monkeypatch):  # noqa: F811
+    from fastapi import HTTPException
+
+    def busy(*_args, **_more):
+        raise HTTPException(503, "Busy.")
+    monkeypatch.setattr(calendar_router.cal, "bring_in", busy)
+    page = Page(people, "ada").open()
+    _look(page, _file(_event("Dentist")))
+    page.window.get_by_role("button", name="Bring in this event").click()
+    people.page.wait_for_timeout(700)
+    page.window.get_by_role("button", name="Stop").click()
+    page.titled("Stopped")
+    expect(_count(page)).to_have_text("0 events came in.")
+    assert _sent(people) == [503]
+
+
+def test_it_rests_after_each_request_as_long_as_that_took(people):  # noqa: F811
+    page = Page(people, "ada").open()
+    _look(page, _many(25))
+    people.page.evaluate("""() => {
+        const { setTimeout } = window;
+        const { api } = window.parts.ada;
+        window.rests = [];
+        window.setTimeout = (go, ms, ...more) => {
+            window.rests.push(ms);
+            return setTimeout.call(window, go, ms, ...more);
+        };
+        window.parts.ada.api = async (...a) => {
+            const got = await api(...a);
+            if (a[1].endsWith('/bring-in')) await new Promise((done) => { setTimeout.call(window, done, 321); });
+            return got;
+        };
+    }""")
+    _bring(page)
+    assert len([ms for ms in people.page.evaluate("() => window.rests") if 320 <= ms <= 2000]) == 2
 
 
 def test_it_waits_where_the_server_says_there_were_too_many(people, monkeypatch):  # noqa: F811
