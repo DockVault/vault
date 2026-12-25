@@ -823,14 +823,17 @@ class CallStart(BaseModel):
     # (app/core/call_keys.py, which checks both).
     media: Optional[dict] = None
     key: Optional[str] = Field(default=None, max_length=2220)
+    # A group call's page that can wait outside until it is ready (app/core/group_calls.py enter).
+    waits: bool = False
 
 
 class CallDevice(BaseModel):
     device: Optional[str] = Field(default=None, max_length=32)
     failed: bool = False
-    # With an answer or a join: as in CallStart.
+    # With an answer or a join: as in CallStart (``waits``: with a join).
     media: Optional[dict] = None
     key: Optional[str] = Field(default=None, max_length=2220)
+    waits: bool = False
 
 
 class CallCanTake(BaseModel):
@@ -1185,10 +1188,11 @@ def _group_told(db, request, user, call, *, joined=None, left=(), ended=False, o
     part (a room's guests, suspended accounts) are told nothing. ``change``: in an encrypted call, the change to its
     numbered list, told to the people in it. A call that ended gets its audit row: by ``user``,
     whose request ended it, or by the server (``user`` None: ``outcome`` says how)."""
-    from app.core.models import ChatGroupCallParticipant as P
     _media_follows(call)
+    if ended and not group_calls.was_held(call):
+        return                          # nobody was ever in it: no call to anybody but who tried
     members = group_calls.told(db, call.conversation_id)
-    inside = {str(r[0]) for r in db.query(P.user_id).filter(P.call_id == call.id, P.left_at.is_(None)).all()}
+    inside = {str(uid) for uid in group_calls.people_inside(db, call.id)}
     count = len(inside)
     outside = [m for m in members if str(m) not in inside]
     in_ids = [m for m in members if str(m) in inside]
@@ -1292,13 +1296,46 @@ def group_call_deleted(db, gone, request=None, *, second_factor=True) -> None:
     group_calls.nudge(members, call, "ended", count=0, second_factor=second_factor)
 
 
+def _group_waiting(db, call, user_id, waits: bool) -> None:
+    """The people in the call are told that ``user_id`` waits outside, or no more. Nobody else is."""
+    group_calls.nudge([uid for uid in group_calls.told(db, call.conversation_id, group_calls.people_inside(db, call.id))
+                       if str(uid) != str(user_id)], call, "waiting", actor=user_id, db=db, waits=waits)
+
+
+def _group_in(db, request, user, out, device) -> None:
+    """After a start, a join or an entry was committed (``out``): somebody waits outside, or is in the call, and then
+    the history has them, and the others hear of it; by their devices, when they are the first."""
+    call = out.call
+    group_calls.audit_gone(db, call, out.ended)
+    if out.waits:
+        push_notices.after_group_join(call, user.id, push_notices.session_of(db, user))
+        if out.ended or out.change is not None:
+            _group_told(db, request, None, call, left=list(out.ended), change=out.change)
+        else:
+            _media_follows(call)
+        return _group_waiting(db, call, user.id, True)
+    group_calls.audit(db, group_calls.JOINED_ACTION, call, user=user, ip=_ip(request),
+                      outcome="started" if out.created else ("moved" if out.replaced else "joined"))
+    if out.created:
+        members = group_calls.told(db, call.conversation_id)
+        group_calls.nudge([m for m in members if str(m) != str(user.id)], call, "started", actor=user.id, count=1,
+                          db=db)
+        push_notices.after_group_start(call, members)
+    else:
+        push_notices.after_group_join(call, user.id, push_notices.session_of(db, user))
+    left = list(out.ended)
+    if out.replaced:
+        left.append((user.id, out.replaced))
+    _group_told(db, request, user, call, joined=(user.id, device), left=left, change=out.change)
+
+
 def _group_joined(user, view, listed=None) -> JSONResponse:
-    """The answer to a start or join: the call as read under its locks (the people this tab offers to), the relay's
-    servers, only to someone that view has in the call, and whether every connection goes through the relay (the
-    setting as it stands now: a page's own copy may be older); in an encrypted call also its numbered list, read under
-    the same locks."""
+    """The answer to a start, join or entry: the call as read under its locks (the people this tab offers to), the
+    relay's servers, only to someone that view has in the call or waiting outside it, and whether every connection goes
+    through the relay (the setting as it stands now: a page's own copy may be older); in an encrypted call also its
+    numbered list, read under the same locks, which nobody outside is given."""
     inside = bool(view and view.get("you_in"))
-    ice = calls.ice_servers(user, relay=True) if inside else []
+    ice = calls.ice_servers(user, relay=True) if inside or (view and view.get("you_wait")) else []
     out = {"call": view, "ice_servers": ice, "ice_seconds": calls.relay_seconds() if ice else 0,
            "relay_only": calls.relay_only()}
     if inside and listed is not None:
@@ -1313,32 +1350,19 @@ def start_group_call(conversation_id: uuid.UUID, body: CallStart, request: Reque
     there. Answers the call and the relay's servers."""
     _charge(current_user, calls.CALL_LIMIT)
     try:
-        out = group_calls.start(db, current_user, conversation_id, body.kind, body.device, body.media, body.key)
+        out = group_calls.start(db, current_user, conversation_id, body.kind, body.device, body.media, body.key,
+                                body.waits)
     except chat.ChatError as exc:
         db.rollback()
         _group_refused(db, request, current_user, exc, conversation_id=conversation_id, kind=body.kind)
         _raise(exc)
     db.commit()
-    call = out.call
     if out.swept is not None:
         # The call going on here was found with nobody in it who counts (silent, or no longer a member): ended by
         # the server, not by this person.
         group_calls.audit_gone(db, out.swept, out.swept_gone)
         _group_told(db, request, None, out.swept, ended=True, outcome=group_calls.closed_outcome(out.swept_taken))
-    group_calls.audit(db, group_calls.JOINED_ACTION, call, user=current_user, ip=_ip(request),
-                      outcome="started" if out.created else ("moved" if out.replaced else "joined"))
-    group_calls.audit_gone(db, call, out.ended)
-    if out.created:
-        members = group_calls.told(db, call.conversation_id)
-        group_calls.nudge([m for m in members if str(m) != str(current_user.id)], call, "started",
-                          actor=current_user.id, count=1, db=db)
-        push_notices.after_group_start(call, members)
-    else:
-        push_notices.after_group_join(call, current_user.id, push_notices.session_of(db, current_user))
-    left = list(out.ended)
-    if out.replaced:
-        left.append((current_user.id, out.replaced))
-    _group_told(db, request, current_user, call, joined=(current_user.id, body.device), left=left, change=out.change)
+    _group_in(db, request, current_user, out, body.device)
     return _group_joined(current_user, out.view, out.listed)
 
 
@@ -1363,21 +1387,35 @@ def join_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
                     current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _charge(current_user, calls.CALL_LIMIT)
     try:
-        out = group_calls.join(db, current_user, call_id, body.device, body.media, body.key)
+        out = group_calls.join(db, current_user, call_id, body.device, body.media, body.key, body.waits)
     except chat.ChatError as exc:
         db.rollback()
         _group_refused(db, request, current_user, exc, call_id=call_id)
         _raise(exc)
     db.commit()
-    group_calls.audit(db, group_calls.JOINED_ACTION, out.call, user=current_user, ip=_ip(request),
-                      outcome="moved" if out.replaced else "joined")
-    group_calls.audit_gone(db, out.call, out.ended)
-    push_notices.after_group_join(out.call, current_user.id, push_notices.session_of(db, current_user))
-    left = list(out.ended)
-    if out.replaced:
-        left.append((current_user.id, out.replaced))
-    _group_told(db, request, current_user, out.call, joined=(current_user.id, body.device), left=left,
-                change=out.change)
+    _group_in(db, request, current_user, out, body.device)
+    return _group_joined(current_user, out.view, out.listed)
+
+
+@router.post("/chat/group-calls/{call_id}/enter")
+def enter_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
+                     current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """This tab waited outside the call and is ready: its person is in it from now. Answers as a join does. Counted as a
+    tab's word: the start or the join before it was counted as one."""
+    _charge(current_user, calls.ALIVE_LIMIT)
+    try:
+        out = group_calls.enter(db, current_user, call_id, body.device or "")
+    except chat.ChatError as exc:
+        db.rollback()
+        _group_refused(db, request, current_user, exc, call_id=call_id)
+        _raise(exc)
+    db.commit()
+    if out.again:
+        group_calls.audit_gone(db, out.call, out.ended)
+        if out.ended or out.change is not None:
+            _group_told(db, request, None, out.call, left=list(out.ended), change=out.change)
+    else:
+        _group_in(db, request, current_user, out, body.device)
     return _group_joined(current_user, out.view, out.listed)
 
 
@@ -1407,6 +1445,8 @@ def leave_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
     # this person's leave only noticed it.
     _group_told(db, request, current_user if out.left_now else None, out.call, left=left, ended=out.ended_now,
                 outcome=group_calls.closed_outcome(out.taken), change=out.change)
+    if out.waited and not out.ended_now:
+        _group_waiting(db, out.call, current_user.id, False)
     return {"call": group_calls.call_dict(db, out.call, current_user.id)}
 
 
@@ -1547,11 +1587,9 @@ def _group_carried(db, out):
     is for. Everything it needs is read here, before the commit (the call may be gone after it); the caller calls what
     this returns once that is done."""
     from types import SimpleNamespace
-    from app.core.models import ChatGroupCallParticipant as P
     if out.change is None and not out.sends:
         return lambda: None                      # most messages: a tab says that it holds what it should
-    inside = [r[0] for r in db.query(P.user_id).filter(P.call_id == out.call.id, P.left_at.is_(None)).all()]
-    everyone = group_calls.told(db, out.call.conversation_id, inside)
+    everyone = group_calls.told(db, out.call.conversation_id, group_calls.people_inside(db, out.call.id))
     guarded = chat.asks_second_factor(db, out.call.conversation_id)
     call = SimpleNamespace(id=out.call.id, conversation_id=out.call.conversation_id, kind=out.call.kind,
                            state=out.call.state)

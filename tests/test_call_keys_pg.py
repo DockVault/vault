@@ -2,6 +2,9 @@
 app/core/group_calls.py carry, keys_of, join and leave; app/core/call_list.py).
 
   * two people join at once: two changes with two numbers, one after the other, and the second's list has the first;
+  * two people who wait outside come in at once: the same, and only one of them is the first of the call; one comes in
+    while the last person inside leaves: the call is over for them;
+  * two people press at once for the last place: one of them has it, also outside;
   * the list read while somebody joins: the number and the people of the same moment;
   * the keeper leaves while its secret is on its way: refused, and the next in line is the keeper;
   * two pages ask at once with a silent keeper: one change of keeper, not two;
@@ -60,7 +63,9 @@ _RUN = textwrap.dedent('''
     from app.core import chat_settings as cs
     from app.core import models as m
     _value = cs.value
-    cs.value = lambda key: True if key in (cs.CALLS, cs.GROUP_CALLS) else _value(key)
+    _most = int(os.environ.get("CALL_HOLDS") or 0)
+    cs.value = lambda key: (True if key in (cs.CALLS, cs.GROUP_CALLS) else _most
+                            if _most and key == cs.CALL_SERVER_PEOPLE else _value(key))
     group_calls._path_of_new_call = lambda: "server"
     import datetime
     group_calls.mark_started(datetime.datetime(2000, 1, 1))
@@ -68,7 +73,8 @@ _RUN = textwrap.dedent('''
     db = sessionmaker(bind=create_engine({url!r}))()
 
     def joined(j):
-        return {{"call": str(j.call.id), "change": j.change, "listed": j.listed}}
+        return {{"call": str(j.call.id), "change": j.change, "listed": j.listed, "first": j.created,
+                 "waits": j.waits}}
 
     def do(step):
         user, arg, tab = db.get(m.User, uuid.UUID(step["who"])), uuid.UUID(step["at"]), step["tab"]
@@ -76,6 +82,12 @@ _RUN = textwrap.dedent('''
             return joined(group_calls.start(db, user, arg, "audio", tab, {{"v": 1}}, step["key"]))
         if step["do"] == "join":
             return joined(group_calls.join(db, user, arg, tab, {{"v": 1}}, step["key"]))
+        if step["do"] == "wait":
+            return joined(group_calls.join(db, user, arg, tab, {{"v": 1}}, step["key"], True))
+        if step["do"] == "wait first":
+            return joined(group_calls.start(db, user, arg, "audio", tab, {{"v": 1}}, step["key"], True))
+        if step["do"] == "enter":
+            return joined(group_calls.enter(db, user, arg, tab))
         if step["do"] == "leave":
             return {{"change": group_calls.leave(db, user, arg, tab).change}}
         if step["do"] == "delete":
@@ -122,9 +134,9 @@ class Call:
         self.id = None
 
     def step(self, who, do, **data):
-        out = {"who": str(self.ids[who]), "do": do, "at": str(self.conv if do == "start" else self.id),
+        out = {"who": str(self.ids[who]), "do": do, "at": str(self.conv if do in ("start", "wait first") else self.id),
                "tab": "tab-" + who + "-" + "x" * 8}
-        if do in ("start", "join"):
+        if do in ("start", "join", "wait", "wait first"):
             out["key"] = key(who)
         elif do == "say":
             out["data"] = data
@@ -196,6 +208,33 @@ def test_two_people_joining_at_once_are_two_changes_with_two_numbers(call):
     assert _names(a["listed"]) == [kn("ann"), kn("ben")] and _names(b["listed"]) == [kn("ann"), kn("ben"), kn("cy")]
     assert [p[2] for p in b["change"]["joined"]] == [kn("cy")]           # and not ben once more
     assert c.row()["number"] == 3 and how == "waiting"
+
+
+def test_two_people_coming_in_from_outside_at_once_are_two_changes_and_one_of_them_is_the_first(call):
+    c = call("ann", outside=("ben", "cy"))
+    c.run(c.step("ann", "leave"))
+    c.id = c.run(c.step("ben", "wait first"))["call"]
+    assert c.run(c.step("cy", "wait first"))["call"] == c.id and c.row()["number"] is None
+    a, b, how = c.at_once(c.step("ben", "enter"), c.step("cy", "enter"))
+    assert (a["change"]["n"], b["change"]["n"], a["first"], b["first"], how) == (1, 2, True, False, "waiting")
+    assert _names(b["listed"]) == [kn("ben"), kn("cy")] and str(c.row()["started_by"]) == str(c.ids["ben"])
+
+
+def test_somebody_who_comes_in_while_the_last_person_leaves_finds_the_call_over(call):
+    c = call("ann", outside=("ben",))
+    assert c.run(c.step("ben", "wait"))["waits"]
+    _, late, how = c.at_once(c.step("ann", "leave"), c.step("ben", "enter"))
+    assert (late["status"], late["detail"], how) == (409, gc.ENDED_TEXT, "waiting") and c.row()["state"] == "ended"
+    assert c.sql("SELECT count(*) AS n FROM chat_group_call_participants WHERE call_id = :call AND left_at IS NULL")[
+        "n"] == 0
+
+
+def test_the_last_place_is_kept_for_the_one_who_waits_outside(call, monkeypatch):
+    c = call("ann", outside=("ben", "cy"))
+    monkeypatch.setenv("CALL_HOLDS", "2")
+    a, b, how = c.at_once(c.step("ben", "wait"), c.step("cy", "wait"))
+    assert a["waits"] and (b["status"], b["detail"], how) == (409, gc.FULL_AT.format(2), "waiting")
+    assert c.run(c.step("ben", "enter"))["change"]["n"] == 2
 
 
 def test_the_list_read_while_somebody_joins_has_the_number_of_its_people(call):

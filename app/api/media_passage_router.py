@@ -304,7 +304,8 @@ def _say_away(exc) -> None:
 
 def follow(call_id: str, room: Optional[str] = None) -> set:
     """Make the media server follow the vault's list of one call: whoever is there and not on the list is taken out,
-    and the room of a call that is over, or goes between the browsers now, is closed. Answers the names that belong
+    whoever came in from outside may hear the others from now, and the room of a call that is over, or goes between the
+    browsers now, is closed. Answers the names that belong
     there; the caller ends every other passage, also while the media server does not answer."""
     from app.core.database import SessionLocal
     at = media_server.server()
@@ -320,7 +321,7 @@ def follow(call_id: str, room: Optional[str] = None) -> set:
             there = media_server.there(at, room)
         except media_server.Unreachable as exc:
             _say_away(exc)
-            return group_calls.names_there(db, call_id) or set()
+            return set(group_calls.names_there(db, call_id) or ())
         names = group_calls.names_there(db, call_id)
         db.rollback()
         try:
@@ -329,12 +330,14 @@ def follow(call_id: str, room: Optional[str] = None) -> set:
                 group_calls.room_closed(db, call_id, room)
                 db.commit()
             else:
-                for name in there:
+                for name, hears in there.items():
                     if name not in names:
                         media_server.take_out(at, room, name)
+                    elif names[name] and not hears:
+                        media_server.let_hear(at, room, name, group_calls.sources_now())
         except media_server.Unreachable as exc:         # again within FOLLOW_SECONDS
             _say_away(exc)
-        return names or set()
+        return set(names or ())
     finally:
         db.close()
 
@@ -411,7 +414,9 @@ async def passage(websocket: WebSocket, call_id: uuid.UUID):
         found = await loop.run_in_executor(WATCH.pool, media_server.address, at)
         upstream = await _connect(at, found, place, websocket)
         # Again, now that it stands: whoever was taken out meanwhile does not come in behind the one who took them out.
-        await loop.run_in_executor(WATCH.pool, lambda: _place(claims, call_id, device))
+        now = await loop.run_in_executor(WATCH.pool, lambda: _place(claims, call_id, device))
+        if now.hears and not place.hears:
+            WATCH.changed(call_id)                      # they went in while their ticket said that they wait
         if at != media_server.server():
             raise media_server.Unreachable("another one now")
         held = Open(str(call_id), place.room, place.name, claims)
@@ -452,7 +457,7 @@ async def _connect(at: media_server.Server, found: str, place, websocket: WebSoc
             return exc
 
     query = urlencode(media_passage.asked(websocket.query_params))
-    ticket = media_server.ticket(at, place.room, place.name, place.sources)
+    ticket = media_server.ticket(at, place.room, place.name, place.sources, hears=place.hears)
     try:
         return await Straight(
             at.signalling + "?" + query, additional_headers={"Authorization": "Bearer " + ticket},

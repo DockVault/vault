@@ -868,10 +868,14 @@ def _allowance(job: Job, uid: str) -> Optional[tuple]:
     return None
 
 
-def _joined(db, call_id) -> set:
-    """Who has been in the group call (ids as strings)."""
+def _joined(db, call_id, *, inside: bool = False) -> set:
+    """Who has joined the group call (ids as strings), also if they still wait outside; ``inside``: who has been in
+    it."""
     from app.core.models import ChatGroupCallParticipant as P
-    return {str(r[0]) for r in db.query(P.user_id).filter(P.call_id == _uuid(call_id)).distinct().all()}
+    q = db.query(P.user_id).filter(P.call_id == _uuid(call_id))
+    if inside:
+        q = q.filter(P.inside_at.isnot(None))
+    return {str(r[0]) for r in q.distinct().all()}
 
 
 def due(job: Job, uid: str, now_s: Optional[float] = None) -> bool:
@@ -1571,9 +1575,9 @@ def after_group_join(call, user_id, session_id=None) -> None:
 
 
 def after_group_end(db, call, members) -> None:
-    """A group call ended: the members who never joined it missed it."""
+    """A group call ended: the members who were never in it missed it."""
     try:
-        joined = _joined(db, call.id)
+        joined = _joined(db, call.id, inside=True)
     except Exception:  # noqa: BLE001 -- best-effort, as every notice
         return
     missed = [m for m in members if str(m) not in joined]

@@ -38892,6 +38892,9 @@ END $$;""",
             *CHAT_ATTACHMENT_REFERENCES_DDL,
             # A group call's screen being shown (app/core/group_calls.py share), on a table an earlier build made.
             "ALTER TABLE chat_group_call_participants ADD COLUMN IF NOT EXISTS sharing_at TIMESTAMP",
+            # The waiting room of a call (app/core/group_calls.py enter): every place there is, is inside.
+            "ALTER TABLE chat_group_call_participants ADD COLUMN IF NOT EXISTS inside_at TIMESTAMP"
+            " DEFAULT CURRENT_TIMESTAMP",
             # Encrypted calls (app/core/calls.py, app/core/call_list.py): the version a call's pages speak, the public
             # keys, and the numbered list of a group call. All empty for a call from before, and cleared when it ends.
             "ALTER TABLE chat_calls ADD COLUMN IF NOT EXISTS media INTEGER",

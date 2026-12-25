@@ -87,6 +87,9 @@ def world(monkeypatch):
         def place(self, asked):
             return None
 
+        def hears(self, asked):
+            return True
+
     state, watch = State(), r.Watch()
     monkeypatch.setattr(r, "WATCH", watch)
     monkeypatch.setattr(r, "_claims", lambda conn, token: {"sub": "u", "session_token": token, "exp": None})
@@ -98,7 +101,7 @@ def world(monkeypatch):
         refused = state.place(len(asked))
         if refused is not None:
             raise refused
-        return group_calls.Passage("room1", device, ["microphone"], 7)
+        return group_calls.Passage("room1", device, ["microphone"], 7, state.hears(len(asked)))
     monkeypatch.setattr(r, "_place", place)
     monkeypatch.setattr(r, "follow", lambda call_id, room=None: state.names)
 
@@ -197,6 +200,24 @@ def test_nobody_without_a_place_gets_through(world, at_time):
         assert len(media.came) == at_time - 1 and not world.watch.open
         if at_time == 2:
             await until(lambda: media.got == ["gone"])
+    world(test)
+
+
+@pytest.mark.parametrize("then", [False, True])
+def test_a_ticket_from_outside_hears_nobody_and_who_goes_in_meanwhile_is_looked_after(world, then):
+    async def test(media, open_passage, state):
+        followed = []
+        world.watch.changed = lambda call_id, room=None: followed.append(str(call_id))
+        state.hears = lambda asked: asked > 1 and then
+        async with open_passage():
+            pass
+        [(claims, *_)] = media.came
+        assert claims["video"]["canSubscribe"] is False and claims["video"]["canPublish"] is True
+        assert followed == ([CALL] if then else [])
+        state.hears = lambda asked: True
+        async with open_passage("nameB"):
+            pass
+        assert media.came[1][0]["video"]["canSubscribe"] is True
     world(test)
 
 
@@ -314,6 +335,7 @@ class _Room:
         monkeypatch.setattr(ms, "server", lambda settings=None: ms.Server("x", 1, "vault", SECRET))
         monkeypatch.setattr(ms, "there", asked("there", there))
         monkeypatch.setattr(ms, "take_out", asked("out"))
+        monkeypatch.setattr(ms, "let_hear", asked("hear"))
         monkeypatch.setattr(ms, "close_room", asked("close"))
         monkeypatch.setattr(group_calls, "room_of", lambda db, call: room)
         monkeypatch.setattr(group_calls, "names_there", lambda db, call: names)
@@ -325,26 +347,34 @@ class _Room:
 
 
 def test_the_media_server_follows_the_list(monkeypatch):
-    room = _Room(monkeypatch, ["a", "b", "c"], {"a", "d"})
+    room = _Room(monkeypatch, {"a": True, "b": True, "c": False}, {"a": True, "d": True})
     assert r.follow(CALL) == {"a", "d"}
     assert room.did == [("there", "room1"), ("out", "room1", "b"), ("out", "room1", "c")]
 
 
+def test_whoever_came_in_from_outside_may_hear_from_then_on_and_nobody_else(monkeypatch):
+    room = _Room(monkeypatch, {"in": True, "came in": False, "outside": False},
+                 {"in": True, "came in": True, "outside": False})
+    monkeypatch.setattr(group_calls, "sources_now", lambda: ["microphone"])
+    assert r.follow(CALL) == {"in", "came in", "outside"}
+    assert room.did == [("there", "room1"), ("hear", "room1", "came in", ["microphone"])]
+
+
 def test_the_room_of_a_call_that_is_over_is_closed_also_when_its_row_is_gone(monkeypatch):
-    room = _Room(monkeypatch, ["a"], None)
+    room = _Room(monkeypatch, {"a": True}, None)
     assert r.follow(CALL) == set()
     assert room.did == [("there", "room1"), ("close", "room1"), ("closed", "room1")]
-    room = _Room(monkeypatch, [], None, room=None)
+    room = _Room(monkeypatch, {}, None, room=None)
     assert r.follow(CALL, "room2") == set() and ("close", "room2") in room.did
-    room = _Room(monkeypatch, [], None, room=None)
+    room = _Room(monkeypatch, {}, None, room=None)
     assert r.follow(CALL) == set() and room.did == []
 
 
 def test_while_the_media_server_is_away_the_list_still_counts_and_the_room_is_kept_for_later(monkeypatch, caplog):
-    room = _Room(monkeypatch, [], {"a"}, away=("there",))
+    room = _Room(monkeypatch, {}, {"a": True}, away=("there",))
     assert r.follow(CALL) == {"a"} and r.follow(CALL) == {"a"}
     assert len([line for line in caplog.records if "does not answer" in line.getMessage()]) == 1
-    room = _Room(monkeypatch, ["a"], None, away=("close",))
+    room = _Room(monkeypatch, {"a": True}, None, away=("close",))
     assert r.follow(CALL) == set()
     assert ("closed", "room1") not in room.did
 

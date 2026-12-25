@@ -170,8 +170,8 @@ def settle(call, places, now, *, passed=(), path=None, since=None) -> Optional[d
         _name_keepers(call, places, now, over, since)
     else:
         call.keeper = call.next_keeper = None
-    if not (joined or left or was != (call.keeper, call.next_keeper, call.path)):
-        return None
+    if not (joined or left or was != (call.keeper, call.next_keeper, call.path)) or not (call.number or names):
+        return None                     # nothing to tell, or nobody has been on the list yet
     call.number = (call.number or 0) + 1
     call.told_names = " ".join(names)
     if joined or left:

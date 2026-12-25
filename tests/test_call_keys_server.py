@@ -948,7 +948,8 @@ def test_the_seventh_person_moves_a_call_between_the_browsers_up_to_the_media_se
     with _db(net.w) as db:
         there = gc.passage(db, _me(db, net.ids["hal"]), net.call_id, tab("hal"))
         assert (there.room, there.name) == (room, kn("hal"))
-        assert gc.names_there(db, net.call_id) == {kn(w) for w in ("ada", "bob", "cy", "dee", "fay", "gus", "hal")}
+        assert gc.names_there(db, net.call_id) == dict.fromkeys(
+            [kn(w) for w in ("ada", "bob", "cy", "dee", "fay", "gus", "hal")], True)
     # And it stays there when somebody leaves again.
     net.leave("hal")
     assert net.changes()[1]["path"] == "server" and _call(net)[0] == "server"
@@ -1081,15 +1082,15 @@ def test_what_the_media_server_is_told_of_a_place(server):
         me, call = _me(db, net.ids["bob"]), db.get(m.ChatGroupCall, net.call_id)
         place = gc.passage(db, me, str(net.call_id), tab("bob"))
         assert place.name == kn("bob") and place.room == call.room and str(net.call_id) not in place.room
-        assert place.people == gc.most(call) + 1 > gc.MAX_PEOPLE and "microphone" in place.sources
-        assert gc.names_there(db, net.call_id) == {kn("ada"), kn("bob")}
+        assert place.people == 2 * gc.most(call) and place.hears and "microphone" in place.sources
+        assert gc.names_there(db, net.call_id) == {kn("ada"): True, kn("bob"): True}
         with pytest.raises(chat.ChatError, match="this window"):                 # another tab of the same person
             gc.passage(db, me, str(net.call_id), tab("cy"))
     net.leave("bob")
     with _db(net.w) as db:
         with pytest.raises(chat.ChatError):
             gc.passage(db, _me(db, net.ids["bob"]), str(net.call_id), tab("bob"))
-        assert gc.names_there(db, net.call_id) == {kn("ada")}
+        assert gc.names_there(db, net.call_id) == {kn("ada"): True}
     net.leave("ada")
     with _db(net.w) as db:
         room = gc.room_of(db, net.call_id)
@@ -1173,7 +1174,7 @@ def test_nothing_of_the_keys_stays_once_a_place_or_the_call_ends(server):
 
 def test_the_fields_that_are_cleared_are_all_the_fields_there_are():
     """A column added to either table for the keys must be cleared too, or be named here as one that stays."""
-    before = {"id", "call_id", "user_id", "device", "joined_at", "seen_at", "sharing_at", "left_at"}
+    before = {"id", "call_id", "user_id", "device", "joined_at", "inside_at", "seen_at", "sharing_at", "left_at"}
     assert {c.name for c in m.ChatGroupCallParticipant.__table__.columns} == before | set(PLACE_FIELDS)
     stay = {"id", "conversation_id", "started_by", "kind", "state", "created_at", "ended_at", "media", "number", "path",
             "round",

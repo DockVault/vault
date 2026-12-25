@@ -181,24 +181,32 @@ def test_there_is_one_only_while_the_deployment_runs_it():
 
 
 def test_each_request_may_do_only_its_own():
-    people = {"participants": [{"identity": "a"}, {"identity": "b"}, {"sid": "no name"}, "x"]}
+    people = {"participants": [{"identity": "a", "permission": {"can_subscribe": True}}, {"identity": "c", "permission":
+        {"canSubscribe": True}}, {"identity": "b", "permission": {"can_publish": True}}, {"identity": "d"},
+        {"sid": "no name"}, "x"]}
     with control(lambda path, *_: (200, json.dumps(people if "List" in path else {}).encode())) as (at, asked):
         ms.open_room(at, "r", 11)
-        assert ms.there(at, "r") == ["a", "b"]
+        assert ms.there(at, "r") == {"a": True, "c": True, "b": False, "d": False}
         ms.take_out(at, "r", "a")
+        ms.let_hear(at, "r", "b", ms.sources_allowed(camera=False, screen=True))
         ms.close_room(at, "r")
     assert [path.rsplit("/", 1)[1] for path, _, _ in asked] == ["CreateRoom", "ListParticipants",
-                                                                "RemoveParticipant", "DeleteRoom"]
+                                                                "RemoveParticipant", "UpdateParticipant", "DeleteRoom"]
+    # What is not said of a person is taken away from them, so all of it is said, and nothing more than a ticket gives.
+    assert asked[3][1] == {"room": "r", "identity": "b", "permission": {
+        "can_subscribe": True, "can_publish": True, "can_publish_data": False, "can_update_metadata": False,
+        "can_subscribe_metrics": False, "can_publish_sources": ["MICROPHONE", "SCREEN_SHARE", "SCREEN_SHARE_AUDIO"]}}
     assert asked[0][1]["max_participants"] == 11 and asked[2][1] == {"room": "r", "identity": "a"}
     assert [claims["video"] for _, _, claims in asked] == [
         {"roomCreate": True, "room": "r"}, {"roomAdmin": True, "room": "r"}, {"roomAdmin": True, "room": "r"},
-        {"roomCreate": True, "room": "r"}]
+        {"roomAdmin": True, "room": "r"}, {"roomCreate": True, "room": "r"}]
 
 
 def test_what_is_gone_already_is_as_good_and_everything_else_is_not():
     with control(lambda *_: (404, b"{}")) as (at, _):
-        assert ms.there(at, "r") == []
+        assert ms.there(at, "r") == {}
         ms.take_out(at, "r", "a")
+        ms.let_hear(at, "r", "a", ["microphone"])
         ms.close_room(at, "r")
         with pytest.raises(ms.Unreachable):
             ms.open_room(at, "r", 5)

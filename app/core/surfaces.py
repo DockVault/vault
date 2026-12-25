@@ -170,6 +170,7 @@ ROUTES = {
     "POST /chat/conversations/{conversation_id}/group-call": USER,
     "GET /chat/conversations/{conversation_id}/group-call": USER,
     "POST /chat/group-calls/{call_id}/join": USER,
+    "POST /chat/group-calls/{call_id}/enter": USER,
     "POST /chat/group-calls/{call_id}/leave": USER,
     "POST /chat/group-calls/{call_id}/alive": USER,
     "GET /chat/group-calls/{call_id}/ice": USER,

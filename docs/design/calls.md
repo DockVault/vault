@@ -422,8 +422,9 @@ from and ended, and each side's tab name. Deleted with the conversation or eithe
 with the chat's messages (`chat_retention_days`). Never the content. See `docs/data-inventory.md`.
 
 `chat_group_calls` and `chat_group_call_participants`: a group call (its conversation, who started it, audio or
-video, when it began and ended) and each person's place in it (their tab name, when they joined, were last heard
-from and left, and, only while that tab shows its screen, since when). Kept and deleted as `chat_calls`; a call
+video, when it began and ended) and each person's place in it (their tab name, when they joined, came in
+(empty while they wait outside: 5e), were last heard from and left, and, only while that tab shows its screen, since
+when). Kept and deleted as `chat_calls`; a call
 everyone left without a word (every place silent for ten minutes) is ended by the pruner on every pass (it deletes
 nothing, so neither the chat's retention nor the hold switch stops it).
 
@@ -805,12 +806,33 @@ before anything is asked of the database.
 answers; asked once, as the call starts. Any other goes between the browsers and holds six. How many people one through
 the media server holds is a setting (2 to 50, 10 by default).
 
+**Waiting outside.** Nobody is shown a call they cannot hear yet. A page that can wait says so (`waits`) when it starts
+or joins a call that goes this way, and gets a place outside: it is not on the numbered list, so nobody's page gives it
+a key and it cannot hear, whatever it claims; its ticket lets it send and not receive, so that it cannot tell from the
+packets who speaks either. It connects, and says that it is ready (`POST /chat/group-calls/{id}/enter`). Then the person
+is in: one numbered change, "joined" in the history, and the vault lets them receive over the connection they have. The
+others are rung when the first person is in, not when they press, and the history of a call nobody ever got into stays
+empty. Until somebody is in, only the people in the call learn that they wait (`waiting`, and `joining` in the call as
+those inside read it). Pressing in another window waits there, and the place in the window before stays until the new
+one goes in.
+
+- *The place is kept*, also in a full call, for 60 seconds, however often the tab is heard from. A person has one, and
+  counts as "in a call" from the press. When three in a row ran out, the next is given 60 seconds after the last;
+  leaving before that, trying again and a reload do not count.
+- *How the two are told apart:* the column `inside_at` of the place. Whoever writes nothing there is in, by the column's
+  own default: a page that does not say that it waits, a place from before the column, and an earlier release beside
+  this one, which does not know it. Only the start or join of a page that waits writes an empty one, on purpose. An
+  earlier release counts somebody who waits at that moment as in the call until their tab is silent for 75 seconds.
+- *Between the browsers* the list is what lets two pages connect. There a person is on it at the press, and their page
+  shows the waiting view until it hears the others.
+
 **Keeping small calls direct** is a setting, off by default. With it such a call starts between the browsers and moves
-to the media server when a seventh person joins, once, and stays there when people leave again. The vault asks the
-media server before it takes any lock; when that does not answer, the seventh is told that the call is full, and why.
-The move is one numbered change, the same one that brings the seventh in, and it names the keeper and the next. From
-then on the vault passes no setup messages between browsers any more; connections that stand need none, so the pages
-can keep them until the first sound through the media server.
+to the media server when a seventh person comes in, once, and stays there when people leave again. The seventh waits
+outside until their own connection to the media server stands, so one whose network blocks it moves nobody. The vault
+asks the media server before it takes any lock; when that does not answer, the seventh is told that the call is full,
+and why. The move is one numbered change, the same one that brings the seventh in, and it names the keeper and the
+next. From then on the vault passes no setup messages between browsers any more; connections that stand need none, so
+the pages can keep them until the first sound through the media server.
 
 **When the media server is gone.** A page that hears nothing asks the vault (`POST .../media/silent`), which asks the
 media server. While that answers, the page connects again; when it does not, within a second, the call moves back to

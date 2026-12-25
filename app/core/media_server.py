@@ -25,7 +25,7 @@ import ssl
 import threading
 import time
 from concurrent.futures import Future
-from typing import Iterable, List, NamedTuple, Optional
+from typing import Dict, Iterable, List, NamedTuple, Optional
 
 import jwt
 
@@ -123,11 +123,13 @@ def _signed(at: Server, video: dict, *, identity: Optional[str] = None, now: Opt
     return jwt.encode(claims, at.secret, algorithm="HS256")
 
 
-def ticket(at: Server, room: str, name: str, sources: Iterable[str], now: Optional[float] = None) -> str:
-    """The ticket for one person (``name``: their key's) into one room, to hear all and to send ``sources``. It is
-    this server's alone: it goes into the connection it opens for them, never to a page."""
+def ticket(at: Server, room: str, name: str, sources: Iterable[str], now: Optional[float] = None, *,
+           hears: bool = True) -> str:
+    """The ticket for one person (``name``: their key's) into one room, to hear all, unless they wait outside the call
+    (``hears``: let_hear comes with their entry), and to send ``sources``. It is this server's alone: it goes into the
+    connection it opens for them, never to a page."""
     sources = list(sources)
-    return _signed(at, {"roomJoin": True, "room": room, "canSubscribe": True, "canPublish": bool(sources),
+    return _signed(at, {"roomJoin": True, "room": room, "canSubscribe": hears, "canPublish": bool(sources),
                         "canPublishSources": sources, "canPublishData": False, "canUpdateOwnMetadata": False,
                         "canSubscribeMetrics": False}, identity=name, now=now)
 
@@ -267,12 +269,25 @@ def close_room(at: Server, room: str) -> None:
     _ask(at, "DeleteRoom", room, {"room": room}, video={"roomCreate": True}, missing_ok=True)
 
 
-def there(at: Server, room: str) -> List[str]:
-    """The names now in the room."""
+def there(at: Server, room: str) -> Dict[str, bool]:
+    """The names now in the room, each with whether it may hear the others."""
     out = _ask(at, "ListParticipants", room, {"room": room}, video={"roomAdmin": True}, missing_ok=True)
     people = out.get("participants")
-    return [p["identity"] for p in people if isinstance(p, dict) and isinstance(p.get("identity"), str)] \
-        if isinstance(people, list) else []
+    return {p["identity"]: _hears(p.get("permission")) for p in people
+            if isinstance(p, dict) and isinstance(p.get("identity"), str)} if isinstance(people, list) else {}
+
+
+def _hears(permission) -> bool:
+    return isinstance(permission, dict) and (permission.get("can_subscribe", permission.get("canSubscribe")) is True)
+
+
+def let_hear(at: Server, room: str, name: str, sources: Iterable[str]) -> None:
+    """``name`` waited outside and is in the call now: over the connection they have, they may hear the others. All else
+    is said again as their ticket said it, since what is not said is taken away."""
+    sources = [s.upper() for s in sources]
+    _ask(at, "UpdateParticipant", room, {"room": room, "identity": name, "permission": {
+        "can_subscribe": True, "can_publish": bool(sources), "can_publish_sources": sources, "can_publish_data": False,
+        "can_update_metadata": False, "can_subscribe_metrics": False}}, video={"roomAdmin": True}, missing_ok=True)
 
 
 def take_out(at: Server, room: str, name: str) -> None:

@@ -2447,7 +2447,8 @@ class ChatGroupCall(Base):
 class ChatGroupCallParticipant(Base):
     """One person's place in a group call: the browser tab they are in it from (``device``, a random name the tab
     picked, so setup messages reach that tab only), when they joined, their tab's last sign of life (``seen_at``:
-    a tab silent for group_calls.STALE_SECONDS has left), since when that tab shows its screen (``sharing_at``: one
+    a tab silent for group_calls.STALE_SECONDS has left), when they came in (``inside_at``: empty while they wait
+    outside, app/core/group_calls.py enter), since when that tab shows its screen (``sharing_at``: one
     person at a time in a call; the share ends with the place) and when they left. In an encrypted call also, only while
     they are in it: the tab's public key, the key's name and when it came, the name shown on their tile, and what the
     vault needs to choose who makes the call's secret (app/core/call_list.py: when passed over, the mark of the last
@@ -2461,6 +2462,9 @@ class ChatGroupCallParticipant(Base):
     user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
     device = Column(String(32), nullable=False)
     joined_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    # Empty only while the person waits outside, which is written on purpose (null(): a plain None takes the default).
+    # Whoever writes nothing here is in: a page that does not wait, and a release that does not know the column.
+    inside_at = Column(DateTime, nullable=True, default=datetime.utcnow, server_default=text("CURRENT_TIMESTAMP"))
     seen_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     sharing_at = Column(DateTime, nullable=True)
     left_at = Column(DateTime, nullable=True)
