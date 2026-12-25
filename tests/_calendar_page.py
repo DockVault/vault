@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[1]
 ZONE = "Europe/Athens"
 NOW = "2027-01-20T11:22"                # a Wednesday
-SCRIPTS = ("calendar_time.js", "calendar_views.js")
+SCRIPTS = ("calendar_time.js", "calendar_views.js", "calendar_find.js")
 
 
 def at(day: str, clock: str, zone: str = ZONE) -> int:
@@ -117,6 +117,30 @@ def show(page, items=None, now: str = NOW, skin: str = "v2", theme: str = "light
             ...options });
         window.views.set(items);
     }""", [week() if items is None else items, at(*now.split("T")), {"zone": ZONE, **options}])
+
+
+def show_find(page, people: list, answers: dict, now: str = NOW, skin: str = "v2", theme: str = "light", **options):
+    """Opens the search for a time. ``answers``: what the server says of each id, or a sentence it refuses with."""
+    page.route("**/*", _answer)
+    page.goto(f"http://calendar.test/?{skin}&{theme}")
+    page.wait_for_function("() => window.CalendarFind")
+    page.evaluate("""([people, answers, now, options]) => {
+        window.now = now;
+        window.told = [];
+        window.answers = answers;
+        window.find = CalendarFind.mount(document.getElementById('calendar-root'), {
+            people, now: () => window.now,
+            ask: async (what) => {
+                window.told.push(['ask', what]);
+                const got = window.answers;
+                await new Promise((done) => setTimeout(done, window.answerIn || 5));
+                if (typeof got === 'string') throw new Error(got);
+                return what.people.map((id) => ({ id, ...got[id] }));
+            },
+            take: (what) => window.told.push(['take', what]),
+            vote: (what) => window.told.push(['vote', what]),
+            ...options });
+    }""", [people, answers, at(*now.split("T")), {"zone": ZONE, "me": "ana", "day": "2027-01-21", **options}])
 
 
 def told(page, name: str) -> list:

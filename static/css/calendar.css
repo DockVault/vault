@@ -296,8 +296,58 @@
     .cal-ev { position: relative; overflow: visible; }
     .cal-ev::after { content: ""; position: absolute; inset: -6px 0; }
 }
+/* ---- finding a time (static/js/calendar_find.js) ---- */
+.cal-find p { margin: 0; }
+.cal-find-controls, .cal-find-offered, .cal-find-foot { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.cal-find-controls .form-control { width: auto; min-width: 10rem; }
+.cal-find-check { display: inline-flex; align-items: center; gap: .5rem; min-height: 32px; }
+.cal-find-offered { min-height: 2.4rem; margin: var(--space-md) 0; }
+.cal-find-offer {
+    padding: .4rem .7rem; border: 1px solid var(--surface-4); border-radius: var(--radius-md);
+    background: var(--surface-0); color: var(--text-primary); font-size: var(--text-sm); font-weight: 500; cursor: pointer;
+}
+.cal-find-offer:hover { border-color: var(--brand-secondary); }
+.cal-find-offer[aria-pressed="true"] { border-color: var(--brand-secondary); background: var(--brand-glow); font-weight: 650; }
+.cal-find-failed { flex: 1 1 100%; color: var(--text-primary); }
+.cal-find-grid {
+    position: relative; display: grid; grid-template-columns: minmax(7.5rem, 30%) minmax(0, 1fr); overflow: hidden;
+    border: 1px solid var(--surface-3); border-radius: var(--radius-lg); background: var(--surface-0);
+}
+.cal-find-hours { position: relative; height: 2.6rem; border-left: 1px solid var(--surface-3); }
+.cal-find-hours span {
+    position: absolute; top: .75rem; transform: translateX(-50%);
+    font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-secondary);
+}
+.cal-find-who { min-width: 0; padding: .45rem .8rem; border-top: 1px solid var(--surface-3); }
+.cal-find-who b, .cal-find-who small { display: block; overflow-wrap: anywhere; }
+.cal-find-who b { font-weight: 500; }
+.cal-find-who small { min-height: 1.3em; font-size: var(--text-xs); color: var(--text-secondary); }
+.cal-find-lane { position: relative; border-top: 1px solid var(--surface-3); border-left: 1px solid var(--surface-3); }
+.cal-find-lane i { position: absolute; top: .45rem; bottom: .45rem; border-radius: 3px; pointer-events: none; }
+.cal-find-lane .cal-find-off { top: 0; bottom: 0; border-radius: 0; background: var(--surface-2); }
+.cal-find-lane .cal-find-busy, .cal-find-lane .cal-find-unsure { z-index: 1; }      /* over the lines of the hours */
+.cal-find-busy { background: color-mix(in srgb, var(--cal-grey) 72%, var(--surface-0)); }
+.cal-find-unsure {
+    border: 1px solid var(--cal-grey);
+    background: repeating-linear-gradient(135deg, var(--cal-grey) 0 3px, transparent 3px 8px);
+}
+.cal-find-over { position: relative; grid-column: 2; margin-left: 1px; cursor: pointer; }
+.cal-find-lines i { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px solid var(--surface-3); opacity: .6; }
+.cal-find-knob { position: absolute; z-index: 2; top: 0; bottom: 0; border: 2px solid var(--brand-secondary); background: var(--brand-glow); }
+.cal-find-knob:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: 1px; }
+.cal-find-verdict { min-height: 1.5em; padding-top: var(--space-md); font-weight: 500; }
+.cal-find-note { padding-top: .25rem; color: var(--text-secondary); }
+.cal-find-foot { justify-content: flex-end; padding-top: var(--space-md); }
+.cal-find .cal-find-few { display: none; }
+@media (max-width: 760px) {
+    .cal-find-some { display: none; }
+    .cal-find-controls label:first-child, .cal-find-controls label:first-child .form-control { flex: 1 1 100%; width: 100%; }
+    .cal-find-offer, .cal-find-check, .cal-find .btn, .cal-find .form-control { min-height: 44px; }
+    .cal-find-foot .btn { flex: 1 1 auto; }
+}
+
 @media (prefers-reduced-motion: reduce) { .cal-main[aria-busy="true"] .cal-card { animation: none; opacity: .8; } }
 @media (forced-colors: active) {
-    .cal-ev, .cal-band, .cal-agenda-row > i, .cal-line i, .cal-dots i { border: 1px solid CanvasText; }
+    .cal-ev, .cal-band, .cal-agenda-row > i, .cal-line i, .cal-dots i, .cal-find-busy { border: 1px solid CanvasText; }
     .cal-now { border-color: Highlight; }
 }
