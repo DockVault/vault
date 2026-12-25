@@ -32,6 +32,7 @@ let fails = null, wait = null, offline = false;
 const refusal = (status, reason) => Object.assign(new Error('refused'), { status, reason });
 global.apiRequest = async (path, options) => {
     const method = (options && options.method) || 'GET', body = options && options.body && JSON.parse(options.body);
+    if (path === '/zk-enabled') return {};
     if (method === 'GET' && offline) throw refusal(503, 'busy');
     if (path === '/notes' && method === 'GET') return { notes: copy([...notes.values()]) };
     if (path === '/notes/received') return { notes: [] };

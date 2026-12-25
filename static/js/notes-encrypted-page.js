@@ -25,7 +25,6 @@ const NotesPage = (() => {
     const NOTHING = Object.freeze({ offered: false, choice: null, max_chars: 0, readable: 0, encrypted: 0 });
 
     let policy = NOTHING;
-    let known = false;              // the server has said what holds for this person
     let choosing = null;            // their answer, while it is on its way to the server
     let askedForKey = false;        // this tab has asked for the passphrase by itself, or was locked since
     let askedToEncrypt = false;     // and whether to encrypt
@@ -51,22 +50,19 @@ const NotesPage = (() => {
     // ---- what the server says ---------------------------------------------------------------------------------
 
     function policyIs(answer) {
-        const said = !!answer && typeof answer === 'object';
-        policy = said ? { ...NOTHING, ...answer } : NOTHING;
-        known = known || said;
+        policy = answer && typeof answer === 'object' ? { ...NOTHING, ...answer } : NOTHING;
         sayWhoReads();
     }
 
     async function readPolicy() {
         const answer = await apiRequest('/zk-enabled', { silent: true });
         policyIs(answer && answer.notes_encryption);
-        known = true;
     }
 
-    // Before a save: what the person chose holds from their answer on, not from the moment the server has it. Where
-    // neither can be found out, nothing is saved: it could go out readable against their word.
-    async function whatHolds() {
-        const nothing = 'Nothing was saved. What you typed is still in the editor.';
+    // Before anything readable goes out: what the person chose holds from their answer on, not from the moment the
+    // server has it, and also where they gave it in another tab or on another device since. Where that cannot be found
+    // out, `nothing` says what did not happen.
+    async function whatHolds(nothing) {
         if (choosing) {
             try {
                 await choosing;
@@ -74,12 +70,19 @@ const NotesPage = (() => {
                 if (!sealsNew()) throw new Error(`Your answer about encryption could not be saved. ${nothing}`);
             }
         }
-        if (known) return;
+        if (sealsNew()) return;
         try {
             await readPolicy();
         } catch (_) {
             throw new Error(`The server did not say whether your notes are encrypted. ${nothing}`);
         }
+    }
+
+    // The server refused to take something encrypted, because it was turned off since: the next try goes by that, and
+    // asks before it sends anything readable.
+    async function heardWhy(error) {
+        if (!error || !['notes_encryption_off', 'notes_encryption_not_chosen'].includes(error.reason)) return;
+        try { await readPolicy(); } catch (_) { /* refused again, then */ }
     }
 
     // Whether a note that is not encrypted yet becomes so when it is saved.
@@ -147,7 +150,6 @@ const NotesPage = (() => {
         EncryptedNotes.signedOut();
         EncryptedLinks.forget();
         policy = NOTHING;
-        known = false;
         choosing = null;
         askedForKey = askedToEncrypt = askedForOld = again = trouble = false;
         ['notes-state', 'notes-readable-again'].forEach((id) => {
@@ -436,7 +438,7 @@ const NotesPage = (() => {
     // The request that saves `typed` over the note an editor was opened with, or as a new one. Resolves to the server's
     // answer. Where none came, `edited.lost` says what was sent: it may be there all the same.
     async function sendOnce(edited, typed) {
-        await whatHolds();
+        if (!edited.sealed) await whatHolds('Nothing was saved. What you typed is still in the editor.');
         const isNew = !edited.id;
         const sealed = !!edited.sealed || sealsNew();
         if (!sealed && EncryptedNotes.saidYes()) await readableAfterAll();
@@ -518,6 +520,7 @@ const NotesPage = (() => {
             } else if (error && error.reason === 'note_id_taken' && !edited.id) {
                 edited.newId = null;        // somebody else's, or changed since: this one gets an id of its own
             } else {
+                await heardWhy(error);
                 throw error;
             }
             return once();
@@ -792,7 +795,8 @@ const NotesPage = (() => {
 
     return Object.freeze({
         policyIs, sealsNew, keyIs, keyOpened, keyLocked, signedOut, drawn, came, readable, wordsFor, wordsForOlder,
-        wordsBeforeEdit, readableLink, wordsForLink, sealsLink, whoReadsLink, sealLink, sayWhoReads, mayWrite, kept,
+        wordsBeforeEdit, readableLink, wordsForLink, sealsLink, whoReadsLink, sealLink, whatHolds, heardWhy,
+        sayWhoReads, mayWrite, kept,
         send, drawChoice, accept, tookOver,
     });
 })();

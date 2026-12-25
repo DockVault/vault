@@ -46,7 +46,8 @@ class Server {
         if (route === '/notes/encryption-choice') { this.policy.choice = body.choice; return this.settings(); }
         if (route === '/notes' && method === 'GET') return { notes: [...this.notes.values()].map(n => this.shown(n)) };
         if (route === '/notes') {
-            if (body.sealed && !(this.policy.offered && this.policy.choice === 'on')) this.refuse(403, 'not_offered');
+            if (body.sealed && !this.policy.offered) this.refuse(403, 'notes_encryption_off');
+            if (body.sealed && this.policy.choice !== 'on') this.refuse(409, 'notes_encryption_not_chosen');
             if (body.id && this.notes.has(body.id)) this.refuse(409, 'note_id_taken');
             const made = { revision: 1, ...body, id: body.id || randomUUID() };
             this.notes.set(made.id, made);
@@ -835,6 +836,29 @@ const SCENARIOS = {
             const error = await refused(() => P.send(editorOf(null), { title: 'secret', body: 'early' }));
             out[name] = { error, readable: leaks(), kept: [...server.notes.values()].map(n => !!n.sealed) };
         }
+        t.slow = null;
+
+        // Chosen in another tab or on another device since this page last heard.
+        server = new Server();
+        zk.privateKey = null;
+        P.signedOut();
+        localStorage.clear();
+        server.policy.choice = 'later';
+        await loadNotes();
+        server.policy.choice = 'on';
+        const error = await refused(() => P.send(editorOf(null), { title: 'secret', body: 'other tab' }));
+        out.elsewhere = { error, readable: leaks(), kept: [...server.notes.values()].map(n => !!n.sealed) };
+
+        // Turned off in the second of the save.
+        t.asked = [];
+        server.sent = [];
+        server.policy.offered = false;
+        const off = [await refused(() => P.send(editorOf(null), { title: 'secret', body: 'off' }))];
+        off.push(t.asked.slice(), await refused(() => P.send(editorOf(null), { title: 'secret', body: 'off' })));
+        out.off = [...off, t.asked, leaks(), server.notes.size];
+        const link = await refused(() => P.whatHolds('No link was made.'));
+        t.slow = async (method, route) => { if (route === '/zk-enabled') throw new Error('No answer'); };
+        out.link = [link, await refused(() => P.whatHolds('No link was made.'))];
         t.slow = null;
         return out;
     },

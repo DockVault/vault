@@ -31914,6 +31914,7 @@ async function submitNotePublicLink() {
     try {
         const asked = _notePublicPayload();
         let made = null;
+        if (typeof NotesPage !== 'undefined' && !state.shareNoteSealed) await NotesPage.whatHolds('No link was made.');
         // As the form said, also where the server has another word for the note by now.
         if (typeof NotesPage !== 'undefined' && (state.shareNoteSealed || NotesPage.sealsLink(note))) {
             made = await NotesPage.sealLink(asked.note_id, asked.message);
@@ -31944,6 +31945,7 @@ async function submitNotePublicLink() {
         // Refresh so the new link shows on the "Shared" tab without a page reload.
         loadNotes();
     } catch (e) {
+        if (typeof NotesPage !== 'undefined') NotesPage.heardWhy(e);
         if (!here()) { _sayNoLinkLate(which, e); return; }
         if (err) { err.textContent = (e && e.message) || 'Could not create the link.'; err.hidden = false; }
         btn.disabled = false;

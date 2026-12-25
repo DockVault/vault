@@ -320,7 +320,8 @@ def test_a_text_too_long_is_told_before_it_is_sent(did):
 
 def test_a_save_goes_by_the_answer_not_by_when_it_arrives(did):
     """Pressed while the yes was still on its way, a save went out readable without a word. Mutations: a save that does
-    not wait for the answer; one that goes on where the answer was lost, or before the server said what was chosen."""
+    not wait for the answer; one that goes on where the answer was lost, or before the server said what was chosen; one
+    that goes by what this tab last heard. Turned off in that second, it is refused, and then asked about."""
     got = did["a_save_goes_by_the_answer_not_by_when_it_arrives"]
     nothing = "Nothing was saved. What you typed is still in the editor."
     assert got["slow"] == {"waited": True, "error": None, "readable": False, "kept": [True]}
@@ -329,6 +330,9 @@ def test_a_save_goes_by_the_answer_not_by_when_it_arrives(did):
     assert got["unheard"] == {"error": None, "readable": False, "kept": [True]}
     assert got["unsaid"] == {"error": f"The server did not say whether your notes are encrypted. {nothing}",
                              "readable": False, "kept": []}
+    assert got["elsewhere"] == {"error": None, "readable": False, "kept": [True]}
+    assert got["off"] == ["notes_encryption_off", [], nothing, ["Save this note unencrypted?"], False, 1]
+    assert got["link"] == [None, "The server did not say whether your notes are encrypted. No link was made."]
 
 
 def test_a_link_is_made_of_what_the_note_is_now(did):
