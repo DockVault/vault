@@ -11,7 +11,7 @@ An alert is written to the container log and sent on the live broadcast (the web
 not delivered anywhere else: there is no email or webhook delivery of alerts.
 """
 from datetime import datetime, timedelta, timezone
-from typing import List, Dict, Any, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from collections import defaultdict, deque
 import time
 import logging
@@ -51,6 +51,21 @@ def _sanitize_for_log(value: Optional[str], max_len: int = 256) -> Optional[str]
     if len(s) > max_len:
         s = s[:max_len] + '...'
     return s
+
+
+def _told_of_places(attempts: int, threshold: int, words: str) -> Callable[[Dict[str, Any]], str]:
+    """For a vault that keeps no addresses, where the failed sign-ins for one name are one open alert wherever they come
+    from: what brings that alert up to date with one more of them, the ``attempts``-th of its place, and gives its
+    sentence (``words``, with {failures} and {places}). A place is told of once it reaches ``threshold``, its failures
+    until then with it, and each further failure after that. (One whose window begins again while the alert is open
+    counts as another place.)"""
+    def told(details: Dict[str, Any]) -> str:
+        reached = attempts == threshold
+        details['places'] = places = int(details.get('places', 1)) + (1 if reached else 0)
+        details['attempts'] = failures = int(details.get('attempts', 0)) + (attempts if reached else 1)
+        return words.replace("{failures}", str(failures)).replace(
+            "{places}", "one place" if places == 1 else f"{places} places")
+    return told
 
 
 class SecurityEventType:
@@ -153,6 +168,9 @@ class SecurityMonitor:
         # The alert's message holds placeholders where the name and the address belong: they are kept in
         # the alert's own fields, cleared after the security record's window, and put back into the text
         # only when it is shown (app/core/security_records.py).
+        # A vault that keeps no addresses cannot tell one place's alert from another's: all are counted on the open one,
+        # and its sentence says how many places and failures there were (_told_of_places).
+        from app.core.addresses import keeps_addresses
         alert = None
         if recent_attempts >= self.failed_login_threshold_critical:
             alert = self._raise_alert(
@@ -166,7 +184,11 @@ class SecurityMonitor:
                     'reason': reason
                 },
                 message=(f"CRITICAL: Brute force attack detected - {recent_attempts} failed login attempts for "
-                         f"{NAME_TOKEN} from {ADDRESS_TOKEN} in {self.failed_login_window_minutes} minutes")
+                         f"{NAME_TOKEN} from {ADDRESS_TOKEN} in {self.failed_login_window_minutes} minutes"),
+                on_repeat=None if keeps_addresses() else _told_of_places(
+                    recent_attempts, self.failed_login_threshold_critical,
+                    f"CRITICAL: Brute force attack detected - {{failures}} failed login attempts for {NAME_TOKEN} "
+                    "from {places}")
             )
         elif recent_attempts >= self.failed_login_threshold_warning:
             alert = self._raise_alert(
@@ -180,7 +202,10 @@ class SecurityMonitor:
                     'reason': reason
                 },
                 message=(f"WARNING: Multiple failed login attempts - {recent_attempts} failures for {NAME_TOKEN} "
-                         f"from {ADDRESS_TOKEN}")
+                         f"from {ADDRESS_TOKEN}"),
+                on_repeat=None if keeps_addresses() else _told_of_places(
+                    recent_attempts, self.failed_login_threshold_warning,
+                    f"WARNING: Multiple failed login attempts - {{failures}} failures for {NAME_TOKEN} from {{places}}")
             )
         if alert is not None and record_id is not None:
             try:
@@ -530,6 +555,7 @@ class SecurityMonitor:
         details: Optional[Dict[str, Any]] = None,
         broadcast: bool = True,
         fold_on: Tuple[str, ...] = (),
+        on_repeat: Optional[Callable[[Dict[str, Any]], str]] = None,
     ):
         """
         Raise a security alert.
@@ -545,6 +571,8 @@ class SecurityMonitor:
             broadcast: Publish the alert to Redis for live dashboards
             fold_on: Keys of ``details`` a repeat must also share to be counted on an open alert (a key the
                 details lack must be absent from the open alert's too)
+            on_repeat: Given the open alert's details where a repeat is counted on one: brings them up to date in
+                place and returns the alert's message as it is to read from then on
         """
         # Dedup / cooldown: within the cooldown window, collapse a repeat of the SAME
         # (event_type, username, ip_address) into the existing alert -- bump a repeat counter instead
@@ -583,6 +611,8 @@ class SecurityMonitor:
                 d = dict(existing.details or {})
                 d['repeat_count'] = int(d.get('repeat_count', 1)) + 1
                 d['last_repeat'] = datetime.now(timezone.utc).isoformat()
+                if on_repeat is not None:
+                    existing.message = on_repeat(d)
                 existing.details = d
                 self.db.commit()
             except Exception:

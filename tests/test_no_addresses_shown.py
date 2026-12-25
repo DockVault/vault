@@ -118,6 +118,65 @@ def test_an_alert_from_before_names_none_while_its_own_is_still_there(none_kept)
     assert shown["count"] == 5 and (V4 in str(shown)) is not none_kept
 
 
+def test_an_alert_of_guesses_from_several_places_says_how_many(none_kept, monkeypatch):
+    """Without addresses the alerts of one name cannot be told apart by place, and are one: its sentence counts them.
+    As shipped each place has its own alert, and a repeat changes nothing in its words."""
+    from collections import defaultdict
+    from app.core import addresses, net_utils
+    from app.core.models import SecurityAlert
+    from app.services import security_monitor
+    monkeypatch.setattr(addresses, "_held", None)
+    monkeypatch.setattr(addresses, "_ask", lambda now: None)
+    engine = sa.create_engine("sqlite://")
+    SecurityAlert.__table__.create(engine)
+    counts = defaultdict(int)
+
+    def counted(self, key, window, trail, amount=1):
+        counts[key] += amount
+        return counts[key]
+    monkeypatch.setattr(security_monitor.SecurityMonitor, "_windowed_count", counted)
+    monkeypatch.setattr(security_monitor.SecurityMonitor, "_broadcast_alert", lambda self, alert: None)
+    with sessionmaker(bind=engine)() as session:
+        def failed(address, times):
+            """As the sign-in's route tells of it: get_client_ip gives it no address in the mode."""
+            token = net_utils.set_client_ip(address)
+            for _ in range(times):
+                security_monitor.SecurityMonitor(session).record_failed_login(
+                    "mallory", addresses.current_address_for_record(), "wrong password")
+            net_utils.reset_client_ip(token)
+
+        def said(severity):
+            return sorted(security_records.render_message(a) for a in session.query(SecurityAlert).all()
+                          if a.severity == severity)
+        first, second, third = "203.0.113.1", "203.0.113.2", "2001:db8:1::1"
+        failed(first, 5)
+        a_place = "an address this vault does not keep" if none_kept else first
+        one = f"WARNING: Multiple failed login attempts - 5 failures for mallory from {a_place}"
+        assert said("warning") == [one]
+        failed(second, 4)
+        assert said("warning") == [one], "a place is told of from the fifth on"
+        failed(second, 1)
+        if not none_kept:
+            assert said("warning") == [one, one.replace(first, second)]
+            failed(first, 4)
+            assert said("warning") == [one, one.replace(first, second)]
+            return
+        words = "WARNING: Multiple failed login attempts - {} failures for mallory from {} places"
+        assert said("warning") == [words.format(10, 2)]
+        failed(first, 2)
+        assert said("warning") == [words.format(12, 2)]
+        failed(third, 5)
+        (alert,) = session.query(SecurityAlert).all()
+        assert said("warning") == [words.format(17, 3)]
+        assert (alert.details["attempts"], alert.details["places"], alert.details["repeat_count"]) == (17, 3, 5)
+        assert alert.ip_address is None and "place-" not in str(alert.details) + alert.message
+        failed(first, 3)                              # its tenth
+        failed(second, 5)
+        assert said("critical") == [
+            "CRITICAL: Brute force attack detected - 20 failed login attempts for mallory from 2 places"]
+    engine.dispose()
+
+
 def _unasked(source: str) -> list:
     """The lines that read ``x.ip_address`` of a row ``x`` (a lower-case name) outside a call of address_to_show."""
     tree = ast.parse(source)
