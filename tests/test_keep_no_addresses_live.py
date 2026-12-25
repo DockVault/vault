@@ -19,6 +19,8 @@ vault's volumes, and what was stored before must go: everything but the audit lo
 the audit log's addresses once its days are written anew. That takes about two hours and a half, so the test waits for
 it only when ADDRESS_REMOVAL_WAIT_MINUTES gives it the time.
 
+The administration on demand is a process of its own: its part of the day is a test of its own, in both settings.
+
 The limits are asked in both settings: a place that guessed too often is refused, on the web and over SFTP, and
 another place is not.
 
@@ -188,7 +190,8 @@ class Vault:
         """Whether the web server says it is well and the SFTP server greets."""
         try:
             said = requests.get(f"http://{self.inside}.10:8000/health", headers={"Host": HOST}, timeout=5)
-            with socket.create_connection((f"{self.inside}.{10 if self.layout == 'combined' else 11}", 2222), 5) as sftp:
+            sftp_host = f"{self.inside}.{10 if self.layout == 'combined' else 11}"
+            with socket.create_connection((sftp_host, 2222), 5) as sftp:
                 sftp.settimeout(5)
                 return said.status_code == 200 and sftp.recv(4) == b"SSH-"
         except (OSError, requests.RequestException):
@@ -243,7 +246,8 @@ class Vault:
     def printed(self) -> dict:
         out = {}
         for name in self.containers:
-            got = subprocess.run(["docker", "logs", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+            got = subprocess.run(["docker", "logs", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 timeout=120)
             assert got.returncode == 0
             out[name.rsplit("-", 1)[1]] = got.stdout
         return out
@@ -304,7 +308,7 @@ print(json.dumps(out))
 class Person:
     """Someone at one place. ``read`` is everything they were answered, kept by who it was told."""
 
-    def __init__(self, vault, name, place, read):
+    def __init__(self, vault, name, place, read, port=8000):
         self.vault, self.name, self.read, self.token, self.password = vault, name, read, None, None
         self.http = requests.Session()
         self.http.trust_env = False
@@ -313,7 +317,7 @@ class Person:
         if place.startswith("through"):
             self.http.headers["X-Forwarded-For"] = vault.planted[place]
         network = vault.outside if place == "directly" else vault.inside       # which address of this host they see
-        self.base = f"http://{network}.10:8000"
+        self.base = f"http://{network}.10:{port}"
         self.sftp_host = f"{network}.{10 if vault.layout == 'combined' else 11}"
 
     def ask(self, method, path, want=200, **kw):
@@ -419,10 +423,13 @@ def _a_day(vault) -> SimpleNamespace:
 
     # A second factor, a wrong code and a right one.
     seed = b.post("/users/me/second-factor/totp/enroll", {"current_password": PASSWORD}).json()["secret"]
-    b.post("/users/me/second-factor/totp/confirm", {"code": totp(seed)})
+    spare_codes = b.post("/users/me/second-factor/totp/confirm", {"code": totp(seed)}).json()["recovery_codes"]
     b.post("/users/me/second-factor/recovery/acknowledge")
     b.post("/api/logout")
     b.signs_in(bob, PASSWORD, code=lambda: totp(seed, 1))
+    held = places[proxied6]("bob").post("/auth/login", {"username": bob, "password": PASSWORD}).json()["pre_auth_token"]
+    places[proxied6]("bob").post("/auth/second-factor/verify", {"method": "recovery", "code": spare_codes[0]},
+                                 headers={"Authorization": f"Bearer {held}"})
 
     # Files, on the web and over SFTP.
     vault_id = a.post("/vaults", {"name": "Papers", "description": ""}, (200, 201)).json()
@@ -467,8 +474,8 @@ def _a_day(vault) -> SimpleNamespace:
     for place in (proxied4, proxied6, direct4):
         sender = places[place]("sender")
         sender.get(f"/receivers/{drop}/page")
-        opened = sender.post(f"/receivers/{drop}/upload-session",
-                             {"filename": f"from-{secrets.token_hex(3)}.txt", "total_size": 9, "total_chunks": 1}).json()
+        file = {"filename": f"from-{secrets.token_hex(3)}.txt", "total_size": 9, "total_chunks": 1}
+        opened = sender.post(f"/receivers/{drop}/upload-session", file).json()
         sender.ask("PUT", f"/receivers/{drop}/upload-session/{opened['session_id']}/chunks/0", data=b"delivered",
                    headers={"Content-Type": "application/octet-stream"})
         sender.post(f"/receivers/{drop}/upload-session/{opened['session_id']}/complete", {})
@@ -493,9 +500,14 @@ def _a_day(vault) -> SimpleNamespace:
             "candidate": f"candidate:1 1 udp 2122260223 {address} 54321 typ host", "sdpMid": "0", "sdpMLineIndex": 0}}})
     b.post(f"/chat/calls/{call}/end", {"device": "deviceBBBBBBBBBB"})
 
-    # A credential for a while, a device's search, an invitation used, a password reset asked for.
-    c.post("/auth/temp-credentials", {"vault_ids": [], "permissions": ["file.read"], "validity_minutes": 30},
-           (200, 201, 400, 403, 422))
+    # Credentials for a while, one used on the web and one over SFTP (each signs in once); an invitation used; a
+    # password reset asked for.
+    lent, lent_too = (a.post("/auth/temp-credentials", {"validity_minutes": 30, "vault_access_mode": "all"},
+                             (200, 201)).json() for _ in range(2))
+    places[proxied4]("somebody lent it").signs_in(lent["temp_username"], lent["credential"])
+    assert places[direct4]("somebody lent it").sftp(lent_too["temp_username"], lent_too["credential"]) is not None
+    told_of = vault.psql("SELECT body FROM notifications WHERE type IN ('temp_login', 'second_factor_recovery_used')")
+    assert told_of.count("\n") >= 1, told_of
     invited = "eve" + secrets.token_hex(2)
     asked = admin.post("/invites", {"username": invited, "email": f"{invited}@example.org", "role": "user"},
                        (200, 201)).json()
@@ -540,18 +552,20 @@ def _a_day(vault) -> SimpleNamespace:
                                  "/audit/log", "/api/security/alerts", "/settings/recording")} == {200}, answers
     # The one page that shows an address in every vault: the asker's own of this moment, beside the networks they may
     # keep the administration to. It is read from the request, and must be the only one there.
-    at, access = next((n, json.loads(said)) for n, (page, said) in enumerate(told) if page == "GET /settings/admin-access")
+    at = [page for page, _ in told].index("GET /settings/admin-access")
+    access = json.loads(told[at][1])
     assert access.pop("you")["address"] == vault.proxied4
-    told[at] = ("GET /settings/admin-access", json.dumps(access).encode())
+    told[at] = (told[at][0], json.dumps(access).encode())
     a.get("/notifications", (200, 404)), a.get("/users/me/sessions", (200, 404))
     collector = places[proxied6]("collector")
     collector.read = told
     for service in ("web", "sftp"):
-        pulled = collector.get(f"/logs?service={service}&tail=5000", headers={"Authorization": f"Bearer {puller}"}).json()
-        assert vault.layout == "split" and service == "sftp" or len(pulled["lines"]) > 20, (service, pulled)
+        pulled = collector.get(f"/logs?service={service}&tail=5000", headers={"Authorization": f"Bearer {puller}"})
+        lines = pulled.json()["lines"]
+        assert vault.layout == "split" and service == "sftp" or len(lines) > 20, (service, lines)
     mails = json.loads(vault.inside_the_web_server(MAILS))
     assert mails, "no mail was sent"
-    return SimpleNamespace(told=told, read=read, mails=mails, admin=admin, places=places, me=me, people=(ada, bob, cy))
+    return SimpleNamespace(told=told, mails=mails, me=me, notices=told_of)
 
 
 MAILS = r'''
@@ -578,14 +592,15 @@ def _everything_kept(vault, day):
         yield f"administrator's {page}", said
 
 
-def _where(vault, day=None, but=()):
-    """{place: {where it was found: [(form, text around it)]}} over everything the vault kept."""
+def _where(vault, day=None, but=(), without=b""):
+    """{place: {where it was found: [(form, text around it)]}} over everything the vault kept, but what is in the places
+    ``but`` and, everywhere, the words ``without``."""
     search, out, looked = Search(vault.planted), {}, 0
     for where, what in _everything_kept(vault, day):
         looked += 1
         if where.startswith(tuple(but)) if but else False:
             continue
-        for name, forms in search.found(what).items():
+        for name, forms in search.found(what.replace(without, b"") if without else what).items():
             out.setdefault(name, {})[where] = forms
     assert looked > 500, f"only {looked} things were looked at"
     return out
@@ -621,9 +636,10 @@ def test_as_shipped_the_same_search_finds_them_and_the_switch_takes_them_out(tmp
         assert "keeps_no_addresses" not in day.me
         found = _where(vault, day)
         for name in vault.planted:
-            kinds = {re.split(r"[ :]", where)[0] for where in found.get(name, {})}
-            assert {"database", "cache", "log", "volume", "administrator's"} <= kinds, (name, sorted(found.get(name, {})))
-        assert any(where.startswith("mail") for places in found.values() for where in places), "no mail named one"
+            places = sorted(found.get(name, {}))
+            kinds = {re.split(r"[ :]", where)[0] for where in places}
+            assert {"database", "cache", "log", "volume", "administrator's"} <= kinds, (name, places)
+        assert vault.proxied4 in day.notices and vault.proxied6 in day.notices, day.notices
 
         # Turned on: the containers are made anew, over the same volumes.
         vault.env["KEEP_NO_ADDRESSES"] = "true"
@@ -684,3 +700,79 @@ def _the_switch_takes_them_out(vault, day):
     assert checked.returncode == 0, (checked.stdout or "")[-1500:] + (checked.stderr or "")[-1500:]
     integrity = admin.get("/activity/integrity").json()
     assert not integrity["failures"] and not integrity["stopped"], integrity
+
+
+@pytest.mark.parametrize("keeps", [False, True], ids=["as shipped", "no addresses"])
+def test_the_administration_on_demand_goes_by_the_same(tmp_path, keeps):
+    vault = Vault(tmp_path, "combined", KEEP_NO_ADDRESSES="false" if keeps is False else "true",
+                  ADMIN_SURFACE="on_demand", ADMIN_ALLOWED_NETWORKS="gateway", ADMIN_API_PORT="8001")
+    try:
+        vault.up()
+        started = run(["docker", "exec", "-u", "appuser", vault.container("api"), "python", "-m",
+                       "app.core.host_operator", "admin-surface", "start", "--minutes", "20"], timeout=180)
+        assert started.returncode == 0, (started.stdout or "")[-800:] + (started.stderr or "")[-800:]
+        told = []
+        # This host has an address on each of the container's two networks. The administration takes the one its
+        # container's traffic leaves through ("gateway"), and answers the other as if it were not there.
+        people = {place: Person(vault, "admin", place, told, port=8001) for place in ("directly", "the proxy")}
+        ends = time.time() + 90
+        while True:
+            try:
+                answers = {place: who.get("/users", (401, 403, 404, 503)).status_code for place, who in people.items()}
+                if 503 not in answers.values():
+                    break
+            except requests.ConnectionError:
+                answers = "nobody answers"
+            assert time.time() < ends, (answers, vault.printed()["api"][-2000:])
+            time.sleep(1)
+        assert sorted(answers.values())[0] in (401, 403) and sorted(answers.values())[1] == 404, answers
+        inside = next(place for place, status in answers.items() if status != 404)
+        admin, outside = people.pop(inside), people.popitem()[1]
+        for header in (vault.proxied4, vault.proxied6):
+            outside.http.headers["X-Forwarded-For"] = header
+            outside.get("/users", 404)
+
+        admin.post("/auth/login", {"username": "admin", "password": "wrong"}, 401)
+        held = admin.post("/auth/login", {"username": "admin", "password": vault.admin_password}).json()
+        admin.token = held["pre_auth_token"]
+        seed = admin.post("/users/me/second-factor/totp/enroll", {"current_password": vault.admin_password}).json()
+        admin.post("/users/me/second-factor/totp/confirm", {"code": "000000"}, (400, 401, 422))
+        admin.post("/users/me/second-factor/totp/confirm", {"code": totp(seed["secret"])})
+        admin.token = admin.post("/users/me/second-factor/recovery/acknowledge").json()["access_token"]
+        # Setting the app up spent its code of this half minute: a step up asks for the next one.
+        ada = {"username": "ada", "email": "ada@example.org", "password": PASSWORD, "role": "user"}
+        made = admin.http.post(admin.base + "/users", timeout=60, json=ada,
+                               headers={"Authorization": f"Bearer {admin.token}"})
+        if made.status_code == 403 and "step_up" in made.text:
+            step = admin.post("/auth/second-factor/step-up", {
+                "action": made.json()["detail"]["action"], "method": "totp", "code": totp(seed["secret"], 1)}).json()
+            made = admin.post("/users", ada, (200, 201), headers={"X-Second-Factor": step["receipt"]})
+        assert made.status_code in (200, 201), (made.status_code, made.text[:400])
+
+        # Wrong passwords given to the administration count for the web address and for SFTP: one key in all of them.
+        guesser = Person(vault, "guesser", inside, told, port=8001)
+        for n in range(12):
+            guesser.signs_in("ada", f"guess-{n}", (401, 423, 429))
+        Person(vault, "ada", inside, told).signs_in("ada", PASSWORD, (423, 429))
+        assert Person(vault, "ada", inside, told).sftp("ada", PASSWORD) is None
+        elsewhere = "directly" if inside == "the proxy" else "the proxy"
+        assert Person(vault, "ada", elsewhere, told).sftp("ada", PASSWORD) is not None
+
+        time.sleep(6)
+        for page in ("/users", "/activity/events?limit=200", "/activity/export", "/activity/now", "/settings/recording",
+                     "/api/security/alerts", "/audit/log?limit=200"):
+            admin.get(page)
+        said = vault.printed()["api"]
+        assert b"Traceback" not in said, said[-3000:]
+        # A start says which address "gateway" stands for in ADMIN_ALLOWED_NETWORKS. It is the vault's own network, said
+        # before anybody came; here it is also the address one of the two people comes from.
+        found = _where(vault, SimpleNamespace(told=told, mails=[]),
+                       without=f"the container's gateway ({vault.planted[inside]})".encode())
+        if keeps:
+            assert not found, _told(found)
+        else:
+            for place in (inside, elsewhere):
+                kinds = {re.split(r"[ :]", where)[0] for where in found.get(place, {})}
+                assert {"database", "log", "volume", "administrator's"} <= kinds, (place, sorted(found.get(place, {})))
+    finally:
+        vault.down()
