@@ -715,11 +715,13 @@ def cutoff(view, before: datetime) -> datetime:
 SHORTEN_COLUMNS = ("ip_address", "details", "recorded")
 
 
-def _address_rows(db, *conditions):
-    """(id, time, the columns shortened() reads) of the rows of audit_logs that meet ``conditions``."""
+def _address_rows(db, *conditions, at_once: Optional[int] = None):
+    """(id, time, the columns shortened() reads) of the rows of audit_logs that meet ``conditions``; read ``at_once``
+    rows at a time, for a reader that may stop early."""
     from app.core.models import AuditLog as A
     cols = [getattr(A, c) for c in SHORTEN_COLUMNS]
-    for r in db.query(A.id, A.timestamp, *cols).filter(*conditions):
+    found = db.query(A.id, A.timestamp, *cols).filter(*conditions)
+    for r in found if at_once is None else found.yield_per(at_once):
         yield r[0], r[1], dict(zip(SHORTEN_COLUMNS, r[2:]))
 
 

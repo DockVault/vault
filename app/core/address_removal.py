@@ -11,14 +11,17 @@ What was stored goes with the pruner's passes (app/core/retention.py, every 15 m
 - run_stored (``stored_addresses``): what is no record: the address beside a session, a sign-in under way and an
   anonymous upload; an identity provider's token that names one, kept with a session for signing out there too; counts
   and locks kept under an address, in the database and in the cache; the cache's copy on its disk, over only once the
-  cache's own account shows one that was begun after that and ended well (``_cache_copies``); the words of a notice; a saved search's address; a detection marked expected by its address (the entry goes: it could
-  match nothing again).
+  cache's own account shows one that was begun after that and ended well (``_cache_copies``); the words of a notice; a
+  saved search's address; a detection marked expected by its address (the entry goes: it could match nothing again).
 - run_recorded (``recorded_addresses``): the security alerts and the failed sign-ins kept in full, and the audit log.
   The hold switch stops it, and a row that a legal hold or a compliance case keeps stays as it is until it is let go.
   The audit log's addresses are taken out by a removal of recorded values (app/core/audit_value_removal.py) that this
   job asks for in the server's name: of addresses only, sealed in the audit log's chain like any other, and without
   the waiting time an administrator's has, because .env asks for it and not an account. It begins once the hour it was
-  asked in is sealed, so it is done within about two hours and a half where nothing is held.
+  asked in is sealed, so it is done within about two hours and a half where nothing is held. The record names it, and
+  each change of the switch begins the record anew: only a removal asked for since the switch was last turned on
+  counts. Before "gone" is said the log is looked through for one address left, and a new removal asked for when there
+  is one: another process of the vault may have run on with the old .env for a while.
 
 Each ends with PostgreSQL's own statistics on its tables (``_statistics``): a sample of the values of a column, and of
 an index over a part of one, which the server keeps apart from the rows and which would name addresses that are gone
@@ -46,6 +49,7 @@ KEPT, NONE_KEPT = "addresses kept", "no addresses kept"
 NOTICE_TYPES = ("temp_login", "second_factor_recovery_used")
 
 HELD = "the hold switch is on"
+UNREACHED = "rows of the audit log that no removal reaches hold one: they have no time, or one that is still to come"
 AUDIT_WAITS = "the audit log's addresses are being taken out"
 STORED_WAITS = "sessions, counts and notices are being gone through"
 STATISTICS_WAIT = "the database's statistics on the values that were taken out are being made again"
@@ -54,9 +58,9 @@ CACHE_UNDER_WAY = "a sign-in or a download begun before is still in the cache, f
 CACHE_WRITES = "the cache is writing its copy on the disk again"
 CACHE_FAILED = "the cache could not write its copy on the disk again, and its own log says why"
 # Said once in the log, and in Settings from then on: the vault cannot see to this.
-CACHE_UNSEEN = ("The cache server (Redis) does not let this vault see or renew what it keeps beside its keys: a copy on "
-                "its disk, and a list of slow commands. Those from before may still name addresses. Whoever runs that "
-                "server can have the copy written again (BGSAVE, and BGREWRITEAOF where appendonly is on) "
+CACHE_UNSEEN = ("The cache server (Redis) does not let this vault see or renew what it keeps beside its keys: a copy "
+                "on its disk, and a list of slow commands. Those from before may still name addresses. Whoever runs "
+                "that server can have the copy written again (BGSAVE, and BGREWRITEAOF where appendonly is on) "
                 "and empty the list (SLOWLOG RESET)")
 
 
@@ -503,11 +507,11 @@ def _still_sampled(p, table, columns) -> List[str]:
 
 
 def _indexes_made_again(p, table) -> bool:
-    """An index over a part of a column (the address in audit_logs.recorded) has a sample of its own, under its own name,
-    and keeps it once no row belongs to it any more: only an index made anew is without. So each of the vault's own on
-    ``table`` (app/core/background_maintenance.py STEPS) whose sample names an address is dropped and built again beside
-    whoever reads and writes, each in a transaction of its own. A build that broke off, now or before, is finished
-    first. False while one is not there as it should be."""
+    """An index over a part of a column (the address in audit_logs.recorded) has a sample of its own, under its own
+    name, and keeps it once no row belongs to it any more: only an index made anew is without. So each of the vault's
+    own on ``table`` (app/core/background_maintenance.py STEPS) whose sample names an address is dropped and built
+    again beside whoever reads and writes, each in a transaction of its own. A build that broke off, now or before, is
+    finished first. False while one is not there as it should be."""
     from sqlalchemy import text
     from app.core import background_maintenance as bm
     todo = []
@@ -611,6 +615,8 @@ def run_recorded(p):
         value = recorded(db) or {}
         waits = [] if value.get("stored") else [(value.get("cache") or {}).get("waits") or STORED_WAITS]
         waits += _left(db) + _alerts_left(db) + ([audit] if audit else [])
+    if not waits:
+        waits = _audit_rows_left(p)
     if not waits and not _statistics(p, _SAMPLED_RECORDED):
         waits = [STATISTICS_WAIT]
     with p.transaction() as db:
@@ -653,15 +659,10 @@ def _audit_log(p) -> Optional[str]:
     st = ai.state()
     if st.stopped is not None or not st.view_read or not st.view.position or st.view.newest_policy() is None:
         return "the audit log's chain is not being sealed"
-    seq = removal.asked_for_no_addresses(st.view)
+    with p.transaction() as db:
+        seq = removal.asked_for_no_addresses(st.view, (recorded(db) or {}).get("asked"))
     if seq is None:
-        with ai.ChainWriter(ai._engine_of(p.session_factory), st) as w:
-            if removal.asked_for_no_addresses(w.st.view) is None:
-                asked = removal.request_no_addresses(w)
-                if asked is None:                 # the switch is not in the chain yet: the next pass's sealing does it
-                    return AUDIT_WAITS
-                _note(w.db, removal=True)
-        return AUDIT_WAITS
+        return _ask_for_a_removal(p, st)
     if seq in st.view.finals:
         return None
     with p.transaction() as db:
@@ -671,3 +672,42 @@ def _audit_log(p) -> Optional[str]:
         from app.core.compliance_retention import without_numbers
         return f"{AUDIT_WAITS}: {without_numbers(why)}"
     return AUDIT_WAITS
+
+
+def _ask_for_a_removal(p, st) -> str:
+    """Ask for a removal of the audit log's addresses unless one stands that is not over, and keep in the record which
+    it is, in the transaction of its request seal. While the switch is not in the chain yet nothing is asked: the next
+    pass's sealing puts it there."""
+    from app.core import audit_integrity as ai
+    from app.core import audit_value_removal as removal
+    with ai.ChainWriter(ai._engine_of(p.session_factory), st) as w:
+        value = recorded(w.db) or {}
+        seq = removal.asked_for_no_addresses(w.st.view, value.get("asked"))
+        if not value.get("keeps", True) and (seq is None or seq in w.st.view.finals):
+            asked = removal.request_no_addresses(w)
+            if asked is not None:
+                _note(w.db, removal=True, asked=asked["id"])
+    return AUDIT_WAITS
+
+
+_LOOK_SECONDS = 300                               # as long as an ANALYZE of the same table may take
+
+
+def _audit_rows_left(p) -> List[str]:
+    """Look, once nothing else is waited for, whether a row of the audit log holds an address all the same, and ask for
+    a new removal when it does. What is waited for, in words."""
+    from sqlalchemy import text
+    from app.core import audit_integrity as ai
+    from app.core import audit_value_removal as removal
+    from app.core.audit_rewrite import removal_scope
+    st = ai.state()
+    with p.transaction() as db:
+        seq = removal.asked_for_no_addresses(st.view, (recorded(db) or {}).get("asked"))
+        if seq is None:
+            return [AUDIT_WAITS]
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text(f"SET LOCAL statement_timeout = {_LOOK_SECONDS * 1000}"))
+        left = removal.address_left(db, st.view, p.now, removal_scope(st.view.requests[seq])[1])
+    if left is None:
+        return []
+    return [_ask_for_a_removal(p, st) if left else UNREACHED]

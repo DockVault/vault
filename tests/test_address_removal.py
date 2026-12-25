@@ -656,20 +656,118 @@ def test_the_chain_takes_the_servers_removal_only_from_a_vault_that_keeps_none_a
                for f in env.verify().findings)
 
 
-def test_a_removal_is_asked_for_again_when_the_switch_went_off_and_on(env):
-    _, first = _asked(env)
-    assert until(env, lambda: status(env)["cleared_at"] is not None, step=1, hours=24)
-    switch(env, False)
-    start(env)
-    env.passes(3, step=1)
-    between = env.put(env.clock() - timedelta(minutes=30), ip_address=V4)
-    env.passes(3, step=1)
-    switch(env, True)
-    env.clock.advance(minutes=5)
-    assert start(env) == (gone.KEPT, gone.NONE_KEPT)
-    assert until(env, lambda: status(env)["cleared_at"] is not None, step=1, hours=24)
-    assert env.get(between).ip_address is None
-    assert len([s for s in env.seals() if s.kind == "request"]) == 2 and failures(env.verify()) == []
+def _holding_one(env):
+    """The rows of the activity log that hold an address in any form, as a removal would take it out."""
+    with env.session() as db:
+        return [row.id for row in db.query(AuditLog).all() if rw.reduced(
+            {c.key: getattr(row, c.key) for c in AuditLog.__table__.columns}, rw.no_address_levels(), rw.Context())]
+
+
+def _quarter_hours(env, passes):
+    for _ in range(passes):
+        env.clock.advance(minutes=15)
+        retention.run_pass(env.session, now=env.clock())
+
+
+def _said_gone_once_it_is(env, hours=12):
+    """Passes until the vault says that the addresses are gone. It never says so while a row holds one."""
+    for _ in range(4 * hours):
+        _quarter_hours(env, 1)
+        if status(env)["cleared_at"] is not None:
+            assert _holding_one(env) == [], "gone, and the activity log holds an address"
+            return
+    raise AssertionError(f"not gone after {hours} hours: {status(env)}")
+
+
+def _requests(env):
+    return [s for s in env.seals() if s.kind == "request"]
+
+
+@pytest.mark.parametrize("turns, seconds", [
+    ([(0, 0)], 10), ([(1, 0)], 10), ([(6, 0)], 10), ([(0, 0), (0, 0)], 10), ([(0, 2), (0, 0)], 10), ([(1, 1), (6, 0)], 10),
+    ([(0, 0)], 0), ([(0, 1), (0, 0)], 0),
+], ids=["no-pass", "one-pass", "six-passes", "twice", "twice-with-passes-between", "twice-and-long",
+        "in-the-same-second", "twice-in-the-same-second"])
+def test_a_removal_is_asked_for_again_each_time_the_switch_went_off_and_on(env, turns, seconds):
+    """``turns``: how many passes ran while it was off, and then while it was on again, each time; ``seconds``: from the
+    start with it off to the row, and from there to the start with it on. A start writes no seal, and no two starts need
+    be a second apart: the chain and the clock cannot tell that it was off."""
+    _asked(env)
+    _said_gone_once_it_is(env)
+    rows = []
+    for off, on in turns:
+        switch(env, False)
+        assert start(env) == (gone.NONE_KEPT, gone.KEPT)
+        env.clock.advance(seconds=seconds)
+        rows.append(env.put(env.clock(), ip_address=V4))
+        _quarter_hours(env, off)
+        env.clock.advance(seconds=seconds)
+        switch(env, True)
+        assert start(env) == (gone.KEPT, gone.NONE_KEPT)
+        assert status(env)["cleared_at"] is None
+        _quarter_hours(env, on)
+    _said_gone_once_it_is(env)
+    assert [env.get(i).ip_address for i in rows] == [None] * len(rows)
+    assert len(_requests(env)) >= 2 and failures(env.verify()) == []
+    # Over is over: nothing more is asked for.
+    asked = len(_requests(env))
+    env.passes(24)
+    assert len(_requests(env)) == asked and status(env)["cleared_at"]
+
+
+def test_only_a_removal_asked_for_since_the_switch_was_last_turned_on_counts(env):
+    """Whatever the log holds, and with no pass and no second between. Mutation: the record's removal carried over from
+    before the change of the switch: caught."""
+    _asked(env)
+    _said_gone_once_it_is(env)
+    for on in (False, True):
+        switch(env, on)
+        assert start(env)
+    _quarter_hours(env, 1)
+    assert status(env)["cleared_at"] is None
+    _said_gone_once_it_is(env)
+    assert len(_requests(env)) == 2
+
+
+@pytest.mark.parametrize("values", [
+    {"ip_address": V6}, {"ip_address": None, "recorded": {"ip": "203.0.113.0/24"}},
+    {"ip_address": None, "details": {"n": 1, "client_ip": V4}},
+    {"ip_address": None, "recorded": {"details": {"client_ip": "203.0.113.0/24"}}},
+], ids=["in-full", "shortened", "in-the-details", "shortened-in-the-details"])
+def test_the_log_is_looked_through_for_one_address_left_before_gone_is_said(env, values):
+    """Another process of the vault may run on with the old .env for a while, and write a row in an hour the removal does
+    not cover. A new one is asked for by itself. Mutation: "gone" said once the first removal is over: caught."""
+    _, seal = _asked(env)
+    scope = rw.removal_scope(seal.detail)[1]
+    late = env.put(scope + timedelta(minutes=5), **values)
+    _said_gone_once_it_is(env)
+    assert late not in _holding_one(env) and len(_requests(env)) == 2
+    assert failures(env.verify()) == []
+
+
+def test_a_row_written_late_into_an_hour_already_gone_through_goes_too(env):
+    """One a process held on to: its hour lies behind the removal, and is one the chain still takes late rows of. One
+    more removal is enough."""
+    _, seal = _asked(env)
+    _said_gone_once_it_is(env)
+    late = env.put(rw.removal_scope(seal.detail)[1] - timedelta(minutes=30), ip_address=V4)
+    with env.session() as db:                                             # as if no pass had said so yet
+        gone._note(db, cleared_at=None)
+        db.commit()
+    _said_gone_once_it_is(env)
+    assert env.get(late).ip_address is None and len(_requests(env)) == 2
+
+
+def test_a_row_no_removal_reaches_is_named_and_asks_for_none(env):
+    """A row with no time is in no hour of the chain. Mutation: a removal asked for all the same, for ever: caught."""
+    _asked(env)
+    undated = env.put(None, ip_address=V4)
+    with env.session() as db:                                             # the column's default would give it one
+        db.query(AuditLog).filter(AuditLog.id == undated).update({AuditLog.timestamp: None})
+        db.commit()
+    env.passes(24, step=1)
+    assert status(env)["cleared_at"] is None and status(env)["waits"] == [gone.UNREACHED]
+    assert len(_requests(env)) == 1 and _holding_one(env) == [undated]
 
 
 def test_the_switch_leaves_the_chains_inputs_as_they_were_while_it_is_off(monkeypatch):

@@ -305,21 +305,37 @@ def request(w, actor, *, now: Optional[datetime] = None, expected: Optional[Dict
     return entry_of(row, view, extra_seal=seal)
 
 
-def asked_for_no_addresses(view) -> Optional[int]:
-    """The seq of the newest removal the server asked for since .env began to keep no addresses, waiting, running or
-    completed; None when there is none, one that was cancelled included."""
-    from app.core import audit_chain_policy as pol
-    since = None
-    for seq, d in view.policies:                  # in order: since when the input has stood without a break
-        if not pol.no_addresses(d.get("inputs") or {}):
-            since = None
-        elif since is None:
-            since = seq
-    if since is None:
+def asked_for_no_addresses(view, request_id) -> Optional[int]:
+    """The seq of the removal the server asked for as ``request_id``, waiting, running or completed; None without an
+    id, when the chain holds no such request, and when it was cancelled."""
+    if not request_id:
         return None
-    asked = [seq for seq, d in view.requests.items() if seq > since and d.get("what") == "removal"
-             and d.get("by") == "server" and seq not in view.cancels]
-    return max(asked) if asked else None
+    try:
+        seq = held_request(view, request_id)
+    except LookupError:
+        return None
+    return None if seq in view.cancels else seq
+
+
+def address_left(db, view, now: datetime, read_to: datetime) -> Optional[bool]:
+    """Whether a row of audit_logs still holds an address: True when a removal asked for at ``now`` takes one out, False
+    when only rows hold one that none reaches (with no time, or one after this hour), None when no row does. It ends at
+    the first that removal reaches. An address in its own column, or its shortened form, is looked for in the whole
+    table: less than a second for three million rows. One among the details, which takes ten times as long, only in the
+    rows from ``read_to`` on, the end of what the last completed removal read."""
+    from sqlalchemy import or_
+    from app.core.models import AuditLog as A
+    levels, ctx, end = rw.no_address_levels(), rw.Context(), scope_end(now)
+    unreached = False
+    for conditions in ([or_(A.ip_address.isnot(None), A.recorded.op("->>")("ip").isnot(None))],
+                       [*rw.prefilter(A, levels), A.timestamp >= read_to]):
+        for row_id, at, values in rw._address_rows(db, *conditions, at_once=500):
+            if str(row_id) in view.erased_rows or rw.reduced(values, levels, ctx) is None:
+                continue
+            if at is not None and at < end:
+                return True
+            unreached = True
+    return False if unreached else None
 
 
 def request_no_addresses(w, *, now: Optional[datetime] = None) -> Optional[dict]:
