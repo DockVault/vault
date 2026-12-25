@@ -55,7 +55,7 @@ let looked = 0;
 const zkBeside = () => ({ loadedFor() {}, open: held('derive'), afterUnlock() { looked++; } });
 const safeMessageForCode = () => 'could not unlock';
 let armed = 0;
-const zkArmIdleLock = () => { armed++; };
+const zkKeyIsOpen = () => { armed++; };
 const zkAfterUnlock = () => {};
 const zkNudgeWeakPassphrase = () => {};
 const tasksAsked = [];
@@ -303,7 +303,7 @@ const safeMessageForCode = () => 'could not';
 const zkPassphraseProblem = () => null;
 const zkIsPossessionChallengeRefusal = () => false;
 let armed = 0;
-const zkArmIdleLock = () => { armed++; };
+const zkKeyIsOpen = () => { armed++; };
 const ANSWER = {
   prompt: 'a long enough passphrase',
   envelope: { has_keypair: true, encrypted_private_key: 'sealed' },

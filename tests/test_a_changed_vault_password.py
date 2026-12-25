@@ -45,7 +45,7 @@ PAGE = _between(APP, "const state = {", "\n};\n") + REQUESTS + _between(
     "loadVaultFiles", "_listVaultFiles", "filesTooLongHere", "filesTooLongSays", "filesStillComing", "filesPlaceSays",
     "listedHere", "backToTheListed",
     "filesSignature", "_freshFileWatch", "startVaultFileWatch", "stopVaultFileWatch", "refreshFilesIfChanged",
-    "coverVault", "uncoverVault", "openCoveredVault", "vaultPasswordHeader")) + _between(
+    "coverVault", "putVaultCover", "uncoverVault", "openCoveredVault", "vaultPasswordHeader")) + _between(
     APP, "let _leavingGone = null;", "\n// ---- An open vault whose password changed")
 
 PRELUDE = r"""

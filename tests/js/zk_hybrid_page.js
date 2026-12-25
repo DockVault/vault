@@ -262,7 +262,7 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
         zkPassphraseProblem: passphraseRule, zkNudgeWeakPassphrase() {}, zkAfterUnlock() {}, clientTasksAt() {},
         // The person closes the window that asks for a second factor.
         requestStepUpReceipt: async () => null,
-        zkArmIdleLock() { p.armed = (p.armed || 0) + 1; },
+        zkKeyIsOpen() { p.armed = (p.armed || 0) + 1; },
         zkReleaseEnvelopeHold: async () => { server.releases += 1; server.heldBack = false; },
         _retryAfterMs: value => (value ? Number(value) * 1000 : null), noteVaultRefusal: async () => {},
         parseServerTime: text => new Date(text),

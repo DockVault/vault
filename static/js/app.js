@@ -473,7 +473,8 @@ const state = {
     // The vault open on this page whose files were listed: its password was right (or it had none). A refusal of the
     // password before that is the unlock's own answer; one after it means the password changed (vaultPasswordRefused).
     unlockedVaultId: null,
-    // That vault is covered: its password changed since, and the new one was not given yet (coverVault).
+    // That vault is covered: 'password', its password changed since and the new one was not given yet (coverVault);
+    // 'key', the encryption key was locked over an open zero-knowledge vault (coverSealedVault).
     vaultCovered: false,
     // Caller's write capability for the currently-open vault (drives UI hiding).
     canWriteCurrentVault: true,
@@ -17643,9 +17644,11 @@ async function _listVaultFiles(how, q) {
     }
     const vault = state.currentVault;
     const folder = state.currentFolderId;
-    // An answer is drawn only while its folder is the open one, and never over a later answer.
+    // An answer is drawn only while its folder is the open one, and never over a later answer, nor under a cover that
+    // came meanwhile (but by the list that is to take it away, while the key it reads the names with is held).
     const turn = state.listTurn = (state.listTurn || 0) + 1;
     const wanted = () => !!state.currentVault && state.currentVault.id === vault.id
+        && (!state.vaultCovered || (!!how.uncovering && (state.vaultCovered !== 'key' || zkKeyUnlocked())))
         && (state.currentFolderId || null) === (folder || null)
         && !(state.listed && state.listed.turn > turn && listedHere());
     let stillComing = false;    // the place of the list says that it is still coming (filesStillComing)
@@ -18582,7 +18585,7 @@ function stageForMoveCopy(id, name, type, action, opts) {
     const clip = _moveCopyClip();
     const src = (state.currentFiles || []).find(e => e.id === id) || {};
     const meta = {
-        id, name, type, action,
+        id, name, type, action, sealed: isZkVault(state.currentVault),
         sourceVaultId: state.currentVaultId,
         sourceVaultName: (state.currentVault && state.currentVault.name) || '',
         sourcePath: _ciCurrentPath(),
@@ -18657,13 +18660,19 @@ function renderCopiedItems() {
     _ciRenderActions();
 }
 
+// What a row says of its item. One out of a zero-knowledge vault says no name while the key is locked.
+function _ciSays(e) {
+    if (e.sealed && !zkKeyUnlocked()) return { name: 'Encrypted name', place: 'Locked vault' };
+    return { name: e.name, place: (e.sourceVaultName || 'Vault') + ' · ' + (e.sourcePath || 'Root') };
+}
+
 function _ciItemNode(e) {
     const row = document.createElement('div');
     row.className = 'ci-item ' + (e.keepAfter ? 'ci-keep' : 'ci-remove') + (e.selected ? ' ci-sel' : '');
     row.setAttribute('data-ci-id', e.id);
     const check = document.createElement('input');
     check.type = 'checkbox'; check.className = 'ci-check'; check.checked = !!e.selected;
-    check.setAttribute('aria-label', 'Select ' + e.name);
+    check.setAttribute('aria-label', 'Select ' + _ciSays(e).name);
     check.addEventListener('change', () => {
         e.selected = check.checked;
         row.classList.toggle('ci-sel', e.selected);
@@ -18674,9 +18683,9 @@ function _ciItemNode(e) {
     badge.className = 'ci-badge ' + (e.action === 'move' ? 'ci-badge-move' : 'ci-badge-copy');
     badge.textContent = e.action === 'move' ? 'Cut' : 'Copy';
     const main = document.createElement('div'); main.className = 'ci-item-main';
-    const nm = document.createElement('div'); nm.className = 'ci-item-name'; nm.textContent = e.name;
+    const nm = document.createElement('div'); nm.className = 'ci-item-name'; nm.textContent = _ciSays(e).name;
     const loc = document.createElement('div'); loc.className = 'ci-item-loc';
-    loc.textContent = (e.sourceVaultName || 'Vault') + ' · ' + (e.sourcePath || 'Root');
+    loc.textContent = _ciSays(e).place;
     const meta = document.createElement('div'); meta.className = 'ci-item-meta';
     meta.textContent = (e.type === 'folder' ? 'Folder' : formatBytes(e.size || 0)) + (e.modified ? ' · ' + formatModified(e.modified) : '');
     main.append(nm, loc, meta);
@@ -19353,21 +19362,43 @@ function zkResetKeys() { zkState.privateKey = null; zkState.vaultDeks = {}; zkSt
 let _zkIdleLockMinutes = 0;
 let _zkIdleTimer = null;
 let _zkActivityWired = false;
+let _zkLastActive = 0;          // when somebody was last here (the clock's time: it goes on while the computer sleeps)
+let _zkPointerAt = null;        // where the pointer was then
 
 function zkIdleLock() {
     if (_zkIdleTimer) { clearTimeout(_zkIdleTimer); _zkIdleTimer = null; }
     if (!zkState.privateKey) return;          // already locked
-    zkResetKeys();                            // drop the ECC key + per-vault DEKs; next op re-prompts
-    // Re-hide any zero-knowledge vault names/metadata that were decrypted on screen, and flip the
-    // lock control back to locked, so the idle timeout is visible rather than leaving stale plaintext.
-    try {
-        zkRelockVaultNames(state.allVaults);
-        if (typeof zkRelockOpenDetail === 'function') zkRelockOpenDetail();
-        if (typeof updateZkLockControl === 'function') updateZkLockControl();
-        if (typeof renderVaults === 'function') renderVaults();
-        if (typeof redrawDashboardLanes === 'function') redrawDashboardLanes().catch(() => {});
-    } catch (_) { /* re-hide is best effort */ }
+    zkLockAndHide();
     try { showInfo('Encryption locked after inactivity — you\'ll be asked for your passphrase again.'); } catch (_) {}
+}
+
+// The key and the vaults' keys go, and what they opened goes from the page with them: the names and descriptions of
+// the vaults, the open zero-knowledge vault, a file shown out of one, and the names in the lists of copied items and
+// of uploads. By the lock after inactivity and by hand alike. Each step is tried: one that fails keeps no other back.
+function zkLockAndHide() {
+    zkResetKeys();
+    [() => coverSealedVault(),
+     () => zkRelockVaultNames(state.allVaults),
+     () => zkRelockOpenDetail(),              // also the OPEN vault's detail header/description
+     () => updateZkLockControl(),
+     () => renderVaults(),
+     () => redrawDashboardLanes().catch(() => {}),       // the lanes show the labels again
+     () => zkNamesOutsideTheVault(),
+     // What was found about the open vault's key went with the keys; its details now say to unlock.
+     () => { if (state.currentVault && isZkVault(state.currentVault)) refreshZkKeyChecks(); },
+    ].forEach(step => { try { step(); } catch (_) { /* the next one */ } });
+}
+
+// The key is in memory: by an unlock, or by a new passphrase, a recovery file or a key made just now.
+function zkKeyIsOpen() {
+    zkArmIdleLock();
+    try { zkNamesOutsideTheVault(); } catch (_) { /* a list drawn again */ }
+    if (state.vaultCovered === 'key') uncoverSealedVault().catch(() => {});
+}
+
+function zkNamesOutsideTheVault() {
+    if (_ciPanelOpen()) renderCopiedItems();
+    uploadManager.namesAgain();
 }
 
 // A convenience for the lock control + unlock flow to (re)arm the idle countdown.
@@ -19377,15 +19408,40 @@ function zkResetIdleLock() { try { zkArmIdleLock(); } catch (_) {} }
 function zkArmIdleLock() {
     if (_zkIdleTimer) { clearTimeout(_zkIdleTimer); _zkIdleTimer = null; }
     if (_zkIdleLockMinutes > 0 && zkState.privateKey) {
-        _zkIdleTimer = setTimeout(zkIdleLock, _zkIdleLockMinutes * 60 * 1000);
+        _zkLastActive = Date.now();
+        _zkIdleTimer = setTimeout(_zkIdleOver, _zkIdleLockMinutes * 60 * 1000);
         if (!_zkActivityWired) {
             _zkActivityWired = true;
-            // Reset the countdown on real user activity while a key is unlocked (passive listeners).
-            ['mousedown', 'keydown', 'scroll', 'touchstart'].forEach(ev =>
-                document.addEventListener(ev, () => { if (zkState.privateKey && _zkIdleLockMinutes > 0) zkArmIdleLock(); },
-                    { passive: true }));
+            for (const ev of ZK_ACTIVITY) {
+                document.addEventListener(ev, _zkSomebodyIsHere, { passive: true, capture: true });
+            }
         }
     }
+}
+
+// Somebody is here who presses, types, moves the pointer, turns the wheel or moves a finger, in any part of the page,
+// and who listens or watches: a sound or video that plays says so with timeupdate. A list that moves by itself, as a
+// chat does when a message comes, is nobody: a scroll does not count, what makes a person's scroll does.
+const ZK_ACTIVITY = ['mousedown', 'mousemove', 'keydown', 'wheel', 'touchstart', 'touchmove', 'timeupdate'];
+
+function _zkSomebodyIsHere(e) {
+    if (!_zkIdleTimer) return;
+    if (e.type === 'mousemove') {
+        // A browser also tells of a pointer that lies still, when the page changes under it.
+        const at = [e.clientX, e.clientY, e.screenX, e.screenY].join();     // not every browser tells the screen's
+        if (at === _zkPointerAt) return;
+        _zkPointerAt = at;
+    }
+    // The timer did not run while the computer slept: whoever wakes it finds the key locked.
+    if (Date.now() - _zkLastActive >= _zkIdleLockMinutes * 60 * 1000) { zkIdleLock(); return; }
+    _zkLastActive = Date.now();
+}
+
+function _zkIdleOver() {
+    _zkLastActive = Math.min(_zkLastActive, Date.now());       // the computer's clock was set back
+    const left = _zkLastActive + _zkIdleLockMinutes * 60 * 1000 - Date.now();
+    if (left > 0) _zkIdleTimer = setTimeout(_zkIdleOver, left);
+    else zkIdleLock();
 }
 
 // Apply a policy value from /zk-enabled and (re)arm.
@@ -19812,7 +19868,7 @@ async function _zkUnlockOnce() {
         );
     }
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));  // non-extractable runtime key
-    zkArmIdleLock();  // start the inactivity auto-lock countdown now a key is in memory
+    zkKeyIsOpen();
     try { zkAfterUnlock(); } catch (_) { /* background work only (static/js/zk-background.js) */ }
     clientTasksAt('unlock');
     beside.afterUnlock(pass);   // in the background too (static/js/zk-hybrid-page.js)
@@ -19856,7 +19912,7 @@ async function zkRegisterNewKeypair(pass, tries = []) {
     // password-encrypt it).
     const hold = async (one) => {
         zkState.privateKey = await step(() => lib.importPrivateKeyPEM(one.privatePem, false));
-        zkArmIdleLock();
+        zkKeyIsOpen();
         return one.pass;
     };
     const before = tries.length ? await cameThrough(new TypeError('no answer')) : null;
@@ -19968,7 +20024,7 @@ async function zkChangePassphrase() {
                                           pubForChange.user_id, next, pem, replaces));
     // Keep a NON-extractable runtime copy so the session stays unlocked with the same key.
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));
-    zkArmIdleLock();
+    zkKeyIsOpen();
 }
 
 // Make a recovery file: the private key, opened with the passphrase and wrapped again under a separate RECOVERY
@@ -20097,7 +20153,7 @@ async function zkRestoreFromRecoveryKey(kitText) {
     await step(() => zkPutPrivateEnvelope(enc, recoveredKey, pub.public_key,
                                           pub.user_id, next, pem, beside.replaces));
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));
-    zkArmIdleLock();
+    zkKeyIsOpen();
 }
 
 // Return the server-authoritative public identity key needed to create a zero-knowledge vault, or
@@ -21573,7 +21629,7 @@ async function zkDecryptListingNames(items, vault) {
         if (!it.enc_name) continue;  // legacy plaintext row (it.name already set) — leave it
         const epoch = zkNameEpoch(it);
         try {
-            const dek = await zkGetVaultDek(vault.id, epoch);
+            const dek = await zkGetVaultDek(vault.id, epoch, { noPrompt: true });     // locked meanwhile: it stays so
             it.name = await eccLib().decryptName(it.enc_name, dek, vault.id, 'name', epoch, it.id);
             if (it.enc_mime) {
                 try { it.mime_type = await eccLib().decryptName(it.enc_mime, dek, vault.id, 'mime', epoch, it.id); }
@@ -21614,7 +21670,7 @@ async function zkDecryptVaultNames(vaults) {
         try {
             // Read at the epoch the name was sealed under (name_key_version); NULL/absent => 1.
             const _ep = v.name_key_version || 1;
-            const dek = await zkGetVaultDek(v.id, _ep);
+            const dek = await zkGetVaultDek(v.id, _ep, { noPrompt: true });
             v.name = await eccLib().decryptName(v.enc_name, dek, v.id, 'name', _ep, v.id);
             if (v.enc_description) {
                 try { v.description = await eccLib().decryptName(v.enc_description, dek, v.id, 'description', _ep, v.id); }
@@ -21626,6 +21682,7 @@ async function zkDecryptVaultNames(vaults) {
             v.zkLocked = true;
         }
     }
+    if (!zkKeyUnlocked()) zkRelockVaultNames(zk);       // locked while they were read
 }
 
 // Re-lock: forget the decrypted names and restore the non-secret labels, so the list re-hides the
@@ -21648,13 +21705,14 @@ async function zkDecryptOpenVaultMeta(vault) {
     if (!zkKeyUnlocked()) { vault.name = vault._zkLabel; return; }
     try {
         const _ep = vault.name_key_version || 1;
-        const dek = await zkGetVaultDek(vault.id, _ep);
+        const dek = await zkGetVaultDek(vault.id, _ep, { noPrompt: true });
         vault.name = await eccLib().decryptName(vault.enc_name, dek, vault.id, 'name', _ep, vault.id);
         if (vault.enc_description) {
             try { vault.description = await eccLib().decryptName(vault.enc_description, dek, vault.id, 'description', _ep, vault.id); }
             catch (_) { vault.description = null; }
         }
     } catch (_) { vault.name = vault._zkLabel; }   // fall back to the label
+    if (!zkKeyUnlocked()) { vault.name = vault._zkLabel; vault.description = null; }     // locked while it was read
 }
 
 // The open vault's header: its name, and its description when it has one (no "No description" filler).
@@ -21773,14 +21831,7 @@ async function zkSealLegacyVaultNames() {
 }
 
 function zkLockAllVaults() {
-    zkResetKeys();                           // forget the account key + cached DEKs
-    zkRelockVaultNames(state.allVaults);
-    zkRelockOpenDetail();                    // also re-hide the OPEN vault's detail header/description
-    updateZkLockControl();
-    renderVaults();
-    redrawDashboardLanes().catch(() => {});  // the lanes show the labels again
-    // What was found about the open vault's key went with the keys; its details now say to unlock.
-    if (state.currentVault && isZkVault(state.currentVault)) refreshZkKeyChecks();
+    zkLockAndHide();
     try { showInfo('Zero-knowledge vaults locked.'); } catch (_) {}
 }
 
@@ -22588,6 +22639,7 @@ async function _downloadRefusal(response, headers, vault) {
 // the bytes from an in-memory blob URL that is revoked when the modal closes — so
 // nothing decrypted is ever written to disk.
 let _previewUrl = null;
+let _previewSealed = false; // whether what the window shows is out of a zero-knowledge vault
 let _previewAsked = 0;      // counts the previews opened and closed: the window shows the last one alone
 
 // The type a preview's object URL is minted under. It keeps the stored type only when that type
@@ -23010,6 +23062,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
     const of = fileAsked(fileId);
     const pv = (src && src.vault) || of.vault;
     const pvPassword = src ? src.password : state.vaultPassword;
+    _previewSealed = isZkVault(pv);
     const mayDownload = src ? typeof src.download === 'function' : vaultCapAllowed('file.download');
     document.getElementById('file-preview-title').textContent = fileName;
     _previewGoButton(src && src.go);
@@ -23235,6 +23288,8 @@ function closeFilePreview() {
     // video would otherwise keep playing behind the closed dialog.
     const body = document.getElementById('file-preview-body');
     if (body) { body.replaceChildren(); body.classList.remove('preview-has-image'); }
+    const title = document.getElementById('file-preview-title');
+    if (title) title.textContent = '';
 }
 
 // Rename vault item (file or folder)
@@ -23932,10 +23987,10 @@ async function askOpenVault(vaultId, here) {
         const resp = await fetch(`${API_BASE}/vaults/${vaultId}`,
             { headers: { ...authHeaders(authToken), 'X-Access-Check': '1' } });
         if (!here()) return 0;
-        if (resp.ok && state.vaultCovered) {
+        if (resp.ok && state.vaultCovered === 'password') {
             // Covered, and its password was taken off meanwhile: there is nothing left to ask for.
             const now = await resp.json();
-            if (now && now.has_password === false && state.vaultCovered && here()) {
+            if (now && now.has_password === false && state.vaultCovered === 'password' && here()) {
                 state.currentVault.has_password = false;
                 await openCoveredVault('');
             }
@@ -23954,11 +24009,16 @@ async function askOpenVault(vaultId, here) {
 // ``changed``: the password this page had was refused; otherwise the vault had none, and has one now.
 function coverVault(changed) {
     if (!state.currentVault || state.vaultCovered) return;
-    state.vaultCovered = true;
     state.setVaultPassword(null);
     state.currentVault.has_password = true;
     const snap = (state.allVaults || []).find(v => v.id === state.currentVault.id);
     if (snap) snap.has_password = true;
+    putVaultCover('password', changed ? "This vault's password was changed" : 'This vault now has a password',
+        changed ? 'Enter the new password to go on.' : 'Enter the password to go on.');
+}
+
+function putVaultCover(why, title, text) {
+    state.vaultCovered = why;
     stopVaultFileWatch();
     // The names go from the page, not only from sight.
     state.currentFiles = [];
@@ -23967,18 +24027,71 @@ function coverVault(changed) {
     const view = document.getElementById('vault-view-section');
     const cover = document.getElementById('vault-covered');
     if (!view || !cover) return;
-    document.getElementById('vault-covered-title').textContent = changed
-        ? "This vault's password was changed" : 'This vault now has a password';
-    document.getElementById('vault-covered-text').textContent = changed
-        ? 'Enter the new password to go on.' : 'Enter the password to go on.';
+    document.getElementById('vault-covered-title').textContent = title;
+    document.getElementById('vault-covered-text').textContent = text;
     document.getElementById('vault-covered-error').textContent = '';
-    document.getElementById('vault-covered-password').value = '';
+    const field = document.getElementById('vault-covered-password');
+    field.value = '';
+    field.hidden = why !== 'password';
     cover.hidden = false;
     view.classList.add('vault-is-covered');
 }
 
-// The cover goes: the vault was unlocked again, or left.
+// The encryption key was locked over an open zero-knowledge vault: nothing it opened can be read until it is unlocked.
+// A dialog that stood over the vault is out of sight as long, with what is typed in it; a file shown is closed.
+const OVER_THE_VAULT_COVER = ['session-expiry-modal', 'stepup-modal', 'encryption-key-modal', 'key-window'];
+
+function coverSealedVault() {
+    const preview = document.getElementById('file-preview-modal');
+    if (_previewSealed && preview && preview.classList.contains('active')) {
+        preview.classList.remove('active');
+        closeFilePreview();
+    }
+    if (!isZkVault(state.currentVault) || state.vaultCovered) return;
+    const view = document.getElementById('vault-view-section');
+    if (view && view.classList.contains('active')) {
+        settleConfirmModal();           // a question is answered as cancelled: its window asks for the passphrase next
+        document.querySelectorAll('.modal.active').forEach(dialog => {
+            if (!OVER_THE_VAULT_COVER.includes(dialog.id)) dialog.classList.add('under-vault-cover');
+        });
+    }
+    putVaultCover('key', 'This vault is locked', 'Unlock it with your encryption passphrase to go on.');
+    const path = document.getElementById('vault-breadcrumb');
+    if (path) path.replaceChildren();   // the names of the folders; the list brings them back
+}
+
+// The key is back: the vault is read again and stands as it stood, with the dialogs that were open over it.
+async function uncoverSealedVault() {
+    const vault = state.currentVault, folder = state.currentFolderId, ended = _sessionsEnded;
+    const says = document.getElementById('vault-covered-error');
+    const here = () => ended === _sessionsEnded && state.vaultCovered === 'key' && state.currentVault === vault
+        && zkKeyUnlocked();
+    const refused = (e) => {
+        if (here()) says.textContent = (e && e.message) || 'The vault could not be opened. Try again.';
+        return true;
+    };
+    says.textContent = '';
+    const list = () => loadVaultFiles({ uncovering: true, refused });
+    let loaded = await list();
+    // The folder that was open is gone meanwhile: the top of the vault is listed.
+    if (!loaded && here() && folder && !state.currentFolderId) loaded = await list();
+    if (!loaded || !here()) return;
+    const dialogs = document.querySelectorAll('.modal.under-vault-cover');
+    dialogs.forEach(dialog => dialog.classList.remove('under-vault-cover'));
+    uncoverVault();
+    state.unlockedVaultId = vault.id;
+    startVaultFileWatch();
+    const last = dialogs[dialogs.length - 1];
+    const field = last && (last.querySelector('input:not([type="hidden"]), textarea, select')
+        || last.querySelector('button'));
+    if (field) field.focus();
+    await zkRefreshOpenVaultHeader();
+}
+
+// The cover goes: the vault was unlocked again, or left. A dialog that is still under it is of a vault that was left.
 function uncoverVault() {
+    document.querySelectorAll('.modal.under-vault-cover').forEach(dialog =>
+        dialog.classList.remove('under-vault-cover', 'active'));
     state.vaultCovered = false;
     state.unlockedVaultId = null;
     const view = document.getElementById('vault-view-section');
@@ -23993,7 +24106,7 @@ function uncoverVault() {
 // refused, the cover says so and stays.
 async function openCoveredVault(typed) {
     const vault = state.currentVault;
-    if (!vault || !state.vaultCovered) return;
+    if (!vault || !state.vaultCovered || state.vaultCovered === 'key') return;
     const go = document.getElementById('vault-covered-go');
     const says = document.getElementById('vault-covered-error');
     if (go.disabled) return;
@@ -25624,7 +25737,7 @@ const uploadManager = {
         it.mayReplace = [];
         if (it.isZk && it.sessionId) await this._persistResume(it);
         const row = document.querySelector(`#upload-tray .up-row[data-up-row="${it.id}"] .up-name`);
-        if (row) { row.textContent = name; row.title = name; }
+        if (row) row.textContent = row.title = this._nameShown(it);
         return !it.cancelled && this.items.get(it.id) === it;
     },
 
@@ -26479,11 +26592,20 @@ const uploadManager = {
         }
         sub.replaceChildren(...parts);
     },
+    // A file on its way into a zero-knowledge vault says no name while the key is locked.
+    _nameShown(it) { return it.isZk && !zkKeyUnlocked() ? 'Encrypted name' : it.fileName; },
+    namesAgain() {
+        for (const it of this.items.values()) {
+            const name = document.querySelector(`[data-up-row="${it.id}"] .up-name`);
+            if (name) name.textContent = name.title = this._nameShown(it);
+        }
+    },
     _buildRow(it) {
         const row = document.createElement('div');
         row.className = 'up-row'; row.setAttribute('data-up-row', it.id);
         const main = document.createElement('div'); main.className = 'up-main';
-        const name = document.createElement('div'); name.className = 'up-name'; name.textContent = it.fileName; name.title = it.fileName;
+        const name = document.createElement('div'); name.className = 'up-name';
+        name.textContent = name.title = this._nameShown(it);
         const sub = document.createElement('div'); sub.className = 'up-sub';
         const bar = document.createElement('div'); bar.className = 'up-bar';
         const fill = document.createElement('div'); fill.className = 'up-bar-fill'; bar.appendChild(fill);
@@ -32465,11 +32587,16 @@ document.addEventListener('DOMContentLoaded', () => {
         closeVaultBtn.addEventListener('click', closeVault);
     }
 
-    // The cover of a vault whose password changed while it was open
+    // The cover of a vault whose password changed, or whose key was locked, while it was open
     const coveredForm = document.getElementById('vault-covered-form');
     if (coveredForm) {
         coveredForm.addEventListener('submit', (e) => {
             e.preventDefault();
+            if (state.vaultCovered === 'key') {     // unlocked already where the vault could not be read then
+                if (zkKeyUnlocked()) uncoverSealedVault().catch(() => {});
+                else zkUnlockAllVaults();
+                return;
+            }
             const typed = document.getElementById('vault-covered-password').value;
             if (typed) openCoveredVault(typed);
         });

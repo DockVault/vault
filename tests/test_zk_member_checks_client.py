@@ -114,7 +114,7 @@ def test_the_checks_run_on_open_and_never_ask_for_the_passphrase():
     open_vault = _function("openVault")
     assert open_vault.index("refreshZkRekeyNotice();") < open_vault.index("refreshZkKeyChecks();")
     assert "refreshZkKeyChecks();" in _function("loadVaultInfo")
-    for fn in ("zkUnlockAllVaults", "zkLockAllVaults", "revokeVaultPermission", "refreshZkRekeyNotice"):
+    for fn in ("zkUnlockAllVaults", "zkLockAndHide", "revokeVaultPermission", "refreshZkRekeyNotice"):
         assert "refreshZkKeyChecks();" in _function(fn), fn
 
 

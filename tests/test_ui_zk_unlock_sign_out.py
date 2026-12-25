@@ -277,11 +277,11 @@ def _files(client, vault_id):
 
 
 def test_transfers_waiting_for_the_key_at_a_sign_out_leave_the_next_person_room(browser, zk):
-    """The first person's key locks, as it does after a time without use, and they download six files of their
-    zero-knowledge vault: five wait at the passphrase prompt, each in one of the five places the page gives
-    transfers, and the sixth waits for a place. They sign out at the prompt. The places are free again and nothing
-    waits: the next person signs in on the tab, and a download and an upload in a vault of their own start and
-    finish. None of the first person's six ends, and none of them begins a download after the sign-out.
+    """The first person's key is not in the page any more, and they download six files of their zero-knowledge vault:
+    five wait at the passphrase prompt, each in one of the five places the page gives transfers, and the sixth waits
+    for a place. They sign out at the prompt. The places are free again and nothing waits: the next person signs in on
+    the tab, and a download and an upload in a vault of their own start and finish. None of the first person's six
+    ends, and none of them begins a download after the sign-out.
 
     Each of the five asks for the key before it hands the browser a download, so the browser holds none of the first
     person's when they sign out: none that would stand there without an end, since the key never comes."""
@@ -307,9 +307,9 @@ def test_transfers_waiting_for_the_key_at_a_sign_out_leave_the_next_person_room(
                                "&& transferGate.active === 0 && transferGate.waiting === 0", timeout=30000)
         ids = page.evaluate("() => state.currentFiles.filter((f) => f.type === 'file').map((f) => f.id)")
         assert page.evaluate("() => state.downloadSink") == "streaming", "the stack does not stream downloads"
-        # The key locks (the page's own lock after a time without use), and six downloads start at once: the five
-        # files, and the first one again.
-        page.evaluate("(ids) => { zkIdleLock(); window.__firsts = []; ids.concat([ids[0]]).forEach((id, n) => "
+        # The key goes, but not the list (the lock after a time without use would take both), and six downloads start
+        # at once: the five files, and the first one again.
+        page.evaluate("(ids) => { zkResetKeys(); window.__firsts = []; ids.concat([ids[0]]).forEach((id, n) => "
                       "downloadFile(id, 'first-' + n + '.txt').then(() => window.__firsts.push('ended'), "
                       "(e) => window.__firsts.push('failed: ' + e.message))); }", ids)
         assert page.evaluate("() => zkState.privateKey === null")

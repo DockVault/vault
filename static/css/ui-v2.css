@@ -1062,6 +1062,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand-secondar
 
 /* An open vault whose password changed: the cover stands where its tabs and files were. */
 .vault-covered[hidden] { display: none; }
+.modal.active.under-vault-cover { display: none; }
 #vault-view-section.vault-is-covered > *:not(.vault-view-head):not(.vault-covered) { display: none !important; }
 .vault-covered-form { width: min(100%, 320px); margin-top: var(--space-sm); display: flex; flex-direction: column; gap: var(--space-sm); }
 .vault-covered-form .vault-covered-error { max-width: none; color: var(--error-strong); }

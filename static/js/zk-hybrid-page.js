@@ -379,7 +379,7 @@ function zkHybridSaid(e, flow = 'unlock') {
 
 async function zkHybridKeep(step, pem) {
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));   // non-extractable
-    zkArmIdleLock();
+    zkKeyIsOpen();
 }
 
 // Here and below, `typed` is the passphrase the person has just entered, where the caller has asked for it.
