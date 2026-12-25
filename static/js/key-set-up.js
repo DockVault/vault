@@ -25,6 +25,9 @@
     const PATIENCE_MS = 3000;               // for what the server says of a post-quantum key, before a step is drawn
     const SLOW_MS = 400;                    // then the window opens before the server has said how far the person is
     const LOCKED = { kind: 'info', text: 'Your encryption key was locked. Enter your passphrase to go on.' };
+    const LOCKED_FILE = { kind: 'info', text: 'Your encryption key was locked. The file is good, but DockVault can no '
+        + 'longer note that you saved it. To have that noted, save a new one later: in the account menu at the top '
+        + 'right, under Encryption key.' };
     const LOCKED_CHOICE = { kind: 'info', text: 'Your encryption key was locked. To add the key now, you enter your '
         + 'passphrase once more.' };
     const CLEARED = { kind: 'info', text: 'What you had typed was cleared, because nothing happened here for a '
@@ -55,6 +58,7 @@
             parts: { key: 'later', file: 'later' },
             offer: null,            // of a post-quantum key: 'choice', 'make', 'finish', 'unsure', or null for none now
             holdsIt: false,         // the file given here holds the post-quantum key in use
+            note: null,             // notes in the vault that this file is safe, and holds the private key for it
             from: null,
             at: null,
             only: false,            // opened for one step alone, from Your account
@@ -71,6 +75,7 @@
     function end(r) {
         clearTimeout(r.idle);
         r.passphrase = null;
+        r.note = null;
         r.tries.length = 0;
         r.answer = null;
         if (run === r) run = null;
@@ -160,6 +165,7 @@
     /** Nothing of the passphrase stays, nor does work that goes on now, or a try from before, bring it back. */
     function forget(r) {
         r.passphrase = null;
+        r.note = null;
         r.passphraseMayStay = false;
         for (const one of r.tries) one.locked = true;
     }
@@ -171,7 +177,7 @@
         if (!(_zkIdleLockMinutes > 0)) return;
         r.idle = setTimeout(() => {
             if (run !== r || !r.shown || zkState.privateKey) return;
-            if (r.passphrase !== null) {
+            if (r.passphrase !== null || r.note) {
                 locked();
                 return;
             }
@@ -517,6 +523,7 @@
 
         async done(r) {
             r.passphrase = null;
+            r.note = null;
             show(r, { says: r.says });
             r.says = null;
             const got = await pressed(r);
@@ -557,11 +564,15 @@
     }
 
     /** The recovery file is made: the browser gets it, and the person says when it is in a safe place. */
-    async function given(r, { text, fingerprint, lacksKeyInUse, saved }) {
+    async function given(r, made) {
+        const { text, fingerprint, lacksKeyInUse } = made;
+        // Held in one place, where a lock takes it.
+        r.note = made.saved;
+        made.saved = null;
         const name = `dockvault-recovery-key-${fingerprint || 'key'}.json`;
         handOver(name, text);
         r.parts.file = 'given';
-        r.holdsIt = !!saved;
+        r.holdsIt = !!r.note;
         if (behind(r)) {
             showInfo(`Your browser was given your recovery file, ${name}. Keep it apart from its passphrase.`);
         }
@@ -572,6 +583,10 @@
         for (;;) {
             show(r, { form: 'saved', file: name, says });
             const got = await pressed(r);
+            if (got.press === 'locked') {
+                says = LOCKED_FILE;
+                continue;
+            }
             if (got.press === 'other') {
                 handOver(name, text);
                 says = { kind: 'info', text: 'Your browser was given the file once more.' };
@@ -583,15 +598,16 @@
             }
             if (got.press !== 'main') continue;
             safe = true;
-            if (saved) {
+            if (r.note) {
                 show(r, { form: 'saved', file: name, busy: 'One moment…' });
                 try {
-                    await work(r, saved);
+                    await work(r, r.note);
                 } catch (e) {
                     says = { kind: 'warning', text: unanswered(e) ? 'Your recovery file is good. The vault did not '
                         + 'answer, so DockVault does not know yet whether it was noted that you saved it. You can '
                         + 'press the button again.'
                         : `Your recovery file is good, but DockVault could not note that you saved it. ${reason(e)}` };
+                    if (r.shown && !r.note) says = LOCKED_FILE;     // the lock came while that was tried
                     continue;
                 }
             }
@@ -687,11 +703,14 @@
 
     function locked() {
         if (!run) return;
+        const { note } = run;
         forget(run);
         if (!run.shown) return;
         KeyWindow.empty();
         const { answer } = run;
-        if (!answer || run.at === 'passphrase' || run.at === 'done' || run.drawn.form === 'saved') return;
+        // "Is the file in a safe place?" stays, and says so where the lock took something from it.
+        const nothingToSay = run.drawn.form === 'saved' && !note;
+        if (!answer || run.at === 'passphrase' || run.at === 'done' || nothingToSay) return;
         run.answer = null;
         answer({ press: 'locked' });
     }

@@ -196,6 +196,39 @@ console.log(JSON.stringify(Object.entries(kept).filter(([, it]) => it.deref()).m
     assert out == []
 
 
+@pytest.mark.parametrize("lock", ["keys.locked();", "await nobodyIsThere();"], ids=["locked", "nobody there"])
+def test_a_lock_takes_the_key_from_the_question_about_the_file_too(lock):
+    """The vault's note that the file is safe is signed with the private key, which waited in the window, beside the
+    passphrases, for as long as nobody answered. The question stays, says what no longer goes, and can be answered.
+    (mutations: a lock leaves the note, the page keeps it a second time, or the question says nothing -> red.)"""
+    out = _node("""
+const kept = [], notes = [];
+page._zkIdleLockMinutes = 1;
+Object.assign(page, { Blob: class {}, URL: { createObjectURL: () => '', revokeObjectURL: nothing }, document: {
+    createElement: () => ({ click: nothing, remove: nothing }), body: { appendChild: nothing } } });
+page.zkExportRecoveryKey = async () => {
+    const saved = async () => { notes.push('sent'); };
+    kept.push(new WeakRef(saved));
+    return { text: '{}', fingerprint: 'abc', saved };
+};
+keys.open({ at: 'file' }); await settle();
+await press({ press: 'main', current: 'secret', new: 'another', again: 'another' });
+const before = [last(), !!kept[0].deref()];
+""" + lock + """
+for (let i = 0; i < 5; i += 1) { await settle(); gc(); }
+const after = [last(), !!kept[0].deref()];
+await press({ press: 'main' });
+console.log(JSON.stringify([before, after, last(), notes]));
+""")
+    (asked, held), (still, holds), end, notes = out
+    assert (asked["form"], asked.get("says"), held) == ("saved", None, True)
+    assert (still["form"], holds) == ("saved", False)
+    assert still["says"] == ("Your encryption key was locked. The file is good, but DockVault can no longer note that "
+                             "you saved it. To have that noted, save a new one later: in the account menu at the top "
+                             "right, under Encryption key.")
+    assert (end["at"], end["parts"]["file"], notes) == ("done", "done", [])
+
+
 def test_a_page_in_place_of_the_vaults_answer_is_not_no_key():
     """(mutation: whatever does not say that there is a key says that there is none -> red.)"""
     out = _node("""
