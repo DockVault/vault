@@ -29076,9 +29076,16 @@ async function _keepLinkReCopy(resultElId, kind, link, saved) {
 // the way it re-wraps vault keys (unwrap with the retired key, wrap to the new one, PUT each; the
 // AAD, link id || owner id, unchanged) -- otherwise every saved re-copy dies with the old key and
 // this branch becomes the only thing a user sees.
+//
+// The clipboard holds the link that was asked for last: an older answer that comes after it is dropped, with its message.
+let _linkAskedAgain = null;
+
 async function _showLinkAgain(kind, id, urlPrefix) {
     const base = kind === 'note' ? '/note-links/' : kind === 'receiver' ? '/receivers/' : '/public-links/';
+    const asked = _linkAskedAgain = {};
+    const newest = () => _linkAskedAgain === asked;
     const got = await askKnown(base + id + '/token-copy', {});
+    if (!newest()) return;
     if (got.lost) { showError(listFailedWords(got.lost, 'The saved copy could not be loaded.')); return; }
     const resp = got.known;
     if (!resp.token_enc) { showError('No saved copy for this link.'); return; }
@@ -29086,7 +29093,7 @@ async function _showLinkAgain(kind, id, urlPrefix) {
     try {
         priv = await zkEnsureUnlocked();
     } catch (e) {
-        showError((e && e.message) || 'Your encryption key could not be unlocked.');   // its own sentence
+        if (newest()) showError((e && e.message) || 'Your encryption key could not be unlocked.');   // its own sentence
         return;
     }
     let token;
@@ -29094,6 +29101,7 @@ async function _showLinkAgain(kind, id, urlPrefix) {
         token = await eccLib().unwrapLinkTokenV2(
             resp.token_enc, priv, { linkId: id, ownerId: (currentUser && currentUser.id) });
     } catch (e) {
+        if (!newest()) return;
         const code = isCodedCryptoError(e) ? e.code : null;
         showError(code === 'WRAP_FAILED' || code === 'WRAP_INVALID'
             ? 'Re-copy unavailable after your key change — create a new link'
@@ -29103,9 +29111,11 @@ async function _showLinkAgain(kind, id, urlPrefix) {
                 : safeMessageForCode(code, 'unlock'));
         return;
     }
+    if (!newest()) return;
     const url = window.location.origin + urlPrefix + token;
     if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(url).then(() => showSuccess('Link copied')).catch(() => showError('Copy failed — ' + url));
+        navigator.clipboard.writeText(url).then(() => { if (newest()) showSuccess('Link copied'); })
+            .catch(() => { if (newest()) showError('Copy failed — ' + url); });
     } else {
         showError('Copy not supported — ' + url);
     }
@@ -29266,8 +29276,7 @@ async function adoptNote(id) {
 }
 
 function openSendNote(id) {
-    state.sendingNoteId = id;
-    state.sendRecipientId = null;
+    state.noteSendForm = { id, to: null, name: '' };       // one for each opening, for its answer (confirmSendNote)
     const search = document.getElementById('note-send-search');
     const results = document.getElementById('note-send-results');
     const chosen = document.getElementById('note-send-chosen');
@@ -29301,9 +29310,11 @@ function onNoteRecipientSearch() {
                 row.style.width = '100%';
                 row.style.textAlign = 'left';
                 row.addEventListener('click', () => {
-                    state.sendRecipientId = u.id;
+                    const form = state.noteSendForm;
+                    form.to = u.id;
+                    form.name = u.username || u.email || u.id;
                     const chosen = document.getElementById('note-send-chosen');
-                    if (chosen) { chosen.hidden = false; chosen.textContent = 'Sending to: ' + (u.username || u.email || u.id); }
+                    if (chosen) { chosen.hidden = false; chosen.textContent = 'Sending to: ' + form.name; }
                     const confirm = document.getElementById('note-send-confirm');
                     if (confirm) confirm.disabled = false;
                 });
@@ -29315,15 +29326,23 @@ function onNoteRecipientSearch() {
 }
 
 async function confirmSendNote() {
-    if (!state.sendingNoteId || !state.sendRecipientId) return;
+    const form = state.noteSendForm;
+    if (!form || !form.id || !form.to) return;
+    const { to, name } = form;
+    const here = () => _linkFormStands('note-send-modal', form, state.noteSendForm);
     const btn = document.getElementById('note-send-confirm');
     if (btn) btn.disabled = true;
     try {
-        await apiRequest('/notes/' + state.sendingNoteId + '/send',
-            { method: 'POST', body: JSON.stringify({ recipient_user_id: state.sendRecipientId }) });
-        closeModal();
-        showSuccess('Note sent');
-    } catch (e) { showError((e && e.message) || 'Could not send the note'); if (btn) btn.disabled = false; }
+        await apiRequest('/notes/' + form.id + '/send',
+            { method: 'POST', body: JSON.stringify({ recipient_user_id: to }) });
+        // Another dialog may stand there by now, also this one for somebody else: it is not closed.
+        if (here()) { closeModal(); showSuccess('Note sent'); } else showSuccess(`The note was sent to ${name}.`);
+    } catch (e) {
+        const why = (e && e.message) || 'Could not send the note';
+        if (!here()) { showError(`The note was not sent to ${name}: ${why}`); return; }
+        showError(why);
+        if (btn) btn.disabled = false;
+    }
 }
 
 // ---- Share note: a two-tile chooser (Send to a member / Public link) -------------------------

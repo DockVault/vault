@@ -185,6 +185,73 @@ def test_the_copy_of_an_upload_link_that_was_left_says_nothing_under_the_next():
     assert got["link"].endswith("/of-two")
 
 
+COPIED = r"""
+const board = [];
+Object.defineProperty(global, 'navigator', { configurable: true, value: { clipboard: {
+    writeText: async (text) => { board.push(text); } } } });
+global.zkEnsureUnlocked = async () => 'key';
+global.eccLib = () => ({ unwrapLinkTokenV2: async (sealed) => { if (sealed === 'of-bad') throw new Error('no');
+    return sealed; } });
+global.askKnown = async (path) => { const id = path.split('/')[2]; await wait();
+    return { known: id === 'none' ? {} : { token_enc: 'of-' + id } }; };
+"""
+
+
+@pytest.mark.parametrize("first", ["one", "bad", "none"])
+def test_the_link_asked_for_last_is_the_one_in_the_clipboard(first):
+    """Whichever answer comes first, and of any kind. Mutations: each look at which was asked last: caught."""
+    got = _page("note", COPIED + rf"""
+    _showLinkAgain('note', '{first}', '/l/'); _showLinkAgain('public', 'two', '/p/'); await rest();
+    await go(1); await go(0); out.board = board.splice(0);
+    _showLinkAgain('note', '{first}', '/l/'); _showLinkAgain('receiver', 'two', '/u/'); await rest();
+    await go(0); await go(0); out.again = board;
+    """)
+    assert got["board"] == ["https://vault.example/p/of-two"] and got["again"] == ["https://vault.example/u/of-two"]
+    assert got["said"] == ["success: Link copied"] * 2
+
+
+@pytest.mark.parametrize("what", ["key", "locked", "opened", "fails", "copied"])
+def test_a_link_asked_for_while_the_one_before_is_opened_takes_its_place(what):
+    """The older one waits for the passphrase, for its opening, or for the clipboard."""
+    got = _page("note", COPIED + rf"""
+    const what = '{what}'; let slow = true;
+    const late = (name, back) => async (...with_) => {{ if (slow && what === name) {{ slow = false; await wait(); }}
+        return back(...with_); }};
+    global.askKnown = async (path) => ({{ known: {{ token_enc: 'of-' + path.split('/')[2] }} }});
+    const no = () => {{ if (what === 'locked') throw new Error('Cancelled'); return 'key'; }};
+    global.zkEnsureUnlocked = () => (slow ? late(what === 'locked' ? 'locked' : 'key', no)() : 'key');
+    global.eccLib = () => ({{ unwrapLinkTokenV2: late(what === 'fails' ? 'fails' : 'opened', (sealed) => {{
+        if (what === 'fails' && sealed === 'of-one') throw new Error('no'); return sealed; }}) }});
+    navigator.clipboard.writeText = late('copied', () => {{}});
+    const write = navigator.clipboard.writeText;
+    navigator.clipboard.writeText = (text) => {{ board.push(text); return write(text); }};
+    _showLinkAgain('note', 'one', '/l/'); await rest(); await _showLinkAgain('note', 'two', '/l/'); await rest();
+    await go(); out.board = board;
+    """)
+    assert got["board"][-1] == "https://vault.example/l/of-two" and got["said"] == ["success: Link copied"]
+    assert len(got["board"]) == (2 if what == "copied" else 1)
+
+
+def test_an_answer_about_a_sent_note_closes_its_own_form_only():
+    """The form was left and opened for somebody else: that one stays, and is told whom the answer is about. Mutation:
+    whatever dialog stands there closed: caught."""
+    got = _page("note", r"""
+    DIALOGS.push('note-send-modal');
+    const send = (id, to, name) => { openSendNote(id); Object.assign(state.noteSendForm, { to, name });
+        $('note-send-confirm').disabled = false; return confirmSendNote(); };
+    const open = () => $('note-send-modal').classList.contains('active');
+    hold = (method, path) => path.endsWith('/send');
+    send('one', 'b', 'Ben'); await rest(); closeModal(); openSendNote('one'); await go(); out.stays = open();
+    send('one', 'c', 'Cleo'); await rest(); closeModal(); openSendNote('two'); refuse = 'Too many'; await go();
+    out.kept = open();
+    refuse = null; hold = () => false; await send('two', 'b', 'Ben'); out.closed = !open();
+    refuse = 'Too many'; await send('two', 'b', 'Ben'); out.refused = [open(), $('note-send-confirm').disabled];
+    """)
+    assert got["stays"] and got["kept"] and got["closed"] and got["refused"] == [True, False]
+    assert got["said"] == ["success: The note was sent to Ben.", "error: The note was not sent to Cleo: Too many",
+                           "success: Note sent", "error: Too many"]
+
+
 def test_a_replaced_upload_address_is_not_shown_in_the_form_of_another_link():
     got = _page("upload", r"""
     hold = (method, path) => path.endsWith('/replace-link');
