@@ -167,8 +167,9 @@ def test_somebody_who_has_a_key_already_is_not_told_so():
 
 
 @pytest.mark.parametrize("then, part", [("", "given"), ("""
-await press({ press: 'part', part: 'post-quantum' }); await press({ press: 'main', current: 'secret' });
-await press({ press: 'other' });""", "old")], ids=["as it is", "a post-quantum key after it"])
+await press({ press: 'part', part: 'post-quantum' }); await press({ press: 'main', choice: 'now' });
+await press({ press: 'main', current: 'secret' }); await press({ press: 'other' });""", "old")],
+                         ids=["as it is", "a post-quantum key after it"])
 def test_a_file_nobody_has_said_to_be_safe_is_one_that_was_given(then, part):
     """The page gave it a moment ago. (mutations: "unknown" for it, or a file from before a post-quantum key is not old
     -> red.)"""
@@ -176,8 +177,8 @@ def test_a_file_nobody_has_said_to_be_safe_is_one_that_was_given(then, part):
 Object.assign(page, { Blob: class {}, URL: { createObjectURL: () => '', revokeObjectURL: nothing }, document: {
     createElement: () => ({ click: nothing, remove: nothing }), body: { appendChild: nothing } },
     zkExportRecoveryKey: async () => ({ text: '{}', fingerprint: 'abc', saved: null }) });
-made.yes('secret'); await settle();
-await press({ press: 'other' });
+""" + TO_THE_CHOICE + """flows.chooseEarly = async () => {};
+await press({ press: 'main', choice: 'later' });
 await press({ press: 'main', new: 'another', again: 'another' });
 await press({ press: 'later' });
 """ + then + "console.log(JSON.stringify(last().parts.file));") == part

@@ -694,7 +694,7 @@ def test_an_exported_recovery_key(page, name, kit, acknowledged, file):
     assert (got["got"], got["steps"], got["files"]) == ("done", [EXPORT, "file saved", "done"], 1)
     assert (got["kit"], got["acknowledged"], got["parts"]["file"], got["warned"]) == (kit, acknowledged, file, [])
     assert [w[:59] for w in got["told"]] == (
-        ["This recovery file does not hold your post-quantum key, beca"] if name == "key in use missing" else [])
+        ["This recovery file does not hold your post-quantum key, bec"] if name == "key in use missing" else [])
 
 
 @pytest.mark.parametrize("name, wrong", [
