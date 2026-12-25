@@ -14866,6 +14866,8 @@ async def get_my_second_factor(
         "passkeys": held.passkeys,
         # Whether a sign-in with the password asks for more. A passkey taken from the offer alone does not make it so.
         "owed_after_password": held.owed_after_password,
+        # And whether one of the passkeys is asked for: without that nothing is, once the app is turned off.
+        "passkey_owed": held.passkey_owed,
         # Why an active factor may not be turned off, or None: the page then says so in place of the button.
         "stays_because": (_why_the_second_factor_stays(db, current_user)
                           if enr is not None and enr.status == "active" else None),
@@ -14873,8 +14875,10 @@ async def get_my_second_factor(
         # app is changed.
         "auditor_right_ends": _an_auditor_right_ends_with_the_app(db, current_user, enr),
         # Whether the account must hold a factor (the vault's rule, a department's, its own, or a reset): with none,
-        # the next sign-in stops at setting one up, and the page says so.
+        # the next sign-in stops at setting one up, and the page says so (``at_sign_in``: unless the sign-in asks for
+        # none, whoever must hold one).
         "required": bool(_second_factor_effective(db, current_user)["required"]),
+        "at_sign_in": _login_second_factor_in_effect(db, current_user),
     }
 
 
@@ -15844,6 +15848,37 @@ def _passkey_last_factor_refusal(db, user, row) -> Optional[str]:
     return None
 
 
+def _passkey_removal_says(db, user, row, held) -> Optional[str]:
+    """For the question before ``row`` is removed: that a sign-in asks for no second factor afterwards, where this key
+    is the last thing it asks for (``held``: active_factors). None where something is still asked for, or nothing is
+    now. Other passkeys may stay, never asked for after the password: nothing else tells the owner that the second
+    factor goes with this one."""
+    from app.core import webauthn_settings
+    if held.code or not held.passkey_owed or not webauthn_settings.asked_after_the_password(db, [row]):
+        return None
+    if webauthn_settings.usable_passkeys(db, user.id, without=row.id, asked_for=True) > 0:
+        return None
+    if sign_in.has_a_password_it_can_type(user):
+        return "Your password will then sign you in alone, without a passkey."
+    return "Your sign-in will then ask for no second factor."
+
+
+def _passkey_only_factor_says(db, user, keys, held) -> Optional[str]:
+    """What the loss of the account's one passkey costs its owner, where a sign-in asks for it and there is nothing else
+    to show: no other passkey, no app, and so no recovery codes. None otherwise. Said while the owner is signed in and
+    can still add a second one. ``keys``: the account's; ``held``: active_factors."""
+    from app.core import webauthn_settings
+    if held.code or held.passkeys != 1 or not held.passkey_owed:
+        return None
+    row = next((key for key in keys if webauthn_settings.why_a_key_is_no_factor(db, key) is None), None)
+    if row is None:
+        return None
+    return ((f'Your passkey "{row.label}"' if row.label else "Your passkey") + " is your only second factor. "
+            + ("If you lose it" if row.backup_eligible else "If you lose the device it is on")
+            + ", you cannot sign in, and an administrator has to reset your second factor. Add a second passkey"
+            + (" or an authenticator app." if sign_in.has_a_password_it_can_type(user) else "."))
+
+
 def _passkeys_against_the_limit(db, existing, pending) -> int:
     """How many of the account's passkeys (``existing``: the ones not retired) count against PASSKEY_LIMIT when it
     registers one more. From a session, every one: the owner removes a key to make room. At a held sign-in
@@ -16096,21 +16131,27 @@ async def list_my_passkeys(
     may not be removed now (``stays_because``, None where it may): the page says that in place of the button, which
     would be refused only after the step-up, a recovery code spent on it perhaps. ``asked_switch`` says whether the
     switch "Also ask for a passkey after my password" stands beside it, and ``asked_stays_because`` why it cannot be
-    turned now, in the same way. ``asked_choice``: nothing is asked for after the password yet, and the person says at
-    the next passkey whether it is. ``one_touch``: this account could be offered a passkey after a sign-in, so the page
+    turned now, in the same way. ``removal_says``: what a sign-in no longer asks for once the key is gone, for the
+    question before it. ``only_factor_says``: what the loss of the account's one passkey costs, where nothing else is
+    held that a sign-in asks for. ``asked_choice``: nothing is asked for after the password yet, and the person says at
+    the next passkey whether it is; ``password_goes_on``: the password alone signs in, now and with no passkey left.
+    ``one_touch``: this account could be offered a passkey after a sign-in, so the page
     has the same with one press."""
     from app.core import passkey_offer, sso_only, webauthn_settings
     _passkey_refuse_temp(current_user)
     now = datetime.utcnow()
     from app.core import public_url
+    from app.core.active_factors import active_factors
     kind, providers = _passkey_first_proof_kind(db, current_user)
-    shown = []
-    for r in _passkeys_of(db, current_user.id):
+    held, at_sign_in = active_factors(db, current_user.id), _login_second_factor_in_effect(db, current_user)
+    keys, shown = _passkeys_of(db, current_user.id), []
+    for r in keys:
         key = _passkey_public(db, r, now)
         key["confirmable"] = bool(key["provisional"]) and _passkey_vouchers(db, current_user.id, r, now)
         key["stays_because"] = _passkey_last_factor_refusal(db, current_user, r)
         key["asked_switch"] = _passkey_asked_is_the_owners(db, current_user)
         key["asked_stays_because"] = _passkey_asked_refusal(db, current_user, r, not key["asked_after_password"])
+        key["removal_says"] = _passkey_removal_says(db, current_user, r, held) if at_sign_in else None
         shown.append(key)
     return {"passkeys": shown, "limit": PASSKEY_LIMIT,
             "require_user_verification": webauthn_settings.require_uv(),
@@ -16120,6 +16161,8 @@ async def list_my_passkeys(
             "first_proof": {"kind": kind, "action": PASSKEY_FIRST_PROOF_ACTION,
                             "providers": [{"id": str(p.id), "label": p.label or p.name} for p in providers]},
             "asked_choice": kind == "password" and _passkey_asked_is_the_owners(db, current_user),
+            "only_factor_says": _passkey_only_factor_says(db, current_user, keys, held) if at_sign_in else None,
+            "password_goes_on": sign_in.has_a_password_it_can_type(current_user) and not at_sign_in,
             "one_touch": passkey_offer.for_account(db, current_user),
             "provider_only": sso_only.passkey_note(db, current_user)}
 

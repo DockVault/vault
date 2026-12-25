@@ -99,6 +99,8 @@ PLACES = {
     (API, "_passkey_named_by"): THE_KEY,
     (API, "_passkey_challenge_for"): THE_KEY,
     (API, "passkey_sign_in_verify"): THE_KEY,
+    (API, "_passkey_removal_says"): OWED,               # does the password go alone once this key is gone?
+    (API, "_passkey_only_factor_says"): BOTH,           # one key is asked for, and there is nothing else to show
     (API, "_passkeys_by_name"): ONLY_SHOWS,             # after a new password, at a held set-up, at a promotion
     # a demand for a factor that the password alone would still lead to setting up: the offered key becomes it
     (API, "_demand_left_open_beside"): OWED,

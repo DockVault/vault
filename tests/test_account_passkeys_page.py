@@ -65,7 +65,8 @@ const showPrompt = async (message, title, options) => {
         below = options.below; if (tick_the_box !== null) below.querySelector('input').checked = tick_the_box; }
     return promptAnswer; };
 let below = null, tick_the_box = null;
-const showConfirm = async () => true;
+const confirms = [];
+const showConfirm = async (message) => { confirms.push(message); return true; };
 // What this browser keeps, and whose session it is.
 const kept = {};
 const storage = { getItem: (k) => (k in kept ? kept[k] : null), setItem: (k, v) => { kept[k] = String(v); },
@@ -411,7 +412,7 @@ const says = (name) => { const p = body.querySelector('.' + name); return p ? p.
 const seen = {};
 kept.passkeysHere = JSON.stringify({ me: 'two', someone: 'one' });
 answers['GET /users/me/passkeys'] = LIST([KEY('one', { asked_after_password: false }), KEY('two', { asked_after_password: false })],
-    { asked_choice: true });
+    { password_goes_on: true });
 await renderAccountPasskeys();
 seen.mine = [marks(), says('passkey-lost')];
 authToken = 'someone'; await renderAccountPasskeys(); seen.theirs = marks();
@@ -434,6 +435,56 @@ out(seen);
     assert got["gone"][2].startswith(lost) and "delete it there as well" in got["gone"][2]
     assert got["gone"][3].endswith("every sign-in with your password asks for a passkey, on every device.")
     assert got["empty"] == [None, None] and got["broken"] == {}
+
+
+def test_the_only_factor_says_what_its_loss_costs_and_nothing_is_said_of_a_removal_that_is_refused():
+    """With one passkey that a sign-in asks for and nothing else, whoever loses it gets no further than the password:
+    there is no "here" to remove it in. Where every key must stay there is no button to press either. Mutations: the
+    old sentence beside the new one; a promise of the password where a factor is demanded."""
+    got = account_node(r"""
+const says = (name) => { const p = body.querySelector('.' + name); return p ? p.textContent : null; };
+const seen = {};
+const look = async (name, keys, more) => { answers['GET /users/me/passkeys'] = LIST(keys, more);
+    await renderAccountPasskeys(); seen[name] = [says('passkey-lost'), says('passkey-only-factor')]; };
+await look('only', [KEY('one')], { only_factor_says: 'What the loss costs.' });
+await look('stays', [KEY('one', { stays_because: 'It is the last one.' })], {});
+await look('one of two', [KEY('one', { stays_because: 'It is the last one.' }), KEY('two')], { password_goes_on: false });
+await look('demanded', [KEY('one', { asked_after_password: false })], { asked_choice: true, password_goes_on: false });
+out(seen);
+""")
+    lost = "Lost a device? Remove its passkey here."
+    assert got["only"] == [None, "What the loss costs."] and got["stays"] == [None, None]
+    assert got["one of two"] == [lost, None] and got["demanded"] == [lost, None]
+
+
+def test_the_question_before_a_removal_says_that_the_second_factor_goes_with_it():
+    """Two passkeys, one of them asked for after the password: with that one removed the password signs in alone, and
+    the other one is on the page as before. Unticking it does the same, and says the same."""
+    got = account_node(r"""
+const then = 'Your password will then sign you in alone, without a passkey.';
+const keys = [KEY('Phone', { asked_after_password: true, asked_switch: true, removal_says: then }),
+    KEY('Laptop', { asked_after_password: false, asked_switch: true, removal_says: null })];
+answers['GET /users/me/passkeys'] = LIST(keys);
+answers['DELETE /users/me/passkeys/Phone'] = answers['DELETE /users/me/passkeys/Laptop'] = {};
+answers['POST /users/me/passkeys/Phone/asked-after-password'] = {};
+answers['GET /users/me/second-factor'] = {};
+for (const name of ['Phone', 'Laptop']) {
+    await renderAccountPasskeys();
+    body.querySelectorAll('button').find((b) => b.getAttribute('aria-label') === 'Remove ' + name).click();
+    for (let i = 0; i < 20; i++) await tick();
+}
+const removed = toasts.splice(0).map((t) => t[1]);
+await renderAccountPasskeys();
+const box = body.querySelector('input');
+box.checked = false; box.dispatch('change');
+for (let i = 0; i < 20; i++) await tick();
+out({ confirms, removed, unticked: toasts.map((t) => t[1]) });
+""")
+    asked = 'Remove the passkey "%s"? It will no longer sign you in or confirm it is you.'
+    assert got["confirms"] == [asked % "Phone" + " Your password will then sign you in alone, without a passkey.",
+                               asked % "Laptop"]
+    assert got["removed"] == ["Passkey removed.", "Passkey removed."]
+    assert got["unticked"] == ["Your password signs you in alone now, without a passkey."]
 
 
 def test_a_passkey_made_on_this_device_is_kept_as_its_own_and_one_beside_it_is_not():

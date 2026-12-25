@@ -329,7 +329,7 @@ def test_the_state_says_whether_an_auditor_right_ends_with_the_app(monkeypatch, 
 @pytest.mark.parametrize("required", [True, False])
 def test_the_state_says_whether_the_account_must_hold_a_factor(monkeypatch, required):
     h = _h(monkeypatch)
-    monkeypatch.setattr(h.S, "_second_factor_effective", lambda db, user: {"required": required})
+    monkeypatch.setattr(h.S, "_second_factor_effective", lambda db, user: {"required": required, "in_effect": required})
     assert _call(h.S, "GET", STATE, None, {})[1]["required"] is required
 
 
@@ -360,7 +360,7 @@ def test_an_authenticator_app_is_the_only_second_factor_an_account_can_set_up():
 def test_a_factor_the_policy_requires_says_so_before_it_is_asked_for(monkeypatch):
     h = _h(monkeypatch)
     _deployment(monkeypatch, "combined")
-    monkeypatch.setattr(h.S, "_second_factor_effective", lambda db, user: {"required": True})
+    monkeypatch.setattr(h.S, "_second_factor_effective", lambda db, user: {"required": True, "in_effect": True})
     said = "A second factor is required for your account and cannot be disabled."
     assert _call(h.S, "GET", STATE, None, {})[1]["stays_because"] == said
     assert _turn_off(h) == (409, {"detail": said})

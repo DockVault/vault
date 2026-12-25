@@ -432,6 +432,43 @@ def test_your_account_is_told_whether_there_is_a_choice_and_whether_one_press_do
     assert told() == (False, False)
 
 
+def test_your_account_says_what_a_removal_and_a_loss_would_cost(monkeypatch):
+    """What the page says of the second factor is the vault's to know: that it goes with this key though others stay;
+    that this one key is all there is; that the password signs in alone, or that a rule holds it at a set-up.
+    Mutations: the other keys left out; a synced one's device named; the password promised under a demand."""
+    o = Offered(monkeypatch)
+    in_effect = {"demanded": False}
+    monkeypatch.setattr(o.S, "_login_second_factor_in_effect",
+                        lambda db, user: in_effect["demanded"] or o.factors().owed_after_password)
+
+    def told():
+        answer = _call_h(o.S, "GET", "/users/me/passkeys", None, o.token())[1]
+        return ([key["removal_says"] for key in answer["passkeys"]], answer["only_factor_says"],
+                answer["password_goes_on"])
+    alone = "Your password will then sign you in alone, without a passkey."
+    phone = o.take_it()
+    phone.label, phone.backup_eligible = "Phone", False
+    assert told() == ([None], None, True)                             # offered: nothing goes with it
+    laptop = o.take_it(sign_in="two")
+    phone.asked_after_password = True
+    assert told() == ([alone, None], None, False)                     # the lost phone takes the second factor along
+    laptop.asked_after_password = None
+    assert told() == ([None, None], None, False)                      # the other one is still asked for
+    laptop.retired_at = datetime.utcnow()
+    says = ('Your passkey "Phone" is your only second factor. If you lose the device it is on, you cannot sign in, and an '
+            "administrator has to reset your second factor. Add a second passkey or an authenticator app.")
+    assert told() == ([alone], says, False)
+    phone.backup_eligible, phone.label = True, None
+    assert told()[1].startswith("Your passkey is your only second factor. If you lose it, you cannot sign in")
+    o.person.password_hash = None                                     # signs in through a provider
+    assert told() == (["Your sign-in will then ask for no second factor."], told()[1], False)
+    assert told()[1].endswith("Add a second passkey.")
+    o.person.password_hash = "x"
+    phone.asked_after_password = False
+    in_effect["demanded"] = True                                      # a rule came: the password leads to a set-up
+    assert told() == ([None], None, False)
+
+
 def test_an_authenticator_set_up_since_is_asked_for(monkeypatch):
     from app.core.models import SecondFactorEnrollment
     o = Offered(monkeypatch)
@@ -706,7 +743,7 @@ def test_off_is_refused_for_the_last_factor_of_somebody_who_must_hold_one(monkey
     o = Offered(monkeypatch)
     row = o.take_it()
     row.asked_after_password = None
-    monkeypatch.setattr(o.S, "_second_factor_effective", lambda db, user, **kw: {"required": True})
+    monkeypatch.setattr(o.S, "_second_factor_effective", lambda db, user, **kw: {"required": True, "in_effect": True})
     (key,) = _listed(o)
     assert "required for your account" in key["asked_stays_because"]
     receipts = len(o.h.receipts)

@@ -11260,7 +11260,8 @@ async function renderAccountPasskeys() {
         remove.setAttribute('aria-label', 'Remove ' + (key.label || 'this passkey'));
         remove.addEventListener('click', async () => {
             const ok = await showConfirm('Remove the passkey "' + (key.label || 'Passkey') + '"? It will no longer sign you '
-                + 'in or confirm it is you.', 'Remove passkey', null, 'Remove');
+                + 'in or confirm it is you.' + (key.removal_says ? ' ' + key.removal_says : ''),
+                'Remove passkey', null, 'Remove');
             if (!ok) return;
             try {
                 await apiRequest('/users/me/passkeys/' + encodeURIComponent(key.id), { method: 'DELETE' });
@@ -11278,9 +11279,12 @@ async function renderAccountPasskeys() {
         list.appendChild(row);
     }
     body.appendChild(list);
-    if (keys.length) {
+    if (data.only_factor_says) {
+        // Losing this one leaves no way in, so there would be no "here" to remove it in.
+        body.appendChild(_el('p', 'text-warning text-sm mb-sm passkey-only-factor', data.only_factor_says));
+    } else if (keys.some((key) => !key.stays_because)) {
         body.appendChild(_el('p', 'text-secondary text-sm mb-sm passkey-lost', 'Lost a device? Remove its passkey here.'
-            + (data.asked_choice === true ? ' Your password goes on working.' : '')
+            + (data.password_goes_on === true ? ' Your password goes on working.' : '')
             + (keys.some((key) => key.synced) ? ' One that is synced is also kept by the password manager or the account '
                 + 'that syncs it: delete it there as well.' : '')));
     }
@@ -11382,7 +11386,8 @@ function _passkeyAskedSwitch(key) {
             await apiRequest('/users/me/passkeys/' + encodeURIComponent(key.id) + '/asked-after-password',
                 { method: 'POST', silent: true, body: JSON.stringify(body) });
             showSuccess(asked ? 'A sign-in with your password now asks for a passkey as well.'
-                : 'This passkey is no longer asked for after your password.');
+                : key.removal_says ? 'Your password signs you in alone now, without a passkey.'
+                    : 'This passkey is no longer asked for after your password.');
         } catch (e) {
             showError((e.unanswered ? AccountSaves.lost('This may have been changed.') : e.message) || 'Nothing was changed.');
         }
@@ -11563,10 +11568,14 @@ async function renderAccount2FA() {
             alone.id = 'us-2fa-passkey-alone';
             body.appendChild(alone);
         }
-        body.appendChild(_el('p', 'text-secondary text-sm mb-sm', st && st.required
-            ? 'Two-factor authentication is off, and your account must have it. Without it you cannot finish your next '
-              + 'sign-in.'
-            : 'Two-factor authentication is off. Add an authenticator app for a second sign-in factor.'));
+        const must = !!(st && st.required), held = must && st.at_sign_in !== false;
+        body.appendChild(_el('p', 'text-secondary text-sm mb-sm', !must
+            ? 'Two-factor authentication is off. Add an authenticator app for a second sign-in factor.'
+            : 'Two-factor authentication is off, and your account must have it.' + (!held ? ''
+                // The passkey signs in and becomes the factor there (after the password, it does not get that far).
+                : passkeys > 0 ? ' Your passkey becomes your second factor the next time you sign in with it. Set up an '
+                    + 'authenticator app as well, for the day you lose the device.'
+                    : ' Without it you cannot finish your next sign-in.')));
         const start = _el('button', 'btn btn-primary btn-sm', 'Set up two-factor');
         body.appendChild(start);
         start.addEventListener('click', () => account2FASetup(body));
@@ -11664,7 +11673,11 @@ function _account2FAPasskeys(st) {
 // The removal takes the authenticator app and its recovery codes, nothing else: the question says what is left.
 async function account2FADisable(msg, st, rest) {
     const question = _account2FAPasskeys(st) > 0
-        ? 'Turn off the authenticator app? Your passkeys stay, and still confirm it is you.'
+        ? (st.passkey_owed === false && st.password_to_type !== false
+            ? 'Turn off two-factor authentication? ' + (_account2FAPasskeys(st) === 1 ? 'Your passkey stays, and is'
+                : 'Your passkeys stay, and are') + ' not asked for after your password. Your password will then sign you '
+                + 'in alone.'
+            : 'Turn off the authenticator app? Your passkeys stay, and still confirm it is you.')
         : (st && st.password_to_type === false)
             ? 'Turn off two-factor authentication? You will sign in through your organisation\'s sign-in without a '
               + 'second factor from this vault.'

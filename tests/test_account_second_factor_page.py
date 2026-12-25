@@ -300,6 +300,8 @@ def test_turning_the_authenticator_app_off_says_what_still_confirms_it_is_you():
 const seen = {};
 for (const [name, state] of Object.entries({
         passkeys: STATE({ enrolled: true, status: 'active', recovery_codes_remaining: 4, passkeys: 2 }),
+        offered: STATE({ enrolled: true, status: 'active', recovery_codes_remaining: 4, passkeys: 1, passkey_owed: false }),
+        two: STATE({ enrolled: true, status: 'active', recovery_codes_remaining: 4, passkeys: 2, passkey_owed: false }),
         provider: STATE({ enrolled: true, status: 'active', recovery_codes_remaining: 4, password_to_type: false }),
         password: STATE({ enrolled: true, status: 'active', recovery_codes_remaining: 4 }) })) {
     answers['GET /users/me/second-factor'] = state;
@@ -313,6 +315,10 @@ out({ seen, deleted: asked.filter((a) => a.method === 'DELETE').length });
 """)
     seen = got["seen"]
     assert seen["passkeys"] == ["Turn off the authenticator app? Your passkeys stay, and still confirm it is you."]
+    # Passkeys that are never asked for after the password: the second factor goes with the app.
+    alone = " not asked for after your password. Your password will then sign you in alone."
+    assert seen["offered"] == ["Turn off two-factor authentication? Your passkey stays, and is" + alone]
+    assert seen["two"] == ["Turn off two-factor authentication? Your passkeys stay, and are" + alone]
     assert seen["provider"] == ["Turn off two-factor authentication? You will sign in through your organisation's "
                                 "sign-in without a second factor from this vault."]
     assert seen["password"] == ["Turn off two-factor authentication? You will sign in with your password only."]
@@ -328,7 +334,9 @@ ACK_URL = "/users/me/second-factor/recovery/acknowledge"
 def test_an_account_that_must_have_a_factor_and_one_whose_set_up_was_left_read_so():
     got = page_node(r"""
 const seen = {};
-for (const [name, state] of Object.entries({ must: STATE({ required: true }), chosen: STATE({ required: false }),
+for (const [name, state] of Object.entries({ must: STATE({ required: true, at_sign_in: true }), chosen: STATE({ required: false }),
+        touch: STATE({ required: true, at_sign_in: true, passkeys: 1, owed_after_password: false }),
+        unasked: STATE({ required: true, at_sign_in: false }),
         left: STATE({ method: 'totp', status: 'unconfirmed', awaiting_acknowledge: true }) })) {
     answers['GET /users/me/second-factor'] = state;
     await renderAccount2FA();
@@ -343,6 +351,11 @@ out({ seen, after: said()[0], toasts });
 """)
     seen = got["seen"]
     assert "your account must have it" in seen["must"]["said"][0] and "next sign-in" in seen["must"]["said"][0], seen
+    # Whoever holds a passkey that signs in alone does finish a sign-in: with it, and it is their factor from then on.
+    touch = " ".join(seen["touch"]["said"])
+    assert "Your passkey becomes your second factor the next time you sign in with it." in touch, seen
+    assert "cannot finish" not in touch and "your account must have it" in touch, seen
+    assert seen["unasked"]["said"] == ["Two-factor authentication is off, and your account must have it."], seen
     assert seen["chosen"]["said"] == ["Two-factor authentication is off. Add an authenticator app for a second sign-in "
                                       "factor."], seen
     assert "was not finished" in seen["left"]["said"][0], seen
